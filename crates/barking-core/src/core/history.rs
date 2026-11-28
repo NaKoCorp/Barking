@@ -226,7 +226,8 @@ impl HistoryEntry {
             body,
             status: match status {
                 MessageStatus::Pending => WireStatus::Queued,
-                MessageStatus::OnNetwork => WireStatus::Sent,
+                // A rescued message still shows as sent until its rescue is surfaced.
+                MessageStatus::OnNetwork | MessageStatus::Rescued => WireStatus::Sent,
                 MessageStatus::Received => WireStatus::Delivered,
                 MessageStatus::NotDelivered => WireStatus::Failed,
             },

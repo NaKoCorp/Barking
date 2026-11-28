@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Schema v1 (batch 1A), kept for the migration and for its tests: a
 /// v1 database is opened with this schema, then migrated.
@@ -562,6 +562,62 @@ pub fn migrate_v8_to_v9(conn: &Connection) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     add_missing_columns(&tx, "messages", &V9_MESSAGE_COLUMNS)?;
     set_version(&tx, 9)?;
+    tx.commit()
+}
+
+/// Tables of v10 (rescue path and contacts backup): the rescue certificate
+/// of each contact, the last rescue sent to each contact, the rescue
+/// packets and the messages they carry, the rescued messages held until
+/// their contact is added back, and the restore invitations due.
+const SCHEMA_V10_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS contact_rescue (
+    fp BLOB PRIMARY KEY NOT NULL, cert BLOB NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS rescue_sends (
+    fp BLOB PRIMARY KEY NOT NULL, at INTEGER NOT NULL,
+    unanswered INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS rescue_packets (
+    packet_id BLOB PRIMARY KEY NOT NULL, fp BLOB NOT NULL,
+    sent_at INTEGER NOT NULL, status INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS rescue_packet_messages (
+    packet_id BLOB NOT NULL, message_id BLOB NOT NULL,
+    PRIMARY KEY (packet_id, message_id));
+CREATE TABLE IF NOT EXISTS rescue_held (
+    message_id BLOB PRIMARY KEY NOT NULL, fp BLOB NOT NULL,
+    sent_at INTEGER NOT NULL, body BLOB NOT NULL,
+    received_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS restore_invites (
+    fp BLOB PRIMARY KEY NOT NULL, due_at INTEGER NOT NULL);
+";
+
+/// Columns v10 adds to `messages`: when the message was last covered by a
+/// rescue packet.
+const V10_MESSAGE_COLUMNS: [(&str, &str); 1] = [("rescue_sent_at", "INTEGER")];
+
+/// Columns v10 adds to `contacts`: whether the contact ever acknowledged
+/// one of my messages.
+const V10_CONTACT_COLUMNS: [(&str, &str); 1] = [("ever_acked", "INTEGER NOT NULL DEFAULT 0")];
+
+/// Columns v10 adds to `contact_requests`: the invite came through a rescue.
+const V10_REQUEST_COLUMNS: [(&str, &str); 1] = [("via_rescue", "INTEGER NOT NULL DEFAULT 0")];
+
+/// Migrates a v9 database to v10 in a single transaction: the rescue
+/// tables and columns (added only if missing), `contacts.ever_acked`
+/// backfilled for every contact with a received, non-`own` delivery (the
+/// existing conversations would otherwise stay uncovered until the next
+/// acknowledgement), then `schema_version` set to 10. Replaying it is harmless.
+pub fn migrate_v9_to_v10(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(SCHEMA_V10_TABLES)?;
+    add_missing_columns(&tx, "messages", &V10_MESSAGE_COLUMNS)?;
+    add_missing_columns(&tx, "contacts", &V10_CONTACT_COLUMNS)?;
+    add_missing_columns(&tx, "contact_requests", &V10_REQUEST_COLUMNS)?;
+    tx.execute(
+        "UPDATE contacts SET ever_acked = 1 WHERE ever_acked = 0 AND EXISTS (\
+         SELECT 1 FROM deliveries d JOIN messages m ON m.message_id = d.message_id \
+         WHERE m.contact_fp = contacts.fp AND d.own = 0 AND d.status = 3)",
+        [],
+    )?;
+    set_version(&tx, 10)?;
     tx.commit()
 }
 
