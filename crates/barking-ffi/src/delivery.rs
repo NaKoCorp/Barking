@@ -265,7 +265,8 @@ pub struct DeliveryChange {
 pub(crate) fn state_of(s: MessageStatus) -> DeliveryState {
     match s {
         MessageStatus::Pending => DeliveryState::Pending,
-        MessageStatus::OnNetwork => DeliveryState::OnNetwork,
+        // Task 13: dedicated Rescued state
+        MessageStatus::OnNetwork | MessageStatus::Rescued => DeliveryState::OnNetwork,
         MessageStatus::Received => DeliveryState::Received,
         MessageStatus::NotDelivered => DeliveryState::NotDelivered,
     }
