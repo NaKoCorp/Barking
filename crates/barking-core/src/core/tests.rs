@@ -12932,8 +12932,64 @@ fn rescue_key_from_my_own_device_is_unexpected() {
     assert!(t.store.contact_rescue(a.fingerprint()).unwrap().is_none());
 }
 
+/// Plaintext envelopes of the packets in `packets` that `to` can open, read
+/// without touching `to`'s state: the sessions are rebuilt on copies, in
+/// order, from the Initials. `from` is the sending device.
+fn open_packets_for(to: &Core, from: DeviceId, packets: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut sessions: Vec<(RatchetState, Vec<u8>)> = Vec::new();
+    let mut opened = Vec::new();
+    for bytes in packets {
+        let Ok(packet) = Packet::decode(bytes) else {
+            continue;
+        };
+        if packet.kind != Kind::Message {
+            continue;
+        }
+        match parse_wire(&packet.payload).unwrap() {
+            Wire::Initial {
+                ek,
+                sealed_init,
+                msg,
+            } => {
+                let Ok(init) = crate::envelope::open_initial(&to.device, &ek, &sealed_init) else {
+                    continue;
+                };
+                let mut pk = to
+                    .store
+                    .get_meta::<PrekeySecrets>(META_PREKEYS)
+                    .unwrap()
+                    .unwrap();
+                let Ok(secrets) = crate::handshake::pqxdh::respond(&to.device, &mut pk, &init)
+                else {
+                    continue;
+                };
+                let mut ratchet = RatchetState::init_responder(&secrets.sk, pk.spk());
+                let ad = session_ad(&secrets.ad, &from, &this_device(to));
+                if let Ok(pt) = ratchet.decrypt(&msg, &ad, NOW) {
+                    opened.push(pt);
+                    sessions.push((ratchet, ad));
+                }
+            }
+            Wire::Normal { msg } => {
+                for (ratchet, ad) in &mut sessions {
+                    if !ratchet.could_open(&msg) {
+                        continue;
+                    }
+                    if let Ok(pt) = ratchet.decrypt(&msg, ad, NOW) {
+                        opened.push(pt);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    opened
+}
+
 /// A (admin) with a contact C whose certificate it holds, and T linked to A.
-fn linked_with_contact_cert() -> (TempDir, Core, Core, Fingerprint, StdRng) {
+/// T is handed everything A queued, the link's packets included; the
+/// envelopes T could open (read before T receives them) come with it.
+fn linked_with_contact_cert_opened() -> (TempDir, Core, Core, Fingerprint, Vec<Vec<u8>>, StdRng) {
     let dir = tempfile::tempdir().unwrap();
     let mut rng = StdRng::seed_from_u64(78);
     let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
@@ -12954,11 +13010,21 @@ fn linked_with_contact_cert() -> (TempDir, Core, Core, Fingerprint, StdRng) {
         Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", NOW, &mut rng).unwrap();
     let out = a.link_device(&req, false, NOW, &mut rng).unwrap();
     t.finish_link(&out.bundle, None, NOW).unwrap();
-    // The sync packets of the link, for T.
-    for p in &out.packets {
-        t.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    // Traffic for T after the link: a verification and a sent message, as
+    // syncs (the link itself reaches T through the bundle only).
+    a.mark_verified(&c_fp, NOW, &mut rng).unwrap();
+    a.send_text(&c_fp, "hello", NOW, &mut rng).unwrap();
+    let queued = a.pending_outbox(NOW).unwrap();
+    let opened = open_packets_for(&t, this_device(&a), &queued);
+    for bytes in &queued {
+        t.receive(bytes, "t", NOW, &mut rng).unwrap();
     }
-    (dir, a, t, c_fp, rng)
+    (dir, a, t, c_fp, opened, rng)
+}
+
+fn linked_with_contact_cert() -> (TempDir, Core, Core, Fingerprint, StdRng) {
+    let (d, a, t, c, _, rng) = linked_with_contact_cert_opened();
+    (d, a, t, c, rng)
 }
 
 #[test]
@@ -12970,11 +13036,9 @@ fn contact_snapshot_carries_contact_rescue_certs() {
 
 #[test]
 fn linked_device_never_holds_rescue_keys() {
-    let (_d, a, t, _c, _rng) = linked_with_contact_cert();
+    let (_d, a, t, _c, opened, _rng) = linked_with_contact_cert_opened();
     assert!(rescue::own_rescue(&a.store).unwrap().is_some());
     assert!(rescue::own_rescue(&t.store).unwrap().is_none());
-    // Neither the link bundle nor any packet sent to T (all received above)
-    // left a trace of the secrets in T's database.
     let seed = a.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().unwrap();
     let keys = crate::identity::RescueKeys::from_seed(&seed).unwrap();
     let needles = [
@@ -12982,11 +13046,22 @@ fn linked_device_never_holds_rescue_keys() {
         keys.device.to_bytes().to_vec(),
         postcard::to_allocvec(&keys.prekeys).unwrap(),
     ];
+    // The packets A queued for T, decoded: several syncs (devices, contact,
+    // card update...), and none carries a rescue secret or the root seed.
+    assert!(opened.len() >= 2, "{} packets opened", opened.len());
+    for pt in &opened {
+        crate::envelope::decode(pt).expect("a well-formed envelope");
+        for needle in &needles {
+            assert!(!pt.windows(needle.len()).any(|w| w == &needle[..]));
+        }
+    }
+    // The scan sees a secret where it is stored (A's root seed)...
+    assert!(opened.iter().all(|pt| !pt.is_empty()));
+    assert!(db_rows_containing(&a, &seed) > 0);
+    // ...and T's database holds none of them.
     for needle in &needles {
         assert_eq!(db_rows_containing(&t, needle), 0);
     }
-    // The check does see a secret that is stored.
-    assert!(db_rows_containing(&a, &seed) > 0);
     // T has nothing to announce either.
     assert!(
         t.store
@@ -13042,4 +13117,71 @@ fn new_admin_derives_rescue_keys_after_transfer() {
     assert_eq!(own_cert(&t), Some(before));
     assert!(rescue::own_rescue(&t.store).unwrap().is_some());
     assert!(rescue::own_rescue(&a.store).unwrap().is_none());
+}
+
+/// Alice with Bob as a contact and the first packet from Bob already
+/// received (Alice's certificate for Bob queued, not deposited).
+fn alice_got_bobs_first_packet() -> (TempDir, Core, TempDir, Core, StdRng) {
+    let (da, mut a, db, mut b, mut rng) = alice_knows_bob();
+    let alice = a.fingerprint();
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let first = b.send_text(&alice, "salut", NOW, &mut rng).unwrap();
+    a.receive(&first[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, NOW), 1);
+    (da, a, db, b, rng)
+}
+
+#[test]
+fn rescue_key_is_sent_again_after_remove_and_readd() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_got_bobs_first_packet();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    // Alice removes Bob before depositing: the queued certificate goes with him.
+    a.remove_contact(&bob, NOW, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, NOW), 0);
+    // Both add each other again, and Bob writes anew.
+    a.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    b.remove_contact(&alice, NOW, &mut rng).unwrap();
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let again = b.send_text(&alice, "re-salut", NOW, &mut rng).unwrap();
+    a.receive(&again[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, NOW), 1);
+    pump(&mut a, &mut b, NOW, &mut rng);
+    assert_eq!(b.store.contact_rescue(alice).unwrap(), own_cert(&a));
+}
+
+#[test]
+fn rescue_key_that_expired_unsent_is_sent_again() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_got_bobs_first_packet();
+    let alice = a.fingerprint();
+    // Never deposited, and past its lifetime.
+    let later = NOW + DEFAULT_TTL_SECS + 2 * 86_400;
+    assert_eq!(outbox_of(&mut a, Kind::Message, later), 0);
+    let next = b.send_text(&alice, "toujours là", later, &mut rng).unwrap();
+    a.receive(&next[0].encode(), "t", later, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, later), 1);
+    pump(&mut a, &mut b, later, &mut rng);
+    assert_eq!(b.store.contact_rescue(alice).unwrap(), own_cert(&a));
+}
+
+#[test]
+fn rescue_key_still_queued_or_acked_is_not_sent_again() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_got_bobs_first_packet();
+    let alice = a.fingerprint();
+    let sealed =
+        |c: &Core| count_events(c, |e| matches!(e, TransparencyEvent::PacketSealed { .. }));
+    // Still queued.
+    let before = sealed(&a);
+    let next = b.send_text(&alice, "deux", NOW, &mut rng).unwrap();
+    a.receive(&next[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(sealed(&a), before);
+    // Delivered and acked: still not.
+    pump(&mut a, &mut b, NOW, &mut rng);
+    pump(&mut b, &mut a, NOW, &mut rng);
+    let before = sealed(&a);
+    let next = b.send_text(&alice, "trois", NOW, &mut rng).unwrap();
+    a.receive(&next[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(sealed(&a), before);
 }

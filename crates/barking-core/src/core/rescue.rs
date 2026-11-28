@@ -10,7 +10,10 @@
 //! It is sent to a contact:
 //! - when I accept its invitation (`send_rescue_key`);
 //! - on the first authenticated packet I receive from it, unless it already
-//!   got one (`send_rescue_key_once`, a per-contact mark in the meta table);
+//!   got one (`send_rescue_key_once`): the per-contact mark in the meta table
+//!   lists the packets sent, and counts only while one of them is acked or
+//!   still queued, so a certificate that was deleted with a removed contact
+//!   or expired unsent is sent again;
 //! - once for every contact I had before this version (`announce_rescue_keys`).
 //!
 //! Without the root, none of this does anything.
@@ -24,12 +27,14 @@ use crate::Result;
 use crate::content::ExtContent;
 use crate::envelope;
 use crate::identity::{DeviceKeys, Fingerprint, RescueCert, RescueKeys, RootIdentity};
+use crate::packet::PacketId;
 use crate::store::{MessageId, Queries};
 use crate::transparency::TransparencyEvent;
 
 /// Set once `announce_rescue_keys` has run with the root.
 pub(super) const META_RESCUE_ANNOUNCED: &str = "rescue_keys_announced";
-/// Prefix of the per-contact mark "my certificate was sent to this contact".
+/// Prefix of the per-contact mark: the packets that carried my certificate
+/// to this contact (`Vec<PacketId>`).
 const META_RESCUE_SENT: &str = "rescue_key_sent/";
 
 /// The root seed, on the device that holds it.
@@ -103,7 +108,8 @@ fn seal_cert(
         )?;
     }
     if !sealed.is_empty() {
-        q.put_meta(&sent_key(to), &now)?;
+        let ids: Vec<PacketId> = sealed.iter().map(|(p, _)| p.id).collect();
+        q.put_meta(&sent_key(to), &ids)?;
     }
     Ok(sealed.len())
 }
@@ -129,10 +135,35 @@ pub(super) fn send_rescue_key_once(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<()> {
-    if q.get_meta::<u64>(&sent_key(to))?.is_some() {
+    if still_sent(q, to, now)? {
         return Ok(());
     }
     send_rescue_key(q, device, to, now, rng)
+}
+
+/// My certificate counts as sent to `to` while one of the packets that
+/// carried it was acked, or is still in the send queue and unexpired.
+fn still_sent(q: &impl Queries, to: Fingerprint, now: u64) -> Result<bool> {
+    let Some(ids) = q.get_meta::<Vec<PacketId>>(&sent_key(to))? else {
+        return Ok(false);
+    };
+    for id in ids {
+        if q.delivery_acked(id)? {
+            return Ok(true);
+        }
+        let queued: i64 = q
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM outbox WHERE packet_id = ?1 AND expires_at >= ?2",
+                rusqlite::params![id.0.as_slice(), i64::try_from(now).unwrap_or(i64::MAX)],
+                |r| r.get(0),
+            )
+            .map_err(crate::store::map_err)?;
+        if queued > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The certificate `cert` received from the contact `from`: stored if it is
