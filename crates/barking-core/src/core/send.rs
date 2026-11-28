@@ -719,10 +719,19 @@ pub(super) const MAX_RESENT: u32 = 50;
 ///
 /// A message goes again when it was sealed for a contact device from this
 /// device (a copy synced from another of my devices is that device's to
-/// resend), no contact delivery nor rescue packet of it is `Received` (a
-/// message `REQUEST_ACCEPTED` listed is: `delivery::mark_replayed`), it is
-/// younger than `MAX_AGE_SECS` and is not an ephemeral due at `now`. At
-/// most `MAX_RESENT`, oldest first. Each packet gets a new `Pending`
+/// resend), no contact delivery nor rescue packet of it is `Received`, it
+/// is younger than `MAX_AGE_SECS` and is not an ephemeral due at `now`. At
+/// most `MAX_RESENT`, oldest first.
+///
+/// A `REQUEST_ACCEPTED` read before the card excludes the messages it
+/// lists (they are `Received`). In an acceptance through rescue (spec §7.7)
+/// the card comes first, in the invite, so those messages are resealed too;
+/// the list that follows cancels them: `delivery::mark_replayed` and
+/// `mark_received_by_fingerprint` make every contact delivery of a listed
+/// message `Received` and take its packet out of the send queue. Both
+/// packets come in the same introduction mailbox, and barking-net deposits
+/// only receipts after an introduction fetch, so the cancelled packets
+/// never leave unless the list reaches me in a later sync. Each packet gets a new `Pending`
 /// delivery (the earlier ones keep theirs); the envelope is dated `now`, as
 /// for `retry_message` (a recipient refuses a too old one), and no copy goes
 /// to my other devices (they have theirs). The changes are noted.

@@ -15147,3 +15147,56 @@ fn rescue_then_resend_shows_message_once() {
     w.a.receive(&acks[0], "t", at + 30, &mut w.rng).unwrap();
     assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
 }
+
+#[test]
+fn request_accepted_cancels_resends_of_listed_messages() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    let new_device = this_device(&b_new);
+    let at = RESCUED_AT + 20;
+    b_new.accept_request(&alice, None, at, &mut w.rng).unwrap();
+    // The invitation (Bob's card) and REQUEST_ACCEPTED behind it, read in
+    // one pass, as one introduction fetch brings them.
+    for bytes in b_new.pending_outbox(at).unwrap() {
+        w.a.receive(&bytes, "t", at + 10, &mut w.rng).unwrap();
+    }
+    let queued: Vec<PacketId> =
+        w.a.pending_outbox(at + 10)
+            .unwrap()
+            .iter()
+            .map(|b| Packet::decode(b).unwrap().id)
+            .collect();
+    for text in ["one", "two"] {
+        // The card resent it to the new device; the list cancelled that.
+        let resent = deliveries_to(&w.a, message_id_of(&w.a, &bob, text), new_device);
+        assert_eq!(resent.len(), 1, "{text}");
+        assert!(!queued.contains(&resent[0]), "{text}");
+        assert_eq!(status_of(&w.a, &bob, text), MessageStatus::Received);
+    }
+}
+
+#[test]
+fn resend_takes_the_oldest_fifty() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let count = u64::from(send::MAX_RESENT) + 1;
+    for k in 0..count {
+        w.a.send_text(&bob, &format!("m{k}"), NOW + k, &mut w.rng)
+            .unwrap();
+    }
+    let b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    w.a.receive(&update.encode(), "t", NOW + count + 10, &mut w.rng)
+        .unwrap();
+    let resent: Vec<String> =
+        w.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .filter(|m| !deliveries_to(&w.a, m.message_id, new_device).is_empty())
+            .map(|m| m.body)
+            .collect();
+    let oldest: Vec<String> = (0..count - 1).map(|k| format!("m{k}")).collect();
+    assert_eq!(resent, oldest);
+}

@@ -633,8 +633,10 @@ pub(super) fn verify_card_update(
 /// and the number of removed devices. My messages the contact never
 /// received go again to the added devices (`send::resend_unreceived`, spec
 /// §9: whichever path brought the card, the contact may have changed
-/// devices). To be called in the receive transaction, after the session is
-/// written. No error due to the content.
+/// devices). To be called in the receive transaction. The sender's session
+/// may not be written yet (an invite held by `on_contact_device`): sealing
+/// for an added device then opens a session of mine with it. No error due
+/// to the content.
 pub(super) fn apply_card_update(
     q: &impl Queries,
     device: &DeviceKeys,

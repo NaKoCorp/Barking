@@ -1381,6 +1381,128 @@ async fn first_contact_receipt_leaves_in_the_same_sync() {
     assert!(deposits.iter().any(|&d| d > intro_fetch));
 }
 
+/// Bob restored his phrase without a backup and accepted Alice's request,
+/// which came through her rescue copy (spec §7.7): his invitation (his new
+/// card) and `REQUEST_ACCEPTED` wait in her introduction mailbox. The card
+/// makes her reseal what Bob's old device never acked for the new one
+/// (spec §9); the list behind it cancels the messages it names. In one
+/// sync she reads both from the same introduction fetch and deposits only
+/// receipts after it: no resent copy of a listed message leaves.
+#[tokio::test(start_paused = true)]
+async fn listed_messages_resent_on_a_new_card_never_leave() {
+    use rand::SeedableRng;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = NOW - 3 * DAY;
+    let (mut alice, _) =
+        Core::create(&dir.path().join("a.db"), &[1; 32], "a", t0, &mut rng).unwrap();
+    let (mut bob, phrase) =
+        Core::create(&dir.path().join("b.db"), &[2; 32], "b", t0, &mut rng).unwrap();
+    let (fa, fb) = (alice.fingerprint(), bob.fingerprint());
+    alice
+        .add_contact(&bob.contact_card("Bob").unwrap(), Some("bob"), t0, &mut rng)
+        .unwrap();
+    bob.add_contact(
+        &alice.contact_card("Alice").unwrap(),
+        Some("alice"),
+        t0,
+        &mut rng,
+    )
+    .unwrap();
+    // A first exchange: Bob's receipt and rescue certificate reach Alice.
+    for p in alice.send_text(&fb, "x", t0, &mut rng).unwrap() {
+        bob.receive(&p.encode(), "t", t0, &mut rng).unwrap();
+    }
+    for b in bob.pending_outbox(t0).unwrap() {
+        alice.receive(&b, "t", t0, &mut rng).unwrap();
+    }
+    // Two texts Bob's phone never gets, then Alice's rescue copy.
+    for text in ["one", "two"] {
+        let sent = alice.send_text(&fb, text, t0, &mut rng).unwrap();
+        alice.record_deposit(sent[0].id, "K7QX2M4A", t0).unwrap();
+    }
+    let rescued_at = t0 + 2 * DAY + 1;
+    assert_eq!(alice.send_rescues(rescued_at, &mut rng).unwrap(), 1);
+    // Bob restores his phrase on a new device and gets the copy.
+    let mut b_new = Core::recover(
+        &dir.path().join("b_new.db"),
+        &[3; 32],
+        phrase.as_str(),
+        "b_new",
+        t0 + 1,
+        &mut rng,
+    )
+    .unwrap();
+    for b in alice.pending_outbox(rescued_at).unwrap() {
+        let _ = b_new.receive(&b, "t", rescued_at + 10, &mut rng);
+    }
+    assert!(
+        b_new
+            .requests()
+            .unwrap()
+            .iter()
+            .any(|r| r.fingerprint == fa)
+    );
+    b_new
+        .accept_request(&fa, None, NOW - 100, &mut rng)
+        .unwrap();
+    let mut net = setup_with(&mut alice);
+    let intro = alice.watched_mailbox_groups(NOW).unwrap().intro;
+    for b in b_new.pending_outbox(NOW - 100).unwrap() {
+        let p = Packet::decode(&b).unwrap();
+        assert!(intro.contains(&p.mailbox));
+        net.mailbox_items.entry(p.mailbox).or_default().push(b);
+    }
+    let before: HashSet<[u8; 32]> = alice
+        .pending_outbox(NOW)
+        .unwrap()
+        .iter()
+        .map(|b| content_hash(b))
+        .collect();
+    sync(&mut alice, &net, opts()).await;
+    for text in ["one", "two"] {
+        let m = alice
+            .messages_with(&fb, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == text)
+            .unwrap();
+        assert_eq!(
+            m.status,
+            barking_core::store::MessageStatus::Received,
+            "{text}"
+        );
+    }
+    // What is queued now: the receipts, and Alice's card for the new
+    // device (it awaits the next sync). A resent copy, cancelled, is gone.
+    let after: HashMap<[u8; 32], Kind> = alice
+        .pending_outbox(NOW)
+        .unwrap()
+        .iter()
+        .map(|b| (content_hash(b), Packet::decode(b).unwrap().kind))
+        .collect();
+    let new_contents: Vec<&[u8; 32]> = after
+        .iter()
+        .filter(|(h, k)| **k == Kind::Message && !before.contains(*h))
+        .map(|(h, _)| h)
+        .collect();
+    assert_eq!(new_contents.len(), 1, "Alice's card only");
+    let calls = net.calls();
+    let intro_fetch = fetches_of(&calls, &intro)[0].0;
+    let mut late = 0;
+    for (i, c) in calls.iter().enumerate() {
+        let Call::Deposit(_, h) = c else { continue };
+        // Every deposit is of a packet queued before the sync or still
+        // queued after it: never of one created and cancelled in between.
+        assert!(before.contains(h) || after.contains_key(h), "call {i}");
+        if i > intro_fetch {
+            late += 1;
+            assert_eq!(after.get(h), Some(&Kind::Ack), "call {i}");
+        }
+    }
+    assert!(late > 0, "the receipts of the introductions leave");
+}
+
 #[tokio::test(start_paused = true)]
 async fn not_responsible_twice_runs_fallback_then_replans() {
     let (_dir, mut core, mut net) = setup();
