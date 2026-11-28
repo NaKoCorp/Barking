@@ -4457,7 +4457,7 @@ fn message_from_another_device_has_no_summary() {
     assert_eq!(rows[0].1, None);
     assert_eq!(t.deliveries_of(&[row], NOW).unwrap(), vec![(row, None)]);
     assert_eq!(t.message_delivery(row, NOW).unwrap(), None);
-    assert_eq!(t.delivery_counts(&bob, NOW).unwrap(), [0; 4]);
+    assert_eq!(t.delivery_counts(&bob, NOW).unwrap(), [0; 5]);
     // A received message has none either.
     assert!(ack_from(&mut b, &sent[0], &mut rng).is_some());
     let b_row = row_of(&b, &alice, "elsewhere");
@@ -4493,7 +4493,10 @@ fn counts_and_pages_ignore_messages_without_contact_delivery() {
     }
     let dep = p.a.send_text(&bob, "dep", NOW + 20, &mut p.rng).unwrap();
     p.a.record_deposit(dep[0].id, NODE, NOW + 21).unwrap();
-    assert_eq!(p.a.delivery_counts(&bob, NOW + 30).unwrap(), [3, 1, 1, 0]);
+    assert_eq!(
+        p.a.delivery_counts(&bob, NOW + 30).unwrap(),
+        [3, 1, 1, 0, 0]
+    );
     let page =
         p.a.delivery_page(&bob, MessageStatus::OnNetwork, 50, 0, NOW + 30)
             .unwrap();
@@ -4534,7 +4537,7 @@ fn reads_expire_due_packets_first() {
     assert_eq!(summary.state, MessageStatus::NotDelivered);
     assert_eq!(summary.expired_at, Some(u64::from(sent[0].expires_at)));
     assert_eq!(summary.devices_pending, 0);
-    assert_eq!(p.a.delivery_counts(&bob, later).unwrap(), [0, 0, 1, 1]);
+    assert_eq!(p.a.delivery_counts(&bob, later).unwrap(), [0, 0, 1, 1, 0]);
 }
 
 /// Alice (with a tablet) and Bob, with one pending packet of each sort on
@@ -4841,7 +4844,7 @@ fn removed_contact_leaves_true_states() {
     p.a.take_delivery_changes();
     p.a.remove_contact(&bob, NOW + 1, &mut p.rng).unwrap();
     // "x" (from `pair`) was received.
-    assert_eq!(p.a.delivery_counts(&bob, NOW + 1).unwrap(), [1, 1, 1, 1]);
+    assert_eq!(p.a.delivery_counts(&bob, NOW + 1).unwrap(), [1, 1, 1, 1, 0]);
     assert_eq!(status_of(&p.a, &bob, "pend"), MessageStatus::NotDelivered);
     assert_eq!(delivery_state(&p.a, pend[0].id).3, Some(i(NOW + 1)));
     assert_eq!(p.a.take_delivery_changes(), vec![(bob, r_pend)]);
@@ -8560,8 +8563,8 @@ fn expired_send_is_hidden_from_delivery_screens() {
     assert!(listed(&mut p.a, due - 1));
     assert!(!listed(&mut p.a, due));
     // "x", Alice's first message, stays counted as received.
-    assert_eq!(p.a.delivery_counts(&bob, due - 1).unwrap(), [1, 0, 1, 0]);
-    assert_eq!(p.a.delivery_counts(&bob, due).unwrap(), [0, 0, 1, 0]);
+    assert_eq!(p.a.delivery_counts(&bob, due - 1).unwrap(), [1, 0, 1, 0, 0]);
+    assert_eq!(p.a.delivery_counts(&bob, due).unwrap(), [0, 0, 1, 0, 0]);
     assert!(p.a.message_delivery(row, due - 1).unwrap().is_some());
     assert!(p.a.message_delivery(row, due).unwrap().is_none());
     assert!(
@@ -16087,4 +16090,149 @@ fn forged_seq_on_restore_leaves_the_seq_usable() {
     let next = r.backup_due(at).unwrap().unwrap();
     assert!(next.seq > written.seq);
     assert!(next.seq <= at + 30 * 86_400 + 1, "{}", next.seq);
+}
+
+// --- Task 13: what the interface reads of rescues and invitations.
+
+/// The message sheet shows the rescue copy apart: its date and state, while
+/// the deliveries to the contact's devices and the relays stay those of the
+/// original packets (the rescue packet is no delivery, spec §10).
+#[test]
+fn message_delivery_shows_the_rescue_apart_from_devices() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let row = row_of(&p.a, &bob, "lost");
+    let before = p.a.message_delivery(row, NOW + 10).unwrap().unwrap();
+    assert_eq!((before.rescue_sent_at, before.rescue_state), (None, None));
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let queued = p.a.message_delivery(row, at).unwrap().unwrap();
+    assert_eq!(queued.summary.state, MessageStatus::Rescued);
+    assert_eq!(queued.rescue_sent_at, Some(at));
+    assert_eq!(queued.rescue_state, Some(MessageStatus::Pending));
+    let rescue = queued_rescues(&p.a).pop().unwrap();
+    p.a.record_deposit(rescue.id, "R3SCUE77", at + 1).unwrap();
+    let after = p.a.message_delivery(row, at + 2).unwrap().unwrap();
+    assert_eq!(after.summary.state, MessageStatus::Rescued);
+    assert_eq!(after.rescue_sent_at, Some(at));
+    assert_eq!(after.rescue_state, Some(MessageStatus::OnNetwork));
+    assert_eq!(after.deliveries, before.deliveries);
+    assert_eq!(after.relays, before.relays);
+    assert_eq!(after.own_copies, before.own_copies);
+}
+
+/// A rescued message has its own count and page: neither "on the network"
+/// nor any other state lists it.
+#[test]
+fn rescued_messages_are_counted_and_paged_apart() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    // Sent after the rescue copy left: only on the network.
+    deposited_text(&mut p, "late", at + 10);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(status_of(&p.a, &bob, "late"), MessageStatus::OnNetwork);
+    // [pending, on_network, received, not_delivered, rescued]: the pair's
+    // first exchange is the received one.
+    assert_eq!(p.a.delivery_counts(&bob, at + 10).unwrap(), [0, 1, 1, 0, 1]);
+    let rescued =
+        p.a.delivery_page(&bob, MessageStatus::Rescued, 10, 0, at)
+            .unwrap();
+    assert_eq!(
+        rescued
+            .iter()
+            .map(|(m, _)| m.body.as_str())
+            .collect::<Vec<_>>(),
+        ["lost"]
+    );
+    let on_network =
+        p.a.delivery_page(&bob, MessageStatus::OnNetwork, 10, 0, at)
+            .unwrap();
+    assert_eq!(
+        on_network
+            .iter()
+            .map(|(m, _)| m.body.as_str())
+            .collect::<Vec<_>>(),
+        ["late"]
+    );
+}
+
+/// "Awaiting acceptance" (spec §10): an invitation sent or unanswered,
+/// and nothing received from the contact, neither a message (which marks
+/// the invitation accepted) nor a receipt.
+#[test]
+fn awaiting_acceptance_follows_the_invitation() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let alice = a.fingerprint();
+    let bob = b.fingerprint();
+    assert!(!a.awaiting_acceptance(&bob, NOW).unwrap());
+    invite_one(&mut a, bob, NOW, &mut rng);
+    assert!(a.awaiting_acceptance(&bob, NOW + 1).unwrap());
+    // Unanswered still waits.
+    let late = NOW + DEFAULT_TTL_SECS;
+    assert_eq!(
+        a.invite_state(&bob, late).unwrap(),
+        InviteState::Unanswered { at: NOW }
+    );
+    assert!(a.awaiting_acceptance(&bob, late).unwrap());
+    // A receipt from the contact: it has me.
+    a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 1", [])
+        .unwrap();
+    assert!(!a.awaiting_acceptance(&bob, NOW + 1).unwrap());
+    a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 0", [])
+        .unwrap();
+    // A message from the contact accepts the invitation.
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let hello = b.send_text(&alice, "hello", NOW + 2, &mut rng).unwrap();
+    a.receive(&hello[0].encode(), "t", NOW + 3, &mut rng)
+        .unwrap();
+    assert!(matches!(
+        a.invite_state(&bob, NOW + 4).unwrap(),
+        InviteState::Accepted { .. }
+    ));
+    assert!(!a.awaiting_acceptance(&bob, NOW + 4).unwrap());
+}
+
+/// Adding directly a sender whose request came through a rescue copy
+/// (ruling R14): as when the request is accepted, my current card goes to
+/// it in new sessions, so that it learns my new device. The invitation
+/// keeps no state: the user's own invitation still goes, without
+/// `TooSoon`.
+#[test]
+fn adding_a_rescued_sender_directly_sends_my_card() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let b_old = w.b.device.public();
+    let mut b_new = rescued_request(&mut w, &["lost"]);
+    let b_new_device = b_new.device.public();
+    let at = RESCUED_AT + 20;
+    let card = w.a.contact_card("Alice").unwrap();
+    assert_eq!(
+        b_new.add_contact(&card, None, at, &mut w.rng).unwrap(),
+        alice
+    );
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+    assert_eq!(b_new.invite_state(&alice, at).unwrap(), InviteState::None);
+    let queued = queued_contents(&mut b_new, at);
+    assert!(!queued.is_empty());
+    for bytes in &queued {
+        w.a.receive(bytes, "t", at + 10, &mut w.rng).unwrap();
+    }
+    // At Alice's: Bob's card now lists the restored device only.
+    let card = load_card(&w.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+    assert!(requests::lists(&card, &b_new_device));
+    assert!(!requests::lists(&card, &b_old));
+    // The user's own invitation is not refused as too soon.
+    assert_eq!(b_new.invite(&alice, at + 30, &mut w.rng).unwrap().len(), 1);
 }

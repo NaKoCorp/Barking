@@ -39,7 +39,10 @@ pub use gif::{
     GifInfo, GifMediaInfo, GifPageInfo, GifProviderInfo, GifResultInfo, GifSettingsInfo,
     GifUsageDayInfo,
 };
-pub use identity::{MyDeviceInfo, RemovedInfo, bip39_words, recover_device};
+pub use identity::{
+    BackupError, BackupStatus, MyDeviceInfo, RemovedInfo, RestoreSummary, bip39_words,
+    recover_device,
+};
 pub use link::{PendingLink, begin_link, inspect_link_request};
 pub use log::{LogEntry, log_arg_tokens, log_keys};
 pub use messages::{ChatSummary, DeviceChange, KeyChange, UnreadCount};
@@ -50,7 +53,7 @@ pub use nodes::{
 };
 pub use push::{NotificationPrefs, PushPreview, PushSettings, WakeNode, WakeStatus};
 pub use reactions::{NewReaction, Quote, ReactionChip, excerpt};
-pub use requests::{ContactRequestInfo, InviteStatus};
+pub use requests::{ContactRequestInfo, InviteLine, InviteStatus};
 pub use route::RouteStepInfo;
 
 uniffi::setup_scaffolding!();

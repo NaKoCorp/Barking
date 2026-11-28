@@ -52,7 +52,12 @@ impl Core {
     /// `REQUEST_ACCEPTED` (my first message will say it). So are the packets
     /// of the card's devices in the queue of unknown senders (spec §7.3).
     /// The rescued messages held for it go to the conversation as received
-    /// (`rescue::record_held`, spec §7.7).
+    /// (`rescue::record_held`, spec §7.7). A request that came through a
+    /// rescue copy also gets my current card in new sessions, as when it
+    /// is accepted (ruling R14): the contact knew a former device of mine
+    /// and reads it as my card update. That invitation keeps neither date
+    /// nor state (`invite_state` is unchanged, no 24-hour cap), and is left
+    /// out if my card does not fit in a packet.
     pub fn add_contact(
         &mut self,
         card: &ContactCard,
@@ -64,6 +69,7 @@ impl Core {
         if self.store.block_state(card.fingerprint())?.blocked {
             return Err(CoreError::ContactBlocked);
         }
+        let via_rescue = requests::request_via_rescue(&self.store, card.fingerprint())?;
         let Core { store, device, .. } = self;
         let fp = store.transaction(|tx| {
             let me = device.public().id();
@@ -85,6 +91,12 @@ impl Core {
         })?;
         // Committed: a failed replay is logged, and retried by the next receive.
         requests::replay_committed(self, fp, now, rng);
+        if via_rescue && let Some(body) = self.acceptance_invite()? {
+            let Core { store, device, .. } = self;
+            store.transaction(|tx| {
+                requests::send_acceptance_invite(tx, device, fp, &body, now, rng).map(drop)
+            })?;
+        }
         Ok(fp)
     }
 

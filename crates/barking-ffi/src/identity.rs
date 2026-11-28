@@ -1,12 +1,86 @@
 //! Identity: recovery from the 24 words, display name, my devices.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use barking_core::Core;
+use barking_core::core::RestoreLookup;
+use barking_core::core::{BackupError as CoreBackupError, BackupStatus as CoreBackupStatus};
 use barking_core::identity::DeviceId;
+use barking_core::{Core, CoreError};
+use barking_net::slots::SlotLookup;
 
 use crate::device::{Device, DeviceConfig, now};
+use crate::net::{delete_backup, read_backup, write_backup_if_due};
 use crate::{BarkingError, guard};
+
+/// State of the contacts backup (spec §11.5), as `Core::backup_status`
+/// gives it. On a device without the root, what the administrator last
+/// told it: read-only there.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BackupStatus {
+    pub enabled: bool,
+    /// This device holds the root (the phrase) and manages the backup.
+    pub is_admin: bool,
+    /// Recovered from the phrase, the backup not read yet
+    /// (`restore_contacts`).
+    pub restore_pending: bool,
+    /// When the backup was last stored on a node, Unix seconds.
+    pub last_written: Option<u64>,
+    /// Short ids of the nodes that confirmed the last write.
+    pub nodes: Vec<String>,
+    /// Size of the last block, in bytes (0: none).
+    pub size_bucket: u32,
+    pub last_error: Option<BackupError>,
+}
+
+/// Why the last write did not reach every node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum BackupError {
+    /// No node confirmed it.
+    Unreachable,
+    /// Some nodes confirmed it, fewer than 5.
+    Partial,
+    /// The backup exceeds 1 MiB: nothing can be written.
+    TooLarge,
+}
+
+impl From<CoreBackupError> for BackupError {
+    fn from(e: CoreBackupError) -> Self {
+        match e {
+            CoreBackupError::Unreachable => BackupError::Unreachable,
+            CoreBackupError::Partial => BackupError::Partial,
+            CoreBackupError::TooLarge => BackupError::TooLarge,
+        }
+    }
+}
+
+impl From<CoreBackupStatus> for BackupStatus {
+    fn from(s: CoreBackupStatus) -> Self {
+        BackupStatus {
+            enabled: s.enabled,
+            is_admin: s.is_admin,
+            restore_pending: s.restore_pending,
+            last_written: s.last_written,
+            nodes: s.nodes,
+            size_bucket: s.size_bucket,
+            last_error: s.last_error.map(BackupError::from),
+        }
+    }
+}
+
+/// What a restore found (spec §8.5, §11.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RestoreSummary {
+    /// The backup was read: `contacts` are back, are told of my new device
+    /// over the next syncs, and the backup is on again.
+    Found { contacts: u32 },
+    /// At least 3 nodes hold no backup and none served one: the contacts
+    /// were not backed up (or the backup was erased). The restore is over.
+    NoBackup,
+    /// Too few nodes answered: nothing was written, the restore stays
+    /// pending. Try again, or go on without it (`abandon_restore`).
+    Unreachable,
+}
 
 /// One of my devices.
 #[derive(Debug, uniffi::Record)]
@@ -166,6 +240,101 @@ impl Device {
     /// after the ack): the app may wipe once a sync has sent it.
     pub fn leave_ready(&self) -> Result<bool, BarkingError> {
         guard(|| self.with_core_read(|core| Ok(core.leave_ready()?)))
+    }
+
+    /// State of the contacts backup (a read: it does not wait for a sync in
+    /// flight).
+    pub fn backup_status(&self) -> Result<BackupStatus, BarkingError> {
+        guard(|| self.with_core_read(|core| Ok(core.backup_status()?.into())))
+    }
+
+    /// Turns the contacts backup on and writes it at once, within
+    /// `deadline_ms` (spec §8.4); returns the state after the write (its
+    /// `last_error` says if it did not reach every node: the next syncs
+    /// try again). Without the root: `NotAdmin`. Restored and the backup
+    /// not read yet: `RestorePending`. The app asks for Face ID first.
+    pub fn enable_backup(&self, deadline_ms: u64) -> Result<BackupStatus, BarkingError> {
+        guard(|| {
+            let allow_private = self.allow_private();
+            self.with_core_sync(|core| {
+                core.enable_backup(now(), &mut rand::rng())?;
+                write_backup_if_due(core, Duration::from_millis(deadline_ms), allow_private)?;
+                Ok(core.backup_status()?.into())
+            })
+        })
+    }
+
+    /// Turns the contacts backup off and erases it from its 5 nodes, within
+    /// `deadline_ms` (spec §8.4); returns how many nodes took the deletion
+    /// or held nothing. The backup is off even when none did: then
+    /// `Network`, and calling it again sends a new deletion. Without the
+    /// root: `NotAdmin`. Restored and the backup not read yet:
+    /// `RestorePending`. The app asks for Face ID first.
+    pub fn erase_backup(&self, deadline_ms: u64) -> Result<u32, BarkingError> {
+        guard(|| {
+            let allow_private = self.allow_private();
+            self.with_core_sync(|core| {
+                let del = core.erase_backup(now(), &mut rand::rng())?;
+                let wait = Duration::from_millis(deadline_ms);
+                let nodes = delete_backup(core, &del, wait, allow_private)?;
+                if nodes.is_empty() {
+                    return Err(BarkingError::Network {
+                        detail: "no node took the deletion".into(),
+                    });
+                }
+                Ok(u32::try_from(nodes.len()).unwrap_or(u32::MAX))
+            })
+        })
+    }
+
+    /// Restores the contacts from the backup, after `recover_device`
+    /// (spec §8.5), within `deadline_ms`: reads it from the 10 nodes
+    /// closest to its slot, the view bootstrapped first if needed. Can be
+    /// called again after `Unreachable`. Without the root: `NotAdmin`. No
+    /// restore pending (done, given up, or an identity created here):
+    /// `NotFound`, nothing read. The backup was served but does not open:
+    /// `BackupUnreadable`, the restore stays pending.
+    pub fn restore_contacts(&self, deadline_ms: u64) -> Result<RestoreSummary, BarkingError> {
+        guard(|| {
+            let allow_private = self.allow_private();
+            self.with_core_sync(|core| {
+                let slot = core.backup_slot().ok_or(BarkingError::NotAdmin)?;
+                // `restore_from_backup` itself does not check the guard: a
+                // restore replayed after success would add the contacts
+                // again and queue their invitations twice.
+                if !core.backup_status()?.restore_pending {
+                    return Err(BarkingError::NotFound);
+                }
+                let wait = Duration::from_millis(deadline_ms);
+                let lookup = read_backup(core, slot, wait, allow_private)?;
+                let (t, rng) = (now(), &mut rand::rng());
+                match lookup {
+                    SlotLookup::Found(candidates) => {
+                        match core.finish_restore(RestoreLookup::Found(candidates), t, rng) {
+                            Ok(out) => Ok(RestoreSummary::Found {
+                                contacts: out.contacts,
+                            }),
+                            Err(CoreError::Malformed("no readable backup")) => {
+                                Err(BarkingError::BackupUnreadable)
+                            }
+                            Err(e) => Err(e.into()),
+                        }
+                    }
+                    SlotLookup::NoBackup => {
+                        core.finish_restore(RestoreLookup::NoBackup, t, rng)?;
+                        Ok(RestoreSummary::NoBackup)
+                    }
+                    SlotLookup::Unreachable => Ok(RestoreSummary::Unreachable),
+                }
+            })
+        })
+    }
+
+    /// The user goes on without the backup (spec §11.4, ruling R25): the
+    /// restore is over, nothing is restored, the backup stays off. Without
+    /// the root: `NotAdmin`.
+    pub fn abandon_restore(&self) -> Result<(), BarkingError> {
+        guard(|| self.with_core(|core| Ok(core.abandon_restore(now(), &mut rand::rng())?)))
     }
 
     /// Set once a newer device list has removed this device from the account.

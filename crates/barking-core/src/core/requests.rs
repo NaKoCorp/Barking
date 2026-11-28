@@ -208,7 +208,7 @@ pub(super) fn upsert_request(q: &impl Queries, row: &RequestRow) -> Result<()> {
 
 /// Whether the request of `fp` came (at least once) through a rescue copy
 /// (spec §7.6). No request: `false`.
-fn request_via_rescue(q: &impl Queries, fp: Fingerprint) -> Result<bool> {
+pub(super) fn request_via_rescue(q: &impl Queries, fp: Fingerprint) -> Result<bool> {
     let via = q
         .conn()
         .query_row(
@@ -1876,6 +1876,20 @@ impl Core {
         })
     }
 
+    /// My messages to `contact` wait for it to accept my invitation (spec
+    /// §10, "awaiting acceptance"): the invitation is `Sent` or
+    /// `Unanswered` and nothing came from the contact. A message from it
+    /// marks the invitation `Accepted`; a receipt from it (`ever_acked`)
+    /// shows it has me too. Derived, never stored.
+    pub fn awaiting_acceptance(&self, contact: &Fingerprint, now: u64) -> Result<bool> {
+        Ok(match self.invite_state(contact, now)? {
+            InviteState::Sent { .. } | InviteState::Unanswered { .. } => {
+                !self.store.ever_acked(*contact)?
+            }
+            InviteState::None | InviteState::Accepted { .. } => false,
+        })
+    }
+
     /// Accepts the pending request of `fp` (spec §7.3):
     ///
     /// 1. in one transaction, adds its card as a contact without an alias
@@ -1945,11 +1959,7 @@ impl Core {
             .take(MAX_REPLAYED)
             .collect();
         let invite = if via_rescue {
-            let body = ExtContent::ContactRequest {
-                card: Box::new(self.current_card()?),
-            }
-            .to_body();
-            envelope::fits_in_packet(&body).then_some(body)
+            self.acceptance_invite()?
         } else {
             None
         };
@@ -1971,6 +1981,17 @@ impl Core {
             replayed: replayed.into_iter().map(|(_, o)| o).collect(),
             packets,
         })
+    }
+
+    /// The invitation that goes with the acceptance of a request that came
+    /// through a rescue copy: my current card, for a contact that knew a
+    /// former device of mine. `None` if my card does not fit in a packet.
+    pub(super) fn acceptance_invite(&self) -> Result<Option<Body>> {
+        let body = ExtContent::ContactRequest {
+            card: Box::new(self.current_card()?),
+        }
+        .to_body();
+        Ok(envelope::fits_in_packet(&body).then_some(body))
     }
 
     /// Security code to compare with the requester `fp` before accepting,

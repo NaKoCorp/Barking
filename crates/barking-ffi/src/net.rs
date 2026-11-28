@@ -4,11 +4,13 @@
 
 use std::future::Future;
 use std::sync::PoisonError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use barking_core::core::{BackupError as CoreBackupError, SlotDelete};
 use barking_core::identity::root::Fingerprint;
-use barking_core::{Core, ReceiveOutcome, SyncKind};
+use barking_core::{Core, CoreError, ReceiveOutcome, SyncKind};
 use barking_net::push::{PushConfig, PushPrefs};
+use barking_net::slots::{self, SlotLookup, SlotOptions};
 use barking_net::{NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
 
 use crate::delivery::{DeliveryChange, changes_of};
@@ -159,6 +161,101 @@ fn note_leave_deposits(core: &mut Core, now: u64, allow_private: bool) -> Result
 
 /// Time a runtime is given to close once the sync has returned.
 const SHUTDOWN: Duration = Duration::from_secs(1);
+
+/// Least time left in a sync for the backup write to start: with less, it
+/// waits for the next sync (nothing sent, nothing recorded).
+const BACKUP_MIN_TIME: Duration = Duration::from_secs(10);
+
+/// What a full sync queues once its deposits are done (spec §7.2, §7.5,
+/// §8.5): my rescue certificate for the contacts that never got it, the
+/// rescue copies due, and the restore invitations due. They leave with the
+/// next sync's deposits; a rescue copy is decided after this sync's fetch,
+/// so a receipt it brought cancels it. An error is logged and stops
+/// nothing: the sync still reports.
+fn queue_after_deposits(core: &mut Core, now: u64) {
+    let rng = &mut rand::rng();
+    if let Err(e) = core.announce_rescue_keys(now, rng) {
+        tracing::warn!("rescue certificate not announced: {e}");
+    }
+    if let Err(e) = core.send_rescues(now, rng) {
+        tracing::warn!("rescue copies not queued: {e}");
+    }
+    if let Err(e) = core.send_restore_invites(now, rng) {
+        tracing::warn!("restore invitations not queued: {e}");
+    }
+}
+
+/// Settings of a slot call that may take `wait`.
+fn slot_options(wait: Duration, allow_private: bool) -> SlotOptions {
+    SlotOptions {
+        deadline: wait,
+        allow_private,
+        ..SlotOptions::default()
+    }
+}
+
+/// Writes the contacts backup if one is due (spec §8.4), within `wait`, the
+/// core held throughout (ruling R22). Once parts may have left, the outcome
+/// is always recorded, so that a seq is never handed out again with other
+/// bytes (R21): the nodes that read back the write
+/// (`record_backup_written`, `Partial` below 5), or `Unreachable` when none
+/// did. A backup beyond the largest bucket is recorded as `TooLarge`,
+/// nothing sent.
+pub(crate) fn write_backup_if_due(
+    core: &mut Core,
+    wait: Duration,
+    allow_private: bool,
+) -> Result<(), BarkingError> {
+    let t = now();
+    let write = match core.backup_due(t) {
+        Ok(Some(write)) => write,
+        Ok(None) => return Ok(()),
+        Err(CoreError::TooLarge) => {
+            core.record_backup_failed(CoreBackupError::TooLarge, t)?;
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let opts = slot_options(wait, allow_private);
+    let nodes = block_on(slots::write_slot(core, &QuicDialer, &write, opts))?;
+    let t = now();
+    if nodes.is_empty() {
+        core.record_backup_failed(CoreBackupError::Unreachable, t)?;
+    } else {
+        core.record_backup_written(
+            write.seq,
+            write.generation,
+            nodes,
+            write.size_bucket,
+            t,
+            &mut rand::rng(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Sends the deletion `del` to the slot's responsibles within `wait`;
+/// returns the short ids of the nodes that took it or hold nothing.
+pub(crate) fn delete_backup(
+    core: &mut Core,
+    del: &SlotDelete,
+    wait: Duration,
+    allow_private: bool,
+) -> Result<Vec<String>, BarkingError> {
+    let opts = slot_options(wait, allow_private);
+    block_on(slots::delete_slot(core, &QuicDialer, del, opts))
+}
+
+/// Reads the backup's slot from its closest nodes within `wait`.
+pub(crate) fn read_backup(
+    core: &mut Core,
+    slot: [u8; 32],
+    wait: Duration,
+    allow_private: bool,
+) -> Result<SlotLookup, BarkingError> {
+    let opts = slot_options(wait, allow_private);
+    block_on(slots::read_slot(core, &QuicDialer, slot, opts))
+}
 
 pub(crate) fn block_on<F: Future>(f: F) -> Result<F::Output, BarkingError> {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -368,6 +465,8 @@ pub(crate) struct RequestStamp {
     last_seen: u64,
     invite_count: u32,
     pending_messages: u32,
+    via_rescue: bool,
+    held: u32,
 }
 
 /// The stamps of `core`'s requests; nil when they cannot be read (no
@@ -382,6 +481,8 @@ fn request_stamps(core: &Core) -> Option<Vec<RequestStamp>> {
                 last_seen: r.last_seen,
                 invite_count: r.invite_count,
                 pending_messages: r.pending_messages,
+                via_rescue: r.via_rescue,
+                held: r.held,
             })
             .collect(),
     )
@@ -502,20 +603,33 @@ impl Device {
     /// given to `set_push`. It also follows the stored notification
     /// preferences: with instant notifications off, it holds no subscriptions.
     /// It first erases the ephemeral messages due (`SyncSummary::expired`).
+    /// After the deposits, it queues the rescue certificates, rescue copies
+    /// and restore invitations due (they leave with the next sync), then
+    /// writes the contacts backup if one is due, with the time left (at
+    /// least `BACKUP_MIN_TIME`, else at the next sync).
     pub fn sync(&self, deadline_ms: u64) -> Result<SyncSummary, BarkingError> {
         guard(|| {
             let opts_private = self.allow_private();
+            let deadline = Duration::from_millis(deadline_ms);
+            let started = Instant::now();
             self.with_core_sync(|core| {
                 self.tracking_requests(core, |core| {
                     let expired = core.expire_ephemeral(now())?;
                     let opts = SyncOptions {
-                        deadline: Duration::from_millis(deadline_ms),
+                        deadline,
                         allow_private: opts_private,
                         push: PushConfig::effective(core)?,
                         ..SyncOptions::default()
                     };
                     let report = block_on(barking_net::sync(core, &QuicDialer, opts))?;
                     note_leave_deposits(core, now(), opts_private)?;
+                    queue_after_deposits(core, now());
+                    let left = deadline.saturating_sub(started.elapsed());
+                    if left >= BACKUP_MIN_TIME
+                        && let Err(e) = write_backup_if_due(core, left, opts_private)
+                    {
+                        tracing::warn!("contacts backup not written: {e}");
+                    }
                     Ok(summary(core, report, expired))
                 })
             })
@@ -1067,7 +1181,27 @@ mod tests {
             last_seen,
             invite_count: 1,
             pending_messages,
+            via_rescue: false,
+            held: 0,
         }
+    }
+
+    /// A second rescue copy holds more messages, or turns a request into
+    /// one that came through rescue: the list reloads.
+    #[test]
+    fn rescue_copies_move_a_request() {
+        let before = [stamp(1, 10, 0)];
+        let held = [RequestStamp {
+            held: 2,
+            ..stamp(1, 10, 0)
+        }];
+        let rescued = [RequestStamp {
+            via_rescue: true,
+            ..stamp(1, 10, 0)
+        }];
+        let fp = Fingerprint([1; 32]).to_string();
+        assert_eq!(moved_requests(&before, &held), vec![fp.clone()]);
+        assert_eq!(moved_requests(&before, &rescued), vec![fp]);
     }
 
     /// New, changed, then gone (an expiry, a decision from another

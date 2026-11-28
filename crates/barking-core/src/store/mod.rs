@@ -508,6 +508,12 @@ pub struct MessageDeliveryDetail {
     /// message is known (a retry drops the failed delivery and its steps).
     pub relays: Vec<RelayHop>,
     pub own_copies: OwnCopies,
+    /// When a rescue packet last carried the message (spec §10); `None`
+    /// if none ever did. The rescue packet is no delivery: it is neither in
+    /// `deliveries` nor in `relays`.
+    pub rescue_sent_at: Option<u64>,
+    /// Status of the latest rescue packet carrying the message.
+    pub rescue_state: Option<MessageStatus>,
 }
 
 /// Delivery detail of my current reaction send toward the contact on a
@@ -1963,6 +1969,37 @@ pub trait Queries {
         Ok(())
     }
 
+    /// When `message_id` was last carried by a rescue packet
+    /// (`messages.rescue_sent_at`), and the status of the latest rescue
+    /// packet that carries it: `(None, None)` for a message never rescued.
+    fn rescue_info(&self, message_id: MessageId) -> Result<(Option<u64>, Option<MessageStatus>)> {
+        let sent_at: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT rescue_sent_at FROM messages WHERE message_id = ?1",
+                params![message_id.0.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_err)?
+            .flatten();
+        let status: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT p.status FROM rescue_packets p \
+                 JOIN rescue_packet_messages m ON m.packet_id = p.packet_id \
+                 WHERE m.message_id = ?1 ORDER BY p.sent_at DESC, p.rowid DESC LIMIT 1",
+                params![message_id.0.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_err)?;
+        Ok((
+            sent_at.map(to_u64),
+            status.map(MessageStatus::from_i64).transpose()?,
+        ))
+    }
+
     /// The status of each rescue packet that carries `message_id`.
     fn rescue_packets_for_message(&self, message_id: MessageId) -> Result<Vec<MessageStatus>> {
         let mut stmt = self
@@ -2788,8 +2825,8 @@ pub trait Queries {
     }
 
     /// Sent messages to `contact` with a delivery to the contact, per
-    /// state: `[pending, on_network, received, not_delivered]`.
-    fn delivery_counts(&self, contact_fp: Fingerprint, now: u64) -> Result<[u32; 4]> {
+    /// state: `[pending, on_network, received, not_delivered, rescued]`.
+    fn delivery_counts(&self, contact_fp: Fingerprint, now: u64) -> Result<[u32; 5]> {
         let mut stmt = self
             .conn()
             .prepare(&format!(
@@ -2808,13 +2845,14 @@ pub trait Queries {
             .map_err(map_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_err)?;
-        let mut counts = [0u32; 4];
+        let mut counts = [0u32; 5];
         for (status, n) in rows {
             let slot = match MessageStatus::from_i64(status)? {
                 MessageStatus::Pending => 0,
-                MessageStatus::OnNetwork | MessageStatus::Rescued => 1,
+                MessageStatus::OnNetwork => 1,
                 MessageStatus::Received => 2,
                 MessageStatus::NotDelivered => 3,
+                MessageStatus::Rescued => 4,
             };
             counts[slot] = u32::try_from(n).unwrap_or(u32::MAX);
         }
@@ -2870,6 +2908,7 @@ pub trait Queries {
         };
         let (deliveries, relays, own_copies) =
             deliveries_and_relays(self.conn(), message.message_id)?;
+        let (rescue_sent_at, rescue_state) = self.rescue_info(message.message_id)?;
         Ok(Some(MessageDeliveryDetail {
             row_id,
             contact: message.contact_fp,
@@ -2877,6 +2916,8 @@ pub trait Queries {
             deliveries,
             relays,
             own_copies,
+            rescue_sent_at,
+            rescue_state,
         }))
     }
 

@@ -32,6 +32,9 @@ pub enum DeliveryState {
     Pending,
     /// A node accepted it; no receipt yet.
     OnNetwork,
+    /// A rescue copy carrying it left and no receipt came back (spec §10):
+    /// "Secours envoyé". Never the state of one device's delivery.
+    Rescued,
     /// A receipt is verified.
     Received,
     /// Expired before any deposit, or deposited then lost (verdict).
@@ -118,6 +121,21 @@ pub struct MessageDelivery {
     /// First acceptance first.
     pub relays: Vec<RelayHop>,
     pub own_copies: OwnCopies,
+    /// When a rescue copy last carried the message (Unix seconds), for the
+    /// timeline; `None` if none ever did. The rescue copy is not in
+    /// `devices` nor in `relays`.
+    #[uniffi(default = None)]
+    pub rescue_sent_at: Option<i64>,
+    /// State of that rescue copy: `Pending` while it waits here,
+    /// `OnNetwork` once a node took it, `Received` once answered,
+    /// `NotDelivered` once it expired unanswered.
+    #[uniffi(default = None)]
+    pub rescue_state: Option<DeliveryState>,
+    /// The contact has my invitation (sent or unanswered) and nothing came
+    /// from it: the app reads "Awaiting acceptance" instead of "On the
+    /// network" or "Not delivered" (spec §10).
+    #[uniffi(default = false)]
+    pub awaiting_acceptance: bool,
 }
 
 /// Sent messages to a contact per state (the "Sent" group titles).
@@ -127,6 +145,10 @@ pub struct DeliveryCounts {
     pub on_network: u32,
     pub received: u32,
     pub not_delivered: u32,
+    /// Rescue copy sent, no receipt (`DeliveryState::Rescued`): counted in
+    /// no other state.
+    #[uniffi(default = 0)]
+    pub rescued: u32,
 }
 
 /// One line of a "Sent" group page.
@@ -265,8 +287,8 @@ pub struct DeliveryChange {
 pub(crate) fn state_of(s: MessageStatus) -> DeliveryState {
     match s {
         MessageStatus::Pending => DeliveryState::Pending,
-        // Task 13: dedicated Rescued state
-        MessageStatus::OnNetwork | MessageStatus::Rescued => DeliveryState::OnNetwork,
+        MessageStatus::OnNetwork => DeliveryState::OnNetwork,
+        MessageStatus::Rescued => DeliveryState::Rescued,
         MessageStatus::Received => DeliveryState::Received,
         MessageStatus::NotDelivered => DeliveryState::NotDelivered,
     }
@@ -276,6 +298,7 @@ fn status_of(s: DeliveryState) -> MessageStatus {
     match s {
         DeliveryState::Pending => MessageStatus::Pending,
         DeliveryState::OnNetwork => MessageStatus::OnNetwork,
+        DeliveryState::Rescued => MessageStatus::Rescued,
         DeliveryState::Received => MessageStatus::Received,
         DeliveryState::NotDelivered => MessageStatus::NotDelivered,
     }
@@ -417,7 +440,9 @@ fn parts_of(
 fn detail_of(
     core: &Core,
     d: store::MessageDeliveryDetail,
+    now: u64,
 ) -> Result<MessageDelivery, BarkingError> {
+    let awaiting_acceptance = core.awaiting_acceptance(&d.contact, now)?;
     let p = parts_of(
         core,
         &d.contact,
@@ -432,6 +457,11 @@ fn detail_of(
         devices: p.devices,
         relays: p.relays,
         own_copies: p.own_copies,
+        rescue_sent_at: d
+            .rescue_sent_at
+            .map(|t| i64::try_from(t).unwrap_or(i64::MAX)),
+        rescue_state: d.rescue_state.map(state_of),
+        awaiting_acceptance,
     })
 }
 
@@ -536,8 +566,9 @@ impl Device {
     ) -> Result<Option<MessageDelivery>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
-                core.message_delivery(message_id, now())?
-                    .map(|d| detail_of(core, d))
+                let t = now();
+                core.message_delivery(message_id, t)?
+                    .map(|d| detail_of(core, d, t))
                     .transpose()
             })
         })
@@ -578,13 +609,14 @@ impl Device {
         guard(|| {
             self.with_core_read(|core| {
                 let fp = core.resolve(&contact)?;
-                let [pending, on_network, received, not_delivered] =
+                let [pending, on_network, received, not_delivered, rescued] =
                     core.delivery_counts(&fp, now())?;
                 Ok(DeliveryCounts {
                     pending,
                     on_network,
                     received,
                     not_delivered,
+                    rescued,
                 })
             })
         })
@@ -706,5 +738,23 @@ mod tests {
             barking_core::packet::DEFAULT_TTL_SECS
         );
         assert_eq!(message_lifetime_secs() % 86_400, 0);
+    }
+
+    /// A message whose rescue copy left without an answer has a state of
+    /// its own, both ways (spec §10): the bubble, the sheet and the
+    /// "Sent" group of rescued messages.
+    #[test]
+    fn delivery_state_maps_rescued() {
+        assert_eq!(state_of(MessageStatus::Rescued), DeliveryState::Rescued);
+        assert_eq!(status_of(DeliveryState::Rescued), MessageStatus::Rescued);
+        for s in [
+            MessageStatus::Pending,
+            MessageStatus::OnNetwork,
+            MessageStatus::Rescued,
+            MessageStatus::Received,
+            MessageStatus::NotDelivered,
+        ] {
+            assert_eq!(status_of(state_of(s)), s);
+        }
     }
 }

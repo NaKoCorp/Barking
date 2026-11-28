@@ -6,7 +6,7 @@ use barking_core::identity::root::Fingerprint;
 use barking_core::store::Direction;
 use barking_core::transparency::TransparencyEvent;
 
-use crate::device::{Contact, Device, Message, message_of, now};
+use crate::device::{Contact, Device, Message, contact_of, message_of, now};
 use crate::{BarkingError, guard};
 
 /// Key of the unread marks in the core's state store.
@@ -157,7 +157,7 @@ impl Device {
                         .transpose()?;
                     out.push(ChatSummary {
                         route: last.as_ref().and_then(|m| m.route.clone()),
-                        contact: Contact::from(c),
+                        contact: contact_of(core, c, t)?,
                         last,
                         unread: u32::try_from(unread).unwrap_or(u32::MAX),
                     });

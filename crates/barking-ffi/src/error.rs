@@ -70,6 +70,20 @@ pub enum BarkingError {
         kind: GifErrorKind,
         retry_after_secs: u32,
     },
+    /// Only the device holding the root (the phrase) may do this: sign my
+    /// card, manage the contacts backup. Added last.
+    #[error("not the administrator")]
+    NotAdmin,
+    /// Recovered from the phrase, the contacts backup not read yet
+    /// (`restore_contacts`, or `abandon_restore` to go on without it):
+    /// the backup can be neither turned on nor erased meanwhile. Added last.
+    #[error("restore pending")]
+    RestorePending,
+    /// Nodes served the backup but no copy of it opens with this phrase:
+    /// the restore can be tried again later, or given up
+    /// (`abandon_restore`). Added last.
+    #[error("backup unreadable")]
+    BackupUnreadable,
 }
 
 /// Why a GIF call failed (spec GIF §6.6, §7).
@@ -192,6 +206,8 @@ impl From<CoreError> for BarkingError {
             CoreError::InvalidEmoji => BarkingError::InvalidEmoji,
             CoreError::MessageNotFound => BarkingError::MessageNotFound,
             CoreError::TooSoon { retry_at } => BarkingError::TooSoon { retry_at },
+            CoreError::NotAdmin => BarkingError::NotAdmin,
+            CoreError::RestorePending => BarkingError::RestorePending,
             _ => BarkingError::Internal { detail },
         }
     }
@@ -217,6 +233,26 @@ mod tests {
             BarkingError::Gif {
                 kind: GifErrorKind::NotFound,
                 retry_after_secs: 0
+            }
+        ));
+    }
+
+    /// The backup's refusals keep their own variant (they were `Internal`).
+    #[test]
+    fn backup_errors_keep_their_own_variant() {
+        assert!(matches!(
+            BarkingError::from(CoreError::NotAdmin),
+            BarkingError::NotAdmin
+        ));
+        assert!(matches!(
+            BarkingError::from(CoreError::RestorePending),
+            BarkingError::RestorePending
+        ));
+        // A link step still names its own reason.
+        assert!(matches!(
+            BarkingError::from_link(CoreError::NotAdmin),
+            BarkingError::LinkRefused {
+                reason: LinkReason::NotAdmin
             }
         ));
     }

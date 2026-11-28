@@ -226,7 +226,10 @@ impl HistoryEntry {
             body,
             status: match status {
                 MessageStatus::Pending => WireStatus::Queued,
-                // A rescued message still shows as sent until its rescue is surfaced.
+                // The rescue packets stay on this device (another device
+                // has no rescue state to show): a rescued message travels
+                // as sent, which is what it is to the device that gets it.
+                // A wire variant of its own would change the history format.
                 MessageStatus::OnNetwork | MessageStatus::Rescued => WireStatus::Sent,
                 MessageStatus::Received => WireStatus::Delivered,
                 MessageStatus::NotDelivered => WireStatus::Failed,

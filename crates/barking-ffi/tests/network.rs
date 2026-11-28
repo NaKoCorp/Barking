@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use barking_core::store::{Queries, Store};
 use barking_ffi::{
-    BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, DeviceConfig, Message,
-    NodeOriginKind, PushSettings, Reliability,
+    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, DeviceConfig,
+    Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary, recover_device,
 };
 use barking_node::testing::{
     FakeRelay, TICK, id_of, key, network, network_with, set_clock_offset, stop_all,
@@ -825,4 +825,163 @@ fn origin_checked_against_ipdb() {
     let origin = blocked[0].origin.clone().unwrap();
     assert_eq!((origin.asn, origin.country.as_str()), (64501, "DE"));
     assert_eq!(origin.verdict, OriginVerdictView::NoRecord);
+}
+
+/// `count` nodes of a test network, as `(id, address)` for `add_node`.
+fn seeds_of(nodes: &[barking_node::testing::TestNode]) -> Vec<(String, String)> {
+    nodes
+        .iter()
+        .map(|n| (n.id.to_string(), n.addr.to_string()))
+        .collect()
+}
+
+fn add_seeds(d: &Device, seeds: &[(String, String)]) {
+    for (id, addr) in seeds {
+        d.add_node(id.clone(), addr.clone()).unwrap();
+    }
+}
+
+/// Every test node listens on 127.0.0.1, one /24: the responsibles of a
+/// slot are capped at 2 per address block (`MAX_PER_PREFIX`), so a write
+/// reaches 2 nodes here (`Partial`), and a restore reads 2 (too few
+/// `NotFound` answers for `NoBackup`). The 5 nodes, the 10 read and
+/// `NoBackup` are covered with nodes in distinct blocks in
+/// `barking_net::slots`.
+const LOCAL_RESPONSIBLES: usize = 2;
+
+/// The contacts backup is written to the slot's responsibles as soon as
+/// it is turned on (spec §8.4), then read back by a device recovered from
+/// the phrase whose view is still cold (spec §8.5): the contacts return,
+/// the backup is on again, and a second restore reads nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn backup_is_written_then_restored_on_a_recovered_device() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..5, |_| u64::MAX).await;
+    let seeds = seeds_of(&nodes);
+    let (da, db, dr) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let created = Device::create(config(&da, 1), "alice-phone".into()).unwrap();
+        let alice = created.device;
+        let bob = Device::create(config(&db, 2), "bob-phone".into())
+            .unwrap()
+            .device;
+        alice
+            .add_contact(bob.contact_card("Bob".into()).unwrap(), Some("bob".into()))
+            .unwrap();
+        add_seeds(&alice, &seeds);
+        assert!(alice.sync(30_000).unwrap().network_up);
+        assert!(!alice.backup_status().unwrap().enabled);
+
+        let status = alice.enable_backup(60_000).unwrap();
+        assert!(status.enabled && status.is_admin, "{status:?}");
+        assert_eq!(status.last_error, Some(BackupError::Partial), "{status:?}");
+        assert_eq!(status.nodes.len(), LOCAL_RESPONSIBLES, "{status:?}");
+        assert!(status.last_written.is_some());
+        assert_eq!(status.size_bucket, 16 * 1024);
+        // Written: not due again at the next sync.
+        alice.sync(30_000).unwrap();
+        assert_eq!(
+            alice.backup_status().unwrap().last_written,
+            status.last_written
+        );
+
+        let restored =
+            recover_device(config(&dr, 3), created.recovery_phrase, "new-phone".into()).unwrap();
+        assert!(restored.backup_status().unwrap().restore_pending);
+        add_seeds(&restored, &seeds);
+        assert_eq!(
+            restored.restore_contacts(60_000).unwrap(),
+            RestoreSummary::Found { contacts: 1 }
+        );
+        let contacts = restored.contacts().unwrap();
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(contacts[0].alias.as_deref(), Some("bob"));
+        assert_eq!(contacts[0].fingerprint, bob.fingerprint().unwrap());
+        let after = restored.backup_status().unwrap();
+        assert!(!after.restore_pending && after.enabled, "{after:?}");
+        // Replayed: nothing pending any more, nothing read.
+        assert!(matches!(
+            restored.restore_contacts(10_000),
+            Err(BarkingError::NotFound)
+        ));
+        // The restored device writes the backup again from its own sync.
+        assert!(restored.sync(60_000).unwrap().network_up);
+        let rewritten = restored.backup_status().unwrap();
+        assert_eq!(rewritten.nodes.len(), LOCAL_RESPONSIBLES, "{rewritten:?}");
+        assert!(
+            rewritten.last_written > status.last_written,
+            "{rewritten:?}"
+        );
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// Erasing the backup turns it off and reaches its nodes. A device
+/// recovered afterwards finds nothing on them, but 2 `NotFound` answers
+/// (all this local network gives, see `LOCAL_RESPONSIBLES`) are fewer than
+/// the 3 that `NoBackup` takes: the restore stays pending, nothing written
+/// (ruling R20).
+#[tokio::test(flavor = "multi_thread")]
+async fn erased_backup_is_gone_from_its_nodes() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..5, |_| u64::MAX).await;
+    let seeds = seeds_of(&nodes);
+    let (de, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let created = Device::create(config(&de, 4), "e-phone".into()).unwrap();
+        let erased = created.device;
+        add_seeds(&erased, &seeds);
+        assert!(erased.sync(30_000).unwrap().network_up);
+        let on = erased.enable_backup(60_000).unwrap();
+        assert_eq!(on.nodes.len(), LOCAL_RESPONSIBLES, "{on:?}");
+        assert_eq!(
+            erased.erase_backup(60_000).unwrap(),
+            u32::try_from(LOCAL_RESPONSIBLES).unwrap()
+        );
+        let off = erased.backup_status().unwrap();
+        assert!(!off.enabled && off.nodes.is_empty() && off.last_written.is_none());
+        // Off: the next sync writes nothing.
+        erased.sync(30_000).unwrap();
+        assert_eq!(erased.backup_status().unwrap(), off);
+        let restored =
+            recover_device(config(&dr, 5), created.recovery_phrase, "e2".into()).unwrap();
+        add_seeds(&restored, &seeds);
+        assert_eq!(
+            restored.restore_contacts(60_000).unwrap(),
+            RestoreSummary::Unreachable
+        );
+        assert!(restored.backup_status().unwrap().restore_pending);
+        assert!(restored.contacts().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// No node answers: the restore says so and writes nothing, the guard
+/// stays for a later try, and the user may go on without the backup
+/// (`abandon_restore`).
+#[test]
+fn restore_with_no_node_reachable_is_unreachable() {
+    let (da, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let created = Device::create(config(&da, 1), "a-phone".into()).unwrap();
+    let restored = recover_device(config(&dr, 3), created.recovery_phrase, "a2".into()).unwrap();
+    // A node nobody listens on.
+    restored
+        .add_node(id_of(&key(9)).to_string(), "127.0.0.1:9".into())
+        .unwrap();
+    assert_eq!(
+        restored.restore_contacts(5_000).unwrap(),
+        RestoreSummary::Unreachable
+    );
+    assert!(restored.backup_status().unwrap().restore_pending);
+    restored.abandon_restore().unwrap();
+    let status = restored.backup_status().unwrap();
+    assert!(!status.restore_pending && !status.enabled, "{status:?}");
 }

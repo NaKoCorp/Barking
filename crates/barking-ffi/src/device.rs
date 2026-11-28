@@ -19,6 +19,7 @@ use crate::delivery::{Delivery, DeliveryState, delivery_of, state_of};
 use crate::gif::GifInfo;
 use crate::lock::DbLock;
 use crate::reactions::{Quote, ReactionChip, chips_of, quote_of};
+use crate::requests::{InviteLine, invite_line};
 use crate::{BarkingError, guard};
 
 /// Where the database lives and how to open it.
@@ -66,18 +67,26 @@ pub struct Contact {
     /// `blocked_contacts`.
     #[uniffi(default = false)]
     pub blocked: bool,
+    /// The line under the name (spec §11.1): the invitation I sent, with
+    /// "Accepted" shown for 7 days only.
+    pub invite_line: InviteLine,
 }
 
-impl From<barking_core::ContactSummary> for Contact {
-    fn from(c: barking_core::ContactSummary) -> Self {
-        Contact {
-            fingerprint: c.fingerprint.to_string(),
-            alias: c.alias,
-            display_name: c.display_name,
-            verified: c.verified,
-            blocked: c.blocked,
-        }
-    }
+/// The contact `c` as the lists show it at `now`.
+pub(crate) fn contact_of(
+    core: &Core,
+    c: barking_core::ContactSummary,
+    now: u64,
+) -> Result<Contact, BarkingError> {
+    let state = core.invite_state(&c.fingerprint, now)?;
+    Ok(Contact {
+        fingerprint: c.fingerprint.to_string(),
+        alias: c.alias,
+        display_name: c.display_name,
+        verified: c.verified,
+        blocked: c.blocked,
+        invite_line: invite_line(state, now),
+    })
 }
 
 #[derive(Debug, uniffi::Record)]
@@ -420,12 +429,12 @@ impl Device {
     pub fn contacts(&self) -> Result<Vec<Contact>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
-                Ok(core
-                    .contacts()?
+                let t = now();
+                core.contacts()?
                     .into_iter()
                     .filter(|c| !c.blocked)
-                    .map(Contact::from)
-                    .collect())
+                    .map(|c| contact_of(core, c, t))
+                    .collect()
             })
         })
     }
@@ -434,12 +443,12 @@ impl Device {
     pub fn blocked_contacts(&self) -> Result<Vec<Contact>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
-                Ok(core
-                    .contacts()?
+                let t = now();
+                core.contacts()?
                     .into_iter()
                     .filter(|c| c.blocked)
-                    .map(Contact::from)
-                    .collect())
+                    .map(|c| contact_of(core, c, t))
+                    .collect()
             })
         })
     }

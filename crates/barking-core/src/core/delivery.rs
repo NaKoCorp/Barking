@@ -1347,9 +1347,9 @@ impl Core {
     }
 
     /// Sent messages to `contact` with a delivery to the contact, per
-    /// state: `[pending, on_network, received, not_delivered]`. Expires the
-    /// due packets first.
-    pub fn delivery_counts(&mut self, contact: &Fingerprint, now: u64) -> Result<[u32; 4]> {
+    /// state: `[pending, on_network, received, not_delivered, rescued]`.
+    /// Expires the due packets first.
+    pub fn delivery_counts(&mut self, contact: &Fingerprint, now: u64) -> Result<[u32; 5]> {
         self.expire_due(now)?;
         self.store.delivery_counts(*contact, now)
     }
