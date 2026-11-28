@@ -207,6 +207,13 @@ pub enum TransparencyEvent {
     RescueKeyRefused {
         from: Fingerprint,
     },
+    /// A rescue copy went to the rescue device of `to`, a contact that has
+    /// not acknowledged my messages for two days: my card and `messages` of
+    /// those messages. No content. Added last.
+    RescueSent {
+        to: Fingerprint,
+        messages: u8,
+    },
 }
 
 /// How a pending contact request was closed.
@@ -610,6 +617,11 @@ impl TransparencyEvent {
                 "A rescue key from {from} was refused: the root of its contact card did not \
                  sign it. It was not kept."
             ),
+            Self::RescueSent { to, messages } => format!(
+                "A rescue copy was sent to {to}, who has not acknowledged your messages for two \
+                 days: your contact card and {messages} of those messages, encrypted for the \
+                 rescue key of its contact card. Relays see a first message, like an invitation."
+            ),
         }
     }
 }
@@ -834,6 +846,10 @@ mod tests {
                 remote: true,
             },
             TransparencyEvent::RescueKeyRefused { from: fp(17) },
+            TransparencyEvent::RescueSent {
+                to: fp(18),
+                messages: 2,
+            },
         ]
     }
 

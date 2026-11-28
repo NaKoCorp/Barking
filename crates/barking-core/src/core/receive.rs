@@ -881,10 +881,10 @@ struct Ext<'a> {
 /// be in my current list. A `Reply`, a `Message` or a `Gif` is recorded like
 /// a text, a `Reaction` applied as the contact's (`accept_reaction`);
 /// `SyncReply`, `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`,
-/// `SyncInvite`, `SyncRefused`, `SyncGif` and `SyncGifSettings` go through
-/// the sync path (`accept_sync`). A contact's `RescueKey` is stored if its
-/// root attests it (`rescue::on_rescue_key`) and acked; from one of my devices
-/// it is `R_UNEXPECTED`.
+/// `SyncInvite`, `SyncRefused`, `SyncGif`, `SyncGifSettings` and
+/// `SyncRescue` go through the sync path (`accept_sync`). A contact's
+/// `RescueKey` is stored if its root attests it (`rescue::on_rescue_key`)
+/// and acked; from one of my devices it is `R_UNEXPECTED`.
 /// An unknown kind is acknowledged like a message (the sender stops
 /// resending it) and, per its `unknown` policy, ignored or shown as a
 /// placeholder asking for an update (never for my own devices: they would
@@ -1026,7 +1026,8 @@ fn accept_ext(
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncGif { .. }
-            | ExtContent::SyncGifSettings { .. },
+            | ExtContent::SyncGifSettings { .. }
+            | ExtContent::SyncRescue { .. },
             true,
         ) => {
             return accept_sync(q, limiter, packet, o, env, device, admin, my_fp, now, rng);
@@ -1040,7 +1041,8 @@ fn accept_ext(
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncGif { .. }
-            | ExtContent::SyncGifSettings { .. },
+            | ExtContent::SyncGifSettings { .. }
+            | ExtContent::SyncRescue { .. },
             false,
         ) => sync::R_NOT_MINE,
         _ => R_UNEXPECTED,

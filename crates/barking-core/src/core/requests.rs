@@ -1891,7 +1891,7 @@ impl Core {
     /// My current card: the stored one (`own_card`, kept by the link and
     /// device list changes), otherwise, on an account never linked, the
     /// card signed now under my display name, as `contact_card` gives it.
-    fn current_card(&self) -> Result<ContactCard> {
+    pub(super) fn current_card(&self) -> Result<ContactCard> {
         match sync::own_card(&self.store)? {
             Some(card) => Ok(card),
             None => self.sign_card(&self.display_name()?),

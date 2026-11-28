@@ -25,6 +25,7 @@
 "log.contact_request_resolved" = "Contact request from %1$@ closed: %2$@.";
 "log.gif_consent" = "%2$@ %3$@: GIFs from %1$@.";
 "log.rescue_key_refused" = "Rescue key from %1$@ refused: the root of its contact card did not sign it, so it was not kept.";
+"log.rescue_sent" = "Rescue copy sent to %1$@, who has not acknowledged your messages for two days: your contact card and %2$@ of those messages, encrypted for the rescue key of its contact card. Relays see a first message, like an invitation.";
 "log.admin_transfer_started" = "The root key was sent, encrypted, to your device %1$@. This device keeps it until that device confirms, then erases it.";
 "log.admin_transferred" = "Your device %1$@ is now the administrator. This device erased its copy of the root key.";
 "log.admin_received" = "This device is now the administrator: it received the root key from another of your devices.";
@@ -112,6 +113,7 @@
 "log.title.contact_request_resolved" = "Contact request from %1$@ closed";
 "log.title.gif_consent" = "%2$@: GIFs from %1$@";
 "log.title.rescue_key_refused" = "Rescue key from %1$@ refused";
+"log.title.rescue_sent" = "Rescue copy sent to %1$@";
 "log.title.admin_transfer_started" = "Root key sent to %1$@";
 "log.title.admin_transferred" = "Admin is now %1$@";
 "log.title.admin_received" = "This device is the admin";

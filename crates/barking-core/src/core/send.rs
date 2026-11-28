@@ -42,6 +42,12 @@ pub(super) enum Target {
     OwnDevices,
     /// Only this one of my other devices (admin transfer).
     OwnDevice(DeviceId),
+    /// The rescue device of the contact, from the rescue certificate I hold
+    /// for it (spec §7.4): a fresh Initial in that device's introduction
+    /// mailbox, every time. The session is not kept (no row, no pending
+    /// Initial): the rescue device never answers in it. No certificate:
+    /// nothing is sealed.
+    Rescue(Fingerprint),
 }
 
 /// Dates of a sealing: `now` (wall clock) sets the mailbox day,
@@ -134,15 +140,26 @@ pub(super) fn seal_for(
             }
             (own.list.root.fingerprint(), others)
         }
+        Target::Rescue(fp) => {
+            // Verified against the contact's root when received
+            // (`rescue::on_rescue_key`).
+            let peers = q
+                .contact_rescue(*fp)?
+                .map(|cert| (*cert.device(), Some(cert.bundle.clone())))
+                .into_iter()
+                .collect();
+            (*fp, peers)
+        }
     };
     let day = day_of(now);
     let mut out = Vec::with_capacity(peers.len());
     for (peer, bundle) in peers {
         let peer_id = peer.id();
         let anew = matches!(target, Target::ContactAnew(_));
+        let rescue = matches!(target, Target::Rescue(_));
         // Most recently received session, otherwise most recently created
-        // (none for `ContactAnew`: a new one is opened).
-        let chosen = if anew {
+        // (none for `ContactAnew` and `Rescue`: a new one is opened).
+        let chosen = if anew || rescue {
             None
         } else {
             q.sessions_for(fp, peer_id)?
@@ -220,8 +237,9 @@ pub(super) fn seal_for(
                 continue;
             }
         };
-        // Session opened by this sealing: logged once sealed.
-        if opened_here {
+        // Session opened by this sealing: logged once sealed. A rescue
+        // session is dropped right away: neither logged nor written.
+        if opened_here && !rescue {
             log(
                 q,
                 now,
@@ -234,8 +252,10 @@ pub(super) fn seal_for(
                 },
             )?;
         }
-        row.state = ser_state(&ratchet)?;
-        q.put_session(&row)?;
+        if !rescue {
+            row.state = ser_state(&ratchet)?;
+            q.put_session(&row)?;
+        }
         if anew {
             super::receive::prune_sessions(q, &row)?;
             demote_others(q, &row)?;

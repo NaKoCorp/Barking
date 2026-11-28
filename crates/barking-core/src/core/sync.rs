@@ -3,7 +3,8 @@
 //! contacts (`SyncContact`),
 //! new device list (`SyncDevices`), my deletions (`SyncDelete`), the
 //! ephemeral messages I saw (`SyncSeen`), and the date of my last invite
-//! to a person (`SyncInvite`), and my GIF settings (`SyncGifSettings`).
+//! to a person (`SyncInvite`), my GIF settings (`SyncGifSettings`), and
+//! the last rescue copy to a contact (`SyncRescue`).
 //!
 //! Sending: through the double ratchet sessions with my other devices
 //! (`Target::OwnDevices`), one delivery per packet so that their acks
@@ -442,8 +443,9 @@ pub(super) fn apply(
         Body::Ext { kind, data, .. } => {
             let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
             // Only `SyncReply`, `SyncMessage`, `SyncGif`, `SyncReaction`,
-            // `SyncDelete`, `SyncSeen`, `SyncInvite`, `SyncRefused` and
-            // `SyncGifSettings` are sync contents; any other kind is refused.
+            // `SyncDelete`, `SyncSeen`, `SyncInvite`, `SyncRefused`,
+            // `SyncGifSettings` and `SyncRescue` are sync contents; any other
+            // kind is refused.
             let (to, text, reply_to, ttl_secs, gif) = match ExtContent::decode(*kind, data) {
                 Ok(Some(ExtContent::SyncReply { to, text, reply_to })) => {
                     (to, text, Some(reply_to), None, None)
@@ -523,6 +525,14 @@ pub(super) fn apply(
                     if fp != own.list.root.fingerprint() =>
                 {
                     let applied = super::requests::apply_sync_refused(q, fp, at, now)?;
+                    return Ok(Ok(applied.then_some(SyncKind::Contact)));
+                }
+                Ok(Some(ExtContent::SyncRescue { to, at, unanswered }))
+                    if to != own.list.root.fingerprint() =>
+                {
+                    // Last writer wins on the date: the account sends one
+                    // rescue copy per interval, whichever device sent it.
+                    let applied = super::rescue::apply_sync_rescue(q, to, at, unanswered)?;
                     return Ok(Ok(applied.then_some(SyncKind::Contact)));
                 }
                 _ => return Ok(Err(R_SYNC_REFUSED)),

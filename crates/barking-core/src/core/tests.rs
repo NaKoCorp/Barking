@@ -13495,3 +13495,520 @@ fn receipt_of_one_message_settles_the_whole_rescue_packet() {
     expected.sort_by_key(|c| c.1);
     assert_eq!(changes, expected);
 }
+
+// --- Rescue copies, task 6: sending them.
+
+/// `settled_pair` where Alice holds Bob's rescue certificate; Bob already
+/// acknowledged one of her packets.
+fn rescue_pair() -> Pair {
+    let p = settled_pair();
+    let bob = p.b.fingerprint();
+    p.a.store
+        .put_contact_rescue(bob, &own_cert(&p.b).unwrap(), NOW)
+        .unwrap();
+    assert!(p.a.store.ever_acked(bob).unwrap());
+    p
+}
+
+/// Alice's text `text` to Bob, sent at `at` and deposited at once, never
+/// acknowledged.
+fn deposited_text(p: &mut Pair, text: &str, at: u64) -> Packet {
+    let bob = p.b.fingerprint();
+    let mut sent = p.a.send_text(&bob, text, at, &mut p.rng).unwrap();
+    p.a.record_deposit(sent[0].id, NODE, at).unwrap();
+    sent.remove(0)
+}
+
+/// The rescue packets `c` still holds in its send queue, oldest first.
+fn queued_rescues(c: &Core) -> Vec<Packet> {
+    c.store
+        .conn()
+        .prepare(
+            "SELECT o.bytes FROM outbox o JOIN rescue_packets r ON r.packet_id = o.packet_id \
+             ORDER BY r.sent_at, r.rowid",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|b| Packet::decode(&b.unwrap()).unwrap())
+        .collect()
+}
+
+/// Opens `packet` as the rescue device of `to` would (keys derived from its
+/// root seed), the Initial sent by `from`; nothing of `to` is touched.
+fn open_rescue(to: &Core, from: DeviceId, packet: &Packet) -> Envelope {
+    let seed = to.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().unwrap();
+    let mut keys = crate::identity::RescueKeys::from_seed(&seed).unwrap();
+    let Wire::Initial {
+        ek,
+        sealed_init,
+        msg,
+    } = parse_wire(&packet.payload).unwrap()
+    else {
+        panic!("Initial expected");
+    };
+    let init = crate::envelope::open_initial(&keys.device, &ek, &sealed_init).unwrap();
+    let secrets = crate::handshake::pqxdh::respond(&keys.device, &mut keys.prekeys, &init).unwrap();
+    let mut ratchet = RatchetState::init_responder(&secrets.sk, keys.prekeys.spk());
+    let ad = session_ad(&secrets.ad, &from, &keys.device.public().id());
+    let pt = ratchet.decrypt(&msg, &ad, NOW).unwrap();
+    crate::envelope::decode(&pt).unwrap()
+}
+
+/// The card and messages a rescue envelope carries.
+fn rescued_content(env: &Envelope) -> (ContactCard, Vec<crate::content::RescuedMessage>) {
+    let Body::Ext { kind, data, .. } = &env.body else {
+        panic!("Ext expected, got {:?}", env.body);
+    };
+    match ExtContent::decode(*kind, data).unwrap() {
+        Some(ExtContent::Rescue { card, messages }) => (*card, messages),
+        other => panic!("Rescue expected, got {other:?}"),
+    }
+}
+
+/// The messages carried by the last rescue packet `a` queued for `b`.
+fn last_rescue_messages(a: &Core, b: &Core) -> Vec<crate::content::RescuedMessage> {
+    let packet = queued_rescues(a).pop().expect("a rescue packet");
+    rescued_content(&open_rescue(b, this_device(a), &packet)).1
+}
+
+fn rescue_sent_at(c: &Core, message: MessageId) -> Option<i64> {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT rescue_sent_at FROM messages WHERE message_id = ?1",
+            [message.0.as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn rescue_sent_after_48h_without_ack() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let mid = message_id_of(&p.a, &bob, "lost");
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    p.a.take_delivery_changes();
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(rescue_sent_at(&p.a, mid), Some(i(at)));
+    assert_eq!(
+        p.a.take_delivery_changes(),
+        vec![(bob, row_of(&p.a, &bob, "lost"))]
+    );
+    // A genuine Initial in the rescue device's introduction mailbox, tier L,
+    // expiring like any message.
+    let cert = p.a.store.contact_rescue(bob).unwrap().unwrap();
+    let packets = queued_rescues(&p.a);
+    assert_eq!(packets.len(), 1);
+    let packet = &packets[0];
+    assert_eq!(packet.mailbox, intro_mailbox(cert.device(), day_of(at)));
+    assert_eq!(packet.kind, Kind::Message);
+    assert_eq!(packet.tier, Tier::L);
+    assert_eq!(packet.expires_at, crate::envelope::sealed_expiry(at));
+    // Only Bob's rescue device opens it: my card and the message.
+    let env = open_rescue(&p.b, this_device(&p.a), packet);
+    let (card, messages) = rescued_content(&env);
+    assert_eq!(card.fingerprint(), p.a.fingerprint());
+    assert_eq!(
+        messages,
+        vec![crate::content::RescuedMessage {
+            id: mid,
+            sent_at: NOW,
+            body: crate::content::RescuedBody::Text("lost".into()),
+        }]
+    );
+    // Its own row, no delivery, no session kept with the rescue device.
+    assert_eq!(
+        p.a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::Pending]
+    );
+    assert_eq!(
+        count_table(
+            &p.a,
+            &format!(
+                "deliveries WHERE packet_id = x'{}'",
+                packet
+                    .id
+                    .0
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
+        ),
+        0
+    );
+    assert!(
+        p.a.store
+            .sessions_for(bob, cert.device().id())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((at, 1)));
+    assert_eq!(
+        count_events(&p.a, |e| matches!(
+            e,
+            TransparencyEvent::RescueSent { to, messages: 1 } if *to == bob
+        )),
+        1
+    );
+    // Nothing more within the interval.
+    assert_eq!(p.a.send_rescues(at + 60, &mut p.rng).unwrap(), 0);
+}
+
+#[test]
+fn no_rescue_before_48h() {
+    let mut p = rescue_pair();
+    deposited_text(&mut p, "lost", NOW);
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS - 1, &mut p.rng)
+            .unwrap(),
+        0
+    );
+    assert!(queued_rescues(&p.a).is_empty());
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn no_rescue_for_undeposited_message() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    p.a.send_text(&bob, "never left", NOW, &mut p.rng).unwrap();
+    for at in [NOW + RESCUE_AFTER_SECS + 1, NOW + 8 * 86_400] {
+        p.a.expire_due(at).unwrap();
+        assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 0);
+    }
+    assert!(queued_rescues(&p.a).is_empty());
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), None);
+}
+
+#[test]
+fn deposited_then_expired_message_stays_eligible_for_second_copy() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let sent = deposited_text(&mut p, "lost", NOW);
+    let mid = message_id_of(&p.a, &bob, "lost");
+    // Day 2: the first copy.
+    let first = NOW + RESCUE_AFTER_SECS;
+    assert_eq!(p.a.send_rescues(first, &mut p.rng).unwrap(), 1);
+    // Day 7: the message packet is confirmed lost on the network.
+    let expires = u64::from(sent.expires_at);
+    assert!(p.a.confirm_expired(sent.id, expires + 1).unwrap());
+    // Day 9: the first copy expired undeposited (just past its 7 days), the
+    // message failed; it still goes in the second copy.
+    let second = first + RESCUE_INTERVAL_SECS + 1;
+    p.a.expire_due(second).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
+    assert_eq!(p.a.send_rescues(second, &mut p.rng).unwrap(), 1);
+    let messages = last_rescue_messages(&p.a, &p.b);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, mid);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(rescue_sent_at(&p.a, mid), Some(i(second)));
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((second, 2)));
+}
+
+#[test]
+fn no_rescue_without_ever_acked() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    p.a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 0", [])
+        .unwrap();
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 0);
+    p.a.store.set_ever_acked(bob).unwrap();
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+}
+
+#[test]
+fn no_rescue_without_cert() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 0);
+    assert!(queued_rescues(&p.a).is_empty());
+    p.a.store
+        .put_contact_rescue(bob, &own_cert(&p.b).unwrap(), NOW)
+        .unwrap();
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+}
+
+#[test]
+fn one_rescue_per_7_days_across_my_devices() {
+    let (_dir, mut a, mut tablet, mut rng) = linked();
+    let (_db, b) = party("b", 2);
+    let bob = b.fingerprint();
+    a.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), NOW, &mut rng)
+        .unwrap();
+    deliver_all_at(&mut a, &mut tablet, NOW, &mut rng);
+    assert!(tablet.resolve("bob").is_ok());
+    // Both devices hold Bob's certificate, he answered both, and each has
+    // a message to him deposited and never acknowledged.
+    for (c, text) in [(&mut a, "from a"), (&mut tablet, "from tablet")] {
+        c.store
+            .put_contact_rescue(bob, &own_cert(&b).unwrap(), NOW)
+            .unwrap();
+        c.store.set_ever_acked(bob).unwrap();
+        let sent = c.send_text(&bob, text, NOW, &mut rng).unwrap();
+        c.record_deposit(sent[0].id, NODE, NOW).unwrap();
+    }
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    // The tablet alone would send one.
+    assert_eq!(rescue::rescue_due(&tablet.store, bob, at).unwrap(), Some(0));
+    assert_eq!(a.send_rescues(at, &mut rng).unwrap(), 1);
+    // The copy is shared: the tablet learns it and sends nothing.
+    deliver_all_at(&mut a, &mut tablet, at, &mut rng);
+    assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((at, 1)));
+    assert_eq!(tablet.send_rescues(at + 60, &mut rng).unwrap(), 0);
+    assert!(queued_rescues(&tablet).is_empty());
+    // A week later, the tablet's turn counts the copy A sent.
+    let next = at + RESCUE_INTERVAL_SECS;
+    assert_eq!(tablet.send_rescues(next, &mut rng).unwrap(), 1);
+    assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
+    // An older copy arriving late changes nothing.
+    assert!(!rescue::apply_sync_rescue(&tablet.store, bob, at, 1).unwrap());
+    assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
+}
+
+#[test]
+fn rescue_stops_after_two_unanswered_and_resumes_after_ack() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let t1 = NOW + RESCUE_AFTER_SECS;
+    let t2 = t1 + RESCUE_INTERVAL_SECS;
+    let t3 = t2 + RESCUE_INTERVAL_SECS;
+    assert_eq!(p.a.send_rescues(t1, &mut p.rng).unwrap(), 1);
+    assert_eq!(p.a.send_rescues(t2, &mut p.rng).unwrap(), 1);
+    // Two copies unanswered: no third.
+    assert_eq!(p.a.send_rescues(t3, &mut p.rng).unwrap(), 0);
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t2, 2)));
+    // Bob acknowledges another message: the count goes back to 0, and the
+    // message he never got is rescued again.
+    let ping = p.a.send_text(&bob, "ping", t3, &mut p.rng).unwrap();
+    let ack = ack_at(&mut p.b, &ping[0], t3, &mut p.rng).unwrap();
+    p.a.receive(&ack.encode(), "t", t3, &mut p.rng).unwrap();
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t2, 0)));
+    assert_eq!(p.a.send_rescues(t3 + 1, &mut p.rng).unwrap(), 1);
+    let messages = last_rescue_messages(&p.a, &p.b);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, message_id_of(&p.a, &bob, "lost"));
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t3 + 1, 1)));
+}
+
+#[test]
+fn rescue_never_carries_ephemeral_gif_or_reaction() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let deposit = |p: &mut Pair, packets: Vec<Packet>, at: u64| {
+        for packet in packets {
+            p.a.record_deposit(packet.id, NODE, at).unwrap();
+        }
+    };
+    // A reaction alone never triggers a copy: it is no message.
+    let y = row_of(&p.a, &bob, "y");
+    let reaction =
+        p.a.set_reactions(y, &emo(&["👍"]), NOW, &mut p.rng)
+            .unwrap();
+    deposit(&mut p, reaction, NOW);
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS + 1, &mut p.rng)
+            .unwrap(),
+        0
+    );
+    let ephemeral =
+        p.a.send_message(
+            &bob,
+            "vanishing",
+            None,
+            Some(crate::content::MIN_TTL_SECS),
+            NOW + 1,
+            &mut p.rng,
+        )
+        .unwrap();
+    deposit(&mut p, ephemeral, NOW + 1);
+    let gif =
+        p.a.send_gif(&bob, hello_gif(), None, None, NOW + 2, 0, &mut p.rng)
+            .unwrap();
+    deposit(&mut p, gif, NOW + 2);
+    let plain = p.a.send_text(&bob, "plain", NOW + 3, &mut p.rng).unwrap();
+    deposit(&mut p, plain, NOW + 3);
+    let reply =
+        p.a.send_message(&bob, "answer", Some(y), None, NOW + 4, &mut p.rng)
+            .unwrap();
+    deposit(&mut p, reply, NOW + 4);
+    let at = NOW + 4 + RESCUE_AFTER_SECS;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let messages = last_rescue_messages(&p.a, &p.b);
+    let bodies: Vec<_> = messages.iter().map(|m| m.body.clone()).collect();
+    let reply_ref =
+        p.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == "answer")
+            .unwrap()
+            .reply_ref
+            .unwrap();
+    assert_eq!(
+        bodies,
+        vec![
+            crate::content::RescuedBody::Text("plain".into()),
+            crate::content::RescuedBody::Reply {
+                text: "answer".into(),
+                reply_to: reply_ref,
+            },
+        ]
+    );
+    // The ephemeral message and the GIF are not rescued.
+    for row in p.a.messages_with(&bob, NOW).unwrap() {
+        if row.ttl_secs.is_some() || row.gif.is_some() {
+            assert!(
+                p.a.store
+                    .rescue_packets_for_message(row.message_id)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(rescue_sent_at(&p.a, row.message_id), None);
+        }
+    }
+}
+
+#[test]
+fn rescue_for_an_ephemeral_alone_carries_the_card_only() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let sent =
+        p.a.send_message(
+            &bob,
+            "vanishing",
+            None,
+            Some(crate::content::MIN_TTL_SECS),
+            NOW,
+            &mut p.rng,
+        )
+        .unwrap();
+    p.a.record_deposit(sent[0].id, NODE, NOW).unwrap();
+    // A message without a receipt is due a copy whatever it is: the card
+    // goes alone, so Bob can still invite Alice back.
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
+            .unwrap(),
+        1
+    );
+    let packet = queued_rescues(&p.a).pop().unwrap();
+    let (card, messages) = rescued_content(&open_rescue(&p.b, this_device(&p.a), &packet));
+    assert_eq!(card.fingerprint(), p.a.fingerprint());
+    assert!(messages.is_empty());
+    assert_eq!(
+        count_events(&p.a, |e| matches!(
+            e,
+            TransparencyEvent::RescueSent { messages: 0, .. }
+        )),
+        1
+    );
+}
+
+#[test]
+fn rescue_degrades_to_fit_tier_l() {
+    let texts: Vec<String> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|c| c.repeat(crate::envelope::MAX_TEXT_LEN))
+        .collect();
+    let rescue_of_four = |big_card: bool| {
+        let mut p = rescue_pair();
+        let bob = p.b.fingerprint();
+        if big_card {
+            let card = max_card(crate::identity::device_list::MAX_DEVICES, &mut p.rng);
+            p.a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+        }
+        let mut ids = Vec::new();
+        for (n, text) in texts.iter().enumerate() {
+            deposited_text(&mut p, text, NOW + n as u64);
+            ids.push(message_id_of(&p.a, &bob, text));
+        }
+        assert_eq!(
+            p.a.send_rescues(NOW + 3 + RESCUE_AFTER_SECS, &mut p.rng)
+                .unwrap(),
+            1
+        );
+        let packet = queued_rescues(&p.a).pop().unwrap();
+        assert_eq!(packet.tier, Tier::L);
+        let (card, messages) = rescued_content(&open_rescue(&p.b, this_device(&p.a), &packet));
+        if big_card {
+            assert_eq!(
+                card.devices.certs.len(),
+                crate::identity::device_list::MAX_DEVICES
+            );
+        }
+        // The oldest first; only those carried are rescued.
+        let carried: Vec<MessageId> = messages.iter().map(|m| m.id).collect();
+        assert_eq!(carried, ids[..carried.len()]);
+        for (n, id) in ids.iter().enumerate() {
+            let expected = if n < carried.len() {
+                MessageStatus::Rescued
+            } else {
+                MessageStatus::OnNetwork
+            };
+            assert_eq!(status_of(&p.a, &bob, &texts[n]), expected, "message {n}");
+            assert_eq!(rescue_sent_at(&p.a, *id).is_some(), n < carried.len());
+        }
+        carried.len()
+    };
+    // My usual card leaves room for three of them; the largest card, for
+    // fewer still.
+    let usual = rescue_of_four(false);
+    assert_eq!(usual, 3);
+    assert!(rescue_of_four(true) < usual);
+}
+
+#[test]
+fn rescue_packet_is_tier_l_and_initial_shaped() {
+    let (mut p, _dc, carol) = with_carol();
+    let bob = p.b.fingerprint();
+    let invite =
+        p.a.invite(&carol.fingerprint(), NOW, &mut p.rng)
+            .unwrap()
+            .remove(0);
+    p.a.store
+        .put_contact_rescue(bob, &own_cert(&p.b).unwrap(), NOW)
+        .unwrap();
+    p.a.store.set_ever_acked(bob).unwrap();
+    deposited_text(&mut p, "lost", NOW);
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
+            .unwrap(),
+        1
+    );
+    let rescue = queued_rescues(&p.a).pop().unwrap();
+    // What a node reads is the same as for an invitation: kind, hops,
+    // tier, payload size, wire variant; the expiry differs only by date.
+    assert_eq!(rescue.kind, invite.kind);
+    assert_eq!(rescue.hops, invite.hops);
+    assert_eq!(rescue.tier, invite.tier);
+    assert_eq!(rescue.tier, Tier::L);
+    assert_eq!(rescue.encode().len(), invite.encode().len());
+    assert_eq!(rescue.payload.len(), invite.payload.len());
+    assert_eq!(rescue.payload[0], invite.payload[0]);
+    assert!(matches!(
+        parse_wire(&rescue.payload).unwrap(),
+        Wire::Initial { .. }
+    ));
+    assert!(matches!(
+        parse_wire(&invite.payload).unwrap(),
+        Wire::Initial { .. }
+    ));
+    assert_eq!(
+        u64::from(rescue.expires_at) - u64::from(invite.expires_at),
+        RESCUE_AFTER_SECS
+    );
+}
