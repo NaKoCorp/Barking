@@ -103,6 +103,14 @@ pub const BACKUP_OWNER: &[u8] = b"barking/v1/backup-owner";
 /// Derivation of the backup slot identifier.
 pub const BACKUP_SLOT: &[u8] = b"barking backup slot";
 
+/// Associated data of the sealed backup block, followed by the slot and the
+/// seq (little-endian): a block served under another slot or seq does not open.
+pub const BACKUP_BLOB: &[u8] = b"barking/v1/backup-blob";
+
+/// BLAKE3 context deriving, from the backup key, the key of the nonce of the
+/// sealed block (a keyed hash of its associated data and plaintext).
+pub const BACKUP_NONCE: &str = "barking/v1/backup-nonce";
+
 /// Signature domain of a slot deposit (shared with `barking-proto`).
 pub const SLOT_PUT: &[u8] = b"barking/v1/slot-put";
 

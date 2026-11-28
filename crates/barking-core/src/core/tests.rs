@@ -15200,3 +15200,605 @@ fn resend_takes_the_oldest_fifty() {
     let oldest: Vec<String> = (0..count - 1).map(|k| format!("m{k}")).collect();
     assert_eq!(resent, oldest);
 }
+
+// --- Contacts backup (spec §8).
+
+use backup::{
+    BACKUP_MIN_INTERVAL_SECS, BACKUP_REFRESH_SECS, BackupError, RestoreLookup, SlotCandidate,
+    SlotWrite,
+};
+
+/// What a node that holds every part of `w` serves back.
+fn candidate(w: &SlotWrite) -> SlotCandidate {
+    SlotCandidate {
+        seq: w.seq,
+        parts: w.parts.iter().map(|(_, _, data, _)| data.clone()).collect(),
+    }
+}
+
+/// Five node names, as the network layer reports them.
+fn five_nodes() -> Vec<String> {
+    (0..5).map(|i| format!("node{i}")).collect()
+}
+
+/// `c`'s due write at `now`, recorded as stored on five nodes.
+fn write_backup(c: &mut Core, now: u64, rng: &mut StdRng) -> SlotWrite {
+    let w = c.backup_due(now).unwrap().expect("a backup is due");
+    c.record_backup_written(w.seq, five_nodes(), w.size_bucket, now, rng)
+        .unwrap();
+    w
+}
+
+/// Alice (admin, phrase kept) with Bob (alias "bob", verified, with his
+/// rescue certificate), Carol (a contact she blocked) and Dave (a contact
+/// she removed).
+struct BackupWorld {
+    dir: TempDir,
+    a: Core,
+    phrase: String,
+    bob: Core,
+    carol: Core,
+    dave: Core,
+    rng: StdRng,
+}
+
+fn backup_world() -> BackupWorld {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(91);
+    let (mut a, phrase) =
+        Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+    let mut others = Vec::new();
+    for (name, key) in [("bob", 2u8), ("carol", 3), ("dave", 4)] {
+        let (c, _) = Core::create(&dir.path().join(name), &[key; 32], name, NOW, &mut rng).unwrap();
+        a.add_contact(&c.contact_card(name).unwrap(), Some(name), NOW, &mut rng)
+            .unwrap();
+        others.push(c);
+    }
+    let dave = others.pop().unwrap();
+    let carol = others.pop().unwrap();
+    let bob = others.pop().unwrap();
+    a.mark_verified(&bob.fingerprint(), NOW, &mut rng).unwrap();
+    a.store
+        .put_contact_rescue(bob.fingerprint(), &own_cert(&bob).unwrap(), NOW)
+        .unwrap();
+    a.block_contact(&carol.fingerprint(), NOW, &mut rng)
+        .unwrap();
+    a.remove_contact(&dave.fingerprint(), NOW, &mut rng)
+        .unwrap();
+    BackupWorld {
+        dir,
+        a,
+        phrase: phrase.as_str().to_owned(),
+        bob,
+        carol,
+        dave,
+        rng,
+    }
+}
+
+impl BackupWorld {
+    /// Alice recovered from her phrase on a new device at `at`.
+    fn recover_alice(&mut self, name: &str, at: u64) -> Core {
+        Core::recover(
+            &self.dir.path().join(name),
+            &[9; 32],
+            &self.phrase,
+            name,
+            at,
+            &mut self.rng,
+        )
+        .unwrap()
+    }
+}
+
+fn restore_rows(c: &Core) -> Vec<(Fingerprint, u64)> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT fp, due_at FROM restore_invites ORDER BY due_at, fp")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))
+        .unwrap()
+        .map(|r| {
+            let (fp, at) = r.unwrap();
+            (
+                Fingerprint(fp.try_into().unwrap()),
+                u64::try_from(at).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn backup_round_trip_restores_contacts_blocked_removed_and_certs() {
+    let mut w = backup_world();
+    let (bob, carol, dave) = (
+        w.bob.fingerprint(),
+        w.carol.fingerprint(),
+        w.dave.fingerprint(),
+    );
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW + 1, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!((out.contacts, out.skipped_removed), (2, 1));
+    // Bob: card, alias, verified mark and rescue certificate.
+    let row = r.store.get_contact(bob).unwrap().unwrap();
+    assert_eq!(row.alias, "bob");
+    assert!(row.verified);
+    assert_eq!(row.card, w.a.store.get_contact(bob).unwrap().unwrap().card);
+    assert_eq!(
+        r.store.contact_rescue(bob).unwrap(),
+        Some(own_cert(&w.bob).unwrap())
+    );
+    // Carol: a contact again, still blocked.
+    assert!(r.store.get_contact(carol).unwrap().is_some());
+    assert!(r.store.block_state(carol).unwrap().blocked);
+    // Dave: not a contact, his removal trace kept.
+    assert!(r.store.get_contact(dave).unwrap().is_none());
+    assert!(r.store.contact_clock(dave).unwrap().unwrap().removed);
+    // The backup is back on, written from this device from now on.
+    let status = r.backup_status().unwrap();
+    assert!(status.enabled && status.is_admin && !status.restore_pending);
+    let next = r
+        .backup_due(at)
+        .unwrap()
+        .expect("due on the restored device");
+    assert!(next.seq > written.seq);
+    assert_eq!(r.backup_slot(), w.a.backup_slot());
+    // Only Bob is invited: Carol is blocked, Dave removed.
+    assert_eq!(restore_rows(&r), vec![(bob, at)]);
+}
+
+#[test]
+fn backup_padded_to_bucket() {
+    let mut w = backup_world();
+    // Three contacts (Carol blocked, Dave removed: one trace).
+    let (_de, eve) = party("eve", 6);
+    w.a.add_contact(&eve.contact_card("Eve").unwrap(), None, NOW, &mut w.rng)
+        .unwrap();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let due = w.a.backup_due(NOW).unwrap().unwrap();
+    assert_eq!(due.size_bucket, 16 * 1024);
+    let total: usize = due.parts.iter().map(|(_, _, d, _)| d.len()).sum();
+    assert_eq!(total, 16 * 1024);
+    // One part: 16 KiB fits in a slot part.
+    assert_eq!(due.parts.len(), 1);
+    assert_eq!((due.parts[0].0, due.parts[0].1), (0, 1));
+    assert_eq!(backup::bucket_for(16 * 1024).unwrap(), 16 * 1024);
+    assert_eq!(backup::bucket_for(16 * 1024 + 1).unwrap(), 64 * 1024);
+    assert_eq!(backup::bucket_for(1 << 20).unwrap(), 1 << 20);
+    assert_eq!(backup::bucket_for((1 << 20) + 1), Err(CoreError::TooLarge));
+}
+
+#[test]
+fn backup_not_due_on_linked_device() {
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    write_backup(&mut a, NOW + 1, &mut rng);
+    deliver_all(&mut a, &mut t, &mut rng);
+    // The tablet never has the backup keys: nothing due, nothing to enable,
+    // no slot to read. It shows what the admin told it.
+    assert_eq!(t.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    assert_eq!(t.enable_backup(NOW, &mut rng), Err(CoreError::NotAdmin));
+    assert_eq!(t.backup_slot(), None);
+    let status = t.backup_status().unwrap();
+    assert!(status.enabled && !status.is_admin);
+    assert_eq!(status.last_written, Some(NOW + 1));
+    assert_eq!(status.nodes, five_nodes());
+    assert_eq!(status.size_bucket, 16 * 1024);
+    assert_eq!(status.last_error, None);
+    // A contact added on the tablet reaches the admin: its backup is due
+    // again once the hour has passed.
+    let (_db, bob) = party("bob", 5);
+    t.add_contact(&bob.contact_card("Bob").unwrap(), None, NOW + 2, &mut rng)
+        .unwrap();
+    assert_eq!(
+        a.backup_due(NOW + 1 + BACKUP_MIN_INTERVAL_SECS).unwrap(),
+        None
+    );
+    deliver_all(&mut t, &mut a, &mut rng);
+    assert!(a.store.get_contact(bob.fingerprint()).unwrap().is_some());
+    assert!(
+        a.backup_due(NOW + 1 + BACKUP_MIN_INTERVAL_SECS)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn backup_due_after_change_but_at_most_hourly() {
+    let mut w = backup_world();
+    // Off by default.
+    assert_eq!(w.a.backup_due(NOW).unwrap(), None);
+    assert!(!w.a.backup_status().unwrap().enabled);
+    // Turned on: written at once.
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let first = write_backup(&mut w.a, NOW, &mut w.rng);
+    assert_eq!(first.seq, NOW);
+    assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
+    // A change: due again, but not within the hour.
+    w.a.set_alias(&w.bob.fingerprint(), "bobby", NOW + 10, &mut w.rng)
+        .unwrap();
+    assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
+    let later = NOW + BACKUP_MIN_INTERVAL_SECS;
+    let second = w.a.backup_due(later).unwrap().expect("due after an hour");
+    assert_eq!(second.seq, later);
+    w.a.record_backup_written(
+        second.seq,
+        five_nodes(),
+        second.size_bucket,
+        later,
+        &mut w.rng,
+    )
+    .unwrap();
+    assert_eq!(
+        w.a.backup_due(later + BACKUP_MIN_INTERVAL_SECS).unwrap(),
+        None
+    );
+    // Every kind of change counts: a block, a verification, a removal, a
+    // received certificate.
+    let carol = w.carol.fingerprint();
+    let bob = w.bob.fingerprint();
+    let mut t = later;
+    for case in 0..3 {
+        t += BACKUP_MIN_INTERVAL_SECS;
+        match case {
+            0 => w.a.unblock_contact(&carol, t, &mut w.rng).unwrap(),
+            1 => w.a.unmark_verified(&bob, t, &mut w.rng).unwrap(),
+            _ => w.a.remove_contact(&bob, t, &mut w.rng).unwrap(),
+        }
+        let due = w.a.backup_due(t).unwrap().expect("a change makes it due");
+        w.a.record_backup_written(due.seq, five_nodes(), due.size_bucket, t, &mut w.rng)
+            .unwrap();
+        assert_eq!(w.a.backup_due(t + BACKUP_MIN_INTERVAL_SECS).unwrap(), None);
+    }
+    t += BACKUP_MIN_INTERVAL_SECS;
+    let carol_cert = own_cert(&w.carol).unwrap();
+    {
+        let Core { store, .. } = &mut w.a;
+        store
+            .transaction(|tx| rescue::on_rescue_key(tx, carol, carol_cert.clone(), t))
+            .unwrap();
+    }
+    assert!(w.a.backup_due(t).unwrap().is_some());
+}
+
+#[test]
+fn backup_refreshed_after_30_days() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    assert_eq!(w.a.backup_due(NOW + BACKUP_REFRESH_SECS - 1).unwrap(), None);
+    let due = w.a.backup_due(NOW + BACKUP_REFRESH_SECS).unwrap().unwrap();
+    assert_eq!(due.seq, NOW + BACKUP_REFRESH_SECS);
+    // A failure leaves it due, and never reuses the seq it handed out.
+    w.a.record_backup_failed(BackupError::Unreachable, NOW + BACKUP_REFRESH_SECS)
+        .unwrap();
+    assert_eq!(
+        w.a.backup_status().unwrap().last_error,
+        Some(BackupError::Unreachable)
+    );
+    let retry = w.a.backup_due(NOW + BACKUP_REFRESH_SECS).unwrap().unwrap();
+    assert!(retry.seq > due.seq);
+    // Stored on two nodes out of five: written, but partial.
+    w.a.record_backup_written(
+        retry.seq,
+        vec!["n1".into(), "n2".into()],
+        retry.size_bucket,
+        NOW + BACKUP_REFRESH_SECS,
+        &mut w.rng,
+    )
+    .unwrap();
+    let status = w.a.backup_status().unwrap();
+    assert_eq!(status.last_error, Some(BackupError::Partial));
+    assert_eq!(status.last_written, Some(NOW + BACKUP_REFRESH_SECS));
+    assert!(
+        w.a.transparency_log(100)
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(
+                e,
+                TransparencyEvent::BackupWritten {
+                    size_bucket: 16_384,
+                    nodes: 2
+                }
+            ))
+    );
+}
+
+#[test]
+fn restore_picks_highest_valid_seq() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let old = write_backup(&mut w.a, NOW, &mut w.rng);
+    let (_de, eve) = party("eve", 6);
+    let later = NOW + BACKUP_MIN_INTERVAL_SECS;
+    w.a.add_contact(&eve.contact_card("Eve").unwrap(), None, later, &mut w.rng)
+        .unwrap();
+    let new = write_backup(&mut w.a, later, &mut w.rng);
+    assert!(new.seq > old.seq);
+    // The older block served under a higher seq (it would bring back what
+    // changed since), a higher seq whose bytes were tampered with, the
+    // newer parts served under the older seq, an empty answer: all skipped.
+    let mut replayed = candidate(&old);
+    replayed.seq = new.seq + 10;
+    let mut relabelled = candidate(&new);
+    relabelled.seq = old.seq;
+    let mut flipped = candidate(&new);
+    flipped.parts[0][100] ^= 1;
+    flipped.seq = new.seq + 7;
+    let empty = SlotCandidate {
+        seq: new.seq + 20,
+        parts: Vec::new(),
+    };
+    let mut r = w.recover_alice("r", later + 10);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![
+                candidate(&old),
+                replayed,
+                relabelled,
+                flipped,
+                empty,
+                candidate(&new),
+            ]),
+            later + 10,
+            &mut w.rng,
+        )
+        .unwrap();
+    // The newer backup, with Eve.
+    assert_eq!(out.contacts, 3);
+    assert!(r.store.get_contact(eve.fingerprint()).unwrap().is_some());
+    let next = r.backup_due(later + 10).unwrap().unwrap();
+    assert!(next.seq > new.seq);
+}
+
+#[test]
+fn restore_rejects_missing_or_mixed_parts() {
+    let mut w = backup_world();
+    // Enough contacts for more than one part: a 64 KiB block.
+    for k in 0..12u8 {
+        let (_d, c) = party("x", 20 + k);
+        w.a.add_contact(&c.contact_card("X").unwrap(), None, NOW, &mut w.rng)
+            .unwrap();
+    }
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let old = write_backup(&mut w.a, NOW, &mut w.rng);
+    assert!(old.parts.len() > 1, "{}", old.parts.len());
+    let later = NOW + BACKUP_MIN_INTERVAL_SECS;
+    w.a.set_alias(&w.bob.fingerprint(), "bobby", later, &mut w.rng)
+        .unwrap();
+    let new = write_backup(&mut w.a, later, &mut w.rng);
+    assert_eq!(new.parts.len(), old.parts.len());
+    let mut missing = candidate(&new);
+    missing.parts.pop();
+    let mut mixed = candidate(&new);
+    mixed.parts[0] = old.parts[0].2.clone();
+    let mut r = w.recover_alice("r", later + 10);
+    let refused = r.finish_restore(
+        RestoreLookup::Found(vec![missing, mixed]),
+        later + 10,
+        &mut w.rng,
+    );
+    assert!(refused.is_err());
+    // Nothing usable: the guard stays, and a retry can still succeed.
+    assert!(r.backup_status().unwrap().restore_pending);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&old)]),
+            later + 20,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.contacts, 2 + 12);
+}
+
+#[test]
+fn restore_does_not_invite_removed_contacts() {
+    let mut w = backup_world();
+    let dave = w.dave.fingerprint();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.skipped_removed, 1);
+    assert!(restore_rows(&r).iter().all(|(fp, _)| *fp != dave));
+    assert_eq!(r.send_restore_invites(at + 1_000, &mut w.rng).unwrap(), 1);
+    // Nothing sealed for Dave's device.
+    let dave_device = w.dave.device.public().id();
+    let to_dave: i64 = r
+        .store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM deliveries WHERE device = ?1",
+            [dave_device.0.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(to_dave, 0);
+    // Not a contact, and a rescue copy from him is still dropped.
+    assert!(r.store.get_contact(dave).unwrap().is_none());
+    let w_dave = &w.dave;
+    let outcome = on_rescue_from(&mut r, w_dave, vec![rescued_text(1)], at, at, &mut w.rng);
+    assert_eq!(
+        outcome,
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Removed)
+    );
+}
+
+#[test]
+fn restore_invites_are_staggered() {
+    let mut w = backup_world();
+    let (_de, eve) = party("eve", 6);
+    let (_df, fay) = party("fay", 7);
+    for c in [&eve, &fay] {
+        w.a.add_contact(&c.contact_card("X").unwrap(), None, NOW, &mut w.rng)
+            .unwrap();
+    }
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    r.finish_restore(
+        RestoreLookup::Found(vec![candidate(&written)]),
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Bob, Eve and Fay (Carol is blocked), a minute apart.
+    let rows = restore_rows(&r);
+    let due: Vec<u64> = rows.iter().map(|(_, d)| *d).collect();
+    assert_eq!(due, vec![at, at + 60, at + 120]);
+    let contents = |r: &mut Core, now: u64| -> Vec<Packet> {
+        queued_contents(r, now)
+            .iter()
+            .map(|b| Packet::decode(b).unwrap())
+            .collect()
+    };
+    assert_eq!(r.send_restore_invites(at, &mut w.rng).unwrap(), 1);
+    // To the first contact: an invitation (a first message in a new
+    // session), then my rescue certificate behind it.
+    let first = contents(&mut r, at);
+    assert_eq!(first.len(), 2);
+    assert!(matches!(
+        parse_wire(&first[0].payload).unwrap(),
+        Wire::Initial { .. }
+    ));
+    assert_eq!(r.send_restore_invites(at + 59, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.send_restore_invites(at + 60, &mut w.rng).unwrap(), 1);
+    assert_eq!(contents(&mut r, at + 60).len(), 4);
+    assert_eq!(r.send_restore_invites(at + 500, &mut w.rng).unwrap(), 1);
+    assert_eq!(contents(&mut r, at + 500).len(), 6);
+    assert_eq!(restore_rows(&r), Vec::new());
+    assert_eq!(r.send_restore_invites(at + 1_000, &mut w.rng).unwrap(), 0);
+}
+
+#[test]
+fn restore_with_backup_full_scenario() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let b_old = w.b.device.public();
+    // Bob's backup holds Alice.
+    w.b.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.b, NOW, &mut w.rng);
+    // Alice writes; Bob's old device never reads it.
+    let sent = w.a.send_text(&bob, "lost", NOW + 5, &mut w.rng).unwrap();
+    w.a.record_deposit(sent[0].id, NODE, NOW + 5).unwrap();
+    // Bob restores with his phrase and finds his backup.
+    let at = NOW + 100;
+    let mut b_new = w.recover_bob("b_new", at);
+    let b_new_device = b_new.device.public();
+    let out = b_new
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.contacts, 1);
+    assert!(b_new.store.get_contact(alice).unwrap().is_some());
+    assert_eq!(b_new.send_restore_invites(at, &mut w.rng).unwrap(), 1);
+    // Alice reads the invitation as Bob's new card: no request.
+    deliver_all_at(&mut b_new, &mut w.a, at + 10, &mut w.rng);
+    assert!(request_of(&w.a, bob).is_none());
+    let card = load_card(&w.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+    assert!(requests::lists(&card, &b_new_device));
+    assert!(!requests::lists(&card, &b_old));
+    // She resends what Bob never got to his new device, which knows her.
+    deliver_all_at(&mut w.a, &mut b_new, at + 20, &mut w.rng);
+    assert!(request_of(&b_new, alice).is_none());
+    assert!(
+        b_new
+            .messages_with(&alice, NOW)
+            .unwrap()
+            .iter()
+            .any(|m| m.body == "lost" && m.direction == Direction::In)
+    );
+    // Its receipt: received at Alice's.
+    deliver_all_at(&mut b_new, &mut w.a, at + 30, &mut w.rng);
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+}
+
+#[test]
+fn erase_backup_returns_delete_and_syncs() {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    let written = write_backup(&mut a, NOW, &mut rng);
+    deliver_all(&mut a, &mut t, &mut rng);
+    assert!(t.backup_status().unwrap().enabled);
+    let del = a.erase_backup(NOW + 5, &mut rng).unwrap();
+    assert_eq!(Some(del.slot), a.backup_slot());
+    assert_eq!(del.owner, written.owner);
+    assert!(del.seq > written.seq);
+    VerifyingKey::from_bytes(&del.owner)
+        .unwrap()
+        .verify_strict(
+            &backup::delete_signed_bytes(&del.slot, del.seq),
+            &Signature::from_bytes(&del.sig),
+        )
+        .unwrap();
+    // Off, forgotten, logged, and told to the tablet.
+    let status = a.backup_status().unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.last_written, None);
+    assert_eq!(status.nodes, Vec::<String>::new());
+    assert_eq!(a.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    assert!(
+        a.transparency_log(100)
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, TransparencyEvent::BackupDeleted))
+    );
+    deliver_all(&mut a, &mut t, &mut rng);
+    assert!(!t.backup_status().unwrap().enabled);
+    assert_eq!(t.erase_backup(NOW + 6, &mut rng), Err(CoreError::NotAdmin));
+    // Turned on again: a seq above the deletion's, which nodes keep.
+    a.enable_backup(NOW + 7, &mut rng).unwrap();
+    let again = a.backup_due(NOW + 7).unwrap().unwrap();
+    assert!(again.seq > del.seq);
+}
+
+#[test]
+fn no_backup_write_while_restore_pending() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let status = r.backup_status().unwrap();
+    assert!(status.restore_pending && status.is_admin && !status.enabled);
+    assert_eq!(r.backup_due(at).unwrap(), None);
+    assert_eq!(
+        r.enable_backup(at, &mut w.rng),
+        Err(CoreError::RestorePending)
+    );
+    // The nodes said there is no backup: the guard goes, the backup can be
+    // turned on.
+    let out = r
+        .finish_restore(RestoreLookup::NoBackup, at + 1, &mut w.rng)
+        .unwrap();
+    assert_eq!((out.contacts, out.skipped_removed), (0, 0));
+    assert!(!r.backup_status().unwrap().restore_pending);
+    assert_eq!(r.backup_due(at + 1).unwrap(), None);
+    r.enable_backup(at + 2, &mut w.rng).unwrap();
+    assert!(r.backup_due(at + 2).unwrap().is_some());
+    // A fresh identity never has the guard.
+    let (_d, fresh) = party("fresh", 8);
+    assert!(!fresh.backup_status().unwrap().restore_pending);
+}

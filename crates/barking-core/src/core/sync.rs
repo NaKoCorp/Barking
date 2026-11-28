@@ -3,8 +3,9 @@
 //! contacts (`SyncContact`),
 //! new device list (`SyncDevices`), my deletions (`SyncDelete`), the
 //! ephemeral messages I saw (`SyncSeen`), and the date of my last invite
-//! to a person (`SyncInvite`), my GIF settings (`SyncGifSettings`), and
-//! the last rescue copy to a contact (`SyncRescue`).
+//! to a person (`SyncInvite`), my GIF settings (`SyncGifSettings`),
+//! the last rescue copy to a contact (`SyncRescue`), and the state of my
+//! contacts backup (`SyncBackup`).
 //!
 //! Sending: through the double ratchet sessions with my other devices
 //! (`Target::OwnDevices`), one delivery per packet so that their acks
@@ -444,8 +445,8 @@ pub(super) fn apply(
             let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
             // Only `SyncReply`, `SyncMessage`, `SyncGif`, `SyncReaction`,
             // `SyncDelete`, `SyncSeen`, `SyncInvite`, `SyncRefused`,
-            // `SyncGifSettings` and `SyncRescue` are sync contents; any other
-            // kind is refused.
+            // `SyncGifSettings`, `SyncRescue` and `SyncBackup` are sync
+            // contents; any other kind is refused.
             let (to, text, reply_to, ttl_secs, gif) = match ExtContent::decode(*kind, data) {
                 Ok(Some(ExtContent::SyncReply { to, text, reply_to })) => {
                     (to, text, Some(reply_to), None, None)
@@ -533,6 +534,11 @@ pub(super) fn apply(
                     // Last writer wins on the date: the account sends one
                     // rescue copy per interval, whichever device sent it.
                     let applied = super::rescue::apply_sync_rescue(q, to, at, unanswered)?;
+                    return Ok(Ok(applied.then_some(SyncKind::Contact)));
+                }
+                Ok(Some(ExtContent::SyncBackup(state))) => {
+                    // The admin's backup state, last writer wins on its date.
+                    let applied = super::backup::apply_sync(q, &state)?;
                     return Ok(Ok(applied.then_some(SyncKind::Contact)));
                 }
                 _ => return Ok(Err(R_SYNC_REFUSED)),

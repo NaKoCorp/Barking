@@ -27,6 +27,8 @@
 "log.rescue_key_refused" = "Clé de secours de %1$@ refusée : la racine de sa carte de contact ne l’a pas signée, elle n’a donc pas été conservée.";
 "log.rescue_sent" = "Copie de secours envoyée à %1$@, faute d’accusé depuis deux jours : ta carte de contact et les messages en attente qui y tiennent (%2$@), chiffrés pour la clé de secours de sa carte de contact. Les relais voient un premier message, comme une invitation.";
 "log.rescue_received" = "Copie de secours de %1$@, ouverte avec la clé de secours de cet appareil : %2$@.";
+"log.backup_written" = "Sauvegarde des contacts enregistrée sur %2$@ nœud(s) : un bloc chiffré de %1$@ octets, que seule ta phrase ouvre. Les nœuds voient sa taille, la clé qui le signe et l’heure de l’écriture, pas tes contacts.";
+"log.backup_deleted" = "Sauvegarde des contacts désactivée : les nœuds ont reçu la demande de l’effacer.";
 "log.admin_transfer_started" = "La clé racine a été envoyée, chiffrée, à votre appareil %1$@. Cet appareil la garde jusqu’à sa confirmation, puis l’efface.";
 "log.admin_transferred" = "Votre appareil %1$@ est maintenant l’administrateur. Cet appareil a effacé sa copie de la clé racine.";
 "log.admin_received" = "Cet appareil est maintenant l’administrateur : il a reçu la clé racine d’un autre de vos appareils.";
@@ -118,6 +120,8 @@
 "log.title.rescue_key_refused" = "Clé de secours de %1$@ refusée";
 "log.title.rescue_sent" = "Copie de secours envoyée à %1$@";
 "log.title.rescue_received" = "Copie de secours de %1$@";
+"log.title.backup_written" = "Sauvegarde des contacts enregistrée";
+"log.title.backup_deleted" = "Sauvegarde des contacts effacée";
 "log.title.admin_transfer_started" = "Clé racine envoyée à %1$@";
 "log.title.admin_transferred" = "%1$@ est l’administrateur";
 "log.title.admin_received" = "Cet appareil est l’administrateur";

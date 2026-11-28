@@ -1721,7 +1721,7 @@ pub(super) fn send_request_accepted(
 /// of the contact `fp` in a new session (`Target::ContactAnew`), in the
 /// caller's transaction. Each packet has a delivery without a message row,
 /// so that its ack clears the send queue. Returns the packets.
-fn send_acceptance_invite(
+pub(super) fn send_acceptance_invite(
     q: &impl Queries,
     device: &DeviceKeys,
     fp: Fingerprint,

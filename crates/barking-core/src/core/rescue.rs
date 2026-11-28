@@ -220,7 +220,13 @@ pub(super) fn on_rescue_key(
     if cert.verify(&card.devices.root).is_err() {
         return log(q, now, None, &TransparencyEvent::RescueKeyRefused { from });
     }
-    q.put_contact_rescue(from, &cert, now)
+    // A certificate I did not hold yet changes what my backup would hold.
+    let changed = q.contact_rescue(from)?.as_ref() != Some(&cert);
+    q.put_contact_rescue(from, &cert, now)?;
+    if changed {
+        super::backup::mark_dirty(q)?;
+    }
+    Ok(())
 }
 
 fn random_message_id(rng: &mut impl CryptoRng) -> MessageId {

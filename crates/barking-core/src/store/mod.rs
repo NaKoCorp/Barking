@@ -15,8 +15,8 @@ use std::fmt;
 use std::path::Path;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::content::MessageRef;
@@ -144,7 +144,7 @@ impl BlockState {
 /// my devices). The order is `(at, removed, writer)`: at equal date, a
 /// deletion wins, then the device with the greatest identifier, so
 /// that all my devices decide the same way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactClock {
     pub at: u64,
     pub removed: bool,

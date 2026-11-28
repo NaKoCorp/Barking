@@ -222,6 +222,15 @@ pub enum TransparencyEvent {
         from: Fingerprint,
         outcome: u8,
     },
+    /// My contacts backup was stored on `nodes` nodes, as an encrypted
+    /// block of `size_bucket` bytes. No content. Added last.
+    BackupWritten {
+        size_bucket: u32,
+        nodes: u8,
+    },
+    /// My contacts backup was turned off and its deletion asked of the
+    /// nodes. Added last.
+    BackupDeleted,
 }
 
 /// `RescueReceived::outcome`: the messages of a contact's rescue copy were
@@ -652,6 +661,15 @@ impl TransparencyEvent {
                     )
                 }
             }
+            Self::BackupWritten { size_bucket, nodes } => format!(
+                "Your contacts backup was stored on {nodes} node(s): a block of {} KiB, \
+                 encrypted with a key only your recovery phrase gives. Nodes see its size, \
+                 the key that signs it, and when it is written; not your contacts.",
+                size_bucket / 1024
+            ),
+            Self::BackupDeleted => "Your contacts backup was turned off, and the nodes were \
+                asked to delete it."
+                .to_owned(),
         }
     }
 }
@@ -888,6 +906,11 @@ mod tests {
                 from: fp(20),
                 outcome: RESCUE_HELD,
             },
+            TransparencyEvent::BackupWritten {
+                size_bucket: 65_536,
+                nodes: 5,
+            },
+            TransparencyEvent::BackupDeleted,
         ]
     }
 

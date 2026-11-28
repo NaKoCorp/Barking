@@ -11,9 +11,11 @@
 //! reassembly of frames), `link.rs` (linking a new device),
 //! `history.rs` (history archive transferred at link time), `requests.rs`
 //! (storage of contact requests), `sync.rs`
-//! (synchronization between my devices).
+//! (synchronization between my devices), `backup.rs` (contacts backup on
+//! the nodes, and its restore).
 
 mod admin;
+mod backup;
 mod contacts;
 pub(crate) mod delivery;
 pub(crate) mod ephemeral;
@@ -58,6 +60,11 @@ use crate::{CoreError, Result};
 
 pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_LEN};
 pub use crate::transparency::{RequestResolution, SyncKind};
+pub use backup::{
+    BACKUP_BUCKETS, BACKUP_MIN_INTERVAL_SECS, BACKUP_NODES, BACKUP_REFRESH_SECS, BackedContact,
+    BackupError, BackupKeys, BackupStatus, ContactsBackup, RESTORE_INVITE_SPACING_SECS,
+    RestoreLookup, RestoreOutcome, SlotCandidate, SlotDelete, SlotWrite,
+};
 pub use contacts::{ContactSummary, parse_fingerprint};
 pub use delivery::{AwaitingVerdict, DeleteOutcome, MAX_NOTED_CHANGES};
 pub use frames::{FRAME_REJECT_LOG_INTERVAL_SECS, FRAME_TTL_SECS, MAX_PENDING_FRAMES};
@@ -406,14 +413,17 @@ impl Core {
         let store = Store::open(path, db_key)?;
         ensure_empty(&store)?;
         let (root, phrase) = RootIdentity::generate(rng);
-        let core = Self::init(store, root, device_name, now, rng)?;
+        let core = Self::init(store, root, device_name, false, now, rng)?;
         Ok((core, phrase))
     }
 
     /// New device for an existing identity, from its phrase.
-    /// Contacts are not restored (v0). The device list is
-    /// signed with version `max(1, now)`: it replaces, on contacts,
-    /// the list of the lost device (signed earlier).
+    /// Contacts come back only from the contacts backup
+    /// (`finish_restore`): until then the backup is neither written nor
+    /// turned on (`RestorePending`), so that a restore that could not reach
+    /// the nodes never replaces the good backup with an empty list. The
+    /// device list is signed with version `max(1, now)`: it replaces, on
+    /// contacts, the list of the lost device (signed earlier).
     pub fn recover(
         path: &Path,
         db_key: &[u8; 32],
@@ -425,13 +435,17 @@ impl Core {
         let root = RootIdentity::from_phrase(phrase)?;
         let store = Store::open(path, db_key)?;
         ensure_empty(&store)?;
-        Self::init(store, root, device_name, now, rng)
+        Self::init(store, root, device_name, true, now, rng)
     }
 
+    /// Writes a new identity in the empty `store`. `restoring`: recovered
+    /// from the phrase, so the contacts backup waits for `finish_restore`
+    /// (set in the same transaction as the keys).
     fn init(
         mut store: Store,
         root: RootIdentity,
         device_name: &str,
+        restoring: bool,
         now: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<Core> {
@@ -450,6 +464,9 @@ impl Core {
             tx.put_meta(META_DEVICE_NAME, &device_name)?;
             tx.put_meta(META_PREKEYS, &prekeys)?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
+            if restoring {
+                tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
+            }
             tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
         })?;
         Core::assemble(
