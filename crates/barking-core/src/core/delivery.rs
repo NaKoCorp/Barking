@@ -724,7 +724,8 @@ pub(super) fn mark_replayed(
 /// leaves the send queue, and the message is recomputed. An identifier of
 /// another conversation, of a received message or unknown here is skipped.
 /// The contact answered, so the unanswered rescue count of `fp` goes back
-/// to 0. Returns the number of messages that changed; 0 and no effect at
+/// to 0. The other messages a received rescue packet carries are
+/// recomputed too. Returns the number of messages that changed; 0 and no effect at
 /// all when `sender` is not listed.
 pub(super) fn mark_received_by_fingerprint(
     q: &impl Queries,
@@ -745,6 +746,8 @@ pub(super) fn mark_received_by_fingerprint(
         return Ok(0);
     }
     let mut marked = 0;
+    let mut done = HashSet::new();
+    let mut carried_too = HashSet::new();
     for &message in ids {
         let Some((owner, row, _)) = outgoing_status(q, message)? else {
             continue;
@@ -795,6 +798,22 @@ pub(super) fn mark_received_by_fingerprint(
                 .map_err(map_err)?
                 .collect::<rusqlite::Result<Vec<Vec<u8>>>>()
                 .map_err(map_err)?;
+            // The whole packet is received: so are the other messages it
+            // carries, recomputed below.
+            for packet in &rescue {
+                let mut carried = q
+                    .conn()
+                    .prepare("SELECT message_id FROM rescue_packet_messages WHERE packet_id = ?1")
+                    .map_err(map_err)?;
+                let others = carried
+                    .query_map(params![packet], |r| r.get::<_, Vec<u8>>(0))
+                    .map_err(map_err)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(map_err)?;
+                for m in others {
+                    carried_too.insert(MessageId(arr(m)?));
+                }
+            }
             packets.extend(rescue);
         }
         if packets.is_empty() {
@@ -802,6 +821,21 @@ pub(super) fn mark_received_by_fingerprint(
         }
         for packet in packets {
             q.outbox_remove(PacketId(arr(packet)?))?;
+        }
+        recompute_message_status(q, message)?;
+        q.note_change(fp, row);
+        done.insert(message);
+        marked += 1;
+    }
+    for message in carried_too {
+        if done.contains(&message) {
+            continue;
+        }
+        let Some((owner, row, _)) = outgoing_status(q, message)? else {
+            continue;
+        };
+        if owner != fp {
+            continue;
         }
         recompute_message_status(q, message)?;
         q.note_change(fp, row);

@@ -13461,3 +13461,37 @@ fn request_accepted_from_unlisted_device_is_ignored() {
     assert_eq!(marked, 0);
     assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Rescued);
 }
+
+#[test]
+fn receipt_of_one_message_settles_the_whole_rescue_packet() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let one = p.a.send_text(&bob, "one", NOW, &mut p.rng).unwrap();
+    p.a.send_text(&bob, "two", NOW, &mut p.rng).unwrap();
+    let (m1, m2) = (
+        message_id_of(&p.a, &bob, "one"),
+        message_id_of(&p.a, &bob, "two"),
+    );
+    put_rescue(&mut p.a, bob, 0x55, &[m1, m2], NOW + 86_400, &one[0]);
+    assert_eq!(status_of(&p.a, &bob, "one"), MessageStatus::Rescued);
+    assert_eq!(status_of(&p.a, &bob, "two"), MessageStatus::Rescued);
+    p.a.take_delivery_changes();
+    // Only "one" is replayed, by a device of Bob's card.
+    let sender = p.b.device.public().id();
+    let marked = p
+        .a
+        .store
+        .transaction(|tx| delivery::mark_received_by_fingerprint(tx, bob, sender, &[m1], NOW + 5))
+        .unwrap();
+    assert_eq!(marked, 2);
+    assert_eq!(status_of(&p.a, &bob, "one"), MessageStatus::Received);
+    assert_eq!(status_of(&p.a, &bob, "two"), MessageStatus::Received);
+    let mut changes = p.a.take_delivery_changes();
+    changes.sort_by_key(|c| c.1);
+    let mut expected = vec![
+        (bob, row_of(&p.a, &bob, "one")),
+        (bob, row_of(&p.a, &bob, "two")),
+    ];
+    expected.sort_by_key(|c| c.1);
+    assert_eq!(changes, expected);
+}
