@@ -38,7 +38,8 @@ pub struct SyncSummary {
     #[uniffi(default = [])]
     pub failed: Vec<DeliveryChange>,
     /// Contacts a copy of a message I sent from another of my devices
-    /// arrived for, each once: their conversations gain a row.
+    /// arrived for, or whose rescue copy brought messages, each once: their
+    /// conversations gain rows.
     #[uniffi(default = [])]
     pub synced_contacts: Vec<String>,
     /// Wake subscriptions a node accepted during the sync.
@@ -247,6 +248,28 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
             // A message already in its conversation, received again: no
             // new row, but the push may have come for it.
             ReceiveOutcome::DuplicateMessage => repeats += 1,
+            // A contact's rescue copy: its new messages are in the
+            // conversation, notified as one received message (the newest
+            // text). One that brought nothing new still holds rows shown
+            // there, like a repeat.
+            ReceiveOutcome::Rescued {
+                from,
+                alias,
+                messages,
+                text,
+            } => {
+                if messages > 0 {
+                    new_messages.push(NewMessage {
+                        contact: from.to_string(),
+                        name: name_of(&from, alias),
+                        text,
+                        needs_update: false,
+                        ephemeral: false,
+                    });
+                } else {
+                    repeats += 1;
+                }
+            }
             // The core notifies a requester at most once per 24 hours; the
             // user may turn these notifications off.
             ReceiveOutcome::ContactRequest {
@@ -438,18 +461,22 @@ fn reaction_contacts(received: &[ReceiveOutcome]) -> Vec<String> {
     out
 }
 
-/// Contacts of the synced sent copies among `received`, in first-seen order.
+/// Contacts whose conversation gained rows that no `new_messages` entry
+/// stands for alone: those of the synced sent copies, and those of rescue
+/// copies (several messages each, dated in the past), in first-seen order.
 fn synced_contacts(received: &[ReceiveOutcome]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for o in received {
-        if let ReceiveOutcome::Synced {
-            contact: Some(c), ..
-        } = o
-        {
-            let c = c.to_string();
-            if !out.contains(&c) {
-                out.push(c);
+        let c = match o {
+            ReceiveOutcome::Synced {
+                contact: Some(c), ..
             }
+            | ReceiveOutcome::Rescued { from: c, .. } => c,
+            _ => continue,
+        };
+        let c = c.to_string();
+        if !out.contains(&c) {
+            out.push(c);
         }
     }
     out
@@ -774,6 +801,40 @@ mod tests {
         };
         let s = summary(&mut core, ignored, Vec::new());
         assert!(s.new_messages.is_empty() && s.nothing_to_show);
+    }
+
+    /// A contact's rescue copy: notified as a received message with its
+    /// newest text, its conversation reloaded; one that brought nothing new
+    /// still keeps the wake-up (its rows are shown), without a notification.
+    #[test]
+    fn rescue_copy_is_notified_and_reloads_the_conversation() {
+        let (_dir, mut core, bob) = core_with_bob_message();
+        let report = |messages, text: &str| SyncReport {
+            items_received: 1,
+            network_up: true,
+            fetched_all: true,
+            received: vec![ReceiveOutcome::Rescued {
+                from: bob,
+                alias: Some("bob".into()),
+                messages,
+                text: text.into(),
+            }],
+            ..SyncReport::default()
+        };
+        let s = summary(&mut core, report(2, "lost"), Vec::new());
+        assert_eq!(s.new_messages.len(), 1);
+        let m = &s.new_messages[0];
+        assert_eq!(
+            (m.contact.as_str(), m.name.as_str(), m.text.as_str()),
+            (&*bob.to_string(), "bob", "lost")
+        );
+        assert!(!m.needs_update && !m.ephemeral);
+        assert_eq!(s.synced_contacts, vec![bob.to_string()]);
+        assert!(!s.nothing_to_show);
+        let s = summary(&mut core, report(0, ""), Vec::new());
+        assert!(s.new_messages.is_empty());
+        assert_eq!(s.synced_contacts, vec![bob.to_string()]);
+        assert!(!s.nothing_to_show);
     }
 
     /// A message already stored (an earlier sync, another node serving it

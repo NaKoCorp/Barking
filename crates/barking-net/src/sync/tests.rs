@@ -4633,3 +4633,47 @@ async fn quick_sync_records_latency_without_info() {
         assert_eq!(state.latency.get(&id), Some(&vec![30, 50]));
     }
 }
+
+/// While the view is small, my rescue device's mailboxes get at most
+/// `RESCUE_FALLBACKS_PER_SYNC` fallback lookups per full sync, two days of
+/// the window in turn, all ten within `RESCUE_FALLBACK_TURNS` syncs; my
+/// other mailboxes keep one each in the first sync.
+#[tokio::test(start_paused = true)]
+async fn rescue_mailbox_fallbacks_are_capped_and_rotate() {
+    let (_dir, mut core, net) = setup();
+    let rescue = core.watched_rescue_mailboxes(NOW);
+    assert_eq!(rescue.len(), 10);
+    let others: Vec<MailboxId> = core
+        .watched_mailbox_groups(NOW)
+        .unwrap()
+        .intro
+        .into_iter()
+        .filter(|m| !rescue.iter().any(|(r, _)| r == m))
+        .collect();
+    assert!(!others.is_empty());
+    assert!(load(&mut core).view.needs_fallback());
+    let mut looked: HashSet<MailboxId> = HashSet::new();
+    for turn in 0..RESCUE_FALLBACK_TURNS {
+        sync(&mut core, &net, opts()).await;
+        let state = load(&mut core);
+        let now_looked: HashSet<MailboxId> = rescue
+            .iter()
+            .filter(|(m, _)| !state.fallbacks.due(m, NOW))
+            .map(|(m, _)| *m)
+            .collect();
+        let new: Vec<u32> = rescue
+            .iter()
+            .filter(|(m, _)| now_looked.contains(m) && !looked.contains(m))
+            .map(|(_, d)| *d)
+            .collect();
+        assert_eq!(new.len(), RESCUE_FALLBACKS_PER_SYNC, "turn {turn}");
+        // Two days of the same turn, five days apart.
+        assert!(
+            new.iter().all(|d| d % RESCUE_FALLBACK_TURNS == turn),
+            "turn {turn}"
+        );
+        assert!(others.iter().all(|m| !state.fallbacks.due(m, NOW)));
+        looked = now_looked;
+    }
+    assert_eq!(looked.len(), rescue.len());
+}

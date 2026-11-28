@@ -254,6 +254,7 @@ impl Core {
             device,
             prekeys,
             root,
+            rescue,
             log_limiter,
             ..
         } = self;
@@ -273,13 +274,12 @@ impl Core {
                         .any(|d| session_mailbox(&s.mailbox_secret, &my_id, *d) == packet.mailbox)
                 })
                 .collect();
-            // My rescue device's introduction mailbox (spec §7.6): its keys
-            // are derived (from the root, where it is) only for a packet
-            // in none of my other mailboxes.
+            // My rescue device's introduction mailbox (spec §7.6), where the
+            // root is: checked only for a packet in none of my other mailboxes.
             let rescue = if to_intro || !matching.is_empty() {
                 None
             } else {
-                rescue::own_rescue(tx)?.filter(|keys| {
+                rescue.as_ref().filter(|keys| {
                     let public = keys.device.public();
                     days.iter()
                         .any(|d| intro_mailbox(&public, *d) == packet.mailbox)
@@ -294,7 +294,7 @@ impl Core {
                 prekeys,
                 root: root.as_ref(),
                 my_fp: &my_fp,
-                rescue: rescue.as_ref(),
+                rescue,
             };
             rx_packet(
                 tx,

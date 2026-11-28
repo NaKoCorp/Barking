@@ -539,7 +539,7 @@ impl Core {
             pending_devices(offer.root),
             Vec::new(),
             true,
-        );
+        )?;
         Ok((core, req))
     }
 

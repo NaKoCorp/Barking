@@ -13123,9 +13123,25 @@ fn new_admin_derives_rescue_keys_after_transfer() {
     pump(&mut a, &mut t, NOW, &mut rng);
     pump(&mut t, &mut a, NOW, &mut rng);
     // Same root, same derived keys: T hands out the certificate A did.
-    assert_eq!(own_cert(&t), Some(before));
+    assert_eq!(own_cert(&t), Some(before.clone()));
     assert!(rescue::own_rescue(&t.store).unwrap().is_some());
     assert!(rescue::own_rescue(&a.store).unwrap().is_none());
+    // The keys kept in memory follow the root: T now watches the rescue
+    // mailbox and proves it owns it, A no longer does.
+    let rescue = *before.device();
+    let day = day_of(NOW);
+    let mailbox = intro_mailbox(&rescue, day);
+    let hash = [0x5Au8; 32];
+    assert!(
+        t.watched_rescue_mailboxes(NOW)
+            .iter()
+            .any(|(m, _)| *m == mailbox)
+    );
+    assert!(t.watched_mailboxes(NOW).unwrap().contains(&mailbox));
+    assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_some());
+    assert!(a.watched_rescue_mailboxes(NOW).is_empty());
+    assert!(!a.watched_mailboxes(NOW).unwrap().contains(&mailbox));
+    assert!(a.sign_intro_ownership(&mailbox, day, &hash).is_none());
 }
 
 /// Alice with Bob as a contact and the first packet from Bob already
@@ -14337,7 +14353,7 @@ fn rescue_from_known_contact_records_and_confirms() {
     let at = RESCUED_AT + 10;
     let out = w.b.receive(&packet.encode(), "t", at, &mut w.rng).unwrap();
     assert!(
-        matches!(out, ReceiveOutcome::Rescued { from, messages: 1, .. } if from == alice),
+        matches!(&out, ReceiveOutcome::Rescued { from, messages: 1, text, .. } if *from == alice && text == "lost"),
         "{out:?}"
     );
     // In Bob's conversation, received, at its sending date, under the
@@ -14373,7 +14389,7 @@ fn rescue_from_known_contact_records_and_confirms() {
     let late =
         w.b.receive(&originals[0].encode(), "t", at + 40, &mut w.rng)
             .unwrap();
-    assert!(!matches!(late, ReceiveOutcome::Message { .. }), "{late:?}");
+    assert!(matches!(late, ReceiveOutcome::DuplicateMessage), "{late:?}");
     let rows = w.b.messages_with(&alice, at).unwrap();
     assert_eq!(rows.iter().filter(|m| m.body == "lost").count(), 1);
 }
@@ -14394,7 +14410,7 @@ fn rescue_after_the_original_adds_nothing_and_still_confirms() {
         w.b.receive(&packet.encode(), "t", RESCUED_AT + 10, &mut w.rng)
             .unwrap();
     assert!(
-        matches!(out, ReceiveOutcome::Rescued { from, messages: 0, .. } if from == alice),
+        matches!(&out, ReceiveOutcome::Rescued { from, messages: 0, text, .. } if *from == alice && text.is_empty()),
         "{out:?}"
     );
     let rows = w.b.messages_with(&alice, RESCUED_AT).unwrap();
@@ -14689,4 +14705,67 @@ fn rescue_beyond_caps_is_dropped() {
         ),
         rescue::RescueOutcome::Held(0)
     );
+}
+
+#[test]
+fn rescued_reply_is_recorded_as_the_original_would_be() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    // Bob's message Alice answers; her reply never reaches Bob.
+    let sent = w.b.send_text(&alice, "question", NOW, &mut w.rng).unwrap();
+    w.a.receive(&sent[0].encode(), "t", NOW, &mut w.rng)
+        .unwrap();
+    let question = row_of(&w.a, &bob, "question");
+    let wire =
+        w.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == "question")
+            .unwrap()
+            .wire_id
+            .unwrap();
+    let packets =
+        w.a.send_message(&bob, "answer", Some(question), None, NOW, &mut w.rng)
+            .unwrap();
+    w.a.record_deposit(packets[0].id, NODE, NOW).unwrap();
+    assert_eq!(w.a.send_rescues(RESCUED_AT, &mut w.rng).unwrap(), 1);
+    let copy = queued_rescues(&w.a).pop().unwrap();
+    let (_, messages) = rescued_content(&open_rescue(&w.b, this_device(&w.a), &copy));
+    assert!(matches!(
+        &messages[..],
+        [crate::content::RescuedMessage {
+            body: crate::content::RescuedBody::Reply { .. },
+            ..
+        }]
+    ));
+    // What Bob stores from the copy, and what the original packet gives on
+    // a second Bob that receives it normally.
+    let out =
+        w.b.receive(&copy.encode(), "t", RESCUED_AT + 10, &mut w.rng)
+            .unwrap();
+    assert!(
+        matches!(&out, ReceiveOutcome::Rescued { messages: 1, text, .. } if text == "answer"),
+        "{out:?}"
+    );
+    let rescued =
+        w.b.messages_with(&alice, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == "answer")
+            .unwrap();
+    // Bob's own question, as Bob stores it.
+    let mine = message_id_of(&w.b, &alice, "question");
+    assert_eq!(rescued.reply_to, Some(mine));
+    let reply_ref = rescued.reply_ref.unwrap();
+    assert_eq!(reply_ref.id, wire);
+    assert!(!reply_ref.by_sender);
+    assert_eq!(reply_ref.resolve(false, &alice), mine);
+    // The original, late: the same row, a duplicate.
+    assert!(matches!(
+        w.b.receive(&packets[0].encode(), "t", RESCUED_AT + 20, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::DuplicateMessage
+    ));
+    let rows = w.b.messages_with(&alice, NOW).unwrap();
+    assert_eq!(rows.iter().filter(|m| m.body == "answer").count(), 1);
 }

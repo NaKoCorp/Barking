@@ -250,6 +250,7 @@ impl Core {
             .store
             .get_meta::<[u8; 32]>(META_ROOT)?
             .map(|seed| RootIdentity::from_seed(&zeroize::Zeroizing::new(seed)));
+        self.rescue = super::rescue_keys_of(self.root.as_ref())?;
         Ok(())
     }
 }

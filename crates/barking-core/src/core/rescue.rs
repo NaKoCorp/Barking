@@ -518,7 +518,8 @@ pub enum DropReason {
     Removed,
     /// The sender was refused after the copy was sealed.
     Refused,
-    /// Beyond the caps of the requests.
+    /// Beyond the caps of the requests. Like every authenticated copy, it
+    /// is marked seen: never reconsidered once room frees up.
     Caps,
 }
 
@@ -584,15 +585,26 @@ pub(super) fn rx_rescue(
         },
         _ => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
     };
+    // Marked seen whatever comes next, a copy dropped for `Caps` included:
+    // it is never reconsidered when room frees up (the sender's next copy,
+    // a week later at most, may be).
     q.mark_seen(packet.id, now)?;
     let fp = card.fingerprint();
     let before = requests::get_request(q, fp)?;
+    // Not received yet: the messages a contact's copy may add.
+    let mut fresh: Vec<RescuedMessage> = Vec::new();
+    for m in &messages {
+        if !q.inbound_has_message(MessageId::incoming(&fp, &m.id.0))? {
+            fresh.push(m.clone());
+        }
+    }
     let outcome = on_rescue(q, device, sender, *card, messages, env.sent_at, now, rng)?;
     let out = match outcome {
         RescueOutcome::Recorded(messages) => ReceiveOutcome::Rescued {
             from: fp,
             alias: Core::alias_in(q, fp)?,
             messages,
+            text: newest_recorded(q, fp, &fresh, now)?,
         },
         RescueOutcome::Held(_) => {
             let after = requests::get_request(q, fp)?;
@@ -605,6 +617,30 @@ pub(super) fn rx_rescue(
         RescueOutcome::Dropped(_) => ReceiveOutcome::Ignored,
     };
     Ok((out, None))
+}
+
+/// The text of the newest of `fresh` (messages of `fp` not received before
+/// the copy) that is now in the conversation, for a notification: one the
+/// copy did not add (deleted here before, so tombstoned) never shows.
+/// Empty when none was added.
+fn newest_recorded(
+    q: &impl Queries,
+    fp: Fingerprint,
+    fresh: &[RescuedMessage],
+    now: u64,
+) -> Result<String> {
+    let mut newest: Option<&RescuedMessage> = None;
+    for m in fresh {
+        if q.message_in(fp, MessageId::incoming(&fp, &m.id.0), now)?
+            .is_some()
+            && newest.is_none_or(|n| m.sent_at >= n.sent_at)
+        {
+            newest = Some(m);
+        }
+    }
+    Ok(newest.map_or_else(String::new, |m| match &m.body {
+        RescuedBody::Text(text) | RescuedBody::Reply { text, .. } => text.clone(),
+    }))
 }
 
 /// A rescue copy opened with my rescue keys (spec §7.6): `card` and

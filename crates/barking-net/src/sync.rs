@@ -24,8 +24,9 @@
 //!    of my deposited packets past their expiry, in a stage of their own,
 //!    and the failure **verdict** (see below).
 //! 5. **Maintenance**, with the time left: random lookups, candidate
-//!    confirmation, fallback lookups while the view is small, then the node
-//!    hints of my contact card. Skipped when nodes were tried and none
+//!    confirmation, fallback lookups while the view is small (my rescue
+//!    device's mailboxes in turns, `RESCUE_FALLBACKS_PER_SYNC` at most),
+//!    then the node hints of my contact card. Skipped when nodes were tried and none
 //!    answered (the client's own connection is down). Lookups never ask a
 //!    node that failed, rate-limited or was cut short during this sync.
 //! 6. **Wake subscriptions** (spec §5.2), with the time left: my mailboxes
@@ -260,6 +261,19 @@ fn too_old(packet: &Packet, max_expiry: u64, now: u64) -> bool {
 pub const NOT_RESPONSIBLE_FALLBACK: usize = 2;
 /// Time given to closing the connections at the end of a sync.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Fallback lookups a full sync runs at most for my rescue device's
+/// introduction mailboxes while the view is small: the root device watches
+/// one per day of the poll window, and a lookup for each in every sync
+/// would double the lookups of a device with few sessions.
+pub const RESCUE_FALLBACKS_PER_SYNC: usize = 2;
+/// Turns of the rotation over the rescue mailboxes: in turn `t`, the
+/// mailboxes of the days `d` with `d % RESCUE_FALLBACK_TURNS == t`, two of
+/// the ten days of the window, so that every one is looked up within this
+/// many syncs that run fallback lookups.
+pub const RESCUE_FALLBACK_TURNS: u32 = 5;
+/// Key of the rotation's next turn (`u32`, little endian) in the core's
+/// database, beside the network state.
+pub const RESCUE_FALLBACK_KEY: &str = "net_rescue_fallback";
 /// Transport name given to `Core::receive` (noted in the core's log).
 pub const TRANSPORT: &str = "node";
 
@@ -1491,8 +1505,20 @@ where
         true
     }
 
+    /// The turn of the rotation over my rescue mailboxes' fallback lookups
+    /// (`RESCUE_FALLBACK_TURNS`); 0 when none is stored or it is unreadable.
+    fn rescue_fallback_turn(&self) -> u32 {
+        self.core
+            .transport_state(RESCUE_FALLBACK_KEY)
+            .ok()
+            .flatten()
+            .and_then(|b| <[u8; 4]>::try_from(b.as_slice()).ok())
+            .map_or(0, |b| u32::from_le_bytes(b) % RESCUE_FALLBACK_TURNS)
+    }
+
     /// Random lookups, candidate confirmation, fallback lookups while the
-    /// view is small, then the node hints of my contact card.
+    /// view is small (my rescue mailboxes in turns), then the node hints of
+    /// my contact card.
     async fn maintenance(&mut self, sessions: &[MailboxId], intro: &[MailboxId]) {
         let now = self.now;
         self.report.maintenance_done = true;
@@ -1527,7 +1553,24 @@ where
         self.confirm_candidates().await;
 
         if self.state.view.needs_fallback() {
-            let mut mine: Vec<MailboxId> = sessions.iter().chain(intro).copied().collect();
+            // My rescue device's mailboxes take turns (`RESCUE_FALLBACK_TURNS`),
+            // at most `RESCUE_FALLBACKS_PER_SYNC` per sync; every other
+            // mailbox of mine gets its lookup.
+            let rescue = self.core.watched_rescue_mailboxes(now);
+            let mut mine: Vec<MailboxId> = sessions
+                .iter()
+                .chain(intro)
+                .filter(|m| !rescue.iter().any(|(r, _)| r == *m))
+                .copied()
+                .collect();
+            let turn = self.rescue_fallback_turn();
+            let in_turn: Vec<MailboxId> = rescue
+                .iter()
+                .filter(|(_, d)| d % RESCUE_FALLBACK_TURNS == turn)
+                .map(|(m, _)| *m)
+                .take(RESCUE_FALLBACKS_PER_SYNC)
+                .collect();
+            mine.extend(&in_turn);
             if let Ok(outbox) = self.core.pending_outbox(now) {
                 mine.extend(
                     outbox
@@ -1542,6 +1585,17 @@ where
                     break;
                 }
                 self.fallback(m).await;
+            }
+            // The next turn once this one's mailboxes were looked up (or
+            // still in their cooldown); a sync cut short tries them again.
+            if !in_turn.is_empty() && in_turn.iter().all(|m| !self.state.fallbacks.due(m, now)) {
+                let next = (turn + 1) % RESCUE_FALLBACK_TURNS;
+                if let Err(e) = self
+                    .core
+                    .set_transport_state(RESCUE_FALLBACK_KEY, &next.to_le_bytes())
+                {
+                    tracing::warn!("rescue fallback turn not saved: {e}");
+                }
             }
         }
 

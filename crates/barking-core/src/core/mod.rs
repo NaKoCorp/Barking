@@ -47,7 +47,7 @@ use crate::handshake::pqxdh::InitialMessage;
 use crate::handshake::{PrekeyBundle, PrekeySecrets};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint, RecoveryPhrase,
-    RootIdentity, safety_number,
+    RescueKeys, RootIdentity, safety_number,
 };
 use crate::mailbox::{MailboxId, day_of, intro_mailbox, session_mailbox};
 use crate::packet::{DEFAULT_TTL_SECS, Kind, Packet, PacketId};
@@ -235,11 +235,14 @@ pub enum ReceiveOutcome {
     /// A rescue copy from the contact `from`, opened with my rescue keys
     /// (spec §7.6): `messages` of the messages it carried were new here and
     /// are now in the conversation, with their original dates. Nothing is
-    /// acked; `REQUEST_ACCEPTED` is queued for the contact.
+    /// acked; `REQUEST_ACCEPTED` is queued for the contact. `text`: the
+    /// newest of those messages (empty when none was new), for a
+    /// notification.
     Rescued {
         from: Fingerprint,
         alias: Option<String>,
         messages: u32,
+        text: String,
     },
 }
 
@@ -316,11 +319,13 @@ impl fmt::Debug for ReceiveOutcome {
                 from,
                 alias,
                 messages,
+                text,
             } => f
                 .debug_struct("Rescued")
                 .field("from", from)
                 .field("alias", alias)
                 .field("messages", messages)
+                .field("text", &format_args!("<{} bytes>", text.len()))
                 .finish(),
         }
     }
@@ -339,6 +344,9 @@ pub struct Core {
     store: Store,
     /// Absent on a non-admin device.
     root: Option<RootIdentity>,
+    /// The rescue keys derived from `root` (spec §7.1), derived once with it
+    /// (`assemble`, `reload_root`): absent with it.
+    rescue: Option<RescueKeys>,
     device: DeviceKeys,
     prekeys: PrekeySecrets,
     /// My signed device list (the most recent one I know).
@@ -444,7 +452,7 @@ impl Core {
             tx.put_meta(META_DEVICE_LIST, &devices)?;
             tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
         })?;
-        Ok(Core::assemble(
+        Core::assemble(
             store,
             Some(root),
             device,
@@ -452,7 +460,7 @@ impl Core {
             devices,
             linked_bundles,
             false,
-        ))
+        )
     }
 
     fn assemble(
@@ -463,10 +471,12 @@ impl Core {
         devices: DeviceList,
         linked_bundles: Vec<PrekeyBundle>,
         pending: bool,
-    ) -> Core {
-        Core {
+    ) -> Result<Core> {
+        let rescue = rescue_keys_of(root.as_ref())?;
+        Ok(Core {
             store,
             root,
+            rescue,
             device,
             prekeys,
             devices,
@@ -476,7 +486,7 @@ impl Core {
             log_limiter: LogLimiter::default(),
             failed_notices: delivery::ChangeList::default(),
             delivery_changes: delivery::ChangeList::default(),
-        }
+        })
     }
 
     /// Reopens an existing database. Wrong key: `StoreLocked`. Skipped keys
@@ -538,7 +548,7 @@ impl Core {
         let linked_bundles = store
             .get_meta::<Vec<PrekeyBundle>>(META_LINKED_BUNDLES)?
             .unwrap_or_default();
-        Ok(Core::assemble(
+        Core::assemble(
             store,
             root,
             device,
@@ -546,7 +556,7 @@ impl Core {
             devices,
             linked_bundles,
             pending_root.is_some(),
-        ))
+        )
     }
 
     /// Rereads my device list and the key packets of my other
@@ -708,7 +718,7 @@ impl Core {
                 v.push(m);
             }
         };
-        let rescue = self.rescue_device()?;
+        let rescue = self.rescue_device();
         for &d in &days {
             push(&mut g.intro, intro_mailbox(&me, d));
         }
@@ -782,7 +792,7 @@ impl Core {
             .into_iter()
             .filter(|s| !blocked.contains(&s.contact_fp))
             .collect();
-        let rescue = self.rescue_device()?;
+        let rescue = self.rescue_device();
         let mut out: Vec<(MailboxId, u32)> = Vec::new();
         let mut push = |m: MailboxId, d: u32| {
             if !out.iter().any(|(x, _)| *x == m) {
@@ -825,14 +835,13 @@ impl Core {
     /// My introduction mailboxes for each of `days`, in that order (this
     /// device's, then that of my rescue device where the root is): the part
     /// of `own_mailboxes` anyone holding the right public key can write to.
-    /// Empty while awaiting the link. The rescue keys unreadable (storage
-    /// error): this device's mailboxes only, as `own_mailboxes` would fail.
+    /// Empty while awaiting the link.
     pub fn own_intro_mailboxes(&self, days: &[u32]) -> Vec<MailboxId> {
         if self.pending {
             return Vec::new();
         }
         let me = self.device.public();
-        let rescue = self.rescue_device().ok().flatten();
+        let rescue = self.rescue_device();
         let mut out: Vec<MailboxId> = Vec::new();
         for &d in days {
             let mut push = |m: MailboxId| {
@@ -850,8 +859,23 @@ impl Core {
 
     /// The public keys of my rescue device (spec §7.1), on the device that
     /// holds the root only; `None` elsewhere.
-    fn rescue_device(&self) -> Result<Option<DevicePublic>> {
-        Ok(rescue::own_rescue(&self.store)?.map(|keys| keys.device.public()))
+    fn rescue_device(&self) -> Option<DevicePublic> {
+        self.rescue.as_ref().map(|keys| keys.device.public())
+    }
+
+    /// My rescue device's introduction mailboxes over the poll window
+    /// (`MAX_POLL_BACK_DAYS` back to the next day), as `(mailbox, day)`,
+    /// oldest day first: the part of `watched_mailbox_groups`' introductions
+    /// that only the root device watches. Empty elsewhere, and while
+    /// awaiting the link.
+    pub fn watched_rescue_mailboxes(&self, now: u64) -> Vec<(MailboxId, u32)> {
+        let Some(rescue) = self.rescue_device().filter(|_| !self.pending) else {
+            return Vec::new();
+        };
+        self.watched_days(now)
+            .into_iter()
+            .map(|d| (intro_mailbox(&rescue, d), d))
+            .collect()
     }
 
     /// Signs the owner message of a push subscription (`subscription_hash`,
@@ -880,7 +904,7 @@ impl Core {
                 signature: self.device.sign_raw(&message),
             });
         }
-        let keys = rescue::own_rescue(&self.store).ok().flatten()?;
+        let keys = self.rescue.as_ref()?;
         let rescue = keys.device.public();
         if *mailbox != intro_mailbox(&rescue, day) {
             return None;
@@ -1069,6 +1093,12 @@ impl Core {
     pub fn messages_with(&self, contact: &Fingerprint, now: u64) -> Result<Vec<MessageRow>> {
         self.store.messages_with(*contact, now)
     }
+}
+
+/// The rescue keys of the root `root` (spec §7.1), if there is one.
+fn rescue_keys_of(root: Option<&RootIdentity>) -> Result<Option<RescueKeys>> {
+    root.map(|r| RescueKeys::from_seed(&r.to_seed()))
+        .transpose()
 }
 
 /// Purges too-old skipped keys from all sessions, even

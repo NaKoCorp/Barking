@@ -1127,6 +1127,7 @@ fn show_outcome(
             from,
             alias,
             messages,
+            ..
         } => {
             let who = alias.unwrap_or_else(|| from.to_string());
             println!(
