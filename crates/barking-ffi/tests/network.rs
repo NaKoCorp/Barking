@@ -11,6 +11,14 @@ use barking_node::testing::{
     FakeRelay, TICK, id_of, key, network, network_with, set_clock_offset, stop_all,
 };
 
+/// The nodes' clock offset (`set_clock_offset`) is process-wide, and
+/// `cargo test` runs the tests of this file in parallel in one process: a
+/// test that moves it holds `NODE_CLOCK` for writing, every other test that
+/// runs nodes holds it for reading. Without it, a deposit of another test
+/// made while the clock is days ahead is refused `Expired` and never retried
+/// (`sync_reports_delivery_changes` left its ack undeposited this way).
+static NODE_CLOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 fn config(dir: &tempfile::TempDir, key_byte: u8) -> DeviceConfig {
     DeviceConfig {
         db_path: dir.path().join("barking.db").display().to_string(),
@@ -42,6 +50,7 @@ fn paired_devices(da: &tempfile::TempDir, db: &tempfile::TempDir) -> (Arc<Device
 
 #[tokio::test(flavor = "multi_thread")]
 async fn quick_sync_receives_message() {
+    let _clock = NODE_CLOCK.read().await;
     // 3 nodes: each one is a responsible of every mailbox, so the quick sync
     // (best responsible only) finds the message without waiting for copies.
     let nodes = network(0..3, |_| u64::MAX).await;
@@ -154,6 +163,7 @@ fn bad_push_settings_are_invalid() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn push_settings_subscribe_wake_and_cancel() {
+    let _clock = NODE_CLOCK.read().await;
     let relay = FakeRelay::start().await;
     // The fake relay listens on 127.0.0.1: the nodes are allowed to reach it.
     let nodes = network_with(0..3, |spec| spec.wake_allow_private = true).await;
@@ -310,6 +320,7 @@ fn has_message(d: &Device, contact: &str, body: &str) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_reports_delivery_changes() {
+    let _clock = NODE_CLOCK.read().await;
     let nodes = network(0..3, |_| u64::MAX).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -377,6 +388,7 @@ async fn sync_reports_delivery_changes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_and_quick_sync_report_expired_messages() {
+    let _clock = NODE_CLOCK.read().await;
     let nodes = network(0..3, |_| u64::MAX).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -428,6 +440,8 @@ impl Drop for ClockReset {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_reports_failed_after_verdict() {
+    // Declared first, dropped last: the clock is reset before others run.
+    let _clock = NODE_CLOCK.write().await;
     let _reset = ClockReset;
     let nodes = network_with(0..3, |spec| spec.purge_interval = Some(TICK)).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
@@ -545,6 +559,7 @@ fn nodes_sorted_in_use_first() {
 /// the version it spoke.
 #[tokio::test(flavor = "multi_thread")]
 async fn detail_of_v4_node_reports_unknown() {
+    let _clock = NODE_CLOCK.read().await;
     let nodes = network_with(0..1, |spec| spec.version = 4).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
     let dir = tempfile::tempdir().unwrap();
@@ -571,6 +586,7 @@ async fn detail_of_v4_node_reports_unknown() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refresh_node_info_against_test_node() {
+    let _clock = NODE_CLOCK.read().await;
     let nodes = network(0..1, |_| u64::MAX).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
     let (node_id, node_ip) = (nodes[0].id, nodes[0].addr.ip());
