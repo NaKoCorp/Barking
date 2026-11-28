@@ -84,3 +84,27 @@ pub const LINK_BUNDLE_SIG: &[u8] = b"barking/v0/link/bundle-sig";
 /// Domain of the root's signature over the plaintext of the history archive
 /// (`BLAKE3(postcard(entries))`).
 pub const LINK_HISTORY_SIG: &[u8] = b"barking/v0/link/history-sig";
+
+/// HKDF info deriving the rescue device keys from the root seed.
+pub const RESCUE_DEVICE: &[u8] = b"barking/v1/rescue-device";
+
+/// HKDF info deriving the rescue prekeys (X25519 and ML-KEM seed) from the root seed.
+pub const RESCUE_PREKEYS: &[u8] = b"barking/v1/rescue-prekeys";
+
+/// Signature domain of the rescue certificate by the root.
+pub const RESCUE_CERT: &[u8] = b"barking/v1/rescue-cert";
+
+/// Derivation of the backup key from the root seed.
+pub const BACKUP_KEY: &[u8] = b"barking/v1/backup-key";
+
+/// Derivation of the backup owner key from the root seed.
+pub const BACKUP_OWNER: &[u8] = b"barking/v1/backup-owner";
+
+/// Derivation of the backup slot identifier.
+pub const BACKUP_SLOT: &[u8] = b"barking backup slot";
+
+/// Signature domain of a slot deposit (shared with `barking-proto`).
+pub const SLOT_PUT: &[u8] = b"barking/v1/slot-put";
+
+/// Signature domain of a slot deletion (shared with `barking-proto`).
+pub const SLOT_DELETE: &[u8] = b"barking/v1/slot-delete";

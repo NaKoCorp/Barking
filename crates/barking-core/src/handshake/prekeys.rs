@@ -74,6 +74,24 @@ impl PrekeySecrets {
         }
     }
 
+    /// Deterministic bundle secrets: signed X25519 key and ML-KEM-768 key
+    /// from its 64-byte seed (`d || z`), no one-time key. Identifiers are
+    /// supplied by the caller.
+    pub(crate) fn from_parts(
+        spk_id: u32,
+        spk: [u8; 32],
+        pq_id: u32,
+        pq_seed: &[u8; 64],
+    ) -> PrekeySecrets {
+        PrekeySecrets {
+            spk_id,
+            spk: StaticSecret::from(spk),
+            pq_id,
+            pq_dk: PqDecapsulationKey::from_seed((*pq_seed).into()),
+            opks: BTreeMap::new(),
+        }
+    }
+
     /// Public key bundle signed by the device. With `with_opk`, it offers
     /// the one-time key with the smallest identifier, if any remains.
     pub fn bundle(&self, dev: &DeviceKeys, with_opk: bool) -> PrekeyBundle {
