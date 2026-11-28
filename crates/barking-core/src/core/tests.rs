@@ -14856,12 +14856,31 @@ fn restore_without_backup_full_scenario() {
     )));
     // REQUEST_ACCEPTED lists the held message: Received at Alice's.
     assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+    // Alice acked the invitation (opened by its replay).
+    let invite = accepted.packets[0].id;
+    assert!(w.a.pending_outbox(at + 10).unwrap().iter().any(|b| {
+        let p = Packet::decode(b).unwrap();
+        p.kind == Kind::Ack && p.payload[..16] == invite.0
+    }));
     // Alice's answers reach Bob; the conversation still holds one copy.
     deliver_all_at(&mut w.a, &mut b_new, at + 20, &mut w.rng);
     assert_eq!(
         conversation(&b_new, &alice),
         vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
     );
+    assert!(
+        !queued_contents(&mut b_new, at + 20)
+            .iter()
+            .any(|b| Packet::decode(b).unwrap().id == invite)
+    );
+    // Back and forth until quiet: every content Bob's new device queued is
+    // acked, and leaves its send queue.
+    for round in 0..4 {
+        let t = at + 30 + round * 10;
+        deliver_all_at(&mut b_new, &mut w.a, t, &mut w.rng);
+        deliver_all_at(&mut w.a, &mut b_new, t + 5, &mut w.rng);
+    }
+    assert_eq!(queued_contents(&mut b_new, at + 100), Vec::<Vec<u8>>::new());
 }
 
 #[test]
@@ -14955,4 +14974,176 @@ fn synced_add_of_rescue_sender_records_held_messages() {
         conversation(&b_new, &alice),
         vec![(Direction::In, MessageStatus::Received, NOW, "one".into())]
     );
+}
+
+// --- Resending to a contact's new device (spec §9).
+
+/// The packets of `c`'s contact deliveries of `message` to `device`.
+fn deliveries_to(c: &Core, message: MessageId, device: DeviceId) -> Vec<PacketId> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare(
+            "SELECT packet_id FROM deliveries \
+             WHERE message_id = ?1 AND device = ?2 AND own = 0",
+        )
+        .unwrap();
+    stmt.query_map(
+        rusqlite::params![message.0.as_slice(), device.0.as_slice()],
+        |r| r.get::<_, Vec<u8>>(0),
+    )
+    .unwrap()
+    .map(|p| PacketId(p.unwrap().try_into().unwrap()))
+    .collect()
+}
+
+/// The queued packet `id` of `c`, encoded.
+fn queued_packet(c: &mut Core, id: PacketId, now: u64) -> Vec<u8> {
+    c.pending_outbox(now)
+        .unwrap()
+        .into_iter()
+        .find(|b| Packet::decode(b).unwrap().id == id)
+        .expect("the packet is queued")
+}
+
+/// `c`'s queued packets that carry a content (receipts left out: they stay
+/// queued until they expire).
+fn queued_contents(c: &mut Core, now: u64) -> Vec<Vec<u8>> {
+    c.pending_outbox(now)
+        .unwrap()
+        .into_iter()
+        .filter(|b| Packet::decode(b).unwrap().kind == Kind::Message)
+        .collect()
+}
+
+/// Bob's card from the device he recovered at `NOW + 1`, sent to Alice by
+/// his old device as a card update: his old device goes, the new one comes.
+fn bob_moves_to(w: &mut RescueWorld, b_new: &Core) -> Packet {
+    let alice = w.a.fingerprint();
+    let card = b_new.contact_card("Bob").unwrap();
+    card_update(&mut w.b, alice, card, &mut w.rng)
+}
+
+#[test]
+fn card_update_resends_unreceived_to_new_device() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let sent = w.a.send_text(&bob, "lost", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(sent[0].id, NODE, NOW).unwrap();
+    let id = message_id_of(&w.a, &bob, "lost");
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    let at = NOW + 100;
+    assert!(matches!(
+        w.a.receive(&update.encode(), "t", at, &mut w.rng).unwrap(),
+        ReceiveOutcome::CardUpdated { .. }
+    ));
+    // A new delivery to Bob's new device, with the same message id.
+    let resent = deliveries_to(&w.a, id, new_device);
+    assert_eq!(resent.len(), 1);
+    // The delivery to the old device keeps its state.
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::OnNetwork);
+    let bytes = queued_packet(&mut w.a, resent[0], at);
+    // Bob's new device, which knows Alice again, reads it as her message.
+    b_new
+        .add_contact(&w.a.contact_card("Alice").unwrap(), None, at, &mut w.rng)
+        .unwrap();
+    let out = b_new.receive(&bytes, "t", at + 10, &mut w.rng).unwrap();
+    assert!(
+        matches!(&out, ReceiveOutcome::Message { text, .. } if text == "lost"),
+        "{out:?}"
+    );
+    let row = b_new
+        .messages_with(&alice, NOW)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.body == "lost")
+        .unwrap();
+    assert_eq!(row.wire_id, Some(id.0));
+    // Its receipt makes the message received at Alice's.
+    deliver_all_at(&mut b_new, &mut w.a, at + 20, &mut w.rng);
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+}
+
+#[test]
+fn resend_skips_already_received() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let at = NOW + 100;
+    // Received by Bob's old device (rescue_world's "x", and "seen").
+    let seen = w.a.send_text(&bob, "seen", NOW, &mut w.rng).unwrap();
+    w.b.receive(&seen[0].encode(), "t", NOW, &mut w.rng)
+        .unwrap();
+    deliver_all_at(&mut w.b, &mut w.a, NOW, &mut w.rng);
+    assert_eq!(status_of(&w.a, &bob, "seen"), MessageStatus::Received);
+    // An ephemeral already erased at `at`, and a message out of the window.
+    w.a.send_message(&bob, "gone", None, Some(60), NOW, &mut w.rng)
+        .unwrap();
+    w.a.send_text(&bob, "old", NOW, &mut w.rng).unwrap();
+    w.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET at = ?1 WHERE body = 'old'",
+            [i(at - MAX_AGE_SECS)],
+        )
+        .unwrap();
+    // Only this one goes again.
+    w.a.send_text(&bob, "pending", NOW, &mut w.rng).unwrap();
+    let b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    w.a.receive(&update.encode(), "t", at, &mut w.rng).unwrap();
+    let resent: Vec<String> =
+        w.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .filter(|m| !deliveries_to(&w.a, m.message_id, new_device).is_empty())
+            .map(|m| m.body)
+            .collect();
+    assert_eq!(resent, vec!["pending".to_owned()]);
+}
+
+#[test]
+fn rescue_then_resend_shows_message_once() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let mut b_new = rescued_request(&mut w, &["lost"]);
+    let new_device = this_device(&b_new);
+    let at = RESCUED_AT + 20;
+    b_new.accept_request(&alice, None, at, &mut w.rng).unwrap();
+    // Only the invitation reaches Alice: Bob's card, not REQUEST_ACCEPTED.
+    let invite = b_new.pending_outbox(at).unwrap().remove(0);
+    w.a.receive(&invite, "t", at + 10, &mut w.rng).unwrap();
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Rescued);
+    // Alice resends her message to the new device, which got its copy.
+    let id = message_id_of(&w.a, &bob, "lost");
+    let resent = deliveries_to(&w.a, id, new_device);
+    assert_eq!(resent.len(), 1);
+    let bytes = queued_packet(&mut w.a, resent[0], at + 10);
+    let out = b_new.receive(&bytes, "t", at + 20, &mut w.rng).unwrap();
+    assert!(
+        matches!(
+            out,
+            ReceiveOutcome::DuplicateMessage | ReceiveOutcome::Duplicate
+        ),
+        "{out:?}"
+    );
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+    // The duplicate is acked: its receipt alone makes the message received.
+    let acks: Vec<Vec<u8>> = b_new
+        .pending_outbox(at + 20)
+        .unwrap()
+        .into_iter()
+        .filter(|b| {
+            let p = Packet::decode(b).unwrap();
+            p.kind == Kind::Ack && p.payload[..16] == resent[0].0
+        })
+        .collect();
+    assert_eq!(acks.len(), 1);
+    w.a.receive(&acks[0], "t", at + 30, &mut w.rng).unwrap();
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
 }

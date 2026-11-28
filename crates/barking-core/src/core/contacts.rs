@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use rand_core::CryptoRng;
 
 use super::send::SealTime;
-use super::{Core, OwnDevices, load_card, log, requests, sync};
+use super::{Core, OwnDevices, load_card, log, requests, send, sync};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::envelope::{MAX_TEXT_LEN, SyncOp};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
@@ -630,8 +630,11 @@ pub(super) fn verify_card_update(
 /// the card is replaced (alias and verified status kept: same root) and
 /// the sessions of removed devices are deleted, including that of
 /// the device that sent it if it is one of them. Returns the added devices
-/// and the number of removed devices. To be called in the receive
-/// transaction, after the session is written. No error due to the content.
+/// and the number of removed devices. My messages the contact never
+/// received go again to the added devices (`send::resend_unreceived`, spec
+/// §9: whichever path brought the card, the contact may have changed
+/// devices). To be called in the receive transaction, after the session is
+/// written. No error due to the content.
 pub(super) fn apply_card_update(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -647,6 +650,7 @@ pub(super) fn apply_card_update(
         q.delete_sessions_for_device(c.fp, *id)?;
     }
     q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified)?;
+    send::resend_unreceived(q, device, c.fp, &verified.added, now, rng)?;
     let removed = u32::try_from(c.revoked.len()).unwrap_or(u32::MAX);
     Ok((verified.added, removed))
 }

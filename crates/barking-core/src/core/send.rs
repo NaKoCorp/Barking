@@ -6,8 +6,8 @@ use rusqlite::params;
 use zeroize::Zeroize;
 
 use super::{
-    Core, OwnDevices, de_init, de_state, delivery, ephemeral, load_card, log, route, ser_init,
-    ser_state, session_ad, session_id, sync,
+    Core, MAX_AGE_SECS, OwnDevices, de_init, de_state, delivery, ephemeral, load_card, log, route,
+    ser_init, ser_state, session_ad, session_id, sync,
 };
 use crate::content::{self, ExtContent, MessageRef, SeenEntry};
 use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
@@ -18,7 +18,8 @@ use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
 use crate::packet::{Packet, PacketId, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
-    Direction, MessageId, MessageInsert, MessageStatus, Queries, SessionRow, arr, map_err,
+    Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, SessionRow, arr,
+    map_err,
 };
 use crate::transparency::{SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
@@ -691,6 +692,119 @@ impl Core {
     }
 }
 
+/// The contact's body and my devices' copy of my sent message `row`, built
+/// again from what is stored: a reply keeps its reference (the original may
+/// be deleted since), an ephemeral its delay, a GIF its reference. The
+/// stored text is wiped from `row` and ends up in the two bodies only, both
+/// wiped when dropped.
+fn stored_bodies(row: &mut MessageRow) -> (Plain, Plain) {
+    let contact = row.contact_fp;
+    let (body, copy) = match &row.gif {
+        Some(gif) => bodies_gif(contact, gif, row.reply_ref, row.ttl_secs),
+        None => bodies(contact, &row.body, row.reply_ref, row.ttl_secs),
+    };
+    row.body.zeroize();
+    (Plain(body), Plain(copy))
+}
+
+/// Most messages `resend_unreceived` sends again in one go.
+pub(super) const MAX_RESENT: u32 = 50;
+
+/// Sends my messages to the contact `fp` that no device of it received
+/// again to its devices `new_devices`, after a card update added them (spec
+/// §9: the contact changed devices, or restored from its phrase). Each one
+/// goes with the **same** message identifier: the recipient dedups by it,
+/// and acks a copy it already holds (from a rescue copy, say), so that its
+/// receipt alone makes the message `Received` here.
+///
+/// A message goes again when it was sealed for a contact device from this
+/// device (a copy synced from another of my devices is that device's to
+/// resend), no contact delivery nor rescue packet of it is `Received` (a
+/// message `REQUEST_ACCEPTED` listed is: `delivery::mark_replayed`), it is
+/// younger than `MAX_AGE_SECS` and is not an ephemeral due at `now`. At
+/// most `MAX_RESENT`, oldest first. Each packet gets a new `Pending`
+/// delivery (the earlier ones keep theirs); the envelope is dated `now`, as
+/// for `retry_message` (a recipient refuses a too old one), and no copy goes
+/// to my other devices (they have theirs). The changes are noted.
+///
+/// Runs in the receive transaction: a device it cannot seal for is skipped,
+/// a blocked contact gets nothing, only storage errors are returned.
+/// Returns how many messages were sent again.
+pub(super) fn resend_unreceived(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    new_devices: &[DeviceId],
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<u32> {
+    if new_devices.is_empty() || q.block_state(fp)?.blocked {
+        return Ok(0);
+    }
+    let rows: Vec<i64> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT m.id FROM messages m \
+                 WHERE m.contact_fp = ?1 AND m.direction = ?2 AND m.status <> ?3 \
+                 AND m.at > ?4 AND (m.expire_at IS NULL OR m.expire_at > ?5) \
+                 AND EXISTS (SELECT 1 FROM deliveries d \
+                 WHERE d.message_id = m.message_id AND d.own = 0) \
+                 AND NOT EXISTS (SELECT 1 FROM deliveries d \
+                 WHERE d.message_id = m.message_id AND d.own = 0 AND d.status = ?3) \
+                 AND NOT EXISTS (SELECT 1 FROM rescue_packets p \
+                 JOIN rescue_packet_messages rm ON rm.packet_id = p.packet_id \
+                 WHERE rm.message_id = m.message_id AND p.status = ?3) \
+                 ORDER BY m.at, m.id LIMIT ?6",
+            )
+            .map_err(map_err)?;
+        stmt.query_map(
+            params![
+                fp.0.as_slice(),
+                Direction::Out as i64,
+                MessageStatus::Received as i64,
+                crate::store::to_i64(now.saturating_sub(MAX_AGE_SECS)),
+                crate::store::to_i64(now),
+                MAX_RESENT,
+            ],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)?
+    };
+    let target = Target::ContactDevices(fp, new_devices.to_vec());
+    let mut resent = 0u32;
+    for row_id in rows {
+        let Some(mut row) = q.message_by_row(row_id)? else {
+            continue;
+        };
+        let message_id = row.message_id;
+        let (body, _copy) = stored_bodies(&mut row);
+        let sealed = seal_for(
+            q,
+            device,
+            &target,
+            &body.0,
+            message_id,
+            SealTime::at(now),
+            rng,
+        )?;
+        if sealed.is_empty() {
+            continue;
+        }
+        for (packet, peer) in &sealed {
+            let size = delivery::packet_size(packet);
+            q.add_delivery(message_id, packet.id, *peer, false, now, size)?;
+            route::record_sealed(q, packet, now)?;
+        }
+        delivery::recompute_message_status(q, message_id)?;
+        q.note_change(fp, row_id);
+        resent += 1;
+    }
+    Ok(resent)
+}
+
 /// The new sealing of `retry_message`, inside the caller's transaction,
 /// with the message's change. Seals before writing anything else: a
 /// `NoSession` leaves the message as it was. The failed deliveries are
@@ -715,15 +829,7 @@ fn reseal(
     }
     let contact = row.contact_fp;
     let message_id = row.message_id;
-    // A reply keeps its reference (the original may be deleted since), an
-    // ephemeral its delay, a GIF its reference. The stored text ends up in
-    // the two bodies only, both wiped on return.
-    let (body, copy) = match &row.gif {
-        Some(gif) => bodies_gif(contact, gif, row.reply_ref, row.ttl_secs),
-        None => bodies(contact, &row.body, row.reply_ref, row.ttl_secs),
-    };
-    row.body.zeroize();
-    let (body, copy) = (Plain(body), Plain(copy));
+    let (body, copy) = stored_bodies(&mut row);
     let (body, copy) = (&body.0, &copy.0);
     // Failed contact deliveries, as (packet, device).
     let failed: Vec<(PacketId, DeviceId)> = {
