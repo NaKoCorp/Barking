@@ -19,7 +19,8 @@ use super::receive::{
 };
 use super::send::{SealTime, Target, seal_for};
 use super::{
-    Core, MAX_AGE_SECS, ReceiveOutcome, contacts, delivery, load_card, log, session_id, sync,
+    Core, MAX_AGE_SECS, ReceiveOutcome, contacts, delivery, load_card, log, rescue, session_id,
+    sync,
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MAX_REPLAYED};
@@ -1772,6 +1773,10 @@ impl Core {
                 let size = delivery::packet_size(packet);
                 tx.add_delivery(message_id, packet.id, *peer, false, now, size)?;
             }
+            // My rescue certificate follows (spec §7.2), in the send queue
+            // only. A held packet replayed above may already have sent it:
+            // a second one is harmless (the contact keeps the latest).
+            rescue::send_rescue_key(tx, device, fp, now, rng)?;
             Ok(sealed.into_iter().map(|(p, _)| p).collect())
         })?;
         Ok(Accepted {

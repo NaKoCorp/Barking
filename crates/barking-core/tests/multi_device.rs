@@ -618,7 +618,9 @@ fn sent_on_a_appears_on_t() {
         a.core.messages_with(&bob_fp, NOW).unwrap()[0].status,
         MessageStatus::Received
     );
-    assert!(a.core.pending_outbox(NOW).unwrap().is_empty());
+    // What is left is the rescue certificate A sent to Bob on his first
+    // packet, and A's ack of the one Bob sent.
+    assert_eq!(a.core.pending_outbox(NOW).unwrap().len(), 2);
 }
 
 #[test]
@@ -2754,7 +2756,17 @@ fn reactions_converge_on_all_devices() {
     offer(&mut t, &from_bob, &mut rng);
 
     let on_a = chips(&a.core, &bob_fp, "ping");
-    assert_eq!(on_a, chips(&t.core, &bob_fp, "ping"));
+    // Same chips on both of my devices. Their order is not compared: it
+    // follows each device's first-seen tie, which differs between my devices
+    // for the set that was replaced.
+    let sorted = |mut v: Vec<ReactionChip>| {
+        v.sort_by(|x, y| x.emoji.cmp(&y.emoji));
+        v
+    };
+    assert_eq!(
+        sorted(on_a.clone()),
+        sorted(chips(&t.core, &bob_fp, "ping"))
+    );
     assert_eq!(
         counts(&bob.core, &a_fp, "ping"),
         counts(&a.core, &bob_fp, "ping")

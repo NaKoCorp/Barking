@@ -10,7 +10,7 @@ use super::route::{self, RouteStep};
 use super::{
     Core, MAX_AGE_SECS, MAX_FUTURE_SECS, META_PREKEYS, OwnDevices, ReceiveOutcome,
     SEEN_RETENTION_SECS, admin, contacts, de_state, ephemeral, load_card, log, reactions, remove,
-    removed, requests, ser_state, session_ad, session_id, sync,
+    removed, requests, rescue, ser_state, session_ad, session_id, sync,
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
@@ -383,18 +383,37 @@ pub(super) fn rx_packet(
     };
     match opened {
         Err(reason) => quarantine(tx, limiter, packet, now, reason),
-        Ok(o) => accept(
-            tx,
-            limiter,
-            packet,
-            o,
-            device,
-            root.map(|r| (r, prekeys)),
-            my_fp,
-            transport,
-            clock,
-            rng,
-        ),
+        Ok(o) => {
+            let from = o.row.contact_fp;
+            let out = accept(
+                tx,
+                limiter,
+                packet,
+                o,
+                device,
+                root.map(|r| (r, prekeys)),
+                my_fp,
+                transport,
+                clock,
+                rng,
+            )?;
+            // The first authenticated packet of a contact (spec §7.2): it
+            // gets my rescue certificate, once. Not for my own devices, nor
+            // for a packet that was refused or already seen.
+            let accepted = !matches!(
+                out.0,
+                ReceiveOutcome::Quarantined { .. }
+                    | ReceiveOutcome::Duplicate
+                    | ReceiveOutcome::DuplicateMessage
+                    | ReceiveOutcome::Partial
+                    | ReceiveOutcome::NotForUs
+                    | ReceiveOutcome::Expired
+            );
+            if accepted && from != *my_fp {
+                rescue::send_rescue_key_once(tx, device, from, now, rng)?;
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -862,7 +881,9 @@ struct Ext<'a> {
 /// a text, a `Reaction` applied as the contact's (`accept_reaction`);
 /// `SyncReply`, `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`,
 /// `SyncInvite`, `SyncRefused`, `SyncGif` and `SyncGifSettings` go through
-/// the sync path (`accept_sync`).
+/// the sync path (`accept_sync`). A contact's `RescueKey` is stored if its
+/// root attests it (`rescue::on_rescue_key`) and acked; from one of my devices
+/// it is `R_UNEXPECTED`.
 /// An unknown kind is acknowledged like a message (the sender stops
 /// resending it) and, per its `unknown` policy, ignored or shown as a
 /// placeholder asking for an update (never for my own devices: they would
@@ -983,6 +1004,17 @@ fn accept_ext(
                 return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
             }
             return accept_answer(q, limiter, packet, o, env, &replayed, transport, now, rng);
+        }
+        // A contact's rescue certificate (spec §7.2): kept if its root
+        // attests it, refused (and logged) otherwise. Authenticated either
+        // way: acked like any content from a contact. From one of my
+        // devices it falls to `R_UNEXPECTED`: rescue keys never travel there.
+        (ExtContent::RescueKey { cert }, false) => {
+            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
+                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            }
+            rescue::on_rescue_key(q, o.row.contact_fp, cert, now)?;
+            return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
         }
         (
             ExtContent::SyncReply { .. }

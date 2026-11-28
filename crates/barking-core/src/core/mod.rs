@@ -27,6 +27,7 @@ mod receive;
 mod remove;
 mod removed;
 mod requests;
+mod rescue;
 mod route;
 mod send;
 mod sync;

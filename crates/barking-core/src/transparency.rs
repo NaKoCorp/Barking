@@ -202,6 +202,11 @@ pub enum TransparencyEvent {
         enabled: bool,
         remote: bool,
     },
+    /// A rescue certificate received from `from` was not attested by the root
+    /// of the card I hold for it: not kept. No content. Added last.
+    RescueKeyRefused {
+        from: Fingerprint,
+    },
 }
 
 /// How a pending contact request was closed.
@@ -601,6 +606,10 @@ impl TransparencyEvent {
                     format!("GIFs from {name} turned off {from}. {name} is no longer contacted.")
                 }
             }
+            Self::RescueKeyRefused { from } => format!(
+                "A rescue key from {from} was refused: the root of its contact card did not \
+                 sign it. It was not kept."
+            ),
         }
     }
 }
@@ -824,6 +833,7 @@ mod tests {
                 enabled: false,
                 remote: true,
             },
+            TransparencyEvent::RescueKeyRefused { from: fp(17) },
         ]
     }
 

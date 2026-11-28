@@ -42,7 +42,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 34;
+const VARIANTS: usize = 35;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -82,6 +82,7 @@ const KEYS: [&str; VARIANTS] = [
     "log.contact_request_received",
     "log.contact_request_resolved",
     "log.gif_consent",
+    "log.rescue_key_refused",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -123,6 +124,7 @@ fn index(e: &TransparencyEvent) -> usize {
         E::ContactRequestReceived { .. } => 31,
         E::ContactRequestResolved { .. } => 32,
         E::GifConsent { .. } => 33,
+        E::RescueKeyRefused { .. } => 34,
     }
 }
 
@@ -412,6 +414,7 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
         E::InviteSent { contact } | E::ContactRequestReceived { contact } => {
             ("session", vec![name(contact)])
         }
+        E::RescueKeyRefused { from } => ("session", vec![name(from)]),
         E::ContactRequestResolved { contact, how } => {
             ("session", vec![name(contact), resolution_token(*how)])
         }
@@ -631,6 +634,7 @@ mod tests {
                 enabled: true,
                 remote: true,
             },
+            E::RescueKeyRefused { from: fp(7) },
         ]
     }
 
