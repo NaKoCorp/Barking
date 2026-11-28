@@ -555,35 +555,6 @@ fn nodes_sorted_in_use_first() {
     assert_eq!(d.usable_nodes_if_blocked(id(1)).unwrap(), 3);
 }
 
-/// A node forced to protocol 4 knows nothing of `Info`: no report, and
-/// the version it spoke.
-#[tokio::test(flavor = "multi_thread")]
-async fn detail_of_v4_node_reports_unknown() {
-    let _clock = NODE_CLOCK.read().await;
-    let nodes = network_with(0..1, |spec| spec.version = 4).await;
-    let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
-    let dir = tempfile::tempdir().unwrap();
-    tokio::task::spawn_blocking(move || {
-        let d = Device::create(config(&dir, 1), "a".into()).unwrap().device;
-        d.add_node(id.clone(), addr).unwrap();
-        let detail = d.node_detail(id.clone()).unwrap();
-        assert_eq!(detail.report, None);
-        assert_eq!(detail.peer_version, None);
-        assert_eq!(detail.fetched_at, None);
-        // The refresh dials it: still no report, the version it speaks.
-        let detail = d.refresh_node_info(id.clone()).unwrap();
-        assert_eq!(detail.report, None);
-        assert_eq!(detail.peer_version, Some(4));
-        assert_eq!(detail.fetched_at, None);
-        assert!(detail.node.latency_ms.is_some());
-        // Nothing stored about the version: the cached detail does not know it.
-        assert_eq!(d.node_detail(id).unwrap().peer_version, None);
-    })
-    .await
-    .unwrap();
-    stop_all(nodes).await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn refresh_node_info_against_test_node() {
     let _clock = NODE_CLOCK.read().await;
@@ -599,17 +570,17 @@ async fn refresh_node_info_against_test_node() {
         ));
         d.add_node(id.clone(), addr).unwrap();
         let detail = d.refresh_node_info(id.clone()).unwrap();
-        let report = detail.report.clone().expect("a protocol 5 node reports");
-        assert_eq!(report.protocol, 5);
+        let report = detail.report.clone().expect("a protocol 6 node reports");
+        assert_eq!(report.protocol, 6);
         assert!(!report.software.is_empty());
-        assert_eq!(detail.peer_version, Some(5));
+        assert_eq!(detail.peer_version, Some(6));
         assert!(detail.fetched_at.is_some());
         assert!(detail.node.latency_ms.is_some());
         assert_eq!(detail.node.id, id);
         // Cached: the detail reads it back without a dial.
         let cached = d.node_detail(id.clone()).unwrap();
         assert_eq!(cached.report, Some(report));
-        assert_eq!(cached.peer_version, Some(5));
+        assert_eq!(cached.peer_version, Some(6));
         // The node answered as itself.
         assert_ne!(cached.node.reliability, Reliability::New);
         // The address it answered on is kept beside its report: its

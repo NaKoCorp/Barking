@@ -51,10 +51,11 @@ use crate::msg::{
     ACK_CURSOR_BASE, ErrorReason, Limits, MAX_PAGE_ITEMS, NodeInfoReport, Request, Response,
 };
 use crate::push::{OwnerProof, Subscription, subscription_hash};
+use crate::slot::{PutSlot, SlotPart, part_fits};
 use crate::{NodeId, PROTOCOL_VERSION, max_expiry_secs, pow, tls};
 
 /// Oldest protocol version this client can speak.
-pub const MIN_PROTOCOL_VERSION: u16 = 2;
+pub const MIN_PROTOCOL_VERSION: u16 = 6;
 /// Round trip samples a session keeps (the most recent).
 pub const MAX_RTT_SAMPLES: usize = 8;
 /// Maximum number of items accepted per `fetch` call.
@@ -832,6 +833,64 @@ impl Session {
             Response::Ok => Ok(()),
             Response::Error(r) => Err(ClientError::Refused(r)),
             _ => Err(ClientError::Protocol("unexpected response to Wake")),
+        }
+    }
+
+    /// Writes one part of a slot (the caller computed `req.pow`).
+    pub async fn put_slot(&self, req: PutSlot) -> Result<()> {
+        match self.request(&req.into()).await? {
+            Response::Ok => Ok(()),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to PutSlot")),
+        }
+    }
+
+    /// Reads one part of a slot; `None` if the node holds no such slot.
+    pub async fn get_slot(&self, slot: [u8; 32], part: u16) -> Result<Option<SlotPart>> {
+        match self.request(&Request::GetSlot { slot, part }).await? {
+            Response::Slot {
+                seq,
+                part: got,
+                parts,
+                data,
+                stored_at,
+            } => {
+                if got != part || !part_fits(got, parts, data.len()) {
+                    return Err(ClientError::Protocol("slot part out of range"));
+                }
+                Ok(Some(SlotPart {
+                    seq,
+                    part: got,
+                    parts,
+                    data,
+                    stored_at,
+                }))
+            }
+            Response::Error(ErrorReason::NotFound) => Ok(None),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to GetSlot")),
+        }
+    }
+
+    /// Deletes a slot. `sig` signs `slot::delete_signed_bytes(&slot, seq)`.
+    pub async fn delete_slot(
+        &self,
+        slot: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        sig: [u8; 64],
+    ) -> Result<()> {
+        let req = Request::DeleteSlot {
+            slot,
+            owner,
+            seq,
+            sig,
+            pow: 0,
+        };
+        match self.request(&req).await? {
+            Response::Ok => Ok(()),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to DeleteSlot")),
         }
     }
 

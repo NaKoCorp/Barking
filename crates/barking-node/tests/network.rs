@@ -294,16 +294,30 @@ async fn old_version_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hello_v2_peer_accepted() {
-    // A protocol 2 peer (an older node or client) is served, not refused:
-    // the node announces its own highest version and its minimum, 2.
+async fn hello_below_v6_refused() {
+    // Protocol 6 is the oldest a node serves: an older peer is told so.
     let (_d, path) = db();
     let node = start(&path);
+    for (version, min_version) in [(2, 2), (5, 2), (5, 5)] {
+        let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
+        let resp = client::request(
+            &conn,
+            &Request::Hello {
+                version,
+                min_version,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp, Response::Error(ErrorReason::VersionTooOld));
+        conn.close(0u32.into(), b"");
+    }
+    // A peer that reaches 6 is served: the node announces 6 and its minimum, 6.
     let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
     let resp = client::request(
         &conn,
         &Request::Hello {
-            version: 2,
+            version: 6,
             min_version: 2,
         },
     )
@@ -317,7 +331,7 @@ async fn hello_v2_peer_accepted() {
             ..
         } => {
             assert_eq!(version, PROTOCOL_VERSION);
-            assert_eq!(min_version, 2);
+            assert_eq!(min_version, 6);
             assert_eq!(node_id, node.id);
         }
         other => panic!("expected Hello, got {other:?}"),
@@ -327,22 +341,21 @@ async fn hello_v2_peer_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_proof_unsupported_on_v2_node() {
-    // A node that only speaks protocol 2 does not understand `SubscribeOwned`:
-    // the client must not send it there.
+async fn client_refuses_node_below_v6() {
+    // A node that only speaks protocol 2 is refused by the client.
     let (_d, path) = db();
     let node = start_with(&path, key(0), policy(), |c| {
         c.version = 2;
         c.min_version = 2;
     });
-    let s = timeout(LONG, Client::connect(node.addr, node.id))
+    let err = timeout(LONG, Client::connect(node.addr, node.id))
         .await
         .unwrap()
-        .unwrap();
-    assert!(!s.owner_proof_supported());
-    s.close().await;
-    // The default node does.
+        .err()
+        .expect("refused");
+    assert!(matches!(err, ClientError::Version), "{err:?}");
     node.stop().await;
+    // The default node speaks 6 and understands `SubscribeOwned`.
     let (_d, path) = db();
     let node = start(&path);
     let s = timeout(LONG, Client::connect(node.addr, node.id))
@@ -1742,7 +1755,7 @@ async fn info_request_answers_over_quic() {
         .unwrap()
         .expect("the node answers Info");
     assert_eq!(report.software, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.protocol, 5);
+    assert_eq!(report.protocol, 6);
     assert_eq!(report.protocol, PROTOCOL_VERSION);
     assert_eq!(report.uptime_secs % 3600, 0);
     assert_eq!(report.push_link, None);

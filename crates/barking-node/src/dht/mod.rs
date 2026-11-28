@@ -352,7 +352,10 @@ impl Dht {
             | Request::Unsubscribe { .. }
             | Request::Wake { .. }
             | Request::SubscribeOwned { .. }
-            | Request::Info { .. } => err(ErrorReason::Malformed),
+            | Request::Info { .. }
+            | Request::PutSlot { .. }
+            | Request::GetSlot { .. }
+            | Request::DeleteSlot { .. } => err(ErrorReason::Malformed),
         }
     }
 

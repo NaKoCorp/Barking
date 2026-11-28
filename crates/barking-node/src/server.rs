@@ -296,7 +296,7 @@ impl ReplicationStats {
 }
 
 /// Error reasons, in the order of `reason_index`.
-const REASONS: [ErrorReason; 13] = [
+const REASONS: [ErrorReason; 15] = [
     ErrorReason::VersionTooOld,
     ErrorReason::Malformed,
     ErrorReason::Expired,
@@ -310,6 +310,8 @@ const REASONS: [ErrorReason; 13] = [
     ErrorReason::TooManyMailboxes,
     ErrorReason::Unsupported,
     ErrorReason::NotResponsible,
+    ErrorReason::StaleSeq,
+    ErrorReason::NotFound,
 ];
 
 fn reason_index(r: ErrorReason) -> usize {
@@ -328,6 +330,8 @@ fn reason_index(r: ErrorReason) -> usize {
         ErrorReason::TooManyMailboxes => 10,
         ErrorReason::Unsupported => 11,
         ErrorReason::NotResponsible => 12,
+        ErrorReason::StaleSeq => 13,
+        ErrorReason::NotFound => 14,
     }
 }
 
@@ -1709,6 +1713,10 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             Stored::Busy => Stored::Busy,
             Stored::Failed => Stored::Failed,
         },
+        // Slots arrive with the node side of protocol 6.
+        Request::PutSlot { .. } | Request::GetSlot { .. } | Request::DeleteSlot { .. } => {
+            Stored::Done(Response::Error(ErrorReason::Unsupported))
+        }
         // A node is not a relay.
         Request::Wake { .. } => Stored::Done(Response::Error(ErrorReason::Unsupported)),
         // From memory, through the same limiters as any request; not logged.

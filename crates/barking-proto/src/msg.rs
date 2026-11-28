@@ -102,6 +102,35 @@ pub enum Request {
     Info {
         relay: Option<NodeId>,
     },
+    /// Writes part `part` of `parts` of the slot `slot` (protocol 6): replaces
+    /// the stored slot if `seq` is newer, `sig` is `owner`'s signature of
+    /// `slot::put_signed_bytes` and `slot == slot::slot_of(owner)`.
+    PutSlot {
+        slot: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        part: u16,
+        parts: u16,
+        data: Vec<u8>,
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+        pow: u64,
+    },
+    /// Reads part `part` of a slot (protocol 6).
+    GetSlot {
+        slot: [u8; 32],
+        part: u16,
+    },
+    /// Deletes a slot (protocol 6): `sig` is `owner`'s signature of
+    /// `slot::delete_signed_bytes`.
+    DeleteSlot {
+        slot: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+        pow: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +169,16 @@ pub enum Response {
     },
     /// Answer to `Request::Info` (protocol 5).
     Info(NodeInfoReport),
+    /// Answer to `Request::GetSlot` (protocol 6): one part of the slot, the
+    /// sequence number it was written with and when it was stored (seconds
+    /// since the Unix epoch).
+    Slot {
+        seq: u64,
+        part: u16,
+        parts: u16,
+        data: Vec<u8>,
+        stored_at: u64,
+    },
 }
 
 /// How full a resource is, coarsely: exact figures stay private.
@@ -269,6 +308,10 @@ pub enum ErrorReason {
     TooManyMailboxes,
     Unsupported,
     NotResponsible,
+    /// A slot write whose `seq` is not above the stored one (protocol 6).
+    StaleSeq,
+    /// No such slot (protocol 6).
+    NotFound,
 }
 
 impl ErrorReason {
@@ -290,6 +333,8 @@ impl ErrorReason {
             ErrorReason::TooManyMailboxes => "too many mailboxes requested in a single request",
             ErrorReason::Unsupported => "request not supported by this node",
             ErrorReason::NotResponsible => "this node is not responsible for this mailbox",
+            ErrorReason::StaleSeq => "the node holds a newer version of this slot",
+            ErrorReason::NotFound => "the node holds no such slot",
         }
     }
 }

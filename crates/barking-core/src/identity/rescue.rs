@@ -159,4 +159,31 @@ mod tests {
         let cert = RescueCert { bundle, root_sig };
         assert!(cert.verify(&root.public()).is_err());
     }
+
+    /// Pinned public output of the rescue derivation for a fixed root seed:
+    /// a change to the labels, the HKDF layout or the key generation breaks
+    /// every rescue certificate already handed to contacts.
+    #[test]
+    fn rescue_public_keys_are_pinned() {
+        use data_encoding::HEXLOWER;
+        let bundle = RescueKeys::from_seed(&[7; 32]).unwrap().bundle();
+        assert_eq!(
+            HEXLOWER.encode(&bundle.device.sig),
+            "afcdb4fd110af0a1cf095551adaf44232dd50629cfa7f12f20968195750be488"
+        );
+        assert_eq!(
+            HEXLOWER.encode(&bundle.device.dh),
+            "3af781063857b53bf7c2aa6122efd0a6b16911399b1996dc2be705f63c435902"
+        );
+        assert_eq!(
+            HEXLOWER.encode(&bundle.spk),
+            "51fa4d28eb31027dd394dd70fbf566d509e66efd5b253928c1cde229bd193d41"
+        );
+        // The ML-KEM key is 1184 bytes: pinned by its BLAKE3 hash.
+        assert_eq!(bundle.pq_ek.len(), 1184);
+        assert_eq!(
+            HEXLOWER.encode(blake3::hash(&bundle.pq_ek).as_bytes()),
+            "5a26b715aa3aeaf319871d85b30aee2ff9c831422b0872a85ad3918d93e47332"
+        );
+    }
 }

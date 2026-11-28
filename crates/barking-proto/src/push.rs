@@ -211,7 +211,7 @@ pub struct OwnerProof {
 
 /// Serde has no `[u8; 64]` impl: a tuple of 64 bytes, which postcard writes
 /// without a length prefix.
-mod signature_bytes {
+pub(crate) mod signature_bytes {
     use serde::de::{Error, SeqAccess, Visitor};
     use serde::ser::SerializeTuple;
     use serde::{Deserializer, Serializer};
