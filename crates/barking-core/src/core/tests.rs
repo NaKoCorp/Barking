@@ -14769,3 +14769,190 @@ fn rescued_reply_is_recorded_as_the_original_would_be() {
     let rows = w.b.messages_with(&alice, NOW).unwrap();
     assert_eq!(rows.iter().filter(|m| m.body == "answer").count(), 1);
 }
+
+// --- Accepting, refusing or closing a request that came through rescue
+// (spec §7.7).
+
+/// Bob restored without a backup at `NOW + 1` (a card strictly newer than
+/// the one Alice holds) holding a request of Alice's with the copy of her
+/// texts `texts`, received at `RESCUED_AT + 10`.
+fn rescued_request(w: &mut RescueWorld, texts: &[&str]) -> Core {
+    let alice = w.a.fingerprint();
+    let (packet, _) = w.rescue_of(texts);
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    let out = b_new
+        .receive(&packet.encode(), "t", RESCUED_AT + 10, &mut w.rng)
+        .unwrap();
+    assert!(
+        matches!(out, ReceiveOutcome::ContactRequest { contact, .. } if contact == alice),
+        "{out:?}"
+    );
+    let request = request_of(&b_new, alice).unwrap();
+    assert!(request.via_rescue);
+    assert_eq!(request.held, u32::try_from(texts.len()).unwrap());
+    b_new
+}
+
+/// `c`'s messages with `contact` as (direction, status, at, body).
+fn conversation(c: &Core, contact: &Fingerprint) -> Vec<(Direction, MessageStatus, u64, String)> {
+    c.messages_with(contact, NOW)
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.direction, m.status, m.at, m.body))
+        .collect()
+}
+
+#[test]
+fn restore_without_backup_full_scenario() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let b_old = w.b.device.public();
+    let mut b_new = rescued_request(&mut w, &["lost"]);
+    let b_new_device = b_new.device.public();
+    let at = RESCUED_AT + 20;
+    let accepted = b_new.accept_request(&alice, None, at, &mut w.rng).unwrap();
+    assert_eq!(accepted.contact, alice);
+    // Held messages: in the conversation, received, at their sending date.
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert!(request_of(&b_new, alice).is_none());
+    // On the wire, in order: the invitation (my new card, in new sessions),
+    // REQUEST_ACCEPTED, then my rescue certificate. Alice has one device.
+    assert_eq!(accepted.packets.len(), 2);
+    let queued = b_new.pending_outbox(at).unwrap();
+    assert_eq!(queued.len(), 3);
+    assert_eq!(queued[0], accepted.packets[0].encode());
+    assert_eq!(queued[1], accepted.packets[1].encode());
+    let outcomes: Vec<ReceiveOutcome> = queued
+        .iter()
+        .map(|bytes| w.a.receive(bytes, "t", at + 10, &mut w.rng).unwrap())
+        .collect();
+    // The invitation of a device Bob's card does not list is his card
+    // update, held to be replayed; REQUEST_ACCEPTED and the certificate are
+    // answers from a contact.
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                ReceiveOutcome::Quarantined { reason },
+                ReceiveOutcome::Ignored,
+                ReceiveOutcome::Ignored
+            ] if reason == receive::R_PENDING_REQUEST
+        ),
+        "{outcomes:?}"
+    );
+    // At Alice's: Bob's card now lists the restored device only, the old
+    // device is dropped, and she is told Bob changed devices.
+    let card = load_card(&w.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+    assert!(requests::lists(&card, &b_new_device));
+    assert!(!requests::lists(&card, &b_old));
+    assert!(w.a.store.sessions_for(bob, b_old.id()).unwrap().is_empty());
+    assert!(w.a.transparency_log(100_000).unwrap().iter().any(|(_, e)| matches!(
+        e,
+        TransparencyEvent::ContactCardUpdated { contact, removed, .. } if *contact == bob && *removed >= 1
+    )));
+    // REQUEST_ACCEPTED lists the held message: Received at Alice's.
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+    // Alice's answers reach Bob; the conversation still holds one copy.
+    deliver_all_at(&mut w.a, &mut b_new, at + 20, &mut w.rng);
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+}
+
+#[test]
+fn refusing_rescue_request_drops_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    b_new
+        .refuse_request(&alice, RESCUED_AT + 20, &mut w.rng)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(count_table(&b_new, "messages"), 0);
+}
+
+#[test]
+fn blocking_rescue_request_drops_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    b_new
+        .block_request(&alice, RESCUED_AT + 20, &mut w.rng)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(count_table(&b_new, "messages"), 0);
+}
+
+#[test]
+fn expired_rescue_request_drops_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one"]);
+    b_new
+        .mark_polled(RESCUED_AT + 10 + requests::REQUEST_RETENTION_SECS + 1)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(count_table(&b_new, "messages"), 0);
+}
+
+#[test]
+fn adding_rescue_sender_directly_records_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    let card = w.a.contact_card("Alice").unwrap();
+    b_new
+        .add_contact(&card, Some("alice"), RESCUED_AT + 20, &mut w.rng)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![
+            (Direction::In, MessageStatus::Received, NOW, "one".into()),
+            (Direction::In, MessageStatus::Received, NOW, "two".into()),
+        ]
+    );
+}
+
+#[test]
+fn synced_add_of_rescue_sender_records_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one"]);
+    // A tablet linked to the restored account adds Alice by her card; the
+    // admin, which holds the request, learns it by synchronization.
+    let at = RESCUED_AT + 20;
+    let offer = b_new.link_offer(at, &mut w.rng).unwrap();
+    let (mut tablet, req) = Core::begin_link(
+        &w.dir.path().join("tablet"),
+        &[4; 32],
+        &offer,
+        "tablet",
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    let out = b_new.link_device(&req, false, at, &mut w.rng).unwrap();
+    tablet.finish_link(&out.bundle, None, at).unwrap();
+    let card = w.a.contact_card("Alice").unwrap();
+    tablet
+        .add_contact(&card, Some("alice"), at + 10, &mut w.rng)
+        .unwrap();
+    deliver_all_at(&mut tablet, &mut b_new, at + 20, &mut w.rng);
+    assert!(b_new.store.get_contact(alice).unwrap().is_some());
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "one".into())]
+    );
+}

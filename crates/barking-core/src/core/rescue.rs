@@ -819,3 +819,28 @@ pub(super) fn record_rescued(
     q.record_inbound(PacketId(stored.0), stored, fp)?;
     Ok(inserted)
 }
+
+/// Records the rescued messages held for `fp`, now a contact, in its
+/// conversation (`record_rescued`: received, dated when sent), then drops
+/// them, in the caller's transaction (spec §7.7, step 2). A held body that
+/// cannot be read back is dropped with the others. Returns the envelope
+/// identifiers of every message read back, already in the conversation or
+/// not, oldest first: the ones `REQUEST_ACCEPTED` lists, as for a copy from
+/// a contact.
+pub(super) fn record_held(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Vec<MessageId>> {
+    let mut ids = Vec::new();
+    for held in q.held_for(fp)? {
+        let Ok(body) = postcard::from_bytes::<RescuedBody>(&held.body) else {
+            continue;
+        };
+        let m = RescuedMessage {
+            id: held.id,
+            sent_at: held.sent_at,
+            body,
+        };
+        record_rescued(q, fp, &m, now)?;
+        ids.push(held.id);
+    }
+    q.drop_held(fp)?;
+    Ok(ids)
+}

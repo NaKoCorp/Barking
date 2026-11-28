@@ -206,6 +206,21 @@ pub(super) fn upsert_request(q: &impl Queries, row: &RequestRow) -> Result<()> {
     Ok(())
 }
 
+/// Whether the request of `fp` came (at least once) through a rescue copy
+/// (spec §7.6). No request: `false`.
+fn request_via_rescue(q: &impl Queries, fp: Fingerprint) -> Result<bool> {
+    let via = q
+        .conn()
+        .query_row(
+            "SELECT via_rescue FROM contact_requests WHERE fp = ?1",
+            params![fp.0.as_slice()],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    Ok(via.unwrap_or(false))
+}
+
 /// Deletes the request of `fp` and the first packets held for it, together.
 /// Returns whether a request existed.
 pub(super) fn delete_request(q: &impl Queries, fp: Fingerprint) -> Result<bool> {
@@ -239,14 +254,16 @@ pub(super) fn delete_request_row(q: &impl Queries, fp: Fingerprint) -> Result<bo
 }
 
 /// Closes the request of `fp`, if there is one (`how`, logged); its held
-/// packets stay, to be replayed (`replay_pending`). Returns whether a
-/// request existed.
+/// packets stay, to be replayed (`replay_pending`). `fp` is a contact by
+/// now: the rescued messages held for it go to its conversation
+/// (`rescue::record_held`). Returns whether a request existed.
 pub(super) fn resolve_request(
     q: &impl Queries,
     fp: Fingerprint,
     how: RequestResolution,
     now: u64,
 ) -> Result<bool> {
+    rescue::record_held(q, fp, now)?;
     if !delete_request_row(q, fp)? {
         return Ok(false);
     }
@@ -262,13 +279,15 @@ pub(super) fn resolve_request(
 /// Closes the pending request of `fp` for good (`how`, logged), together
 /// with the packets held for it and those of its devices waiting in the
 /// queue of unknown senders: nothing of it is replayed, nor comes back
-/// (`drop_rows_for_good`). Returns whether a request existed.
+/// (`drop_rows_for_good`). The rescued messages held for it go too, never
+/// shown. Returns whether a request existed.
 pub(super) fn close_request(
     q: &impl Queries,
     fp: Fingerprint,
     how: RequestResolution,
     now: u64,
 ) -> Result<bool> {
+    q.drop_held(fp)?;
     let Some(row) = get_request(q, fp)? else {
         return Ok(false);
     };
@@ -1655,7 +1674,8 @@ pub struct Accepted {
     /// such a `Message` must not be sent either.
     pub replayed: Vec<ReceiveOutcome>,
     /// `REQUEST_ACCEPTED`, sealed for each of the contact's devices (also
-    /// in the send queue).
+    /// in the send queue), after the invite that opens an acceptance of a
+    /// request that came through a rescue copy.
     pub packets: Vec<Packet>,
 }
 
@@ -1685,6 +1705,36 @@ pub(super) fn send_request_accepted(
         device,
         &Target::Contact(fp),
         &body,
+        message_id,
+        SealTime::at(now),
+        rng,
+    )?;
+    for (packet, peer) in &sealed {
+        let size = delivery::packet_size(packet);
+        q.add_delivery(message_id, packet.id, *peer, false, now, size)?;
+    }
+    Ok(sealed.into_iter().map(|(p, _)| p).collect())
+}
+
+/// The invite that opens an acceptance of a request that came through a
+/// rescue copy (spec §7.7, step 3): `body` (my card) sealed for each device
+/// of the contact `fp` in a new session (`Target::ContactAnew`), in the
+/// caller's transaction. Each packet has a delivery without a message row,
+/// so that its ack clears the send queue. Returns the packets.
+fn send_acceptance_invite(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    body: &Body,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Packet>> {
+    let message_id = random_message_id(rng);
+    let sealed = seal_for(
+        q,
+        device,
+        &Target::ContactAnew(fp),
+        body,
         message_id,
         SealTime::at(now),
         rng,
@@ -1838,6 +1888,16 @@ impl Core {
     /// 3. tells the contact (`REQUEST_ACCEPTED`, with the ids of at most
     ///    `MAX_REPLAYED` messages shown), by the normal send path.
     ///
+    /// A request that came through a rescue copy (`via_rescue`, spec §7.7):
+    /// in step 1, its held rescued messages go to the conversation as
+    /// received, dated when sent (`rescue::record_held`), and are dropped.
+    /// In step 3, an invite with my current card goes first, in new sessions
+    /// (`Target::ContactAnew`): the contact knew a former device of mine,
+    /// and reads it as my card update. `REQUEST_ACCEPTED` then lists the
+    /// rescued messages first. The invite is part of the acceptance, not an
+    /// invite I sent: neither its date nor its state is kept. It is left out
+    /// if my card does not fit in a packet.
+    ///
     /// No request: `UnknownContact`. An `alias` already used by another
     /// contact: `Malformed`, and nothing is written.
     pub fn accept_request(
@@ -1854,33 +1914,52 @@ impl Core {
             return Err(CoreError::ContactBlocked);
         }
         let card = load_card(&row.card)?;
+        let via_rescue = request_via_rescue(&self.store, fp)?;
         let Core { store, device, .. } = self;
-        store.transaction(|tx| {
+        let rescued = store.transaction(|tx| {
             contacts::add_in(tx, device, &card, None, now, rng)?;
             if let Some(alias) = alias {
                 contacts::set_alias_in(tx, fp, alias)?;
             }
             let time = sync::touch(tx, fp, now, false, device.public().id())?;
             sync::send_state(tx, device, fp, time, rng)?;
+            let rescued = rescue::record_held(tx, fp, now)?;
             resolve_request(tx, fp, RequestResolution::Accepted, now)?;
             attach_queued_to_contact(tx, fp)?;
-            Ok(())
+            Ok(rescued)
         })?;
         let replayed = replay_all(self, fp, now, rng)?;
-        let shown: Vec<MessageId> = replayed
-            .iter()
-            .filter(|(_, o)| {
-                matches!(
-                    o,
-                    ReceiveOutcome::Message { .. } | ReceiveOutcome::NeedsUpdate { .. }
-                )
-            })
-            .filter_map(|(id, _)| *id)
+        let shown: Vec<MessageId> = rescued
+            .into_iter()
+            .chain(
+                replayed
+                    .iter()
+                    .filter(|(_, o)| {
+                        matches!(
+                            o,
+                            ReceiveOutcome::Message { .. } | ReceiveOutcome::NeedsUpdate { .. }
+                        )
+                    })
+                    .filter_map(|(id, _)| *id),
+            )
             .take(MAX_REPLAYED)
             .collect();
+        let invite = if via_rescue {
+            let body = ExtContent::ContactRequest {
+                card: Box::new(self.current_card()?),
+            }
+            .to_body();
+            envelope::fits_in_packet(&body).then_some(body)
+        } else {
+            None
+        };
         let Core { store, device, .. } = self;
         let packets = store.transaction(|tx| {
-            let packets = send_request_accepted(tx, device, fp, shown, now, rng)?;
+            let mut packets = match &invite {
+                Some(body) => send_acceptance_invite(tx, device, fp, body, now, rng)?,
+                None => Vec::new(),
+            };
+            packets.extend(send_request_accepted(tx, device, fp, shown, now, rng)?);
             // My rescue certificate follows (spec §7.2), in the send queue
             // only. A held packet replayed above may already have sent it:
             // a second one is harmless (the contact keeps the latest).

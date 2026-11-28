@@ -51,6 +51,8 @@ impl Core {
     /// closed in that transaction, then its held packets replayed, without
     /// `REQUEST_ACCEPTED` (my first message will say it). So are the packets
     /// of the card's devices in the queue of unknown senders (spec §7.3).
+    /// The rescued messages held for it go to the conversation as received
+    /// (`rescue::record_held`, spec §7.7).
     pub fn add_contact(
         &mut self,
         card: &ContactCard,
@@ -486,7 +488,8 @@ pub(super) fn add_in(
 ///
 /// A pending request of the same fingerprint is closed (spec §7.6), and the
 /// card's devices' packets in the queue of unknown senders join its held
-/// ones: the receive replays them once committed.
+/// ones: the receive replays them once committed. The rescued messages held
+/// for it go to the conversation as received (`rescue::record_held`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn upsert_in(
     q: &impl Queries,
