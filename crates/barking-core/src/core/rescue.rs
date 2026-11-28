@@ -27,23 +27,39 @@
 //! certificate is needed. The date and the unanswered count are shared with
 //! my other devices (`SyncRescue`), so the account sends at most one copy
 //! per `RESCUE_INTERVAL_SECS`.
+//!
+//! Receiving them (spec §7.6): the device that holds the root watches its
+//! rescue device's introduction mailbox, opens what lands there with the
+//! rescue keys (`rx_rescue`, no session, no ack) and hands the content to
+//! `on_rescue`: a contact's messages are recorded and confirmed, an unknown
+//! sender's become an invitation with held messages, the rest is dropped
+//! in silence.
 
 use rand_core::CryptoRng;
 use rusqlite::params;
 use zeroize::Zeroizing;
 
+use super::log_limit::LogLimiter;
+use super::receive::{
+    R_BAD_CONTENT, R_HANDSHAKE, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNREADABLE, RxOut, quarantine,
+    trial_open,
+};
 use super::send::{SealTime, Target, seal_for};
-use super::{META_ROOT, delivery, load_card, log, sync};
-use crate::Result;
+use super::{Core, META_ROOT, ReceiveOutcome, contacts, delivery, load_card, log, requests, sync};
 use crate::contact::ContactCard;
 use crate::content::{
-    ExtContent, MAX_RESCUED, MAX_UNANSWERED_RESCUES, RescuedBody, RescuedMessage,
+    ExtContent, MAX_REPLAYED, MAX_RESCUED, MAX_UNANSWERED_RESCUES, RescuedBody, RescuedMessage,
 };
-use crate::envelope;
-use crate::identity::{DeviceKeys, Fingerprint, RescueCert, RescueKeys, RootIdentity};
-use crate::packet::PacketId;
-use crate::store::{Direction, MessageId, MessageStatus, Queries, map_err, to_i64};
-use crate::transparency::{SyncKind, TransparencyEvent};
+use crate::envelope::{self, Body, Wire, parse_wire};
+use crate::identity::{
+    DeviceKeys, DevicePublic, Fingerprint, RescueCert, RescueKeys, RootIdentity,
+};
+use crate::packet::{Packet, PacketId};
+use crate::store::{
+    ContactRow, Direction, MessageId, MessageInsert, MessageStatus, Queries, map_err, to_i64,
+};
+use crate::transparency::{RESCUE_HELD, RESCUE_RECORDED, SyncKind, TransparencyEvent};
+use crate::{CoreError, Result};
 
 /// How long after its first deposit a message the contact has not
 /// acknowledged makes a rescue copy due (spec §7.5, condition 1).
@@ -474,4 +490,296 @@ impl super::Core {
             Ok(sent)
         })
     }
+}
+
+/// What `on_rescue` did with a rescue copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RescueOutcome {
+    /// From a contact: this many of its messages were new here and are now
+    /// in the conversation.
+    Recorded(u32),
+    /// From someone who is not a contact: its request was created or
+    /// updated, and this many messages were newly held with it.
+    Held(u32),
+    /// Dropped in silence: no request, no notification, no log.
+    Dropped(DropReason),
+}
+
+/// Why a rescue copy was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropReason {
+    /// The card is not signed by its root, does not list the device that
+    /// sealed the copy, or cannot be a contact's (`check_card`).
+    Forged,
+    /// The sender is blocked.
+    Blocked,
+    /// The sender was removed (`contact_clock.removed`, not a contact, not
+    /// blocked).
+    Removed,
+    /// The sender was refused after the copy was sealed.
+    Refused,
+    /// Beyond the caps of the requests.
+    Caps,
+}
+
+/// A packet in my rescue device's introduction mailbox (spec §7.6), in the
+/// receive transaction, past `is_seen`: opened as the responder of its
+/// Initial with the rescue keys (`trial_open`, on a copy of the key-packet
+/// secrets: no session is written), then handed to `on_rescue`. Only a
+/// `Rescue` content is taken; anything else, or a packet that does not
+/// open, is quarantined. Never acked.
+///
+/// An authenticated copy is marked seen whatever `on_rescue` decides: nodes
+/// keep it until it expires, and it must not be taken in (nor answered)
+/// again on every poll. Its identifier is bound to its content
+/// (`check_envelope`), so marking it hides no other packet.
+///
+/// Outcome: `Rescued` for a contact's copy, `ContactRequest` for one that
+/// went to a request (`notify` when that request's notification date moved),
+/// `Ignored` for a copy dropped.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rx_rescue(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    device: &DeviceKeys,
+    keys: &RescueKeys,
+    packet: &Packet,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<RxOut> {
+    let (ek, sealed_init, msg) = match parse_wire(&packet.payload) {
+        Err(_) => return quarantine(q, limiter, packet, now, R_UNREADABLE),
+        Ok(Wire::Initial {
+            ek,
+            sealed_init,
+            msg,
+        }) => (ek, sealed_init, msg),
+        Ok(_) => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
+    };
+    let Ok(init) = envelope::open_initial(&keys.device, &ek, &sealed_init) else {
+        return quarantine(q, limiter, packet, now, R_UNDECRYPTABLE);
+    };
+    // The sealing device must name itself: the card has to list it.
+    let Some(sender) = init.initiator() else {
+        return quarantine(q, limiter, packet, now, R_HANDSHAKE);
+    };
+    let env = match trial_open(
+        q,
+        &keys.device,
+        &keys.prekeys,
+        packet,
+        &init,
+        &sender,
+        &msg,
+        now,
+    )? {
+        Ok(env) => env,
+        Err(reason) => return quarantine(q, limiter, packet, now, reason),
+    };
+    let (card, messages) = match &env.body {
+        Body::Ext { kind, data, .. } => match ExtContent::decode(*kind, data) {
+            Ok(Some(ExtContent::Rescue { card, messages })) => (card, messages),
+            Ok(_) => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
+            Err(_) => return quarantine(q, limiter, packet, now, R_BAD_CONTENT),
+        },
+        _ => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
+    };
+    q.mark_seen(packet.id, now)?;
+    let fp = card.fingerprint();
+    let before = requests::get_request(q, fp)?;
+    let outcome = on_rescue(q, device, sender, *card, messages, env.sent_at, now, rng)?;
+    let out = match outcome {
+        RescueOutcome::Recorded(messages) => ReceiveOutcome::Rescued {
+            from: fp,
+            alias: Core::alias_in(q, fp)?,
+            messages,
+        },
+        RescueOutcome::Held(_) => {
+            let after = requests::get_request(q, fp)?;
+            ReceiveOutcome::ContactRequest {
+                contact: fp,
+                resent: before.is_some(),
+                notify: after.map(|r| r.last_notified) != before.map(|r| r.last_notified),
+            }
+        }
+        RescueOutcome::Dropped(_) => ReceiveOutcome::Ignored,
+    };
+    Ok((out, None))
+}
+
+/// A rescue copy opened with my rescue keys (spec §7.6): `card` and
+/// `messages`, sealed at `sent_at` by the device `sender`. In this order:
+///
+/// 1. checks: `card` is signed by its root and lists `sender`; from someone
+///    who is not a contact it must also pass `check_card`. Otherwise
+///    `Forged`;
+/// 2. a blocked sender (`drops(sent_at)`, as an invite) is `Blocked`; one
+///    removed (`contact_clock.removed`, not a contact, not blocked) is
+///    `Removed`;
+/// 3. a sender refused at or after `sent_at` is `Refused` (spec of the
+///    requests §7.1, step 3: the copy, like an invite, must be sealed after
+///    the last refusal);
+/// 4. a contact: its card is applied if newer (as `on_contact_device`),
+///    `sender` must be listed by the card that stands, otherwise `Forged`;
+///    the messages new here are recorded as received with their original
+///    date (`record_rescued`), then `REQUEST_ACCEPTED` lists every message
+///    the copy carried (I hold them all now) and my rescue certificate
+///    follows: `Recorded`;
+/// 5. someone else: its request is created or updated, marked
+///    `via_rescue`, the messages held (`requests::hold_rescue`): `Held`,
+///    or `Caps` beyond the caps of the requests.
+///
+/// Nothing is acked. Logged (`RescueReceived`) when recorded or held, never
+/// when dropped. Only storage errors are returned.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn on_rescue(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    sender: DevicePublic,
+    card: ContactCard,
+    messages: Vec<RescuedMessage>,
+    sent_at: u64,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<RescueOutcome> {
+    use DropReason::{Blocked, Caps, Forged, Refused, Removed};
+    let fp = card.fingerprint();
+    let contact = q.get_contact(fp)?;
+    if card.verify().is_err() || !requests::lists(&card, &sender) {
+        return Ok(RescueOutcome::Dropped(Forged));
+    }
+    if contact.is_none() {
+        match contacts::check_card(q, &card) {
+            Ok(_) => {}
+            Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
+            Err(_) => return Ok(RescueOutcome::Dropped(Forged)),
+        }
+    }
+    let block = q.block_state(fp)?;
+    if block.drops(sent_at) {
+        return Ok(RescueOutcome::Dropped(Blocked));
+    }
+    if contact.is_none() && !block.blocked && q.contact_clock(fp)?.is_some_and(|c| c.removed) {
+        return Ok(RescueOutcome::Dropped(Removed));
+    }
+    if requests::get_refusal(q, fp)?.is_some_and(|at| sent_at <= at) {
+        return Ok(RescueOutcome::Dropped(Refused));
+    }
+    let outcome = match contact {
+        Some(current) => {
+            record_from_contact(q, device, &current, &card, &sender, &messages, now, rng)?
+        }
+        None => match requests::hold_rescue(q, &card, &messages, now)? {
+            Some(held) => RescueOutcome::Held(held),
+            None => RescueOutcome::Dropped(Caps),
+        },
+    };
+    let code = match outcome {
+        RescueOutcome::Recorded(_) => RESCUE_RECORDED,
+        RescueOutcome::Held(_) => RESCUE_HELD,
+        RescueOutcome::Dropped(_) => return Ok(outcome),
+    };
+    log(
+        q,
+        now,
+        None,
+        &TransparencyEvent::RescueReceived {
+            from: fp,
+            outcome: code,
+        },
+    )?;
+    Ok(outcome)
+}
+
+/// Step 4 of `on_rescue`, for the contact `current`.
+#[allow(clippy::too_many_arguments)]
+fn record_from_contact(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    current: &ContactRow,
+    card: &ContactCard,
+    sender: &DevicePublic,
+    messages: &[RescuedMessage],
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<RescueOutcome> {
+    let fp = current.fp;
+    match contacts::verify_card_update(q, current, card)? {
+        Ok(contacts::CardUpdate::Newer(verified)) => {
+            let (added, removed) =
+                contacts::apply_card_update(q, device, current, card, verified, now, rng)?;
+            log(
+                q,
+                now,
+                None,
+                &TransparencyEvent::ContactCardUpdated {
+                    contact: fp,
+                    alias: current.alias.clone(),
+                    added: u32::try_from(added.len()).unwrap_or(u32::MAX),
+                    removed,
+                },
+            )?;
+            sync::send_own_card(q, device, fp, &added, now, rng)?;
+        }
+        // An older card (or the same): the one I hold stands, and must list
+        // the sender too, or a revoked device could replay an old card.
+        Ok(contacts::CardUpdate::Superseded) => {
+            if !requests::lists(&load_card(&current.card)?, sender) {
+                return Ok(RescueOutcome::Dropped(DropReason::Forged));
+            }
+        }
+        Err(_) => return Ok(RescueOutcome::Dropped(DropReason::Forged)),
+    }
+    let mut recorded = 0u32;
+    for m in messages {
+        if record_rescued(q, fp, m, now)? {
+            recorded += 1;
+        }
+    }
+    let replayed: Vec<MessageId> = messages.iter().map(|m| m.id).take(MAX_REPLAYED).collect();
+    requests::send_request_accepted(q, device, fp, replayed, now, rng)?;
+    send_rescue_key(q, device, fp, now, rng)?;
+    Ok(RescueOutcome::Recorded(recorded))
+}
+
+/// Records the rescued message `m` of the contact `fp` in the conversation,
+/// as received, dated when it was sent (never later than `now`). Its stored
+/// identifier is the one the original packet would give
+/// (`MessageId::incoming`), so whichever of the two comes second is a
+/// duplicate (`inbound`). A rescue copy carries several messages under one
+/// packet identifier: each is noted in `inbound` under its stored
+/// identifier instead, which no packet has. Returns whether it was added (a
+/// message received or deleted before is not).
+pub(super) fn record_rescued(
+    q: &impl Queries,
+    fp: Fingerprint,
+    m: &RescuedMessage,
+    now: u64,
+) -> Result<bool> {
+    let stored = MessageId::incoming(&fp, &m.id.0);
+    if q.inbound_has_message(stored)? {
+        return Ok(false);
+    }
+    let (text, reply_ref) = match &m.body {
+        RescuedBody::Text(text) => (text.clone(), None),
+        RescuedBody::Reply { text, reply_to } => (text.clone(), Some(*reply_to)),
+    };
+    let inserted = q.insert_message_row(&MessageInsert {
+        contact_fp: fp,
+        direction: Direction::In,
+        body: text,
+        status: MessageStatus::Received,
+        at: m.sent_at.min(now),
+        message_id: stored,
+        wire_id: Some(m.id.0),
+        reply_to: reply_ref.map(|r| r.resolve(false, &fp)),
+        reply_ref,
+        placeholder: false,
+        ttl_secs: None,
+        seen_at: None,
+        expire_at: None,
+        gif: None,
+    })?;
+    q.record_inbound(PacketId(stored.0), stored, fp)?;
+    Ok(inserted)
 }

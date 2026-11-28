@@ -77,7 +77,7 @@ pub use receive::{
 pub use remove::LeaveState;
 pub use removed::Removed;
 pub use requests::{Accepted, ContactRequest, InviteState};
-pub use rescue::{RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS};
+pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
 pub use route::{RouteEntry, RouteStep};
 
 use log_limit::LogLimiter;
@@ -232,6 +232,15 @@ pub enum ReceiveOutcome {
         resent: bool,
         notify: bool,
     },
+    /// A rescue copy from the contact `from`, opened with my rescue keys
+    /// (spec §7.6): `messages` of the messages it carried were new here and
+    /// are now in the conversation, with their original dates. Nothing is
+    /// acked; `REQUEST_ACCEPTED` is queued for the contact.
+    Rescued {
+        from: Fingerprint,
+        alias: Option<String>,
+        messages: u32,
+    },
 }
 
 impl fmt::Debug for ReceiveOutcome {
@@ -302,6 +311,16 @@ impl fmt::Debug for ReceiveOutcome {
                 .field("contact", contact)
                 .field("resent", resent)
                 .field("notify", notify)
+                .finish(),
+            Self::Rescued {
+                from,
+                alias,
+                messages,
+            } => f
+                .debug_struct("Rescued")
+                .field("from", from)
+                .field("alias", alias)
+                .field("messages", messages)
                 .finish(),
         }
     }
@@ -649,8 +668,9 @@ impl Core {
         self.store.put_meta(META_DISPLAY_NAME, &name)
     }
 
-    /// Mailboxes to poll: this device's introduction mailbox
-    /// and those of each session (from `MAX_POLL_BACK_DAYS` back to the next
+    /// Mailboxes to poll: this device's introduction mailbox (and that of
+    /// my rescue device, on the device that holds the root) and those of
+    /// each session (from `MAX_POLL_BACK_DAYS` back to the next
     /// day, 10 days), plus the mailbox of each of my messages awaiting an
     /// ack, where the ack will arrive.
     /// Union of the two groups of `watched_mailbox_groups`, introduction
@@ -688,8 +708,16 @@ impl Core {
                 v.push(m);
             }
         };
+        let rescue = self.rescue_device()?;
         for &d in &days {
             push(&mut g.intro, intro_mailbox(&me, d));
+        }
+        // The rescue device's introduction mailbox (spec §7.3), watched only
+        // where the root is: no other device can open what lands there.
+        if let Some(rescue) = &rescue {
+            for &d in &days {
+                push(&mut g.intro, intro_mailbox(rescue, d));
+            }
         }
         let sessions = self.store.all_sessions()?;
         // A blocked contact's mailboxes are not watched: nothing fetched,
@@ -736,11 +764,11 @@ impl Core {
         Ok(g)
     }
 
-    /// My own mailboxes (introduction and one per session, me as recipient)
-    /// for each of `days`, as `(mailbox, day)` in the order of `days`, without
-    /// duplicates. Unlike `watched_mailbox_groups` it leaves out the
-    /// mailboxes where I await an ack. Empty while awaiting the link. A
-    /// storage read error is returned.
+    /// My own mailboxes (introduction, that of my rescue device where the
+    /// root is, and one per session, me as recipient) for each of `days`, as
+    /// `(mailbox, day)` in the order of `days`, without duplicates. Unlike
+    /// `watched_mailbox_groups` it leaves out the mailboxes where I await an
+    /// ack. Empty while awaiting the link. A storage read error is returned.
     pub fn own_mailboxes(&self, days: &[u32]) -> Result<Vec<(MailboxId, u32)>> {
         if self.pending {
             return Ok(Vec::new());
@@ -754,6 +782,7 @@ impl Core {
             .into_iter()
             .filter(|s| !blocked.contains(&s.contact_fp))
             .collect();
+        let rescue = self.rescue_device()?;
         let mut out: Vec<(MailboxId, u32)> = Vec::new();
         let mut push = |m: MailboxId, d: u32| {
             if !out.iter().any(|(x, _)| *x == m) {
@@ -762,6 +791,9 @@ impl Core {
         };
         for &d in days {
             push(intro_mailbox(&me, d), d);
+            if let Some(rescue) = &rescue {
+                push(intro_mailbox(rescue, d), d);
+            }
             for s in &sessions {
                 push(session_mailbox(&s.mailbox_secret, &my_id, d), d);
             }
@@ -790,29 +822,46 @@ impl Core {
         Ok(out)
     }
 
-    /// My introduction mailboxes for each of `days`, in that order: the
-    /// part of `own_mailboxes` anyone can write to. Empty while awaiting
-    /// the link.
+    /// My introduction mailboxes for each of `days`, in that order (this
+    /// device's, then that of my rescue device where the root is): the part
+    /// of `own_mailboxes` anyone holding the right public key can write to.
+    /// Empty while awaiting the link. The rescue keys unreadable (storage
+    /// error): this device's mailboxes only, as `own_mailboxes` would fail.
     pub fn own_intro_mailboxes(&self, days: &[u32]) -> Vec<MailboxId> {
         if self.pending {
             return Vec::new();
         }
         let me = self.device.public();
+        let rescue = self.rescue_device().ok().flatten();
         let mut out: Vec<MailboxId> = Vec::new();
         for &d in days {
-            let m = intro_mailbox(&me, d);
-            if !out.contains(&m) {
-                out.push(m);
+            let mut push = |m: MailboxId| {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            };
+            push(intro_mailbox(&me, d));
+            if let Some(rescue) = &rescue {
+                push(intro_mailbox(rescue, d));
             }
         }
         out
     }
 
+    /// The public keys of my rescue device (spec §7.1), on the device that
+    /// holds the root only; `None` elsewhere.
+    fn rescue_device(&self) -> Result<Option<DevicePublic>> {
+        Ok(rescue::own_rescue(&self.store)?.map(|keys| keys.device.public()))
+    }
+
     /// Signs the owner message of a push subscription (`subscription_hash`,
     /// see `barking_packet::owner_message`) to prove this device owns
-    /// `mailbox`, its introduction mailbox for `day`. The message is derived
-    /// here, so the device key never signs caller-chosen bytes. `None` while
-    /// awaiting the link, or for any other mailbox.
+    /// `mailbox`, its introduction mailbox for `day`, or that of my rescue
+    /// device on the device that holds the root: then signed by the rescue
+    /// device's key, whose public keys (those of the rescue certificate)
+    /// go with the signature. The message is derived here, so no key ever
+    /// signs caller-chosen bytes. `None` while awaiting the link, or for any
+    /// other mailbox.
     pub fn sign_intro_ownership(
         &self,
         mailbox: &MailboxId,
@@ -822,16 +871,24 @@ impl Core {
         if self.pending {
             return None;
         }
+        let message = barking_packet::owner_message(subscription_hash, day);
         let me = self.device.public();
-        if *mailbox != intro_mailbox(&me, day) {
+        if *mailbox == intro_mailbox(&me, day) {
+            return Some(IntroOwnerSignature {
+                sig: me.sig,
+                dh: me.dh,
+                signature: self.device.sign_raw(&message),
+            });
+        }
+        let keys = rescue::own_rescue(&self.store).ok().flatten()?;
+        let rescue = keys.device.public();
+        if *mailbox != intro_mailbox(&rescue, day) {
             return None;
         }
         Some(IntroOwnerSignature {
-            sig: me.sig,
-            dh: me.dh,
-            signature: self
-                .device
-                .sign_raw(&barking_packet::owner_message(subscription_hash, day)),
+            sig: rescue.sig,
+            dh: rescue.dh,
+            signature: keys.device.sign_raw(&message),
         })
     }
 

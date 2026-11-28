@@ -15,7 +15,9 @@ use barking_core::fragment::{REASON_BAD_HASH, REASON_CONTRADICTORY};
 use barking_core::gif::GifProviderId;
 use barking_core::identity::root::Fingerprint;
 use barking_core::packet::Tier;
-use barking_core::transparency::{AvoidReason, RequestResolution, SyncKind, TransparencyEvent};
+use barking_core::transparency::{
+    AvoidReason, RESCUE_HELD, RequestResolution, SyncKind, TransparencyEvent,
+};
 
 use crate::device::Device;
 use crate::{BarkingError, guard};
@@ -42,7 +44,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 36;
+const VARIANTS: usize = 37;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -84,6 +86,7 @@ const KEYS: [&str; VARIANTS] = [
     "log.gif_consent",
     "log.rescue_key_refused",
     "log.rescue_sent",
+    "log.rescue_received",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -127,6 +130,7 @@ fn index(e: &TransparencyEvent) -> usize {
         E::GifConsent { .. } => 33,
         E::RescueKeyRefused { .. } => 34,
         E::RescueSent { .. } => 35,
+        E::RescueReceived { .. } => 36,
     }
 }
 
@@ -182,6 +186,8 @@ const TOKENS: &[&str] = &[
     "gif_off",
     "changed_here",
     "changed_elsewhere",
+    "rescue_recorded",
+    "rescue_held",
 ];
 
 /// Keys of the log, for the app's translation check.
@@ -418,6 +424,14 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
         }
         E::RescueKeyRefused { from } => ("session", vec![name(from)]),
         E::RescueSent { to, messages } => ("session", vec![name(to), n(u32::from(*messages))]),
+        E::RescueReceived { from, outcome } => {
+            let how = if *outcome == RESCUE_HELD {
+                "rescue_held"
+            } else {
+                "rescue_recorded"
+            };
+            ("session", vec![name(from), token(how)])
+        }
         E::ContactRequestResolved { contact, how } => {
             ("session", vec![name(contact), resolution_token(*how)])
         }
@@ -641,6 +655,10 @@ mod tests {
             E::RescueSent {
                 to: fp(7),
                 messages: 2,
+            },
+            E::RescueReceived {
+                from: fp(7),
+                outcome: barking_core::transparency::RESCUE_RECORDED,
             },
         ]
     }

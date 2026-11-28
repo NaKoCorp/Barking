@@ -3158,8 +3158,13 @@ async fn quick_sync_fetches_today_and_yesterday_only() {
     // mailboxes move to the next responsible.
     let truncating = best_responsible(&state, &wanted[0]);
     net.truncate.insert(truncating, FetchStop::Connection);
+    // Chosen among the session mailboxes, fetched first: the scores the
+    // sessions stage moves rank the introductions' responsibles anew.
+    let today = barking_core::mailbox::day_of(NOW);
+    let intro = core.own_intro_mailboxes(&[today - 1, today]);
     let down = wanted
         .iter()
+        .filter(|m| !intro.contains(m))
         .map(|m| best_responsible(&state, m))
         .find(|n| *n != truncating)
         .expect("two distinct best responsibles");
@@ -3184,6 +3189,13 @@ async fn quick_sync_fetches_today_and_yesterday_only() {
             .filter(|(_, x)| x == m)
             .map(|(n, _)| *n)
             .collect();
+        if intro.contains(m) {
+            // Fetched after the sessions, whose answers move the scores
+            // that rank its responsibles: one node, never the one down.
+            assert_eq!(from.len(), 1, "{m:?}");
+            assert_ne!(from[0], down, "{m:?}");
+            continue;
+        }
         if ranked[0] == down {
             // Failure of the best: the next one only.
             assert!(calls.contains(&Call::Connect(down)));
@@ -3356,7 +3368,9 @@ async fn quick_sync_caps_the_bytes_of_a_flooded_intro() {
     let today = barking_core::mailbox::day_of(NOW);
     let days = [today - 1, today];
     let intro = core.own_intro_mailboxes(&days);
-    assert_eq!(intro.len(), 2);
+    // Per day, this device's and the rescue device's (the subject holds
+    // its root).
+    assert_eq!(intro.len(), 4);
     let sessions: Vec<MailboxId> = quick_mailboxes(&core)
         .into_iter()
         .filter(|m| !intro.contains(m))

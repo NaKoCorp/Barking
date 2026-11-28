@@ -1123,6 +1123,17 @@ fn show_outcome(
             println!("{label}: Contact request from {contact}{name}{again}");
         }
         ReceiveOutcome::Ignored => println!("{}", ignored_line(label)),
+        ReceiveOutcome::Rescued {
+            from,
+            alias,
+            messages,
+        } => {
+            let who = alias.unwrap_or_else(|| from.to_string());
+            println!(
+                "{label}: rescue copy from {}, {messages} new message(s)",
+                printable(&who)
+            );
+        }
         ReceiveOutcome::NeedsUpdate { from, alias } => {
             let who = alias.unwrap_or_else(|| from.to_string());
             println!(

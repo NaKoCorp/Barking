@@ -214,7 +214,22 @@ pub enum TransparencyEvent {
         to: Fingerprint,
         messages: u8,
     },
+    /// A rescue copy from `from` was taken in: its messages recorded in the
+    /// conversation (`outcome` = [`RESCUE_RECORDED`], `from` is a contact),
+    /// or held with its request (`outcome` = [`RESCUE_HELD`]). A copy
+    /// dropped is never logged. No content. Added last.
+    RescueReceived {
+        from: Fingerprint,
+        outcome: u8,
+    },
 }
+
+/// `RescueReceived::outcome`: the messages of a contact's rescue copy were
+/// recorded in the conversation.
+pub const RESCUE_RECORDED: u8 = 0;
+/// `RescueReceived::outcome`: the rescue copy of someone who is not a
+/// contact went to its request, its messages held unread.
+pub const RESCUE_HELD: u8 = 1;
 
 /// How a pending contact request was closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -622,6 +637,21 @@ impl TransparencyEvent {
                  days: your contact card and {messages} of those messages, encrypted for the \
                  rescue key of its contact card. Relays see a first message, like an invitation."
             ),
+            Self::RescueReceived { from, outcome } => {
+                if *outcome == RESCUE_HELD {
+                    format!(
+                        "A rescue copy from {from}, who is not a contact, joined its invitation: \
+                         its messages are kept unread until you accept it. Only this device's \
+                         rescue key could open it."
+                    )
+                } else {
+                    format!(
+                        "A rescue copy from {from} was opened with this device's rescue key: the \
+                         messages you had not received are in the conversation, and {from} was \
+                         told they arrived."
+                    )
+                }
+            }
         }
     }
 }
@@ -849,6 +879,14 @@ mod tests {
             TransparencyEvent::RescueSent {
                 to: fp(18),
                 messages: 2,
+            },
+            TransparencyEvent::RescueReceived {
+                from: fp(19),
+                outcome: RESCUE_RECORDED,
+            },
+            TransparencyEvent::RescueReceived {
+                from: fp(20),
+                outcome: RESCUE_HELD,
             },
         ]
     }

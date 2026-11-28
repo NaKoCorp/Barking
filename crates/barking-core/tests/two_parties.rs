@@ -468,8 +468,9 @@ fn stale_initial_replayed_into_today_mailbox_quarantined() {
         other => panic!("Quarantined expected, got {other:?}"),
     }
     // The session that this old Initial would have opened is not created:
-    // only the 10 intro mailboxes of the window.
-    assert_eq!(b.core.watched_mailboxes(later).unwrap().len(), 10);
+    // only the intro mailboxes of the window: 10 of this device, 10 of the
+    // rescue device (Bob holds his root).
+    assert_eq!(b.core.watched_mailboxes(later).unwrap().len(), 20);
     assert!(b.core.messages_with(&a.fp(), NOW).unwrap().is_empty());
 }
 
@@ -823,8 +824,9 @@ fn open_wrong_key_and_double_create() {
 #[test]
 fn watched_mailboxes_cover_ten_days() {
     let (mut a, mut b, mut rng) = pair();
-    // Without a session: 10 intro mailboxes (8 days back to the next day).
-    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 10);
+    // Without a session: 10 intro mailboxes (8 days back to the next day),
+    // and as many of the rescue device (Bob holds his root).
+    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 20);
     let p = one(a.send(&b.fp(), "x", NOW, &mut rng));
     assert!(b.core.watched_mailboxes(NOW).unwrap().contains(&p.mailbox));
     assert!(
@@ -842,7 +844,7 @@ fn watched_mailboxes_cover_ten_days() {
     expect_msg(b.recv(&p, NOW, &mut rng));
     // With a session: 10 more mailboxes, and the one where Bob awaits the ack
     // of his rescue certificate for Alice.
-    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 21);
+    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 31);
 }
 
 #[test]
@@ -868,8 +870,9 @@ fn polling_window_capped_at_ten_days() {
     b.core.mark_polled(NOW).unwrap();
     let later = NOW + 20 * DAY;
     let watched = b.core.watched_mailboxes(later).unwrap();
-    // 8 days back, the same day and the next day.
-    assert_eq!(watched.len(), 10);
+    // 8 days back, the same day and the next day, for this device and for
+    // the rescue device (Bob holds his root).
+    assert_eq!(watched.len(), 20);
     let last = day_of(later) + 1;
     for d in last - 9..=last {
         assert!(watched.contains(&intro_mailbox(&bob_dev, d)), "day {d}");

@@ -18,7 +18,9 @@ use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
 use crate::gif::{GIF_PREVIEW, GifRef};
 use crate::handshake::PrekeySecrets;
 use crate::handshake::pqxdh::{self, InitialMessage};
-use crate::identity::{DeviceKeys, DeviceList, DevicePublic, Fingerprint, RootIdentity};
+use crate::identity::{
+    DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
+};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
 use crate::packet::{ACK_GRACE_SECS, Kind, Packet, PacketId, ack};
 use crate::ratchet::{RatchetMessage, RatchetState};
@@ -271,7 +273,19 @@ impl Core {
                         .any(|d| session_mailbox(&s.mailbox_secret, &my_id, *d) == packet.mailbox)
                 })
                 .collect();
-            if !to_intro && matching.is_empty() {
+            // My rescue device's introduction mailbox (spec §7.6): its keys
+            // are derived (from the root, where it is) only for a packet
+            // in none of my other mailboxes.
+            let rescue = if to_intro || !matching.is_empty() {
+                None
+            } else {
+                rescue::own_rescue(tx)?.filter(|keys| {
+                    let public = keys.device.public();
+                    days.iter()
+                        .any(|d| intro_mailbox(&public, *d) == packet.mailbox)
+                })
+            };
+            if !to_intro && matching.is_empty() && rescue.is_none() {
                 return Ok((ReceiveOutcome::NotForUs, None));
             }
             let rx = Rx {
@@ -280,6 +294,7 @@ impl Core {
                 prekeys,
                 root: root.as_ref(),
                 my_fp: &my_fp,
+                rescue: rescue.as_ref(),
             };
             rx_packet(
                 tx,
@@ -307,6 +322,9 @@ pub(super) struct Rx<'a> {
     pub prekeys: &'a PrekeySecrets,
     pub root: Option<&'a RootIdentity>,
     pub my_fp: &'a Fingerprint,
+    /// My rescue keys, when the packet is in my rescue device's
+    /// introduction mailbox.
+    pub rescue: Option<&'a RescueKeys>,
 }
 
 /// A packet for me (`to_intro`: it is in my introduction mailbox;
@@ -317,6 +335,10 @@ pub(super) struct Rx<'a> {
 /// `to_intro` and no session, past the mailbox match: its sender is a
 /// contact by now, and a device no contact lists is quarantined rather than
 /// held again.
+///
+/// A packet in my rescue device's introduction mailbox (`me.rescue`) is
+/// opened with the rescue keys instead (`rescue::rx_rescue`): no session is
+/// written, nothing is acked.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rx_packet(
     tx: &impl Queries,
@@ -335,6 +357,7 @@ pub(super) fn rx_packet(
         prekeys,
         root,
         my_fp,
+        rescue,
     } = me;
     let now = clock.write;
     let public = device.public();
@@ -353,6 +376,9 @@ pub(super) fn rx_packet(
             },
         )?;
         return Ok((repeat_outcome(tx, packet.id)?, None));
+    }
+    if let Some(keys) = rescue {
+        return rescue::rx_rescue(tx, limiter, device, keys, packet, now, rng);
     }
     let opened = match parse_wire(&packet.payload) {
         Err(_) => Err(R_UNREADABLE),

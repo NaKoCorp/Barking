@@ -934,7 +934,13 @@ mod node {
 
     #[test]
     fn two_clis_talk_via_node() {
-        let node = TestNode::start(0);
+        // Both CLIs share the node's per-address bucket, and with a view of
+        // one node each sync looks up a fallback for every mailbox it
+        // watches, its rescue device's included: room for all of them.
+        let node = TestNode::start_with(0, |c| {
+            c.limits.requests_per_sec = 100_000;
+            c.limits.bytes_per_sec = 1 << 30;
+        });
         let ((da, a), (_db, b)) = pair();
         node_add(&a, node.addr, &node.id);
         node_add(&b, node.addr, &node.id);

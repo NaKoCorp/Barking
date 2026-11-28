@@ -23,7 +23,7 @@ use super::{
     sync,
 };
 use crate::contact::ContactCard;
-use crate::content::{ExtContent, MAX_REPLAYED};
+use crate::content::{ExtContent, MAX_REPLAYED, RescuedMessage};
 use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
 use crate::handshake::PrekeySecrets;
 use crate::handshake::pqxdh::InitialMessage;
@@ -69,6 +69,10 @@ pub struct ContactRequest {
     pub hidden: bool,
     /// Not shown to the user yet.
     pub unseen: bool,
+    /// The request came (at least once) through a rescue copy (spec §7.6).
+    pub via_rescue: bool,
+    /// Rescued messages held for this sender, unread until accepted.
+    pub held: u32,
 }
 
 /// State of the invite I sent to a person.
@@ -466,7 +470,9 @@ pub(super) fn list_requests(q: &impl Queries) -> Result<Vec<ContactRequest>> {
         .prepare(
             "SELECT r.fp, r.display_name, r.first_seen, r.last_seen, r.invite_count,
                     r.hidden, r.unseen,
-                    (SELECT count(*) FROM pending_initials p WHERE p.fp = r.fp AND p.invite = 0)
+                    (SELECT count(*) FROM pending_initials p WHERE p.fp = r.fp AND p.invite = 0),
+                    r.via_rescue,
+                    (SELECT count(*) FROM rescue_held h WHERE h.fp = r.fp)
              FROM contact_requests r ORDER BY r.last_seen DESC, r.fp",
         )
         .map_err(map_err)?;
@@ -481,12 +487,14 @@ pub(super) fn list_requests(q: &impl Queries) -> Result<Vec<ContactRequest>> {
                 r.get::<_, bool>(5)?,
                 r.get::<_, bool>(6)?,
                 r.get::<_, i64>(7)?,
+                r.get::<_, bool>(8)?,
+                r.get::<_, i64>(9)?,
             ))
         })
         .map_err(map_err)?;
     let mut out = Vec::new();
     for row in rows {
-        let (fp, display_name, first, last, invites, hidden, unseen, held) =
+        let (fp, display_name, first, last, invites, hidden, unseen, pending, via_rescue, held) =
             row.map_err(map_err)?;
         out.push(ContactRequest {
             fingerprint: Fingerprint(arr(fp)?),
@@ -494,9 +502,11 @@ pub(super) fn list_requests(q: &impl Queries) -> Result<Vec<ContactRequest>> {
             first_seen: to_u64(first),
             last_seen: to_u64(last),
             invite_count: u32::try_from(invites).unwrap_or(u32::MAX),
-            pending_messages: u32::try_from(held).unwrap_or(u32::MAX),
+            pending_messages: u32::try_from(pending).unwrap_or(u32::MAX),
             hidden,
             unseen,
+            via_rescue,
+            held: u32::try_from(held).unwrap_or(u32::MAX),
         });
     }
     Ok(out)
@@ -1212,7 +1222,7 @@ fn touch_request(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
 }
 
 /// Whether `card` lists `peer` exactly (signing and X25519 keys).
-fn lists(card: &ContactCard, peer: &DevicePublic) -> bool {
+pub(super) fn lists(card: &ContactCard, peer: &DevicePublic) -> bool {
     card.devices.certs.iter().any(|c| c.device == *peer)
 }
 
@@ -1405,6 +1415,88 @@ fn hold_invitation(
     Ok(())
 }
 
+/// Step 5 of `rescue::on_rescue`: the rescue copy of `card`'s owner, who is
+/// not a contact, already checked (card valid and listing its sealer, not
+/// blocked, removed nor refused). Its request is created or updated as an
+/// invite's (`on_invitation`: newest card kept, seen now, notified at most
+/// once per `NOTIFY_INTERVAL_SECS`; a new request counts one invite) and
+/// marked `via_rescue`; the messages not held yet are held unread
+/// (`hold_rescued`, the body as postcard of its `RescuedBody`).
+///
+/// Caps (nothing written, `None`): a new sender while
+/// `MAX_PENDING_REQUESTS` requests are kept, or new messages while
+/// `MAX_PACKETS_PER_REQUEST` are already held for it (held messages count
+/// apart from the held first packets). Below the cap, the oldest new
+/// messages fill what is left. Returns how many messages were newly held.
+pub(super) fn hold_rescue(
+    q: &impl Queries,
+    card: &ContactCard,
+    messages: &[RescuedMessage],
+    now: u64,
+) -> Result<Option<u32>> {
+    let fp = card.fingerprint();
+    let existing = get_request(q, fp)?;
+    if existing.is_none() && count_requests(q)? >= MAX_PENDING_REQUESTS {
+        return Ok(None);
+    }
+    let held: Vec<MessageId> = q.held_for(fp)?.into_iter().map(|h| h.id).collect();
+    let mut new: Vec<&RescuedMessage> = Vec::new();
+    for m in messages {
+        if !held.contains(&m.id) && !new.iter().any(|n| n.id == m.id) {
+            new.push(m);
+        }
+    }
+    let room = usize::try_from(MAX_PACKETS_PER_REQUEST)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(held.len());
+    if !new.is_empty() && room == 0 {
+        return Ok(None);
+    }
+    let mut row = match existing {
+        Some(mut row) => {
+            let kept = load_card(&row.card)?;
+            if card.devices.supersedes(&kept.devices) || card.devices == kept.devices {
+                row.card = card.encode();
+                row.display_name.clone_from(&card.display_name);
+            }
+            row
+        }
+        None => RequestRow {
+            fp,
+            card: card.encode(),
+            display_name: card.display_name.clone(),
+            first_seen: now,
+            last_seen: now,
+            invite_count: 1,
+            hidden: false,
+            unseen: true,
+            last_notified: None,
+        },
+    };
+    row.last_seen = now;
+    row.unseen = true;
+    if row
+        .last_notified
+        .is_none_or(|at| now.saturating_sub(at) >= NOTIFY_INTERVAL_SECS)
+    {
+        row.last_notified = Some(now);
+    }
+    upsert_request(q, &row)?;
+    q.conn()
+        .execute(
+            "UPDATE contact_requests SET via_rescue = 1 WHERE fp = ?1",
+            params![fp.0.as_slice()],
+        )
+        .map_err(map_err)?;
+    let kept: Vec<&RescuedMessage> = new.into_iter().take(room).collect();
+    for m in &kept {
+        let body =
+            postcard::to_allocvec(&m.body).map_err(|_| CoreError::Store("serialization".into()))?;
+        q.hold_rescued(fp, m.id, m.sent_at, &body, now)?;
+    }
+    Ok(Some(u32::try_from(kept.len()).unwrap_or(u32::MAX)))
+}
+
 /// Replays one held first packet (spec §7.3, step 3), in one transaction
 /// that also drops its row: an interrupted replay resumes with the next
 /// packet, never twice the same. The packet goes through the normal receive
@@ -1441,6 +1533,8 @@ pub(super) fn replay_held(
             prekeys,
             root: root.as_ref(),
             my_fp: &my_fp,
+            // A held packet is never a rescue copy (those are not held).
+            rescue: None,
         };
         rx_packet(
             tx,
@@ -1569,6 +1663,37 @@ fn random_message_id(rng: &mut impl CryptoRng) -> MessageId {
     let mut id = [0u8; 16];
     rng.fill_bytes(&mut id);
     MessageId(id)
+}
+
+/// Tells the contact `fp` that I hold its messages `replayed` (envelope
+/// identifiers, at most `MAX_REPLAYED`): `REQUEST_ACCEPTED`, sealed for each
+/// of its devices by the normal send path, in the caller's transaction.
+/// Each packet has a delivery without a message row, as an invite: its ack
+/// is recognised and clears the send queue. Returns the packets.
+pub(super) fn send_request_accepted(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    replayed: Vec<MessageId>,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Packet>> {
+    let body = ExtContent::RequestAccepted { replayed }.to_body();
+    let message_id = random_message_id(rng);
+    let sealed = seal_for(
+        q,
+        device,
+        &Target::Contact(fp),
+        &body,
+        message_id,
+        SealTime::at(now),
+        rng,
+    )?;
+    for (packet, peer) in &sealed {
+        let size = delivery::packet_size(packet);
+        q.add_delivery(message_id, packet.id, *peer, false, now, size)?;
+    }
+    Ok(sealed.into_iter().map(|(p, _)| p).collect())
 }
 
 impl Core {
@@ -1753,31 +1878,14 @@ impl Core {
             .filter_map(|(id, _)| *id)
             .take(MAX_REPLAYED)
             .collect();
-        let body = ExtContent::RequestAccepted { replayed: shown }.to_body();
         let Core { store, device, .. } = self;
         let packets = store.transaction(|tx| {
-            let message_id = random_message_id(rng);
-            let target = Target::Contact(fp);
-            let sealed = seal_for(
-                tx,
-                device,
-                &target,
-                &body,
-                message_id,
-                SealTime::at(now),
-                rng,
-            )?;
-            // A delivery without a message row, as an invite: its ack is
-            // recognised and clears the send queue.
-            for (packet, peer) in &sealed {
-                let size = delivery::packet_size(packet);
-                tx.add_delivery(message_id, packet.id, *peer, false, now, size)?;
-            }
+            let packets = send_request_accepted(tx, device, fp, shown, now, rng)?;
             // My rescue certificate follows (spec §7.2), in the send queue
             // only. A held packet replayed above may already have sent it:
             // a second one is harmless (the contact keeps the latest).
             rescue::send_rescue_key(tx, device, fp, now, rng)?;
-            Ok(sealed.into_iter().map(|(p, _)| p).collect())
+            Ok(packets)
         })?;
         Ok(Accepted {
             contact: fp,
