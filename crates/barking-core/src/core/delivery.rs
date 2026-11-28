@@ -19,7 +19,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
 use super::Core;
-use super::{ephemeral, reactions, route, sync};
+use super::{ephemeral, load_card, reactions, route, sync};
 use crate::Result;
 use crate::content::{ExtContent, MAX_SYNC_DELETE_IDS};
 use crate::identity::{DeviceId, Fingerprint};
@@ -32,26 +32,55 @@ use crate::store::{
 use crate::transparency::{SyncKind, TransparencyEvent};
 
 /// Recomputes the state of the outgoing message `message_id` from its
-/// deliveries to the contact's devices (`own = 0`): `Received` if one is
-/// received, else `OnNetwork` if one is on the network, else `Pending` if
-/// one is pending, else `NotDelivered`. Copies for my own devices never
-/// count. A message without any delivery to the contact (sent from another
-/// of my devices, imported history) and a received message are left as they
-/// are, as is an unknown identifier (a messageless delivery).
+/// deliveries to the contact's devices (`own = 0`) and the rescue packets
+/// that carry it, in this order: `Received` if a delivery or a rescue packet
+/// is received, else `Rescued` if a rescue packet is pending or on the
+/// network, else `OnNetwork` if a delivery is on the network, else `Pending`
+/// if one is pending, else `NotDelivered` (an expired rescue packet counts
+/// as one more failed delivery: it only matters once every delivery failed
+/// too). Copies for my own devices never count. A message without any
+/// delivery to the contact (sent from another of my devices, imported
+/// history) and a received message are left as they are, as is an unknown
+/// identifier (a messageless delivery).
 pub(crate) fn recompute_message_status(q: &impl Queries, message_id: MessageId) -> Result<()> {
     q.conn()
         .execute(
             &format!(
-                "UPDATE messages SET status = (
-                    SELECT {SEND_STATE_SQL}
-                    FROM deliveries d WHERE d.message_id = messages.message_id AND d.own = 0)
+                "UPDATE messages SET status = CASE
+                    WHEN EXISTS (SELECT 1 FROM deliveries d
+                                 WHERE d.message_id = messages.message_id AND d.own = 0
+                                   AND d.status = ?2)
+                      OR {RESCUE_HAS}
+                    THEN ?2
+                    WHEN {RESCUE_LIVE} THEN ?3
+                    ELSE (SELECT {SEND_STATE_SQL}
+                          FROM deliveries d WHERE d.message_id = messages.message_id AND d.own = 0)
+                    END
                 WHERE message_id = ?1 AND direction = 0
-                  AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = ?1 AND d.own = 0)"
+                  AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = ?1 AND d.own = 0)",
+                RESCUE_HAS = rescue_exists_sql("?2"),
+                RESCUE_LIVE = rescue_exists_sql("?4, ?5"),
             ),
-            params![message_id.0.as_slice()],
+            params![
+                message_id.0.as_slice(),
+                MessageStatus::Received as i64,
+                MessageStatus::Rescued as i64,
+                MessageStatus::Pending as i64,
+                MessageStatus::OnNetwork as i64,
+            ],
         )
         .map_err(map_err)?;
     Ok(())
+}
+
+/// `EXISTS (...)` over the rescue packets that carry the row's message and
+/// whose status is one of the parameters in `statuses` (`"?2, ?3"`).
+fn rescue_exists_sql(statuses: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM rescue_packets p \
+         JOIN rescue_packet_messages rm ON rm.packet_id = p.packet_id \
+         WHERE rm.message_id = messages.message_id AND p.status IN ({statuses}))"
+    )
 }
 
 /// Bytes of `packet` on the wire (its tier's fixed size): `deliveries.size`.
@@ -73,12 +102,13 @@ impl Core {
     /// `packet` at `now`, whatever its kind (message or receipt). The first
     /// acceptance is kept: `outbox.deposited_at` is set once, and a
     /// `Pending` delivery becomes `OnNetwork` with that date and node (its
-    /// message's state recomputed). Each node adds one `Deposited` step to
+    /// message's state recomputed); a `Pending` rescue packet becomes
+    /// `OnNetwork` and its messages `Rescued`. Each node adds one `Deposited` step to
     /// the route of a packet that carries a message. Idempotent; an unknown
     /// packet is ignored. A malformed node identifier is refused.
     pub fn record_deposit(&mut self, packet: PacketId, node: &str, now: u64) -> Result<()> {
         route::check_node(node)?;
-        let change = self.store.transaction(|tx| {
+        let changes = self.store.transaction(|tx| {
             tx.conn()
                 .execute(
                     "UPDATE outbox SET deposited_at = ?2 \
@@ -102,18 +132,23 @@ impl Core {
                 )
                 .optional()
                 .map_err(map_err)?;
-            let change = match message {
-                Some(m) => {
-                    let m = MessageId(arr(m)?);
-                    recompute_message_status(tx, m)?;
-                    change_of(tx, m)?
-                }
-                None => None,
-            };
+            let mut changes = Vec::new();
+            if let Some(m) = message {
+                let m = MessageId(arr(m)?);
+                recompute_message_status(tx, m)?;
+                changes.extend(change_of(tx, m)?);
+            }
+            // A rescue packet: its messages become `Rescued`.
+            for m in
+                move_rescue_packet(tx, packet, MessageStatus::Pending, MessageStatus::OnNetwork)?
+            {
+                recompute_message_status(tx, m)?;
+                changes.extend(change_of(tx, m)?);
+            }
             route::record_deposited(tx, packet, node, now)?;
-            Ok(change)
+            Ok(changes)
         })?;
-        self.note_changes(change);
+        self.note_changes(changes);
         Ok(())
     }
 
@@ -184,6 +219,27 @@ impl Core {
                     )
                     .map_err(map_err)?;
             }
+            // A rescue packet that never left: its messages recomputed.
+            let rescues: Vec<Vec<u8>> = {
+                let mut stmt = tx
+                    .conn()
+                    .prepare(
+                        "SELECT o.packet_id FROM outbox o \
+                         JOIN rescue_packets r ON r.packet_id = o.packet_id \
+                         WHERE o.expires_at < ?1 AND o.deposited_at IS NULL \
+                         AND r.status = ?2 ORDER BY o.expires_at, o.rowid",
+                    )
+                    .map_err(map_err)?;
+                stmt.query_map(params![to_i64(now), MessageStatus::Pending as i64], |r| {
+                    r.get(0)
+                })
+                .map_err(map_err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(map_err)?
+            };
+            for id in rescues {
+                failed.extend(fail_rescue(tx, PacketId(arr(id)?), MessageStatus::Pending)?);
+            }
             tx.outbox_purge_expired(now)?;
             Ok(failed)
         })?;
@@ -193,8 +249,8 @@ impl Core {
         Ok(())
     }
 
-    /// Deposited packets whose delivery still awaits its fate
-    /// (`OnNetwork`) although their expiry passed by `started_at`
+    /// Deposited packets whose delivery or rescue packet still awaits its
+    /// fate (`OnNetwork`) although their expiry passed by `started_at`
     /// (`expires_at <= started_at`), within the nodes' ack grace
     /// (`started_at <= expires_at + ACK_GRACE_SECS`; past it, nothing can
     /// confirm them and `expire_due` lets them go): the network client checks their
@@ -219,8 +275,9 @@ impl Core {
             .conn()
             .prepare(
                 "SELECT o.packet_id, o.bytes FROM outbox o \
-                 JOIN deliveries d ON d.packet_id = o.packet_id \
-                 WHERE o.expires_at <= ?1 AND o.expires_at >= ?3 AND d.status = ?2 \
+                 WHERE o.expires_at <= ?1 AND o.expires_at >= ?3 AND o.packet_id IN ( \
+                     SELECT packet_id FROM deliveries WHERE status = ?2 \
+                     UNION SELECT packet_id FROM rescue_packets WHERE status = ?2) \
                  ORDER BY o.expires_at, o.rowid",
             )
             .map_err(map_err)?;
@@ -284,7 +341,8 @@ impl Core {
             {
                 return Ok(None);
             }
-            let failed = fail(tx, packet, MessageStatus::OnNetwork, expires_at)?;
+            let mut failed = vec![fail(tx, packet, MessageStatus::OnNetwork, expires_at)?];
+            failed.extend(fail_rescue(tx, packet, MessageStatus::OnNetwork)?);
             // A reaction packet lost on the network: flagged.
             // `resend_reactions` reseals a copy for my devices; a send to
             // the contact stays `NotDelivered` until the manual resend.
@@ -300,7 +358,9 @@ impl Core {
         })?;
         match outcome {
             Some(failed) => {
-                self.settle(failed);
+                for f in failed {
+                    self.settle(f);
+                }
                 Ok(true)
             }
             None => Ok(false),
@@ -430,17 +490,65 @@ pub(super) fn acked_expiry(q: &impl Queries, packet: PacketId) -> Result<Option<
     })
 }
 
-/// `true` if the delivery carrying `packet` is `OnNetwork`.
+/// `true` if the delivery or the rescue packet carrying `packet` is
+/// `OnNetwork`.
 pub(super) fn on_network(q: &impl Queries, packet: PacketId) -> Result<bool> {
     let n: i64 = q
         .conn()
         .query_row(
-            "SELECT count(*) FROM deliveries WHERE packet_id = ?1 AND status = ?2",
+            "SELECT (SELECT count(*) FROM deliveries WHERE packet_id = ?1 AND status = ?2) \
+                  + (SELECT count(*) FROM rescue_packets WHERE packet_id = ?1 AND status = ?2)",
             params![packet.0.as_slice(), MessageStatus::OnNetwork as i64],
             |r| r.get(0),
         )
         .map_err(map_err)?;
     Ok(n > 0)
+}
+
+/// Moves the rescue packet `packet` from `from` to `to` and returns the
+/// messages it carries, to be recomputed. Empty if it is unknown or not in
+/// `from`.
+fn move_rescue_packet(
+    q: &impl Queries,
+    packet: PacketId,
+    from: MessageStatus,
+    to: MessageStatus,
+) -> Result<Vec<MessageId>> {
+    let moved = q
+        .conn()
+        .execute(
+            "UPDATE rescue_packets SET status = ?2 WHERE packet_id = ?1 AND status = ?3",
+            params![packet.0.as_slice(), to as i64, from as i64],
+        )
+        .map_err(map_err)?;
+    if moved == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = q
+        .conn()
+        .prepare("SELECT message_id FROM rescue_packet_messages WHERE packet_id = ?1")
+        .map_err(map_err)?;
+    let raw = stmt
+        .query_map(params![packet.0.as_slice()], |r| r.get::<_, Vec<u8>>(0))
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(map_err)?;
+    raw.into_iter().map(|m| Ok(MessageId(arr(m)?))).collect()
+}
+
+/// Fails the rescue packet `packet` if it is in state `from`:
+/// `NotDelivered`, each message it carries recomputed (a rescued message
+/// goes back to what its deliveries say, `NotDelivered` included). One
+/// `Failed` per message, as `fail` gives for a delivery.
+pub(super) fn fail_rescue(
+    q: &impl Queries,
+    packet: PacketId,
+    from: MessageStatus,
+) -> Result<Vec<Failed>> {
+    move_rescue_packet(q, packet, from, MessageStatus::NotDelivered)?
+        .into_iter()
+        .map(|m| recompute_failed(q, m))
+        .collect()
 }
 
 /// Fails the delivery carrying `packet` if it is in state `from`:
@@ -473,7 +581,13 @@ pub(super) fn fail(
     let Some(message) = message else {
         return Ok(Failed::default());
     };
-    let message = MessageId(arr(message)?);
+    recompute_failed(q, MessageId(arr(message)?))
+}
+
+/// Recomputes `message` after one of its deliveries or rescue packets
+/// failed: its change, and its notice when it just became `NotDelivered`
+/// and its contact is still known.
+fn recompute_failed(q: &impl Queries, message: MessageId) -> Result<Failed> {
     let before = outgoing_status(q, message)?;
     recompute_message_status(q, message)?;
     let after = outgoing_status(q, message)?;
@@ -540,8 +654,11 @@ pub(super) fn fail_stranded(q: &impl Queries, fp: Fingerprint, now: u64) -> Resu
 /// message to `contact`, the delivery to `device` becomes `Received`
 /// whatever its state (`NotDelivered` included: the verdict came before the
 /// acceptance) and leaves the send queue, and the message is recomputed.
-/// An identifier of another conversation, of a received message or
-/// unknown here is skipped: the list comes from the contact.
+/// A message a rescue packet also carries is settled by fingerprint instead
+/// (`mark_received_by_fingerprint`): the contact read it, whichever device
+/// its packets were for. An identifier of another conversation, of a
+/// received message or unknown here is skipped: the list comes from the
+/// contact.
 pub(super) fn mark_replayed(
     q: &impl Queries,
     contact: Fingerprint,
@@ -549,11 +666,16 @@ pub(super) fn mark_replayed(
     replayed: &[MessageId],
     now: u64,
 ) -> Result<()> {
+    let mut rescued = Vec::new();
     for &message in replayed {
         let Some((fp, row, _)) = outgoing_status(q, message)? else {
             continue;
         };
         if fp != contact {
+            continue;
+        }
+        if !q.rescue_packets_for_message(message)?.is_empty() {
+            rescued.push(message);
             continue;
         }
         let packets: Vec<Vec<u8>> = {
@@ -587,7 +709,144 @@ pub(super) fn mark_replayed(
         recompute_message_status(q, message)?;
         q.note_change(fp, row);
     }
+    if !rescued.is_empty() {
+        mark_received_by_fingerprint(q, contact, device, &rescued, now)?;
+    }
     Ok(())
+}
+
+/// Marks my messages `ids` to the contact `fp` as `Received` on the word of
+/// its device `sender`, when `sender` is in the contact's current card: any
+/// device of the card can confirm, whichever one the deliveries and rescue
+/// packets of a message were for. Of each message that is my outgoing
+/// message to `fp`, every contact delivery and every rescue packet to `fp`
+/// becomes `Received` whatever its state (`NotDelivered` included) and
+/// leaves the send queue, and the message is recomputed. An identifier of
+/// another conversation, of a received message or unknown here is skipped.
+/// The contact answered, so the unanswered rescue count of `fp` goes back
+/// to 0. Returns the number of messages that changed; 0 and no effect at
+/// all when `sender` is not listed.
+pub(super) fn mark_received_by_fingerprint(
+    q: &impl Queries,
+    fp: Fingerprint,
+    sender: DeviceId,
+    ids: &[MessageId],
+    now: u64,
+) -> Result<u32> {
+    let Some(contact) = q.get_contact(fp)? else {
+        return Ok(0);
+    };
+    if !load_card(&contact.card)?
+        .devices
+        .certs
+        .iter()
+        .any(|c| c.device.id() == sender)
+    {
+        return Ok(0);
+    }
+    let mut marked = 0;
+    for &message in ids {
+        let Some((owner, row, _)) = outgoing_status(q, message)? else {
+            continue;
+        };
+        if owner != fp {
+            continue;
+        }
+        let mut packets: Vec<Vec<u8>> = {
+            let mut stmt = q
+                .conn()
+                .prepare(
+                    "UPDATE deliveries SET status = ?1, acked_at = coalesce(acked_at, ?2) \
+                     WHERE message_id = ?3 AND own = 0 AND status <> ?1 \
+                     RETURNING packet_id",
+                )
+                .map_err(map_err)?;
+            stmt.query_map(
+                params![
+                    MessageStatus::Received as i64,
+                    to_i64(now),
+                    message.0.as_slice()
+                ],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+        };
+        {
+            let mut stmt = q
+                .conn()
+                .prepare(
+                    "UPDATE rescue_packets SET status = ?1 \
+                     WHERE fp = ?2 AND status <> ?1 AND packet_id IN ( \
+                         SELECT packet_id FROM rescue_packet_messages WHERE message_id = ?3) \
+                     RETURNING packet_id",
+                )
+                .map_err(map_err)?;
+            let rescue = stmt
+                .query_map(
+                    params![
+                        MessageStatus::Received as i64,
+                        fp.0.as_slice(),
+                        message.0.as_slice()
+                    ],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?
+                .collect::<rusqlite::Result<Vec<Vec<u8>>>>()
+                .map_err(map_err)?;
+            packets.extend(rescue);
+        }
+        if packets.is_empty() {
+            continue;
+        }
+        for packet in packets {
+            q.outbox_remove(PacketId(arr(packet)?))?;
+        }
+        recompute_message_status(q, message)?;
+        q.note_change(fp, row);
+        marked += 1;
+    }
+    reset_unanswered(q, fp)?;
+    Ok(marked)
+}
+
+/// Sets the unanswered rescue count of `fp` back to 0, keeping the date of
+/// the last rescue.
+fn reset_unanswered(q: &impl Queries, fp: Fingerprint) -> Result<()> {
+    if let Some((at, unanswered)) = q.rescue_send(fp)?
+        && unanswered != 0
+    {
+        q.put_rescue_send(fp, at, 0)?;
+    }
+    Ok(())
+}
+
+/// A verified acknowledgement of my delivery `packet` (not yet recorded):
+/// when it is a contact device's, not one of my own, the contact proved it
+/// can answer (`ever_acked`) and its unanswered rescue count goes back to 0.
+/// The contact is the one of the message, or else the one whose session
+/// the device belongs to (a delivery without a message row).
+pub(super) fn note_contact_ack(q: &impl Queries, packet: PacketId) -> Result<()> {
+    let fp: Option<Option<Vec<u8>>> = q
+        .conn()
+        .query_row(
+            "SELECT coalesce( \
+                 (SELECT m.contact_fp FROM messages m \
+                  WHERE m.message_id = d.message_id AND m.direction = ?2), \
+                 (SELECT s.contact_fp FROM sessions s WHERE s.contact_device = d.device)) \
+             FROM deliveries d WHERE d.packet_id = ?1 AND d.own = 0",
+            params![packet.0.as_slice(), Direction::Out as i64],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    let Some(Some(fp)) = fp else {
+        return Ok(());
+    };
+    let fp = Fingerprint(arr(fp)?);
+    q.set_ever_acked(fp)?;
+    reset_unanswered(q, fp)
 }
 
 /// Contact, row id and stored status of the outgoing message `message`.

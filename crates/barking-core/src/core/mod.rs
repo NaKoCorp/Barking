@@ -946,12 +946,19 @@ impl Core {
         };
         let (dropped, failed) = self.store.transaction(|tx| {
             if delivery::on_network(tx, packet.id)? {
-                return Ok((false, delivery::Failed::default()));
+                return Ok((false, Vec::new()));
             }
-            let failed = delivery::fail(tx, packet.id, MessageStatus::Pending, now)?;
+            let mut failed = vec![delivery::fail(tx, packet.id, MessageStatus::Pending, now)?];
+            failed.extend(delivery::fail_rescue(
+                tx,
+                packet.id,
+                MessageStatus::Pending,
+            )?);
             Ok((tx.outbox_remove(packet.id)?, failed))
         })?;
-        self.settle(failed);
+        for f in failed {
+            self.settle(f);
+        }
         Ok(dropped)
     }
 

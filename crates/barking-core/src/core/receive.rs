@@ -200,6 +200,7 @@ impl Core {
             // The ack of one of my devices (`SyncSent` copy, `own`
             // delivery) does not make the message `Received`: only that of a
             // contact's device counts.
+            delivery::note_contact_ack(tx, acked)?;
             let change = match tx.mark_delivered_by_packet(acked, now)? {
                 Some(message_id) => {
                     delivery::recompute_message_status(tx, message_id)?;

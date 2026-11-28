@@ -45,8 +45,10 @@ pub enum MessageStatus {
     /// Delivery: its acknowledgement is verified. Message: at least one
     /// delivery received. Also the state of every received message.
     Received = 3,
-    /// A rescue packet carrying the message was deposited: a stored state of
-    /// rescue packets, never a message's own.
+    /// Message: no delivery received and a rescue packet carrying it is
+    /// pending or on the network. Never the state of a delivery or of a
+    /// rescue packet (those are `Pending`, `OnNetwork`, `Received` or
+    /// `NotDelivered`).
     Rescued = 4,
     /// Delivery: expired without a deposit, or deposited then expired
     /// without an acknowledgement (confirmed). Message: all deliveries so.

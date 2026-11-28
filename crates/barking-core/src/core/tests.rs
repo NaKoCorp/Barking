@@ -13185,3 +13185,279 @@ fn rescue_key_still_queued_or_acked_is_not_sent_again() {
     a.receive(&next[0].encode(), "t", NOW, &mut rng).unwrap();
     assert_eq!(sealed(&a), before);
 }
+
+// --- Rescue delivery state: `ever_acked`, `Rescued`, receipt by fingerprint.
+
+/// Records a pending rescue packet `id` to `fp` carrying `messages`, queued
+/// for `expires_at`, as the rescue sender will (nothing sends one yet).
+fn put_rescue(
+    c: &mut Core,
+    fp: Fingerprint,
+    id: u8,
+    messages: &[MessageId],
+    expires_at: u64,
+    bytes: &Packet,
+) {
+    c.store
+        .transaction(|tx| {
+            tx.insert_rescue_packet(PacketId([id; 16]), fp, NOW, messages)?;
+            tx.outbox_put(
+                PacketId([id; 16]),
+                &bytes.encode(),
+                Kind::Message,
+                expires_at,
+                NOW,
+                None,
+            )?;
+            for m in messages {
+                delivery::recompute_message_status(tx, *m)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ack_sets_ever_acked() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    // A rescue was sent twice without an answer.
+    p.a.store.put_rescue_send(bob, NOW - 10, 2).unwrap();
+    let sent = p.a.send_text(&bob, "ack me", NOW, &mut p.rng).unwrap();
+    p.a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 0", [])
+        .unwrap();
+    assert!(!p.a.store.ever_acked(bob).unwrap());
+    let ack = ack_from(&mut p.b, &sent[0], &mut p.rng).unwrap();
+    p.a.receive(&ack.encode(), "t", NOW + 1, &mut p.rng)
+        .unwrap();
+    assert!(p.a.store.ever_acked(bob).unwrap());
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((NOW - 10, 0)));
+}
+
+#[test]
+fn ack_of_my_own_device_does_not_set_ever_acked() {
+    let (_dir, mut a, mut tablet, mut rng) = linked();
+    let (_db, b) = party("b", 2);
+    let bob = b.fingerprint();
+    a.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let sent = a.send_text(&bob, "copy", NOW, &mut rng).unwrap();
+    let own: Vec<Packet> = a
+        .pending_outbox(NOW)
+        .unwrap()
+        .iter()
+        .map(|b| Packet::decode(b).unwrap())
+        .filter(|p| p.kind == Kind::Message && !sent.iter().any(|s| s.id == p.id))
+        .collect();
+    assert!(!own.is_empty());
+    a.store.put_rescue_send(bob, NOW, 1).unwrap();
+    for packet in &own {
+        tablet
+            .receive(&packet.encode(), "t", NOW, &mut rng)
+            .unwrap();
+    }
+    let acks = acks_of(&mut tablet, NOW);
+    assert!(!acks.is_empty());
+    for ack in &acks {
+        let got = a.receive(&ack.encode(), "t", NOW + 1, &mut rng).unwrap();
+        assert!(matches!(got, ReceiveOutcome::AckReceived { .. }), "{got:?}");
+    }
+    assert!(!a.store.ever_acked(bob).unwrap());
+    assert_eq!(a.store.rescue_send(bob).unwrap(), Some((NOW, 1)));
+}
+
+#[test]
+fn rescued_status_while_rescue_packet_on_network() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "lost", NOW, &mut p.rng).unwrap();
+    let mid = message_id_of(&p.a, &bob, "lost");
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::OnNetwork);
+    // A rescue packet queued: Rescued, and still once it is deposited.
+    put_rescue(&mut p.a, bob, 0x51, &[mid], NOW + 86_400, &sent[0]);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    p.a.take_delivery_changes();
+    p.a.record_deposit(PacketId([0x51; 16]), NODE, NOW + 2)
+        .unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(
+        p.a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::OnNetwork]
+    );
+    assert_eq!(
+        p.a.take_delivery_changes(),
+        vec![(bob, row_of(&p.a, &bob, "lost"))]
+    );
+    // The contact's own ack beats it.
+    let ack = ack_from(&mut p.b, &sent[0], &mut p.rng).unwrap();
+    p.a.receive(&ack.encode(), "t", NOW + 3, &mut p.rng)
+        .unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Received);
+}
+
+#[test]
+fn expired_rescue_packet_makes_message_not_delivered() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "gone", NOW, &mut p.rng).unwrap();
+    let mid = message_id_of(&p.a, &bob, "gone");
+    let expires = u64::from(sent[0].expires_at);
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    put_rescue(&mut p.a, bob, 0x52, &[mid], expires + 100, &sent[0]);
+    p.a.record_deposit(PacketId([0x52; 16]), NODE, NOW + 2)
+        .unwrap();
+    // The message packet is lost on the network (verdict), but the rescue
+    // one is still out there: the message stays rescued.
+    assert!(p.a.confirm_expired(sent[0].id, expires + 1).unwrap());
+    assert_eq!(status_of(&p.a, &bob, "gone"), MessageStatus::Rescued);
+    p.a.take_failed_notices();
+    // Then the rescue packet is lost too.
+    assert!(
+        p.a.awaiting_verdict(expires + 101)
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == PacketId([0x52; 16]))
+    );
+    assert!(
+        p.a.confirm_expired(PacketId([0x52; 16]), expires + 101)
+            .unwrap()
+    );
+    assert_eq!(status_of(&p.a, &bob, "gone"), MessageStatus::NotDelivered);
+    assert_eq!(
+        p.a.take_failed_notices(),
+        vec![(bob, row_of(&p.a, &bob, "gone"))]
+    );
+    assert_eq!(
+        p.a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::NotDelivered]
+    );
+    assert!(
+        !p.a.confirm_expired(PacketId([0x52; 16]), expires + 102)
+            .unwrap()
+    );
+}
+
+#[test]
+fn rescue_packet_expiring_before_deposit_falls_back_to_deliveries() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "never", NOW, &mut p.rng).unwrap();
+    let mid = message_id_of(&p.a, &bob, "never");
+    put_rescue(&mut p.a, bob, 0x53, &[mid], NOW + 50, &sent[0]);
+    assert_eq!(status_of(&p.a, &bob, "never"), MessageStatus::Rescued);
+    // The rescue packet expires first: the message goes back to Pending.
+    p.a.expire_due(NOW + 51).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "never"), MessageStatus::Pending);
+    assert!(p.a.take_failed_notices().is_empty());
+    // Then its own packet: now it fails.
+    p.a.expire_due(u64::from(sent[0].expires_at) + 1).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "never"), MessageStatus::NotDelivered);
+}
+
+/// Alice sent "salut" to Bob's phone only, still queued, and a rescue packet
+/// for it is on the network. Bob's tablet, which is in Bob's card but got no packet, knows Alice.
+fn alice_rescued_to_bobs_phone() -> (TempDir, TempDir, Core, Core, Core, StdRng, MessageId) {
+    let (da, db, mut a, b, mut bt, mut rng) = alice_and_bob_with_tablet();
+    let bob = b.fingerprint();
+    let sent = a.send_text(&bob, "salut", NOW, &mut rng).unwrap();
+    let mid = message_id_of(&a, &bob, "salut");
+    // Only the phone was a recipient.
+    let tablet = bt.device.public().id();
+    bt.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    a.store
+        .conn()
+        .execute(
+            "DELETE FROM deliveries WHERE device = ?1",
+            [tablet.0.as_slice()],
+        )
+        .unwrap();
+    put_rescue(&mut a, bob, 0x54, &[mid], NOW + 7 * 86_400, &sent[0]);
+    a.record_deposit(PacketId([0x54; 16]), NODE, NOW + 2)
+        .unwrap();
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Rescued);
+    a.store.put_rescue_send(bob, NOW, 2).unwrap();
+    (da, db, a, b, bt, rng, mid)
+}
+
+#[test]
+fn request_accepted_from_new_device_marks_rescued_received() {
+    let (_da, _db, mut a, b, mut bt, mut rng, mid) = alice_rescued_to_bobs_phone();
+    let alice = a.fingerprint();
+    let bob = b.fingerprint();
+    let body = ExtContent::RequestAccepted {
+        replayed: vec![mid],
+    }
+    .to_body();
+    let accepted = seal_body(
+        &mut bt,
+        &send::Target::Contact(alice),
+        &body,
+        MessageId([9; 16]),
+        &mut rng,
+    )
+    .remove(0)
+    .0;
+    let at = NOW + 60;
+    a.take_delivery_changes();
+    let got = a.receive(&accepted.encode(), "t", at, &mut rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Received);
+    assert_eq!(
+        a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::Received]
+    );
+    // The phone's delivery too, though the tablet answered.
+    assert_eq!(
+        count_table(&a, "deliveries WHERE own = 0 AND status = 3"),
+        1
+    );
+    // Its packets left the queue, and the rescue sender may try again.
+    assert_eq!(outbox_row(&a, PacketId([0x54; 16])), None);
+    assert_eq!(a.store.rescue_send(bob).unwrap(), Some((NOW, 0)));
+    assert_eq!(
+        a.take_delivery_changes(),
+        vec![(bob, row_of(&a, &bob, "salut"))]
+    );
+}
+
+#[test]
+fn request_accepted_from_unlisted_device_is_ignored() {
+    let (_da, _db, mut a, b, _bt, mut rng, mid) = alice_rescued_to_bobs_phone();
+    let bob = b.fingerprint();
+    let stranger = DeviceId([0xee; 16]);
+    let marked = a
+        .store
+        .transaction(|tx| {
+            delivery::mark_received_by_fingerprint(tx, bob, stranger, &[mid], NOW + 5)
+        })
+        .unwrap();
+    assert_eq!(marked, 0);
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Rescued);
+    assert_eq!(
+        a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::OnNetwork]
+    );
+    assert_eq!(a.store.rescue_send(bob).unwrap(), Some((NOW, 2)));
+    // A listed device of another contact does not count either.
+    let (_dc, c) = party("c", 7);
+    a.add_contact(&c.contact_card("Carol").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let marked = a
+        .store
+        .transaction(|tx| {
+            delivery::mark_received_by_fingerprint(
+                tx,
+                c.fingerprint(),
+                c.device.public().id(),
+                &[mid],
+                NOW + 5,
+            )
+        })
+        .unwrap();
+    assert_eq!(marked, 0);
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Rescued);
+}
