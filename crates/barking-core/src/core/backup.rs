@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::send::SealTime;
-use super::{Core, META_ROOT, contacts, load_card, log, requests, rescue, sync};
+use super::{Core, contacts, load_card, log, requests, rescue, sync};
 use crate::contact::ContactCard;
 use crate::content::{BackupSync, ExtContent};
 use crate::crypto::{aead, kdf::hkdf_sha256, labels};
@@ -78,9 +78,6 @@ const MAX_PARTS: usize = (1_usize << 20).div_ceil(MAX_SLOT_PART);
 const SEAL_OVERHEAD: usize = aead::XNONCE_LEN + 16;
 /// The length that precedes the encoded backup in the plaintext.
 const LEN_PREFIX: usize = 4;
-/// Largest seq a node stores (`i64::MAX`): a larger one, from a node or a
-/// copy, is never taken as mine.
-const MAX_SEQ: u64 = i64::MAX as u64;
 /// Most node names kept from a write or a `SyncBackup`.
 const MAX_NODE_NAMES: usize = 32;
 /// Most bytes of one node name kept.
@@ -91,6 +88,8 @@ const META_SEQ: &str = "backup_seq";
 const META_LAST_WRITTEN: &str = "backup_last_written";
 /// Change generation (`u64`): bumped by every change (`mark_dirty`).
 const META_DIRTY: &str = "backup_dirty";
+/// The first change not yet written: `(at, generation)`.
+const META_DIRTY_SINCE: &str = "backup_dirty_since";
 /// The change generation the last write covered: dirty while below
 /// `META_DIRTY`.
 const META_CLEAN: &str = "backup_clean";
@@ -413,11 +412,22 @@ fn restore_pending(q: &impl Queries) -> Result<bool> {
     Ok(q.get_meta::<bool>(META_RESTORE_PENDING)?.unwrap_or(false))
 }
 
-/// Marks the backup as changed: the next `backup_due` after the hour
-/// writes it. Harmless on a device without the root.
-pub(super) fn mark_dirty(q: &impl Queries) -> Result<()> {
-    let generation = dirty_generation(q)?;
-    q.put_meta(META_DIRTY, &generation.saturating_add(1))
+/// Marks the backup as changed at `now`. The first change since the backup
+/// was last clean also records `(now, generation)` (`META_DIRTY_SINCE`):
+/// the write's delay counts from it, and later changes do not move it
+/// (ruling R29). Harmless on a device without the root.
+pub(super) fn mark_dirty(q: &impl Queries, now: u64) -> Result<()> {
+    let generation = dirty_generation(q)?.saturating_add(1);
+    q.put_meta(META_DIRTY, &generation)?;
+    if q.get_meta::<(u64, u64)>(META_DIRTY_SINCE)?.is_none() {
+        q.put_meta(META_DIRTY_SINCE, &(now, generation))?;
+    }
+    Ok(())
+}
+
+/// The first change not yet written: when it happened, and its generation.
+pub(super) fn dirty_since(q: &impl Queries) -> Result<Option<(u64, u64)>> {
+    q.get_meta::<(u64, u64)>(META_DIRTY_SINCE)
 }
 
 /// The current change generation.
@@ -425,28 +435,57 @@ pub(super) fn dirty_generation(q: &impl Queries) -> Result<u64> {
     Ok(q.get_meta::<u64>(META_DIRTY)?.unwrap_or(0))
 }
 
-/// Marks the changes up to `generation` as written.
-fn mark_clean(q: &impl Queries, generation: u64) -> Result<()> {
-    let clean = q.get_meta::<u64>(META_CLEAN)?.unwrap_or(0);
-    q.put_meta(META_CLEAN, &clean.max(generation))
+/// Marks the changes up to `generation` as written, at `now`. A change that
+/// came after `generation` (while the write travelled) stays unwritten: its
+/// delay counts from `now`, the closest known bound of when it happened.
+fn mark_clean(q: &impl Queries, generation: u64, now: u64) -> Result<()> {
+    let clean = q.get_meta::<u64>(META_CLEAN)?.unwrap_or(0).max(generation);
+    q.put_meta(META_CLEAN, &clean)?;
+    let current = dirty_generation(q)?;
+    if current > clean {
+        q.put_meta(META_DIRTY_SINCE, &(now, current))?;
+    } else {
+        q.delete_meta(META_DIRTY_SINCE)?;
+    }
+    Ok(())
 }
 
-/// Most delay added to a write after a change (ruling R27), beyond
-/// `BACKUP_MIN_INTERVAL_SECS`: the write does not follow a change at a time
-/// a contact who caused it could predict, so its timing does not link my
-/// slot to my fingerprint.
+/// Most delay between a change and the write it makes due (rulings R27,
+/// R29): the write does not follow a change at a time a contact who caused
+/// it could predict, so its timing does not link my slot to my fingerprint.
 pub const BACKUP_MAX_JITTER_SECS: u64 = 6 * 3_600;
 
-/// How long after the last write a change of generation `generation` makes
-/// the backup due: `BACKUP_MIN_INTERVAL_SECS` plus a delay in
-/// `0..BACKUP_MAX_JITTER_SECS`, a keyed hash of the generation. The same on
-/// every call, so `backup_due` stays a pure read.
-pub(super) fn change_delay(keys: &BackupKeys, generation: u64) -> u64 {
+/// The delay after the first unwritten change, of generation `generation`:
+/// in `0..BACKUP_MAX_JITTER_SECS`, a keyed hash of the generation. The same
+/// on every call, so `backup_due` stays a pure read.
+pub(super) fn change_jitter(keys: &BackupKeys, generation: u64) -> u64 {
     let h = blake3::keyed_hash(&keys.jitter_key, &generation.to_le_bytes());
     let mut first = [0u8; 8];
     first.copy_from_slice(&h.as_bytes()[..8]);
-    BACKUP_MIN_INTERVAL_SECS + u64::from_le_bytes(first) % BACKUP_MAX_JITTER_SECS
+    u64::from_le_bytes(first) % BACKUP_MAX_JITTER_SECS
 }
+
+/// When unwritten changes make the backup due, the last write at `last`:
+/// at least `BACKUP_MIN_INTERVAL_SECS` after it, and at least the keyed
+/// delay after the first unwritten change (`dirty_since`). `None`: nothing
+/// unwritten.
+pub(super) fn change_due_at(q: &impl Queries, keys: &BackupKeys, last: u64) -> Result<Option<u64>> {
+    let clean = q.get_meta::<u64>(META_CLEAN)?.unwrap_or(0);
+    if dirty_generation(q)? <= clean {
+        return Ok(None);
+    }
+    // A database written before `dirty_since` existed: from the last write.
+    let (since, generation) = dirty_since(q)?.unwrap_or((last, dirty_generation(q)?));
+    let after_change = since.saturating_add(change_jitter(keys, generation));
+    Ok(Some(
+        last.saturating_add(BACKUP_MIN_INTERVAL_SECS)
+            .max(after_change),
+    ))
+}
+
+/// Furthest ahead of the clock a seq learned from a node or a copy may set
+/// mine (ruling R30): a forged seq moves my counter by at most this much.
+const MAX_SEQ_LEAD_SECS: u64 = 30 * 86_400;
 
 /// Size of the sealed block for `sealed_len` bytes (plaintext with its
 /// length and padding, nonce and tag): the smallest of `BACKUP_BUCKETS`
@@ -667,17 +706,17 @@ fn send_sync(
     .map(drop)
 }
 
-/// A `SyncBackup` from one of my devices (the admin). Its seq always raises
-/// mine, so that a device that becomes admin (an admin transfer) writes
-/// above the last write (ruling R26). Its state is applied if newer than
-/// the one I hold (last writer wins on `at`), except on the device that
-/// holds the root: the admin is the source of the state, and a copy must
-/// never turn its backup off. Returns whether the state was applied.
-pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync) -> Result<bool> {
-    raise_seq(q, s.seq.min(MAX_SEQ))?;
-    if q.get_meta::<[u8; 32]>(META_ROOT)?.is_some()
-        || s.at <= q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0)
-    {
+/// A `SyncBackup` from one of my devices (a root holder), received at
+/// `now`. Its seq raises mine, at most `MAX_SEQ_LEAD_SECS` ahead of `now`,
+/// so that a device that becomes admin (an admin transfer) writes above
+/// the last write (rulings R26, R30). Its state is applied if newer than
+/// the one I hold, last writer wins on `at`, on every device, the admin
+/// included (ruling R31): during an admin transfer both devices hold the
+/// root, and an erase or an enable on either must stand. Returns whether
+/// the state was applied.
+pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<bool> {
+    raise_seq(q, s.seq.min(now.saturating_add(MAX_SEQ_LEAD_SECS)))?;
+    if s.at <= q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0) {
         return Ok(false);
     }
     write_state(
@@ -757,7 +796,7 @@ fn apply_backup(
         if !c.alias.is_empty() {
             // Taken by another restored contact: kept without one.
             if let Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) =
-                contacts::set_alias_in(q, fp, &c.alias)
+                contacts::set_alias_in(q, fp, &c.alias, now)
             {
                 return Err(e);
             }
@@ -816,7 +855,7 @@ fn apply_backup(
     };
     write_state(q, &state)?;
     raise_seq(q, seq)?;
-    mark_dirty(q)?;
+    mark_dirty(q, now)?;
     q.delete_meta(META_RESTORE_PENDING)?;
     send_sync(q, device, now, rng)?;
     Ok((out, invites))
@@ -865,10 +904,11 @@ impl Core {
     /// The slot write due at `now`, if any (spec §8.4). `None` on a device
     /// without the root, while a restore is pending, or with the backup
     /// off. Otherwise due when never written since it was turned on, when
-    /// a change happened and the last write is at least `change_delay` old
-    /// (`BACKUP_MIN_INTERVAL_SECS` plus a keyed delay below
-    /// `BACKUP_MAX_JITTER_SECS`, ruling R27), or when the last write is at
-    /// least `BACKUP_REFRESH_SECS` old. Writes nothing: the caller sends the
+    /// unwritten changes are due (`change_due_at`: at least
+    /// `BACKUP_MIN_INTERVAL_SECS` after the last write and a keyed delay
+    /// below `BACKUP_MAX_JITTER_SECS` after the first unwritten change,
+    /// rulings R27 and R29), or when the last write is at least
+    /// `BACKUP_REFRESH_SECS` old. Writes nothing: the caller sends the
     /// parts, then calls `record_backup_written` or `record_backup_failed`
     /// (see `SlotWrite` for retries). `TooLarge` if the backup exceeds the
     /// largest bucket (`record_backup_failed(TooLarge)` shows it).
@@ -884,13 +924,11 @@ impl Core {
             return Ok(None);
         }
         let generation = dirty_generation(&self.store)?;
-        let clean = self.store.get_meta::<u64>(META_CLEAN)?.unwrap_or(0);
         let due = match state.last_written {
             None => true,
             Some(last) => {
-                let age = now.saturating_sub(last);
-                (generation > clean && age >= change_delay(&keys, generation))
-                    || age >= BACKUP_REFRESH_SECS
+                change_due_at(&self.store, &keys, last)?.is_some_and(|at| now >= at)
+                    || now.saturating_sub(last) >= BACKUP_REFRESH_SECS
             }
         };
         if !due {
@@ -942,7 +980,7 @@ impl Core {
                 last_error: partial.then_some(BackupError::Partial),
             };
             write_state(tx, &state)?;
-            mark_clean(tx, generation)?;
+            mark_clean(tx, generation, now)?;
             log(
                 tx,
                 now,
@@ -992,7 +1030,7 @@ impl Core {
             state.at = stamp(tx, now)?;
             state.last_error = None;
             write_state(tx, &state)?;
-            mark_dirty(tx)?;
+            mark_dirty(tx, now)?;
             send_sync(tx, device, now, rng)
         })
     }
@@ -1040,7 +1078,7 @@ impl Core {
                 ..State::default()
             };
             write_state(tx, &state)?;
-            mark_clean(tx, dirty_generation(tx)?)?;
+            mark_clean(tx, dirty_generation(tx)?, now)?;
             log(tx, now, None, &TransparencyEvent::BackupDeleted)?;
             send_sync(tx, device, now, rng)?;
             Ok(sign_delete(&keys, seq))
@@ -1102,8 +1140,10 @@ impl Core {
     /// blocks, removal traces and rescue certificates are written, the
     /// restore invitations queued (`send_restore_invites`, a minute apart),
     /// the backup turned on again and the restore guard cleared. Its next
-    /// seq goes above every seq a node served, readable or not (ruling
-    /// R26): a node that holds a newer seq would refuse a lower one. Then
+    /// seq goes above the seq it opened, and above any higher seq a node
+    /// served (a node holding it would refuse a lower one, ruling R26), at
+    /// most `MAX_SEQ_LEAD_SECS` ahead of `now`: such a seq is not signed,
+    /// so a forged one cannot pin mine near `i64::MAX` (ruling R30). Then
     /// the held first packets of the restored contacts are replayed, as
     /// after `add_contact`. Removed contacts are neither added back nor
     /// invited, and their pending request is closed (spec decision 8). No
@@ -1118,16 +1158,15 @@ impl Core {
         self.ensure_active()?;
         let keys = self.backup_keys()?.ok_or(CoreError::NotAdmin)?;
         candidates.sort_by_key(|c| core::cmp::Reverse(c.seq));
-        let backup = candidates
+        let (opened, backup) = candidates
             .iter()
-            .find_map(|c| open(&keys, c).ok())
+            .find_map(|c| open(&keys, c).ok().map(|b| (c.seq, b)))
             .ok_or(CoreError::Malformed("no readable backup"))?;
-        // Highest seq served (sorted first), within what a node stores.
-        let seen = candidates
-            .iter()
-            .map(|c| c.seq)
-            .find(|seq| *seq <= MAX_SEQ)
-            .unwrap_or(0);
+        // A node may hold a newer seq I cannot read, but nothing signs the
+        // seq a node serves: a higher one moves mine at most
+        // `MAX_SEQ_LEAD_SECS` ahead of the clock (ruling R30).
+        let highest = candidates.first().map_or(0, |c| c.seq);
+        let seen = opened.max(highest.min(now.saturating_add(MAX_SEQ_LEAD_SECS)));
         let Core { store, device, .. } = self;
         let (out, restored) =
             store.transaction(|tx| apply_backup(tx, device, &backup, seen, now, rng))?;

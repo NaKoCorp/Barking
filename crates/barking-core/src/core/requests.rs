@@ -1919,7 +1919,7 @@ impl Core {
         let rescued = store.transaction(|tx| {
             contacts::add_in(tx, device, &card, None, now, rng)?;
             if let Some(alias) = alias {
-                contacts::set_alias_in(tx, fp, alias)?;
+                contacts::set_alias_in(tx, fp, alias, now)?;
             }
             let time = sync::touch(tx, fp, now, false, device.public().id())?;
             sync::send_state(tx, device, fp, time, rng)?;

@@ -224,7 +224,7 @@ pub(super) fn on_rescue_key(
     let changed = q.contact_rescue(from)?.as_ref() != Some(&cert);
     q.put_contact_rescue(from, &cert, now)?;
     if changed {
-        super::backup::mark_dirty(q)?;
+        super::backup::mark_dirty(q, now)?;
     }
     Ok(())
 }

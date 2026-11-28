@@ -15211,10 +15211,13 @@ use backup::{
 /// Past this long after the last write, any change has made the backup due.
 const CHANGE_DUE: u64 = BACKUP_MIN_INTERVAL_SECS + BACKUP_MAX_JITTER_SECS;
 
-/// When `c`'s current change makes its backup due, the last write at `last`.
+/// When `c`'s unwritten changes make its backup due, the last write at
+/// `last`.
 fn change_due_at(c: &Core, last: u64) -> u64 {
     let keys = c.backup_keys().unwrap().unwrap();
-    last + backup::change_delay(&keys, backup::dirty_generation(&c.store).unwrap())
+    backup::change_due_at(&c.store, &keys, last)
+        .unwrap()
+        .expect("a change not written yet")
 }
 
 /// What a node that holds every part of `w` serves back.
@@ -15484,8 +15487,9 @@ fn backup_due_after_change_but_at_most_hourly() {
     // The delay is a keyed function of the change: it varies from one
     // change to the next, always within its bound.
     let keys = w.a.backup_keys().unwrap().unwrap();
-    let delays: std::collections::HashSet<u64> =
-        (1..=64).map(|g| backup::change_delay(&keys, g)).collect();
+    let delays: std::collections::HashSet<u64> = (1..=64)
+        .map(|g| BACKUP_MIN_INTERVAL_SECS + backup::change_jitter(&keys, g))
+        .collect();
     assert!(
         delays
             .iter()
@@ -15570,8 +15574,13 @@ fn restore_picks_highest_valid_seq() {
     let old = write_backup(&mut w.a, NOW, &mut w.rng);
     let (_de, eve) = party("eve", 6);
     let later = NOW + CHANGE_DUE;
-    w.a.add_contact(&eve.contact_card("Eve").unwrap(), None, later, &mut w.rng)
-        .unwrap();
+    w.a.add_contact(
+        &eve.contact_card("Eve").unwrap(),
+        None,
+        NOW + 10,
+        &mut w.rng,
+    )
+    .unwrap();
     let new = write_backup(&mut w.a, later, &mut w.rng);
     assert!(new.seq > old.seq);
     // The older block served under a higher seq (it would bring back what
@@ -15632,7 +15641,7 @@ fn restore_rejects_missing_or_mixed_parts() {
     let old = write_backup(&mut w.a, NOW, &mut w.rng);
     assert!(old.parts.len() > 1, "{}", old.parts.len());
     let later = NOW + CHANGE_DUE;
-    w.a.set_alias(&w.bob.fingerprint(), "bobby", later, &mut w.rng)
+    w.a.set_alias(&w.bob.fingerprint(), "bobby", NOW + 10, &mut w.rng)
         .unwrap();
     let new = write_backup(&mut w.a, later, &mut w.rng);
     assert_eq!(new.parts.len(), old.parts.len());
@@ -15971,19 +15980,111 @@ fn new_admin_continues_the_backup_seq() {
     pump(&mut t, &mut a, NOW, &mut rng);
     assert!(t.backup_status().unwrap().is_admin);
     assert!(t.backup_status().unwrap().enabled);
-    // A copy never turns the new admin's backup off.
-    let stale = crate::content::BackupSync {
+    // An older copy changes nothing; a copy's seq moves mine at most 30
+    // days ahead of the clock.
+    let copy = |at, seq| crate::content::BackupSync {
         enabled: false,
-        at: u64::MAX / 2,
+        at,
         last_written: None,
         nodes: Vec::new(),
         size_bucket: 0,
         last_error: None,
-        seq: 0,
+        seq,
     };
-    assert!(!backup::apply_sync(&t.store, &stale).unwrap());
+    assert!(!backup::apply_sync(&t.store, &copy(1, u64::MAX), NOW + 20).unwrap());
     assert!(t.backup_status().unwrap().enabled);
-    // At the right time, it still goes above the old admin's seq.
+    // At the right time, it still goes above the old admin's seq, and the
+    // forged seq did not pin it.
     let del = t.erase_backup(NOW + 20, &mut rng).unwrap();
     assert!(del.seq > written.seq);
+    assert!(del.seq <= ahead.max(NOW + 20 + 30 * 86_400) + 1);
+}
+
+#[test]
+fn erase_on_the_old_admin_during_a_handover_stands() {
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    write_backup(&mut a, NOW, &mut rng);
+    deliver_all(&mut a, &mut t, &mut rng);
+    let t_id = this_device(&t);
+    a.transfer_admin(t_id, NOW + 10, &mut rng).unwrap();
+    // The tablet holds the root now; the old admin, not acked yet, still does.
+    pump(&mut a, &mut t, NOW + 10, &mut rng);
+    assert!(t.backup_status().unwrap().is_admin);
+    assert!(a.backup_status().unwrap().is_admin);
+    // The user erases the backup on the old admin in that window.
+    let del = a.erase_backup(NOW + 20, &mut rng).unwrap();
+    pump(&mut a, &mut t, NOW + 20, &mut rng);
+    pump(&mut t, &mut a, NOW + 20, &mut rng);
+    // The new admin takes it: off, nothing to write, above the deletion
+    // when turned on again.
+    assert!(!t.backup_status().unwrap().enabled);
+    assert_eq!(t.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    t.enable_backup(NOW + 30, &mut rng).unwrap();
+    assert!(t.backup_due(NOW + 30).unwrap().unwrap().seq > del.seq);
+}
+
+#[test]
+fn change_long_after_a_write_waits_for_its_delay() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    // Days later, a change: not written at the next sync, but within the
+    // keyed delay of it, at most six hours.
+    let change = NOW + 5 * 86_400;
+    w.a.set_alias(&w.bob.fingerprint(), "bobby", change, &mut w.rng)
+        .unwrap();
+    let at = change_due_at(&w.a, NOW);
+    assert!(
+        (change..change + BACKUP_MAX_JITTER_SECS).contains(&at),
+        "{}",
+        at - change
+    );
+    assert_eq!(w.a.backup_due(at - 1).unwrap(), None);
+    // Further changes before the write do not move it.
+    for k in 1..=5 {
+        w.a.set_alias(
+            &w.bob.fingerprint(),
+            &format!("b{k}"),
+            change + k,
+            &mut w.rng,
+        )
+        .unwrap();
+        assert_eq!(change_due_at(&w.a, NOW), at);
+    }
+    let due = w.a.backup_due(at).unwrap().expect("due at its delay");
+    assert!(w.a.backup_due(change + CHANGE_DUE).unwrap().is_some());
+    w.a.record_backup_written(
+        due.seq,
+        due.generation,
+        five_nodes(),
+        due.size_bucket,
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    assert_eq!(w.a.backup_due(at + CHANGE_DUE).unwrap(), None);
+}
+
+#[test]
+fn forged_seq_on_restore_leaves_the_seq_usable() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let forged = SlotCandidate {
+        seq: i64::MAX as u64,
+        parts: vec![vec![0; 16 * 1024]],
+    };
+    r.finish_restore(
+        RestoreLookup::Found(vec![forged, candidate(&written)]),
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Above the backup read, at most 30 days ahead of the clock.
+    let next = r.backup_due(at).unwrap().unwrap();
+    assert!(next.seq > written.seq);
+    assert!(next.seq <= at + 30 * 86_400 + 1, "{}", next.seq);
 }

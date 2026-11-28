@@ -275,7 +275,7 @@ impl Core {
         self.ensure_active()?;
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
-            set_alias_in(tx, *contact, alias)?;
+            set_alias_in(tx, *contact, alias, now)?;
             let time = sync::touch(tx, *contact, now, false, device.public().id())?;
             sync::send_state(tx, device, *contact, time, rng)
         })
@@ -471,7 +471,7 @@ pub(super) fn add_in(
         verified = false;
     }
     q.upsert_contact(fp, &c.bytes, &stored_alias, verified)?;
-    backup::mark_dirty(q)?;
+    backup::mark_dirty(q, now)?;
     Ok((fp, replaced))
 }
 
@@ -556,7 +556,7 @@ pub(super) fn upsert_in(
         None => verified,
     };
     q.upsert_contact(fp, &bytes, alias, verified)?;
-    backup::mark_dirty(q)?;
+    backup::mark_dirty(q, now)?;
     requests::resolve_request(q, fp, RequestResolution::AddedDirectly, now)?;
     requests::attach_queued_to_contact(q, fp)?;
     Ok(())
@@ -654,7 +654,7 @@ pub(super) fn apply_card_update(
         q.delete_sessions_for_device(c.fp, *id)?;
     }
     q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified)?;
-    backup::mark_dirty(q)?;
+    backup::mark_dirty(q, now)?;
     send::resend_unreceived(q, device, c.fp, &verified.added, now, rng)?;
     let removed = u32::try_from(c.revoked.len()).unwrap_or(u32::MAX);
     Ok((verified.added, removed))
@@ -675,7 +675,7 @@ pub(super) fn remove_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<(
 pub(super) fn delete_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
     super::delivery::fail_stranded(q, fp, now)?;
     q.delete_contact(fp)?;
-    backup::mark_dirty(q)
+    backup::mark_dirty(q, now)
 }
 
 /// Marks a known contact of `q` as verified.
@@ -685,7 +685,7 @@ fn set_verified_in(q: &impl Queries, fp: Fingerprint, verified: bool, now: u64) 
     q.get_contact(fp)?.ok_or(CoreError::UnknownContact)?;
     let at = now.max(q.verified_at(fp)?.saturating_add(1));
     q.set_verified(fp, verified, at)?;
-    backup::mark_dirty(q)
+    backup::mark_dirty(q, now)
 }
 
 /// Local block change of `fp`, queued for my other devices. Its date
@@ -720,7 +720,7 @@ pub(super) fn set_block_sealed(
     };
     let state = BlockState { blocked, at, since };
     q.set_block_state(fp, &state)?;
-    backup::mark_dirty(q)?;
+    backup::mark_dirty(q, now)?;
     if blocked {
         on_blocked(q, fp, now)?;
     }
@@ -739,7 +739,7 @@ pub(super) fn merge_block(
     let known = q.block_state(fp)?;
     if (state.at, state.blocked) > (known.at, known.blocked) {
         q.set_block_state(fp, state)?;
-        backup::mark_dirty(q)?;
+        backup::mark_dirty(q, now)?;
         if state.blocked {
             on_blocked(q, fp, now)?;
         }
@@ -767,6 +767,7 @@ pub(super) fn merge_verified(
     fp: Fingerprint,
     verified: bool,
     at: u64,
+    now: u64,
 ) -> Result<()> {
     let Some(row) = q.get_contact(fp)? else {
         return Ok(());
@@ -779,7 +780,7 @@ pub(super) fn merge_verified(
     } else {
         return Ok(());
     }
-    backup::mark_dirty(q)
+    backup::mark_dirty(q, now)
 }
 
 /// An avatar as stored: its kind and its bytes.
@@ -837,8 +838,14 @@ pub(super) fn merge_avatar(
     Ok(())
 }
 
-/// Changes the alias of a known contact of `q`; returns the stored alias.
-pub(super) fn set_alias_in(q: &impl Queries, fp: Fingerprint, alias: &str) -> Result<String> {
+/// Changes the alias of a known contact of `q` at `now`; returns the stored
+/// alias.
+pub(super) fn set_alias_in(
+    q: &impl Queries,
+    fp: Fingerprint,
+    alias: &str,
+    now: u64,
+) -> Result<String> {
     let row = q.get_contact(fp)?.ok_or(CoreError::UnknownContact)?;
     let alias = clean_alias(alias)?;
     if !alias.is_empty()
@@ -850,7 +857,7 @@ pub(super) fn set_alias_in(q: &impl Queries, fp: Fingerprint, alias: &str) -> Re
         ));
     }
     q.upsert_contact(row.fp, &row.card, alias, row.verified)?;
-    backup::mark_dirty(q)?;
+    backup::mark_dirty(q, now)?;
     Ok(alias.to_owned())
 }
 

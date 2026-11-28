@@ -538,7 +538,7 @@ pub(super) fn apply(
                 }
                 Ok(Some(ExtContent::SyncBackup(state))) => {
                     // The admin's backup state, last writer wins on its date.
-                    let applied = super::backup::apply_sync(q, &state)?;
+                    let applied = super::backup::apply_sync(q, &state, now)?;
                     return Ok(Ok(applied.then_some(SyncKind::Contact)));
                 }
                 _ => return Ok(Err(R_SYNC_REFUSED)),
@@ -720,7 +720,7 @@ fn apply_op(
         SyncOp::Remove(_) | SyncOp::Block { .. } | SyncOp::Avatar { .. } => None,
     };
     if let Some((verified, at)) = register {
-        contacts::merge_verified(q, fp, verified, at)?;
+        contacts::merge_verified(q, fp, verified, at, now)?;
     }
     let clock = ContactClock {
         at,
