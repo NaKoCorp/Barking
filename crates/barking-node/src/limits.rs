@@ -68,6 +68,22 @@ pub struct SlotLimits {
     pub max_slot_bytes_total: u64,
 }
 
+impl SlotLimits {
+    /// Proof-of-work difficulty required of a slot write or deletion:
+    /// `min(MAX_POW_BITS, base + fill)`, where `fill` is the fill surcharge
+    /// of deposits (`rules::fill_surcharge`: +1 per doubling beyond an
+    /// eighth of a cap) taken on the fuller of the two caps, `count` slots
+    /// and `bytes` bytes held.
+    pub fn pow_bits(&self, base: u8, count: u64, bytes: u64) -> u8 {
+        let fill = crate::rules::fill_surcharge(count, self.max_slots).max(
+            crate::rules::fill_surcharge(bytes, self.max_slot_bytes_total),
+        );
+        let bits = u32::from(base).saturating_add(fill);
+        let max = barking_proto::pow::MAX_POW_BITS;
+        u8::try_from(bits.min(u32::from(max))).unwrap_or(max)
+    }
+}
+
 impl Default for SlotLimits {
     fn default() -> Self {
         SlotLimits {
@@ -630,6 +646,23 @@ impl ConnBudget {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn slot_pow_rises_with_slot_fill() {
+        let caps = SlotLimits {
+            max_slots: 80,
+            max_slot_bytes_total: 800,
+        };
+        // Up to an eighth of either cap: the base difficulty.
+        assert_eq!(caps.pow_bits(10, 10, 100), 10);
+        // Then one bit per doubling, of the fuller of the two.
+        assert_eq!(caps.pow_bits(10, 11, 0), 11);
+        assert_eq!(caps.pow_bits(10, 0, 101), 11);
+        assert_eq!(caps.pow_bits(10, 21, 101), 12);
+        assert_eq!(caps.pow_bits(10, 80, 800), 13);
+        // Never beyond the maximum a client accepts to solve.
+        assert_eq!(caps.pow_bits(23, 80, 800), barking_proto::pow::MAX_POW_BITS);
+    }
 
     fn cfg() -> LimitConfig {
         LimitConfig {

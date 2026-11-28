@@ -51,7 +51,7 @@ use crate::msg::{
     ACK_CURSOR_BASE, ErrorReason, Limits, MAX_PAGE_ITEMS, NodeInfoReport, Request, Response,
 };
 use crate::push::{OwnerProof, Subscription, subscription_hash};
-use crate::slot::{PutSlot, SlotPart, part_fits};
+use crate::slot::{self, PutSlot, SlotPart, part_fits};
 use crate::{NodeId, PROTOCOL_VERSION, max_expiry_secs, pow, tls};
 
 /// Oldest protocol version this client can speak.
@@ -836,8 +836,10 @@ impl Session {
         }
     }
 
-    /// Writes one part of a slot (the caller computed `req.pow` with
-    /// `slot::solve_pow` at `pow_bits`).
+    /// Writes one part of a slot with the proof the caller computed in
+    /// `req.pow` (`slot::solve_pow`). The node requires its base difficulty
+    /// plus a surcharge as its slots fill up, answering `PowTooWeak` below
+    /// it: `put_slot_proved` computes the proof and learns that difficulty.
     pub async fn put_slot(&self, req: PutSlot) -> Result<()> {
         match self.request(&req.into()).await? {
             Response::Ok => Ok(()),
@@ -874,7 +876,9 @@ impl Session {
     }
 
     /// Deletes a slot. `sig` signs `slot::delete_signed_bytes(&slot, seq)`
-    /// and `pow` is `slot::solve_pow` over those same bytes.
+    /// and `pow` is `slot::solve_pow` over those same bytes, at the
+    /// difficulty the node requires (see `put_slot`; `delete_slot_proved`
+    /// computes it).
     pub async fn delete_slot(
         &self,
         slot: [u8; 32],
@@ -894,6 +898,50 @@ impl Session {
             Response::Ok => Ok(()),
             Response::Error(r) => Err(ClientError::Refused(r)),
             _ => Err(ClientError::Protocol("unexpected response to DeleteSlot")),
+        }
+    }
+
+    /// `put_slot`, proof of work included: computes `req.pow` over
+    /// `slot::put_signed_bytes` at the session's base difficulty and, on
+    /// `PowTooWeak` (the node adds a surcharge as its slots fill up),
+    /// retries with 2 more bits up to `MAX_POW_BITS`, as `deposit` does.
+    /// Counts against the work budget.
+    pub async fn put_slot_proved(&mut self, mut req: PutSlot) -> Result<()> {
+        let signed = slot::put_signed_bytes(&req.slot, req.seq, req.part, req.parts, &req.data);
+        let content = slot::pow_content(&signed);
+        let mailbox = slot::pow_mailbox(&req.slot);
+        let mut bits = self.pow_bits;
+        loop {
+            req.pow = self.prove(content, mailbox, bits).await?;
+            match self.put_slot(req.clone()).await {
+                Err(ClientError::Refused(ErrorReason::PowTooWeak)) if bits < pow::MAX_POW_BITS => {
+                    bits = retry_bits(bits);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// `delete_slot`, proof of work included, like `put_slot_proved`.
+    pub async fn delete_slot_proved(
+        &mut self,
+        slot_id: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        sig: [u8; 64],
+    ) -> Result<()> {
+        let signed = slot::delete_signed_bytes(&slot_id, seq);
+        let content = slot::pow_content(&signed);
+        let mailbox = slot::pow_mailbox(&slot_id);
+        let mut bits = self.pow_bits;
+        loop {
+            let nonce = self.prove(content, mailbox, bits).await?;
+            match self.delete_slot(slot_id, owner, seq, sig, nonce).await {
+                Err(ClientError::Refused(ErrorReason::PowTooWeak)) if bits < pow::MAX_POW_BITS => {
+                    bits = retry_bits(bits);
+                }
+                other => return other,
+            }
         }
     }
 

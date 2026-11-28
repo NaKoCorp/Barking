@@ -8,7 +8,10 @@
 //! Durable slots (protocol 6) live in `slots` (the complete `seq` served for
 //! each slot, or a deletion tombstone with `parts = 0`) and `slot_parts`
 //! (the parts of that `seq`, and of at most one newer pending `seq`). Their
-//! byte total is kept in `meta('slot_bytes')`, apart from `stored_bytes`.
+//! byte total and slot count are kept in `meta('slot_bytes')` and
+//! `meta('slot_count')`, apart from `stored_bytes`, in the same savepoints as
+//! the writes (rebuilt once, on open, if missing). Only pending parts carry
+//! a `received_at`; a complete `seq`'s parts have it `NULL`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -211,7 +214,10 @@ impl NodeStore {
         };
         conn.execute_batch(&format!(
             "BEGIN; {alter} {SCHEMA}
-             INSERT OR IGNORE INTO meta(k,v) VALUES('schema_version', {SCHEMA_VERSION}), ('stored_bytes', 0), ('slot_bytes', 0);
+             INSERT OR IGNORE INTO meta(k,v) VALUES('schema_version', {SCHEMA_VERSION}), ('stored_bytes', 0);
+             INSERT OR IGNORE INTO meta(k,v) VALUES
+                 ('slot_bytes', (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts)),
+                 ('slot_count', (SELECT COUNT(*) FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts)));
              UPDATE meta SET v={SCHEMA_VERSION} WHERE k='schema_version';
              COMMIT;"
         ))?;
@@ -337,14 +343,14 @@ impl NodeStore {
         Ok(out)
     }
 
-    /// Bytes of slot data held, pending parts included.
+    /// Bytes of slot data held, pending parts included (`meta`, no scan).
     pub fn slot_bytes(&self) -> Result<u64> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COALESCE((SELECT v FROM meta WHERE k='slot_bytes'), 0)",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(u64::try_from(n).unwrap_or(0))
+        meta_value(&self.conn, "slot_bytes")
+    }
+
+    /// Slots held, complete, pending or deleted (`meta`, no scan).
+    pub fn slot_count(&self) -> Result<u64> {
+        meta_value(&self.conn, "slot_count")
     }
 
     /// The `seq` stored for `slot`: its complete write or its deletion
@@ -355,7 +361,8 @@ impl NodeStore {
 
     /// True if writing `len` bytes as part `part` of `seq` of `slot` stays
     /// within `limits`: the byte total (a part sent again counts its new
-    /// size only) and, for a slot not held yet, the number of slots.
+    /// size only) and, for a slot not held yet, the number of slots. Reads
+    /// the `meta` counters and indexed rows only.
     pub fn slot_has_room(
         &self,
         slot: &[u8; 32],
@@ -378,29 +385,17 @@ impl NodeStore {
         if bytes > limits.max_slot_bytes_total {
             return Ok(false);
         }
-        let held: bool = self
-            .conn
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM slots WHERE slot=?1) \
-                 OR EXISTS(SELECT 1 FROM slot_parts WHERE slot=?1)",
-            )?
-            .query_row(params![&slot[..]], |r| r.get(0))?;
-        if held {
-            return Ok(true);
-        }
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts)",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(u64::try_from(count).unwrap_or(u64::MAX) < limits.max_slots)
+        Ok(slot_held(&self.conn, slot)? || self.slot_count()? < limits.max_slots)
     }
 
     /// Writes part `part` of `parts` of `seq` of the slot `slot` of `owner`,
     /// whose signature the caller checked. A `seq` not newer than the stored
     /// one is `Stale`. A slot keeps one pending `seq`: an older one is
-    /// `Stale`, a newer one replaces it. When the last part of the pending
-    /// `seq` arrives, it replaces the stored slot in the same savepoint.
+    /// `Stale`, a newer one replaces it. Every part of the pending `seq`
+    /// carries the reception time of its newest part, so that the purge
+    /// drops the `seq` as a whole. When its last part arrives, it replaces
+    /// the stored slot in the same savepoint, and its parts lose their
+    /// reception time (the pending purge never looks at them again).
     #[allow(clippy::too_many_arguments)]
     pub fn put_slot_part(
         &mut self,
@@ -425,8 +420,9 @@ impl NodeStore {
         if pending.is_some_and(|p| sql(seq) < p) {
             return Ok(PutOutcome::Stale);
         }
+        let was_held = stored.is_some() || pending.is_some() || slot_held(&tx, slot)?;
         // A newer seq replaces the pending one.
-        let mut delta = -remove_parts(&tx, slot, floor, sql(seq))?;
+        let mut delta = -remove_parts(&tx, slot, floor, sql(seq) - 1)?;
         let replaced: Option<i64> = tx
             .prepare_cached(
                 "SELECT length(data) FROM slot_parts WHERE slot=?1 AND seq=?2 AND part=?3",
@@ -442,9 +438,10 @@ impl NodeStore {
         let have: i64 = tx
             .prepare_cached("SELECT COUNT(*) FROM slot_parts WHERE slot=?1 AND seq=?2 AND part<?3")?
             .query_row(params![&slot[..], sql(seq), parts], |r| r.get(0))?;
-        let outcome = if have == i64::from(parts) {
+        let complete = have == i64::from(parts);
+        let outcome = if complete {
             // Complete: the older seq and stray parts beyond `parts` go.
-            delta -= remove_parts(&tx, slot, -1, sql(seq))?;
+            delta -= remove_parts(&tx, slot, -1, sql(seq) - 1)?;
             delta -= tx
                 .prepare_cached(
                     "DELETE FROM slot_parts WHERE slot=?1 AND seq=?2 AND part>=?3 \
@@ -461,7 +458,18 @@ impl NodeStore {
         } else {
             PutOutcome::Pending
         };
-        add_slot_bytes(&tx, delta)?;
+        // Pending: the whole seq is as recent as this part. Complete: no
+        // reception time.
+        tx.prepare_cached("UPDATE slot_parts SET received_at=?3 WHERE slot=?1 AND seq=?2")?
+            .execute(params![
+                &slot[..],
+                sql(seq),
+                if complete { None } else { Some(sql(now)) }
+            ])?;
+        add_meta(&tx, "slot_bytes", delta)?;
+        if !was_held {
+            add_meta(&tx, "slot_count", 1)?;
+        }
         tx.commit()?;
         Ok(outcome)
     }
@@ -501,6 +509,8 @@ impl NodeStore {
     /// `seq` for `SLOT_RETENTION_SECS` from `now`, so that an older signed
     /// write cannot be replayed into it. `false` (nothing changed) if `seq`
     /// is older than the stored one or if nothing is held at or below it.
+    /// A deletion at the tombstone's own `seq` (a replay) is accepted
+    /// without extending the tombstone.
     pub fn delete_slot(
         &mut self,
         slot: &[u8; 32],
@@ -513,18 +523,25 @@ impl NodeStore {
         if stored.is_some_and(|q| seq < q) {
             return Ok(false);
         }
+        let tombstone: bool = tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM slots WHERE slot=?1 AND parts=0)")?
+            .query_row(params![&slot[..]], |r| r.get(0))?;
+        if tombstone && stored == Some(seq) {
+            return Ok(true);
+        }
         let parts: bool = tx
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM slot_parts WHERE slot=?1 AND seq<=?2)")?
             .query_row(params![&slot[..], sql(seq)], |r| r.get(0))?;
         if stored.is_none() && !parts {
             return Ok(false);
         }
-        let freed = remove_parts(&tx, slot, -1, sql(seq).saturating_add(1))?;
+        let freed = remove_parts(&tx, slot, -1, sql(seq))?;
         tx.prepare_cached(
             "INSERT OR REPLACE INTO slots(slot,owner,seq,parts,stored_at) VALUES(?1,?2,?3,0,?4)",
         )?
         .execute(params![&slot[..], &owner[..], sql(seq), sql(now)])?;
-        add_slot_bytes(&tx, -freed)?;
+        add_meta(&tx, "slot_bytes", -freed)?;
+        // The slot was held already: it had a row or a part.
         tx.commit()?;
         Ok(true)
     }
@@ -545,8 +562,8 @@ impl NodeStore {
     }
 
     /// Deletes at most `limit` expired packets, `limit` acks, `limit`
-    /// subscriptions, `limit` slots and `limit` pending slot parts, oldest
-    /// expiry first. Returns the number of deleted rows,
+    /// subscriptions, and slots within `slot_parts_per_batch(limit)` part
+    /// rows and `limit` slot rows, oldest expiry first. Returns the number of deleted rows,
     /// whether expired rows may remain (a table reached `limit`), and whether
     /// a subscription was marked pending. An expired packet is an unacked
     /// message (an ack deletes its message): its mailbox's `Acks`
@@ -618,7 +635,7 @@ impl NodeStore {
         )?;
         removed += subs;
         more |= subs >= limit;
-        let (n, slots_more) = purge_slots(&tx, now, limit_sql)?;
+        let (n, slots_more) = purge_slots(&tx, now, limit)?;
         removed += n;
         more |= slots_more;
         tx.commit()?;
@@ -632,6 +649,28 @@ fn sql(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// Slot part rows a purge batch of `limit` may delete: a part is up to three
+/// times the largest packet, so a batch frees no more bytes than `limit`
+/// packets of the largest tier would.
+pub(crate) fn slot_parts_per_batch(limit: usize) -> usize {
+    (limit / 3).max(1)
+}
+
+fn meta_value(conn: &Connection, key: &str) -> Result<u64> {
+    let n: i64 = conn
+        .prepare_cached("SELECT COALESCE((SELECT v FROM meta WHERE k=?1), 0)")?
+        .query_row(params![key], |r| r.get(0))?;
+    Ok(u64::try_from(n).unwrap_or(0))
+}
+
+fn add_meta(conn: &Connection, key: &str, delta: i64) -> Result<()> {
+    if delta != 0 {
+        conn.prepare_cached("UPDATE meta SET v = MAX(v + ?2, 0) WHERE k=?1")?
+            .execute(params![key, delta])?;
+    }
+    Ok(())
+}
+
 fn stored_slot_seq(conn: &Connection, slot: &[u8; 32]) -> Result<Option<u64>> {
     let seq: Option<i64> = conn
         .prepare_cached("SELECT seq FROM slots WHERE slot=?1")?
@@ -640,66 +679,105 @@ fn stored_slot_seq(conn: &Connection, slot: &[u8; 32]) -> Result<Option<u64>> {
     Ok(seq.map(|q| u64::try_from(q).unwrap_or(0)))
 }
 
-/// Deletes the parts of `slot` with `above < seq < below`; returns their bytes.
-fn remove_parts(conn: &Connection, slot: &[u8; 32], above: i64, below: i64) -> Result<i64> {
+/// True if `slot` has a row (complete or tombstone) or a part: it counts in
+/// `slot_count`. Two primary-key lookups.
+fn slot_held(conn: &Connection, slot: &[u8; 32]) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM slots WHERE slot=?1) \
+             OR EXISTS(SELECT 1 FROM slot_parts WHERE slot=?1)",
+        )?
+        .query_row(params![&slot[..]], |r| r.get(0))?)
+}
+
+/// Deletes the parts of `slot` with `above < seq <= upto`; returns their bytes.
+fn remove_parts(conn: &Connection, slot: &[u8; 32], above: i64, upto: i64) -> Result<i64> {
     let freed = conn
         .prepare_cached(
-            "DELETE FROM slot_parts WHERE slot=?1 AND seq>?2 AND seq<?3 RETURNING length(data)",
+            "DELETE FROM slot_parts WHERE slot=?1 AND seq>?2 AND seq<=?3 RETURNING length(data)",
         )?
-        .query_map(params![&slot[..], above, below], |r| r.get::<_, i64>(0))?
+        .query_map(params![&slot[..], above, upto], |r| r.get::<_, i64>(0))?
         .sum::<rusqlite::Result<i64>>()?;
     Ok(freed)
 }
 
-fn add_slot_bytes(conn: &Connection, delta: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE meta SET v = MAX(v + ?1, 0) WHERE k='slot_bytes'",
-        params![delta],
-    )?;
-    Ok(())
-}
-
-/// Deletes at most `limit` slots (or tombstones) stored `SLOT_RETENTION_SECS`
-/// ago, with their parts, and at most `limit` parts of a `seq` that is not
-/// the complete one of its slot, received `SLOT_PENDING_SECS` ago. Returns
-/// the deleted rows (slots and parts) and whether some may remain.
-fn purge_slots(conn: &Connection, now: u64, limit: i64) -> Result<(usize, bool)> {
-    let full = |n: usize| n >= usize::try_from(limit).unwrap_or(usize::MAX);
+/// One bounded purge step of the slots, in at most
+/// `slot_parts_per_batch(limit)` part rows and `limit` slot rows:
+/// - the parts of slots (or tombstones) stored `SLOT_RETENTION_SECS` ago,
+///   oldest first, then those slots' rows once no part is left;
+/// - pending parts whose `seq` got no part for `SLOT_PENDING_SECS` (only
+///   pending parts carry a reception time, through its index).
+///
+/// Keeps `slot_bytes` and `slot_count` exact. Returns the deleted rows and
+/// whether some may remain.
+fn purge_slots(conn: &Connection, now: u64, limit: usize) -> Result<(usize, bool)> {
     let slot_cut = sql(now.saturating_sub(SLOT_RETENTION_SECS));
     let pending_cut = sql(now.saturating_sub(SLOT_PENDING_SECS));
-    let expired: Vec<(Vec<u8>, i64)> = conn
-        .prepare_cached(
-            "DELETE FROM slots WHERE slot IN (SELECT slot FROM slots \
-             WHERE stored_at <= ?1 ORDER BY stored_at LIMIT ?2) RETURNING slot, seq",
-        )?
-        .query_map(params![slot_cut, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut more = full(expired.len());
-    let mut removed = expired.len();
+    let part_budget = slot_parts_per_batch(limit);
+    let sql_n = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    let mut touched: Vec<Vec<u8>> = Vec::new();
     let mut freed: i64 = 0;
-    for (slot, seq) in &expired {
-        let mut st = conn.prepare_cached(
-            "DELETE FROM slot_parts WHERE slot=?1 AND seq<=?2 RETURNING length(data)",
-        )?;
-        for len in st.query_map(params![slot, seq], |r| r.get::<_, i64>(0))? {
-            freed += len?;
-            removed += 1;
+    let mut collect = |rows: Vec<(Vec<u8>, i64)>| {
+        let n = rows.len();
+        for (slot, len) in rows {
+            freed += len;
+            if !touched.contains(&slot) {
+                touched.push(slot);
+            }
+        }
+        n
+    };
+    let expired_parts: Vec<(Vec<u8>, i64)> = conn
+        .prepare_cached(
+            "DELETE FROM slot_parts WHERE rowid IN (SELECT p.rowid FROM slots s \
+             JOIN slot_parts p ON p.slot=s.slot AND p.seq<=s.seq \
+             WHERE s.stored_at <= ?1 ORDER BY s.stored_at LIMIT ?2) \
+             RETURNING slot, length(data)",
+        )?
+        .query_map(params![slot_cut, sql_n(part_budget)], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let parts_done = collect(expired_parts);
+    let mut more = parts_done >= part_budget;
+    let expired_slots: Vec<Vec<u8>> = conn
+        .prepare_cached(
+            "DELETE FROM slots WHERE slot IN (SELECT s.slot FROM slots s \
+             WHERE s.stored_at <= ?1 AND NOT EXISTS (SELECT 1 FROM slot_parts p \
+             WHERE p.slot=s.slot AND p.seq<=s.seq) ORDER BY s.stored_at LIMIT ?2) \
+             RETURNING slot",
+        )?
+        .query_map(params![slot_cut, sql_n(limit)], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let slots_done = expired_slots.len();
+    more |= slots_done >= limit;
+    collect(expired_slots.into_iter().map(|s| (s, 0)).collect());
+    let mut pending_done = 0;
+    let pending_budget = part_budget.saturating_sub(parts_done);
+    if pending_budget > 0 {
+        let pending: Vec<(Vec<u8>, i64)> = conn
+            .prepare_cached(
+                "DELETE FROM slot_parts WHERE rowid IN (SELECT rowid FROM slot_parts \
+                 WHERE received_at <= ?1 ORDER BY received_at LIMIT ?2) \
+                 RETURNING slot, length(data)",
+            )?
+            .query_map(params![pending_cut, sql_n(pending_budget)], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        pending_done = collect(pending);
+        more |= pending_done >= pending_budget;
+    }
+    let mut gone = 0;
+    for slot in &touched {
+        let slot: [u8; 32] = slot.as_slice().try_into().unwrap_or([0; 32]);
+        if !slot_held(conn, &slot)? {
+            gone += 1;
         }
     }
-    let mut st = conn.prepare_cached(
-        "DELETE FROM slot_parts WHERE rowid IN (SELECT p.rowid FROM slot_parts p \
-         LEFT JOIN slots s ON s.slot=p.slot AND s.seq=p.seq AND s.parts>0 \
-         WHERE s.slot IS NULL AND p.received_at <= ?1 LIMIT ?2) RETURNING length(data)",
-    )?;
-    let mut n = 0;
-    for len in st.query_map(params![pending_cut, limit], |r| r.get::<_, i64>(0))? {
-        freed += len?;
-        n += 1;
-    }
-    removed += n;
-    more |= full(n);
-    add_slot_bytes(conn, -freed)?;
-    Ok((removed, more))
+    add_meta(conn, "slot_bytes", -freed)?;
+    add_meta(conn, "slot_count", -gone)?;
+    Ok((parts_done + slots_done + pending_done, more))
 }
 
 /// Empty database: accepted. Database with `meta`: `schema_version` must be
@@ -978,14 +1056,156 @@ mod tests {
         // An old write cannot come back; a newer one can.
         assert_eq!(put(&mut s, 5, 0, 1, b"old", T0), PutOutcome::Stale);
         assert_eq!(put(&mut s, 4, 0, 1, b"old", T0), PutOutcome::Stale);
-        // Deleting the tombstone again, at its seq or later, is accepted.
+        // Deleting the tombstone again at its seq is accepted but, being
+        // replayable, does not extend it; an older deletion changes nothing.
         assert!(s.delete_slot(&SLOT, &OWNER, 5, T0 + 20).unwrap());
         assert!(!s.delete_slot(&SLOT, &OWNER, 4, T0 + 20).unwrap());
-        // The tombstone lasts 90 days from the last deletion.
-        s.purge_expired(T0 + 20 + SLOT_RETENTION_SECS - 1).unwrap();
+        s.purge_expired(T0 + 10 + SLOT_RETENTION_SECS - 1).unwrap();
         assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(5));
-        s.purge_expired(T0 + 20 + SLOT_RETENTION_SECS).unwrap();
+        // A newer deletion moves the tombstone and restarts its 90 days.
+        assert!(s.delete_slot(&SLOT, &OWNER, 6, T0 + 30).unwrap());
+        assert_eq!(part_rows(&s), 0);
+        s.purge_expired(T0 + 30 + SLOT_RETENTION_SECS - 1).unwrap();
+        assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(6));
+        s.purge_expired(T0 + 30 + SLOT_RETENTION_SECS).unwrap();
         assert_eq!(s.slot_seq(&SLOT).unwrap(), None);
+        assert_eq!(s.slot_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn delete_at_the_largest_seq_removes_its_parts() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        put(&mut s, MAX_SLOT_SEQ, 0, 2, b"p", T0);
+        assert!(s.delete_slot(&SLOT, &OWNER, MAX_SLOT_SEQ, T0).unwrap());
+        assert_eq!(part_rows(&s), 0);
+        assert_eq!(s.slot_bytes().unwrap(), 0);
+    }
+
+    /// The counters, recomputed from the tables.
+    fn recount(s: &NodeStore) -> (u64, u64) {
+        s.conn()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts)), \
+                 (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts)",
+                [],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap()
+    }
+
+    fn assert_counters(s: &NodeStore) {
+        assert_eq!(
+            (s.slot_count().unwrap(), s.slot_bytes().unwrap()),
+            recount(s)
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step(s: &mut NodeStore, slot: &[u8; 32], seq: u64, part: u16, parts: u16, data: &[u8]) {
+        s.put_slot_part(slot, &OWNER, seq, part, parts, data, T0)
+            .unwrap();
+        assert_counters(s);
+    }
+
+    #[test]
+    fn slot_counters_stay_exact() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let a = [10u8; 32];
+        let b = [11u8; 32];
+        let c = [12u8; 32];
+        // Put, pending, complete, replace, supersede a pending seq.
+        step(&mut s, &a, 1, 0, 1, b"aaaa");
+        step(&mut s, &b, 1, 0, 2, b"bb");
+        step(&mut s, &b, 1, 1, 2, b"bbb");
+        step(&mut s, &a, 2, 0, 2, b"x");
+        step(&mut s, &a, 3, 0, 1, b"yy");
+        step(&mut s, &c, 4, 0, 3, b"c");
+        step(&mut s, &c, 4, 0, 3, b"cccc");
+        step(&mut s, &c, 5, 0, 3, b"c5");
+        assert_eq!(s.slot_count().unwrap(), 3);
+        // Stale puts change nothing.
+        step(&mut s, &a, 3, 0, 1, b"zz");
+        // Delete to a tombstone, delete of a pending-only slot, refused delete.
+        assert!(s.delete_slot(&a, &OWNER, 3, T0).unwrap());
+        assert_counters(&s);
+        assert!(s.delete_slot(&c, &OWNER, 5, T0).unwrap());
+        assert_counters(&s);
+        assert!(!s.delete_slot(&[13; 32], &OWNER, 1, T0).unwrap());
+        assert_counters(&s);
+        assert_eq!(s.slot_count().unwrap(), 3);
+        // A pending-only slot purged after an hour, then everything after 90 days.
+        step(&mut s, &[14; 32], 1, 0, 2, b"zz");
+        assert_eq!(s.slot_count().unwrap(), 4);
+        s.purge_expired(T0 + SLOT_PENDING_SECS).unwrap();
+        assert_counters(&s);
+        assert_eq!(s.slot_count().unwrap(), 3);
+        s.purge_expired(T0 + SLOT_RETENTION_SECS).unwrap();
+        assert_counters(&s);
+        assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (0, 0));
+    }
+
+    #[test]
+    fn purge_batch_bounds_slot_parts() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        // 3 slots of 22 parts: 66 part rows, all expiring at once.
+        for n in 0..3u8 {
+            for part in 0..22 {
+                s.put_slot_part(&[20 + n; 32], &OWNER, 1, part, 22, &[n; 4], T0)
+                    .unwrap();
+            }
+        }
+        let limit = 30;
+        let mut batches = 0;
+        loop {
+            let before = part_rows(&s);
+            let (_, more, _) = s
+                .purge_expired_batch(T0 + SLOT_RETENTION_SECS, limit)
+                .unwrap();
+            let freed = usize::try_from(before - part_rows(&s)).unwrap();
+            assert!(
+                freed <= slot_parts_per_batch(limit),
+                "{freed} parts in a batch"
+            );
+            assert_counters(&s);
+            batches += 1;
+            if !more {
+                break;
+            }
+        }
+        assert!(batches >= 66 / slot_parts_per_batch(limit));
+        assert_eq!(part_rows(&s), 0);
+        assert_eq!(s.slot_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn pending_seq_purged_as_a_whole() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        put(&mut s, 1, 0, 3, b"p0", T0);
+        // A later part keeps the whole seq alive.
+        put(&mut s, 1, 1, 3, b"p1", T0 + 3_000);
+        s.purge_expired(T0 + SLOT_PENDING_SECS).unwrap();
+        assert_eq!(part_rows(&s), 2);
+        s.purge_expired(T0 + 3_000 + SLOT_PENDING_SECS).unwrap();
+        assert_eq!(part_rows(&s), 0);
+        assert_counters(&s);
+    }
+
+    #[test]
+    fn complete_parts_are_not_scanned_by_the_pending_purge() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        put(&mut s, 1, 0, 1, b"done", T0);
+        put(&mut s, 2, 0, 2, b"half", T0);
+        // Only the pending part carries a reception time, which the
+        // pending purge selects through its index.
+        let timed: i64 = s
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM slot_parts WHERE received_at IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(timed, 1);
     }
 
     #[test]
@@ -1024,15 +1244,36 @@ mod tests {
             let s = NodeStore::open(&path).unwrap();
             s.conn()
                 .execute_batch(
-                    "DROP TABLE slot_parts; DROP TABLE slots; DELETE FROM meta WHERE k='slot_bytes';",
+                    "DROP TABLE slot_parts; DROP TABLE slots; \
+                     DELETE FROM meta WHERE k IN ('slot_bytes', 'slot_count');",
                 )
                 .unwrap();
         }
         let mut s = NodeStore::open(&path).unwrap();
         assert_eq!(put(&mut s, 1, 0, 1, b"x", T0), PutOutcome::Complete);
         assert_eq!(s.slot_bytes().unwrap(), 1);
+        assert_eq!(s.slot_count().unwrap(), 1);
         drop(s);
         assert!(NodeStore::open_read_only(&path).is_ok());
+    }
+
+    #[test]
+    fn missing_slot_counters_are_rebuilt_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.db");
+        {
+            let mut s = NodeStore::open(&path).unwrap();
+            put(&mut s, 1, 0, 1, b"abc", T0);
+            put(&mut s, 2, 0, 2, b"de", T0);
+            s.conn()
+                .execute(
+                    "DELETE FROM meta WHERE k IN ('slot_bytes', 'slot_count')",
+                    [],
+                )
+                .unwrap();
+        }
+        let s = NodeStore::open(&path).unwrap();
+        assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (1, 5));
     }
 
     #[test]

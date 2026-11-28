@@ -80,9 +80,12 @@ pub fn check_pow(slot: &[u8; 32], signed: &[u8], nonce: u64, bits: u8) -> bool {
     pow::check(&pow_content(signed), &pow_mailbox(slot), nonce, bits)
 }
 
-/// Searches for a nonce `check_pow` accepts at `bits` bits (the node's
-/// `Session::pow_bits`); `None` beyond `pow::MAX_POW_BITS`. Pure
-/// computation: run it outside an async loop.
+/// Searches for a nonce `check_pow` accepts at `bits` bits; `None` beyond
+/// `pow::MAX_POW_BITS`. Pure computation: run it outside an async loop.
+/// The bits come from the node, as for a deposit: its base difficulty
+/// (`Session::pow_bits`) plus a surcharge as its slots fill up, which it
+/// signals with `PowTooWeak`; `Session::put_slot_proved` and
+/// `delete_slot_proved` run that loop.
 pub fn solve_pow(slot: &[u8; 32], signed: &[u8], bits: u8) -> Option<u64> {
     pow::solve(&pow_content(signed), &pow_mailbox(slot), bits)
 }
@@ -328,8 +331,8 @@ mod tests {
         let del_bytes = delete_signed_bytes(&put.slot, 4);
         let nonce = solve_pow(&put.slot, &put_bytes, 12).unwrap();
         assert!(check_pow(&put.slot, &put_bytes, nonce, 12));
-        // The same nonce passes for other bytes only by chance (2^-12):
-        // a delete, another slot, another seq.
+        // The same nonce does not pass for other bytes (fixed inputs, so
+        // this is deterministic): a delete, another slot, another seq.
         let others = [
             check_pow(&put.slot, &del_bytes, nonce, 12),
             check_pow(&slot_of(&[1; 32]), &put_bytes, nonce, 12),
@@ -340,7 +343,7 @@ mod tests {
                 12,
             ),
         ];
-        assert!(others.iter().filter(|x| **x).count() <= 1);
+        assert_eq!(others, [false; 3]);
         // Beyond the maximum difficulty nothing is solved nor valid.
         assert_eq!(
             solve_pow(&put.slot, &put_bytes, pow::MAX_POW_BITS + 1),

@@ -51,9 +51,11 @@
 //!   the connection is closed.
 //! - **Purge** of expired items at startup then every 60 s.
 //! - **Slots** (protocol 6): `PutSlot` and `DeleteSlot` carry a proof of
-//!   work at the base difficulty (`slot::check_pow` over the signed bytes)
-//!   and the owner's signature, both checked before the database queue;
-//!   `ServerConfig::slot_limits` caps them (`NodeFull`). They are not
+//!   work over the signed bytes (`slot::check_pow`) and the owner's
+//!   signature. The proof at the base difficulty and the signature are
+//!   checked before the database queue; in it, the proof must also meet the
+//!   fill surcharge of the slots held (`SlotLimits::pow_bits`, like a
+//!   deposit's). `ServerConfig::slot_limits` caps them (`NodeFull`). They are not
 //!   replicated between nodes: the client writes to each responsible node.
 //! - **Hash table** (`[dht]`, spec §3.3, §4): the identifier of a caller
 //!   presenting a node certificate is read once per connection and passed to
@@ -77,7 +79,7 @@ use barking_proto::frame::{self, FrameError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYT
 use barking_proto::push::RelayRef;
 use barking_proto::{
     ErrorReason, Limits, MAX_HOLDINGS_PER_PAGE, MAX_SLOT_PART, NodeId, PROTOCOL_VERSION, PutSlot,
-    Request, Response, slot, tls,
+    Request, Response, pow, slot, tls,
 };
 use ed25519_dalek::SigningKey;
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
@@ -1747,15 +1749,18 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
                 sig,
                 pow,
             };
-            // Shape, proof and signature are checked before taking a slot in
-            // the database queue.
-            if let Err(r) = check_slot_put(&req, shared.policy.pow_bits) {
-                return Stored::Done(Response::Error(r));
-            }
+            // Shape, proof at the base difficulty and signature are checked
+            // before taking a slot in the database queue; the fill surcharge
+            // in it.
+            let base = shared.policy.pow_bits;
+            let content = match check_slot_put(&req, base) {
+                Ok(c) => c,
+                Err(r) => return Stored::Done(Response::Error(r)),
+            };
             let limits = shared.slot_limits;
             match shared
                 .with_store(false, Some(group), move |s, _| {
-                    put_slot(s, &limits, &req, unix_now())
+                    put_slot(s, &limits, base, &req, &content, unix_now())
                 })
                 .await
             {
@@ -1786,13 +1791,16 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             sig,
             pow,
         } => {
-            if let Err(r) = check_slot_delete(&slot, &owner, seq, &sig, pow, shared.policy.pow_bits)
-            {
-                return Stored::Done(Response::Error(r));
-            }
+            let base = shared.policy.pow_bits;
+            let content = match check_slot_delete(&slot, &owner, seq, &sig, pow, base) {
+                Ok(c) => c,
+                Err(r) => return Stored::Done(Response::Error(r)),
+            };
+            let limits = shared.slot_limits;
             match shared
                 .with_store(false, Some(group), move |s, _| {
-                    delete_slot(s, &slot, &owner, seq, unix_now())
+                    let proof = (base, &content, pow);
+                    delete_slot(s, &limits, proof, &slot, &owner, seq, unix_now())
                 })
                 .await
             {
@@ -1820,16 +1828,20 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
 
 /// Checks a slot write without the database: `seq` within `MAX_SLOT_SEQ`,
 /// the proof of work at the node's base difficulty over the signed bytes,
-/// then shape and owner signature (`slot::check_put`).
-fn check_slot_put(req: &PutSlot, bits: u8) -> core::result::Result<(), ErrorReason> {
+/// then shape and owner signature (`slot::check_put`). Returns the proof's
+/// content, for the check at the full difficulty (`slot_proof_ok`).
+fn check_slot_put(req: &PutSlot, bits: u8) -> core::result::Result<[u8; 32], ErrorReason> {
     if req.seq > MAX_SLOT_SEQ {
         return Err(ErrorReason::Malformed);
     }
-    let signed = slot::put_signed_bytes(&req.slot, req.seq, req.part, req.parts, &req.data);
-    if !slot::check_pow(&req.slot, &signed, req.pow, bits) {
+    let content = slot::pow_content(&slot::put_signed_bytes(
+        &req.slot, req.seq, req.part, req.parts, &req.data,
+    ));
+    if !pow::check(&content, &slot::pow_mailbox(&req.slot), req.pow, bits) {
         return Err(ErrorReason::PowTooWeak);
     }
-    slot::check_put(req)
+    slot::check_put(req)?;
+    Ok(content)
 }
 
 /// Checks a slot deletion without the database, like `check_slot_put`.
@@ -1840,26 +1852,53 @@ fn check_slot_delete(
     sig: &[u8; 64],
     pow: u64,
     bits: u8,
-) -> core::result::Result<(), ErrorReason> {
+) -> core::result::Result<[u8; 32], ErrorReason> {
     if seq > MAX_SLOT_SEQ {
         return Err(ErrorReason::Malformed);
     }
-    if !slot::check_pow(slot, &slot::delete_signed_bytes(slot, seq), pow, bits) {
+    let content = slot::pow_content(&slot::delete_signed_bytes(slot, seq));
+    if !pow::check(&content, &slot::pow_mailbox(slot), pow, bits) {
         return Err(ErrorReason::PowTooWeak);
     }
-    slot::check_delete(slot, owner, seq, sig)
+    slot::check_delete(slot, owner, seq, sig)?;
+    Ok(content)
+}
+
+/// True if `nonce` meets the difficulty slots require now: the base plus
+/// the fill surcharge of the slots held (`SlotLimits::pow_bits`).
+fn slot_proof_ok(
+    s: &NodeStore,
+    limits: &SlotLimits,
+    base: u8,
+    slot_id: &[u8; 32],
+    content: &[u8; 32],
+    nonce: u64,
+) -> Result<bool> {
+    let bits = limits.pow_bits(base, s.slot_count()?, s.slot_bytes()?);
+    Ok(pow::check(
+        content,
+        &slot::pow_mailbox(slot_id),
+        nonce,
+        bits,
+    ))
 }
 
 /// Stores a checked slot write: `StaleSeq` if `seq` is not newer than the
-/// stored one, `NodeFull` beyond `limits`.
+/// stored one, `PowTooWeak` below the fill surcharge, `NodeFull` beyond
+/// `limits`.
 fn put_slot(
     s: &mut NodeStore,
     limits: &SlotLimits,
+    base: u8,
     req: &PutSlot,
+    content: &[u8; 32],
     now: u64,
 ) -> Result<core::result::Result<(), ErrorReason>> {
     if s.slot_seq(&req.slot)?.is_some_and(|q| req.seq <= q) {
         return Ok(Err(ErrorReason::StaleSeq));
+    }
+    if !slot_proof_ok(s, limits, base, &req.slot, content, req.pow)? {
+        return Ok(Err(ErrorReason::PowTooWeak));
     }
     if !s.slot_has_room(&req.slot, req.seq, req.part, req.data.len(), limits)? {
         return Ok(Err(ErrorReason::NodeFull));
@@ -1874,9 +1913,12 @@ fn put_slot(
 }
 
 /// Applies a checked slot deletion: `StaleSeq` if `seq` is older than the
-/// stored one, `NotFound` if nothing is held at or below it.
+/// stored one, `PowTooWeak` below the fill surcharge (`proof` = base bits,
+/// content, nonce), `NotFound` if nothing is held at or below it.
 fn delete_slot(
     s: &mut NodeStore,
+    limits: &SlotLimits,
+    proof: (u8, &[u8; 32], u64),
     slot: &[u8; 32],
     owner: &[u8; 32],
     seq: u64,
@@ -1884,6 +1926,10 @@ fn delete_slot(
 ) -> Result<core::result::Result<(), ErrorReason>> {
     if s.slot_seq(slot)?.is_some_and(|q| seq < q) {
         return Ok(Err(ErrorReason::StaleSeq));
+    }
+    let (base, content, nonce) = proof;
+    if !slot_proof_ok(s, limits, base, slot, content, nonce)? {
+        return Ok(Err(ErrorReason::PowTooWeak));
     }
     Ok(if s.delete_slot(slot, owner, seq, now)? {
         Ok(())
