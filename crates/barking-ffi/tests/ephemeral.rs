@@ -10,7 +10,7 @@ use barking_core::Core;
 use barking_core::identity::root::Fingerprint;
 use barking_core::store::{Direction, MessageId, MessageInsert, MessageStatus, Queries, Store};
 use barking_ffi::{BarkingError, Device};
-use barking_node::testing::{TestNode, network, stop_all, wait_packets};
+use barking_node::testing::{TestNode, network, stop_all, wait_converged};
 use common::{config, device};
 
 /// Alice holds Bob's card and the other way round; no network.
@@ -229,8 +229,7 @@ async fn step<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
 }
 
 async fn settle(nodes: &[TestNode]) {
-    let most = nodes.iter().map(TestNode::stored_packets).max().unwrap();
-    wait_packets(nodes, most).await;
+    wait_converged(nodes).await;
 }
 
 /// The notification of an ephemeral never carries its text; a plain one

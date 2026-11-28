@@ -10,7 +10,7 @@
 //! `test_send_rate`, `test_purge_interval`), and a clock offset shared by
 //! the nodes of the process (`set_clock_offset`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
@@ -219,6 +219,24 @@ impl TestNode {
             .packets
     }
 
+    /// What the node holds, read from its database: the packets (by id
+    /// and hash) and the acks (by packet id and mailbox).
+    pub fn holdings(&self) -> Holdings {
+        let store = NodeStore::open_read_only(self.dir.path().join("node.db"))
+            .expect("node database opens read-only");
+        let set = |sql: &str| -> BTreeSet<(Vec<u8>, Vec<u8>)> {
+            let mut st = store.conn().prepare(sql).expect("holdings query prepares");
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("holdings query runs")
+                .collect::<rusqlite::Result<_>>()
+                .expect("holdings rows read")
+        };
+        Holdings {
+            packets: set("SELECT id, hash FROM packets"),
+            acks: set("SELECT packet_id, mailbox FROM acks"),
+        }
+    }
+
     pub fn entry(&self) -> BootstrapEntry {
         BootstrapEntry {
             id: self.id,
@@ -411,6 +429,38 @@ pub async fn wait_packets(nodes: &[TestNode], packets: u64) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the packets were not replicated to every node"
+        );
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+/// Packets and acks a node holds (`TestNode::holdings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holdings {
+    pub packets: BTreeSet<(Vec<u8>, Vec<u8>)>,
+    pub acks: BTreeSet<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Waits until every node of `nodes` holds the same packets and acks: the
+/// deposits and acks a client left on one node have reached the others by
+/// replication, and so have the deletions those acks cause. Unlike
+/// `wait_packets` with a count taken beforehand, it does not assume the
+/// count only grows: an ack deposited in the same sync as a new packet
+/// deletes one everywhere while the new one spreads, so a snapshot of the
+/// largest count can be a transient that no node ever settles at.
+pub async fn wait_converged(nodes: &[TestNode]) {
+    let deadline = tokio::time::Instant::now() + LONG;
+    loop {
+        let held: Vec<Holdings> = nodes.iter().map(TestNode::holdings).collect();
+        if held.windows(2).all(|w| w[0] == w[1]) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the nodes never came to hold the same packets and acks: {:?}",
+            held.iter()
+                .map(|h| (h.packets.len(), h.acks.len()))
+                .collect::<Vec<_>>()
         );
         tokio::time::sleep(TICK).await;
     }
