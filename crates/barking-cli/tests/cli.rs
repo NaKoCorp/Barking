@@ -936,11 +936,12 @@ mod node {
     fn two_clis_talk_via_node() {
         // Both CLIs share the node's per-address token bucket (default: 20
         // requests/s, half of a ×5 burst at start) over three syncs in
-        // about a second. At default limits this test fails when run alone
-        // at 6a4202f, before any rescue mailbox was watched: A's second sync
-        // has its fetch refused (`RateLimited`). It only passed within the
-        // full suite, slowed by the other tests. The raised limits keep it
-        // about the two CLIs, not about the bucket's refill timing.
+        // about a second. At default limits this test fails when run alone,
+        // on main c41eddf as at 6a4202f, before any rescue mailbox was
+        // watched: A's second sync has its fetch refused (`RateLimited`).
+        // It only passed within the full suite, slowed by the other tests.
+        // The raised limits keep it about the two CLIs, not about the
+        // bucket's refill timing.
         let node = TestNode::start_with(0, |c| {
             c.limits.requests_per_sec = 100_000;
             c.limits.bytes_per_sec = 1 << 30;
