@@ -10,7 +10,10 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+use barking_packet::MailboxId;
+
 use crate::msg::{ErrorReason, Request};
+use crate::pow;
 
 /// Derivation of the slot identifier from the owner key.
 pub const BACKUP_SLOT: &[u8] = b"barking backup slot";
@@ -18,6 +21,9 @@ pub const BACKUP_SLOT: &[u8] = b"barking backup slot";
 pub const SLOT_PUT: &[u8] = b"barking/v1/slot-put";
 /// Signature domain of a slot deletion.
 pub const SLOT_DELETE: &[u8] = b"barking/v1/slot-delete";
+
+/// BLAKE3 context of the content a slot proof of work covers.
+pub const SLOT_POW_CONTEXT: &str = "barking/v1/slot-pow";
 
 /// Most bytes of data in one part of a slot.
 pub const MAX_SLOT_PART: usize = 48 * 1024;
@@ -54,8 +60,35 @@ pub fn delete_signed_bytes(slot: &[u8; 32], seq: u64) -> Vec<u8> {
     out
 }
 
+/// Content of a slot proof of work: `BLAKE3::derive_key(SLOT_POW_CONTEXT,
+/// signed)`, where `signed` is `put_signed_bytes` of a write or
+/// `delete_signed_bytes` of a deletion.
+pub fn pow_content(signed: &[u8]) -> [u8; 32] {
+    blake3::derive_key(SLOT_POW_CONTEXT, signed)
+}
+
+/// Mailbox a slot proof of work is bound to: the first 16 bytes of the slot.
+pub fn pow_mailbox(slot: &[u8; 32]) -> MailboxId {
+    let mut id = [0; 16];
+    id.copy_from_slice(&slot[..16]);
+    MailboxId(id)
+}
+
+/// True if `nonce` is a deposit proof of work (`pow::check`) of at least
+/// `bits` bits over `pow_content(signed)` and `pow_mailbox(slot)`.
+pub fn check_pow(slot: &[u8; 32], signed: &[u8], nonce: u64, bits: u8) -> bool {
+    pow::check(&pow_content(signed), &pow_mailbox(slot), nonce, bits)
+}
+
+/// Searches for a nonce `check_pow` accepts at `bits` bits (the node's
+/// `Session::pow_bits`); `None` beyond `pow::MAX_POW_BITS`. Pure
+/// computation: run it outside an async loop.
+pub fn solve_pow(slot: &[u8; 32], signed: &[u8], bits: u8) -> Option<u64> {
+    pow::solve(&pow_content(signed), &pow_mailbox(slot), bits)
+}
+
 /// The fields of `Request::PutSlot`. `pow` is the proof of work the caller
-/// computed for the node.
+/// computed for the node: `solve_pow` over `put_signed_bytes`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutSlot {
     pub slot: [u8; 32],
@@ -136,7 +169,7 @@ fn verify(owner: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> Result<(), ErrorReaso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ErrorReason, Request};
+    use crate::{ErrorReason, Request, pow};
     use ed25519_dalek::{Signer, SigningKey};
 
     fn owner_key() -> SigningKey {
@@ -237,6 +270,111 @@ mod tests {
         };
         let bytes = postcard::to_allocvec(&del).unwrap();
         assert_eq!(postcard::from_bytes::<Request>(&bytes).unwrap(), del);
+    }
+
+    fn signed_delete(seq: u64) -> ([u8; 32], [u8; 32], [u8; 64]) {
+        let key = owner_key();
+        let owner = key.verifying_key().to_bytes();
+        let slot = slot_of(&owner);
+        let sig = key.sign(&delete_signed_bytes(&slot, seq)).to_bytes();
+        (slot, owner, sig)
+    }
+
+    #[test]
+    fn check_delete_requires_owner_signature() {
+        let (slot, owner, sig) = signed_delete(4);
+        assert_eq!(check_delete(&slot, &owner, 4, &sig), Ok(()));
+        // Altered signature, or a signature of another seq.
+        let mut bad = sig;
+        bad[0] ^= 1;
+        assert_eq!(
+            check_delete(&slot, &owner, 4, &bad),
+            Err(ErrorReason::Malformed)
+        );
+        assert_eq!(
+            check_delete(&slot, &owner, 5, &sig),
+            Err(ErrorReason::Malformed)
+        );
+        // Another key's signature, presented under its own key, does not
+        // match the slot.
+        let other = SigningKey::from_bytes(&[3; 32]);
+        let other_owner = other.verifying_key().to_bytes();
+        let other_sig = other.sign(&delete_signed_bytes(&slot, 4)).to_bytes();
+        assert_eq!(
+            check_delete(&slot, &other_owner, 4, &other_sig),
+            Err(ErrorReason::Malformed)
+        );
+        // A slot that is not the owner's.
+        let elsewhere = slot_of(&[1; 32]);
+        let sig = owner_key()
+            .sign(&delete_signed_bytes(&elsewhere, 4))
+            .to_bytes();
+        assert_eq!(
+            check_delete(&elsewhere, &owner, 4, &sig),
+            Err(ErrorReason::Malformed)
+        );
+        // A put signature does not delete.
+        let put = signed_put(4, 0, 1, vec![1]);
+        assert_eq!(
+            check_delete(&put.slot, &put.owner, 4, &put.sig),
+            Err(ErrorReason::Malformed)
+        );
+    }
+
+    #[test]
+    fn slot_pow_is_bound_to_the_signed_bytes() {
+        let put = signed_put(4, 0, 1, vec![1, 2, 3]);
+        let put_bytes = put_signed_bytes(&put.slot, 4, 0, 1, &put.data);
+        let del_bytes = delete_signed_bytes(&put.slot, 4);
+        let nonce = solve_pow(&put.slot, &put_bytes, 12).unwrap();
+        assert!(check_pow(&put.slot, &put_bytes, nonce, 12));
+        // The same nonce passes for other bytes only by chance (2^-12):
+        // a delete, another slot, another seq.
+        let others = [
+            check_pow(&put.slot, &del_bytes, nonce, 12),
+            check_pow(&slot_of(&[1; 32]), &put_bytes, nonce, 12),
+            check_pow(
+                &put.slot,
+                &put_signed_bytes(&put.slot, 5, 0, 1, &put.data),
+                nonce,
+                12,
+            ),
+        ];
+        assert!(others.iter().filter(|x| **x).count() <= 1);
+        // Beyond the maximum difficulty nothing is solved nor valid.
+        assert_eq!(
+            solve_pow(&put.slot, &put_bytes, pow::MAX_POW_BITS + 1),
+            None
+        );
+        assert!(!check_pow(
+            &put.slot,
+            &put_bytes,
+            nonce,
+            pow::MAX_POW_BITS + 1
+        ));
+    }
+
+    /// The proof inputs, pinned: content = BLAKE3 derive_key("barking/v1/slot-pow",
+    /// signed bytes), mailbox = the first 16 bytes of the slot, then the
+    /// deposit proof (`pow::check`).
+    #[test]
+    fn slot_pow_inputs_are_pinned() {
+        let slot: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let signed = delete_signed_bytes(&slot, 1);
+        assert_eq!(
+            pow_content(&signed),
+            blake3::derive_key("barking/v1/slot-pow", &signed)
+        );
+        assert_eq!(
+            pow_mailbox(&slot).0,
+            <[u8; 16]>::try_from(&slot[..16]).unwrap()
+        );
+        for nonce in 0..64 {
+            assert_eq!(
+                check_pow(&slot, &signed, nonce, 4),
+                pow::check(&pow_content(&signed), &pow_mailbox(&slot), nonce, 4)
+            );
+        }
     }
 
     /// Fixed vector shared with barking-core (Task 12 asserts the same):

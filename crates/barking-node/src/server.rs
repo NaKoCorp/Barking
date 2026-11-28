@@ -50,6 +50,11 @@
 //!   After `MAX_CONSECUTIVE_REFUSALS` (20) consecutive throughput refusals,
 //!   the connection is closed.
 //! - **Purge** of expired items at startup then every 60 s.
+//! - **Slots** (protocol 6): `PutSlot` and `DeleteSlot` carry a proof of
+//!   work at the base difficulty (`slot::check_pow` over the signed bytes)
+//!   and the owner's signature, both checked before the database queue;
+//!   `ServerConfig::slot_limits` caps them (`NodeFull`). They are not
+//!   replicated between nodes: the client writes to each responsible node.
 //! - **Hash table** (`[dht]`, spec §3.3, §4): the identifier of a caller
 //!   presenting a node certificate is read once per connection and passed to
 //!   the table requests (`dht`). Without `[dht]`, they receive `Unsupported`
@@ -71,7 +76,8 @@ use barking_proto::client::MIN_PROTOCOL_VERSION;
 use barking_proto::frame::{self, FrameError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
 use barking_proto::push::RelayRef;
 use barking_proto::{
-    ErrorReason, Limits, MAX_HOLDINGS_PER_PAGE, NodeId, PROTOCOL_VERSION, Request, Response, tls,
+    ErrorReason, Limits, MAX_HOLDINGS_PER_PAGE, MAX_SLOT_PART, NodeId, PROTOCOL_VERSION, PutSlot,
+    Request, Response, slot, tls,
 };
 use ed25519_dalek::SigningKey;
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
@@ -83,10 +89,10 @@ use crate::config::DhtConfig;
 use crate::dht::replicate::{self, PassReport};
 use crate::dht::{Dht, maintain};
 use crate::info::{InfoState, info_loop};
-use crate::limits::{ConnectionSlot, GroupDbJob, LimitConfig, Limiter};
+use crate::limits::{ConnectionSlot, GroupDbJob, LimitConfig, Limiter, SlotLimits};
 use crate::origin::{HickoryLookup, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
-use crate::store::{NodeStore, PURGE_BATCH, READERS};
+use crate::store::{MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS};
 use crate::wake::sender::{QuicWakeTransport, WakeSender};
 use crate::wake::{self, WakeConfig};
 use crate::writer::{MAX_BATCH, Writer};
@@ -106,9 +112,11 @@ const SEND_WINDOW: u64 = 2 * MAX_RESPONSE_BYTES as u64;
 const PAGE_OVERHEAD: usize = 8 * 1024;
 /// Maximum write deadline of a response.
 pub const MAX_WRITE_DEADLINE: Duration = Duration::from_secs(60);
-/// Response reservation of a request other than `Fetch`, `FindNode` and
-/// `FindValue`.
+/// Response reservation of a request other than `Fetch`, `FindNode`,
+/// `FindValue` and `GetSlot`.
 const SMALL_RESPONSE_BYTES: usize = 4 * 1024;
+/// Reservation of a `Slot` response: one part and the encoding margin.
+const SLOT_RESPONSE_BYTES: usize = MAX_SLOT_PART + 1024;
 /// Reservation of a `Nodes` response (20 records of under 200 bytes).
 const NODES_RESPONSE_BYTES: usize = 8 * 1024;
 /// Reservation of a `Holdings` page: 1,024 fingerprints and the encoding
@@ -137,6 +145,8 @@ pub struct ServerConfig {
     /// Identity key of the node.
     pub key: SigningKey,
     pub limits: LimitConfig,
+    /// Caps on the durable slots held (protocol 6).
+    pub slot_limits: SlotLimits,
     pub hello_timeout: Duration,
     pub idle_timeout: Duration,
     pub request_timeout: Duration,
@@ -581,6 +591,7 @@ impl ServerConfig {
             sockets,
             key,
             limits: LimitConfig::default(),
+            slot_limits: SlotLimits::default(),
             hello_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(10),
@@ -623,6 +634,7 @@ pub(crate) struct Shared {
     /// Reader tried first by the next read.
     next_reader: AtomicUsize,
     pub(crate) policy: Policy,
+    slot_limits: SlotLimits,
     node_id: NodeId,
     version: u16,
     min_version: u16,
@@ -963,6 +975,7 @@ pub async fn run(
         readers,
         next_reader: AtomicUsize::new(0),
         policy,
+        slot_limits: config.slot_limits,
         node_id: NodeId::from_public_key(&config.key.verifying_key()),
         version: config.version,
         min_version: config.min_version,
@@ -1543,6 +1556,7 @@ async fn serve_stream(
         // Without a table, these requests receive `Unsupported`: small reservation.
         Ok(Request::FindNode { .. }) if shared.dht.is_some() => NODES_RESPONSE_BYTES,
         Ok(Request::FindValue { .. }) if shared.dht.is_some() => HOLDINGS_RESPONSE_BYTES,
+        Ok(Request::GetSlot { .. }) => SLOT_RESPONSE_BYTES,
         _ => SMALL_RESPONSE_BYTES,
     };
     let (bytes, held) = match Reservation::try_new(&shared, &state, reserve) {
@@ -1713,9 +1727,79 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             Stored::Busy => Stored::Busy,
             Stored::Failed => Stored::Failed,
         },
-        // Slots arrive with the node side of protocol 6.
-        Request::PutSlot { .. } | Request::GetSlot { .. } | Request::DeleteSlot { .. } => {
-            Stored::Done(Response::Error(ErrorReason::Unsupported))
+        Request::PutSlot {
+            slot,
+            owner,
+            seq,
+            part,
+            parts,
+            data,
+            sig,
+            pow,
+        } => {
+            let req = PutSlot {
+                slot,
+                owner,
+                seq,
+                part,
+                parts,
+                data,
+                sig,
+                pow,
+            };
+            // Shape, proof and signature are checked before taking a slot in
+            // the database queue.
+            if let Err(r) = check_slot_put(&req, shared.policy.pow_bits) {
+                return Stored::Done(Response::Error(r));
+            }
+            let limits = shared.slot_limits;
+            match shared
+                .with_store(false, Some(group), move |s, _| {
+                    put_slot(s, &limits, &req, unix_now())
+                })
+                .await
+            {
+                Stored::Done(r) => Stored::Done(to_resp(r.map(|()| Response::Ok))),
+                Stored::Busy => Stored::Busy,
+                Stored::Failed => Stored::Failed,
+            }
+        }
+        Request::GetSlot { slot, part } => match shared
+            .with_reader(Some(group), move |s| s.slot_part(&slot, part))
+            .await
+        {
+            Stored::Done(Some((seq, parts, data, stored_at))) => Stored::Done(Response::Slot {
+                seq,
+                part,
+                parts,
+                data,
+                stored_at,
+            }),
+            Stored::Done(None) => Stored::Done(Response::Error(ErrorReason::NotFound)),
+            Stored::Busy => Stored::Busy,
+            Stored::Failed => Stored::Failed,
+        },
+        Request::DeleteSlot {
+            slot,
+            owner,
+            seq,
+            sig,
+            pow,
+        } => {
+            if let Err(r) = check_slot_delete(&slot, &owner, seq, &sig, pow, shared.policy.pow_bits)
+            {
+                return Stored::Done(Response::Error(r));
+            }
+            match shared
+                .with_store(false, Some(group), move |s, _| {
+                    delete_slot(s, &slot, &owner, seq, unix_now())
+                })
+                .await
+            {
+                Stored::Done(r) => Stored::Done(to_resp(r.map(|()| Response::Ok))),
+                Stored::Busy => Stored::Busy,
+                Stored::Failed => Stored::Failed,
+            }
         }
         // A node is not a relay.
         Request::Wake { .. } => Stored::Done(Response::Error(ErrorReason::Unsupported)),
@@ -1732,6 +1816,80 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             }
         },
     }
+}
+
+/// Checks a slot write without the database: `seq` within `MAX_SLOT_SEQ`,
+/// the proof of work at the node's base difficulty over the signed bytes,
+/// then shape and owner signature (`slot::check_put`).
+fn check_slot_put(req: &PutSlot, bits: u8) -> core::result::Result<(), ErrorReason> {
+    if req.seq > MAX_SLOT_SEQ {
+        return Err(ErrorReason::Malformed);
+    }
+    let signed = slot::put_signed_bytes(&req.slot, req.seq, req.part, req.parts, &req.data);
+    if !slot::check_pow(&req.slot, &signed, req.pow, bits) {
+        return Err(ErrorReason::PowTooWeak);
+    }
+    slot::check_put(req)
+}
+
+/// Checks a slot deletion without the database, like `check_slot_put`.
+fn check_slot_delete(
+    slot: &[u8; 32],
+    owner: &[u8; 32],
+    seq: u64,
+    sig: &[u8; 64],
+    pow: u64,
+    bits: u8,
+) -> core::result::Result<(), ErrorReason> {
+    if seq > MAX_SLOT_SEQ {
+        return Err(ErrorReason::Malformed);
+    }
+    if !slot::check_pow(slot, &slot::delete_signed_bytes(slot, seq), pow, bits) {
+        return Err(ErrorReason::PowTooWeak);
+    }
+    slot::check_delete(slot, owner, seq, sig)
+}
+
+/// Stores a checked slot write: `StaleSeq` if `seq` is not newer than the
+/// stored one, `NodeFull` beyond `limits`.
+fn put_slot(
+    s: &mut NodeStore,
+    limits: &SlotLimits,
+    req: &PutSlot,
+    now: u64,
+) -> Result<core::result::Result<(), ErrorReason>> {
+    if s.slot_seq(&req.slot)?.is_some_and(|q| req.seq <= q) {
+        return Ok(Err(ErrorReason::StaleSeq));
+    }
+    if !s.slot_has_room(&req.slot, req.seq, req.part, req.data.len(), limits)? {
+        return Ok(Err(ErrorReason::NodeFull));
+    }
+    let outcome = s.put_slot_part(
+        &req.slot, &req.owner, req.seq, req.part, req.parts, &req.data, now,
+    )?;
+    Ok(match outcome {
+        PutOutcome::Stale => Err(ErrorReason::StaleSeq),
+        PutOutcome::Pending | PutOutcome::Complete => Ok(()),
+    })
+}
+
+/// Applies a checked slot deletion: `StaleSeq` if `seq` is older than the
+/// stored one, `NotFound` if nothing is held at or below it.
+fn delete_slot(
+    s: &mut NodeStore,
+    slot: &[u8; 32],
+    owner: &[u8; 32],
+    seq: u64,
+    now: u64,
+) -> Result<core::result::Result<(), ErrorReason>> {
+    if s.slot_seq(slot)?.is_some_and(|q| seq < q) {
+        return Ok(Err(ErrorReason::StaleSeq));
+    }
+    Ok(if s.delete_slot(slot, owner, seq, now)? {
+        Ok(())
+    } else {
+        Err(ErrorReason::NotFound)
+    })
 }
 
 #[cfg(test)]

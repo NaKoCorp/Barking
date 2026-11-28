@@ -836,7 +836,8 @@ impl Session {
         }
     }
 
-    /// Writes one part of a slot (the caller computed `req.pow`).
+    /// Writes one part of a slot (the caller computed `req.pow` with
+    /// `slot::solve_pow` at `pow_bits`).
     pub async fn put_slot(&self, req: PutSlot) -> Result<()> {
         match self.request(&req.into()).await? {
             Response::Ok => Ok(()),
@@ -872,20 +873,22 @@ impl Session {
         }
     }
 
-    /// Deletes a slot. `sig` signs `slot::delete_signed_bytes(&slot, seq)`.
+    /// Deletes a slot. `sig` signs `slot::delete_signed_bytes(&slot, seq)`
+    /// and `pow` is `slot::solve_pow` over those same bytes.
     pub async fn delete_slot(
         &self,
         slot: [u8; 32],
         owner: [u8; 32],
         seq: u64,
         sig: [u8; 64],
+        pow: u64,
     ) -> Result<()> {
         let req = Request::DeleteSlot {
             slot,
             owner,
             seq,
             sig,
-            pow: 0,
+            pow,
         };
         match self.request(&req).await? {
             Response::Ok => Ok(()),

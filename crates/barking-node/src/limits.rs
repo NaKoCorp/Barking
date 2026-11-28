@@ -57,6 +57,26 @@ impl Default for LimitConfig {
     }
 }
 
+/// Caps on the durable slots a node holds (protocol 6). A write beyond
+/// them is refused with `NodeFull`. Pending parts and deletion tombstones
+/// count toward them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotLimits {
+    /// Most slots held, complete, pending or deleted.
+    pub max_slots: u64,
+    /// Most bytes of slot data held, pending parts included.
+    pub max_slot_bytes_total: u64,
+}
+
+impl Default for SlotLimits {
+    fn default() -> Self {
+        SlotLimits {
+            max_slots: 10_000,
+            max_slot_bytes_total: 2 << 30,
+        }
+    }
+}
+
 /// Group of an address: whole IPv4, or IPv6 /64 prefix.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum IpKey {
