@@ -107,9 +107,13 @@ pub const BACKUP_SLOT: &[u8] = b"barking backup slot";
 /// seq (little-endian): a block served under another slot or seq does not open.
 pub const BACKUP_BLOB: &[u8] = b"barking/v1/backup-blob";
 
-/// BLAKE3 context deriving, from the backup key, the key of the nonce of the
-/// sealed block (a keyed hash of its associated data and plaintext).
-pub const BACKUP_NONCE: &str = "barking/v1/backup-nonce";
+/// HKDF info deriving, from the root seed, the key of the nonce of the
+/// sealed backup block (a keyed hash of its associated data and plaintext).
+pub const BACKUP_NONCE: &[u8] = b"barking/v1/backup-nonce";
+
+/// HKDF info deriving, from the root seed, the key of the delay added to a
+/// backup write after a change (a keyed hash of the change generation).
+pub const BACKUP_JITTER: &[u8] = b"barking/v1/backup-jitter";
 
 /// Signature domain of a slot deposit (shared with `barking-proto`).
 pub const SLOT_PUT: &[u8] = b"barking/v1/slot-put";

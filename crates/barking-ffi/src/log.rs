@@ -428,9 +428,10 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
         }
         E::RescueKeyRefused { from } => ("session", vec![name(from)]),
         E::RescueSent { to, messages } => ("session", vec![name(to), n(u32::from(*messages))]),
-        E::BackupWritten { size_bucket, nodes } => {
-            ("node", vec![size_bucket.to_string(), nodes.to_string()])
-        }
+        E::BackupWritten { size_bucket, nodes } => (
+            "node",
+            vec![(size_bucket / 1024).to_string(), nodes.to_string()],
+        ),
         E::BackupDeleted => ("node", Vec::new()),
         E::RescueReceived { from, outcome } => {
             let how = if *outcome == RESCUE_HELD {

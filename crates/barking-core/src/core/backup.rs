@@ -44,14 +44,14 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::send::SealTime;
-use super::{Core, contacts, load_card, log, requests, rescue, sync};
+use super::{Core, META_ROOT, contacts, load_card, log, requests, rescue, sync};
 use crate::contact::ContactCard;
 use crate::content::{BackupSync, ExtContent};
 use crate::crypto::{aead, kdf::hkdf_sha256, labels};
 use crate::envelope;
 use crate::identity::{DeviceId, DeviceKeys, Fingerprint, RescueCert};
 use crate::store::{BlockState, ContactClock, MessageId, Queries, map_err, to_i64};
-use crate::transparency::{SyncKind, TransparencyEvent};
+use crate::transparency::{RequestResolution, SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
 
 /// Least time between two writes of the backup after a change.
@@ -78,16 +78,22 @@ const MAX_PARTS: usize = (1_usize << 20).div_ceil(MAX_SLOT_PART);
 const SEAL_OVERHEAD: usize = aead::XNONCE_LEN + 16;
 /// The length that precedes the encoded backup in the plaintext.
 const LEN_PREFIX: usize = 4;
+/// Largest seq a node stores (`i64::MAX`): a larger one, from a node or a
+/// copy, is never taken as mine.
+const MAX_SEQ: u64 = i64::MAX as u64;
 /// Most node names kept from a write or a `SyncBackup`.
 const MAX_NODE_NAMES: usize = 32;
 /// Most bytes of one node name kept.
 const MAX_NODE_NAME_LEN: usize = 255;
 
 const META_ENABLED: &str = "backup_enabled";
-const META_ENABLED_AT: &str = "backup_enabled_at";
 const META_SEQ: &str = "backup_seq";
 const META_LAST_WRITTEN: &str = "backup_last_written";
+/// Change generation (`u64`): bumped by every change (`mark_dirty`).
 const META_DIRTY: &str = "backup_dirty";
+/// The change generation the last write covered: dirty while below
+/// `META_DIRTY`.
+const META_CLEAN: &str = "backup_clean";
 const META_NODES: &str = "backup_nodes";
 const META_SIZE_BUCKET: &str = "backup_size_bucket";
 /// Code of the last failure (`BackupError`), absent after a full write.
@@ -131,6 +137,10 @@ pub fn delete_signed_bytes(slot: &[u8; 32], seq: u64) -> Vec<u8> {
 /// that holds the seed has them.
 pub struct BackupKeys {
     key: Zeroizing<[u8; 32]>,
+    /// Keys the nonce of the sealed block.
+    nonce_key: Zeroizing<[u8; 32]>,
+    /// Keys the delay of a write after a change.
+    jitter_key: Zeroizing<[u8; 32]>,
     owner: SigningKey,
 }
 
@@ -143,15 +153,20 @@ impl fmt::Debug for BackupKeys {
 }
 
 impl BackupKeys {
-    /// Derives the backup key and the owner key from the root seed (HKDF,
-    /// labels `BACKUP_KEY` and `BACKUP_OWNER`). Deterministic.
+    /// Derives the backup key, the nonce and jitter keys and the owner key
+    /// from the root seed (HKDF, labels `BACKUP_KEY`, `BACKUP_NONCE`,
+    /// `BACKUP_JITTER` and `BACKUP_OWNER`): one key per use. Deterministic.
     pub fn from_seed(seed: &[u8; 32]) -> Result<BackupKeys> {
-        let mut key = Zeroizing::new([0u8; 32]);
-        hkdf_sha256(None, seed, labels::BACKUP_KEY, &mut *key)?;
-        let mut owner = Zeroizing::new([0u8; 32]);
-        hkdf_sha256(None, seed, labels::BACKUP_OWNER, &mut *owner)?;
+        let derive = |label: &[u8]| -> Result<Zeroizing<[u8; 32]>> {
+            let mut out = Zeroizing::new([0u8; 32]);
+            hkdf_sha256(None, seed, label, &mut *out)?;
+            Ok(out)
+        };
+        let owner = derive(labels::BACKUP_OWNER)?;
         Ok(BackupKeys {
-            key,
+            key: derive(labels::BACKUP_KEY)?,
+            nonce_key: derive(labels::BACKUP_NONCE)?,
+            jitter_key: derive(labels::BACKUP_JITTER)?,
             owner: SigningKey::from_bytes(&owner),
         })
     }
@@ -210,12 +225,18 @@ pub struct BackedContact {
 ///   (`GetSlot`);
 /// - `StaleSeq` on a re-put of the seq I am writing counts as success (the
 ///   node already holds it);
-/// - a seq is never reused with a different chunking: a failed write is
-///   recorded (`record_backup_failed`), and the next write takes a greater
-///   seq. The same state at the same seq gives the same bytes, so retrying
-///   this very write is safe;
+/// - a seq is never reused with a different chunking. `backup_due` does not
+///   record the seq it hands out, and the block carries the time it was
+///   sealed, so a second call may return the same seq with other bytes. The
+///   caller therefore retries **this** `SlotWrite` (same bytes), or records
+///   the outcome (`record_backup_written` / `record_backup_failed`, which
+///   raise the seq) before it asks `backup_due` for a new one;
 /// - `seq` is `max(last seq + 1, now)` in seconds: far below `i64::MAX`,
 ///   which nodes refuse beyond.
+///
+/// `generation` is the change mark the block covers: handed back to
+/// `record_backup_written`, it clears the mark only if no change came since
+/// (ruling R22).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlotWrite {
     pub slot: [u8; 32],
@@ -223,6 +244,7 @@ pub struct SlotWrite {
     pub seq: u64,
     pub parts: Vec<(u16, u16, Vec<u8>, [u8; 64])>,
     pub size_bucket: u32,
+    pub generation: u64,
 }
 
 /// A slot deletion for the network layer, from `Core::erase_backup`: `sig`
@@ -276,6 +298,9 @@ pub enum BackupError {
     Unreachable,
     /// Some nodes confirmed it, fewer than `BACKUP_NODES`.
     Partial,
+    /// The backup exceeds the largest bucket (`backup_due` returned
+    /// `TooLarge`): nothing can be written.
+    TooLarge,
 }
 
 impl BackupError {
@@ -283,6 +308,7 @@ impl BackupError {
         match self {
             BackupError::Unreachable => 1,
             BackupError::Partial => 2,
+            BackupError::TooLarge => 3,
         }
     }
 
@@ -290,6 +316,7 @@ impl BackupError {
         match code {
             1 => Some(BackupError::Unreachable),
             2 => Some(BackupError::Partial),
+            3 => Some(BackupError::TooLarge),
             _ => None,
         }
     }
@@ -389,7 +416,36 @@ fn restore_pending(q: &impl Queries) -> Result<bool> {
 /// Marks the backup as changed: the next `backup_due` after the hour
 /// writes it. Harmless on a device without the root.
 pub(super) fn mark_dirty(q: &impl Queries) -> Result<()> {
-    q.put_meta(META_DIRTY, &true)
+    let generation = dirty_generation(q)?;
+    q.put_meta(META_DIRTY, &generation.saturating_add(1))
+}
+
+/// The current change generation.
+pub(super) fn dirty_generation(q: &impl Queries) -> Result<u64> {
+    Ok(q.get_meta::<u64>(META_DIRTY)?.unwrap_or(0))
+}
+
+/// Marks the changes up to `generation` as written.
+fn mark_clean(q: &impl Queries, generation: u64) -> Result<()> {
+    let clean = q.get_meta::<u64>(META_CLEAN)?.unwrap_or(0);
+    q.put_meta(META_CLEAN, &clean.max(generation))
+}
+
+/// Most delay added to a write after a change (ruling R27), beyond
+/// `BACKUP_MIN_INTERVAL_SECS`: the write does not follow a change at a time
+/// a contact who caused it could predict, so its timing does not link my
+/// slot to my fingerprint.
+pub const BACKUP_MAX_JITTER_SECS: u64 = 6 * 3_600;
+
+/// How long after the last write a change of generation `generation` makes
+/// the backup due: `BACKUP_MIN_INTERVAL_SECS` plus a delay in
+/// `0..BACKUP_MAX_JITTER_SECS`, a keyed hash of the generation. The same on
+/// every call, so `backup_due` stays a pure read.
+pub(super) fn change_delay(keys: &BackupKeys, generation: u64) -> u64 {
+    let h = blake3::keyed_hash(&keys.jitter_key, &generation.to_le_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&h.as_bytes()[..8]);
+    BACKUP_MIN_INTERVAL_SECS + u64::from_le_bytes(first) % BACKUP_MAX_JITTER_SECS
 }
 
 /// Size of the sealed block for `sealed_len` bytes (plaintext with its
@@ -411,11 +467,10 @@ fn blob_ad(slot: &[u8; 32], seq: u64) -> Vec<u8> {
     ad
 }
 
-/// Nonce of the block: keyed BLAKE3 (key derived from the backup key) of
+/// Nonce of the block: keyed BLAKE3 (its own key, from the seed) of
 /// the associated data and the padded plaintext, first 24 bytes.
 fn blob_nonce(keys: &BackupKeys, ad: &[u8], pt: &[u8]) -> [u8; aead::XNONCE_LEN] {
-    let nonce_key = Zeroizing::new(blake3::derive_key(labels::BACKUP_NONCE, &*keys.key));
-    let mut h = blake3::Hasher::new_keyed(&nonce_key);
+    let mut h = blake3::Hasher::new_keyed(&keys.nonce_key);
     h.update(ad);
     h.update(pt);
     let mut nonce = [0u8; aead::XNONCE_LEN];
@@ -458,6 +513,7 @@ pub(super) fn seal(keys: &BackupKeys, backup: &ContactsBackup, seq: u64) -> Resu
         seq,
         parts,
         size_bucket: bucket,
+        generation: 0,
     })
 }
 
@@ -594,6 +650,7 @@ fn send_sync(
         nodes: s.nodes,
         size_bucket: s.size_bucket,
         last_error: s.last_error.map(BackupError::code),
+        seq: q.get_meta::<u64>(META_SEQ)?.unwrap_or(0),
     })
     .to_body();
     let mut id = [0u8; 16];
@@ -610,10 +667,17 @@ fn send_sync(
     .map(drop)
 }
 
-/// A `SyncBackup` from one of my devices (the admin): applied if newer than
-/// the state I hold (last writer wins on `at`). Returns whether it was.
+/// A `SyncBackup` from one of my devices (the admin). Its seq always raises
+/// mine, so that a device that becomes admin (an admin transfer) writes
+/// above the last write (ruling R26). Its state is applied if newer than
+/// the one I hold (last writer wins on `at`), except on the device that
+/// holds the root: the admin is the source of the state, and a copy must
+/// never turn its backup off. Returns whether the state was applied.
 pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync) -> Result<bool> {
-    if s.at <= q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0) {
+    raise_seq(q, s.seq.min(MAX_SEQ))?;
+    if q.get_meta::<[u8; 32]>(META_ROOT)?.is_some()
+        || s.at <= q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0)
+    {
         return Ok(false);
     }
     write_state(
@@ -630,12 +694,28 @@ pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync) -> Result<bool> {
     Ok(true)
 }
 
-/// Writes the contents of `backup` (opened at `seq`) in `q`: the contacts
-/// (card, alias, verified mark, clock, rescue certificate), the blocks and
-/// the removal traces, then the invitations to send, a minute apart, to the
-/// restored contacts that are not blocked. A contact also traced as removed
-/// is not added back. A card or certificate that does not verify is left
-/// out. The backup is then on again, due at once, and its seq above `seq`.
+/// Writes the contents of `backup` (opened at `seq`) in `q`, through the
+/// same reconciliation as the normal paths (ruling R23), since the restored
+/// device may already hold requests and rescue copies received before the
+/// restore:
+/// - each block is set as a block is (`contacts::on_blocked`): the pending
+///   request of that fingerprint closes for good, with what it held;
+/// - each contact is added (`contacts::add_in`, card verified) with its
+///   alias, verified mark, clock and rescue certificate (verified against
+///   its card); unless blocked, its pending request is resolved as an
+///   addition (`AddedDirectly`: the rescued messages held for it go to the
+///   conversation) and its queued packets join the held ones, which the
+///   caller replays once committed;
+/// - each removal trace is set (`contact_clock.removed`) and the pending
+///   request of that fingerprint closes for good (spec decision 8: a
+///   removed contact does not come back by accepting it). A contact also
+///   traced as removed is not added back.
+///
+/// Then the invitations to send, a minute apart, to the restored contacts
+/// that are not blocked. A card or certificate that does not verify is left
+/// out. The backup is then on again, due at once, and its seq at least
+/// `seq`. Returns the outcome and the contacts whose held packets to
+/// replay.
 fn apply_backup(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -643,12 +723,27 @@ fn apply_backup(
     seq: u64,
     now: u64,
     rng: &mut impl CryptoRng,
-) -> Result<RestoreOutcome> {
+) -> Result<(RestoreOutcome, Vec<Fingerprint>)> {
     let me = device.public().id();
     let removed: HashSet<Fingerprint> = backup.removed.iter().map(|(fp, _)| *fp).collect();
     let blocked: HashSet<Fingerprint> = backup.blocked.iter().copied().collect();
     let mut out = RestoreOutcome::default();
     let mut invites = Vec::new();
+    for fp in &backup.blocked {
+        let known = q.block_state(*fp)?;
+        if !known.blocked {
+            let at = now.max(known.at.saturating_add(1));
+            q.set_block_state(
+                *fp,
+                &BlockState {
+                    blocked: true,
+                    at,
+                    since: at,
+                },
+            )?;
+        }
+        contacts::on_blocked(q, *fp, now)?;
+    }
     for c in &backup.contacts {
         let fp = c.card.fingerprint();
         if removed.contains(&fp) {
@@ -684,21 +779,9 @@ fn apply_backup(
         }
         out.contacts = out.contacts.saturating_add(1);
         if !blocked.contains(&fp) {
+            requests::resolve_request(q, fp, RequestResolution::AddedDirectly, now)?;
+            requests::attach_queued_to_contact(q, fp)?;
             invites.push(fp);
-        }
-    }
-    for fp in &backup.blocked {
-        let known = q.block_state(*fp)?;
-        if !known.blocked {
-            let at = now.max(known.at.saturating_add(1));
-            q.set_block_state(
-                *fp,
-                &BlockState {
-                    blocked: true,
-                    at,
-                    since: at,
-                },
-            )?;
         }
     }
     for (fp, at) in &backup.removed {
@@ -713,6 +796,7 @@ fn apply_backup(
         if clock.newer_than(q.contact_clock(*fp)?.as_ref()) {
             q.set_contact_clock(*fp, &clock)?;
         }
+        requests::close_request(q, *fp, RequestResolution::Refused, now)?;
         out.skipped_removed = out.skipped_removed.saturating_add(1);
     }
     for (rank, fp) in (0u64..).zip(&invites) {
@@ -731,12 +815,11 @@ fn apply_backup(
         ..State::default()
     };
     write_state(q, &state)?;
-    q.put_meta(META_ENABLED_AT, &now)?;
     raise_seq(q, seq)?;
     mark_dirty(q)?;
     q.delete_meta(META_RESTORE_PENDING)?;
     send_sync(q, device, now, rng)?;
-    Ok(out)
+    Ok((out, invites))
 }
 
 /// The restore invitations due at `now`, oldest first.
@@ -772,7 +855,7 @@ fn drop_invite(q: &impl Queries, fp: Fingerprint) -> Result<()> {
 
 impl Core {
     /// My backup keys, derived from the root seed; `None` without the root.
-    fn backup_keys(&self) -> Result<Option<BackupKeys>> {
+    pub(super) fn backup_keys(&self) -> Result<Option<BackupKeys>> {
         self.root
             .as_ref()
             .map(|root| BackupKeys::from_seed(&root.to_seed()))
@@ -782,11 +865,13 @@ impl Core {
     /// The slot write due at `now`, if any (spec §8.4). `None` on a device
     /// without the root, while a restore is pending, or with the backup
     /// off. Otherwise due when never written since it was turned on, when
-    /// a change happened and the last write is at least
-    /// `BACKUP_MIN_INTERVAL_SECS` old, or when the last write is at least
-    /// `BACKUP_REFRESH_SECS` old. Writes nothing: the caller sends the
-    /// parts, then calls `record_backup_written` or `record_backup_failed`.
-    /// `TooLarge` if the backup exceeds the largest bucket.
+    /// a change happened and the last write is at least `change_delay` old
+    /// (`BACKUP_MIN_INTERVAL_SECS` plus a keyed delay below
+    /// `BACKUP_MAX_JITTER_SECS`, ruling R27), or when the last write is at
+    /// least `BACKUP_REFRESH_SECS` old. Writes nothing: the caller sends the
+    /// parts, then calls `record_backup_written` or `record_backup_failed`
+    /// (see `SlotWrite` for retries). `TooLarge` if the backup exceeds the
+    /// largest bucket (`record_backup_failed(TooLarge)` shows it).
     pub fn backup_due(&self, now: u64) -> Result<Option<SlotWrite>> {
         let Some(keys) = self.backup_keys()? else {
             return Ok(None);
@@ -798,12 +883,14 @@ impl Core {
         if !state.enabled {
             return Ok(None);
         }
-        let dirty = self.store.get_meta::<bool>(META_DIRTY)?.unwrap_or(false);
+        let generation = dirty_generation(&self.store)?;
+        let clean = self.store.get_meta::<u64>(META_CLEAN)?.unwrap_or(0);
         let due = match state.last_written {
             None => true,
             Some(last) => {
                 let age = now.saturating_sub(last);
-                (dirty && age >= BACKUP_MIN_INTERVAL_SECS) || age >= BACKUP_REFRESH_SECS
+                (generation > clean && age >= change_delay(&keys, generation))
+                    || age >= BACKUP_REFRESH_SECS
             }
         };
         if !due {
@@ -811,22 +898,25 @@ impl Core {
         }
         let seq = next_seq(&self.store, now)?;
         let backup = collect(&self.store, now)?;
-        seal(&keys, &backup, seq).map(Some)
+        let mut write = seal(&keys, &backup, seq)?;
+        write.generation = generation;
+        Ok(Some(write))
     }
 
-    /// The write of seq `seq` (`size_bucket` bytes) was stored on `nodes`
-    /// (the nodes that confirmed it). Records it, clears the change mark,
-    /// logs `BackupWritten` and tells my other devices (`SyncBackup`). Fewer
-    /// than `BACKUP_NODES` nodes: the write counts, with `last_error`
-    /// `Partial`. No node: as `record_backup_failed(Unreachable)`. Without
-    /// the root: `NotAdmin`.
-    ///
-    /// The change mark is cleared as of this call: a change made between
-    /// `backup_due` and this call waits for the next change or refresh. The
-    /// caller holds the core across the write.
+    /// The write of seq `seq` (`size_bucket` bytes, covering the change
+    /// generation `generation`, both from its `SlotWrite`) was stored on
+    /// `nodes` (the nodes that confirmed it). Records it, logs
+    /// `BackupWritten` and tells my other devices (`SyncBackup`). The
+    /// changes up to `generation` count as written; one that came after
+    /// `backup_due` (a sync received meanwhile) keeps the backup due
+    /// (ruling R22). Fewer than `BACKUP_NODES` nodes: the write counts, with
+    /// `last_error` `Partial`. No node: as
+    /// `record_backup_failed(Unreachable)`. Without the root: `NotAdmin`.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_backup_written(
         &mut self,
         seq: u64,
+        generation: u64,
         nodes: Vec<String>,
         size_bucket: u32,
         now: u64,
@@ -852,7 +942,7 @@ impl Core {
                 last_error: partial.then_some(BackupError::Partial),
             };
             write_state(tx, &state)?;
-            tx.put_meta(META_DIRTY, &false)?;
+            mark_clean(tx, generation)?;
             log(
                 tx,
                 now,
@@ -902,7 +992,6 @@ impl Core {
             state.at = stamp(tx, now)?;
             state.last_error = None;
             write_state(tx, &state)?;
-            tx.put_meta(META_ENABLED_AT, &now)?;
             mark_dirty(tx)?;
             send_sync(tx, device, now, rng)
         })
@@ -933,9 +1022,14 @@ impl Core {
     /// (spec §8.4): the only way to stop it. Its seq is above every write,
     /// and the next write after turning it on again goes above it. The
     /// state is forgotten, `BackupDeleted` logged and my other devices
-    /// told. Without the root: `NotAdmin`.
+    /// told. Without the root: `NotAdmin`. Restored from the phrase and the
+    /// backup not read yet: `RestorePending` (ruling R24), since a deletion
+    /// now would go above the backup the restore is still to read.
     pub fn erase_backup(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<SlotDelete> {
         let keys = self.backup_keys()?.ok_or(CoreError::NotAdmin)?;
+        if restore_pending(&self.store)? {
+            return Err(CoreError::RestorePending);
+        }
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
             let seq = next_seq(tx, now)?;
@@ -946,7 +1040,7 @@ impl Core {
                 ..State::default()
             };
             write_state(tx, &state)?;
-            tx.put_meta(META_DIRTY, &false)?;
+            mark_clean(tx, dirty_generation(tx)?)?;
             log(tx, now, None, &TransparencyEvent::BackupDeleted)?;
             send_sync(tx, device, now, rng)?;
             Ok(sign_delete(&keys, seq))
@@ -957,9 +1051,12 @@ impl Core {
     /// backup is restored (`restore_from_backup`), and the guard set by
     /// `recover` goes with it; if no candidate opens, the error is returned
     /// and the guard stays, so that the caller can retry. `NoBackup`: the
-    /// guard goes, nothing else changes (the backup stays off). When the
-    /// nodes could not be reached the caller does not call this: the guard
-    /// stays, and a later call can still find the backup.
+    /// guard goes, nothing else changes (the backup stays off). The caller
+    /// sends `NoBackup` only when nodes really answered `NotFound`, never
+    /// because some could not be reached: then it does not call this, the
+    /// guard stays, and a later call can still find the backup. To go on
+    /// without the backup anyway, the user's explicit choice is
+    /// `abandon_restore`.
     ///
     /// The caller builds the candidates from `GetSlot` answers (R21): one
     /// per node, its parts `0..parts` in order, all of the same seq; a node
@@ -985,15 +1082,33 @@ impl Core {
         }
     }
 
+    /// The user goes on without the backup (ruling R25): the restore guard
+    /// goes, nothing is restored, and the backup stays off until turned on
+    /// (which then writes over what the nodes held). For a backup that
+    /// could not be read or reached. Without the root: `NotAdmin`. `now`
+    /// and `rng` are unused today: the guard is local.
+    pub fn abandon_restore(&mut self, _now: u64, _rng: &mut impl CryptoRng) -> Result<()> {
+        if self.backup_keys()?.is_none() {
+            return Err(CoreError::NotAdmin);
+        }
+        self.store.delete_meta(META_RESTORE_PENDING)?;
+        Ok(())
+    }
+
     /// Restores the backup from the nodes' candidates: the highest seq that
     /// opens under my key (a higher one that does not, or with missing or
-    /// mixed parts, is skipped). In one transaction: its contacts, blocks,
-    /// removal traces and rescue certificates are written, the restore
-    /// invitations queued (`send_restore_invites`, a minute apart), the
-    /// backup turned on again above that seq, and the restore guard
-    /// cleared. Removed contacts are neither added back nor invited (spec
-    /// decision 8). No candidate opens: `Malformed`, nothing written.
-    /// Without the root: `NotAdmin`.
+    /// mixed parts, is skipped). In one transaction (`apply_backup`, which
+    /// reconciles the requests received before the restore): its contacts,
+    /// blocks, removal traces and rescue certificates are written, the
+    /// restore invitations queued (`send_restore_invites`, a minute apart),
+    /// the backup turned on again and the restore guard cleared. Its next
+    /// seq goes above every seq a node served, readable or not (ruling
+    /// R26): a node that holds a newer seq would refuse a lower one. Then
+    /// the held first packets of the restored contacts are replayed, as
+    /// after `add_contact`. Removed contacts are neither added back nor
+    /// invited, and their pending request is closed (spec decision 8). No
+    /// candidate opens: `Malformed`, nothing written. Without the root:
+    /// `NotAdmin`.
     pub fn restore_from_backup(
         &mut self,
         mut candidates: Vec<SlotCandidate>,
@@ -1003,12 +1118,25 @@ impl Core {
         self.ensure_active()?;
         let keys = self.backup_keys()?.ok_or(CoreError::NotAdmin)?;
         candidates.sort_by_key(|c| core::cmp::Reverse(c.seq));
-        let (seq, backup) = candidates
+        let backup = candidates
             .iter()
-            .find_map(|c| open(&keys, c).ok().map(|b| (c.seq, b)))
+            .find_map(|c| open(&keys, c).ok())
             .ok_or(CoreError::Malformed("no readable backup"))?;
+        // Highest seq served (sorted first), within what a node stores.
+        let seen = candidates
+            .iter()
+            .map(|c| c.seq)
+            .find(|seq| *seq <= MAX_SEQ)
+            .unwrap_or(0);
         let Core { store, device, .. } = self;
-        store.transaction(|tx| apply_backup(tx, device, &backup, seq, now, rng))
+        let (out, restored) =
+            store.transaction(|tx| apply_backup(tx, device, &backup, seen, now, rng))?;
+        // Committed: a failed replay is logged, and retried by the next
+        // receive (as `add_contact`).
+        for fp in restored {
+            requests::replay_committed(self, fp, now, rng);
+        }
+        Ok(out)
     }
 
     /// Sends the restore invitations due at `now` (spec §8.5): to each
@@ -1081,6 +1209,33 @@ mod tests {
             hex!(
                 "6261726b696e672f76312f736c6f742d64656c65746579abbc06b30ef038a67fd6486902796e1bf7bb7c74cb3948362065d06360e6ed0807060504030201"
             )
+        );
+    }
+
+    /// The derivation and the slot are pinned: a change to a label or a
+    /// layout would orphan every backup already on the nodes.
+    #[test]
+    fn backup_keys_are_pinned() {
+        let keys = BackupKeys::from_seed(&[7; 32]).unwrap();
+        let hexs = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(
+            hexs(&keys.owner_public()),
+            "8096136713be639cf3900acae63592158113075a33dc3dedd3849c5a084c92c1"
+        );
+        assert_eq!(
+            hexs(&keys.slot()),
+            "ea82762cac185556734b9f304850e1adb70ef31666de424ac52e6d798e8d5919"
+        );
+        assert_eq!(
+            hexs(&*keys.key),
+            "f487315288095cd4ef93ce6c4aef0dd4bc2cc9afec4a4ce39186a33f0dcd3e02"
+        );
+        // The sealed format: padding, nonce, associated data, chunking.
+        let w = seal(&keys, &sample(2), 9).unwrap();
+        let blob: Vec<u8> = w.parts.iter().flat_map(|p| p.2.clone()).collect();
+        assert_eq!(
+            hexs(blake3::hash(&blob).as_bytes()),
+            "cc2249febe72549ffd5cecc225fcadb31ccc6e218a82e7ef5f3dd5d60b8421f7"
         );
     }
 

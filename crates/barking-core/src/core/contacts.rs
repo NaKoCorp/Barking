@@ -722,12 +722,7 @@ pub(super) fn set_block_sealed(
     q.set_block_state(fp, &state)?;
     backup::mark_dirty(q)?;
     if blocked {
-        q.delete_draft(fp)?;
-        q.delete_reactions_with(fp)?;
-        q.drop_reaction_packets_with(fp)?;
-        q.delete_pending_seen_with(fp)?;
-        // As `merge_block`: a block closes the pending request of `fp`.
-        requests::close_request(q, fp, RequestResolution::Blocked, now)?;
+        on_blocked(q, fp, now)?;
     }
     sync::seal_block(q, device, fp, &state, SealTime::at(now), rng)
 }
@@ -746,13 +741,22 @@ pub(super) fn merge_block(
         q.set_block_state(fp, state)?;
         backup::mark_dirty(q)?;
         if state.blocked {
-            q.delete_draft(fp)?;
-            q.delete_reactions_with(fp)?;
-            q.drop_reaction_packets_with(fp)?;
-            q.delete_pending_seen_with(fp)?;
-            requests::close_request(q, fp, RequestResolution::Blocked, now)?;
+            on_blocked(q, fp, now)?;
         }
     }
+    Ok(())
+}
+
+/// What a block of `fp` erases, whichever path set it (local, synced,
+/// restored): its draft, the reactions with it and their packets, the
+/// ephemeral `seen` copies waiting, and its pending request with every
+/// packet and rescued message held for it.
+pub(super) fn on_blocked(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
+    q.delete_draft(fp)?;
+    q.delete_reactions_with(fp)?;
+    q.drop_reaction_packets_with(fp)?;
+    q.delete_pending_seen_with(fp)?;
+    requests::close_request(q, fp, RequestResolution::Blocked, now)?;
     Ok(())
 }
 

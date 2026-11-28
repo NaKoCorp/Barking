@@ -15204,9 +15204,18 @@ fn resend_takes_the_oldest_fifty() {
 // --- Contacts backup (spec §8).
 
 use backup::{
-    BACKUP_MIN_INTERVAL_SECS, BACKUP_REFRESH_SECS, BackupError, RestoreLookup, SlotCandidate,
-    SlotWrite,
+    BACKUP_MAX_JITTER_SECS, BACKUP_MIN_INTERVAL_SECS, BACKUP_REFRESH_SECS, BackupError,
+    RestoreLookup, SlotCandidate, SlotWrite,
 };
+
+/// Past this long after the last write, any change has made the backup due.
+const CHANGE_DUE: u64 = BACKUP_MIN_INTERVAL_SECS + BACKUP_MAX_JITTER_SECS;
+
+/// When `c`'s current change makes its backup due, the last write at `last`.
+fn change_due_at(c: &Core, last: u64) -> u64 {
+    let keys = c.backup_keys().unwrap().unwrap();
+    last + backup::change_delay(&keys, backup::dirty_generation(&c.store).unwrap())
+}
 
 /// What a node that holds every part of `w` serves back.
 fn candidate(w: &SlotWrite) -> SlotCandidate {
@@ -15224,7 +15233,7 @@ fn five_nodes() -> Vec<String> {
 /// `c`'s due write at `now`, recorded as stored on five nodes.
 fn write_backup(c: &mut Core, now: u64, rng: &mut StdRng) -> SlotWrite {
     let w = c.backup_due(now).unwrap().expect("a backup is due");
-    c.record_backup_written(w.seq, five_nodes(), w.size_bucket, now, rng)
+    c.record_backup_written(w.seq, w.generation, five_nodes(), w.size_bucket, now, rng)
         .unwrap();
     w
 }
@@ -15400,17 +15409,10 @@ fn backup_not_due_on_linked_device() {
     let (_db, bob) = party("bob", 5);
     t.add_contact(&bob.contact_card("Bob").unwrap(), None, NOW + 2, &mut rng)
         .unwrap();
-    assert_eq!(
-        a.backup_due(NOW + 1 + BACKUP_MIN_INTERVAL_SECS).unwrap(),
-        None
-    );
+    assert_eq!(a.backup_due(NOW + 1 + CHANGE_DUE).unwrap(), None);
     deliver_all(&mut t, &mut a, &mut rng);
     assert!(a.store.get_contact(bob.fingerprint()).unwrap().is_some());
-    assert!(
-        a.backup_due(NOW + 1 + BACKUP_MIN_INTERVAL_SECS)
-            .unwrap()
-            .is_some()
-    );
+    assert!(a.backup_due(NOW + 1 + CHANGE_DUE).unwrap().is_some());
 }
 
 #[test]
@@ -15424,51 +15426,97 @@ fn backup_due_after_change_but_at_most_hourly() {
     let first = write_backup(&mut w.a, NOW, &mut w.rng);
     assert_eq!(first.seq, NOW);
     assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
-    // A change: due again, but not within the hour.
+    // A change: due again, at least an hour after the last write plus a
+    // keyed delay below six hours, never before.
     w.a.set_alias(&w.bob.fingerprint(), "bobby", NOW + 10, &mut w.rng)
         .unwrap();
+    let at = change_due_at(&w.a, NOW);
+    assert!((NOW + BACKUP_MIN_INTERVAL_SECS..NOW + CHANGE_DUE).contains(&at));
     assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
-    let later = NOW + BACKUP_MIN_INTERVAL_SECS;
-    let second = w.a.backup_due(later).unwrap().expect("due after an hour");
-    assert_eq!(second.seq, later);
+    assert_eq!(w.a.backup_due(at - 1).unwrap(), None);
+    let second = w.a.backup_due(at).unwrap().expect("due after the delay");
+    assert_eq!(second.seq, at);
     w.a.record_backup_written(
         second.seq,
+        second.generation,
         five_nodes(),
         second.size_bucket,
-        later,
+        at,
         &mut w.rng,
     )
     .unwrap();
-    assert_eq!(
-        w.a.backup_due(later + BACKUP_MIN_INTERVAL_SECS).unwrap(),
-        None
-    );
+    assert_eq!(w.a.backup_due(at + CHANGE_DUE).unwrap(), None);
     // Every kind of change counts: a block, a verification, a removal, a
     // received certificate.
     let carol = w.carol.fingerprint();
     let bob = w.bob.fingerprint();
-    let mut t = later;
+    let mut t = at;
     for case in 0..3 {
-        t += BACKUP_MIN_INTERVAL_SECS;
+        let last = t;
+        t += 10;
         match case {
             0 => w.a.unblock_contact(&carol, t, &mut w.rng).unwrap(),
             1 => w.a.unmark_verified(&bob, t, &mut w.rng).unwrap(),
             _ => w.a.remove_contact(&bob, t, &mut w.rng).unwrap(),
         }
+        t = change_due_at(&w.a, last);
+        assert_eq!(w.a.backup_due(t - 1).unwrap(), None, "case {case}");
         let due = w.a.backup_due(t).unwrap().expect("a change makes it due");
-        w.a.record_backup_written(due.seq, five_nodes(), due.size_bucket, t, &mut w.rng)
-            .unwrap();
-        assert_eq!(w.a.backup_due(t + BACKUP_MIN_INTERVAL_SECS).unwrap(), None);
+        w.a.record_backup_written(
+            due.seq,
+            due.generation,
+            five_nodes(),
+            due.size_bucket,
+            t,
+            &mut w.rng,
+        )
+        .unwrap();
+        assert_eq!(w.a.backup_due(t + CHANGE_DUE).unwrap(), None);
     }
-    t += BACKUP_MIN_INTERVAL_SECS;
     let carol_cert = own_cert(&w.carol).unwrap();
     {
         let Core { store, .. } = &mut w.a;
         store
-            .transaction(|tx| rescue::on_rescue_key(tx, carol, carol_cert.clone(), t))
+            .transaction(|tx| rescue::on_rescue_key(tx, carol, carol_cert.clone(), t + 10))
             .unwrap();
     }
-    assert!(w.a.backup_due(t).unwrap().is_some());
+    assert!(w.a.backup_due(t + CHANGE_DUE).unwrap().is_some());
+    // The delay is a keyed function of the change: it varies from one
+    // change to the next, always within its bound.
+    let keys = w.a.backup_keys().unwrap().unwrap();
+    let delays: std::collections::HashSet<u64> =
+        (1..=64).map(|g| backup::change_delay(&keys, g)).collect();
+    assert!(
+        delays
+            .iter()
+            .all(|d| (BACKUP_MIN_INTERVAL_SECS..CHANGE_DUE).contains(d))
+    );
+    assert!(delays.len() > 50, "{}", delays.len());
+}
+
+#[test]
+fn change_during_a_write_keeps_the_backup_due() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    // A write is handed out; while it travels, a removal comes in.
+    let due = w.a.backup_due(NOW).unwrap().unwrap();
+    w.a.remove_contact(&w.bob.fingerprint(), NOW + 1, &mut w.rng)
+        .unwrap();
+    w.a.record_backup_written(
+        due.seq,
+        due.generation,
+        five_nodes(),
+        due.size_bucket,
+        NOW + 2,
+        &mut w.rng,
+    )
+    .unwrap();
+    // The block written still holds Bob: due again after the delay.
+    assert!(w.a.backup_due(NOW + 2 + CHANGE_DUE).unwrap().is_some());
+    let next = write_backup(&mut w.a, NOW + 2 + CHANGE_DUE, &mut w.rng);
+    // Written with nothing new: not due before the refresh.
+    assert_eq!(w.a.backup_due(NOW + 2 + 2 * CHANGE_DUE).unwrap(), None);
+    assert!(next.seq > due.seq);
 }
 
 #[test]
@@ -15491,6 +15539,7 @@ fn backup_refreshed_after_30_days() {
     // Stored on two nodes out of five: written, but partial.
     w.a.record_backup_written(
         retry.seq,
+        retry.generation,
         vec!["n1".into(), "n2".into()],
         retry.size_bucket,
         NOW + BACKUP_REFRESH_SECS,
@@ -15520,7 +15569,7 @@ fn restore_picks_highest_valid_seq() {
     w.a.enable_backup(NOW, &mut w.rng).unwrap();
     let old = write_backup(&mut w.a, NOW, &mut w.rng);
     let (_de, eve) = party("eve", 6);
-    let later = NOW + BACKUP_MIN_INTERVAL_SECS;
+    let later = NOW + CHANGE_DUE;
     w.a.add_contact(&eve.contact_card("Eve").unwrap(), None, later, &mut w.rng)
         .unwrap();
     let new = write_backup(&mut w.a, later, &mut w.rng);
@@ -15539,6 +15588,11 @@ fn restore_picks_highest_valid_seq() {
         seq: new.seq + 20,
         parts: Vec::new(),
     };
+    // A seq no node stores (above `i64::MAX`) is not taken as mine.
+    let absurd = SlotCandidate {
+        seq: u64::MAX,
+        parts: vec![vec![0; 100]],
+    };
     let mut r = w.recover_alice("r", later + 10);
     let out = r
         .finish_restore(
@@ -15548,6 +15602,7 @@ fn restore_picks_highest_valid_seq() {
                 relabelled,
                 flipped,
                 empty,
+                absurd,
                 candidate(&new),
             ]),
             later + 10,
@@ -15557,8 +15612,11 @@ fn restore_picks_highest_valid_seq() {
     // The newer backup, with Eve.
     assert_eq!(out.contacts, 3);
     assert!(r.store.get_contact(eve.fingerprint()).unwrap().is_some());
+    // The next write goes above every seq a node served, readable or not
+    // (a node holding seq + 20 would refuse anything lower).
     let next = r.backup_due(later + 10).unwrap().unwrap();
-    assert!(next.seq > new.seq);
+    assert!(next.seq > new.seq + 20, "{} {}", next.seq, new.seq);
+    assert!(next.seq < 1 << 40);
 }
 
 #[test]
@@ -15573,7 +15631,7 @@ fn restore_rejects_missing_or_mixed_parts() {
     w.a.enable_backup(NOW, &mut w.rng).unwrap();
     let old = write_backup(&mut w.a, NOW, &mut w.rng);
     assert!(old.parts.len() > 1, "{}", old.parts.len());
-    let later = NOW + BACKUP_MIN_INTERVAL_SECS;
+    let later = NOW + CHANGE_DUE;
     w.a.set_alias(&w.bob.fingerprint(), "bobby", later, &mut w.rng)
         .unwrap();
     let new = write_backup(&mut w.a, later, &mut w.rng);
@@ -15788,6 +15846,11 @@ fn no_backup_write_while_restore_pending() {
         r.enable_backup(at, &mut w.rng),
         Err(CoreError::RestorePending)
     );
+    // Nor a deletion: it would go above the backup not read yet.
+    assert_eq!(
+        r.erase_backup(at, &mut w.rng),
+        Err(CoreError::RestorePending)
+    );
     // The nodes said there is no backup: the guard goes, the backup can be
     // turned on.
     let out = r
@@ -15801,4 +15864,126 @@ fn no_backup_write_while_restore_pending() {
     // A fresh identity never has the guard.
     let (_d, fresh) = party("fresh", 8);
     assert!(!fresh.backup_status().unwrap().restore_pending);
+}
+
+#[test]
+fn restore_reconciles_what_came_before_it() {
+    let mut w = backup_world();
+    let (bob, carol, dave) = (
+        w.bob.fingerprint(),
+        w.carol.fingerprint(),
+        w.dave.fingerprint(),
+    );
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let alice = r.fingerprint();
+    // Before the backup is read: a rescue copy from each of them, and an
+    // invitation from Bob. To this device they are strangers: requests.
+    for (from, n) in [(&w.bob, 1u8), (&w.carol, 2), (&w.dave, 3)] {
+        let out = on_rescue_from(&mut r, from, vec![rescued_text(n)], at, at, &mut w.rng);
+        assert_eq!(out, rescue::RescueOutcome::Held(1));
+    }
+    w.bob
+        .add_contact(&r.contact_card("Alice").unwrap(), None, at, &mut w.rng)
+        .unwrap();
+    let invite = w.bob.invite(&alice, at, &mut w.rng).unwrap();
+    assert!(matches!(
+        r.receive(&invite[0].encode(), "t", at + 1, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::ContactRequest { .. }
+    ));
+    assert_eq!(r.requests().unwrap().len(), 3);
+    r.finish_restore(
+        RestoreLookup::Found(vec![candidate(&written)]),
+        at + 2,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Bob, restored: his request is resolved as an addition, his rescued
+    // message is in the conversation, his invitation replayed.
+    assert!(request_of(&r, bob).is_none());
+    assert_eq!(
+        conversation(&r, &bob),
+        vec![(Direction::In, MessageStatus::Received, NOW, "m1".into())]
+    );
+    assert_eq!(
+        count_events(&r, |e| matches!(
+            e,
+            TransparencyEvent::ContactRequestResolved {
+                contact,
+                how: RequestResolution::AddedDirectly
+            } if *contact == bob
+        )),
+        1
+    );
+    // Carol, restored and blocked: her request closed for good, her
+    // message never shown.
+    assert!(request_of(&r, carol).is_none());
+    assert!(conversation(&r, &carol).is_empty());
+    assert!(r.store.block_state(carol).unwrap().blocked);
+    // Dave, removed: his request closed for good, nothing to accept, not a
+    // contact again.
+    assert!(request_of(&r, dave).is_none());
+    assert_eq!(
+        r.accept_request(&dave, None, at + 3, &mut w.rng).map(drop),
+        Err(CoreError::UnknownContact)
+    );
+    assert!(r.store.get_contact(dave).unwrap().is_none());
+    assert!(conversation(&r, &dave).is_empty());
+    assert_eq!(count_table(&r, "rescue_held"), 0);
+    assert!(r.requests().unwrap().is_empty());
+}
+
+#[test]
+fn abandon_restore_goes_on_without_the_backup() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    // The backup could not be read: the user goes on without it.
+    r.abandon_restore(at, &mut w.rng).unwrap();
+    let status = r.backup_status().unwrap();
+    assert!(!status.restore_pending && !status.enabled);
+    assert!(r.contacts().unwrap().is_empty());
+    assert_eq!(count_table(&r, "restore_invites"), 0);
+    // The backup can be turned on again, and then written.
+    r.enable_backup(at + 1, &mut w.rng).unwrap();
+    assert!(r.backup_due(at + 1).unwrap().is_some());
+    // Without the root: refused.
+    let (_dir, _a, mut t, mut rng) = linked();
+    assert_eq!(t.abandon_restore(NOW, &mut rng), Err(CoreError::NotAdmin));
+}
+
+#[test]
+fn new_admin_continues_the_backup_seq() {
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    // The admin's clock runs far ahead: its seqs too.
+    let ahead = NOW + 10_000_000;
+    let written = write_backup(&mut a, ahead, &mut rng);
+    deliver_all_at(&mut a, &mut t, ahead, &mut rng);
+    let t_id = this_device(&t);
+    a.transfer_admin(t_id, NOW, &mut rng).unwrap();
+    pump(&mut a, &mut t, NOW, &mut rng);
+    pump(&mut t, &mut a, NOW, &mut rng);
+    assert!(t.backup_status().unwrap().is_admin);
+    assert!(t.backup_status().unwrap().enabled);
+    // A copy never turns the new admin's backup off.
+    let stale = crate::content::BackupSync {
+        enabled: false,
+        at: u64::MAX / 2,
+        last_written: None,
+        nodes: Vec::new(),
+        size_bucket: 0,
+        last_error: None,
+        seq: 0,
+    };
+    assert!(!backup::apply_sync(&t.store, &stale).unwrap());
+    assert!(t.backup_status().unwrap().enabled);
+    // At the right time, it still goes above the old admin's seq.
+    let del = t.erase_backup(NOW + 20, &mut rng).unwrap();
+    assert!(del.seq > written.seq);
 }

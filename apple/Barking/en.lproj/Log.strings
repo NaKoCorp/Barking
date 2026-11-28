@@ -27,8 +27,8 @@
 "log.rescue_key_refused" = "Rescue key from %1$@ refused: the root of its contact card did not sign it, so it was not kept.";
 "log.rescue_sent" = "Rescue copy sent to %1$@, who has not acknowledged your messages for two days: your contact card and %2$@ of those messages, encrypted for the rescue key of its contact card. Relays see a first message, like an invitation.";
 "log.rescue_received" = "Rescue copy from %1$@, opened with this device's rescue key: %2$@.";
-"log.backup_written" = "Contacts backup stored on %2$@ node(s): an encrypted block of %1$@ bytes that only your recovery phrase opens. Nodes see its size, the key that signs it and when it is written, not your contacts.";
-"log.backup_deleted" = "Contacts backup turned off: the nodes were asked to delete it.";
+"log.backup_written" = "Contacts backup stored: an encrypted block of %1$@ KiB that only your recovery phrase opens. Nodes that confirmed it: %2$@. Nodes see its size, the key that signs it and when it is written, not your contacts.";
+"log.backup_deleted" = "Contacts backup erased: it is turned off, and the nodes were asked to delete it.";
 "log.admin_transfer_started" = "The root key was sent, encrypted, to your device %1$@. This device keeps it until that device confirms, then erases it.";
 "log.admin_transferred" = "Your device %1$@ is now the administrator. This device erased its copy of the root key.";
 "log.admin_received" = "This device is now the administrator: it received the root key from another of your devices.";

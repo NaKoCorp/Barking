@@ -298,6 +298,9 @@ pub struct BackupSync {
     pub size_bucket: u32,
     /// Code of the last failure, if any.
     pub last_error: Option<u8>,
+    /// The seq of the last write or deletion of the slot: a device that
+    /// becomes admin continues above it.
+    pub seq: u64,
 }
 
 impl fmt::Debug for ExtContent {
@@ -531,6 +534,7 @@ impl ExtContent {
                     &sync.nodes,
                     sync.size_bucket,
                     sync.last_error,
+                    sync.seq,
                 )),
             ),
         };
@@ -670,7 +674,7 @@ impl ExtContent {
                 ExtContent::SyncRescue { to, at, unanswered }
             }
             KIND_SYNC_BACKUP => {
-                let (enabled, at, last_written, nodes, size_bucket, last_error) = parse(data)?;
+                let (enabled, at, last_written, nodes, size_bucket, last_error, seq) = parse(data)?;
                 ExtContent::SyncBackup(BackupSync {
                     enabled,
                     at,
@@ -678,6 +682,7 @@ impl ExtContent {
                     nodes,
                     size_bucket,
                     last_error,
+                    seq,
                 })
             }
             _ => return Ok(None),
@@ -1337,6 +1342,7 @@ mod tests {
                     nodes: Vec::new(),
                     size_bucket: 0,
                     last_error: None,
+                    seq: 0,
                 }),
                 KIND_SYNC_BACKUP,
             ),
@@ -1389,6 +1395,7 @@ mod tests {
             nodes: vec!["a.example".into(), "b.example".into()],
             size_bucket: 65_536,
             last_error: Some(2),
+            seq: 1_700_000_001,
         });
         let Body::Ext { kind, data, .. } = c.to_body() else {
             panic!()

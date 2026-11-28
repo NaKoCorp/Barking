@@ -662,13 +662,13 @@ impl TransparencyEvent {
                 }
             }
             Self::BackupWritten { size_bucket, nodes } => format!(
-                "Your contacts backup was stored on {nodes} node(s): a block of {} KiB, \
-                 encrypted with a key only your recovery phrase gives. Nodes see its size, \
-                 the key that signs it, and when it is written; not your contacts.",
+                "Your contacts backup was stored: a block of {} KiB, encrypted with a key \
+                 only your recovery phrase gives. Nodes that confirmed it: {nodes}. Nodes see \
+                 its size, the key that signs it, and when it is written; not your contacts.",
                 size_bucket / 1024
             ),
-            Self::BackupDeleted => "Your contacts backup was turned off, and the nodes were \
-                asked to delete it."
+            Self::BackupDeleted => "Your contacts backup was erased: it is turned off, and the \
+                nodes were asked to delete it."
                 .to_owned(),
         }
     }
