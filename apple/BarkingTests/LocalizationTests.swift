@@ -1188,6 +1188,9 @@ final class LocalizationTests: XCTestCase {
         XCTAssertGreaterThan(texts.count, 600)
         for (key, text) in texts {
             XCTAssertNil(text.firstMatch(of: /(?i)\b(vous|votre|vos)\b/), "vouvoiement: \(key) → \(text)")
+            for word in text.matches(of: /\b\p{L}+ez\b/) where !["chez", "assez", "nez"].contains(String(word.output).lowercased()) {
+                XCTFail("vouvoiement (word in -ez): \(key) → \(text)")
+            }
         }
     }
 

@@ -276,7 +276,7 @@
 "Wrapped by a key that never leaves this iPhone's chip." = "Enveloppée par une clé qui ne quitte jamais la puce de cet iPhone.";
 "Kept in the keychain, without the Secure Enclave." = "Gardée dans le trousseau, sans le Secure Enclave.";
 "Your contacts and messages are kept here, encrypted with SQLCipher." = "Tes contacts et tes messages sont gardés ici, chiffrés avec SQLCipher.";
-"Tap to show the whole text" = "Touchez pour afficher tout le texte";
+"Tap to show the whole text" = "Touche pour afficher tout le texte";
 
 /* Buttons: VoiceOver value while the action runs. */
 "In progress" = "En cours";
@@ -339,8 +339,8 @@
 /* UI review B5 */
 "Pasted." = "Collé";
 "Link this device" = "Lier cet appareil";
-"On the new device, tap Link to an existing device and scan this code." = "Sur le nouvel appareil, touchez Lier à un appareil existant et scannez ce code.";
-"Then tap Scan the new device's code and scan the code it shows." = "Puis touchez Scanner le code du nouvel appareil et scannez le code qu’il affiche.";
+"On the new device, tap Link to an existing device and scan this code." = "Sur le nouvel appareil, touche Lier à un appareil existant et scanne ce code.";
+"Then tap Scan the new device's code and scan the code it shows." = "Puis touche Scanner le code du nouvel appareil et scanne le code qu’il affiche.";
 "Expires in %@ · usable once" = "Expire dans %@ · utilisable une seule fois";
 "Valid until %@ and usable once." = "Valable jusqu’à %@, utilisable une seule fois.";
 "This code has expired." = "Ce code a expiré.";
