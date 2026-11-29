@@ -324,19 +324,6 @@ pub(super) struct Rx<'a> {
     pub rescue: Option<&'a RescueKeys>,
 }
 
-/// A packet for me (`to_intro`: it is in my introduction mailbox;
-/// `matching`: the sessions whose mailbox it is in), in the receive
-/// transaction: deduplicated, opened, then accepted or quarantined.
-///
-/// A held first packet replayed (`replay`, spec §7.3) comes here with
-/// `to_intro` and no session, past the mailbox match: its sender is a
-/// contact by now, and a device no contact lists is quarantined rather than
-/// held again.
-///
-/// A packet in my rescue device's introduction mailbox (`me.rescue`) is
-/// opened with the rescue keys instead (`rescue::rx_rescue`): no session is
-/// written, nothing is acked.
-#[allow(clippy::too_many_arguments)]
 /// Whether `outcome` may have moved the root (and so the rescue keys
 /// derived from it) to or from this device: a device list or admin sync,
 /// or this device removed. The caller then reloads them (`reload_root`).
@@ -350,6 +337,19 @@ pub(super) fn moves_root(outcome: &ReceiveOutcome) -> bool {
     )
 }
 
+/// A packet for me (`to_intro`: it is in my introduction mailbox;
+/// `matching`: the sessions whose mailbox it is in), in the receive
+/// transaction: deduplicated, opened, then accepted or quarantined.
+///
+/// A held first packet replayed (`replay`, spec §7.3) comes here with
+/// `to_intro` and no session, past the mailbox match: its sender is a
+/// contact by now, and a device no contact lists is quarantined rather than
+/// held again.
+///
+/// A packet in my rescue device's introduction mailbox (`me.rescue`) is
+/// opened with the rescue keys instead (`rescue::rx_rescue`): no session is
+/// written, nothing is acked.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn rx_packet(
     tx: &impl Queries,
     me: Rx<'_>,
