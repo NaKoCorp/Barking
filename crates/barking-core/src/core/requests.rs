@@ -89,6 +89,36 @@ pub enum InviteState {
     Accepted { at: u64 },
 }
 
+/// Whether a contact I added still needs my invitation (ruling R55),
+/// recorded at the add on this device. A contact who invited me, whose
+/// invitation I accepted, or who was a contact before this version has no
+/// record: `NoneNeeded`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteOutcome {
+    /// None needed: they invited me, I accepted theirs, nothing was
+    /// recorded, or something came from them since.
+    NoneNeeded,
+    /// I added them and my invitation went (from this device or another).
+    Sent,
+    /// I added them and no invitation went: it failed, or was never sent.
+    NotSent,
+}
+
+/// Prefix of the per-contact invitation outcome recorded at the add: `true`
+/// once an invitation went, `false` until then.
+const META_INVITE_OUTCOME: &str = "invite_outcome/";
+
+/// The `meta` key of `fp`'s invitation outcome.
+pub(super) fn invite_outcome_key(fp: Fingerprint) -> String {
+    let hex: String = fp.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{META_INVITE_OUTCOME}{hex}")
+}
+
+/// Records, at the add of `fp`, that it needs my invitation (none went yet).
+pub(super) fn record_invite_needed(q: &impl Queries, fp: Fingerprint) -> Result<()> {
+    q.put_meta(&invite_outcome_key(fp), &false)
+}
+
 /// A `contact_requests` row, with the card bytes and the device-local
 /// `last_notified` that `ContactRequest` does not expose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1838,6 +1868,9 @@ impl Core {
                 insert_invite_packet(tx, packet.id, fp)?;
             }
             put_invite_at(tx, fp, now)?;
+            if tx.get_meta::<bool>(&invite_outcome_key(fp))?.is_some() {
+                tx.put_meta(&invite_outcome_key(fp), &true)?;
+            }
             // A new invite in new sessions, or the contact was removed and
             // added again: an earlier acceptance no longer holds.
             if forget {
@@ -1880,6 +1913,36 @@ impl Core {
                 InviteState::Unanswered { at }
             }
             Some(InviteRow { at, .. }) => InviteState::Sent { at },
+        })
+    }
+
+    /// The outcome of my invitation to `contact`, recorded when I added it
+    /// (ruling R55): `NotSent` only for a contact I added myself whose
+    /// invitation never went from any of my devices, and from whom nothing
+    /// came since (no message, no receipt). The "hasn't received your
+    /// invitation" banner reads it.
+    pub fn invite_outcome(&self, contact: &Fingerprint) -> Result<InviteOutcome> {
+        let fp = *contact;
+        let Some(sent) = self.store.get_meta::<bool>(&invite_outcome_key(fp))? else {
+            return Ok(InviteOutcome::NoneNeeded);
+        };
+        if sent || get_invite(&self.store, fp)?.is_some() {
+            return Ok(InviteOutcome::Sent);
+        }
+        let heard: bool = self.store.ever_acked(fp)?
+            || self
+                .store
+                .conn()
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM messages WHERE contact_fp = ?1 AND direction = ?2)",
+                    rusqlite::params![fp.0.as_slice(), crate::store::Direction::In as i64],
+                    |r| r.get(0),
+                )
+                .map_err(crate::store::map_err)?;
+        Ok(if heard {
+            InviteOutcome::NoneNeeded
+        } else {
+            InviteOutcome::NotSent
         })
     }
 

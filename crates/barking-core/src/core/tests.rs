@@ -16572,3 +16572,55 @@ fn moves_root_names_device_admin_syncs_and_removal() {
     }));
     assert!(!moves_root(&ReceiveOutcome::Expired));
 }
+
+// --- R55: the invitation outcome recorded at add.
+
+/// A contact I added myself, whose invitation never went: `NotSent`; the
+/// invitation sent: `Sent`. Something from the contact makes it moot.
+#[test]
+fn invite_outcome_of_a_contact_i_added() {
+    let (_da, mut a) = party("a", 1);
+    let (_db, b) = party("b", 2);
+    let mut rng = StdRng::seed_from_u64(5);
+    let bob = b.fingerprint();
+    a.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    assert_eq!(a.invite_outcome(&bob).unwrap(), InviteOutcome::NotSent);
+    let sent = a.invite(&bob, NOW, &mut rng).unwrap();
+    assert!(!sent.is_empty());
+    assert_eq!(a.invite_outcome(&bob).unwrap(), InviteOutcome::Sent);
+    // Another one, never invited, then a message from it: moot.
+    let (_dc, mut c) = party("c", 3);
+    let carol = c.fingerprint();
+    a.add_contact(&c.contact_card("Carol").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    c.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let hi = c.send_text(&a.fingerprint(), "hi", NOW, &mut rng).unwrap();
+    a.receive(&hi[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(a.invite_outcome(&carol).unwrap(), InviteOutcome::NoneNeeded);
+}
+
+/// A contact whose invitation I accepted, or who invited me before I added
+/// them, never needed mine; nor did an established contact (no record).
+#[test]
+fn invite_outcome_none_needed_after_their_invitation() {
+    let (_da, a, _db, mut b, mut rng) = bob_with_request(NOW);
+    let alice = a.fingerprint();
+    b.accept_request(&alice, None, NOW, &mut rng).unwrap();
+    assert_eq!(b.invite_outcome(&alice).unwrap(), InviteOutcome::NoneNeeded);
+    // Added from the card while their request waits: resolved, none needed.
+    let (_da, a, _db, mut b, mut rng) = bob_with_request(NOW);
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    assert_eq!(b.invite_outcome(&alice).unwrap(), InviteOutcome::NoneNeeded);
+    // An established pair: no record at all.
+    let p = pair();
+    p.a.store
+        .delete_meta(&requests::invite_outcome_key(p.b.fingerprint()))
+        .unwrap();
+    assert_eq!(
+        p.a.invite_outcome(&p.b.fingerprint()).unwrap(),
+        InviteOutcome::NoneNeeded
+    );
+}

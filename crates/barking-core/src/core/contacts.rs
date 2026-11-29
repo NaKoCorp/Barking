@@ -73,6 +73,7 @@ impl Core {
         let Core { store, device, .. } = self;
         let fp = store.transaction(|tx| {
             let me = device.public().id();
+            let known = tx.get_contact(card.fingerprint())?.is_some();
             let (fp, replaced) = add_in(tx, device, card, alias, now, rng)?;
             // The new state goes out before the deletion of the replaced contact:
             // received in that order, the alias moves from one fingerprint to the other
@@ -85,7 +86,13 @@ impl Core {
                 let time = sync::touch(tx, old, now, true, me)?;
                 sync::send_op(tx, device, SyncOp::Remove(old), time, rng)?;
             }
-            requests::resolve_request(tx, fp, RequestResolution::AddedDirectly, now)?;
+            let invited_me =
+                requests::resolve_request(tx, fp, RequestResolution::AddedDirectly, now)?;
+            // A new contact I add myself, who did not invite me: my
+            // invitation is still to go (R55).
+            if !known && !invited_me && !via_rescue {
+                requests::record_invite_needed(tx, fp)?;
+            }
             requests::attach_queued_to_contact(tx, fp)?;
             Ok(fp)
         })?;
@@ -688,6 +695,7 @@ pub(super) fn remove_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<(
 /// hold (a deposit was tried), stay queued for their verdict or redeposit.
 /// The changes are noted for `take_delivery_changes`.
 pub(super) fn delete_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
+    q.delete_meta(&requests::invite_outcome_key(fp))?;
     super::delivery::fail_stranded(q, fp, now)?;
     q.delete_contact(fp)?;
     backup::mark_dirty(q, now)
