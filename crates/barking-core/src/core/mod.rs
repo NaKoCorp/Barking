@@ -468,6 +468,10 @@ impl Core {
             if restoring {
                 tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
             }
+            // The announcement is for contacts made before this version; a
+            // new or recovered identity has none (its restored contacts get
+            // my certificate with their restore invitation), R53.
+            tx.put_meta(rescue::META_RESCUE_ANNOUNCED, &true)?;
             tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
         })?;
         Core::assemble(

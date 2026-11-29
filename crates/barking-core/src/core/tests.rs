@@ -13087,6 +13087,11 @@ fn linked_device_never_holds_rescue_keys() {
 #[test]
 fn announce_rescue_keys_runs_once() {
     let mut p = pair();
+    // Contacts made before this version: no certificate exchanged, and the
+    // announcement not done yet (a new identity marks it done, R53).
+    p.a.store
+        .delete_meta(rescue::META_RESCUE_ANNOUNCED)
+        .unwrap();
     p.a.store
         .conn()
         .execute("DELETE FROM contact_rescue", [])
@@ -15309,6 +15314,43 @@ fn restore_rows(c: &Core) -> Vec<(Fingerprint, u64)> {
             )
         })
         .collect()
+}
+
+/// R53: rescue keys derive from the root and the restored contacts already
+/// hold my certificate (from the backup's own invitations), so a restored
+/// device announces nothing: no burst of Initials in its first sync.
+#[test]
+fn restored_device_announces_no_rescue_key() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW + 1, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.contacts, 2);
+    let before = r.pending_outbox(at).unwrap().len();
+    assert_eq!(r.announce_rescue_keys(at, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.pending_outbox(at).unwrap().len(), before);
+    // A new identity has no older contact to tell either.
+    let (_dir, mut fresh) = {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = Core::create(&dir.path().join("f"), &[9; 32], "f", NOW, &mut w.rng).unwrap();
+        (dir, c)
+    };
+    assert!(
+        fresh
+            .store
+            .get_meta::<bool>(rescue::META_RESCUE_ANNOUNCED)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(fresh.announce_rescue_keys(NOW, &mut w.rng).unwrap(), 0);
 }
 
 #[test]

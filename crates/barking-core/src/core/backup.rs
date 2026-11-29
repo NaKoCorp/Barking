@@ -771,6 +771,9 @@ fn apply_backup(
     rng: &mut impl CryptoRng,
 ) -> Result<(RestoreOutcome, Vec<Fingerprint>)> {
     let me = device.public().id();
+    // The restored contacts get my rescue certificate with their restore
+    // invitation (`send_restore_invites`): no announcement burst (R53).
+    q.put_meta(super::rescue::META_RESCUE_ANNOUNCED, &true)?;
     let removed: HashSet<Fingerprint> = backup.removed.iter().map(|(fp, _)| *fp).collect();
     let blocked: HashSet<Fingerprint> = backup.blocked.iter().copied().collect();
     let mut out = RestoreOutcome::default();
