@@ -51,7 +51,7 @@ use crate::msg::{
     ACK_CURSOR_BASE, ErrorReason, Limits, MAX_PAGE_ITEMS, NodeInfoReport, Request, Response,
 };
 use crate::push::{OwnerProof, Subscription, subscription_hash};
-use crate::slot::{self, PutSlot, SlotPart, part_fits};
+use crate::slot::{self, PutSlot, SlotPart, SlotRead, part_fits};
 use crate::{NodeId, PROTOCOL_VERSION, max_expiry_secs, pow, tls};
 
 /// Oldest protocol version this client can speak.
@@ -848,8 +848,10 @@ impl Session {
         }
     }
 
-    /// Reads one part of a slot; `None` if the node holds no such slot.
-    pub async fn get_slot(&self, slot: [u8; 32], part: u16) -> Result<Option<SlotPart>> {
+    /// Reads one part of a slot: the part, the deletion the node keeps
+    /// (its tombstone), or `NotFound`. Signatures are not checked here: the
+    /// caller knows the owner (`slot::part_signed`, `slot::deletion_signed`).
+    pub async fn get_slot(&self, slot: [u8; 32], part: u16) -> Result<SlotRead> {
         match self.request(&Request::GetSlot { slot, part }).await? {
             Response::Slot {
                 seq,
@@ -857,19 +859,22 @@ impl Session {
                 parts,
                 data,
                 stored_at,
+                sig,
             } => {
                 if got != part || !part_fits(got, parts, data.len()) {
                     return Err(ClientError::Protocol("slot part out of range"));
                 }
-                Ok(Some(SlotPart {
+                Ok(SlotRead::Part(SlotPart {
                     seq,
                     part: got,
                     parts,
                     data,
                     stored_at,
+                    sig,
                 }))
             }
-            Response::Error(ErrorReason::NotFound) => Ok(None),
+            Response::SlotDeleted { seq, sig } => Ok(SlotRead::Deleted { seq, sig }),
+            Response::Error(ErrorReason::NotFound) => Ok(SlotRead::NotFound),
             Response::Error(r) => Err(ClientError::Refused(r)),
             _ => Err(ClientError::Protocol("unexpected response to GetSlot")),
         }

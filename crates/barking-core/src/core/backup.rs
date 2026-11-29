@@ -114,6 +114,8 @@ const META_STATE_AT: &str = "backup_state_at";
 /// The back-off of a due write that failed (`Retry`, ruling R54): absent
 /// after a write, on turning the backup on or off.
 const META_RETRY: &str = "backup_retry";
+/// An erase not done yet (`PendingErase`, ruling R57).
+const META_ERASE: &str = "backup_erase";
 /// Set by `recover`, cleared by `finish_restore`.
 pub(super) const META_RESTORE_PENDING: &str = "backup_restore_pending";
 
@@ -353,6 +355,52 @@ pub struct BackupStatus {
     /// Size of the last block, in bytes (0: none).
     pub size_bucket: u32,
     pub last_error: Option<BackupError>,
+    /// An erase that did not reach every node of the last write yet
+    /// (ruling R57), on the device that holds the root; `None` otherwise.
+    pub erase: Option<EraseProgress>,
+}
+
+/// How far an erase got (`Core::record_erase`, ruling R57).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EraseProgress {
+    /// Nodes of the last write that took a deletion so far.
+    pub reached: u32,
+    /// Nodes of the last write (or, for a backup never written, those that
+    /// took it).
+    pub expected: u32,
+    /// Every one of them took it: the backup is gone from the network.
+    pub done: bool,
+}
+
+/// An erase not done yet (`META_ERASE`): the nodes of the last write, and
+/// those that took a deletion so far.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PendingErase {
+    expected: Vec<String>,
+    reached: Vec<String>,
+}
+
+impl PendingErase {
+    fn progress(&self) -> EraseProgress {
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        if self.expected.is_empty() {
+            return EraseProgress {
+                reached: count(self.reached.len()),
+                expected: count(self.reached.len()),
+                done: !self.reached.is_empty(),
+            };
+        }
+        let reached = self
+            .expected
+            .iter()
+            .filter(|n| self.reached.contains(n))
+            .count();
+        EraseProgress {
+            reached: count(reached),
+            expected: count(self.expected.len()),
+            done: reached == self.expected.len(),
+        }
+    }
 }
 
 /// The part of the state shared with my other devices.
@@ -1124,6 +1172,8 @@ impl Core {
             state.last_error = None;
             write_state(tx, &state)?;
             tx.delete_meta(META_RETRY)?;
+            // The next write goes above the deletion: a pending erase is moot.
+            tx.delete_meta(META_ERASE)?;
             mark_dirty(tx, now)?;
             send_sync(tx, device, now, rng)
         })
@@ -1141,7 +1191,44 @@ impl Core {
             nodes: s.nodes,
             size_bucket: s.size_bucket,
             last_error: s.last_error,
+            erase: self
+                .store
+                .get_meta::<PendingErase>(META_ERASE)?
+                .map(|e| e.progress()),
         })
+    }
+
+    /// The nodes in `acked` took the deletion `erase_backup` returned (or
+    /// held nothing). The erase counts as done only once every node of the
+    /// last write before it took one (ruling R57); until then it is kept,
+    /// for the interface (`backup_status`) and for a retry (another
+    /// `erase_backup`, whose nodes add up). Without the root: `NotAdmin`.
+    pub fn record_erase(&mut self, acked: Vec<String>) -> Result<EraseProgress> {
+        if self.backup_keys()?.is_none() {
+            return Err(CoreError::NotAdmin);
+        }
+        self.store.transaction(|tx| {
+            let mut pending = tx.get_meta::<PendingErase>(META_ERASE)?.unwrap_or_default();
+            for node in capped(acked) {
+                if !pending.reached.contains(&node) && pending.reached.len() < MAX_NODE_NAMES {
+                    pending.reached.push(node);
+                }
+            }
+            let progress = pending.progress();
+            if progress.done {
+                tx.delete_meta(META_ERASE)?;
+            } else {
+                tx.put_meta(META_ERASE, &pending)?;
+            }
+            Ok(progress)
+        })
+    }
+
+    /// The public key that signs my backup's slot writes and deletions,
+    /// against which a restore checks what the nodes serve (Minor 6).
+    /// `None` without the root.
+    pub fn backup_owner(&self) -> Option<[u8; 32]> {
+        self.backup_keys().ok().flatten().map(|k| k.owner_public())
     }
 
     /// The slot of my backup, where the network layer reads and writes it.
@@ -1151,7 +1238,8 @@ impl Core {
     }
 
     /// Turns the backup off and returns the deletion to send to the nodes
-    /// (spec §8.4): the only way to stop it. Its seq is above every write,
+    /// (spec §8.4): the only way to stop it. The caller then reports which
+    /// nodes took it (`record_erase`). Its seq is above every write,
     /// and the next write after turning it on again goes above it. The
     /// state is forgotten, `BackupDeleted` logged and my other devices
     /// told. Without the root: `NotAdmin`. Restored from the phrase and the
@@ -1164,6 +1252,15 @@ impl Core {
         }
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
+            // The nodes the deletion must reach: those of the last write,
+            // kept until they all took it (R57), across retries.
+            let mut pending = tx.get_meta::<PendingErase>(META_ERASE)?.unwrap_or_default();
+            for node in read_state(tx)?.nodes {
+                if !pending.expected.contains(&node) && pending.expected.len() < MAX_NODE_NAMES {
+                    pending.expected.push(node);
+                }
+            }
+            tx.put_meta(META_ERASE, &pending)?;
             let seq = next_seq(tx, now)?;
             raise_seq(tx, seq)?;
             let state = State {

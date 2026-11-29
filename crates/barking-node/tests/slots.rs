@@ -36,12 +36,15 @@ async fn node_purge_loop_drops_expired_slots() {
     })
     .await
     .unwrap();
-    assert!(s.get_slot(id, 0).await.unwrap().is_some());
+    assert!(matches!(
+        s.get_slot(id, 0).await.unwrap(),
+        barking_proto::SlotRead::Part(_)
+    ));
     assert_eq!(s.pow_bits(), TEST_BITS);
     // 90 days later, the node's periodic purge removes it.
     set_clock_offset(SLOT_RETENTION_SECS + 60);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while s.get_slot(id, 0).await.unwrap().is_some() {
+    while s.get_slot(id, 0).await.unwrap() != barking_proto::SlotRead::NotFound {
         assert!(tokio::time::Instant::now() < deadline, "slot not purged");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

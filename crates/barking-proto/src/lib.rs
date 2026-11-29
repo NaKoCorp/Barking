@@ -18,7 +18,7 @@ pub use msg::{
 };
 pub use node_id::{NodeId, generate_node_key};
 pub use record::{NodeRecord, RecordError, RecordPolicy, embeds_ipv4, routable};
-pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart};
+pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart, SlotRead};
 
 /// Protocol version. 4: messages may live `P4_LIFETIME_SECS` (7 days).
 /// 5: the public `Info` request. 6: durable encrypted slots (`PutSlot`,

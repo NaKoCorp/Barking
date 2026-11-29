@@ -259,15 +259,16 @@ pub(crate) fn delete_backup(
     block_on(slots::delete_slot(core, &QuicDialer, del, opts))
 }
 
-/// Reads the backup's slot from its closest nodes within `wait`.
+/// Reads the backup's slot (that of `owner`) from its closest nodes within
+/// `wait`, every part checked against `owner`'s signature.
 pub(crate) fn read_backup(
     core: &mut Core,
-    slot: [u8; 32],
+    owner: [u8; 32],
     wait: Duration,
     allow_private: bool,
 ) -> Result<SlotLookup, BarkingError> {
     let opts = slot_options(wait, allow_private);
-    block_on(slots::read_slot(core, &QuicDialer, slot, opts))
+    block_on(slots::read_slot(core, &QuicDialer, owner, opts))
 }
 
 pub(crate) fn block_on<F: Future>(f: F) -> Result<F::Output, BarkingError> {

@@ -178,6 +178,19 @@ pub enum Response {
         parts: u16,
         data: Vec<u8>,
         stored_at: u64,
+        /// The owner's signature of the part (`slot::put_signed_bytes`),
+        /// as written: the reader checks it.
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+    },
+    /// Answer to `Request::GetSlot` for a deleted slot (protocol 6): the
+    /// tombstone's seq and the owner's signature of the deletion
+    /// (`slot::delete_signed_bytes`), so that a restore reading it knows
+    /// the backup was erased, and that no node can fake it.
+    SlotDeleted {
+        seq: u64,
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
     },
 }
 
@@ -604,6 +617,26 @@ mod tests {
         .unwrap()[0];
         let report = postcard::to_allocvec(&Response::Info(report_none())).unwrap()[0];
         assert_eq!(report, holdings + 1);
+    }
+
+    #[test]
+    fn slot_answers_round_trip_and_deleted_goes_last() {
+        let slot = Response::Slot {
+            seq: 3,
+            part: 0,
+            parts: 1,
+            data: vec![1, 2],
+            stored_at: 9,
+            sig: [7; 64],
+        };
+        rt(slot.clone());
+        let deleted = Response::SlotDeleted {
+            seq: 4,
+            sig: [8; 64],
+        };
+        rt(deleted.clone());
+        let tag = |r: &Response| postcard::to_allocvec(r).unwrap()[0];
+        assert_eq!(tag(&deleted), tag(&slot) + 1);
     }
 
     fn report_none() -> NodeInfoReport {

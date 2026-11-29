@@ -129,6 +129,40 @@ pub struct SlotPart {
     pub data: Vec<u8>,
     /// When the node stored it, seconds since the Unix epoch.
     pub stored_at: u64,
+    /// The owner's signature of `put_signed_bytes` for this part, as the
+    /// writer sent it: the reader checks it (`part_signed`), so a node
+    /// cannot serve bytes the owner never wrote.
+    pub sig: [u8; 64],
+}
+
+/// What a node answers to `GetSlot` (`Session::get_slot`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlotRead {
+    /// A part of the complete seq it holds.
+    Part(SlotPart),
+    /// The slot was deleted at `seq` (its tombstone): `sig` is the owner's
+    /// signature of `delete_signed_bytes` (`deletion_signed`).
+    Deleted { seq: u64, sig: [u8; 64] },
+    /// Nothing held for this slot, or not this part.
+    NotFound,
+}
+
+/// True if `part`, served for `slot`, was signed by `owner` (whose slot it
+/// is): a reader drops a part that fails it.
+pub fn part_signed(slot: &[u8; 32], owner: &[u8; 32], part: &SlotPart) -> bool {
+    *slot == slot_of(owner)
+        && part_fits(part.part, part.parts, part.data.len())
+        && verify(
+            owner,
+            &put_signed_bytes(slot, part.seq, part.part, part.parts, &part.data),
+            &part.sig,
+        )
+        .is_ok()
+}
+
+/// True if a deletion of `slot` at `seq` was signed by `owner`.
+pub fn deletion_signed(slot: &[u8; 32], owner: &[u8; 32], seq: u64, sig: &[u8; 64]) -> bool {
+    check_delete(slot, owner, seq, sig).is_ok()
 }
 
 /// True if `part` of `parts` and its `len` bytes fit the slot limits.
@@ -250,6 +284,34 @@ mod tests {
             check_put(&signed_put(1, 0, 23, vec![0])),
             Err(ErrorReason::Malformed)
         );
+    }
+
+    /// M6, R57: a reader checks what a node served against the owner it
+    /// expects: every part, and a deletion answer.
+    #[test]
+    fn served_part_and_deletion_are_checked_against_the_owner() {
+        let put = signed_put(7, 1, 3, vec![5; 10]);
+        let part = SlotPart {
+            seq: put.seq,
+            part: put.part,
+            parts: put.parts,
+            data: put.data.clone(),
+            stored_at: 1,
+            sig: put.sig,
+        };
+        assert!(part_signed(&put.slot, &put.owner, &part));
+        let mut forged = part.clone();
+        forged.data[0] ^= 1;
+        assert!(!part_signed(&put.slot, &put.owner, &forged));
+        let mut forged = part.clone();
+        forged.seq += 1;
+        assert!(!part_signed(&put.slot, &put.owner, &forged));
+        // Another owner's slot: refused even with a valid signature.
+        assert!(!part_signed(&slot_of(&[1; 32]), &put.owner, &part));
+        let key = owner_key();
+        let sig = key.sign(&delete_signed_bytes(&put.slot, 9)).to_bytes();
+        assert!(deletion_signed(&put.slot, &put.owner, 9, &sig));
+        assert!(!deletion_signed(&put.slot, &put.owner, 10, &sig));
     }
 
     #[test]

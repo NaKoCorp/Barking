@@ -34,6 +34,7 @@ fn backup_status_on_linked_device_is_read_only() {
             nodes: Vec::new(),
             size_bucket: 0,
             last_error: None,
+            erase: None,
         }
     );
     assert!(matches!(

@@ -20,11 +20,14 @@
 //! accepted (`Pending` or `Complete`) or refused as `StaleSeq` (the node may
 //! already hold my seq) only leads to that check, which tells my seq from a
 //! newer one. A deletion counts on a node that took it or holds nothing
-//! (`NotFound`). A restore keeps, per node, the parts `0..parts` of one seq;
-//! it finds no backup only when at least `MIN_NOT_FOUND` of the
-//! `RESPONSIBLES` closest answered `NotFound` (the farther ones never held
-//! it: nodes do not copy slots, ruling R32) and none of the nodes read
-//! served anything; it is otherwise unreachable.
+//! (`NotFound`). A restore keeps, per node, the parts `0..parts` of one seq,
+//! each checked against the owner's signature (a node serving anything
+//! else counts as failed, Minor 6). A signed deletion above every seq
+//! served means the backup was erased (ruling R57). Otherwise it finds no
+//! backup only when all of the `RESPONSIBLES` closest answered, at least
+//! `MIN_NOT_FOUND` of them `NotFound` (the farther ones never held it:
+//! nodes do not copy slots, ruling R32), and none of the nodes read served
+//! anything (ruling R56); it is otherwise unreachable.
 //!
 //! Neither scores nor the transparency log are touched here (the core logs
 //! the write and the deletion); the view enriched by a bootstrap or a
@@ -42,7 +45,9 @@ use barking_core::core::{SlotCandidate, SlotDelete, SlotWrite};
 use barking_dht::{BootstrapEntry, builtin_bootstrap};
 use barking_packet::MailboxId;
 use barking_proto::client::{ClientError, Session};
-use barking_proto::slot::{PutSlot, SlotPart, pow_mailbox};
+use barking_proto::slot::{
+    PutSlot, SlotPart, SlotRead, deletion_signed, part_signed, pow_mailbox, slot_of,
+};
 use barking_proto::{ErrorReason, NodeId};
 use tokio::time::Instant;
 
@@ -54,8 +59,8 @@ use crate::{CandidateBudget, RESPONSIBLES};
 /// Nodes a restore reads: the closest to the slot, the responsibles first.
 pub const RESTORE_NODES: usize = 10;
 /// `NotFound` answers a restore needs from the slot's `RESPONSIBLES`
-/// closest nodes, with no node serving anything, to conclude there is no
-/// backup.
+/// closest nodes, all of which answered, with no node serving anything,
+/// to conclude there is no backup.
 pub const MIN_NOT_FOUND: usize = 3;
 /// Longest wait for a connection to close once its work is over.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -78,13 +83,13 @@ pub trait Slotter: Connector {
         req: PutSlot,
     ) -> impl Future<Output = Result<Result<(), ErrorReason>, DialError>> + Send;
 
-    /// Reads one part; `None` if the node holds no such slot.
+    /// Reads one part: the part, the slot's signed deletion, or nothing.
     fn get_slot(
         &self,
         conn: &mut Self::Conn,
         slot: [u8; 32],
         part: u16,
-    ) -> impl Future<Output = Result<Option<SlotPart>, DialError>> + Send;
+    ) -> impl Future<Output = Result<SlotRead, DialError>> + Send;
 
     /// Deletes the slot, proof of work included.
     fn delete_slot(
@@ -117,7 +122,7 @@ impl Slotter for QuicDialer {
         conn: &mut Session,
         slot: [u8; 32],
         part: u16,
-    ) -> Result<Option<SlotPart>, DialError> {
+    ) -> Result<SlotRead, DialError> {
         conn.get_slot(slot, part).await.map_err(dial_error)
     }
 
@@ -163,8 +168,9 @@ impl Default for SlotOptions {
 pub enum SlotLookup {
     /// Whole slots served, one candidate per node.
     Found(Vec<SlotCandidate>),
-    /// At least `MIN_NOT_FOUND` nodes hold no such slot, and none served
-    /// any part of it.
+    /// Every one of the `RESPONSIBLES` closest answered, at least
+    /// `MIN_NOT_FOUND` of them hold no such slot, and none served any part
+    /// of it; or the owner's deletion is above everything served (erased).
     NoBackup,
     /// Neither: too few nodes answered.
     Unreachable,
@@ -251,17 +257,21 @@ where
         .collect()
 }
 
-/// Reads `slot` from its `RESTORE_NODES` closest nodes, after a lookup of
-/// its key, and says what they hold (see the module documentation).
+/// Reads the slot of `owner` (`slot_of(owner)`) from its `RESTORE_NODES`
+/// closest nodes, after a lookup of its key, and says what they hold (see
+/// the module documentation). Every part and deletion served is checked
+/// against `owner`'s signature: a node serving one that fails it counts as
+/// failed (Minor 6).
 pub async fn read_slot<D>(
     core: &mut Core,
     dialer: &D,
-    slot: [u8; 32],
+    owner: [u8; 32],
     opts: SlotOptions,
 ) -> SlotLookup
 where
     D: Dialer + Slotter + Sync,
 {
+    let slot = slot_of(&owner);
     let deadline = Instant::now() + opts.deadline;
     let nodes = targets(core, dialer, &slot, RESTORE_NODES, true, &opts, deadline).await;
     // In ranking order: the verdict reads the first `RESPONSIBLES` apart.
@@ -270,9 +280,14 @@ where
             return NodeAnswer::Failed;
         };
         let mut read = Vec::new();
-        let work = tokio::time::timeout_at(deadline, read_node(dialer, &mut conn, slot, &mut read));
+        let work = tokio::time::timeout_at(
+            deadline,
+            read_node(dialer, &mut conn, (slot, owner), &mut read),
+        );
         let answer = match work.await {
-            Ok(Ok(())) => node_answer(Ok(&read)),
+            Ok(Ok(NodeEnd::Read)) => node_answer(Ok(&read)),
+            Ok(Ok(NodeEnd::Deleted(seq))) => NodeAnswer::Deleted(seq),
+            Ok(Ok(NodeEnd::Forged)) => NodeAnswer::Failed,
             // A failed exchange or the deadline: what was read still tells
             // whether the node served something.
             Ok(Err(_)) | Err(_) => node_answer(Err(&read)),
@@ -440,34 +455,55 @@ async fn write_node<D: Slotter>(dialer: &D, conn: &mut D::Conn, write: &SlotWrit
     let mut read = Vec::with_capacity(write.parts.len());
     for (part, ..) in &write.parts {
         match dialer.get_slot(conn, write.slot, *part).await {
-            Ok(Some(p)) => read.push(p),
+            Ok(SlotRead::Part(p)) => read.push(p),
             _ => return false,
         }
     }
     holds_write(write, &read)
 }
 
-/// Reads the parts of `slot` the node holds into `read`: part 0, then the
-/// others it announces. Stops at the first part missing (`Ok`, `read`
-/// short) or failed exchange (`Err`).
+/// How a node's read of my slot ended (`read_node`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeEnd {
+    /// The parts it holds are in the read (none: it holds nothing).
+    Read,
+    /// It holds the slot's deletion at this seq, signed by the owner.
+    Deleted(u64),
+    /// It served a part or a deletion the owner did not sign.
+    Forged,
+}
+
+/// Reads the parts of `slot` (of `owner`) the node holds into `read`: part
+/// 0, then the others it announces, each checked against the owner's
+/// signature. Stops at the first part missing (`Read`, `read` short), at a
+/// signed deletion (`Deleted`), at anything the owner did not sign
+/// (`Forged`), or at a failed exchange (`Err`).
 async fn read_node<D: Slotter>(
     dialer: &D,
     conn: &mut D::Conn,
-    slot: [u8; 32],
+    (slot, owner): ([u8; 32], [u8; 32]),
     read: &mut Vec<SlotPart>,
-) -> Result<(), DialError> {
-    let Some(first) = dialer.get_slot(conn, slot, 0).await? else {
-        return Ok(());
-    };
-    let parts = first.parts;
-    read.push(first);
-    for part in 1..parts {
+) -> Result<NodeEnd, DialError> {
+    let mut parts = 1;
+    let mut part = 0;
+    while part < parts {
         match dialer.get_slot(conn, slot, part).await? {
-            Some(p) => read.push(p),
-            None => return Ok(()),
+            SlotRead::Part(p) if part_signed(&slot, &owner, &p) => {
+                if part == 0 {
+                    parts = p.parts;
+                }
+                read.push(p);
+            }
+            SlotRead::Part(_) => return Ok(NodeEnd::Forged),
+            SlotRead::Deleted { seq, sig } if deletion_signed(&slot, &owner, seq, &sig) => {
+                return Ok(NodeEnd::Deleted(seq));
+            }
+            SlotRead::Deleted { .. } => return Ok(NodeEnd::Forged),
+            SlotRead::NotFound => return Ok(NodeEnd::Read),
         }
+        part += 1;
     }
-    Ok(())
+    Ok(NodeEnd::Read)
 }
 
 /// After this answer to a part of my write, the write goes on: accepted,
@@ -502,11 +538,16 @@ enum NodeAnswer {
     /// Every part `0..parts` of one seq.
     Candidate(SlotCandidate),
     /// Some part of the slot, but not a whole seq (a part missing, mixed
-    /// seqs or chunkings, or the node failed after part 0).
-    Served,
+    /// seqs or chunkings, or the node failed after part 0): the highest
+    /// seq among them.
+    Served(u64),
     /// The node holds no such slot.
     NotFound,
-    /// Not reached, or failed before any part.
+    /// The node holds the slot's deletion at this seq, signed by the
+    /// owner (its tombstone, ruling R57).
+    Deleted(u64),
+    /// Not reached, failed before any part, or served something the owner
+    /// did not sign.
     Failed,
 }
 
@@ -537,30 +578,53 @@ fn node_answer(read: Result<&[SlotPart], &[SlotPart]>) -> NodeAnswer {
             parts: parts.iter().map(|p| p.data.clone()).collect(),
         })
     } else {
-        NodeAnswer::Served
+        NodeAnswer::Served(parts.iter().map(|p| p.seq).max().unwrap_or(0))
     }
 }
 
 /// The restore's verdict from every node's answer, in ranking order.
-/// Nodes do not copy slots to each other, so only the `RESPONSIBLES`
-/// closest ever held it: a `NotFound` counts towards `NoBackup` only from
-/// them (ruling R32). The farther ones may still hold a whole slot (a
-/// writer whose view ranked them closer), so any node's candidate counts,
-/// and any node serving part of it blocks `NoBackup`.
+///
+/// A deletion signed by the owner (a tombstone) at or above every seq any
+/// node served is an erase: no backup (ruling R57), even with nodes that
+/// failed or still hold the older backup. A candidate above it (the backup
+/// turned on again since) is found; a newer seq served only in part is
+/// unreachable.
+///
+/// Otherwise nodes do not copy slots to each other, so only the
+/// `RESPONSIBLES` closest ever held it: no backup takes every one of them
+/// answering (none failed, timed out or forged, and at least that many
+/// read), at least `MIN_NOT_FOUND` of them `NotFound`, and no node serving
+/// anything (rulings R32, R56); any node's candidate counts (a writer
+/// whose view ranked a farther node closer); anything else is unreachable.
 fn verdict(answers: Vec<NodeAnswer>) -> SlotLookup {
     let mut candidates = Vec::new();
-    let (mut not_found, mut served) = (0usize, 0usize);
+    let (mut not_found, mut close_failed, mut served) = (0usize, 0usize, None::<u64>);
+    let mut deleted = None::<u64>;
+    let close = answers.len().min(RESPONSIBLES);
     for (rank, answer) in answers.into_iter().enumerate() {
         match answer {
             NodeAnswer::Candidate(c) => candidates.push(c),
-            NodeAnswer::Served => served += 1,
+            NodeAnswer::Served(seq) => served = served.max(Some(seq)),
+            NodeAnswer::Deleted(seq) => deleted = deleted.max(Some(seq)),
             NodeAnswer::NotFound if rank < RESPONSIBLES => not_found += 1,
+            NodeAnswer::Failed if rank < RESPONSIBLES => close_failed += 1,
             NodeAnswer::NotFound | NodeAnswer::Failed => {}
         }
     }
+    if let Some(erased) = deleted {
+        candidates.retain(|c| c.seq > erased);
+        return if !candidates.is_empty() {
+            SlotLookup::Found(candidates)
+        } else if served.is_some_and(|seq| seq > erased) {
+            SlotLookup::Unreachable
+        } else {
+            SlotLookup::NoBackup
+        };
+    }
+    let all_close_answered = close == RESPONSIBLES && close_failed == 0;
     if !candidates.is_empty() {
         SlotLookup::Found(candidates)
-    } else if not_found >= MIN_NOT_FOUND && served == 0 {
+    } else if all_close_answered && not_found >= MIN_NOT_FOUND && served.is_none() {
         SlotLookup::NoBackup
     } else {
         SlotLookup::Unreachable

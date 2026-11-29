@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use barking_core::core::{BackupError as CoreBackupError, BackupStatus as CoreBackupStatus};
+use barking_core::core::{
+    BackupError as CoreBackupError, BackupStatus as CoreBackupStatus, EraseProgress,
+};
 use barking_core::core::{NO_READABLE_BACKUP, RestoreLookup};
 use barking_core::identity::DeviceId;
 use barking_core::{Core, CoreError};
@@ -31,6 +33,30 @@ pub struct BackupStatus {
     /// Size of the last block, in bytes (0: none).
     pub size_bucket: u32,
     pub last_error: Option<BackupError>,
+    /// An erase that has not reached every node of the last write yet
+    /// (ruling R57), kept across launches; `None` otherwise.
+    pub erase: Option<EraseSummary>,
+}
+
+/// How far an erase got (`erase_backup`, ruling R57).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EraseSummary {
+    /// Nodes of the last write that took a deletion so far.
+    pub reached: u32,
+    /// Nodes of the last write.
+    pub expected: u32,
+    /// Every one of them took it: the backup is gone from the network.
+    pub done: bool,
+}
+
+impl From<EraseProgress> for EraseSummary {
+    fn from(p: EraseProgress) -> Self {
+        EraseSummary {
+            reached: p.reached,
+            expected: p.expected,
+            done: p.done,
+        }
+    }
 }
 
 /// Why the last write did not reach every node.
@@ -64,6 +90,7 @@ impl From<CoreBackupStatus> for BackupStatus {
             nodes: s.nodes,
             size_bucket: s.size_bucket,
             last_error: s.last_error.map(BackupError::from),
+            erase: s.erase.map(EraseSummary::from),
         }
     }
 }
@@ -264,25 +291,29 @@ impl Device {
         })
     }
 
-    /// Turns the contacts backup off and erases it from its 5 nodes, within
-    /// `deadline_ms` (spec §8.4); returns how many nodes took the deletion
-    /// or held nothing. The backup is off even when none did: then
-    /// `Network`, and calling it again sends a new deletion. Without the
-    /// root: `NotAdmin`. Restored and the backup not read yet:
-    /// `RestorePending`. The app asks for Face ID first.
-    pub fn erase_backup(&self, deadline_ms: u64) -> Result<u32, BarkingError> {
+    /// Turns the contacts backup off and erases it from its nodes, within
+    /// `deadline_ms` (spec §8.4); returns how far the erase got: it is done
+    /// only once every node of the last write took a deletion (ruling
+    /// R57). Not done: calling it again sends a new deletion, and the nodes
+    /// it reaches add up (`backup_status().erase` keeps the count across
+    /// launches). The backup is off even when no node took it: then
+    /// `Network`. Without the root: `NotAdmin`. Restored and the backup not
+    /// read yet: `RestorePending`. The app asks for Face ID first.
+    pub fn erase_backup(&self, deadline_ms: u64) -> Result<EraseSummary, BarkingError> {
         guard(|| {
             let allow_private = self.allow_private();
             self.with_core_sync(|core| {
                 let del = core.erase_backup(now(), &mut rand::rng())?;
                 let wait = Duration::from_millis(deadline_ms);
                 let nodes = delete_backup(core, &del, wait, allow_private)?;
-                if nodes.is_empty() {
+                let reached = !nodes.is_empty();
+                let progress = core.record_erase(nodes)?;
+                if !reached {
                     return Err(BarkingError::Network {
                         detail: "no node took the deletion".into(),
                     });
                 }
-                Ok(u32::try_from(nodes.len()).unwrap_or(u32::MAX))
+                Ok(progress.into())
             })
         })
     }
@@ -298,7 +329,7 @@ impl Device {
         guard(|| {
             let allow_private = self.allow_private();
             self.with_core_sync(|core| {
-                let slot = core.backup_slot().ok_or(BarkingError::NotAdmin)?;
+                let owner = core.backup_owner().ok_or(BarkingError::NotAdmin)?;
                 // `restore_from_backup` itself does not check the guard: a
                 // restore replayed after success would add the contacts
                 // again and queue their invitations twice.
@@ -306,7 +337,7 @@ impl Device {
                     return Err(BarkingError::NotFound);
                 }
                 let wait = Duration::from_millis(deadline_ms);
-                let lookup = read_backup(core, slot, wait, allow_private)?;
+                let lookup = read_backup(core, owner, wait, allow_private)?;
                 let (t, rng) = (now(), &mut rand::rng());
                 match lookup {
                     SlotLookup::Found(candidates) => {

@@ -1877,6 +1877,14 @@ fn slot_delete(key: &SigningKey, seq: u64, bits: u8) -> ([u8; 32], [u8; 32], [u8
     (s, owner, key.sign(&signed).to_bytes(), pow)
 }
 
+/// The part a `GetSlot` served, if it served one.
+fn served(r: barking_proto::SlotRead) -> Option<barking_proto::SlotPart> {
+    match r {
+        barking_proto::SlotRead::Part(p) => Some(p),
+        _ => None,
+    }
+}
+
 fn refused(r: barking_proto::client::Result<()>) -> ErrorReason {
     match r {
         Err(ClientError::Refused(reason)) => reason,
@@ -1895,16 +1903,22 @@ async fn slot_put_get_delete_roundtrip() {
     let slot = p0.slot;
     s.put_slot(p0).await.unwrap();
     // Incomplete: not served.
-    assert_eq!(s.get_slot(slot, 0).await.unwrap(), None);
+    assert_eq!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::NotFound
+    );
     s.put_slot(slot_put(&key, 1, 1, 2, vec![8; 10], TEST_BITS))
         .await
         .unwrap();
-    let got = s.get_slot(slot, 0).await.unwrap().unwrap();
+    let got = served(s.get_slot(slot, 0).await.unwrap()).unwrap();
     assert_eq!((got.seq, got.part, got.parts), (1, 0, 2));
     assert_eq!(got.data, full);
     assert!(got.stored_at.abs_diff(now()) < 60);
+    // Served with the owner's signature, which the reader checks (M6).
+    let owner = key.verifying_key().to_bytes();
+    assert!(barking_proto::slot::part_signed(&slot, &owner, &got));
     assert_eq!(
-        s.get_slot(slot, 1).await.unwrap().unwrap().data,
+        served(s.get_slot(slot, 1).await.unwrap()).unwrap().data,
         vec![8; 10]
     );
     // A retry of the complete seq is stale.
@@ -1917,7 +1931,16 @@ async fn slot_put_get_delete_roundtrip() {
     );
     let (slot, owner, sig, pow) = slot_delete(&key, 1, TEST_BITS);
     s.delete_slot(slot, owner, 1, sig, pow).await.unwrap();
-    assert_eq!(s.get_slot(slot, 0).await.unwrap(), None);
+    // The tombstone is served as the signed deletion (R57).
+    match s.get_slot(slot, 0).await.unwrap() {
+        barking_proto::SlotRead::Deleted { seq, sig } => {
+            assert_eq!(seq, 1);
+            assert!(barking_proto::slot::deletion_signed(
+                &slot, &owner, seq, &sig
+            ));
+        }
+        other => panic!("expected the deletion, got {other:?}"),
+    }
     // Nothing left to delete under an unknown slot.
     let (slot, owner, sig, pow) = slot_delete(&SigningKey::from_bytes(&[44; 32]), 1, TEST_BITS);
     assert_eq!(
@@ -1960,7 +1983,7 @@ async fn delete_requires_owner_signature() {
         refused(s.delete_slot(slot, owner, 2, sig, pow).await),
         ErrorReason::StaleSeq
     );
-    assert!(s.get_slot(slot, 0).await.unwrap().is_some());
+    assert!(served(s.get_slot(slot, 0).await.unwrap()).is_some());
     node.stop().await;
 }
 
@@ -1983,12 +2006,15 @@ async fn deleted_slot_refuses_replayed_put() {
         ),
         ErrorReason::StaleSeq
     );
-    assert_eq!(s.get_slot(slot, 0).await.unwrap(), None);
+    assert!(matches!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::Deleted { seq: 5, .. }
+    ));
     // The owner can write again with a newer seq.
     s.put_slot(slot_put(&key, 6, 0, 1, vec![1; 3], TEST_BITS))
         .await
         .unwrap();
-    assert_eq!(s.get_slot(slot, 0).await.unwrap().unwrap().seq, 6);
+    assert_eq!(served(s.get_slot(slot, 0).await.unwrap()).unwrap().seq, 6);
     node.stop().await;
 }
 
@@ -2019,7 +2045,7 @@ async fn slot_requests_require_proof_of_work() {
         refused(s.delete_slot(slot, owner, 1, sig, put.pow).await),
         ErrorReason::PowTooWeak
     );
-    assert!(s.get_slot(slot, 0).await.unwrap().is_some());
+    assert!(served(s.get_slot(slot, 0).await.unwrap()).is_some());
     node.stop().await;
 }
 
@@ -2104,12 +2130,14 @@ async fn slot_proof_rises_with_slot_fill() {
     // The session learns the difficulty from the node, as for a deposit.
     s.put_slot_proved(put).await.unwrap();
     assert!(
-        s.get_slot(
-            barking_proto::slot::slot_of(&key.verifying_key().to_bytes()),
-            0
+        served(
+            s.get_slot(
+                barking_proto::slot::slot_of(&key.verifying_key().to_bytes()),
+                0
+            )
+            .await
+            .unwrap()
         )
-        .await
-        .unwrap()
         .is_some()
     );
     // Deletes pay the same surcharge.
@@ -2126,6 +2154,9 @@ async fn slot_proof_rises_with_slot_fill() {
         ErrorReason::PowTooWeak
     );
     s.delete_slot_proved(slot, owner, 1, sig).await.unwrap();
-    assert_eq!(s.get_slot(slot, 0).await.unwrap(), None);
+    assert!(matches!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::Deleted { seq: 1, .. }
+    ));
     node.stop().await;
 }

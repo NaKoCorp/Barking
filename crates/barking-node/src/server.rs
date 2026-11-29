@@ -94,7 +94,7 @@ use crate::info::{InfoState, info_loop};
 use crate::limits::{ConnectionSlot, GroupDbJob, LimitConfig, Limiter, SlotLimits};
 use crate::origin::{HickoryLookup, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
-use crate::store::{MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS};
+use crate::store::{MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS, SlotReadRow};
 use crate::wake::sender::{QuicWakeTransport, WakeSender};
 use crate::wake::{self, WakeConfig};
 use crate::writer::{MAX_BATCH, Writer};
@@ -1770,16 +1770,23 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             }
         }
         Request::GetSlot { slot, part } => match shared
-            .with_reader(Some(group), move |s| s.slot_part(&slot, part))
+            .with_reader(Some(group), move |s| s.slot_read(&slot, part))
             .await
         {
-            Stored::Done(Some((seq, parts, data, stored_at))) => Stored::Done(Response::Slot {
-                seq,
-                part,
-                parts,
-                data,
-                stored_at,
-            }),
+            Stored::Done(Some(SlotReadRow::Part((seq, parts, data, stored_at), sig))) => {
+                Stored::Done(Response::Slot {
+                    seq,
+                    part,
+                    parts,
+                    data,
+                    stored_at,
+                    sig,
+                })
+            }
+            // The tombstone: the reader learns the slot was erased (R57).
+            Stored::Done(Some(SlotReadRow::Deleted(seq, sig))) => {
+                Stored::Done(Response::SlotDeleted { seq, sig })
+            }
             Stored::Done(None) => Stored::Done(Response::Error(ErrorReason::NotFound)),
             Stored::Busy => Stored::Busy,
             Stored::Failed => Stored::Failed,
@@ -1800,7 +1807,7 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             match shared
                 .with_store(false, Some(group), move |s, _| {
                     let proof = (base, &content, pow);
-                    delete_slot(s, &limits, proof, &slot, &owner, seq, unix_now())
+                    delete_slot(s, &limits, proof, (&slot, &owner, seq, &sig), unix_now())
                 })
                 .await
             {
@@ -1904,7 +1911,7 @@ fn put_slot(
         return Ok(Err(ErrorReason::NodeFull));
     }
     let outcome = s.put_slot_part(
-        &req.slot, &req.owner, req.seq, req.part, req.parts, &req.data, now,
+        &req.slot, &req.owner, req.seq, req.part, req.parts, &req.data, &req.sig, now,
     )?;
     Ok(match outcome {
         PutOutcome::Stale => Err(ErrorReason::StaleSeq),
@@ -1919,11 +1926,10 @@ fn delete_slot(
     s: &mut NodeStore,
     limits: &SlotLimits,
     proof: (u8, &[u8; 32], u64),
-    slot: &[u8; 32],
-    owner: &[u8; 32],
-    seq: u64,
+    deletion: (&[u8; 32], &[u8; 32], u64, &[u8; 64]),
     now: u64,
 ) -> Result<core::result::Result<(), ErrorReason>> {
+    let (slot, owner, seq, sig) = deletion;
     if s.slot_seq(slot)?.is_some_and(|q| seq < q) {
         return Ok(Err(ErrorReason::StaleSeq));
     }
@@ -1931,7 +1937,7 @@ fn delete_slot(
     if !slot_proof_ok(s, limits, base, slot, content, nonce)? {
         return Ok(Err(ErrorReason::PowTooWeak));
     }
-    Ok(if s.delete_slot(slot, owner, seq, now)? {
+    Ok(if s.delete_slot(slot, owner, seq, sig, now)? {
         Ok(())
     } else {
         Err(ErrorReason::NotFound)

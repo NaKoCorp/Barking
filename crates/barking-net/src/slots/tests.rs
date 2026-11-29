@@ -11,22 +11,49 @@ use crate::test_support::{addr, id_of, record, record_at, subject};
 
 const NOW: u64 = 1_800_000_000;
 
+/// The backup owner's signing key of these tests.
+fn owner_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[4; 32])
+}
+
+fn owner() -> [u8; 32] {
+    owner_key().verifying_key().to_bytes()
+}
+
+/// The slot of `owner()`.
+fn slot() -> [u8; 32] {
+    slot_of(&owner())
+}
+
+fn sign(bytes: &[u8]) -> [u8; 64] {
+    use ed25519_dalek::Signer;
+    owner_key().sign(bytes).to_bytes()
+}
+
 fn write(parts: &[&[u8]]) -> SlotWrite {
     let count = u16::try_from(parts.len()).unwrap();
+    let slot = slot();
     SlotWrite {
-        slot: [3; 32],
-        owner: [4; 32],
+        slot,
+        owner: owner(),
         seq: 77,
         parts: parts
             .iter()
             .enumerate()
-            .map(|(i, d)| (u16::try_from(i).unwrap(), count, d.to_vec(), [5; 64]))
+            .map(|(i, d)| {
+                let i = u16::try_from(i).unwrap();
+                let sig = sign(&barking_proto::slot::put_signed_bytes(
+                    &slot, 77, i, count, d,
+                ));
+                (i, count, d.to_vec(), sig)
+            })
             .collect(),
         size_bucket: 16 * 1024,
         generation: 1,
     }
 }
 
+/// A part of `slot()` as a node serves it, signed by the owner.
 fn part(seq: u64, part: u16, parts: u16, data: &[u8]) -> SlotPart {
     SlotPart {
         seq,
@@ -34,6 +61,23 @@ fn part(seq: u64, part: u16, parts: u16, data: &[u8]) -> SlotPart {
         parts,
         data: data.to_vec(),
         stored_at: NOW,
+        sig: sign(&barking_proto::slot::put_signed_bytes(
+            &slot(),
+            seq,
+            part,
+            parts,
+            data,
+        )),
+    }
+}
+
+/// The owner's deletion of `slot()` at `seq`.
+fn deletion(seq: u64) -> SlotDelete {
+    SlotDelete {
+        slot: slot(),
+        owner: owner(),
+        seq,
+        sig: sign(&barking_proto::slot::delete_signed_bytes(&slot(), seq)),
     }
 }
 
@@ -134,47 +178,58 @@ fn a_node_answer_is_a_candidate_only_whole_and_of_one_seq() {
     );
     // Mixed seqs, a part short, a part count that changes: served, no candidate.
     let mixed = [part(9, 0, 2, b"a"), part(8, 1, 2, b"b")];
-    assert_eq!(node_answer(Ok(&mixed)), NodeAnswer::Served);
-    assert_eq!(node_answer(Ok(&whole[..1])), NodeAnswer::Served);
+    assert_eq!(node_answer(Ok(&mixed)), NodeAnswer::Served(9));
+    assert_eq!(node_answer(Ok(&whole[..1])), NodeAnswer::Served(9));
     let recount = [part(9, 0, 2, b"a"), part(9, 1, 3, b"b")];
-    assert_eq!(node_answer(Ok(&recount)), NodeAnswer::Served);
+    assert_eq!(node_answer(Ok(&recount)), NodeAnswer::Served(9));
     // Nothing held.
     assert_eq!(node_answer(Ok(&[])), NodeAnswer::NotFound);
     // Part 0 read, then the node failed: it served something.
-    assert_eq!(node_answer(Err(&whole[..1])), NodeAnswer::Served);
+    assert_eq!(node_answer(Err(&whole[..1])), NodeAnswer::Served(9));
     // Failed before any part.
     assert_eq!(node_answer(Err(&[])), NodeAnswer::Failed);
 }
 
-/// The restore's verdict (spec §8.5, rulings R20, R25): a whole slot from
-/// any node is found; no backup takes at least 3 real `NotFound` answers
-/// and no node serving anything; anything else is unreachable, and the
-/// caller writes nothing.
+/// The restore's verdict (spec §8.5, rulings R20, R25, R56): a whole slot
+/// from any node is found; no backup takes every one of the 5 closest
+/// answering, at least 3 of them `NotFound`, and no node serving anything;
+/// anything else is unreachable, and the caller writes nothing.
 #[test]
-fn restore_verdict_needs_three_not_found_and_nothing_served() {
-    let candidate = || {
+fn restore_verdict_needs_the_five_closest_and_three_not_found() {
+    let candidate = |seq| {
         NodeAnswer::Candidate(SlotCandidate {
-            seq: 1,
+            seq,
             parts: vec![vec![1]],
         })
     };
     use NodeAnswer::{Failed, NotFound, Served};
-    let found = verdict(vec![NotFound, NotFound, NotFound, candidate(), Failed]);
+    let found = verdict(vec![NotFound, NotFound, NotFound, candidate(1), Failed]);
     assert!(
         matches!(&found, SlotLookup::Found(c) if c.len() == 1),
         "{found:?}"
     );
     assert_eq!(
-        verdict(vec![NotFound, NotFound, NotFound, Failed]),
+        verdict(vec![NotFound, NotFound, NotFound, NotFound, NotFound]),
         SlotLookup::NoBackup
     );
-    assert_eq!(verdict(vec![NotFound, NotFound]), SlotLookup::Unreachable);
+    let mut five = vec![NotFound, NotFound, NotFound, Served(1), NotFound];
+    assert_eq!(verdict(five.clone()), SlotLookup::Unreachable);
+    five[3] = NotFound;
+    five.extend(vec![Failed; 5]);
+    assert_eq!(verdict(five), SlotLookup::NoBackup);
+    // R56: one of the 5 closest failed or timed out: it may hold the
+    // backup, so never no backup.
     assert_eq!(
-        verdict(vec![NotFound, NotFound, Failed, Failed]),
+        verdict(vec![NotFound, NotFound, NotFound, Failed]),
         SlotLookup::Unreachable
     );
     assert_eq!(
-        verdict(vec![NotFound, NotFound, NotFound, Served]),
+        verdict(vec![NotFound, NotFound, NotFound, NotFound, Failed]),
+        SlotLookup::Unreachable
+    );
+    // Fewer than 5 nodes read: the 5 closest did not all answer.
+    assert_eq!(
+        verdict(vec![NotFound, NotFound, NotFound]),
         SlotLookup::Unreachable
     );
     assert_eq!(verdict(Vec::new()), SlotLookup::Unreachable);
@@ -183,19 +238,60 @@ fn restore_verdict_needs_three_not_found_and_nothing_served() {
     let mut far = vec![Failed; 5];
     far.extend(vec![NotFound; 5]);
     assert_eq!(verdict(far), SlotLookup::Unreachable);
-    // 2 `NotFound` among the 5 closest, 5 more farther: still too few.
-    let mut two = vec![NotFound, Failed, NotFound, Failed, Failed];
-    two.extend(vec![NotFound; 5]);
-    assert_eq!(verdict(two), SlotLookup::Unreachable);
-    // 3 among the 5 closest: no backup.
+    // 3 `NotFound` among the 5 closest, 2 failed: unreachable (R56; this
+    // gave no backup before).
     let mut three = vec![Failed, NotFound, NotFound, Failed, NotFound];
     three.extend(vec![Failed; 5]);
-    assert_eq!(verdict(three), SlotLookup::NoBackup);
+    assert_eq!(verdict(three), SlotLookup::Unreachable);
     // Every whole slot is a candidate: the core opens the highest seq.
-    let two = verdict(vec![candidate(), Served, candidate()]);
+    let two = verdict(vec![candidate(1), Served(1), candidate(1)]);
     assert!(
         matches!(&two, SlotLookup::Found(c) if c.len() == 2),
         "{two:?}"
+    );
+}
+
+/// R57: a signed deletion at or above every seq served is an erase: no
+/// backup, even with nodes failing or holding the older backup. A newer
+/// write (turned on again after the erase) is found.
+#[test]
+fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
+    let candidate = |seq| {
+        NodeAnswer::Candidate(SlotCandidate {
+            seq,
+            parts: vec![vec![1]],
+        })
+    };
+    use NodeAnswer::{Deleted, Failed, NotFound, Served};
+    // Erased on 3 of 5, 2 unreached still hold the old backup.
+    assert_eq!(
+        verdict(vec![
+            Deleted(9),
+            candidate(5),
+            Deleted(9),
+            candidate(5),
+            Deleted(9)
+        ]),
+        SlotLookup::NoBackup
+    );
+    assert_eq!(verdict(vec![Failed, Deleted(9)]), SlotLookup::NoBackup);
+    assert_eq!(
+        verdict(vec![Deleted(9), Served(9), NotFound]),
+        SlotLookup::NoBackup
+    );
+    // Written again after the erase: only the newer candidates count.
+    let after = verdict(vec![Deleted(9), candidate(12), candidate(5), Failed]);
+    assert_eq!(
+        after,
+        SlotLookup::Found(vec![SlotCandidate {
+            seq: 12,
+            parts: vec![vec![1]],
+        }])
+    );
+    // A newer seq served in part only: not an erase, not found either.
+    assert_eq!(
+        verdict(vec![Deleted(9), Served(12), NotFound, NotFound, NotFound]),
+        SlotLookup::Unreachable
     );
 }
 
@@ -203,10 +299,36 @@ fn restore_verdict_needs_three_not_found_and_nothing_served() {
 
 /// What one test node holds of the slot: the last whole seq, and the seq
 /// being written.
+/// A part's bytes and the owner's signature of it.
+type Signed = (Vec<u8>, [u8; 64]);
+
 #[derive(Clone, Debug, Default)]
 struct Held {
-    complete: Option<(u64, Vec<Vec<u8>>)>,
-    pending: Option<(u64, Vec<Option<Vec<u8>>>)>,
+    complete: Option<(u64, Vec<Signed>)>,
+    pending: Option<(u64, Vec<Option<Signed>>)>,
+    /// The tombstone of the last deletion: its seq and signature.
+    deleted: Option<(u64, [u8; 64])>,
+}
+
+impl Held {
+    /// The whole seq `seq` with `parts`, signed by the owner.
+    fn whole(seq: u64, parts: &[&[u8]]) -> Held {
+        let count = u16::try_from(parts.len()).unwrap();
+        Held {
+            complete: Some((
+                seq,
+                parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| {
+                        let p = part(seq, u16::try_from(i).unwrap(), count, d);
+                        (p.data, p.sig)
+                    })
+                    .collect(),
+            )),
+            ..Held::default()
+        }
+    }
 }
 
 /// Test nodes that keep slots as a node does, as far as these calls go.
@@ -219,6 +341,8 @@ struct SlotNet {
     full: HashSet<NodeId>,
     /// Nodes whose read fails after part 0.
     cut_after_first: HashSet<NodeId>,
+    /// Nodes that serve altered bytes under the owner's signature.
+    forged: HashSet<NodeId>,
     held: Mutex<HashMap<NodeId, Held>>,
 }
 
@@ -292,11 +416,12 @@ impl Slotter for SlotNet {
         }
         let mut all = self.held.lock().unwrap();
         let held = all.entry(*conn).or_default();
-        if held
+        let stored = held
             .complete
             .as_ref()
-            .is_some_and(|(seq, _)| req.seq <= *seq)
-        {
+            .map(|(seq, _)| *seq)
+            .max(held.deleted.map(|(seq, _)| seq));
+        if stored.is_some_and(|seq| req.seq <= seq) {
             return Ok(Err(ErrorReason::StaleSeq));
         }
         if held.pending.as_ref().is_none_or(|(seq, _)| *seq < req.seq) {
@@ -308,11 +433,12 @@ impl Slotter for SlotNet {
         if *seq != req.seq {
             return Ok(Err(ErrorReason::StaleSeq));
         }
-        parts[usize::from(req.part)] = Some(req.data);
+        parts[usize::from(req.part)] = Some((req.data, req.sig));
         if parts.iter().all(Option::is_some) {
             let whole = parts.iter().flatten().cloned().collect();
             held.complete = Some((*seq, whole));
             held.pending = None;
+            held.deleted = None;
         }
         Ok(Ok(()))
     }
@@ -322,21 +448,37 @@ impl Slotter for SlotNet {
         conn: &mut NodeId,
         _slot: [u8; 32],
         part: u16,
-    ) -> Result<Option<SlotPart>, DialError> {
+    ) -> Result<SlotRead, DialError> {
         if part > 0 && self.cut_after_first.contains(conn) {
             return Err(DialError::Unreachable);
         }
         let all = self.held.lock().unwrap();
-        let Some((seq, parts)) = all.get(conn).and_then(|h| h.complete.clone()) else {
-            return Ok(None);
+        let Some(held) = all.get(conn) else {
+            return Ok(SlotRead::NotFound);
         };
-        Ok(parts.get(usize::from(part)).map(|data| SlotPart {
-            seq,
-            part,
-            parts: u16::try_from(parts.len()).unwrap(),
-            data: data.clone(),
-            stored_at: NOW,
-        }))
+        if let Some((seq, sig)) = held.deleted {
+            return Ok(SlotRead::Deleted { seq, sig });
+        }
+        let Some((seq, parts)) = held.complete.clone() else {
+            return Ok(SlotRead::NotFound);
+        };
+        let forged = self.forged.contains(conn);
+        Ok(parts
+            .get(usize::from(part))
+            .map_or(SlotRead::NotFound, |(data, sig)| {
+                let mut data = data.clone();
+                if forged {
+                    data[0] ^= 1;
+                }
+                SlotRead::Part(SlotPart {
+                    seq,
+                    part,
+                    parts: u16::try_from(parts.len()).unwrap(),
+                    data,
+                    stored_at: NOW,
+                    sig: *sig,
+                })
+            }))
     }
 
     async fn delete_slot(
@@ -355,7 +497,10 @@ impl Slotter for SlotNet {
         {
             return Ok(Err(ErrorReason::StaleSeq));
         }
-        *held = Held::default();
+        *held = Held {
+            deleted: Some((del.seq, del.sig)),
+            ..Held::default()
+        };
         Ok(Ok(()))
     }
 }
@@ -409,7 +554,7 @@ async fn write_reaches_the_responsibles_and_reads_back() {
             .count(),
         5
     );
-    let found = read_slot(&mut core, &net, w.slot, opts()).await;
+    let found = read_slot(&mut core, &net, owner(), opts()).await;
     let SlotLookup::Found(candidates) = found else {
         panic!("{found:?}");
     };
@@ -431,13 +576,10 @@ async fn write_counts_only_the_nodes_holding_my_seq() {
     let r = responsibles_of(&mut core, &w.slot);
     net.down.insert(r[0]);
     net.full.insert(r[1]);
-    net.held.lock().unwrap().insert(
-        r[2],
-        Held {
-            complete: Some((80, vec![b"newer".to_vec()])),
-            pending: None,
-        },
-    );
+    net.held
+        .lock()
+        .unwrap()
+        .insert(r[2], Held::whole(80, &[b"newer"]));
     let held = write_slot(&mut core, &net, &w, opts()).await;
     assert_eq!(held, vec![short_id(&r[3]), short_id(&r[4])]);
     // A second try of the same write: the nodes that hold it answer
@@ -462,34 +604,96 @@ async fn write_counts_only_the_nodes_holding_my_seq() {
 async fn restore_tells_no_backup_from_unreachable() {
     let mut net = SlotNet::new();
     let (_dir, mut core) = core_with_view(&net);
-    let slot = [3; 32];
+    let slot = slot();
     assert_eq!(
-        read_slot(&mut core, &net, slot, opts()).await,
+        read_slot(&mut core, &net, owner(), opts()).await,
         SlotLookup::NoBackup
     );
-    let w = write(&[b"one", b"two"]);
     let r = responsibles_of(&mut core, &slot);
     // One node holds the slot, but fails after part 0.
-    {
-        let mut all = net.held.lock().unwrap();
-        all.insert(
-            r[0],
-            Held {
-                complete: Some((w.seq, vec![b"one".to_vec(), b"two".to_vec()])),
-                pending: None,
-            },
-        );
-    }
+    net.held
+        .lock()
+        .unwrap()
+        .insert(r[0], Held::whole(77, &[b"one", b"two"]));
     net.cut_after_first.insert(r[0]);
     assert_eq!(
-        read_slot(&mut core, &net, slot, opts()).await,
+        read_slot(&mut core, &net, owner(), opts()).await,
         SlotLookup::Unreachable
     );
     net.down = net.records.keys().copied().collect();
     assert_eq!(
-        read_slot(&mut core, &net, slot, opts()).await,
+        read_slot(&mut core, &net, owner(), opts()).await,
         SlotLookup::Unreachable
     );
+}
+
+/// R56: a holder among the 5 closest timing out, the others answering
+/// `NotFound`: unreachable, never no backup.
+#[tokio::test]
+async fn restore_with_one_close_node_down_is_unreachable() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    let r = responsibles_of(&mut core, &slot());
+    net.held
+        .lock()
+        .unwrap()
+        .insert(r[4], Held::whole(77, &[b"one"]));
+    net.down.insert(r[4]);
+    assert_eq!(
+        read_slot(&mut core, &net, owner(), opts()).await,
+        SlotLookup::Unreachable
+    );
+}
+
+/// Minor 6: a node serving bytes the owner did not sign is dropped, as if
+/// it had failed: its candidate never reaches the core.
+#[tokio::test]
+async fn restore_drops_a_forged_candidate() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    let w = write(&[b"one"]);
+    let r = responsibles_of(&mut core, &w.slot);
+    assert_eq!(write_slot(&mut core, &net, &w, opts()).await.len(), 5);
+    net.forged.insert(r[0]);
+    let SlotLookup::Found(candidates) = read_slot(&mut core, &net, owner(), opts()).await else {
+        panic!("the 4 honest holders are found");
+    };
+    assert_eq!(candidates.len(), 4);
+    assert!(candidates.iter().all(|c| c.parts == [b"one".to_vec()]));
+    // Alone, with the others answering nothing: unreachable, not found.
+    net.held.lock().unwrap().retain(|id, _| *id == r[0]);
+    assert_eq!(
+        read_slot(&mut core, &net, owner(), opts()).await,
+        SlotLookup::Unreachable
+    );
+}
+
+/// R57: an erase that reached 3 of the 5 holders: the 2 others still serve
+/// the old backup, but the signed deletion above it says it was erased. A
+/// deletion signed by someone else counts as a failed node.
+#[tokio::test]
+async fn restore_after_a_partial_erase_finds_no_backup() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    let w = write(&[b"one"]);
+    let r = responsibles_of(&mut core, &w.slot);
+    assert_eq!(write_slot(&mut core, &net, &w, opts()).await.len(), 5);
+    net.down.extend([r[3], r[4]]);
+    let taken = delete_slot(&mut core, &net, &deletion(100), opts()).await;
+    assert_eq!(taken.len(), 3);
+    net.down.clear();
+    assert_eq!(
+        read_slot(&mut core, &net, owner(), opts()).await,
+        SlotLookup::NoBackup
+    );
+    // Forged deletions on the 3: the 2 holders' backup is found.
+    for id in &r[..3] {
+        net.held.lock().unwrap().get_mut(id).unwrap().deleted = Some((100, [0; 64]));
+    }
+    assert!(matches!(
+        read_slot(&mut core, &net, owner(), opts()).await,
+        SlotLookup::Found(c) if c.len() == 2
+    ));
 }
 
 /// Ruling R32: the backup is on its 5 holders, which cannot be reached;
@@ -504,13 +708,13 @@ async fn restore_with_the_holders_down_is_unreachable() {
     assert_eq!(write_slot(&mut core, &net, &w, opts()).await.len(), 5);
     net.down.extend(holders.iter().copied());
     assert_eq!(
-        read_slot(&mut core, &net, w.slot, opts()).await,
+        read_slot(&mut core, &net, owner(), opts()).await,
         SlotLookup::Unreachable
     );
     // Back up: found.
     net.down.clear();
     assert!(matches!(
-        read_slot(&mut core, &net, w.slot, opts()).await,
+        read_slot(&mut core, &net, owner(), opts()).await,
         SlotLookup::Found(_)
     ));
 }
@@ -527,16 +731,10 @@ async fn delete_counts_the_nodes_left_without_it() {
     // A newer write on one node, nothing on another.
     {
         let mut all = net.held.lock().unwrap();
-        all.get_mut(&r[0]).unwrap().complete = Some((200, vec![b"newer".to_vec()]));
+        all.insert(r[0], Held::whole(200, &[b"newer"]));
         all.remove(&r[1]);
     }
-    let del = SlotDelete {
-        slot: w.slot,
-        owner: w.owner,
-        seq: 100,
-        sig: [6; 64],
-    };
-    let taken = delete_slot(&mut core, &net, &del, opts()).await;
+    let taken = delete_slot(&mut core, &net, &deletion(100), opts()).await;
     assert_eq!(taken, r[1..].iter().map(short_id).collect::<Vec<_>>());
     assert_eq!(net.holds(&r[0]), Some(200));
     assert_eq!(net.holds(&r[2]), None);
@@ -561,7 +759,7 @@ async fn restore_from_a_cold_view_finds_the_written_nodes() {
         );
     }
     state.save(&mut cold).unwrap();
-    let found = read_slot(&mut cold, &net, w.slot, opts()).await;
+    let found = read_slot(&mut cold, &net, owner(), opts()).await;
     assert!(
         matches!(&found, SlotLookup::Found(c) if c.len() == 5),
         "{found:?}"

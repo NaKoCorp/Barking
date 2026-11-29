@@ -64,6 +64,16 @@ pub struct NodeStore {
 /// A served slot part: `(seq, parts, data, stored_at)`.
 pub type SlotPartRow = (u64, u16, Vec<u8>, u64);
 
+/// What `NodeStore::slot_read` finds for a part of a slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotReadRow {
+    /// The part of the complete seq, with the owner's signature of it.
+    Part(SlotPartRow, [u8; 64]),
+    /// The slot's tombstone: the deletion's seq and the owner's signature
+    /// of it.
+    Deleted(u64, [u8; 64]),
+}
+
 /// Effect of `NodeStore::put_slot_part`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PutOutcome {
@@ -120,10 +130,10 @@ CREATE INDEX IF NOT EXISTS subscriptions_mailbox ON subscriptions(mailbox);
 CREATE INDEX IF NOT EXISTS subscriptions_pending ON subscriptions(pending, last_wake);
 CREATE TABLE IF NOT EXISTS slots(
     slot BLOB PRIMARY KEY, owner BLOB NOT NULL, seq INTEGER NOT NULL,
-    parts INTEGER NOT NULL, stored_at INTEGER NOT NULL);
+    parts INTEGER NOT NULL, stored_at INTEGER NOT NULL, sig BLOB);
 CREATE INDEX IF NOT EXISTS slots_stored ON slots(stored_at);
 CREATE TABLE IF NOT EXISTS slot_parts(
-    slot BLOB, seq INTEGER, part INTEGER, data BLOB, received_at INTEGER,
+    slot BLOB, seq INTEGER, part INTEGER, data BLOB, received_at INTEGER, sig BLOB,
     PRIMARY KEY(slot, seq, part));
 CREATE INDEX IF NOT EXISTS slot_parts_received ON slot_parts(received_at);
 ";
@@ -405,6 +415,7 @@ impl NodeStore {
         part: u16,
         parts: u16,
         data: &[u8],
+        sig: &[u8; 64],
         now: u64,
     ) -> Result<PutOutcome> {
         let tx = self.conn.savepoint()?;
@@ -430,10 +441,10 @@ impl NodeStore {
             .query_row(params![&slot[..], sql(seq), part], |r| r.get(0))
             .optional()?;
         tx.prepare_cached(
-            "INSERT OR REPLACE INTO slot_parts(slot,seq,part,data,received_at) \
-             VALUES(?1,?2,?3,?4,?5)",
+            "INSERT OR REPLACE INTO slot_parts(slot,seq,part,data,received_at,sig) \
+             VALUES(?1,?2,?3,?4,?5,?6)",
         )?
-        .execute(params![&slot[..], sql(seq), part, data, sql(now)])?;
+        .execute(params![&slot[..], sql(seq), part, data, sql(now), &sig[..]])?;
         delta += i64::try_from(data.len()).unwrap_or(i64::MAX) - replaced.unwrap_or(0);
         let have: i64 = tx
             .prepare_cached("SELECT COUNT(*) FROM slot_parts WHERE slot=?1 AND seq=?2 AND part<?3")?
@@ -504,10 +515,46 @@ impl NodeStore {
         }))
     }
 
-    /// Deletes the slot `slot` of `owner` up to `seq`, whose signature the
-    /// caller checked: its parts at or below `seq` go, and a tombstone keeps
-    /// `seq` for `SLOT_RETENTION_SECS` from `now`, so that an older signed
-    /// write cannot be replayed into it. `false` (nothing changed) if `seq`
+    /// What `GetSlot` serves for part `part` of `slot`: the part of its
+    /// complete seq with the owner's signature (as `slot_part`), or its
+    /// tombstone with the deletion's signature (rulings R57, M6). `None`
+    /// if neither is held.
+    pub fn slot_read(&self, slot: &[u8; 32], part: u16) -> Result<Option<SlotReadRow>> {
+        let tombstone: Option<(i64, Vec<u8>)> = self
+            .conn
+            .prepare_cached("SELECT seq, sig FROM slots WHERE slot=?1 AND parts=0")?
+            .query_row(params![&slot[..]], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, Option<Vec<u8>>>(1)?.unwrap_or_default(),
+                ))
+            })
+            .optional()?;
+        if let Some((seq, sig)) = tombstone {
+            return Ok(
+                sig_of(&sig).map(|sig| SlotReadRow::Deleted(u64::try_from(seq).unwrap_or(0), sig))
+            );
+        }
+        let Some(row) = self.slot_part(slot, part)? else {
+            return Ok(None);
+        };
+        let sig: Option<Vec<u8>> = self
+            .conn
+            .prepare_cached("SELECT sig FROM slot_parts WHERE slot=?1 AND seq=?2 AND part=?3")?
+            .query_row(params![&slot[..], sql(row.0), part], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(sig
+            .as_deref()
+            .and_then(sig_of)
+            .map(|sig| SlotReadRow::Part(row, sig)))
+    }
+
+    /// Deletes the slot `slot` of `owner` up to `seq`, whose signature `sig`
+    /// the caller checked: its parts at or below `seq` go, and a tombstone
+    /// keeps `seq` and `sig` for `SLOT_RETENTION_SECS` from `now`, so that
+    /// an older signed write cannot be replayed into it and a reader learns
+    /// the slot was erased (`slot_read`). `false` (nothing changed) if `seq`
     /// is older than the stored one or if nothing is held at or below it.
     /// A deletion at the tombstone's own `seq` (a replay) is accepted
     /// without extending the tombstone.
@@ -516,6 +563,7 @@ impl NodeStore {
         slot: &[u8; 32],
         owner: &[u8; 32],
         seq: u64,
+        sig: &[u8; 64],
         now: u64,
     ) -> Result<bool> {
         let tx = self.conn.savepoint()?;
@@ -537,9 +585,10 @@ impl NodeStore {
         }
         let freed = remove_parts(&tx, slot, -1, sql(seq))?;
         tx.prepare_cached(
-            "INSERT OR REPLACE INTO slots(slot,owner,seq,parts,stored_at) VALUES(?1,?2,?3,0,?4)",
+            "INSERT OR REPLACE INTO slots(slot,owner,seq,parts,stored_at,sig) \
+             VALUES(?1,?2,?3,0,?4,?5)",
         )?
-        .execute(params![&slot[..], &owner[..], sql(seq), sql(now)])?;
+        .execute(params![&slot[..], &owner[..], sql(seq), sql(now), &sig[..]])?;
         add_meta(&tx, "slot_bytes", -freed)?;
         // The slot was held already: it had a row or a part.
         tx.commit()?;
@@ -669,6 +718,11 @@ fn add_meta(conn: &Connection, key: &str, delta: i64) -> Result<()> {
             .execute(params![key, delta])?;
     }
     Ok(())
+}
+
+/// A stored signature as its 64 bytes; `None` if missing or of another size.
+fn sig_of(bytes: &[u8]) -> Option<[u8; 64]> {
+    bytes.try_into().ok()
 }
 
 fn stored_slot_seq(conn: &Connection, slot: &[u8; 32]) -> Result<Option<u64>> {
@@ -936,6 +990,7 @@ mod tests {
 
     const SLOT: [u8; 32] = [4; 32];
     const OWNER: [u8; 32] = [5; 32];
+    const SIG: [u8; 64] = [6; 64];
 
     fn part_of(s: &NodeStore, part: u16) -> Option<(u64, u16, Vec<u8>, u64)> {
         s.slot_part(&SLOT, part).unwrap()
@@ -955,7 +1010,7 @@ mod tests {
         data: &[u8],
         now: u64,
     ) -> PutOutcome {
-        s.put_slot_part(&SLOT, &OWNER, seq, part, parts, data, now)
+        s.put_slot_part(&SLOT, &OWNER, seq, part, parts, data, &SIG, now)
             .unwrap()
     }
 
@@ -1040,14 +1095,14 @@ mod tests {
     fn delete_leaves_a_tombstone() {
         let mut s = NodeStore::open_in_memory().unwrap();
         // Nothing held: nothing deleted, nothing recorded.
-        assert!(!s.delete_slot(&SLOT, &OWNER, 1, T0).unwrap());
+        assert!(!s.delete_slot(&SLOT, &OWNER, 1, &SIG, T0).unwrap());
         assert_eq!(s.slot_seq(&SLOT).unwrap(), None);
         put(&mut s, 3, 0, 1, b"x", T0);
         // A deletion older than the stored seq changes nothing.
-        assert!(!s.delete_slot(&SLOT, &OWNER, 2, T0).unwrap());
+        assert!(!s.delete_slot(&SLOT, &OWNER, 2, &SIG, T0).unwrap());
         assert_eq!(part_of(&s, 0).unwrap().0, 3);
         put(&mut s, 6, 0, 2, b"pending", T0);
-        assert!(s.delete_slot(&SLOT, &OWNER, 5, T0 + 10).unwrap());
+        assert!(s.delete_slot(&SLOT, &OWNER, 5, &SIG, T0 + 10).unwrap());
         assert_eq!(part_of(&s, 0), None);
         // The newer pending seq survives the deletion; the tombstone keeps 5.
         assert_eq!(part_rows(&s), 1);
@@ -1058,12 +1113,12 @@ mod tests {
         assert_eq!(put(&mut s, 4, 0, 1, b"old", T0), PutOutcome::Stale);
         // Deleting the tombstone again at its seq is accepted but, being
         // replayable, does not extend it; an older deletion changes nothing.
-        assert!(s.delete_slot(&SLOT, &OWNER, 5, T0 + 20).unwrap());
-        assert!(!s.delete_slot(&SLOT, &OWNER, 4, T0 + 20).unwrap());
+        assert!(s.delete_slot(&SLOT, &OWNER, 5, &SIG, T0 + 20).unwrap());
+        assert!(!s.delete_slot(&SLOT, &OWNER, 4, &SIG, T0 + 20).unwrap());
         s.purge_expired(T0 + 10 + SLOT_RETENTION_SECS - 1).unwrap();
         assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(5));
         // A newer deletion moves the tombstone and restarts its 90 days.
-        assert!(s.delete_slot(&SLOT, &OWNER, 6, T0 + 30).unwrap());
+        assert!(s.delete_slot(&SLOT, &OWNER, 6, &SIG, T0 + 30).unwrap());
         assert_eq!(part_rows(&s), 0);
         s.purge_expired(T0 + 30 + SLOT_RETENTION_SECS - 1).unwrap();
         assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(6));
@@ -1072,11 +1127,40 @@ mod tests {
         assert_eq!(s.slot_count().unwrap(), 0);
     }
 
+    /// R57, M6: `GetSlot` serves each part with the owner's signature, and
+    /// a tombstone as the deletion with its signature.
+    #[test]
+    fn slot_read_serves_signatures_and_tombstones() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        assert_eq!(s.slot_read(&SLOT, 0).unwrap(), None);
+        put(&mut s, 3, 0, 1, b"x", T0);
+        assert_eq!(
+            s.slot_read(&SLOT, 0).unwrap(),
+            Some(SlotReadRow::Part((3, 1, b"x".to_vec(), T0), SIG))
+        );
+        assert_eq!(s.slot_read(&SLOT, 1).unwrap(), None);
+        let del = [7u8; 64];
+        assert!(s.delete_slot(&SLOT, &OWNER, 5, &del, T0 + 1).unwrap());
+        assert_eq!(
+            s.slot_read(&SLOT, 0).unwrap(),
+            Some(SlotReadRow::Deleted(5, del))
+        );
+        // A newer write replaces the tombstone.
+        put(&mut s, 6, 0, 1, b"y", T0 + 2);
+        assert_eq!(
+            s.slot_read(&SLOT, 0).unwrap(),
+            Some(SlotReadRow::Part((6, 1, b"y".to_vec(), T0 + 2), SIG))
+        );
+    }
+
     #[test]
     fn delete_at_the_largest_seq_removes_its_parts() {
         let mut s = NodeStore::open_in_memory().unwrap();
         put(&mut s, MAX_SLOT_SEQ, 0, 2, b"p", T0);
-        assert!(s.delete_slot(&SLOT, &OWNER, MAX_SLOT_SEQ, T0).unwrap());
+        assert!(
+            s.delete_slot(&SLOT, &OWNER, MAX_SLOT_SEQ, &SIG, T0)
+                .unwrap()
+        );
         assert_eq!(part_rows(&s), 0);
         assert_eq!(s.slot_bytes().unwrap(), 0);
     }
@@ -1102,7 +1186,7 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     fn step(s: &mut NodeStore, slot: &[u8; 32], seq: u64, part: u16, parts: u16, data: &[u8]) {
-        s.put_slot_part(slot, &OWNER, seq, part, parts, data, T0)
+        s.put_slot_part(slot, &OWNER, seq, part, parts, data, &SIG, T0)
             .unwrap();
         assert_counters(s);
     }
@@ -1126,11 +1210,11 @@ mod tests {
         // Stale puts change nothing.
         step(&mut s, &a, 3, 0, 1, b"zz");
         // Delete to a tombstone, delete of a pending-only slot, refused delete.
-        assert!(s.delete_slot(&a, &OWNER, 3, T0).unwrap());
+        assert!(s.delete_slot(&a, &OWNER, 3, &SIG, T0).unwrap());
         assert_counters(&s);
-        assert!(s.delete_slot(&c, &OWNER, 5, T0).unwrap());
+        assert!(s.delete_slot(&c, &OWNER, 5, &SIG, T0).unwrap());
         assert_counters(&s);
-        assert!(!s.delete_slot(&[13; 32], &OWNER, 1, T0).unwrap());
+        assert!(!s.delete_slot(&[13; 32], &OWNER, 1, &SIG, T0).unwrap());
         assert_counters(&s);
         assert_eq!(s.slot_count().unwrap(), 3);
         // A pending-only slot purged after an hour, then everything after 90 days.
@@ -1150,7 +1234,7 @@ mod tests {
         // 3 slots of 22 parts: 66 part rows, all expiring at once.
         for n in 0..3u8 {
             for part in 0..22 {
-                s.put_slot_part(&[20 + n; 32], &OWNER, 1, part, 22, &[n; 4], T0)
+                s.put_slot_part(&[20 + n; 32], &OWNER, 1, part, 22, &[n; 4], &SIG, T0)
                     .unwrap();
             }
         }
@@ -1223,7 +1307,7 @@ mod tests {
         assert!(s.slot_has_room(&other(1), 1, 0, 4, &caps).unwrap());
         assert!(!s.slot_has_room(&other(1), 1, 0, 5, &caps).unwrap());
         // A pending slot counts as a slot, and its bytes as bytes.
-        s.put_slot_part(&other(1), &OWNER, 1, 0, 2, b"ab", T0)
+        s.put_slot_part(&other(1), &OWNER, 1, 0, 2, b"ab", &SIG, T0)
             .unwrap();
         assert!(!s.slot_has_room(&other(2), 1, 0, 1, &caps).unwrap());
         // A slot already held may still grow within the byte cap.
@@ -1232,7 +1316,7 @@ mod tests {
         // Resending a part counts its new size only.
         assert!(s.slot_has_room(&other(1), 1, 0, 4, &caps).unwrap());
         // A tombstone counts as a slot.
-        assert!(s.delete_slot(&SLOT, &OWNER, 1, T0).unwrap());
+        assert!(s.delete_slot(&SLOT, &OWNER, 1, &SIG, T0).unwrap());
         assert!(!s.slot_has_room(&other(3), 1, 0, 1, &caps).unwrap());
     }
 

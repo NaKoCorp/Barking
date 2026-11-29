@@ -5,7 +5,8 @@ use std::sync::Arc;
 use barking_core::store::{Queries, Store};
 use barking_ffi::{
     BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, DeviceConfig,
-    Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary, recover_device,
+    EraseSummary, Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary,
+    recover_device,
 };
 use barking_node::testing::{
     FakeRelay, TICK, id_of, key, network, network_with, set_clock_offset, stop_all,
@@ -922,11 +923,10 @@ async fn backup_is_written_then_restored_on_a_recovered_device() {
     stop_all(nodes).await;
 }
 
-/// Erasing the backup turns it off and reaches its nodes. A device
-/// recovered afterwards finds nothing on them, but 2 `NotFound` answers
-/// (all this local network gives, see `LOCAL_RESPONSIBLES`) are fewer than
-/// the 3 that `NoBackup` takes: the restore stays pending, nothing written
-/// (ruling R20).
+/// Erasing the backup turns it off and reaches its nodes, every one of the
+/// last write's: done. A device recovered afterwards reads the signed
+/// deletion they keep, so it knows the backup was erased (ruling R57):
+/// no backup, the restore is over, nothing written.
 #[tokio::test(flavor = "multi_thread")]
 async fn erased_backup_is_gone_from_its_nodes() {
     let _clock = NODE_CLOCK.read().await;
@@ -940,12 +940,18 @@ async fn erased_backup_is_gone_from_its_nodes() {
         assert!(erased.sync(30_000).unwrap().network_up);
         let on = erased.enable_backup(60_000).unwrap();
         assert_eq!(on.nodes.len(), LOCAL_RESPONSIBLES, "{on:?}");
+        let count = u32::try_from(LOCAL_RESPONSIBLES).unwrap();
         assert_eq!(
             erased.erase_backup(60_000).unwrap(),
-            u32::try_from(LOCAL_RESPONSIBLES).unwrap()
+            EraseSummary {
+                reached: count,
+                expected: count,
+                done: true
+            }
         );
         let off = erased.backup_status().unwrap();
         assert!(!off.enabled && off.nodes.is_empty() && off.last_written.is_none());
+        assert_eq!(off.erase, None);
         // Off: the next sync writes nothing.
         erased.sync(30_000).unwrap();
         assert_eq!(erased.backup_status().unwrap(), off);
@@ -954,9 +960,10 @@ async fn erased_backup_is_gone_from_its_nodes() {
         add_seeds(&restored, &seeds);
         assert_eq!(
             restored.restore_contacts(60_000).unwrap(),
-            RestoreSummary::Unreachable
+            RestoreSummary::NoBackup
         );
-        assert!(restored.backup_status().unwrap().restore_pending);
+        let after = restored.backup_status().unwrap();
+        assert!(!after.restore_pending && !after.enabled, "{after:?}");
         assert!(restored.contacts().unwrap().is_empty());
     })
     .await

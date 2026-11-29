@@ -62,7 +62,7 @@ pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_L
 pub use crate::transparency::{RequestResolution, SyncKind};
 pub use backup::{
     BACKUP_BUCKETS, BACKUP_MIN_INTERVAL_SECS, BACKUP_NODES, BACKUP_REFRESH_SECS, BackedContact,
-    BackupError, BackupKeys, BackupStatus, ContactsBackup, NO_READABLE_BACKUP,
+    BackupError, BackupKeys, BackupStatus, ContactsBackup, EraseProgress, NO_READABLE_BACKUP,
     RESTORE_INVITE_SPACING_SECS, RESTORE_INVITES_PER_CALL, RestoreLookup, RestoreOutcome,
     SlotCandidate, SlotDelete, SlotWrite,
 };

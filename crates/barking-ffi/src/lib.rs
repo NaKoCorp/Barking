@@ -40,8 +40,8 @@ pub use gif::{
     GifUsageDayInfo,
 };
 pub use identity::{
-    BackupError, BackupStatus, MyDeviceInfo, RemovedInfo, RestoreSummary, bip39_words,
-    recover_device,
+    BackupError, BackupStatus, EraseSummary, MyDeviceInfo, RemovedInfo, RestoreSummary,
+    bip39_words, recover_device,
 };
 pub use link::{PendingLink, begin_link, inspect_link_request};
 pub use log::{LogEntry, log_arg_tokens, log_keys};
