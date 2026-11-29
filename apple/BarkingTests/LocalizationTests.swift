@@ -1185,6 +1185,13 @@ final class LocalizationTests: XCTestCase {
                 if let format = entry["NSStringLocalizedFormatKey"] as? String { texts["\(name)/\(key)#format"] = format }
             }
         }
+        // The app's Info.plist texts and the Kit's own table, read from the sources.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        for path in ["Barking/fr.lproj/InfoPlist.strings", "BarkingKit/fr.lproj/Localizable.strings"] {
+            let table = try XCTUnwrap(NSDictionary(contentsOf: root.appendingPathComponent(path)), path)
+            XCTAssertGreaterThan(table.count, 0, path)
+            for case let (key as String, value as String) in table { texts["\(path)/\(key)"] = value }
+        }
         XCTAssertGreaterThan(texts.count, 600)
         for (key, text) in texts {
             XCTAssertNil(text.firstMatch(of: /(?i)\b(vous|votre|vos)\b/), "vouvoiement: \(key) → \(text)")
