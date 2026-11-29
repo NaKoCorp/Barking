@@ -15199,8 +15199,8 @@ fn resend_takes_the_oldest_fifty() {
 // --- Contacts backup (spec §8).
 
 use backup::{
-    BACKUP_MAX_JITTER_SECS, BACKUP_MIN_INTERVAL_SECS, BACKUP_REFRESH_SECS, BackupError,
-    RestoreLookup, SlotCandidate, SlotWrite,
+    BACKUP_MAX_JITTER_SECS, BACKUP_MIN_INTERVAL_SECS, BACKUP_REFRESH_SECS, BACKUP_RETRY_FIRST_SECS,
+    BACKUP_RETRY_MAX_SECS, BackupError, RestoreLookup, SlotCandidate, SlotWrite,
 };
 
 /// Past this long after the last write, any change has made the backup due.
@@ -15555,6 +15555,93 @@ fn change_during_a_write_keeps_the_backup_due() {
     assert!(next.seq > due.seq);
 }
 
+/// R54: a due write that keeps failing waits 1 min, then twice as long
+/// each time, at most 6 h; nothing is due before its retry date.
+#[test]
+fn failing_backup_write_backs_off_exponentially() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let mut t = NOW;
+    let mut delay = BACKUP_RETRY_FIRST_SECS;
+    for failure in 1..=12 {
+        assert!(w.a.backup_due(t).unwrap().is_some(), "failure {failure}");
+        w.a.record_backup_failed(BackupError::Unreachable, t)
+            .unwrap();
+        assert_eq!(w.a.backup_due(t + delay - 1).unwrap(), None, "{failure}");
+        t += delay;
+        delay = (delay * 2).min(BACKUP_RETRY_MAX_SECS);
+    }
+    assert_eq!(delay, BACKUP_RETRY_MAX_SECS);
+    // A write that succeeds starts the back-off again from 1 min.
+    write_backup(&mut w.a, t, &mut w.rng);
+    let t = t + BACKUP_REFRESH_SECS;
+    w.a.record_backup_failed(BackupError::Unreachable, t)
+        .unwrap();
+    assert_eq!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS - 1).unwrap(),
+        None
+    );
+    assert!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS)
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// R54: a new change (a new dirty generation) ends the back-off: the write
+/// is due on the usual terms, and its next failure waits 1 min again.
+#[test]
+fn backup_back_off_resets_on_a_new_change() {
+    let mut w = backup_world();
+    let bob = w.bob.fingerprint();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let mut t = NOW;
+    for _ in 0..6 {
+        w.a.record_backup_failed(BackupError::Unreachable, t)
+            .unwrap();
+        t += 1;
+    }
+    assert_eq!(w.a.backup_due(t).unwrap(), None);
+    w.a.set_alias(&bob, "bobby", t, &mut w.rng).unwrap();
+    assert!(w.a.backup_due(t).unwrap().is_some());
+    w.a.record_backup_failed(BackupError::Unreachable, t)
+        .unwrap();
+    assert_eq!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS - 1).unwrap(),
+        None
+    );
+    assert!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS)
+            .unwrap()
+            .is_some()
+    );
+    // Turning it on again also clears it.
+    w.a.record_backup_failed(BackupError::Unreachable, t)
+        .unwrap();
+    w.a.enable_backup(t, &mut w.rng).unwrap();
+    assert!(w.a.backup_due(t).unwrap().is_some());
+}
+
+/// M11: a backup too large for the largest bucket is not collected and
+/// sealed again on every sync: `TooLarge` holds for its dirty generation,
+/// and a change makes it due again.
+#[test]
+fn too_large_backup_waits_for_a_change() {
+    let mut w = backup_world();
+    let bob = w.bob.fingerprint();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    w.a.record_backup_failed(BackupError::TooLarge, NOW)
+        .unwrap();
+    assert_eq!(w.a.backup_due(NOW).unwrap(), None);
+    assert_eq!(w.a.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    assert_eq!(
+        w.a.backup_status().unwrap().last_error,
+        Some(BackupError::TooLarge)
+    );
+    w.a.set_alias(&bob, "bobby", NOW + 10, &mut w.rng).unwrap();
+    assert!(w.a.backup_due(NOW + 10).unwrap().is_some());
+}
+
 #[test]
 fn backup_refreshed_after_30_days() {
     let mut w = backup_world();
@@ -15563,14 +15650,18 @@ fn backup_refreshed_after_30_days() {
     assert_eq!(w.a.backup_due(NOW + BACKUP_REFRESH_SECS - 1).unwrap(), None);
     let due = w.a.backup_due(NOW + BACKUP_REFRESH_SECS).unwrap().unwrap();
     assert_eq!(due.seq, NOW + BACKUP_REFRESH_SECS);
-    // A failure leaves it due, and never reuses the seq it handed out.
+    // A failure leaves it due after its back-off (R54), and never reuses
+    // the seq it handed out.
     w.a.record_backup_failed(BackupError::Unreachable, NOW + BACKUP_REFRESH_SECS)
         .unwrap();
     assert_eq!(
         w.a.backup_status().unwrap().last_error,
         Some(BackupError::Unreachable)
     );
-    let retry = w.a.backup_due(NOW + BACKUP_REFRESH_SECS).unwrap().unwrap();
+    let retry =
+        w.a.backup_due(NOW + BACKUP_REFRESH_SECS + BACKUP_RETRY_FIRST_SECS)
+            .unwrap()
+            .unwrap();
     assert!(retry.seq > due.seq);
     // Stored on two nodes out of five: written, but partial.
     w.a.record_backup_written(

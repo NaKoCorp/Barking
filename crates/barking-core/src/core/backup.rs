@@ -65,6 +65,11 @@ pub const BACKUP_BUCKETS: [u32; 4] = [16 << 10, 64 << 10, 256 << 10, 1 << 20];
 /// Number of nodes a write goes to (the slot's responsibles). Fewer that
 /// confirm make the write `BackupError::Partial`.
 pub const BACKUP_NODES: usize = 5;
+/// Wait after the first failure of a due write (ruling R54); it doubles
+/// with each failure in a row, up to `BACKUP_RETRY_MAX_SECS`.
+pub const BACKUP_RETRY_FIRST_SECS: u64 = 60;
+/// Longest wait between two tries of a write that keeps failing.
+pub const BACKUP_RETRY_MAX_SECS: u64 = 6 * 3_600;
 /// Format of `ContactsBackup`.
 pub const BACKUP_VERSION: u8 = 1;
 /// Time between two restore invitations (spec §8.5): the `n`th contact
@@ -106,6 +111,9 @@ const META_SIZE_BUCKET: &str = "backup_size_bucket";
 const META_LAST_ERROR: &str = "backup_last_error";
 /// Date of the backup state, last writer wins with `SyncBackup`.
 const META_STATE_AT: &str = "backup_state_at";
+/// The back-off of a due write that failed (`Retry`, ruling R54): absent
+/// after a write, on turning the backup on or off.
+const META_RETRY: &str = "backup_retry";
 /// Set by `recover`, cleared by `finish_restore`.
 pub(super) const META_RESTORE_PENDING: &str = "backup_restore_pending";
 
@@ -435,6 +443,55 @@ pub(super) fn mark_dirty(q: &impl Queries, now: u64) -> Result<()> {
 /// The first change not yet written: when it happened, and its generation.
 pub(super) fn dirty_since(q: &impl Queries) -> Result<Option<(u64, u64)>> {
     q.get_meta::<(u64, u64)>(META_DIRTY_SINCE)
+}
+
+/// The back-off of a due write that failed (ruling R54): no write before
+/// `at`, while the change generation is still `generation` (a new change
+/// ends it). `failures` in a row so far. A `TooLarge` failure waits for a
+/// new change (`at` = `u64::MAX`, Minor 11), so that the whole list is not
+/// collected and sealed again on every sync.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Retry {
+    at: u64,
+    failures: u32,
+    generation: u64,
+}
+
+/// Whether the back-off of a failed write still holds at `now`, the change
+/// generation being `generation`.
+fn backing_off(q: &impl Queries, generation: u64, now: u64) -> Result<bool> {
+    Ok(q.get_meta::<Retry>(META_RETRY)?
+        .is_some_and(|r| r.generation == generation && now < r.at))
+}
+
+/// Records one more failure of the due write at `now`: the next try waits
+/// `BACKUP_RETRY_FIRST_SECS`, doubled with each failure in a row of the
+/// same change generation, at most `BACKUP_RETRY_MAX_SECS`; for `TooLarge`,
+/// until the next change.
+fn record_retry(q: &impl Queries, error: BackupError, now: u64) -> Result<()> {
+    let generation = dirty_generation(q)?;
+    let failures = q
+        .get_meta::<Retry>(META_RETRY)?
+        .filter(|r| r.generation == generation)
+        .map_or(0, |r| r.failures)
+        .saturating_add(1);
+    let at = if error == BackupError::TooLarge {
+        u64::MAX
+    } else {
+        let doublings = failures.saturating_sub(1).min(16);
+        let wait = BACKUP_RETRY_FIRST_SECS
+            .saturating_mul(1 << doublings)
+            .min(BACKUP_RETRY_MAX_SECS);
+        now.saturating_add(wait)
+    };
+    q.put_meta(
+        META_RETRY,
+        &Retry {
+            at,
+            failures,
+            generation,
+        },
+    )
 }
 
 /// The current change generation.
@@ -929,8 +986,9 @@ impl Core {
     }
 
     /// The slot write due at `now`, if any (spec §8.4). `None` on a device
-    /// without the root, while a restore is pending, or with the backup
-    /// off. Otherwise due when never written since it was turned on, when
+    /// without the root, while a restore is pending, with the backup off,
+    /// or while a failed write backs off (ruling R54; a `TooLarge` one until
+    /// the next change). Otherwise due when never written since it was turned on, when
     /// unwritten changes are due (`change_due_at`: at least
     /// `BACKUP_MIN_INTERVAL_SECS` after the last write and a keyed delay
     /// below `BACKUP_MAX_JITTER_SECS` after the first unwritten change,
@@ -951,6 +1009,9 @@ impl Core {
             return Ok(None);
         }
         let generation = dirty_generation(&self.store)?;
+        if backing_off(&self.store, generation, now)? {
+            return Ok(None);
+        }
         let due = match state.last_written {
             None => true,
             Some(last) => {
@@ -1008,6 +1069,7 @@ impl Core {
             };
             write_state(tx, &state)?;
             mark_clean(tx, generation, now)?;
+            tx.delete_meta(META_RETRY)?;
             log(
                 tx,
                 now,
@@ -1021,9 +1083,12 @@ impl Core {
         })
     }
 
-    /// The last write failed with `error`: recorded for `backup_status`, the
-    /// write stays due, and the next one takes a greater seq (the seq just
-    /// handed out is never reused, R21). Not sent to my other devices.
+    /// The last write failed with `error`: recorded for `backup_status`, and
+    /// the next one takes a greater seq (the seq just handed out is never
+    /// reused, R21). The write stays due after a back-off (ruling R54):
+    /// `BACKUP_RETRY_FIRST_SECS`, doubled with each failure in a row, at
+    /// most `BACKUP_RETRY_MAX_SECS`; `TooLarge` waits for the next change.
+    /// A new change ends the back-off. Not sent to my other devices.
     /// Without the root: `NotAdmin`.
     pub fn record_backup_failed(&mut self, error: BackupError, now: u64) -> Result<()> {
         if self.backup_keys()?.is_none() {
@@ -1035,7 +1100,8 @@ impl Core {
             let mut state = read_state(tx)?;
             state.last_error = Some(error);
             state.at = stamp(tx, now)?;
-            write_state(tx, &state)
+            write_state(tx, &state)?;
+            record_retry(tx, error, now)
         })
     }
 
@@ -1057,6 +1123,7 @@ impl Core {
             state.at = stamp(tx, now)?;
             state.last_error = None;
             write_state(tx, &state)?;
+            tx.delete_meta(META_RETRY)?;
             mark_dirty(tx, now)?;
             send_sync(tx, device, now, rng)
         })
@@ -1106,6 +1173,7 @@ impl Core {
             };
             write_state(tx, &state)?;
             mark_clean(tx, dirty_generation(tx)?, now)?;
+            tx.delete_meta(META_RETRY)?;
             log(tx, now, None, &TransparencyEvent::BackupDeleted)?;
             send_sync(tx, device, now, rng)?;
             Ok(sign_delete(&keys, seq))
