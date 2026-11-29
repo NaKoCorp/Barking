@@ -642,9 +642,13 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _seenMarks += 1
         }
     }
+    /// Run after a successful `invite`: a test records the invitation the
+    /// way the core would (its contact's line, its status).
+    var onInvite: ((String) -> Void)?
     func invite(contact: String) throws {
         if let inviteError { throw inviteError }
         lock.withLock { _invited.append(contact) }
+        onInvite?(contact)
     }
     func inviteStatus(contact: String) throws -> InviteStatus {
         if let inviteStatusError { throw inviteStatusError }

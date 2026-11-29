@@ -147,7 +147,7 @@ final class AddContactModelTests: XCTestCase {
         let ok = await m.add(alias: "")
         XCTAssertTrue(ok)
         XCTAssertEqual(m.added, "fp-new")
-        XCTAssertEqual(m.inviteResult, .tooSoon)
+        XCTAssertEqual(m.inviteResult, .tooSoon(retryAt: 1_000), "the core's date reaches the page")
     }
 
     /// `CoreError::TooLarge` reaches Swift as `InvalidInput("data too large")`.

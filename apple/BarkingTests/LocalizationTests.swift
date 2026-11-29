@@ -233,8 +233,6 @@ final class LocalizationTests: XCTestCase {
             "Show them your code instead.": "Montre-lui ton code à la place.",
             "Show my code": "Montrer mon code",
             "Opens your code.": "Ouvre ton code.",
-            "Invitation already sent less than 24 h ago. You can resend it from their page.":
-                "Invitation déjà envoyée il y a moins de 24 h. Tu pourras la renvoyer depuis sa fiche.",
             "The invitation was not sent": "L’invitation n’est pas partie",
         ]
         for (key, value) in expected {
@@ -251,7 +249,7 @@ final class LocalizationTests: XCTestCase {
             "No answer · sent %@": "Sans réponse · envoyée %@",
             "Accepted": "Acceptée",
             "Resend the invitation": "Renvoyer l’invitation",
-            "Not sent. Try again in a moment.": "Non envoyé. Réessayez dans un instant.",
+            "Not sent. Try again in a moment.": "Non envoyé. Réessaie dans un instant.",
         ]
         for (key, value) in expected {
             XCTAssertEqual(fr[key] as? String, value, key)
@@ -554,10 +552,14 @@ final class LocalizationTests: XCTestCase {
             "Your messages will reach them once it’s accepted.": "Tes messages lui arriveront dès qu’elle sera acceptée.",
             "Resend": "Renvoyer",
             "Resend possible in %@": "Renvoi possible dans %@",
+            "%@ hasn’t received your invitation": "%@ n’a pas reçu ton invitation",
+            "Send it again so your messages can reach them.": "Renvoie-la pour que tes messages lui arrivent.",
         ]
         for (key, value) in expected {
             XCTAssertEqual(fr[key] as? String, value, key)
         }
+        // R40: the former "too soon" sentence is gone, replaced by the wait.
+        XCTAssertNil(fr["Invitation already sent less than 24 h ago. You can resend it from their page."])
     }
 
     /// Spec invitations/rescue §10: the rescued state and "Awaiting
@@ -584,9 +586,8 @@ final class LocalizationTests: XCTestCase {
     /// the stringsdict, in both languages.
     func testNoStringStatesTheOldLifetime() throws {
         // The 24 hours between two invitations is another delay, not the lifetime.
-        let invitationInterval: Set = ["Invitation already sent less than 24 h ago. You can resend it from their page."]
         for lang in ["en", "fr"] {
-            for (key, value) in table(lang) ?? [:] where !invitationInterval.contains(key as? String ?? "") {
+            for (key, value) in table(lang) ?? [:] {
                 let text = "\(key) \(value)"
                 XCTAssertFalse(text.contains("24 hours") || text.contains("24 h"), "\(lang): \(key)")
             }

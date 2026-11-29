@@ -31,6 +31,8 @@ struct ConversationView: View {
     /// `navigationDestination(isPresented:)` in the chats' path-bound stack
     /// looped SwiftUI's layout at 100 % CPU on the push.
     @State private var verifying = false
+    /// My code, from the "card too large" notice.
+    @State private var showsMyCode = false
 
     /// A message to bring into view once the conversation is loaded.
     let focus: Int64?
@@ -90,6 +92,8 @@ struct ConversationView: View {
             }
             if model.showsPendingInvite {
                 pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
+            } else if model.showsNoInvitation {
+                noInvitationBanner.padding(.horizontal, 16).padding(.top, 8)
             }
             if let notice = model.notice {
                 noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
@@ -184,6 +188,7 @@ struct ConversationView: View {
                     model.showDeleted($0)
                 }
             }
+            .sheet(isPresented: $showsMyCode) { myCode }
             .sheet(item: $reactingTo) { target in
                 EmojiPicker { emoji in react(emoji, on: target.id) }
             }
@@ -372,20 +377,53 @@ struct ConversationView: View {
             let countdown = model.hoursUntilResend.map { String(localized: "\($0) h", bundle: strings, locale: locale) }
             Banner(kind: .info, verbatim: model.pendingInviteTitle(bundle: strings, locale: locale),
                    message: "Your messages will reach them once it’s accepted.",
-                   action: .init(label: "Resend",
+                   // Not for a card too large: every resend would be refused.
+                   action: model.offersResend ? .init(label: "Resend",
                                  hint: countdown.map { "Resend possible in \($0)" } ?? "Resend the invitation",
                                  enabled: countdown == nil) {
                        Task { await model.resendInvite() }
-                   })
+                   } : nil)
         }
         .accessibilityIdentifier("conversation.pendingInvite")
+    }
+
+    /// No invitation recorded (its send failed at the add) and nothing from
+    /// the contact (R39): my messages cannot reach them, and "Resend" sends
+    /// it. Once recorded, the pending banner takes over.
+    private var noInvitationBanner: some View {
+        let strings = Bundle.strings(for: locale)
+        return Banner(kind: .info, verbatim: model.noInvitationTitle(bundle: strings, locale: locale),
+                      message: "Send it again so your messages can reach them.",
+                      action: model.offersResend ? .init(label: "Resend", hint: "Resend the invitation") {
+                          Task { await model.resendInvite() }
+                      } : nil)
+            .accessibilityIdentifier("conversation.noInvitation")
+    }
+
+    /// My code, for the contact to scan when my card no longer fits in an
+    /// invitation (as on the contact page).
+    private var myCode: some View {
+        NavigationStack {
+            ScrollView { MyCodeView(core: core).padding(Space.gutter) }
+                .background(Color.surface)
+                .navigationTitle(Text("My code"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showsMyCode = false } } }
+        }
+        .presentationBackground(Color.surface)
     }
 
     @ViewBuilder private func noticeBanner(_ notice: ConversationModel.Notice) -> some View {
         switch notice {
         case .deleted(let message): Banner(kind: .info, title: message.key)
+        case .inviteTooLarge:
+            // One way on, as on the contact page: my code (R37).
+            Banner(kind: .info, title: "Your card is too large for an invitation",
+                   message: "Show them your code instead.",
+                   action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
+                .accessibilityIdentifier("conversation.inviteTooLarge")
         case .deleteFailed, .noReachableDevice, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved, .inviteFailed, .inviteTooLarge:
+             .contactRemoved, .inviteFailed:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }
@@ -574,14 +612,18 @@ struct ConversationView: View {
     /// The bubble's VoiceOver value (§7.1): the state sentence of a sent
     /// message, "Sent from another of your devices" without a record, the
     /// time of a received one. An ephemeral adds how long it has left.
-    /// `awaitingAcceptance`: On the network says "Awaiting acceptance"
-    /// alone, as the bubble's Large Content Viewer (invitations/rescue §10).
+    /// `awaitingAcceptance`: On the network says "Awaiting acceptance", as
+    /// the bubble's Large Content Viewer (invitations/rescue §10), then the
+    /// bubble's time, which VoiceOver reads nowhere else.
     static func spoken(_ item: ConversationModel.Item, awaitingAcceptance: Bool = false, now: Date = .now,
-                       bundle: Bundle = .main, locale: Locale = .current) -> String {
+                       bundle: Bundle = .main, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         let base: String
         if item.outgoing {
             if let d = item.delivery, d.state == .onNetwork, awaitingAcceptance {
-                base = d.state.wordString(awaitingAcceptance: true, bundle: bundle, locale: locale)
+                let word = d.state.wordString(awaitingAcceptance: true, bundle: bundle, locale: locale)
+                let time = item.at.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale,
+                                                              timeZone: timeZone))
+                base = "\(word), \(time)"
             } else if let d = item.delivery {
                 let rescueSentAt = d.rescueSentAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 base = d.state.spoken(d, rescueSentAt: rescueSentAt, bundle: bundle, locale: locale)

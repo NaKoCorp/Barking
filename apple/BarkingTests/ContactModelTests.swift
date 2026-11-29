@@ -254,13 +254,23 @@ final class ContactModelTests: XCTestCase {
     }
 
     /// The "too soon" line after an add says when the resend opens, with
-    /// the conversation banner's words.
+    /// the conversation banner's words, from the core's own date (R40):
+    /// also when no invitation reads back (the UI tour's fake), and the
+    /// later of the two dates when one does.
     func testTooSoonNoticeSaysWhenResendOpens() async throws {
         let en = try lang("en"), fr = try lang("fr")
-        let m = makeInvite(FakeDevice(), .sent(at: nowSecs - 18 * 3600))
-        await m.load()
-        XCTAssertEqual(m.tooSoonText(bundle: en.bundle, locale: en.locale), "Resend possible in 6 h")
-        XCTAssertEqual(m.tooSoonText(bundle: fr.bundle, locale: fr.locale), "Renvoi possible dans 6\u{00A0}h")
+        let none = makeInvite(FakeDevice(), .none)
+        await none.load()
+        XCTAssertEqual(none.tooSoonText(retryAt: nowSecs + 5 * 3600 - 60, bundle: en.bundle, locale: en.locale),
+                       "Resend possible in 5 h")
+        XCTAssertEqual(none.tooSoonText(retryAt: nowSecs + 5 * 3600 - 60, bundle: fr.bundle, locale: fr.locale),
+                       "Renvoi possible dans 5\u{00A0}h")
+        let sent = makeInvite(FakeDevice(), .sent(at: nowSecs - 18 * 3600))
+        await sent.load()
+        XCTAssertEqual(sent.tooSoonText(retryAt: nowSecs + 3600, bundle: en.bundle, locale: en.locale),
+                       "Resend possible in 6 h")
+        // The date passed while the page stayed open: nothing more to say.
+        XCTAssertNil(none.tooSoonText(retryAt: nowSecs - 1, bundle: en.bundle, locale: en.locale))
     }
 
     /// After an add whose invitation failed (or could not fit), the page
@@ -272,7 +282,7 @@ final class ContactModelTests: XCTestCase {
         await m.load()
         XCTAssertFalse(m.offersInviteButton(after: .failed))
         XCTAssertFalse(m.offersInviteButton(after: .tooLarge))
-        XCTAssertTrue(m.offersInviteButton(after: .tooSoon))
+        XCTAssertTrue(m.offersInviteButton(after: .tooSoon(retryAt: nowSecs + 60)))
         XCTAssertTrue(m.offersInviteButton(after: .sent))
         XCTAssertTrue(m.offersInviteButton(after: nil))
         let sent = makeInvite(FakeDevice(), .sent(at: nowSecs - 60))

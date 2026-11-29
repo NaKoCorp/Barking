@@ -164,17 +164,13 @@ final class ComponentTests: XCTestCase {
     /// the 24 h): off for VoiceOver too, its hint says why, and its target
     /// keeps 44 pt. On, it is a normal button.
     func testBannerActionDisabledKeeps44pt() throws {
-        var tapped = false
         let off = Banner(kind: .info, title: "Sam hasn’t accepted your invitation yet",
                          message: "Your messages will reach them once it’s accepted.",
-                         action: .init(label: "Resend", hint: "Resend possible in \("6 h")", enabled: false) {
-                             tapped = true
-                         })
+                         action: .init(label: "Resend", hint: "Resend possible in \("6 h")", enabled: false) {})
         let button = try XCTUnwrap(AccessibilityProbe.element(labelled: "Resend", in: off.padding(16)))
         XCTAssertTrue(button.accessibilityTraits.contains(.notEnabled), "the action is not disabled")
         XCTAssertEqual(button.accessibilityHint, "Resend possible in 6 h")
         XCTAssertGreaterThanOrEqual(button.accessibilityFrame.height, 44, "\(button.accessibilityFrame)")
-        XCTAssertFalse(tapped)
 
         let on = Banner(kind: .info, title: "Sam hasn’t accepted your invitation yet",
                         action: .init(label: "Resend", hint: "Sends the invitation again.") {})

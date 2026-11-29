@@ -160,7 +160,9 @@ final class AddContactModel {
     enum AddError: Equatable { case notACard, ownCard, blocked, failed }
     /// What came of the invitation sent with the add (design decision 5).
     /// `failed`: any other error; the add stands and the page says so.
-    enum InviteResult: Equatable { case sent, tooLarge, tooSoon, failed }
+    /// What came of the invitation sent with the add. `tooSoon` carries the
+    /// core's date for the next one, which the contact page says.
+    enum InviteResult: Equatable { case sent, tooLarge, tooSoon(retryAt: UInt64), failed }
 
     private let core: CoreService
     private(set) var preview: CardPreview?
@@ -261,8 +263,8 @@ final class AddContactModel {
         do {
             try await core.invite(fp)
             return .sent
-        } catch BarkingError.TooSoon {
-            return .tooSoon
+        } catch BarkingError.TooSoon(let at) {
+            return .tooSoon(retryAt: at)
         } catch let e as BarkingError where e.isCardTooLarge {
             return .tooLarge
         } catch {

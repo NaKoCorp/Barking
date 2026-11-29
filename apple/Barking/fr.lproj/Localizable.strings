@@ -157,7 +157,7 @@
 "Barking could not open your data" = "Barking n’a pas pu ouvrir vos données";
 "Your data is safe. Unlock the phone and try again." = "Vos données sont intactes. Déverrouillez le téléphone et réessayez.";
 "Try again" = "Réessayer";
-"Not sent. Try again in a moment." = "Non envoyé. Réessayez dans un instant.";
+"Not sent. Try again in a moment." = "Non envoyé. Réessaie dans un instant.";
 "Not synced yet" = "Pas encore synchronisé";
 "Network and relays" = "Réseau et relais";
 "Internet" = "Internet";
@@ -724,7 +724,6 @@
 "Show them your code instead." = "Montre-lui ton code à la place.";
 "Show my code" = "Montrer mon code";
 "Opens your code." = "Ouvre ton code.";
-"Invitation already sent less than 24 h ago. You can resend it from their page." = "Invitation déjà envoyée il y a moins de 24 h. Tu pourras la renvoyer depuis sa fiche.";
 "The invitation was not sent" = "L’invitation n’est pas partie";
 
 /* Contact requests: the invitation on the contact page (design decision 6). */
@@ -738,6 +737,8 @@
 "Your messages will reach them once it’s accepted." = "Tes messages lui arriveront dès qu’elle sera acceptée.";
 "Resend" = "Renvoyer";
 "Resend possible in %@" = "Renvoi possible dans %@";
+"%@ hasn’t received your invitation" = "%@ n’a pas reçu ton invitation";
+"Send it again so your messages can reach them." = "Renvoie-la pour que tes messages lui arrivent.";
 
 /* Contact requests: the invitations setting (design decision 8). */
 "Notify invitations" = "Notifier les invitations";

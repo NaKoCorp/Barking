@@ -85,6 +85,9 @@ final class ConversationModel {
         /// My card no longer fits in an invitation: a resend cannot help.
         case inviteTooLarge
 
+        /// The notice's one action is "Show my code" (R37).
+        var offersMyCode: Bool { self == .inviteTooLarge }
+
         /// What the banner says, spoken when it appears.
         func text(bundle: Bundle = .main, locale: Locale = .current) -> String {
             switch self {
@@ -278,6 +281,9 @@ final class ConversationModel {
     private var resendHeldUntil: Date?
     /// A resend is under way: a second tap does nothing.
     private var resendingInvite = false
+    /// My card no longer fits in an invitation: Resend is not offered again
+    /// while the conversation is open (R37).
+    private(set) var cardTooLarge = false
 
     private var invitePending: Bool {
         switch inviteLine {
@@ -287,6 +293,23 @@ final class ConversationModel {
     }
 
     var showsPendingInvite: Bool { awaitingAcceptance && !removed }
+
+    /// No invitation recorded (its send failed at the add) and nothing from
+    /// the contact, neither a message nor a receipt (R39): my messages
+    /// cannot reach them until the invitation goes.
+    var showsNoInvitation: Bool {
+        guard contactLoaded, loaded, !removed, inviteLine == .none else { return false }
+        return !items.contains { !$0.outgoing || ($0.outgoing && $0.delivery?.state == .received) }
+    }
+
+    /// "Resend" is in the banner, enabled or saying when it opens; never
+    /// once my card proved too large.
+    var offersResend: Bool { !cardTooLarge }
+
+    /// "Léa hasn’t received your invitation".
+    func noInvitationTitle(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "\(name) hasn’t received your invitation", bundle: bundle, locale: locale)
+    }
 
     /// When a resend becomes possible: 24 h after the last invitation
     /// (`ContactModel.inviteInterval`, as the core counts it), or later.
@@ -321,17 +344,22 @@ final class ConversationModel {
     /// the core (sent from another device) moves the date; any other
     /// failure is said.
     func resendInvite() async {
-        guard resendAllowed, !resendingInvite else { return }
+        guard offersResend, resendAllowed, !resendingInvite else { return }
         resendingInvite = true
         defer { resendingInvite = false }
         do {
             try await core.invite(contact)
             // Holds even before the contact is read again.
             resendHeldUntil = now().addingTimeInterval(TimeInterval(ContactModel.inviteInterval))
-            if notice == .inviteFailed || notice == .inviteTooLarge { notice = nil }
+            if notice == .inviteFailed { notice = nil }
+            // The invitation is now recorded: the banner follows at once
+            // (the core's `.contacts` comes too, when subscribed).
+            await refreshContact()
+            await refreshAwaiting()
         } catch BarkingError.TooSoon(let at) {
             resendHeldUntil = Date(timeIntervalSince1970: TimeInterval(at))
         } catch let e as BarkingError where e.isCardTooLarge {
+            cardTooLarge = true
             notice = .inviteTooLarge
         } catch {
             notice = .inviteFailed
@@ -348,6 +376,8 @@ final class ConversationModel {
            let detail = (try? await core.messageDelivery(last.id)) ?? nil {
             awaitingAcceptance = detail.awaitingAcceptance
         } else {
+            // No message of mine, or its details could not be read: the
+            // line alone (it may miss a receipt from the contact).
             awaitingAcceptance = invitePending
         }
     }

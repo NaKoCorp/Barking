@@ -1083,6 +1083,96 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m2.notice, .inviteFailed)
     }
 
+    /// R37: my card no longer fits in an invitation. The notice offers "Show
+    /// my code" (as the contact page), and Resend is not offered any more:
+    /// every tap would meet the same refusal.
+    func testCardTooLargeOffersCodeNotResend() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let d = FakeDevice()
+        let m = pending(d, .sent(at: t0))
+        m.now = { Date(timeIntervalSince1970: TimeInterval(t0 + 86_400)) }
+        await m.onAppear()
+        XCTAssertTrue(m.offersResend)
+        d.inviteError = .InvalidInput(detail: "data too large")
+        await m.resendInvite()
+        XCTAssertEqual(m.notice, .inviteTooLarge)
+        XCTAssertTrue(ConversationModel.Notice.inviteTooLarge.offersMyCode)
+        XCTAssertFalse(ConversationModel.Notice.inviteFailed.offersMyCode)
+        XCTAssertFalse(m.offersResend, "Resend is not offered for a card too large")
+        XCTAssertTrue(m.showsPendingInvite, "the banner still says why messages wait")
+        d.inviteError = nil
+        await m.resendInvite()
+        XCTAssertTrue(d.invited.isEmpty, "no resend once the card is too large")
+    }
+
+    /// R39: after an add whose invitation failed, nothing is recorded. While
+    /// nothing came from the contact either (no message, no receipt), the
+    /// conversation says it and offers "Resend"; never with an invitation
+    /// recorded, nor once the contact showed it has me.
+    func testNoInvitationBannerShownOnlyWithoutInvitationOrNews() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let fr = try bundle("fr")
+        let d = FakeDevice()
+        let m = pending(d, .none)
+        await m.onAppear()
+        XCTAssertTrue(m.showsNoInvitation)
+        XCTAssertFalse(m.showsPendingInvite)
+        XCTAssertTrue(m.offersResend)
+        XCTAssertEqual(m.noInvitationTitle(bundle: fr.bundle, locale: fr.locale), "Léa n’a pas reçu ton invitation")
+
+        // My message still on the network: nothing from the contact yet.
+        d.messageList = ["b": [Message(id: 5, outgoing: true, body: "hi", at: t0, delivery: .state(.onNetwork))]]
+        await m.handle(.messages(contact: "b"))
+        XCTAssertTrue(m.showsNoInvitation)
+
+        // A receipt: the contact has my card.
+        d.messageList = ["b": [Message(id: 5, outgoing: true, body: "hi", at: t0, delivery: .state(.received))]]
+        await m.handle(.messages(contact: "b"))
+        XCTAssertFalse(m.showsNoInvitation, "a receipt shows the contact has me")
+
+        // A message from the contact.
+        d.messageList = ["b": [Message(id: 6, outgoing: false, body: "yo", at: t0, delivery: nil)]]
+        await m.handle(.messages(contact: "b"))
+        XCTAssertFalse(m.showsNoInvitation, "a message shows the contact has me")
+
+        // An invitation recorded (here accepted): never this banner.
+        let accepted = FakeDevice()
+        let m2 = pending(accepted, .accepted(at: t0))
+        await m2.onAppear()
+        XCTAssertFalse(m2.showsNoInvitation)
+        XCTAssertFalse(m2.showsPendingInvite)
+    }
+
+    /// R39: "Resend" from the no-invitation banner sends the invitation;
+    /// once the core records it, the awaiting banner takes over.
+    func testResendFromNoInvitationSwitchesToAwaitingBanner() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let d = FakeDevice()
+        let m = pending(d, .none)
+        m.now = { Date(timeIntervalSince1970: TimeInterval(t0)) }
+        await m.onAppear()
+        XCTAssertTrue(m.showsNoInvitation)
+        d.onInvite = { fp in
+            d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Léa", verified: false,
+                                     inviteLine: .sent(at: t0))]
+        }
+        await m.resendInvite()
+        XCTAssertEqual(d.invited, ["b"])
+        XCTAssertFalse(m.showsNoInvitation)
+        XCTAssertTrue(m.showsPendingInvite)
+        XCTAssertFalse(m.resendAllowed, "the next one waits a day")
+
+        // A failure is said, and the banner stays with its Resend.
+        let failing = FakeDevice()
+        let m2 = pending(failing, .none)
+        await m2.onAppear()
+        failing.inviteError = .Internal(detail: "x")
+        await m2.resendInvite()
+        XCTAssertEqual(m2.notice, .inviteFailed)
+        XCTAssertTrue(m2.showsNoInvitation)
+        XCTAssertTrue(m2.offersResend)
+    }
+
     private func bundle(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
         let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
         return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))

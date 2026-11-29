@@ -58,14 +58,12 @@ final class ContactModel {
     }
 
     /// The line after an add whose invitation came too soon: when the
-    /// resend opens. Without the invitation's date (its read failed), the
-    /// former sentence.
-    func tooSoonText(bundle: Bundle = .main, locale: Locale = .current) -> String {
-        guard let hours = hoursUntilRetry else {
-            return String(localized: "Invitation already sent less than 24 h ago. You can resend it from their page.",
-                          bundle: bundle, locale: locale)
-        }
-        return Self.resendWait(hours: hours, bundle: bundle, locale: locale)
+    /// resend opens, from the core's `retryAt` (or the later date the
+    /// invitation read back gives); nil once that time has passed.
+    func tooSoonText(retryAt: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        let at = max(Self.date(retryAt), self.retryAt ?? .distantPast)
+        guard at > now() else { return nil }
+        return Self.resendWait(hours: Self.hours(until: at, now: now()), bundle: bundle, locale: locale)
     }
 
     /// After an add whose invitation failed or could not fit, the page has

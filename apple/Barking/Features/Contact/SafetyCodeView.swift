@@ -150,11 +150,13 @@ struct SafetyCodeView: View {
                    message: "Show them your code instead.",
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                 .accessibilityIdentifier("contact.inviteTooLarge")
-        case .tooSoon:
-            Text(verbatim: model.tooSoonText(bundle: .strings(for: locale), locale: locale))
-                .font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("contact.inviteTooSoon")
+        case .tooSoon(let at):
+            if let text = model.tooSoonText(retryAt: at, bundle: .strings(for: locale), locale: locale) {
+                Text(verbatim: text)
+                    .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("contact.inviteTooSoon")
+            }
         case .failed:
             // No invitation is recorded, so the page offers no resend
             // (`offersInviteButton`): the code is the way left.

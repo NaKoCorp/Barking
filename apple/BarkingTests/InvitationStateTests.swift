@@ -85,10 +85,19 @@ final class InvitationStateTests: XCTestCase {
                               awaitingAcceptance: true)
         XCTAssertEqual(meta.largeContentWord(bundle: en.bundle, locale: en.locale), "Awaiting acceptance")
         XCTAssertEqual(meta.largeContentWord(bundle: fr.bundle, locale: fr.locale), "En attente d’acceptation")
+        // The word, then the bubble's time, which VoiceOver does not read
+        // elsewhere (R38).
+        let utc = TimeZone(identifier: "UTC")!
+        func time(_ l: (bundle: Bundle, locale: Locale)) -> String {
+            date(t0).formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: l.locale, timeZone: utc))
+        }
+        XCTAssertEqual(time(fr), "8:00")
         XCTAssertEqual(ConversationView.spoken(item(.onNetwork), awaitingAcceptance: true,
-                                               bundle: en.bundle, locale: en.locale), "Awaiting acceptance")
+                                               bundle: en.bundle, locale: en.locale, timeZone: utc),
+                       "Awaiting acceptance, \(time(en))")
         XCTAssertEqual(ConversationView.spoken(item(.onNetwork), awaitingAcceptance: true,
-                                               bundle: fr.bundle, locale: fr.locale), "En attente d’acceptation")
+                                               bundle: fr.bundle, locale: fr.locale, timeZone: utc),
+                       "En attente d’acceptation, 8:00")
         // Accepted (or never invited): the usual word and sentence.
         let plain = BubbleMeta(state: .onNetwork, at: date(t0), alignment: .trailing, retry: nil)
         XCTAssertEqual(plain.largeContentWord(bundle: fr.bundle, locale: fr.locale), "Sur le réseau")
