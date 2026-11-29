@@ -183,14 +183,15 @@ fn backup_time(deadline: Duration) -> Option<Duration> {
 /// §8.5): my rescue certificate for the contacts that never got it, the
 /// rescue copies due, and the restore invitations due. They leave with the
 /// next sync's deposits; a rescue copy is decided after this sync's fetch,
-/// so a receipt it brought cancels it. An error is logged and stops
-/// nothing: the sync still reports.
-fn queue_after_deposits(core: &mut Core, now: u64) {
+/// so a receipt it brought cancels it, and only after a complete one
+/// (`fetched_all`, Minor 7): a receipt still on a node would be missed. An
+/// error is logged and stops nothing: the sync still reports.
+fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
     let rng = &mut rand::rng();
     if let Err(e) = core.announce_rescue_keys(now, rng) {
         tracing::warn!("rescue certificate not announced: {e}");
     }
-    if let Err(e) = core.send_rescues(now, rng) {
+    if fetched_all && let Err(e) = core.send_rescues(now, rng) {
         tracing::warn!("rescue copies not queued: {e}");
     }
     if let Err(e) = core.send_restore_invites(now, rng) {
@@ -643,7 +644,7 @@ impl Device {
                     };
                     let report = block_on(barking_net::sync(core, &QuicDialer, opts))?;
                     note_leave_deposits(core, now(), opts_private)?;
-                    queue_after_deposits(core, now());
+                    queue_after_deposits(core, now(), report.fetched_all);
                     Ok(summary(core, report, expired))
                 })
             })
@@ -1077,6 +1078,44 @@ mod tests {
         assert_eq!(out.len(), 1);
         let fa = a.fingerprint();
         (a, b, fa, out.remove(0))
+    }
+
+    /// Alice and Bob know each other, Bob acked one of her texts (with his
+    /// rescue certificate), then one more of hers was deposited at `T` and
+    /// never acked: a rescue copy is due from `T + RESCUE_AFTER_SECS`.
+    fn alice_owes_bob_a_rescue(dir: &tempfile::TempDir) -> Core {
+        let mut rng = rand::rng();
+        let (pa, pb) = (dir.path().join("a.db"), dir.path().join("b.db"));
+        let (mut a, _) = Core::create(&pa, &[1; 32], "a-phone", T, &mut rng).unwrap();
+        let (mut b, _) = Core::create(&pb, &[2; 32], "b-phone", T, &mut rng).unwrap();
+        a.add_contact(&b.contact_card("Bob").unwrap(), None, T, &mut rng)
+            .unwrap();
+        b.add_contact(&a.contact_card("Alice").unwrap(), None, T, &mut rng)
+            .unwrap();
+        let x = a.send_text(&b.fingerprint(), "x", T, &mut rng).unwrap();
+        b.receive(&x[0].encode(), "t", T, &mut rng).unwrap();
+        for bytes in b.pending_outbox(T).unwrap() {
+            a.receive(&bytes, "t", T, &mut rng).unwrap();
+        }
+        let lost = a.send_text(&b.fingerprint(), "lost", T, &mut rng).unwrap();
+        a.record_deposit(lost[0].id, "K7QX2M4A", T).unwrap();
+        a
+    }
+
+    /// Minor 7: a rescue copy is decided after a complete fetch only; a
+    /// partial one may have missed the receipt that cancels it.
+    #[test]
+    fn rescues_wait_for_a_complete_fetch() {
+        let at = T + barking_core::core::RESCUE_AFTER_SECS + 1;
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = alice_owes_bob_a_rescue(&dir);
+        queue_after_deposits(&mut a, at, false);
+        // Still due: the partial sync queued none.
+        assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = alice_owes_bob_a_rescue(&dir);
+        queue_after_deposits(&mut a, at, true);
+        assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 0);
     }
 
     /// A clean, complete sync that brought `received`.
