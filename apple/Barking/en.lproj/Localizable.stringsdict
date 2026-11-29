@@ -766,6 +766,24 @@
 			<string>%lld messages waiting</string>
 		</dict>
 	</dict>
+	<key>%lld contacts found. Barking is sending them your new card.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>zero</key>
+			<string>Backup found, no contacts.</string>
+			<key>one</key>
+			<string>1 contact found. Barking is sending them your new card.</string>
+			<key>other</key>
+			<string>%lld contacts found. Barking is sending them your new card.</string>
+		</dict>
+	</dict>
 	<key>%lld new</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

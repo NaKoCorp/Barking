@@ -180,6 +180,17 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         return Array(all.filter { before == nil || $0.id < before! }.prefix(Int(limit)))
     }
     func contactDevices(contact: String) throws -> [MyDeviceInfo] { contactDeviceList[contact] ?? [] }
+    /// What `restoreContacts` answers, in order (the last one repeats); an
+    /// error to throw is `restoreError`. Each call's deadline is recorded.
+    var restoreAnswers: [RestoreSummary] = [.noBackup]
+    var restoreError: Error?
+    private var _restoreDeadlines: [UInt64] = []
+    var restoreDeadlines: [UInt64] { lock.withLock { _restoreDeadlines } }
+    func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
+        let i = lock.withLock { () -> Int in _restoreDeadlines.append(deadlineMs); return _restoreDeadlines.count - 1 }
+        if let restoreError { throw restoreError }
+        return restoreAnswers[min(i, restoreAnswers.count - 1)]
+    }
     func sync(deadlineMs: UInt64) throws -> SyncSummary {
         // A sync deposits what was queued when it started.
         let queued = lock.withLock {

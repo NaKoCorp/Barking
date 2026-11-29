@@ -443,6 +443,14 @@ public actor CoreService {
         try await call("pending-packets") { try $0.pendingPackets() }
     }
 
+    /// Reads the contacts back from the backup after a recovery, within `deadlineMs`
+    /// (one foreground sync's budget by default). `Unreachable` can be asked again.
+    public func restoreContacts(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> RestoreSummary {
+        let summary = try await call("restore") { try $0.restoreContacts(deadlineMs: deadlineMs) }
+        if case .found = summary { publish(.contacts); publish(.network) }
+        return summary
+    }
+
     public func chatSummaries() async throws -> [ChatSummary] {
         try await call("chats") { try $0.chatSummaries() }
     }

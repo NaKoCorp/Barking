@@ -3,11 +3,31 @@ import Foundation
 import Observation
 import UIKit
 
+/// What the restore screen shows.
+enum RestoreState: Equatable {
+    case searching
+    case found(Int)
+    case noBackup
+    case unreachable
+
+    enum Action: Equatable { case `continue`, addContact, later, retry, continueWithout }
+
+    /// The buttons of the state, the main one first.
+    var actions: [Action] {
+        switch self {
+        case .searching: []
+        case .found: [.continue]
+        case .noBackup: [.addContact, .later]
+        case .unreachable: [.retry, .continueWithout]
+        }
+    }
+}
+
 /// Onboarding state (spec iOS messaging §5.1, §5.2). The phrase stays in
 /// memory only; whether it was confirmed is a plain flag (no secret).
 @MainActor @Observable
 final class OnboardingModel {
-    enum Step: Hashable { case create, phrase, confirm, recover, link }
+    enum Step: Hashable { case create, phrase, confirm, recover, link, restoreResult }
 
     static let confirmedKey = "barking.phraseConfirmed"
 
@@ -31,6 +51,11 @@ final class OnboardingModel {
     var errorText: String?
     /// The identity just created, handed to the router once the phrase is done.
     private(set) var createdCore: CoreService?
+    /// Where the restore of the contacts stands; nil outside a restore.
+    private(set) var restoreState: RestoreState?
+    /// The recovered identity, kept while the restore screen is up: the app
+    /// is not ready before the screen is done.
+    private(set) var restoredCore: CoreService?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -159,6 +184,44 @@ final class OnboardingModel {
         } catch {
             errorText = "Something went wrong. Your data is safe."
             return nil
+        }
+    }
+
+    /// After a recovery: pushes the result screen, then reads the backup.
+    /// False when no restore is pending (R42): no screen, the caller goes
+    /// straight to ready.
+    func startRestore(core: CoreService) async -> Bool {
+        restoredCore = core
+        restoreState = .searching
+        if path.last != .restoreResult { path.append(.restoreResult) }
+        return await runRestore(core)
+    }
+
+    /// "Try again" on the Unreachable screen: the same call, the same screen.
+    func retryRestore() async -> Bool {
+        guard let core = restoredCore else { return false }
+        restoreState = .searching
+        return await runRestore(core)
+    }
+
+    private func runRestore(_ core: CoreService) async -> Bool {
+        do {
+            switch try await core.restoreContacts() {
+            case .found(let contacts): restoreState = .found(Int(contacts))
+            case .noBackup: restoreState = .noBackup
+            case .unreachable: restoreState = .unreachable
+            }
+            return true
+        } catch BarkingError.NotFound, BarkingError.NotAdmin {
+            // No restore pending: nothing to explain.
+            restoreState = nil
+            path.removeAll { $0 == .restoreResult }
+            return false
+        } catch {
+            // An unreadable backup or a transport error: the restore stays
+            // pending in the core, so retrying (here or from Settings) works.
+            restoreState = .unreachable
+            return true
         }
     }
 

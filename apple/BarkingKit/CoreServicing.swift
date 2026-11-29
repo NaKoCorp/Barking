@@ -40,6 +40,10 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func contactDevices(contact: String) throws -> [MyDeviceInfo]
     func sync(deadlineMs: UInt64) throws -> SyncSummary
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary
+    /// After a recovery: reads the contacts back from the backup, within `deadlineMs`.
+    /// `NotFound` / `NotAdmin`: no restore pending here; `BackupUnreadable`: the
+    /// backup was served but does not open (the restore stays pending).
+    func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary
     func nodes() throws -> [NodeInfo]
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail

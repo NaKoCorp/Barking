@@ -219,3 +219,127 @@ final class AppRouterTests: XCTestCase {
         XCTAssertNil(router.pendingCardLink)
     }
 }
+
+/// What the contacts become after a restore by phrase (Task 17).
+@MainActor
+final class RestoreResultTests: XCTestCase {
+    private func bundle(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
+        return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))
+    }
+
+    private func model() -> OnboardingModel {
+        OnboardingModel(defaults: UserDefaults(suiteName: "test.\(UUID())")!)
+    }
+
+    private func core(_ device: FakeDevice) -> CoreService {
+        CoreService(device: device, runner: DirectRunner())
+    }
+
+    func testRestoreResultWithBackupShowsCount() async throws {
+        let en = try bundle("en"), fr = try bundle("fr")
+        for (n, textEn, textFr) in [
+            (0, "Backup found, no contacts.", "Sauvegarde trouvée, sans contact."),
+            (1, "1 contact found. Barking is sending them your new card.",
+             "1 contact retrouvé. Barking lui envoie ta nouvelle carte."),
+            (12, "12 contacts found. Barking is sending them your new card.",
+             "12 contacts retrouvés. Barking leur envoie ta nouvelle carte."),
+        ] {
+            let device = FakeDevice()
+            device.restoreAnswers = [.found(contacts: UInt32(n))]
+            let m = model()
+            let showing = await m.startRestore(core: core(device))
+            XCTAssertTrue(showing)
+            XCTAssertEqual(m.restoreState, .found(n))
+            XCTAssertEqual(RestoreResultView.message(for: .found(n), bundle: en.bundle, locale: en.locale), textEn)
+            XCTAssertEqual(RestoreResultView.message(for: .found(n), bundle: fr.bundle, locale: fr.locale), textFr)
+            XCTAssertEqual(RestoreState.found(n).actions, [.continue])
+        }
+    }
+
+    func testRestoreResultWithoutBackupOffersAddContact() async throws {
+        let device = FakeDevice()
+        device.restoreAnswers = [.noBackup]
+        let m = model()
+        _ = await m.startRestore(core: core(device))
+        XCTAssertEqual(m.restoreState, .noBackup)
+        XCTAssertEqual(m.restoreState?.actions, [.addContact, .later])
+        let fr = try bundle("fr")
+        XCTAssertEqual(RestoreResultView.message(for: .noBackup, bundle: fr.bundle, locale: fr.locale),
+                       "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.")
+    }
+
+    func testRestoreUnreachableIsNotNoBackup() async throws {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable, .found(contacts: 3)]
+        let m = model()
+        _ = await m.startRestore(core: core(device))
+        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(m.restoreState?.actions, [.retry, .continueWithout])
+        XCTAssertNotEqual(RestoreState.unreachable.actions, RestoreState.noBackup.actions)
+        let en = try bundle("en"), fr = try bundle("fr")
+        XCTAssertEqual(RestoreResultView.message(for: .unreachable, bundle: en.bundle, locale: en.locale),
+                       "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost.")
+        XCTAssertEqual(RestoreResultView.message(for: .unreachable, bundle: fr.bundle, locale: fr.locale),
+                       "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.")
+        XCTAssertNotEqual(RestoreResultView.message(for: .unreachable, bundle: en.bundle, locale: en.locale),
+                          RestoreResultView.message(for: .noBackup, bundle: en.bundle, locale: en.locale))
+        XCTAssertEqual(device.restoreDeadlines, [Budget.appSyncMs])
+
+        // « Réessayer » asks the core again, on the same screen.
+        let showing = await m.retryRestore()
+        XCTAssertTrue(showing)
+        XCTAssertEqual(m.restoreState, .found(3))
+        XCTAssertEqual(device.restoreDeadlines, [Budget.appSyncMs, Budget.appSyncMs])
+        XCTAssertEqual(m.path.filter { $0 == .restoreResult }.count, 1)
+    }
+
+    /// A backup served but unreadable, or a transport error: the Unreachable
+    /// screen with its retry (R42). The restore stays pending in the core.
+    func testUnreadableBackupAndTransportErrorShowUnreachable() async {
+        for error: Error in [BarkingError.BackupUnreadable, BarkingError.Network(detail: "down")] {
+            let device = FakeDevice()
+            device.restoreError = error
+            let m = model()
+            let showing = await m.startRestore(core: core(device))
+            XCTAssertTrue(showing)
+            XCTAssertEqual(m.restoreState, .unreachable)
+        }
+    }
+
+    /// No restore pending (R42): no screen, straight to the chats.
+    func testNothingPendingSkipsTheScreen() async {
+        for error: Error in [BarkingError.NotFound, BarkingError.NotAdmin] {
+            let device = FakeDevice()
+            device.restoreError = error
+            let m = model()
+            let showing = await m.startRestore(core: core(device))
+            XCTAssertFalse(showing)
+            XCTAssertNil(m.restoreState)
+            XCTAssertFalse(m.path.contains(.restoreResult))
+        }
+    }
+
+    /// The screen comes before `ready`: the model alone never makes the app
+    /// ready, so the notification alert (asked in `OnboardingFlow.ready`)
+    /// cannot cover the result.
+    func testRestoreResultShownBeforeNotificationPrompt() async {
+        let router = AppRouter(start: .onboarding)
+        let device = FakeDevice()
+        device.restoreAnswers = [.found(contacts: 2)]
+        let m = model()
+        let c = core(device)
+        _ = await m.startRestore(core: c)
+        XCTAssertEqual(m.path.last, .restoreResult)
+        guard case .onboarding = router.state else { return XCTFail("the app became ready before the screen") }
+        XCTAssertNotNil(m.restoredCore)
+    }
+
+    func testAddContactAfterARestoreAsksTheChats() {
+        let router = AppRouter(start: .onboarding)
+        XCTAssertFalse(router.takePendingAddContact())
+        router.requestAddContact()
+        XCTAssertTrue(router.takePendingAddContact())
+        XCTAssertFalse(router.takePendingAddContact())
+    }
+}

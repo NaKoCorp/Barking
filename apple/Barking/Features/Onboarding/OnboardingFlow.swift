@@ -23,9 +23,11 @@ struct OnboardingFlow: View {
                     case .confirm:
                         PhraseConfirmView(model: model) { finish() }
                     case .recover:
-                        RecoverView(model: model) { core in ready(core) }
+                        RecoverView(model: model) { core in recovered(core) }
                     case .link:
                         LinkFromExistingView()
+                    case .restoreResult:
+                        RestoreResultView(state: model.restoreState ?? .searching) { restoreAction($0) }
                     }
                 }
         }
@@ -35,6 +37,29 @@ struct OnboardingFlow: View {
 
     private func finish() {
         if let core = model.createdCore { ready(core) }
+    }
+
+    /// A recovery: the contacts come back first, and the screen that says so
+    /// goes before `ready`, or its notification alert would cover it. With no
+    /// restore pending there is nothing to say: straight to ready.
+    private func recovered(_ core: CoreService) {
+        Task { if await !model.startRestore(core: core) { ready(core) } }
+    }
+
+    private func restoreAction(_ action: RestoreState.Action) {
+        switch action {
+        case .retry:
+            Task { _ = await model.retryRestore() }
+        case .addContact:
+            guard let core = model.restoredCore else { return }
+            router.requestAddContact()
+            ready(core)
+        case .continue, .later, .continueWithout:
+            // « Continuer sans » leaves the restore pending: Settings offers
+            // to retry it later (no `abandon_restore` here).
+            guard let core = model.restoredCore else { return }
+            ready(core)
+        }
     }
 
     private func ready(_ core: CoreService) {

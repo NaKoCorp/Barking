@@ -162,6 +162,9 @@ struct ChatsView: View {
             }
         }
         .onChange(of: path.isEmpty) { _, empty in if empty { focus = nil } }
+        .onChange(of: router.pendingAddContact, initial: true) { _, asked in
+            if asked, router.takePendingAddContact() { pendingLink = nil; adding = true }
+        }
         .onChange(of: router.pendingCardLink, initial: true) { _, link in
             if link != nil { pendingLink = router.takePendingCardLink(); adding = true }
         }

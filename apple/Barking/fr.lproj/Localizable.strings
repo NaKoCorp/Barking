@@ -828,3 +828,7 @@
 "Play" = "Lire";
 "Plays the GIF." = "Lit le GIF.";
 "Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with." = "Votre adresse IP, vos recherches de GIF et les GIF que vous affichez. Il peut deviner avec qui vous échangez des GIF.";
+"Looking for your backup on the nodes…" = "Recherche de ta sauvegarde sur les nœuds…";
+"Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code." = "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.";
+"The nodes didn’t answer. Your backup couldn’t be read, nothing is lost." = "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.";
+"Continue without" = "Continuer sans";

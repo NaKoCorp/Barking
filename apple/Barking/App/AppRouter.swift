@@ -49,6 +49,9 @@ final class AppRouter {
     /// A contact request whose page opens (a tapped invitation): its
     /// fingerprint, taken by the chats once they show.
     private(set) var pendingRequest: String?
+    /// "Add a contact" after a restore found no backup: the chats open the
+    /// add sheet once they show.
+    private(set) var pendingAddContact = false
     /// Where onboarding starts after erasing unreadable data.
     private(set) var pendingOnboardingStep: OnboardingModel.Step?
     /// Erasing the unreadable data failed; the screen offers it again.
@@ -261,6 +264,14 @@ final class AppRouter {
     func takePendingRelayLink() -> RelayLink? {
         defer { pendingRelayLink = nil }
         return pendingRelayLink
+    }
+
+    /// Asks the chats to open the add-contact sheet.
+    func requestAddContact() { pendingAddContact = true }
+
+    func takePendingAddContact() -> Bool {
+        defer { pendingAddContact = false }
+        return pendingAddContact
     }
 
     func takePendingCardLink() -> String? {
