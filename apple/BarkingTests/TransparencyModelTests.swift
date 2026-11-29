@@ -282,7 +282,7 @@ final class TransparencyModelTests: XCTestCase {
 
     func testContactDevicesLoad() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "zab2", alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: "zab2", alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         d.contactDeviceList = ["zab2": [MyDeviceInfo(id: "aa", name: "Maya's iPhone", issuedAt: noon,
                                                      thisDevice: false, admin: false)]]
         let m = ContactModel(contact: "zab2", core: CoreService(device: d, runner: DirectRunner()))

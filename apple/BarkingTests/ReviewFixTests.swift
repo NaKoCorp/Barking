@@ -85,7 +85,7 @@ final class ReviewFixTests: XCTestCase {
     func testSendFailureShowsError() async {
         let d = FakeDevice()
         d.sendError = Boom()
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
         m.draft = "hi"
         await m.send()
@@ -97,7 +97,7 @@ final class ReviewFixTests: XCTestCase {
     func testDoubleRetryAndDoubleLink() async {
         let d = FakeDevice()
         d.syncDelay = 0.1
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
         d.messageList = ["b": [Message(id: 7, outgoing: true, body: "lost", at: 1, delivery: .state(.notDelivered))]]
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
         await m.onAppear()
@@ -130,7 +130,7 @@ final class ReviewFixTests: XCTestCase {
     // I7: messages that arrive while the conversation is open are read.
     func testMessagesArrivingWhileOpenAreRead() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
         await m.onAppear()
         d.messageList = ["b": [Message(id: 9, outgoing: false, body: "new", at: 5)]]

@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class ContactModelTests: XCTestCase {
     func make(_ d: FakeDevice) -> ContactModel {
-        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         return ContactModel(contact: "zab2-2ccf-kzfa-fsms-5gfi", core: CoreService(device: d, runner: DirectRunner()))
     }
 
@@ -67,7 +67,7 @@ final class ContactModelTests: XCTestCase {
 
     func makeInvite(_ d: FakeDevice, _ status: InviteStatus) -> ContactModel {
         let fp = "zab2-2ccf-kzfa-fsms-5gfi"
-        d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         d.inviteStatusByContact[fp] = status
         let clock = now
         return ContactModel(contact: fp, core: CoreService(device: d, runner: DirectRunner()), now: { clock })
@@ -94,7 +94,7 @@ final class ContactModelTests: XCTestCase {
         let m = makeInvite(d, .sent(at: at))
         await m.load()
         d.inviteStatusByContact[m.contact] = .accepted(at: nowSecs - 60)
-        d.contactList = [Contact(fingerprint: m.contact, alias: "Mai", displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: m.contact, alias: "Mai", displayName: "Maya", verified: false, inviteLine: .none)]
         await m.handle(.devices)
         XCTAssertEqual(m.invite, .sent(at: at))
         await m.handle(.contacts)

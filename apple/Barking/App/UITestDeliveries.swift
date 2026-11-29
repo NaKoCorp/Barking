@@ -376,8 +376,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         case .pending:
             Delivery(state: .pending, sealedAt: t, depositedAt: nil, receivedAt: nil, expiredAt: nil,
                      devices: 2, devicesReceived: 0, devicesLeft: 0, devicesPending: 2)
-        case .onNetwork:
-            Delivery(state: .onNetwork, sealedAt: t, depositedAt: t + 41, receivedAt: nil, expiredAt: nil,
+        case .onNetwork, .rescued:
+            Delivery(state: state, sealedAt: t, depositedAt: t + 41, receivedAt: nil, expiredAt: nil,
                      devices: 2, devicesReceived: 0, devicesLeft: 2, devicesPending: 0)
         case .received:
             Delivery(state: .received, sealedAt: t, depositedAt: t + 34, receivedAt: t + 185, expiredAt: nil,
@@ -395,7 +395,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             case .pending:
                 DeviceDelivery(device: d.0, name: d.1, state: .pending, sealedAt: t, depositedAt: nil, node: nil,
                                receivedAt: nil, expiredAt: nil)
-            case .onNetwork:
+            // The rescue copy is not a device: they stay on the network.
+            case .onNetwork, .rescued:
                 DeviceDelivery(device: d.0, name: d.1, state: .onNetwork, sealedAt: t, depositedAt: t + 41,
                                node: Self.relay, receivedAt: nil, expiredAt: nil)
             case .received:
@@ -410,7 +411,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
 
     private func relays(_ state: DeliveryState, at t: UInt64) -> [RelayHop] {
         switch state {
-        case .onNetwork: [RelayHop(node: Self.relay, at: t + 41, size: 1024)]
+        case .onNetwork, .rescued: [RelayHop(node: Self.relay, at: t + 41, size: 1024)]
         case .received: [RelayHop(node: Self.relay, at: t + 34, size: 1024)]
         case .pending, .notDelivered: []
         }
@@ -424,7 +425,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// Every sent message to `contact` as "Deliveries" shows it, newest first.
     private func rows(contact: String) throws -> [DeliveryRowInfo] {
         var all: [DeliveryRowInfo] = []
-        for s in [DeliveryState.notDelivered, .pending, .onNetwork, .received] {
+        for s in [DeliveryState.notDelivered, .pending, .onNetwork, .rescued, .received] {
             all += try device.deliveryPage(contact: contact, state: s, limit: 10_000, offset: 0)
         }
         return all.map { row in
@@ -544,7 +545,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let rows = try rows(contact: contact)
         func n(_ s: DeliveryState) -> UInt32 { UInt32(rows.filter { $0.delivery.state == s }.count) }
         return DeliveryCounts(pending: n(.pending), onNetwork: n(.onNetwork), received: n(.received),
-                              notDelivered: n(.notDelivered))
+                              notDelivered: n(.notDelivered), rescued: n(.rescued))
     }
 
     func deliveryPage(contact: String, state: DeliveryState, limit: UInt32, offset: UInt32) throws -> [DeliveryRowInfo] {
@@ -756,7 +757,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         lock.withLock {
             fakeAccepted.append(Contact(fingerprint: fingerprint, alias: alias, displayName: request.displayName,
-                                        verified: false))
+                                        verified: false, inviteLine: .none))
         }
         return fingerprint
     }

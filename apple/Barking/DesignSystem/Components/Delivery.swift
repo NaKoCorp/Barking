@@ -11,7 +11,7 @@ extension DeliveryState {
 
     /// Compile-time guard: a new state breaks this switch, and so `ordered`.
     private var exhaustive: Void {
-        switch self { case .pending, .onNetwork, .received, .notDelivered: () }
+        switch self { case .pending, .onNetwork, .rescued, .received, .notDelivered: () }
     }
 
     /// SF symbol name (§6.2). Received is two `checkmark`s composed by
@@ -19,7 +19,7 @@ extension DeliveryState {
     var symbol: String {
         switch self {
         case .pending: "clock"
-        case .onNetwork, .received: "checkmark"
+        case .onNetwork, .rescued, .received: "checkmark"
         case .notDelivered: "exclamationmark.triangle.fill"
         }
     }
@@ -30,7 +30,7 @@ extension DeliveryState {
     /// Asset name of the tint. Never red: `danger` is for "Delete".
     var tintToken: String {
         switch self {
-        case .pending, .onNetwork: "fgSoft"
+        case .pending, .onNetwork, .rescued: "fgSoft"
         case .received: "accent"
         case .notDelivered: "warnFg"
         }
@@ -41,7 +41,7 @@ extension DeliveryState {
     var word: LocalizedStringKey {
         switch self {
         case .pending: "Pending"
-        case .onNetwork: "On the network"
+        case .onNetwork, .rescued: "On the network"
         case .received: "Received"
         case .notDelivered: "Not delivered"
         }
@@ -51,7 +51,7 @@ extension DeliveryState {
     func wordString(bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch self {
         case .pending: String(localized: "Pending", bundle: bundle, locale: locale)
-        case .onNetwork: String(localized: "On the network", bundle: bundle, locale: locale)
+        case .onNetwork, .rescued: String(localized: "On the network", bundle: bundle, locale: locale)
         case .received: String(localized: "Received", bundle: bundle, locale: locale)
         case .notDelivered: String(localized: "Not delivered", bundle: bundle, locale: locale)
         }
@@ -73,7 +73,7 @@ extension DeliveryState {
         switch self {
         case .pending:
             return String(localized: "Pending since \(time(delivery.sealedAt))", bundle: bundle, locale: locale)
-        case .onNetwork:
+        case .onNetwork, .rescued:
             return String(localized: "On the network since \(time(delivery.depositedAt ?? delivery.sealedAt))",
                           bundle: bundle, locale: locale)
         case .received:

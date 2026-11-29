@@ -508,7 +508,7 @@ final class MessageSheetModel {
                 d.receivedAt.map { String(localized: "received \(clock(date($0), locale: locale, timeZone: timeZone))",
                                           bundle: bundle, locale: locale) }
                     ?? String(localized: "received", bundle: bundle, locale: locale)
-            case .onNetwork:
+            case .onNetwork, .rescued:
                 d.depositedAt.map { String(localized: "on the network \(clock(date($0), locale: locale, timeZone: timeZone))",
                                            bundle: bundle, locale: locale) }
                     ?? String(localized: "on the network", bundle: bundle, locale: locale)

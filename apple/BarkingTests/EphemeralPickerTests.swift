@@ -9,7 +9,7 @@ final class EphemeralPickerTests: XCTestCase {
     private let en = (bundle: Bundle.strings(for: Locale(identifier: "en")), locale: Locale(identifier: "en"))
 
     private func make(_ d: FakeDevice, name: String = "Bob") -> ConversationModel {
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: name, verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: name, verified: false, inviteLine: .none)]
         return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
     }
 

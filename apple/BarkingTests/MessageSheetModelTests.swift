@@ -49,7 +49,7 @@ final class MessageSheetModelTests: XCTestCase {
     }
 
     private func make(_ d: FakeDevice, outgoing: Bool = true) -> MessageSheetModel {
-        d.contactList = [Contact(fingerprint: "a", alias: nil, displayName: "Alice", verified: true)]
+        d.contactList = [Contact(fingerprint: "a", alias: nil, displayName: "Alice", verified: true, inviteLine: .none)]
         d.messageList = ["a": [Message(id: 7, outgoing: outgoing, body: "On se voit au marché à 18 h", at: t0,
                                        delivery: outgoing ? .state(.pending) : nil)]]
         return MessageSheetModel(core: CoreService(device: d, runner: DirectRunner()), messageId: 7,

@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class ConversationModelTests: XCTestCase {
     func make(_ d: FakeDevice) -> ConversationModel {
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
     }
 
@@ -600,7 +600,7 @@ final class ConversationModelTests: XCTestCase {
         m = make(d)
         m.now = { now }
         await m.onAppear()
-        d.contactList = [Contact(fingerprint: "b", alias: "Bobby", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "Bobby", displayName: "Bob", verified: false, inviteLine: .none)]
         await m.handle(.contacts)
         XCTAssertTrue(m.deviceChangedText?.hasPrefix("Bobby changed device · ") == true,
                       String(describing: m.deviceChangedText))
@@ -627,7 +627,7 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertFalse(m.showsUnverified, "nothing is said before the contact is read")
         await m.onAppear()
         XCTAssertTrue(m.showsUnverified)
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true, inviteLine: .none)]
         await m.handle(.contacts)
         XCTAssertFalse(m.showsUnverified)
     }
@@ -638,7 +638,7 @@ final class ConversationModelTests: XCTestCase {
         let m = make(d)
         await m.onAppear()
         XCTAssertEqual(m.trust, .notVerified)
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true, inviteLine: .none)]
         await m.reload()
         XCTAssertEqual(m.trust, .verified)
     }

@@ -178,7 +178,7 @@ final class AddContactModelTests: XCTestCase {
 @MainActor
 final class ChatsModelTests: XCTestCase {
     func contact(_ fp: String, _ name: String, alias: String? = nil) -> Contact {
-        Contact(fingerprint: fp, alias: alias, displayName: name, verified: false)
+        Contact(fingerprint: fp, alias: alias, displayName: name, verified: false, inviteLine: .none)
     }
 
     func testRowsSortedByLastMessageAndFiltered() async {
