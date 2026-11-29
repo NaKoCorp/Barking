@@ -25,6 +25,27 @@ enum RestoreState: Equatable {
     }
 }
 
+extension RestoreState {
+    /// What a restore call came to (R42, R44); nil when no restore is
+    /// pending (`NotFound`, `NotAdmin`): nothing to explain. Unreadable and
+    /// unreachable leave the restore pending in the core: retrying works.
+    @MainActor static func outcome(_ restore: () async throws -> RestoreSummary) async -> RestoreState? {
+        do {
+            switch try await restore() {
+            case .found(let contacts): return .found(Int(contacts))
+            case .noBackup: return .noBackup
+            case .unreachable: return .unreachable
+            }
+        } catch BarkingError.NotFound, BarkingError.NotAdmin {
+            return nil
+        } catch BarkingError.BackupUnreadable {
+            return .unreadable
+        } catch {
+            return .unreachable
+        }
+    }
+}
+
 /// Onboarding state (spec iOS messaging §5.1, §5.2). The phrase stays in
 /// memory only; whether it was confirmed is a plain flag (no secret).
 @MainActor @Observable
@@ -253,25 +274,8 @@ final class OnboardingModel {
     }
 
     private func runRestore(_ core: CoreService) async -> Bool {
-        do {
-            switch try await core.restoreContacts() {
-            case .found(let contacts): restoreState = .found(Int(contacts))
-            case .noBackup: restoreState = .noBackup
-            case .unreachable: restoreState = .unreachable
-            }
-            return true
-        } catch BarkingError.NotFound, BarkingError.NotAdmin {
-            // No restore pending: nothing to explain.
-            restoreState = nil
-            return false
-        } catch BarkingError.BackupUnreadable {
-            // The restore stays pending in the core: retrying works.
-            restoreState = .unreadable
-            return true
-        } catch {
-            restoreState = .unreachable
-            return true
-        }
+        restoreState = await RestoreState.outcome { try await core.restoreContacts() }
+        return restoreState != nil
     }
 
     func recover() async -> CoreService? {

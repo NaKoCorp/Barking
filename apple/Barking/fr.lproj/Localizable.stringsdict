@@ -930,5 +930,37 @@
 			<string>%5$lld GIF affichés</string>
 		</dict>
 	</dict>
+	<key>%lld nodes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld nœud</string>
+			<key>other</key>
+			<string>%lld nœuds</string>
+		</dict>
+	</dict>
+	<key>Backed up on %lld of 5 nodes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Sauvegardée sur %lld nœud sur 5</string>
+			<key>other</key>
+			<string>Sauvegardée sur %lld nœuds sur 5</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

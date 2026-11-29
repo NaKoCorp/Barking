@@ -119,7 +119,7 @@
 "log.title.gif_consent" = "%2$@ : GIF de %1$@";
 "log.title.rescue_key_refused" = "Clé de secours de %1$@ refusée";
 "log.title.rescue_sent" = "Copie de secours envoyée à %1$@";
-"log.title.rescue_received" = "Copie de secours de %1$@";
+"log.title.rescue_received" = "Copie de secours reçue";
 "log.title.backup_written" = "Sauvegarde des contacts enregistrée";
 "log.title.backup_deleted" = "Sauvegarde des contacts effacée";
 "log.title.admin_transfer_started" = "Clé racine envoyée à %1$@";

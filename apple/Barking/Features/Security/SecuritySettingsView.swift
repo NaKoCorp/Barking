@@ -1,7 +1,8 @@
 import BarkingKit
 import SwiftUI
 
-/// Settings › Security: the app lock and the emergency erase (spec §6).
+/// Settings › Security: the app lock, the rescue key and the emergency
+/// erase (spec §6, invitations spec §11.6).
 struct SecuritySettingsView: View {
     @Environment(LockController.self) private var lock
     @State private var refused = false
@@ -79,6 +80,16 @@ struct SecuritySettingsView: View {
                     Banner(kind: .danger, title: "Set a passcode on the iPhone first")
                 }
                 Text("Face ID, Touch ID or the iPhone's passcode opens it. Messages keep arriving; while it is locked, notifications only say “New message”.")
+                    .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // The rescue key (spec §11.6): always on, nothing to set.
+            VStack(alignment: .leading, spacing: Space.s2) {
+                FormCard {
+                    FormRow("Rescue key · on", icon: "lifepreserver")
+                        .accessibilityIdentifier("security.rescueKey")
+                }
+                Text("If you change phones without a backup, your contacts can still reach you: their messages arrive as rescue copies. Whoever has your phrase can read these copies.")
                     .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -1,0 +1,162 @@
+import BarkingKit
+import SwiftUI
+
+/// Settings › Contacts backup (spec §11.5): what it holds and who sees what
+/// before it is on, then how the last write went and a single way out.
+struct BackupView: View {
+    let model: BackupModel
+
+    var body: some View {
+        Group {
+            switch model.phase {
+            case .loading:
+                ProgressView().frame(maxWidth: .infinity)
+            case .linked:
+                linked
+            case .restorePending:
+                restorePending
+            case .off:
+                activation
+            case .on(let health):
+                state(health)
+            }
+            if model.failed {
+                Banner(kind: .danger, title: "Something went wrong. Your data is safe.")
+            }
+        }
+        .barkingScreen()
+        .navigationTitle(Text("Contacts backup"))
+        .task { await model.load() }
+        .confirmationDialog("Erase your backup from the network?", isPresented: Binding(
+            get: { model.confirmingErase }, set: { model.confirmingErase = $0 }),
+                            titleVisibility: .visible) {
+            Button("Turn off and erase from the network", role: .destructive) {
+                Task { await model.confirmErase() }
+            }
+        } message: {
+            Text("The nodes holding it erase it. Your contacts stay on this phone.")
+        }
+        .confirmationDialog("Go on without your backup?", isPresented: Binding(
+            get: { model.confirmingAbandon }, set: { model.confirmingAbandon = $0 }),
+                            titleVisibility: .visible) {
+            Button("Go on without your backup", role: .destructive) {
+                Task { await model.confirmAbandon() }
+            }
+        } message: {
+            Text("The contacts in your backup won’t come back. You can then turn on a new backup.")
+        }
+    }
+
+    // MARK: Off
+
+    /// What is backed up, what never is, what the nodes see, how long, and
+    /// the risk; then the one button.
+    private var activation: some View {
+        Group {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                paragraph("Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back.")
+                paragraph("Never backed up: messages, photos, invitations.")
+                // What a relay could see gets the purple rule, as in `DeliveryTimeline`.
+                paragraph("Nodes can see: an encrypted block whose size is rounded (16 KB to 1 MB), the time of each write, that these writes come from the same person, and the IP address of whoever writes. Not your identity, not your contacts.")
+                    .padding(.leading, Space.s2)
+                    .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 2) }
+                note("Kept 90 days after the last write.")
+            }
+            Banner(kind: .warning, title: "Whoever has your phrase can read your contact list.")
+            PrimaryButton("Turn on backup", isLoading: model.busy, identifier: "backup.enable") {
+                Task { await model.enable() }
+            }
+        }
+    }
+
+    // MARK: On
+
+    @ViewBuilder private func state(_ health: BackupModel.Health) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            if let status = model.status, let line = BackupModel.statusLine(status, now: .now) {
+                Text(verbatim: line).font(.bBody).foregroundStyle(Color.fg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("backup.status")
+            }
+            switch health {
+            case .partial(let nodes):
+                Text(verbatim: BackupModel.partialLine(nodes: nodes))
+                    .font(.bBodySmall.weight(.semibold)).foregroundStyle(Color.warnFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("backup.partial")
+            case .notYet, .unreachable:
+                if health == .notYet {
+                    Text("Not backed up yet · no node reachable")
+                        .font(.bBodySmall.weight(.semibold)).foregroundStyle(Color.warnFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                TextLink("Try again", glyph: "›") { Task { await model.retryWrite() } }
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("backup.retry")
+            case .ok, .tooLarge:
+                EmptyView()
+            }
+            if let nodes = model.status?.nodes, !nodes.isEmpty {
+                FormCard {
+                    ForEach(nodes, id: \.self) { node in
+                        Text(verbatim: node)
+                            .font(BarkingFont.mono(.footnote, size: 13, weight: .medium))
+                            .foregroundStyle(Color.fg)
+                            .padding(.horizontal, FormRowMetrics.inset)
+                            .frame(maxWidth: .infinity, minHeight: FormRowMetrics.minHeight(hasSubtitle: false),
+                                   alignment: .leading)
+                    }
+                }
+            }
+        }
+        DangerZone {
+            DangerButton("Turn off and erase from the network", identifier: "backup.erase",
+                         enabled: !model.busy) {
+                Task { await model.requestErase() }
+            }
+        }
+    }
+
+    // MARK: Restore pending, linked device
+
+    private var restorePending: some View {
+        Group {
+            paragraph("You can turn it on once your backup is found")
+            if let outcome = model.restoreOutcome {
+                Banner(kind: .info, verbatim: RestoreResultView.message(for: outcome))
+            }
+            VStack(spacing: Space.s3) {
+                PrimaryButton("Retry restore", isLoading: model.busy, identifier: "backup.retryRestore") {
+                    Task { await model.retryRestore() }
+                }
+                SecondaryButton("Go on without your backup", enabled: !model.busy) {
+                    Task { await model.requestAbandon() }
+                }
+                .accessibilityIdentifier("backup.abandon")
+            }
+        }
+    }
+
+    private var linked: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            paragraph("Backup is managed from the device that holds your phrase")
+            if let status = model.status {
+                if let line = BackupModel.statusLine(status, now: .now) ?? BackupModel.subtitle(status, now: .now) {
+                    Text(verbatim: line).font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func paragraph(_ text: LocalizedStringKey) -> some View {
+        Text(text).font(.bBody).foregroundStyle(Color.fg)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func note(_ text: LocalizedStringKey) -> some View {
+        Text(text).font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}

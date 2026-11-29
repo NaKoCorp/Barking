@@ -723,6 +723,16 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
     }
     func abandonRestore() throws { try device.abandonRestore() }
+    func backupStatus() throws -> BackupStatus { try device.backupStatus() }
+    /// Seeded, the network is off as for `sync`: nothing leaves.
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus {
+        guard seed == nil else { throw BarkingError.Network(detail: "offline") }
+        return try device.enableBackup(deadlineMs: deadlineMs)
+    }
+    func eraseBackup(deadlineMs: UInt64) throws -> UInt32 {
+        guard seed == nil else { throw BarkingError.Network(detail: "offline") }
+        return try device.eraseBackup(deadlineMs: deadlineMs)
+    }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }

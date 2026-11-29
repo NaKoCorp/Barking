@@ -451,6 +451,31 @@ public actor CoreService {
         return summary
     }
 
+    /// Gives up the pending restore (Settings, after the owner confirmed):
+    /// nothing is restored and a new backup can be turned on.
+    public func abandonRestore() async throws {
+        try await call("abandon-restore") { try $0.abandonRestore() }
+    }
+
+    // MARK: Contacts backup
+
+    /// State of the contacts backup.
+    public func backupStatus() async throws -> BackupStatus {
+        try await call("backup-status") { try $0.backupStatus() }
+    }
+    /// Turns the backup on and writes it within `deadlineMs`. One foreground
+    /// sync's budget by default: the call holds the database lock for its
+    /// whole round, so it stays under the other calls' lock wait.
+    public func enableBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> BackupStatus {
+        try await call("backup-enable") { try $0.enableBackup(deadlineMs: deadlineMs) }
+    }
+    /// Turns the backup off and erases it from its nodes within `deadlineMs`
+    /// (same budget as `enableBackup`); how many nodes took the deletion.
+    @discardableResult
+    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> UInt32 {
+        try await call("backup-erase") { try $0.eraseBackup(deadlineMs: deadlineMs) }
+    }
+
     public func chatSummaries() async throws -> [ChatSummary] {
         try await call("chats") { try $0.chatSummaries() }
     }

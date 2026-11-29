@@ -75,7 +75,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scan a contact's or a relay's Barking code.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Confirm it is you before exporting your recovery phrase.</string>
+	<string>Confirm it’s you before a sensitive action</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>FiraCode-Regular.ttf</string>

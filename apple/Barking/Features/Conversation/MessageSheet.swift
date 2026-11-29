@@ -404,6 +404,9 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary { throw Never() }
     func abandonRestore() throws { throw Never() }
+    func backupStatus() throws -> BackupStatus { throw Never() }
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus { throw Never() }
+    func eraseBackup(deadlineMs: UInt64) throws -> UInt32 { throw Never() }
     func nodes() throws -> [NodeInfo] { throw Never() }
     func addNode(id: String, addr: String) throws { throw Never() }
     func nodeDetail(id: String) throws -> NodeDetail { throw Never() }

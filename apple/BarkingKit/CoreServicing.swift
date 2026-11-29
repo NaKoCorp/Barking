@@ -46,6 +46,15 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary
     /// Gives up the pending restore (Settings only; never from the restore screen).
     func abandonRestore() throws
+    /// State of the contacts backup (a read).
+    func backupStatus() throws -> BackupStatus
+    /// Turns the backup on and writes it within `deadlineMs`; the state after
+    /// the write. `NotAdmin` on a linked device, `RestorePending` before the
+    /// backup was read.
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus
+    /// Turns the backup off and erases it from its nodes within `deadlineMs`;
+    /// how many took the deletion. Off even when it throws `Network`.
+    func eraseBackup(deadlineMs: UInt64) throws -> UInt32
     func nodes() throws -> [NodeInfo]
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail

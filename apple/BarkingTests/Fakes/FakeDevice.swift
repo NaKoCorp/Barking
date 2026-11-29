@@ -189,11 +189,54 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     private var _abandonCalls = 0
     /// How many times `abandonRestore` ran.
     var abandonCalls: Int { lock.withLock { _abandonCalls } }
-    func abandonRestore() throws { lock.withLock { _abandonCalls += 1 } }
+    func abandonRestore() throws {
+        lock.withLock {
+            _abandonCalls += 1
+            backup.restorePending = false
+        }
+    }
+    /// What `backupStatus` answers; `enableBackup` turns it on and applies
+    /// `enableResult` when set, `eraseBackup` turns it off.
+    var backup = BackupStatus(enabled: false, isAdmin: true, restorePending: false, lastWritten: nil,
+                              nodes: [], sizeBucket: 0, lastError: nil)
+    var enableResult: BackupStatus?
+    /// Thrown by `enableBackup` / `eraseBackup` when set (erase still turns it off).
+    var backupError: Error?
+    /// What `eraseBackup` answers.
+    var eraseNodes: UInt32 = 5
+    private var _enableDeadlines: [UInt64] = []
+    private var _eraseDeadlines: [UInt64] = []
+    /// Each `enableBackup` call's deadline.
+    var enableDeadlines: [UInt64] { lock.withLock { _enableDeadlines } }
+    /// Each `eraseBackup` call's deadline.
+    var eraseDeadlines: [UInt64] { lock.withLock { _eraseDeadlines } }
+    func backupStatus() throws -> BackupStatus { lock.withLock { backup } }
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus {
+        try lock.withLock {
+            _enableDeadlines.append(deadlineMs)
+            if let backupError { throw backupError }
+            backup = enableResult ?? backup
+            backup.enabled = true
+            return backup
+        }
+    }
+    func eraseBackup(deadlineMs: UInt64) throws -> UInt32 {
+        try lock.withLock {
+            _eraseDeadlines.append(deadlineMs)
+            backup.enabled = false
+            backup.lastWritten = nil
+            backup.nodes = []
+            if let backupError { throw backupError }
+            return eraseNodes
+        }
+    }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         let i = lock.withLock { () -> Int in _restoreDeadlines.append(deadlineMs); return _restoreDeadlines.count - 1 }
         if let restoreError { throw restoreError }
-        return restoreAnswers[min(i, restoreAnswers.count - 1)]
+        let answer = restoreAnswers[min(i, restoreAnswers.count - 1)]
+        // Found or no backup ends the restore, as in the core.
+        if answer != .unreachable { lock.withLock { backup.restorePending = false } }
+        return answer
     }
     func sync(deadlineMs: UInt64) throws -> SyncSummary {
         // A sync deposits what was queued when it started.

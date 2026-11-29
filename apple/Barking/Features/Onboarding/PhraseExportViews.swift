@@ -9,15 +9,23 @@ struct PhraseExportButtons: View {
     @State private var failed = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            button("Print", "printer") {
-                guard await Self.owner() else { return }
-                Self.print(words: words)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: 10) {
+                button("Print", "printer") {
+                    guard await Self.owner() else { return }
+                    Self.print(words: words)
+                }
+                button("Encrypted PDF", "lock.doc") {
+                    guard await Self.owner() else { return }
+                    pdfSheet = true
+                }
             }
-            button("Encrypted PDF", "lock.doc") {
-                guard await Self.owner() else { return }
-                pdfSheet = true
-            }
+            // Spec §11.5: one line that points to Settings › Contacts backup,
+            // without pushing it (Settings is not there before the phrase).
+            Text("Your contacts backup is also encrypted with your phrase")
+                .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("phrase.backupNote")
         }
         .sheet(isPresented: $pdfSheet) { PhrasePDFSheet(words: words) }
     }

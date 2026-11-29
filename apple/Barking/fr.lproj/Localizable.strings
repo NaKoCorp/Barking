@@ -833,3 +833,30 @@
 "Continue without" = "Continuer sans";
 "Your message history doesn’t come back. Your contacts do if you had turned on their backup." = "Ton historique de messages ne revient pas. Tes contacts reviennent si tu avais activé leur sauvegarde.";
 "Your backup was found but couldn’t be opened. Try again later." = "Ta sauvegarde a été trouvée mais n’a pas pu être ouverte. Réessaie plus tard.";
+
+/* Settings › Contacts backup, Security › rescue key */
+"Contacts backup" = "Sauvegarde des contacts";
+"Off (backup)" = "Désactivée";
+"On · %@" = "Activée · %@";
+"Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back." = "Sauvegardés : tes contacts, leurs alias, les codes comparés, les blocages et les contacts supprimés, pour qu’ils ne reviennent pas.";
+"Never backed up: messages, photos, invitations." = "Jamais sauvegardés : les messages, les photos, les invitations.";
+"Nodes can see: an encrypted block whose size is rounded (16 KB to 1 MB), the time of each write, that these writes come from the same person, and the IP address of whoever writes. Not your identity, not your contacts." = "Les nœuds peuvent voir : un bloc chiffré dont la taille est arrondie (16 Ko à 1 Mo), l’heure de chaque écriture, que ces écritures viennent de la même personne, et l’adresse IP de qui écrit. Ni ton identité, ni tes contacts.";
+"Kept 90 days after the last write." = "Gardée 90 jours après la dernière écriture.";
+"Whoever has your phrase can read your contact list." = "Qui a ta phrase peut lire la liste de tes contacts.";
+"Turn on backup" = "Activer la sauvegarde";
+"Last backup · %@" = "Dernière sauvegarde · %@";
+"Not backed up yet · no node reachable" = "Pas encore sauvegardée · aucun nœud joignable";
+"You can turn it on once your backup is found" = "Activation possible une fois ta sauvegarde retrouvée";
+"Retry restore" = "Réessayer la restauration";
+"Turn off and erase from the network" = "Désactiver et effacer du réseau";
+"Erase your backup from the network?" = "Effacer ta sauvegarde du réseau ?";
+"The nodes holding it erase it. Your contacts stay on this phone." = "Les nœuds qui la gardent l’effacent. Tes contacts restent sur ce téléphone.";
+"Backup is managed from the device that holds your phrase" = "La sauvegarde se gère depuis l’appareil qui détient ta phrase";
+"Go on without your backup" = "Continuer sans ta sauvegarde";
+"Go on without your backup?" = "Continuer sans ta sauvegarde ?";
+"The contacts in your backup won’t come back. You can then turn on a new backup." = "Les contacts de ta sauvegarde ne reviendront pas. Tu pourras ensuite activer une nouvelle sauvegarde.";
+"Erase backup" = "Effacer la sauvegarde";
+"Lock, wipe, rescue key" = "Verrou, effacement, clé de secours";
+"Rescue key · on" = "Clé de secours · active";
+"If you change phones without a backup, your contacts can still reach you: their messages arrive as rescue copies. Whoever has your phrase can read these copies." = "Si tu changes de téléphone sans sauvegarde, tes contacts peuvent encore te joindre : leurs messages t’arrivent en copie de secours. Qui a ta phrase peut lire ces copies.";
+"Your contacts backup is also encrypted with your phrase" = "La sauvegarde de tes contacts est aussi chiffrée avec ta phrase";

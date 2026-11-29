@@ -119,7 +119,7 @@
 "log.title.gif_consent" = "%2$@: GIFs from %1$@";
 "log.title.rescue_key_refused" = "Rescue key from %1$@ refused";
 "log.title.rescue_sent" = "Rescue copy sent to %1$@";
-"log.title.rescue_received" = "Rescue copy from %1$@";
+"log.title.rescue_received" = "Rescue copy received";
 "log.title.backup_written" = "Contacts backup stored";
 "log.title.backup_deleted" = "Contacts backup erased";
 "log.title.admin_transfer_started" = "Root key sent to %1$@";
