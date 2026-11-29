@@ -2507,11 +2507,12 @@ fn unsubscribes(calls: &[Call]) -> Vec<(NodeId, MailboxId)> {
         .collect()
 }
 
-/// My mailboxes over the push horizon, nearest day first.
+/// My mailboxes over the push horizon that take a wake subscription
+/// (my rescue device's apart, R52), nearest day first.
 fn horizon(core: &Core) -> Vec<(MailboxId, u32)> {
     let today = barking_core::mailbox::day_of(NOW);
     let days: Vec<u32> = (today..=today + crate::push::HORIZON_DAYS).collect();
-    core.own_mailboxes(&days).unwrap()
+    core.own_wake_mailboxes(&days).unwrap()
 }
 
 #[tokio::test(start_paused = true)]
