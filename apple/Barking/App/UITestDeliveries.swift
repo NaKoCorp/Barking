@@ -69,6 +69,10 @@ import Foundation
 ///   invitation reads as unanswered (sent 8 days ago, so a resend is open)
 ///   or accepted an hour ago (`inviteStatus`).
 ///
+/// - `-BarkingUITestInviteLine unanswered`: every contact's line in
+///   `contacts()` reads as unanswered, sent 8 days ago, so the
+///   conversation's Resend is open at once.
+///
 /// - `-BarkingUITestLinkedDevices n`: n other linked devices after the real
 ///   ones in `myDevices` (the GIF warning counts them).
 ///
@@ -205,12 +209,14 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private let inviteFailure: BarkingError?
     /// `-BarkingUITestInviteStatus`: every contact's invitation state, nil for the core's.
     private let inviteStatusOverride: InviteStatus?
+    /// `-BarkingUITestInviteLine`: every contact's line in `contacts()`, nil for the core's.
+    private let inviteLineOverride: InviteLine?
 
     init(device: any DeviceHandle, seed: Seed?, rescued: Bool = false, fakeReceived: Bool,
          reactionState: DeliveryState? = nil,
          ephemeral: Bool = false, nodes: Bool = false, slowSync: Bool = false, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
-         linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false) {
+         inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false) {
         self.device = device
         self.linkedDevices = linkedDevices
         self.gifResults = gifResults
@@ -219,6 +225,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         self.deviceChanged = deviceChanged
         self.inviteFailure = inviteFailure
         self.inviteStatusOverride = inviteStatus
+        self.inviteLineOverride = inviteLine
         self.fakeRequests = requests ? Self.requestFixture() : nil
         self.slowSync = slowSync
         self.fakeNodes = nodes
@@ -279,6 +286,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             default: nil
             }
         }
+        let inviteLine = arguments.firstIndex(of: "-BarkingUITestInviteLine").flatMap { i -> InviteLine? in
+            guard i + 1 < arguments.count, arguments[i + 1] == "unanswered" else { return nil }
+            return .unanswered(at: UInt64(Date().timeIntervalSince1970) - 8 * 86_400)
+        }
         let linkedDevices = arguments.firstIndex(of: "-BarkingUITestLinkedDevices").flatMap { i -> Int? in
             i + 1 < arguments.count ? Int(arguments[i + 1]) : nil
         } ?? 0
@@ -286,16 +297,16 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let fakeGifs = arguments.contains("-BarkingUITestFakeGifs")
         let gifUsage = arguments.contains("-BarkingUITestGifUsage")
         guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync || requests
-            || deviceChanged || inviteFailure != nil || inviteStatus != nil || linkedDevices > 0 || gifResults
-            || fakeGifs || gifUsage else {
+            || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
+            || gifResults || fakeGifs || gifUsage else {
             return device
         }
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
                                 fakeReceived: fakeReceived,
                                 reactionState: reactionState, ephemeral: ephemeral, nodes: nodes, slowSync: slowSync,
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
-                                inviteStatus: inviteStatus, linkedDevices: linkedDevices, gifResults: gifResults,
-                                fakeGifs: fakeGifs, gifUsage: gifUsage)
+                                inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
+                                gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage)
     }
 
     // MARK: The relays (`-BarkingUITestNodes`)
@@ -639,7 +650,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func displayName() throws -> String { try device.displayName() }
     func setDisplayName(name: String) throws { try device.setDisplayName(name: name) }
     func contacts() throws -> [Contact] {
-        try device.contacts() + lock.withLock { fakeAccepted }
+        let all = try device.contacts() + lock.withLock { fakeAccepted }
+        guard let inviteLineOverride else { return all }
+        return all.map { var c = $0; c.inviteLine = inviteLineOverride; return c }
     }
     func messageRoute(messageId: Int64) throws -> [RouteStepInfo] { try device.messageRoute(messageId: messageId) }
     func sendText(contact: String, text: String, replyTo: Int64?, ttlSecs: UInt32?) throws {
@@ -690,7 +703,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     }
     func safetyNumber(contact: String) throws -> [String] { try device.safetyNumber(contact: contact) }
     func unreadCounts() throws -> [UnreadCount] { try device.unreadCounts() }
-    func chatSummaries() throws -> [ChatSummary] { try device.chatSummaries() }
+    /// The real summaries, then the faked accepted requests, as the core
+    /// lists a contact without a message.
+    func chatSummaries() throws -> [ChatSummary] {
+        try device.chatSummaries()
+            + lock.withLock { fakeAccepted }.map { ChatSummary(contact: $0, last: nil, unread: 0, route: nil) }
+    }
     func markRead(contact: String, upTo: Int64) throws { try device.markRead(contact: contact, upTo: upTo) }
     func keyChanges(since: UInt64) throws -> [KeyChange] { try device.keyChanges(since: since) }
     func transparencyLog(limit: UInt32, before: Int64?, securityOnly: Bool) throws -> [LogEntry] {

@@ -24,7 +24,8 @@ struct ChatsView: View {
     /// sheet closes, however it closes.
     @State private var addedContact: String?
     @State private var confirmDelete: ChatRow?
-    /// The screens pushed, so a tapped notification can open a conversation.
+    /// The screens pushed, so a tapped notification can open a conversation
+    /// or a request.
     @State private var path: [ChatsRoute] = []
     /// The message the pushed conversation scrolls to (a failure notice),
     /// and its contact. Not read from `path`: the destination must not
@@ -50,7 +51,8 @@ struct ChatsView: View {
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if model.hiddenCount > 0 {
-                    InvitationsEntry(count: model.hiddenCount, unseen: model.hiddenUnseen)
+                    InvitationsEntry(count: model.hiddenCount, unseen: model.hiddenUnseen,
+                                     route: ChatsRoute.invitations, identifier: "chats.invitations")
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if model.isEmpty {
@@ -117,7 +119,7 @@ struct ChatsView: View {
                 case .request(let fp):
                     RequestView(core: core, fingerprint: fp) { openAccepted($0) }
                 case .invitations:
-                    InvitationsView(core: core)
+                    InvitationsView(core: core) { ChatsRoute.request($0) }
                 }
             }
             .sheet(isPresented: $adding, onDismiss: openAdded) {
@@ -148,6 +150,15 @@ struct ChatsView: View {
                 guard await model.canOpen(target.contact) else { return }
                 focus = target.messageId.map { (target.contact, $0) }
                 path = [.conversation(target.contact)]
+            }
+        }
+        .onChange(of: router.pendingRequest, initial: true) { _, fp in
+            guard fp != nil, let fp = router.takePendingRequest() else { return }
+            Task {
+                // Accepted, refused or gone since the notice: nothing to open.
+                guard await model.canOpenRequest(fp) else { return }
+                focus = nil
+                path = [.request(fp)]
             }
         }
         .onChange(of: path.isEmpty) { _, empty in if empty { focus = nil } }

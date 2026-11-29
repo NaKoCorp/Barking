@@ -61,6 +61,10 @@ final class RequestsUITests: XCTestCase {
 
         let confirm = app.buttons["request.refuse.confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "a confirmation, not an immediate refusal")
+        // The dialog says whom it refuses and what follows (§11.2).
+        XCTAssertTrue(app.staticTexts["Decline “Alice”’s invitation?"].exists, "the confirmation's title")
+        XCTAssertTrue(app.staticTexts["They aren’t told. If they invite you again, the invitation will come back here."]
+            .exists, "the confirmation's message")
         confirm.tap()
 
         XCTAssertTrue(app.buttons["chats.invitations"].waitForExistence(timeout: 5), "back on the chats")
@@ -90,6 +94,44 @@ final class RequestsUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         XCTAssertTrue(entry.waitUntil({ !(($0.value as? String) ?? "").contains("new") }),
                       "the new dot is gone: \(String(describing: entry.value))")
+    }
+
+    /// Contacts leads to every invitation (§11.2): with no contact, the
+    /// entry sits above "No contacts yet", counts the three requests and
+    /// says one is new. Its screen opens their pages; accepting opens the
+    /// conversation under Chats, and the accepted page is gone from Contacts.
+    func testInvitationsEntryOpensFromContactsTab() throws {
+        let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestRequests"])
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Contacts"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Contacts"].tap()
+        let entry = app.buttons["contacts.invitations"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10), "the Invitations entry under Contacts")
+        XCTAssertTrue(entry.label.contains("3"), "every request, hidden or not: \(entry.label)")
+        XCTAssertTrue((entry.value as? String ?? "").contains("new"), "\(String(describing: entry.value))")
+        let empty = app.staticTexts["No contacts yet"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5), "the empty state stays")
+        XCTAssertLessThan(entry.frame.minY, empty.frame.minY, "the entry is above the empty state")
+
+        entry.tap()
+        XCTAssertTrue(app.buttons["invitations.row.b0b00000"].waitForExistence(timeout: 5), "the hidden one too")
+        let alice = app.buttons["invitations.row.a11ce000"]
+        XCTAssertTrue(alice.exists)
+        alice.tap()
+        let accept = app.buttons["request.accept"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 5), "the request page")
+        accept.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["conversation.unverified"].waitForExistence(timeout: 10),
+                      "the new contact's conversation")
+
+        // The conversation hides the tab bar: back to the chats first.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.tabBars.buttons["Contacts"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Contacts"].tap()
+        XCTAssertTrue(app.buttons["invitations.row.b0b00000"].waitForExistence(timeout: 5),
+                      "back on the Invitations screen")
+        XCTAssertFalse(app.buttons["request.accept"].exists, "the accepted request's page is gone")
+        XCTAssertFalse(app.buttons["invitations.row.a11ce000"].exists, "and so is its row")
     }
 
     /// A 64-character declared name: the row still reads as an invitation

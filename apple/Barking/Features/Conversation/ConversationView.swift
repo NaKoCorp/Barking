@@ -33,6 +33,9 @@ struct ConversationView: View {
     @State private var verifying = false
     /// My code, from the "card too large" notice.
     @State private var showsMyCode = false
+    /// The screen's height under the bar: the banners take half of it at
+    /// most (0 until measured).
+    @State private var contentHeight: CGFloat = 0
 
     /// A message to bring into view once the conversation is loaded.
     let focus: Int64?
@@ -79,25 +82,7 @@ struct ConversationView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            if model.keyChanged {
-                Banner(kind: .danger, title: "\(model.name)'s key changed.",
-                       message: "Compare your safety code again.")
-                    .padding(.horizontal, 16).padding(.top, 8)
-            } else if model.showsUnverified {
-                Banner(kind: .warning, title: "\(model.name) is not verified.",
-                       message: "Compare your safety code before sending anything sensitive.",
-                       action: .init(label: "Verify now", hint: "Opens the safety code.") { verifying = true })
-                    .padding(.horizontal, 16).padding(.top, 8)
-                    .accessibilityIdentifier("conversation.unverified")
-            }
-            if model.showsPendingInvite {
-                pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
-            } else if model.showsNoInvitation {
-                noInvitationBanner.padding(.horizontal, 16).padding(.top, 8)
-            }
-            if let notice = model.notice {
-                noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
-            }
+            bannerArea
             // A system line like the day separators, not a banner: the root
             // key did not change (§7.7).
             if let line = model.deviceChangedText {
@@ -118,8 +103,48 @@ struct ConversationView: View {
             }
             ComposerView(model: model) { openGifs() }
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
         .background(Color.surface)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The banners whole, at every text size: when they no longer fit half
+    /// the screen (two or three stacked at accessibility sizes), they
+    /// scroll in that half rather than cut their words, and every action
+    /// stays within reach (invitations/rescue §11.1, AX5).
+    private var bannerArea: some View {
+        ViewThatFits(in: .vertical) {
+            banners
+            ScrollView { banners.padding(.bottom, 8) }
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("conversation.banners")
+        }
+        .frame(maxHeight: contentHeight > 0 ? contentHeight / 2 : .infinity)
+    }
+
+    /// Key changed or not verified, then the invitation, then a notice.
+    private var banners: some View {
+        VStack(spacing: 0) {
+            if model.keyChanged {
+                Banner(kind: .danger, title: "\(model.name)'s key changed.",
+                       message: "Compare your safety code again.")
+                    .padding(.horizontal, 16).padding(.top, 8)
+            } else if model.showsUnverified {
+                Banner(kind: .warning, title: "\(model.name) is not verified.",
+                       message: "Compare your safety code before sending anything sensitive.",
+                       action: .init(label: "Verify now", hint: "Opens the safety code.") { verifying = true })
+                    .padding(.horizontal, 16).padding(.top, 8)
+                    .accessibilityIdentifier("conversation.unverified")
+            }
+            if model.showsPendingInvite {
+                pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
+            } else if model.showsNoInvitation {
+                noInvitationBanner.padding(.horizontal, 16).padding(.top, 8)
+            }
+            if let notice = model.notice {
+                noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
+            }
+        }
     }
 
     private var messages: some View {

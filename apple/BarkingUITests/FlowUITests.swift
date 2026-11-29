@@ -378,6 +378,65 @@ final class AccessibilityUITests: XCTestCase {
         }
     }
 
+    /// The conversation's banners at the largest text size, in French (the
+    /// longer words): unverified and pending invitation stacked, the
+    /// disabled "Renvoi possible dans 24 h" wraps inside the screen instead
+    /// of being cut. With a third (a failed resend's notice), « Renvoyer »
+    /// is still on screen and can be tapped.
+    func testPendingInviteBannerWrapsAtAX5() throws {
+        let ax5 = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        let app = XCUIApplication.seeded(language: "fr", extra: ax5)
+        app.launch()
+        openSamConversation(app)
+        let window = app.windows.firstMatch.frame
+        XCTAssertTrue(app.descendants(matching: .any)["conversation.unverified"].waitForExistence(timeout: 10),
+                      "the unverified banner")
+        // Just invited: Resend is off and says when it opens, in words.
+        let waiting = app.buttons["Renvoyer"].firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10), "the pending invitation's action")
+        XCTAssertFalse(waiting.isEnabled)
+        // Too tall for half the screen, the banners scroll there: the action
+        // is a swipe away within them, never cut.
+        reach(waiting, in: app)
+        XCTAssertTrue(window.contains(waiting.frame), "the dimmed label is cut: \(waiting.frame) in \(window)")
+        // Wrapped over several lines, never truncated to one (44 pt is one).
+        XCTAssertGreaterThan(waiting.frame.height, 2 * 44, "one line only: \(waiting.frame)")
+        add(XCTAttachment(screenshot: app.screenshot()))
+        app.terminate()
+
+        // Resend open (sent 8 days ago) and failing: its notice is a third banner.
+        let three = XCUIApplication.seeded(language: "fr", extra: ax5 + ["-BarkingUITestInviteLine", "unanswered",
+                                                                         "-BarkingUITestInvite", "failed"])
+        three.launch()
+        openSamConversation(three)
+        let resend = three.buttons["Renvoyer"].firstMatch
+        XCTAssertTrue(resend.waitForExistence(timeout: 10))
+        XCTAssertTrue(resend.isEnabled)
+        reach(resend, in: three)
+        XCTAssertTrue(resend.isHittable, "Renvoyer out of reach: \(resend.frame)")
+        resend.tap()
+        XCTAssertTrue(three.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Non envoyé. Réessaie dans un instant."))
+            .firstMatch.waitForExistence(timeout: 5), "the failed resend's notice")
+        XCTAssertTrue(three.descendants(matching: .any)["conversation.unverified"].exists, "still three banners")
+        reach(resend, in: three)
+        XCTAssertTrue(window.contains(resend.frame), "Renvoyer cut with three banners: \(resend.frame)")
+        XCTAssertTrue(resend.isHittable, "Renvoyer out of reach with three banners: \(resend.frame)")
+        add(XCTAttachment(screenshot: three.screenshot()))
+    }
+
+    /// Swipes the conversation's banner area (scrolling when they are too
+    /// tall) until `element` is whole on screen and hittable.
+    private func reach(_ element: XCUIElement, in app: XCUIApplication) {
+        let window = app.windows.firstMatch.frame
+        let area = app.scrollViews["conversation.banners"]
+        for _ in 0..<8 where !(element.isHittable && window.contains(element.frame)) {
+            guard area.exists else { return }
+            let up = element.frame.midY > area.frame.midY
+            area.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.7 : 0.3))
+                .press(forDuration: 0.05, thenDragTo: area.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+        }
+    }
+
     func testStatusesHaveVoiceOverLabels() throws {
         let app = XCUIApplication.seeded()
         app.launch()

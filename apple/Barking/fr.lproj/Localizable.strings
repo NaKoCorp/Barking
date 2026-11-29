@@ -717,6 +717,12 @@
 "Their invitations and messages are dropped. They are not told." = "Ses invitations et ses messages sont ignorés. Cette personne n’est pas prévenue.";
 "This alias is already used" = "Cet alias est déjà pris";
 
+/* Invitations/rescue §11.2: the request page's confirmations (Block reuses "Block %@?") and an invitation that came through a rescue copy. */
+"Decline %@’s invitation?" = "Refuser l’invitation de %@ ?";
+"They aren’t told. If they invite you again, the invitation will come back here." = "Cette personne n’est pas prévenue. Si elle t’invite à nouveau, l’invitation reviendra ici.";
+"No more invitations or messages from them. They aren’t told. You can unblock them in Settings." = "Plus aucune invitation ni aucun message de sa part. Cette personne n’est pas prévenue. Tu pourras la débloquer dans Réglages.";
+"Arrived as a rescue copy" = "Arrivée par une copie de secours";
+
 /* Contact requests: the invitation sent when adding a contact (design decision 5). */
 "Send an invitation" = "Envoyer une invitation";
 "Your card goes, encrypted, to their devices. Without it, they see your messages only after adding you." = "Ta carte part chiffrée vers ses appareils. Sans invitation, cette personne ne verra tes messages qu’après t’avoir ajouté.";

@@ -12,10 +12,7 @@ struct RequestRowView: View {
 
     /// In the app's language, as the conversation's lines (`Bundle.strings`).
     private var history: String {
-        let strings = Bundle.strings(for: locale)
-        let line = RequestHistory.short(request, now: .now, bundle: strings, locale: locale)
-        guard request.pendingMessages > 0 else { return line }
-        return line + " · " + RequestHistory.waiting(Int(request.pendingMessages), bundle: strings, locale: locale)
+        RequestHistory.row(request, now: .now, bundle: Bundle.strings(for: locale), locale: locale)
     }
 
     var body: some View {

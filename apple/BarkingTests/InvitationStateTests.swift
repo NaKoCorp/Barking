@@ -20,6 +20,35 @@ final class InvitationStateTests: XCTestCase {
         ContactRow(fingerprint: "b", name: "Bob", verified: false, inviteLine: line)
     }
 
+    // MARK: Received invitations under Contacts (§11.2)
+
+    /// The Contacts tab leads to every invitation, hidden or not, as soon as
+    /// there is one: its count and its "new" dot. With no contact, it sits
+    /// above "No contacts yet", which still shows.
+    func testInvitationsEntryVisibleWithAnyRequestAboveEmptyState() async {
+        let d = FakeDevice()
+        let m = ContactsModel(core: CoreService(device: d, runner: DirectRunner()))
+        await m.reload()
+        XCTAssertFalse(m.showsInvitations, "no invitation, no entry")
+        XCTAssertTrue(m.showsEmptyState)
+
+        func request(_ fp: String, hidden: Bool, unseen: Bool) -> ContactRequestInfo {
+            ContactRequestInfo(fingerprint: fp, displayName: fp, firstSeen: t0, lastSeen: t0, inviteCount: 1,
+                               pendingMessages: 0, hidden: hidden, unseen: unseen, nameClash: false)
+        }
+        d.requestList = [request("h", hidden: true, unseen: true)]
+        await m.reload()
+        XCTAssertTrue(m.showsInvitations, "a hidden invitation is enough")
+        XCTAssertEqual(m.invitationCount, 1)
+        XCTAssertEqual(m.invitationUnseen, 1)
+        XCTAssertTrue(m.showsEmptyState, "the entry goes above the empty state, not in its place")
+
+        d.requestList = [request("h", hidden: true, unseen: false), request("v", hidden: false, unseen: true)]
+        await m.reload()
+        XCTAssertEqual(m.invitationCount, 2, "hidden and visible alike")
+        XCTAssertEqual(m.invitationUnseen, 1)
+    }
+
     // MARK: The contact list
 
     /// The list reads the invitation from the core, and the line reuses the

@@ -61,6 +61,13 @@ final class ChatsModel {
         return rows.contains { $0.contact == contact }
     }
 
+    /// The request is still there, hidden or not (a tapped invitation may
+    /// outlive it): requests are reloaded first.
+    func canOpenRequest(_ fingerprint: String) async -> Bool {
+        await reload()
+        return requests.contains { $0.fingerprint == fingerprint }
+    }
+
     /// One line of the list: a chat, or a contact request that is not hidden.
     enum ListItem: Identifiable {
         case chat(ChatRow), request(ContactRequestInfo)

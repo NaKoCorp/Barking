@@ -52,9 +52,20 @@ final class ContactsModel {
     private(set) var rows: [ContactRow] = []
     /// The first read has answered: an empty list is really empty.
     private(set) var loaded = false
+    /// Every contact request, hidden ones too (invitations/rescue §11.2).
+    private(set) var requests: [ContactRequestInfo] = []
     var query = ""
 
     init(core: CoreService) { self.core = core }
+
+    /// "No contacts yet": once read, with no contact.
+    var showsEmptyState: Bool { loaded && rows.isEmpty }
+    /// The Invitations entry shows from the first request, hidden or not.
+    var showsInvitations: Bool { !requests.isEmpty }
+    /// Every request, the entry's count.
+    var invitationCount: Int { requests.count }
+    /// Requests not seen yet: the entry's "new" dot.
+    var invitationUnseen: Int { requests.count { $0.unseen } }
 
     /// Rows whose name contains the query, ignoring case and accents.
     var visibleRows: [ContactRow] {
@@ -64,7 +75,7 @@ final class ContactsModel {
     }
 
     /// The contacts change with an add, a removal, a rename, a block or a
-    /// verification: all published as `.contacts`. An acceptance of my
+    /// verification: all published as `.contacts`, as are request changes. An acceptance of my
     /// invitation brings no message, only the end of a sync (`.network`):
     /// that reloads only while some invitation waits for an answer.
     func reloads(on change: CoreChange) -> Bool {
@@ -77,6 +88,7 @@ final class ContactsModel {
 
     func reload() async {
         // A failed read keeps the last list rather than blanking it.
+        if let requests = try? await core.requests(), requests != self.requests { self.requests = requests }
         guard let contacts = try? await core.contacts() else { return }
         let fresh = contacts
             .map {
