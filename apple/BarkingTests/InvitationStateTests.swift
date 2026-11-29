@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import Barking
 @testable import BarkingKit
@@ -60,11 +61,35 @@ final class InvitationStateTests: XCTestCase {
     }
 
     /// An acceptance alone brings no message, only the end of a sync: the
-    /// list reloads on `.network` too, so its line keeps up.
-    func testContactsReloadOnNetwork() {
-        XCTAssertTrue(ContactsModel.reloads(on: .contacts))
-        XCTAssertTrue(ContactsModel.reloads(on: .network))
-        XCTAssertFalse(ContactsModel.reloads(on: .syncStarted))
+    /// list reloads on `.network` too, but only while an invitation waits
+    /// for its answer; a reload that finds the same rows redraws nothing.
+    func testContactsReloadOnNetwork() async throws {
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ContactsModel(core: CoreService(device: d, runner: DirectRunner()))
+        await m.reload()
+        XCTAssertTrue(m.reloads(on: .contacts))
+        XCTAssertFalse(m.reloads(on: .network), "nothing to wait for")
+        XCTAssertFalse(m.reloads(on: .syncStarted))
+        for line in [InviteLine.sent(at: t0), .unanswered(at: t0)] {
+            d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: line)]
+            await m.reload()
+            XCTAssertTrue(m.reloads(on: .network), "\(line)")
+        }
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false,
+                                 inviteLine: .accepted(at: t0))]
+        await m.reload()
+        XCTAssertFalse(m.reloads(on: .network), "answered")
+
+        // The same rows: no change is published to the list.
+        let changes = ChangeCount()
+        withObservationTracking { _ = m.rows } onChange: { changes.add() }
+        await m.reload()
+        XCTAssertEqual(changes.value, 0, "the same list redraws nothing")
+        d.contactList = [Contact(fingerprint: "b", alias: "Bobby", displayName: "Bob", verified: false,
+                                 inviteLine: .accepted(at: t0))]
+        await m.reload()
+        XCTAssertEqual(changes.value, 1)
     }
 
     // MARK: The bubble (ruling R36)
@@ -128,4 +153,12 @@ final class InvitationStateTests: XCTestCase {
                                                    locale: en.locale), "\(state)")
         }
     }
+}
+
+/// Counts observation callbacks, which may come from any thread.
+private final class ChangeCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
 }

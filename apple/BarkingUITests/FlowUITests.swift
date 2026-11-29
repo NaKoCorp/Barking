@@ -177,7 +177,15 @@ final class ChatUITests: XCTestCase {
         app.launch()
         let field = openSamChat(app)
         XCTAssertTrue(app.staticTexts["History message 40"].waitForExistence(timeout: 5))
-        for _ in 0..<4 { app.swipeDown() }
+        // Swiped on the messages, just above the field: the screen's centre
+        // can fall on the banners above the list (unverified, invitation).
+        let window = app.windows.firstMatch
+        let field0 = field.frame.minY / window.frame.height
+        for _ in 0..<4 {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: field0 - 0.25))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: field0 - 0.02)),
+                       withVelocity: .fast, thenHoldForDuration: 0)
+        }
         XCTAssertFalse(shows(app.staticTexts["History message 40"], above: field), "still at the bottom")
         field.tap()
         field.typeText("from above")

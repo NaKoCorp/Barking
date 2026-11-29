@@ -12,6 +12,14 @@ struct ContactRow: Identifiable, Equatable {
     /// The core's line: the invitation's state, "Accepted" for 7 days.
     var inviteLine: InviteLine = .none
 
+    /// The invitation is sent or unanswered: its answer may come with a sync.
+    var awaitsAnswer: Bool {
+        switch inviteLine {
+        case .sent, .unanswered: true
+        case .none, .accepted: false
+        }
+    }
+
     /// How long "Accepted" stays under the name, from when I learned it.
     static let acceptedShownFor: TimeInterval = 7 * 86_400
 
@@ -58,19 +66,27 @@ final class ContactsModel {
     /// The contacts change with an add, a removal, a rename, a block or a
     /// verification: all published as `.contacts`. An acceptance of my
     /// invitation brings no message, only the end of a sync (`.network`):
-    /// the invitation lines follow it.
-    static func reloads(on change: CoreChange) -> Bool { change == .contacts || change == .network }
+    /// that reloads only while some invitation waits for an answer.
+    func reloads(on change: CoreChange) -> Bool {
+        switch change {
+        case .contacts: true
+        case .network: rows.contains { $0.awaitsAnswer }
+        default: false
+        }
+    }
 
     func reload() async {
         // A failed read keeps the last list rather than blanking it.
         guard let contacts = try? await core.contacts() else { return }
-        rows = contacts
+        let fresh = contacts
             .map {
                 ContactRow(fingerprint: $0.fingerprint, name: $0.alias ?? $0.displayName, verified: $0.verified,
                            inviteLine: $0.inviteLine)
             }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        loaded = true
+        // The same list redraws nothing (a sync's end usually changes nothing).
+        if fresh != rows { rows = fresh }
+        if !loaded { loaded = true }
     }
 
     func delete(_ fingerprint: String) async {

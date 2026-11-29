@@ -14,6 +14,9 @@ struct ContactsView: View {
     @State private var addedContact: String?
     @State private var confirmDelete: ContactRow?
     @State private var path: [String] = []
+    /// One clock for every invitation line ("2 h ago", "Accepted" for 7
+    /// days), moved each minute while the list is shown.
+    @State private var now = Date()
 
     init(core: CoreService) {
         self.core = core
@@ -31,7 +34,7 @@ struct ContactsView: View {
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 ForEach(model.visibleRows) { row in
-                    NavigationLink(value: row.fingerprint) { ContactRowView(row: row) }
+                    NavigationLink(value: row.fingerprint) { ContactRowView(row: row, now: now) }
                         .listRowBackground(Color.surface)
                         .listRowSeparator(.hidden)
                         .swipeActions {
@@ -74,8 +77,14 @@ struct ContactsView: View {
             }
         }
         .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                now = Date()
+            }
+        }
+        .task {
             await model.reload()
-            for await change in await core.changes where ContactsModel.reloads(on: change) {
+            for await change in await core.changes where model.reloads(on: change) {
                 await model.reload()
                 // A contact deleted from its page: the page is gone with it.
                 if let open = path.last, !model.rows.contains(where: { $0.fingerprint == open }) { path = [] }
@@ -93,10 +102,11 @@ struct ContactsView: View {
 
 /// One contact: its avatar, its name, whether its code was compared, and
 /// the invitation I sent (also in "New message": a contact who has not
-/// accepted is worth knowing before writing). Redrawn each minute, so
-/// "2 h ago" keeps up and "Accepted" goes after 7 days.
+/// accepted is worth knowing before writing). `now` comes from the list's
+/// one clock, so "2 h ago" keeps up and "Accepted" goes after 7 days.
 struct ContactRowView: View {
     let row: ContactRow
+    var now = Date()
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -106,13 +116,9 @@ struct ContactRowView: View {
                 Text(row.name).font(BarkingFont.sans(.headline, size: 16, weight: .semibold))
                     .foregroundStyle(Color.fg).lineLimit(1)
                 TrustLine(trust: Trust(verified: row.verified))
-                if row.inviteLine != .none {
-                    TimelineView(.everyMinute) { context in
-                        if let line = row.inviteText(now: context.date, bundle: .strings(for: locale), locale: locale) {
-                            Text(verbatim: line).font(.bMeta).foregroundStyle(Color.fgSoft)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                if let line = row.inviteText(now: now, bundle: .strings(for: locale), locale: locale) {
+                    Text(verbatim: line).font(.bMeta).foregroundStyle(Color.fgSoft)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 0)
