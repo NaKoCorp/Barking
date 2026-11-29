@@ -3142,6 +3142,40 @@ async fn owned_retry_on_full_intro_mailbox() {
     assert!(wake_holders(&core, intro).contains(&x));
 }
 
+/// R52: my rescue device's mailboxes are only polled; no wake
+/// subscription, plain or proved, ever names them, so no node is shown the
+/// rescue device's keys.
+#[tokio::test(start_paused = true)]
+async fn rescue_mailboxes_get_no_wake_subscription() {
+    let (_dir, mut core, mut net) = setup();
+    let rescue: HashSet<MailboxId> = core
+        .watched_rescue_mailboxes(NOW)
+        .into_iter()
+        .map(|(m, _)| m)
+        .collect();
+    assert!(!rescue.is_empty());
+    // Every node refuses a plain subscription as full, so every intro
+    // mailbox is retried with an owner proof.
+    for n in 0..NODES {
+        net.full_unless_owned.insert(id_of(n));
+    }
+    sync(&mut core, &net, push_opts()).await;
+    let calls = net.calls();
+    let owned = subscribes_owned(&calls);
+    assert!(
+        owned.iter().any(|(_, m)| *m == today_intro(&core)),
+        "{calls:?}"
+    );
+    assert!(!owned.iter().any(|(_, m)| rescue.contains(m)), "{calls:?}");
+    assert!(!subscribes(&calls).iter().any(|(_, m)| rescue.contains(m)));
+    assert!(
+        !push_state(&core)
+            .subs
+            .keys()
+            .any(|(m, _)| rescue.contains(m))
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn no_owned_retry_on_session_mailbox() {
     let (_dir, mut core, mut net) = setup();

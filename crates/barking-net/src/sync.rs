@@ -1748,13 +1748,13 @@ where
             }
         };
         let loaded = push.clone();
-        // My mailboxes for messages, then those where a message I sent
-        // awaits its ack, for acks.
+        // My mailboxes for messages (my rescue device's apart: only polled,
+        // R52), then those where a message I sent awaits its ack, for acks.
         let wanted: Vec<(MailboxId, u32, SubKind)> = match cfg {
             Some(_) => {
                 let today = day_of(now);
                 let days: Vec<u32> = (today..=today.saturating_add(HORIZON_DAYS)).collect();
-                let read = self.core.own_mailboxes(&days).and_then(|own| {
+                let read = self.core.own_wake_mailboxes(&days).and_then(|own| {
                     let awaited = self.core.awaited_ack_mailboxes(now)?;
                     Ok(own
                         .into_iter()

@@ -13131,7 +13131,7 @@ fn new_admin_derives_rescue_keys_after_transfer() {
     assert!(rescue::own_rescue(&t.store).unwrap().is_some());
     assert!(rescue::own_rescue(&a.store).unwrap().is_none());
     // The keys kept in memory follow the root: T now watches the rescue
-    // mailbox and proves it owns it, A no longer does.
+    // mailbox, A no longer does; neither proves it owns it (R52).
     let rescue = *before.device();
     let day = day_of(NOW);
     let mailbox = intro_mailbox(&rescue, day);
@@ -13142,7 +13142,7 @@ fn new_admin_derives_rescue_keys_after_transfer() {
             .any(|(m, _)| *m == mailbox)
     );
     assert!(t.watched_mailboxes(NOW).unwrap().contains(&mailbox));
-    assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_some());
+    assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_none());
     assert!(a.watched_rescue_mailboxes(NOW).is_empty());
     assert!(!a.watched_mailboxes(NOW).unwrap().contains(&mailbox));
     assert!(a.sign_intro_ownership(&mailbox, day, &hash).is_none());
@@ -14256,44 +14256,30 @@ fn recovered_device_finds_rescue_sent_days_before() {
 }
 
 #[test]
-fn rescue_mailbox_wake_subscription_is_signed_by_rescue_device() {
-    use ed25519_dalek::{Signature, VerifyingKey};
+fn rescue_mailbox_gets_no_wake_subscription_or_proof() {
+    // R52: a wake subscription would show a node the rescue device's keys,
+    // which a restore keeps, so the rescue mailboxes are only polled.
     let (_dir, a, t, _rng) = linked();
     let rescue = *own_cert(&a).unwrap().device();
     let day = day_of(NOW);
     let hash = [0x5Au8; 32];
     let mailbox = intro_mailbox(&rescue, day);
-    let s = a
-        .sign_intro_ownership(&mailbox, day, &hash)
-        .expect("the rescue mailbox of the day");
-    // The rescue device's keys (those of the certificate), not this device's.
-    assert_eq!((s.sig, s.dh), (rescue.sig, rescue.dh));
-    assert_ne!(s.sig, a.device.public().sig);
-    // What a node checks: the mailbox is that of the keys given, and the
-    // signature covers the owner message.
-    assert_eq!(
-        intro_mailbox(
-            &DevicePublic {
-                sig: s.sig,
-                dh: s.dh
-            },
-            day
-        ),
-        mailbox
-    );
-    VerifyingKey::from_bytes(&s.sig)
-        .unwrap()
-        .verify_strict(
-            &barking_packet::owner_message(&hash, day),
-            &Signature::from_bytes(&s.signature),
-        )
-        .unwrap();
-    // Another day's rescue mailbox, or a device without the root: none.
-    assert!(
-        a.sign_intro_ownership(&intro_mailbox(&rescue, day + 1), day, &hash)
-            .is_none()
-    );
+    assert!(a.sign_intro_ownership(&mailbox, day, &hash).is_none());
     assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_none());
+    let days: Vec<u32> = (day..=day + 3).collect();
+    let wake = a.own_wake_mailboxes(&days).unwrap();
+    for &d in &days {
+        assert!(!wake.iter().any(|(m, _)| *m == intro_mailbox(&rescue, d)));
+    }
+    // Still polled (control), and this device's own intro mailbox still
+    // gets its wake-up and its proof.
+    assert!(a.own_mailboxes(&[day]).unwrap().contains(&(mailbox, day)));
+    let me = a.device.public();
+    assert!(wake.contains(&(intro_mailbox(&me, day), day)));
+    let s = a
+        .sign_intro_ownership(&intro_mailbox(&me, day), day, &hash)
+        .unwrap();
+    assert_eq!((s.sig, s.dh), (me.sig, me.dh));
 }
 
 #[test]

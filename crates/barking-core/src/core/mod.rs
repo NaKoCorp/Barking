@@ -896,14 +896,30 @@ impl Core {
             .collect()
     }
 
+    /// The part of `own_mailboxes` a push wake subscription may name: all
+    /// of it but my rescue device's introduction mailboxes. Those are only
+    /// polled (R52): a subscription would show a node the rescue device's
+    /// keys, which a phrase restore keeps, so the node could link the old
+    /// and the restored device and compute the rescue mailbox of every
+    /// future day. Rescue copies leave 48 h late by construction, so the
+    /// next full sync is soon enough. A storage read error is returned.
+    pub fn own_wake_mailboxes(&self, days: &[u32]) -> Result<Vec<(MailboxId, u32)>> {
+        let own = self.own_mailboxes(days)?;
+        let Some(rescue) = self.rescue_device() else {
+            return Ok(own);
+        };
+        Ok(own
+            .into_iter()
+            .filter(|(m, d)| *m != intro_mailbox(&rescue, *d))
+            .collect())
+    }
+
     /// Signs the owner message of a push subscription (`subscription_hash`,
     /// see `barking_packet::owner_message`) to prove this device owns
-    /// `mailbox`, its introduction mailbox for `day`, or that of my rescue
-    /// device on the device that holds the root: then signed by the rescue
-    /// device's key, whose public keys (those of the rescue certificate)
-    /// go with the signature. The message is derived here, so no key ever
-    /// signs caller-chosen bytes. `None` while awaiting the link, or for any
-    /// other mailbox.
+    /// `mailbox`, its introduction mailbox for `day`. The message is derived
+    /// here, so no key ever signs caller-chosen bytes. `None` while awaiting
+    /// the link, or for any other mailbox: my rescue device's mailbox
+    /// included, which gets no wake subscription (`own_wake_mailboxes`).
     pub fn sign_intro_ownership(
         &self,
         mailbox: &MailboxId,
@@ -913,24 +929,15 @@ impl Core {
         if self.pending {
             return None;
         }
-        let message = barking_packet::owner_message(subscription_hash, day);
         let me = self.device.public();
-        if *mailbox == intro_mailbox(&me, day) {
-            return Some(IntroOwnerSignature {
-                sig: me.sig,
-                dh: me.dh,
-                signature: self.device.sign_raw(&message),
-            });
-        }
-        let keys = self.rescue.as_ref()?;
-        let rescue = keys.device.public();
-        if *mailbox != intro_mailbox(&rescue, day) {
+        if *mailbox != intro_mailbox(&me, day) {
             return None;
         }
+        let message = barking_packet::owner_message(subscription_hash, day);
         Some(IntroOwnerSignature {
-            sig: rescue.sig,
-            dh: rescue.dh,
-            signature: keys.device.sign_raw(&message),
+            sig: me.sig,
+            dh: me.dh,
+            signature: self.device.sign_raw(&message),
         })
     }
 
