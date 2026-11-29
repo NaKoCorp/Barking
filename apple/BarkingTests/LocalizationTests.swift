@@ -1169,21 +1169,23 @@ final class LocalizationTests: XCTestCase {
     }
 
     /// Ruling R50: the French of the whole app says « tu », in every value
-    /// of Localizable.strings and of the .stringsdict (every plural form).
+    /// of Localizable and Log, strings and .stringsdict (every plural form).
     func testFrenchSpeaksTutoiementEverywhere() throws {
-        let strings = try XCTUnwrap(table("fr"))
-        let plurals = try XCTUnwrap(table("fr", "Localizable", "stringsdict"))
         var texts: [String: String] = [:]
-        for case let (key as String, value as String) in strings { texts[key] = value }
-        for case let (key as String, entry as NSDictionary) in plurals {
-            for case let rule as NSDictionary in entry.allValues {
-                for case let (form as String, text as String) in rule where form != "NSStringFormatSpecTypeKey" && form != "NSStringFormatValueTypeKey" {
-                    texts["\(key)#\(form)"] = text
+        for name in ["Localizable", "Log"] {
+            let strings = try XCTUnwrap(table("fr", name), name)
+            let plurals = try XCTUnwrap(table("fr", name, "stringsdict"), name)
+            for case let (key as String, value as String) in strings { texts["\(name)/\(key)"] = value }
+            for case let (key as String, entry as NSDictionary) in plurals {
+                for case let rule as NSDictionary in entry.allValues {
+                    for case let (form as String, text as String) in rule where !form.hasPrefix("NSStringFormat") {
+                        texts["\(name)/\(key)#\(form)"] = text
+                    }
                 }
+                if let format = entry["NSStringLocalizedFormatKey"] as? String { texts["\(name)/\(key)#format"] = format }
             }
-            if let format = entry["NSStringLocalizedFormatKey"] as? String { texts["\(key)#format"] = format }
         }
-        XCTAssertGreaterThan(texts.count, 500)
+        XCTAssertGreaterThan(texts.count, 600)
         for (key, text) in texts {
             XCTAssertNil(text.firstMatch(of: /(?i)\b(vous|votre|vos)\b/), "vouvoiement: \(key) → \(text)")
         }
