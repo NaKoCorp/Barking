@@ -132,6 +132,22 @@ final class MessageSheetModel {
         delivery.flatMap { Self.verdictPending($0, now: date) }
     }
 
+    /// The contact has not accepted my invitation and the message is on
+    /// the network: the legend reads "Awaiting acceptance" there (spec
+    /// §10). Not delivered keeps its word and its Retry.
+    var awaitingAcceptance: Bool { sheet?.awaitingAcceptance == true && delivery?.state == .onNetwork }
+
+    /// The current state's word, as the legend says it.
+    func stateWord(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        delivery?.state.wordString(awaitingAcceptance: awaitingAcceptance, bundle: bundle, locale: locale)
+    }
+
+    /// "No device of Alice confirmed receipt. A rescue copy left on Nov 27
+    /// at 14:02: …", under the timeline of a rescued message.
+    func rescueVerdict(bundle: Bundle = .main, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        sheet.flatMap { Self.rescueVerdict($0, contactName: contactName, bundle: bundle, locale: locale, timeZone: timeZone) }
+    }
+
     var canRetry: Bool { content == .sent && delivery?.state == .notDelivered }
 
     /// "Your reaction · ❤️ 👍", or "Your reaction · removed" for an empty set.
@@ -385,6 +401,7 @@ final class MessageSheetModel {
             // message: the deposit happened, its time is unknown.
             out.append(Line(id: "deposit", glyph: .onNetwork, title: deposit, at: nil, detail: nil, phase: .done))
         }
+        if let rescue = rescueLine(md, bundle: bundle, locale: locale) { out.append(rescue) }
 
         if d.state == .notDelivered {
             let expiry = d.expiredAt.map(date)
@@ -474,8 +491,37 @@ final class MessageSheetModel {
                       bundle: bundle, locale: locale)
     }
 
+    /// The rescue copy's step (spec invitations/rescue §10), nil when no
+    /// rescue copy ever carried the message. It is not one of the contact's
+    /// devices. While it waits on this iPhone, it is ahead: no node saw it.
+    private static func rescueLine(_ md: MessageDelivery, bundle: Bundle, locale: Locale) -> Line? {
+        guard let sent = md.rescueSentAt else { return nil }
+        let title = String(localized: "Rescue copy dropped off", bundle: bundle, locale: locale)
+        guard md.rescueState != .pending else {
+            return Line(id: "rescue", glyph: .rescued, title: title, at: nil, detail: nil, phase: .ahead)
+        }
+        let saw = String(localized: "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off.",
+                         bundle: bundle, locale: locale)
+        return Line(id: "rescue", glyph: .rescued, title: title, at: Date(timeIntervalSince1970: TimeInterval(sent)),
+                    detail: saw, phase: .done, privacy: true)
+    }
+
+    /// The verdict of a rescued message: no device of the contact
+    /// confirmed, and a rescue copy left on that day. nil unless the state
+    /// is Rescued and its copy has left this iPhone.
+    static func rescueVerdict(_ md: MessageDelivery, contactName: String, bundle: Bundle = .main,
+                              locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard md.delivery.state == .rescued, let sent = md.rescueSentAt, md.rescueState != .pending else { return nil }
+        let on = dayAndTime(Date(timeIntervalSince1970: TimeInterval(sent)), bundle: bundle, locale: locale, timeZone: timeZone)
+        // The name appears twice: a positional key, not an interpolation.
+        let format = bundle.localizedString(
+            forKey: "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone.",
+            value: nil, table: nil)
+        return String(format: format, locale: locale, contactName, on)
+    }
+
     /// "Nov 13 at 11:50", "13 nov. à 11:50".
-    static func dayAndTime(_ at: Date, bundle: Bundle = .main, locale: Locale = .current,
+    nonisolated static func dayAndTime(_ at: Date, bundle: Bundle = .main, locale: Locale = .current,
                            timeZone: TimeZone = .current) -> String {
         var style = Date.FormatStyle(locale: locale, timeZone: timeZone).day().month(.abbreviated)
         style.timeZone = timeZone
@@ -484,7 +530,7 @@ final class MessageSheetModel {
         return String(localized: "\(day) at \(time)", bundle: bundle, locale: locale)
     }
 
-    private static func clock(_ at: Date, locale: Locale, timeZone: TimeZone) -> String {
+    private nonisolated static func clock(_ at: Date, locale: Locale, timeZone: TimeZone) -> String {
         // The app's clock (path, bubbles): "14:02", or "2:02 PM" where the
         // region says so.
         var style = Date.FormatStyle(locale: locale, timeZone: timeZone).hour().minute()

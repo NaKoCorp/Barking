@@ -179,12 +179,12 @@ final class ComponentTests: XCTestCase {
 
     /// §6.2: the table of symbols and tints.
     func testSymbolsAndTints() {
-        XCTAssertEqual(DeliveryState.ordered, [.pending, .onNetwork, .received, .notDelivered])
+        XCTAssertEqual(DeliveryState.ordered, [.pending, .onNetwork, .rescued, .received, .notDelivered])
         XCTAssertEqual(DeliveryState.ordered.map(\.symbol),
-                       ["clock", "checkmark", "checkmark", "exclamationmark.triangle.fill"])
-        XCTAssertEqual(DeliveryState.ordered.map(\.isDouble), [false, false, true, false])
-        XCTAssertEqual(DeliveryState.ordered.map(\.tintToken), ["fgSoft", "fgSoft", "accent", "warnFg"])
-        XCTAssertEqual(DeliveryState.ordered.map(\.tint), [.fgSoft, .fgSoft, .accent, .warnFg])
+                       ["clock", "checkmark", "lifepreserver.fill", "checkmark", "exclamationmark.triangle.fill"])
+        XCTAssertEqual(DeliveryState.ordered.map(\.isDouble), [false, false, false, true, false])
+        XCTAssertEqual(DeliveryState.ordered.map(\.tintToken), ["fgSoft", "fgSoft", "warnFg", "accent", "warnFg"])
+        XCTAssertEqual(DeliveryState.ordered.map(\.tint), [.fgSoft, .fgSoft, .warnFg, .accent, .warnFg])
         // Never red for a network problem.
         XCTAssertFalse(DeliveryState.ordered.map(\.tintToken).contains("danger"))
     }
@@ -294,9 +294,9 @@ final class ComponentTests: XCTestCase {
     func testWordsInBothLanguages() throws {
         let en = try lang("en"), fr = try lang("fr")
         XCTAssertEqual(DeliveryState.ordered.map { $0.wordString(bundle: en.bundle, locale: en.locale) },
-                       ["Pending", "On the network", "Received", "Not delivered"])
+                       ["Pending", "On the network", "Rescue sent", "Received", "Not delivered"])
         XCTAssertEqual(DeliveryState.ordered.map { $0.wordString(bundle: fr.bundle, locale: fr.locale) },
-                       ["En attente", "Sur le réseau", "Reçu", "Non distribué"])
+                       ["En attente", "Sur le réseau", "Secours envoyé", "Reçu", "Non distribué"])
     }
 
     func testLegendShowsNotDeliveredOnlyWhenCurrent() {

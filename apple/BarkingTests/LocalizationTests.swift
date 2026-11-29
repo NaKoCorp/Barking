@@ -545,6 +545,26 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Spec invitations/rescue §10: the rescued state and "Awaiting
+    /// acceptance", in French, the one term « copie de secours », a
+    /// no-break space before the colon.
+    func testRescueStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "Rescue sent": "Secours envoyé",
+            "Rescue sent on %@. Not received yet.": "Secours envoyé le %@. Pas encore reçu.",
+            "Awaiting acceptance": "En attente d’acceptation",
+            "Rescue copy dropped off": "Copie de secours déposée",
+            "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off.":
+                "A pu voir\u{00A0}: un paquet scellé, pareil à une invitation, pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.",
+            "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone.":
+                "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours est partie le %2$@\u{00A0}: %1$@ pourra la lire même sur un nouveau téléphone.",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+    }
+
     /// §5.3: no text states the old 24 hour lifetime; the days come through
     /// the stringsdict, in both languages.
     func testNoStringStatesTheOldLifetime() throws {

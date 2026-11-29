@@ -202,6 +202,26 @@ final class DeliveryUITests: XCTestCase {
         XCTAssertFalse(retry.exists)
     }
 
+    /// The rescued state at the largest text size (spec invitations/rescue
+    /// §10): the legend says it, and the verdict under the timeline wraps
+    /// inside the screen instead of being cut.
+    func testRescueBlockWrapsAtAX5() throws {
+        let app = openDeliveries(extra: ["-BarkingUITestRescued", "-UIPreferredContentSizeCategoryName",
+                                         "UICTContentSizeCategoryAccessibilityXXXL"])
+        let window = app.windows.firstMatch.frame
+        let bubble = bubble(app, Seeded.onNetwork)
+        for _ in 0..<6 where !bubble.isHittable { app.swipeDown() }
+        bubble.tap()
+        XCTAssertTrue(any(app, containing: "Current state: Rescue sent.").waitForExistence(timeout: 5), "the legend")
+        let verdict = app.staticTexts["sheet.rescueVerdict"]
+        for _ in 0..<12 where !(verdict.exists && window.contains(verdict.frame)) { app.swipeUp() }
+        XCTAssertTrue(verdict.exists, "the verdict line")
+        XCTAssertTrue(verdict.label.hasPrefix("No device of Sam confirmed receipt."), verdict.label)
+        XCTAssertTrue(window.contains(verdict.frame), "verdict cut: \(verdict.frame) in \(window)")
+        // Wrapped over several lines, never truncated to one.
+        XCTAssertGreaterThan(verdict.frame.height, 3 * 40, "one line only: \(verdict.frame)")
+    }
+
     // MARK: Pending (§6.6)
 
     /// "N packets pending" on the Network screen, once loaded: the row reads

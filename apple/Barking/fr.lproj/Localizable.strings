@@ -425,6 +425,14 @@
 "Details unavailable. The message itself is unchanged." = "Détails indisponibles. Le message lui-même n’a pas changé.";
 "Expired before a relay accepted it. It never left this iPhone." = "Expiré avant qu’un relais l’accepte. Il n’a jamais quitté cet iPhone.";
 
+/* Invitations/rescue §10: the rescued state, its step and verdict in the message sheet, and "Awaiting acceptance" */
+"Rescue sent" = "Secours envoyé";
+"Rescue sent on %@. Not received yet." = "Secours envoyé le %@. Pas encore reçu.";
+"Awaiting acceptance" = "En attente d’acceptation";
+"Rescue copy dropped off" = "Copie de secours déposée";
+"Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off." = "A pu voir : un paquet scellé, pareil à une invitation, pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.";
+"No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone." = "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours est partie le %2$@ : %1$@ pourra la lire même sur un nouveau téléphone.";
+
 /* Lot M §6.5, §7.3: Deliveries (the group titles are in the stringsdict) */
 "Couldn’t read the list. Your messages are unchanged." = "Impossible de lire la liste. Vos messages n’ont pas changé.";
 "Reads the list again." = "Relit la liste.";

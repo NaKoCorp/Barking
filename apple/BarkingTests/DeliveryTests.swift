@@ -327,7 +327,7 @@ final class DeliveryCoreTests: XCTestCase {
         let d = FakeDevice()
         let update = DeliveryUpdate(messageId: 4, delivery: .state(.received), removed: false)
         d.deliveryUpdates[4] = update
-        d.deliveryCountsByContact["b"] = DeliveryCounts(pending: 1, onNetwork: 2, received: 3, notDelivered: 4)
+        d.deliveryCountsByContact["b"] = DeliveryCounts(pending: 1, onNetwork: 2, received: 3, notDelivered: 4, rescued: 5)
         let row = DeliveryRowInfo(messageId: 4, body: "hi", at: 9, delivery: .state(.pending))
         d.deliveryRows["b"] = [.pending: [row, row, row]]
         d.pendingInfo = PendingPackets(messages: [], sync: [], packets: 6)
@@ -337,6 +337,7 @@ final class DeliveryCoreTests: XCTestCase {
         XCTAssertEqual(got.first, update)
         let counts = try await core.deliveryCounts(contact: "b")
         XCTAssertEqual(counts.notDelivered, 4)
+        XCTAssertEqual(counts.rescued, 5, "rescued messages are counted apart")
         let page = try await core.deliveryPage(contact: "b", state: .pending, limit: 2, offset: 1)
         XCTAssertEqual(page.count, 2)
         let sheet = try await core.messageDelivery(4)

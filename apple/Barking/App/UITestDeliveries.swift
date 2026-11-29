@@ -14,6 +14,9 @@ import Foundation
 ///   message drops its forced state and shows the real one, and "Cancel
 ///   all" deletes the messages "Pending" shows (the forced ones really wait
 ///   on this iPhone too). Syncs report the network unreachable at once.
+/// - `-BarkingUITestRescued` (with the seed): the On the network message
+///   reads as Rescued instead, its rescue copy left on the network five
+///   minutes after it was sent (`messageDelivery` carries its time and state).
 /// - `-BarkingUITestFakeReceived`: one received message from Sam (its route
 ///   is given by `-BarkingUITestFakeRoute`).
 ///
@@ -203,7 +206,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// `-BarkingUITestInviteStatus`: every contact's invitation state, nil for the core's.
     private let inviteStatusOverride: InviteStatus?
 
-    init(device: any DeviceHandle, seed: Seed?, fakeReceived: Bool, reactionState: DeliveryState? = nil,
+    init(device: any DeviceHandle, seed: Seed?, rescued: Bool = false, fakeReceived: Bool,
+         reactionState: DeliveryState? = nil,
          ephemeral: Bool = false, nodes: Bool = false, slowSync: Bool = false, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false) {
@@ -226,7 +230,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         var shownAt: [Int64: UInt64] = [:]
         if let seed {
             for (i, id) in seed.ids.prefix(Self.states.count).enumerated() {
-                forced[id] = Self.states[i]
+                forced[id] = rescued && Self.states[i] == .onNetwork ? .rescued : Self.states[i]
                 shownAt[id] = seed.base - Self.ages[i]
             }
         }
@@ -240,6 +244,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let seeded = arguments.firstIndex(of: "-BarkingUITestSeed").map {
             $0 + 1 < arguments.count && arguments[$0 + 1] == "deliveries"
         } ?? false
+        let rescued = arguments.contains("-BarkingUITestRescued")
         let fakeReceived = arguments.contains("-BarkingUITestFakeReceived")
         let reactionState = arguments.firstIndex(of: "-BarkingUITestReactionState").flatMap { i -> DeliveryState? in
             guard i + 1 < arguments.count else { return nil }
@@ -285,7 +290,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             || fakeGifs || gifUsage else {
             return device
         }
-        return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, fakeReceived: fakeReceived,
+        return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
+                                fakeReceived: fakeReceived,
                                 reactionState: reactionState, ephemeral: ephemeral, nodes: nodes, slowSync: slowSync,
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, linkedDevices: linkedDevices, gifResults: gifResults,
@@ -535,9 +541,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func messageDelivery(messageId: Int64) throws -> MessageDelivery? {
         guard let real = try device.messageDelivery(messageId: messageId) else { return nil }
         guard let state = state(of: messageId), let t = at(messageId) else { return real }
+        let rescue: (at: Int64?, state: DeliveryState?) = state == .rescued ? (Int64(t + 300), .onNetwork) : (nil, nil)
         return MessageDelivery(messageId: messageId, delivery: delivery(state, at: t),
                                devices: deviceDeliveries(state, at: t), relays: relays(state, at: t),
-                               ownCopies: real.ownCopies)
+                               ownCopies: real.ownCopies, rescueSentAt: rescue.at, rescueState: rescue.state)
     }
 
     func deliveryCounts(contact: String) throws -> DeliveryCounts {

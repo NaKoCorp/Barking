@@ -26,8 +26,11 @@ final class MessageSheetModelTests: XCTestCase {
     }
 
     private func sheet(_ d: Delivery, devices: [DeviceDelivery] = [], relays: [RelayHop] = [],
-                       own: OwnCopies = OwnCopies(total: 0, left: 0, waiting: 0)) -> MessageDelivery {
-        MessageDelivery(messageId: 7, delivery: d, devices: devices, relays: relays, ownCopies: own)
+                       own: OwnCopies = OwnCopies(total: 0, left: 0, waiting: 0), rescueSentAt: UInt64? = nil,
+                       rescueState: DeliveryState? = nil, awaitingAcceptance: Bool = false) -> MessageDelivery {
+        MessageDelivery(messageId: 7, delivery: d, devices: devices, relays: relays, ownCopies: own,
+                        rescueSentAt: rescueSentAt.map(Int64.init), rescueState: rescueState,
+                        awaitingAcceptance: awaitingAcceptance)
     }
 
     private func lang(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
@@ -570,6 +573,113 @@ final class MessageSheetModelTests: XCTestCase {
     }
 
     /// §6.4 "Erreur de lecture": a warning, the message unchanged.
+    // MARK: Rescue (spec invitations/rescue §10)
+
+    /// 2026-11-27 14:02:00 UTC: 48 h and more after `t0`'s deposit would be
+    /// later, but only the day shown matters here.
+    private let rescueAt: UInt64 = 1_795_788_120
+
+    /// A one-device contact, on the network since `t0 + 34`, whose rescue
+    /// copy left at `rescueAt` (`rescueState`) and was not answered.
+    private func rescued(rescueState: DeliveryState? = .onNetwork, devices: [DeviceDelivery]? = nil) -> MessageDelivery {
+        sheet(delivery(.rescued, deposited: t0 + 34, left: 1),
+              devices: devices ?? [device("a1b2", "Alice’s iPhone", .onNetwork, deposited: t0 + 34)],
+              relays: [RelayHop(node: "K7QX2M4A", at: t0 + 34, size: 1024)],
+              rescueSentAt: rescueAt, rescueState: rescueState)
+    }
+
+    /// The verdict line under the timeline: no device confirmed, a rescue
+    /// copy left on that day; and the timeline's "dropped off" step says
+    /// what a node could see.
+    func testMessageSheetShowsRescueVerdictWithDate() async throws {
+        let d = FakeDevice()
+        let m = make(d)
+        d.messageDeliveries[7] = rescued()
+        await m.load()
+        let fr = try lang("fr"), en = try lang("en")
+        XCTAssertEqual(m.rescueVerdict(bundle: fr.bundle, locale: fr.locale, timeZone: utc),
+                       "Aucun appareil de Alice n’a confirmé la réception. Une copie de secours est partie le 27 nov. à 14:02\u{00A0}: Alice pourra la lire même sur un nouveau téléphone.")
+        let verdictEn = try XCTUnwrap(m.rescueVerdict(bundle: en.bundle, locale: en.locale, timeZone: utc))
+        XCTAssertTrue(verdictEn.hasPrefix("No device of Alice confirmed receipt. A rescue copy left on Nov 27"), verdictEn)
+        XCTAssertTrue(verdictEn.hasSuffix(": Alice can read it even on a new phone."), verdictEn)
+        XCTAssertEqual(m.steps.map(\.id).last, "received", "the receipt is still ahead")
+
+        let lines = try lines(rescued())
+        let rescue = try XCTUnwrap(lines.first { $0.id == "rescue" })
+        XCTAssertEqual(rescue.title, "Rescue copy dropped off")
+        XCTAssertEqual(rescue.glyph, .rescued)
+        XCTAssertEqual(rescue.phase, .done)
+        XCTAssertEqual(rescue.at, Date(timeIntervalSince1970: TimeInterval(rescueAt)))
+        XCTAssertTrue(rescue.privacy)
+        XCTAssertEqual(rescue.detail, "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off.")
+        XCTAssertEqual(lines.map(\.id), ["sealed", "relay-K7QX2M4A", "rescue", "received"])
+        XCTAssertEqual(lines.last?.phase, .ahead)
+    }
+
+    /// The rescue copy still waits on this iPhone: nothing says it left.
+    func testRescueStillPendingSaysNothingLeft() throws {
+        let lines = try lines(rescued(rescueState: .pending))
+        let rescue = try XCTUnwrap(lines.first { $0.id == "rescue" })
+        XCTAssertEqual(rescue.phase, .ahead)
+        XCTAssertNil(rescue.at)
+        XCTAssertNil(rescue.detail, "no node saw it yet")
+        XCTAssertNil(MessageSheetModel.rescueVerdict(rescued(rescueState: .pending), contactName: "Alice"))
+    }
+
+    /// Answered after the rescue: the step stays as history, no verdict.
+    func testReceivedAfterRescueHasNoVerdict() throws {
+        let md = sheet(delivery(.received, deposited: t0 + 34, received: rescueAt + 60, devicesReceived: 1, left: 1),
+                       relays: [RelayHop(node: "K7QX2M4A", at: t0 + 34, size: 1024)],
+                       rescueSentAt: rescueAt, rescueState: .received)
+        XCTAssertNil(MessageSheetModel.rescueVerdict(md, contactName: "Alice"))
+        let lines = try lines(md)
+        XCTAssertEqual(lines.map(\.id), ["sealed", "relay-K7QX2M4A", "rescue", "received"])
+        XCTAssertEqual(lines.map(\.phase), [.done, .done, .done, .done])
+    }
+
+    /// The rescue copy is not one of the contact's devices: a one-device
+    /// contact lists none, and no "Removed device" appears for it.
+    func testRescueLineNotCountedAsDevice() async throws {
+        let d = FakeDevice()
+        let m = make(d)
+        d.messageDeliveries[7] = rescued()
+        await m.load()
+        XCTAssertFalse(m.showsDevices)
+        XCTAssertEqual(m.devices.count, 1)
+        XCTAssertFalse(m.devices.contains { $0.name == "Removed device" })
+        XCTAssertFalse(m.lines.contains { $0.title.contains("Removed device") })
+        XCTAssertNil(m.devicesSentence)
+    }
+
+    /// Unanswered invitation: the legend's "On the network" reads "Awaiting acceptance".
+    func testSheetAwaitingAcceptanceOnNetwork() async throws {
+        let d = FakeDevice()
+        let m = make(d)
+        d.messageDeliveries[7] = sheet(delivery(.onNetwork, deposited: t0 + 34, left: 1), awaitingAcceptance: true)
+        await m.load()
+        XCTAssertTrue(m.awaitingAcceptance)
+        let en = try lang("en")
+        XCTAssertEqual(m.stateWord(bundle: en.bundle, locale: en.locale), "Awaiting acceptance")
+        d.messageDeliveries[7] = sheet(delivery(.rescued, deposited: t0 + 34, left: 1), rescueSentAt: rescueAt,
+                                       rescueState: .onNetwork, awaitingAcceptance: true)
+        await m.load()
+        XCTAssertFalse(m.awaitingAcceptance, "only On the network is replaced")
+        XCTAssertEqual(m.stateWord(bundle: en.bundle, locale: en.locale), "Rescue sent")
+    }
+
+    /// Not delivered keeps its word and its Retry, invitation or not.
+    func testAwaitingAcceptanceKeepsNotDeliveredAndRetry() async throws {
+        let d = FakeDevice()
+        let m = make(d)
+        d.messageDeliveries[7] = sheet(delivery(.notDelivered, expired: t0 + 86_400), awaitingAcceptance: true)
+        await m.load()
+        XCTAssertFalse(m.awaitingAcceptance)
+        let fr = try lang("fr")
+        XCTAssertEqual(m.stateWord(bundle: fr.bundle, locale: fr.locale), "Non distribué")
+        XCTAssertTrue(m.canRetry)
+        XCTAssertEqual(m.lines.last?.title, "Not delivered")
+    }
+
     func testReadErrorSaysDetailsUnavailable() async throws {
         let d = FakeDevice()
         let m = make(d)
