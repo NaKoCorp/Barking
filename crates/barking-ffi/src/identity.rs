@@ -35,6 +35,7 @@ pub struct BackupStatus {
     pub last_error: Option<BackupError>,
     /// An erase that has not reached every node of the last write yet
     /// (ruling R57), kept across launches; `None` otherwise.
+    #[uniffi(default = None)]
     pub erase: Option<EraseSummary>,
 }
 
