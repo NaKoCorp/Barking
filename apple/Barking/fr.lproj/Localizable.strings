@@ -842,6 +842,7 @@
 "Whoever has your phrase can read your contact list." = "Qui a ta phrase peut lire la liste de tes contacts.";
 "Turn on backup" = "Activer la sauvegarde";
 "Last backup · %@" = "Dernière sauvegarde · %@";
+"Not backed up yet" = "Pas encore sauvegardée";
 "Not backed up yet · no node reachable" = "Pas encore sauvegardée · aucun nœud joignable";
 "You can turn it on once your backup is found" = "Activation possible une fois ta sauvegarde retrouvée";
 "Retry restore" = "Réessayer la restauration";

@@ -136,15 +136,48 @@ final class BackupModelTests: XCTestCase {
         XCTAssertTrue(m.eraseUndelivered)
 
         owner.allow = true
-        d.eraseNodes = 4
+        d.eraseNodes = 5
         await m.retryErase()
         XCTAssertEqual(d.eraseDeadlines, [Budget.appSyncMs, Budget.appSyncMs])
         XCTAssertFalse(m.confirmingErase, "no second confirmation")
         XCTAssertFalse(m.eraseUndelivered)
+        XCTAssertNil(m.pendingErase)
         XCTAssertFalse(m.failed)
 
         // Nothing left to retry: the action does nothing.
         await m.retryErase()
+        XCTAssertEqual(d.eraseDeadlines.count, 2)
+    }
+
+    /// R57: an erase that reached 3 of the last write's 5 nodes is not
+    /// done: "Erased on 3 of 5 nodes" with "Retry erasing", kept by the core
+    /// (a reload still shows it); the retry adds the nodes it reaches.
+    func testPartialEraseSaysHowManyNodesAndRetries() async throws {
+        let d = FakeDevice()
+        d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5)
+        d.eraseNodes = 3
+        let m = model(d, OwnerStub(allow: true))
+        await m.load()
+        await m.requestErase()
+        await m.confirmErase()
+        XCTAssertEqual(m.phase, .off)
+        XCTAssertFalse(m.eraseUndelivered)
+        XCTAssertEqual(m.erasePartial, EraseSummary(reached: 3, expected: 5, done: false))
+        XCTAssertFalse(m.failed)
+        // Another launch: the core still tells.
+        let again = model(d, OwnerStub(allow: true))
+        await again.load()
+        XCTAssertEqual(again.erasePartial?.reached, 3)
+        let bundle = try french()
+        let partial = EraseSummary(reached: 3, expected: 5, done: false)
+        XCTAssertEqual(BackupModel.erasePartialLine(partial, bundle: bundle, locale: fr), "Effacée sur 3 nœuds sur 5")
+        XCTAssertEqual(BackupModel.erasePartialLine(EraseSummary(reached: 1, expected: 5, done: false),
+                                                    bundle: bundle, locale: fr), "Effacée sur 1 nœud sur 5")
+        XCTAssertEqual(BackupModel.erasePartialLine(partial, locale: Locale(identifier: "en_US")),
+                       "Erased on 3 of 5 nodes")
+        d.eraseNodes = 2
+        await m.retryErase()
+        XCTAssertNil(m.pendingErase, "the 2 left took it: done")
         XCTAssertEqual(d.eraseDeadlines.count, 2)
     }
 
@@ -320,6 +353,22 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(BackupModel.subtitle(status(), now: now, bundle: bundle, locale: fr), "Désactivée")
         let on = try XCTUnwrap(BackupModel.subtitle(five, now: now, bundle: bundle, locale: fr))
         XCTAssertTrue(on.hasPrefix("Activée · "), on)
+    }
+
+    /// M9: right after turning it on or a restore, before any write was
+    /// tried, the row says "not backed up yet" alone; "no node reachable"
+    /// only once a write found none.
+    func testNotBackedUpYetSaysNoNodeOnlyAfterAnUnreachableWrite() throws {
+        let bundle = try french()
+        XCTAssertEqual(BackupModel.subtitle(status(enabled: true), now: now, bundle: bundle, locale: fr),
+                       "Pas encore sauvegardée")
+        XCTAssertEqual(BackupModel.subtitle(status(enabled: true, error: .unreachable), now: now,
+                                            bundle: bundle, locale: fr),
+                       "Pas encore sauvegardée · aucun nœud joignable")
+        XCTAssertEqual(BackupModel.notYetLine(status(enabled: true), bundle: bundle, locale: fr),
+                       "Pas encore sauvegardée")
+        XCTAssertEqual(BackupModel.notYetLine(status(enabled: true, error: .unreachable), bundle: bundle, locale: fr),
+                       "Pas encore sauvegardée · aucun nœud joignable")
     }
 
     /// The French questions keep a narrow no-break space before « ? », and

@@ -29,7 +29,7 @@ final class MessageSheetModelTests: XCTestCase {
                        own: OwnCopies = OwnCopies(total: 0, left: 0, waiting: 0), rescueSentAt: UInt64? = nil,
                        rescueState: DeliveryState? = nil, awaitingAcceptance: Bool = false) -> MessageDelivery {
         MessageDelivery(messageId: 7, delivery: d, devices: devices, relays: relays, ownCopies: own,
-                        rescueSentAt: rescueSentAt.map(Int64.init), rescueState: rescueState,
+                        rescueSentAt: rescueSentAt, rescueState: rescueState,
                         awaitingAcceptance: awaitingAcceptance)
     }
 

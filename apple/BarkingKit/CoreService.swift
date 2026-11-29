@@ -444,8 +444,8 @@ public actor CoreService {
     }
 
     /// Reads the contacts back from the backup after a recovery, within `deadlineMs`
-    /// (one foreground sync's budget by default). `Unreachable` can be asked again.
-    public func restoreContacts(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> RestoreSummary {
+    /// (the restore's own budget by default, R56). `Unreachable` can be asked again.
+    public func restoreContacts(deadlineMs: UInt64 = Budget.restoreMs) async throws -> RestoreSummary {
         let summary = try await call("restore") { try $0.restoreContacts(deadlineMs: deadlineMs) }
         if case .found = summary { publish(.contacts); publish(.network) }
         return summary
@@ -470,9 +470,9 @@ public actor CoreService {
         try await call("backup-enable") { try $0.enableBackup(deadlineMs: deadlineMs) }
     }
     /// Turns the backup off and erases it from its nodes within `deadlineMs`
-    /// (same budget as `enableBackup`); how many nodes took the deletion.
+    /// (same budget as `enableBackup`); how far the erase got (R57).
     @discardableResult
-    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> UInt32 {
+    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> EraseSummary {
         try await call("backup-erase") { try $0.eraseBackup(deadlineMs: deadlineMs) }
     }
 

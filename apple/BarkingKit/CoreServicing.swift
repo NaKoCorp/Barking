@@ -54,7 +54,7 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func enableBackup(deadlineMs: UInt64) throws -> BackupStatus
     /// Turns the backup off and erases it from its nodes within `deadlineMs`;
     /// how many took the deletion. Off even when it throws `Network`.
-    func eraseBackup(deadlineMs: UInt64) throws -> UInt32
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary
     func nodes() throws -> [NodeInfo]
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail

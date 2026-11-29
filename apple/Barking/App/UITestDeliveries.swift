@@ -552,7 +552,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func messageDelivery(messageId: Int64) throws -> MessageDelivery? {
         guard let real = try device.messageDelivery(messageId: messageId) else { return nil }
         guard let state = state(of: messageId), let t = at(messageId) else { return real }
-        let rescue: (at: Int64?, state: DeliveryState?) = state == .rescued ? (Int64(t + 300), .onNetwork) : (nil, nil)
+        let rescue: (at: UInt64?, state: DeliveryState?) = state == .rescued ? (UInt64(t + 300), .onNetwork) : (nil, nil)
         return MessageDelivery(messageId: messageId, delivery: delivery(state, at: t),
                                devices: deviceDeliveries(state, at: t), relays: relays(state, at: t),
                                ownCopies: real.ownCopies, rescueSentAt: rescue.at, rescueState: rescue.state)
@@ -729,7 +729,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         guard seed == nil else { throw BarkingError.Network(detail: "offline") }
         return try device.enableBackup(deadlineMs: deadlineMs)
     }
-    func eraseBackup(deadlineMs: UInt64) throws -> UInt32 {
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary {
         guard seed == nil else { throw BarkingError.Network(detail: "offline") }
         return try device.eraseBackup(deadlineMs: deadlineMs)
     }

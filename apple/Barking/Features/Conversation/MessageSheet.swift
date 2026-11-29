@@ -328,7 +328,7 @@ enum MessageSheetSamples {
                 relays: [relay], ownCopies: copies)),
             ("rescued", MessageDelivery(messageId: 1, delivery: delivery(.rescued, deposited: t0 + 34, left: 1),
                                         devices: [], relays: [relay], ownCopies: copies,
-                                        rescueSentAt: Int64(t0 + 48 * 3_600), rescueState: .onNetwork)),
+                                        rescueSentAt: UInt64(t0 + 48 * 3_600), rescueState: .onNetwork)),
             ("notdelivered", MessageDelivery(messageId: 1, delivery: delivery(.notDelivered, expired: t0 + messageLifetimeSecs()),
                                              devices: [], relays: [], ownCopies: OwnCopies(total: 0, left: 0, waiting: 0))),
             ("mixed", MessageDelivery(
@@ -406,7 +406,7 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func abandonRestore() throws { throw Never() }
     func backupStatus() throws -> BackupStatus { throw Never() }
     func enableBackup(deadlineMs: UInt64) throws -> BackupStatus { throw Never() }
-    func eraseBackup(deadlineMs: UInt64) throws -> UInt32 { throw Never() }
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary { throw Never() }
     func nodes() throws -> [NodeInfo] { throw Never() }
     func addNode(id: String, addr: String) throws { throw Never() }
     func nodeDetail(id: String) throws -> NodeDetail { throw Never() }

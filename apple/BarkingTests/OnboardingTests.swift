@@ -284,13 +284,13 @@ final class RestoreResultTests: XCTestCase {
                        "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.")
         XCTAssertNotEqual(RestoreResultView.message(for: .unreachable, bundle: en.bundle, locale: en.locale),
                           RestoreResultView.message(for: .noBackup, bundle: en.bundle, locale: en.locale))
-        XCTAssertEqual(device.restoreDeadlines, [Budget.appSyncMs])
+        XCTAssertEqual(device.restoreDeadlines, [Budget.restoreMs], "the restore's own budget (R56)")
 
         // « Réessayer » asks the core again, on the same screen.
         let showing = await m.retryRestore()
         XCTAssertTrue(showing)
         XCTAssertEqual(m.restoreState, .found(3))
-        XCTAssertEqual(device.restoreDeadlines, [Budget.appSyncMs, Budget.appSyncMs])
+        XCTAssertEqual(device.restoreDeadlines, [Budget.restoreMs, Budget.restoreMs])
         XCTAssertEqual(m.path.filter { $0 == .restoreResult }.count, 1)
     }
 

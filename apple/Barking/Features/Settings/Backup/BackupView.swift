@@ -58,11 +58,17 @@ struct BackupView: View {
     /// the risk; then the one button.
     private var activation: some View {
         Group {
-            if model.eraseUndelivered {
-                // R48: off here, still on the network until it expires.
+            if model.pendingErase != nil {
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    Banner(kind: .warning, title: "Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write.")
-                        .accessibilityIdentifier("backup.eraseUndelivered")
+                    if let partial = model.erasePartial {
+                        // R57: some nodes of the last write may still hold it.
+                        Banner(kind: .warning, verbatim: BackupModel.erasePartialLine(partial))
+                            .accessibilityIdentifier("backup.erasePartial")
+                    } else {
+                        // R48: off here, still on the network until it expires.
+                        Banner(kind: .warning, title: "Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write.")
+                            .accessibilityIdentifier("backup.eraseUndelivered")
+                    }
                     TextLink("Retry erasing", glyph: "›") { Task { await model.retryErase() } }
                         .disabled(model.busy)
                         .accessibilityIdentifier("backup.retryErase")
@@ -102,8 +108,8 @@ struct BackupView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("backup.partial")
             case .notYet, .unreachable:
-                if health == .notYet {
-                    Text("Not backed up yet · no node reachable")
+                if health == .notYet, let status = model.status {
+                    Text(verbatim: BackupModel.notYetLine(status))
                         .font(.bBodySmall.weight(.semibold)).foregroundStyle(Color.warnFg)
                         .fixedSize(horizontal: false, vertical: true)
                 }

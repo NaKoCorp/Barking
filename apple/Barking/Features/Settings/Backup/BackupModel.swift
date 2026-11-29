@@ -50,10 +50,20 @@ final class BackupModel {
     private var asking = false
     /// The last status read failed and none is known: the screen offers a retry.
     private(set) var loadFailed = false
+    /// An erase that has not reached every node of the last write (R57), as
+    /// the core keeps it across launches; nil once done, or while on.
+    var pendingErase: EraseSummary? {
+        guard phase == .off else { return nil }
+        return status?.erase
+    }
     /// The last erase reached no node (R48): the backup is off here but stays
-    /// on the network until it expires. For this session only: once off, the
-    /// core's status no longer tells (`erase_backup` resets it).
-    private(set) var eraseUndelivered = false
+    /// on the network until it expires.
+    var eraseUndelivered: Bool { pendingErase?.reached == 0 }
+    /// The erase reached some of the last write's nodes, not all (R57).
+    var erasePartial: EraseSummary? {
+        guard let e = pendingErase, e.reached > 0 else { return nil }
+        return e
+    }
     /// The last action did not go through: the screen shows the state the
     /// core holds now.
     private(set) var failed = false
@@ -107,7 +117,6 @@ final class BackupModel {
         do {
             status = try await core.enableBackup()
             failed = false
-            eraseUndelivered = false
         } catch {
             failed = true
             await load()
@@ -139,34 +148,32 @@ final class BackupModel {
         await erase()
     }
 
-    /// "Retry erasing" after an erase that reached no node (R48): the owner
-    /// again, no second confirmation, then a new deletion.
+    /// "Retry erasing" after an erase that did not reach every node of the
+    /// last write (R48, R57): the owner again, no second confirmation, then
+    /// a new deletion, whose nodes add up in the core.
     func retryErase() async {
-        guard eraseUndelivered, phase == .off,
+        guard pendingErase != nil,
               await confirmOwner(String(localized: "Erase backup")) else { return }
         await erase()
     }
 
     /// The backup is off even when no node took the deletion (`erase_backup`
-    /// then returns 0 or throws `Network`): that case gets its own state,
-    /// not the failure banner.
+    /// then throws `Network`): the core keeps the erase that is not done
+    /// (`BackupStatus.erase`), which gets its own state, not the failure
+    /// banner.
     private func erase() async {
         busy = true
         defer { busy = false }
         restoreOutcome = nil
         do {
-            let nodes = try await core.eraseBackup()
+            try await core.eraseBackup()
             failed = false
-            eraseUndelivered = nodes == 0
         } catch BarkingError.Network {
             failed = false
-            eraseUndelivered = true
         } catch {
             failed = true
         }
         await load()
-        // Still on: the core did not turn it off, nothing was left behind.
-        if status?.enabled == true { eraseUndelivered = false }
     }
 
     /// "Retry restore": the same read as after the recovery (Task 17's
@@ -229,10 +236,16 @@ final class BackupModel {
         if status.lastError == .tooLarge {
             return String(localized: "Too large", bundle: bundle, locale: locale)
         }
-        guard let at = status.lastWritten else {
-            return String(localized: "Not backed up yet · no node reachable", bundle: bundle, locale: locale)
-        }
+        guard let at = status.lastWritten else { return notYetLine(status, bundle: bundle, locale: locale) }
         return String(localized: "On · \(ago(at, now: now, locale: locale))", bundle: bundle, locale: locale)
+    }
+
+    /// Never written yet: "no node reachable" only once a write found none
+    /// (M9), not right after turning it on or a restore.
+    static func notYetLine(_ status: BackupStatus, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        status.lastError == .unreachable
+            ? String(localized: "Not backed up yet · no node reachable", bundle: bundle, locale: locale)
+            : String(localized: "Not backed up yet", bundle: bundle, locale: locale)
     }
 
     /// The row's subtitle takes the warn tint: the backup cannot be written.
@@ -252,6 +265,11 @@ final class BackupModel {
             parts.append(ByteSize.kilobytes(UInt64(status.sizeBucket), bundle: bundle, locale: locale))
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// "Erased on 3 of 5 nodes" (R57), in the warn tint.
+    static func erasePartialLine(_ e: EraseSummary, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "Erased on \(Int(e.reached)) of \(Int(e.expected)) nodes", bundle: bundle, locale: locale)
     }
 
     /// "Backed up on 3 of 5 nodes", in the warn tint.

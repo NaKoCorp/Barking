@@ -946,6 +946,22 @@
 			<string>%lld nœuds</string>
 		</dict>
 	</dict>
+	<key>Erased on %lld of %lld nodes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Effacée sur %1$#@n@ sur %2$lld</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld nœud</string>
+			<key>other</key>
+			<string>%lld nœuds</string>
+		</dict>
+	</dict>
 	<key>Backed up on %lld of 5 nodes</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

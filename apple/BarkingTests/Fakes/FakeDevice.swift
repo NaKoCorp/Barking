@@ -202,7 +202,8 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var enableResult: BackupStatus?
     /// Thrown by `enableBackup` / `eraseBackup` when set (erase still turns it off).
     var backupError: Error?
-    /// What `eraseBackup` answers.
+    /// How many of the last write's nodes `eraseBackup` reaches (R57): as
+    /// the core, it keeps an erase that is not done in `backup.erase`.
     var eraseNodes: UInt32 = 5
     private var _enableDeadlines: [UInt64] = []
     private var _eraseDeadlines: [UInt64] = []
@@ -224,18 +225,24 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             if let backupError { throw backupError }
             backup = enableResult ?? backup
             backup.enabled = true
+            backup.erase = nil
             return backup
         }
     }
-    func eraseBackup(deadlineMs: UInt64) throws -> UInt32 {
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary {
         try lock.withLock {
             _eraseDeadlines.append(deadlineMs)
+            let expected = backup.erase?.expected ?? UInt32(max(backup.nodes.count, 1))
+            let before = backup.erase?.reached ?? 0
             backup.enabled = false
             backup.lastWritten = nil
             backup.nodes = []
             backup.lastError = nil
+            let reached = backupError == nil ? min(expected, before + eraseNodes) : before
+            let summary = EraseSummary(reached: reached, expected: expected, done: reached == expected)
+            backup.erase = summary.done ? nil : summary
             if let backupError { throw backupError }
-            return eraseNodes
+            return summary
         }
     }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
