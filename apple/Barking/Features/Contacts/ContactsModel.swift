@@ -2,12 +2,37 @@ import BarkingKit
 import Foundation
 import Observation
 
-/// One line of the Contacts tab: who, and whether their code was compared.
+/// One line of the Contacts tab: who, whether their code was compared, and
+/// the invitation I sent them (invitations/rescue spec §11.1).
 struct ContactRow: Identifiable, Equatable {
     var id: String { fingerprint }
     let fingerprint: String
     let name: String
     let verified: Bool
+    /// The core's line: the invitation's state, "Accepted" for 7 days.
+    var inviteLine: InviteLine = .none
+
+    /// How long "Accepted" stays under the name, from when I learned it.
+    static let acceptedShownFor: TimeInterval = 7 * 86_400
+
+    /// The line under the name, with the contact page's texts: "Invitation
+    /// sent · 2 h ago", "No answer · sent 8 d ago", "Accepted"; nil without
+    /// one. "Accepted" also goes here after 7 days, for a list left open
+    /// past them (the core drops it only at the next read). No "resend":
+    /// the row is a link and carries no action.
+    func inviteText(now: Date, bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        func ago(_ at: UInt64) -> String {
+            RequestHistory.relative(Date(timeIntervalSince1970: TimeInterval(at)), now: now, locale: locale)
+        }
+        switch inviteLine {
+        case .none: return nil
+        case .sent(let at): return String(localized: "Invitation sent · \(ago(at))", bundle: bundle, locale: locale)
+        case .unanswered(let at): return String(localized: "No answer · sent \(ago(at))", bundle: bundle, locale: locale)
+        case .accepted(let at):
+            guard now.timeIntervalSince1970 < TimeInterval(at) + Self.acceptedShownFor else { return nil }
+            return String(localized: "Accepted", bundle: bundle, locale: locale)
+        }
+    }
 }
 
 /// The Contacts tab: every contact, with or without a conversation, in
@@ -31,14 +56,19 @@ final class ContactsModel {
     }
 
     /// The contacts change with an add, a removal, a rename, a block or a
-    /// verification: all published as `.contacts`.
-    static func reloads(on change: CoreChange) -> Bool { change == .contacts }
+    /// verification: all published as `.contacts`. An acceptance of my
+    /// invitation brings no message, only the end of a sync (`.network`):
+    /// the invitation lines follow it.
+    static func reloads(on change: CoreChange) -> Bool { change == .contacts || change == .network }
 
     func reload() async {
         // A failed read keeps the last list rather than blanking it.
         guard let contacts = try? await core.contacts() else { return }
         rows = contacts
-            .map { ContactRow(fingerprint: $0.fingerprint, name: $0.alias ?? $0.displayName, verified: $0.verified) }
+            .map {
+                ContactRow(fingerprint: $0.fingerprint, name: $0.alias ?? $0.displayName, verified: $0.verified,
+                           inviteLine: $0.inviteLine)
+            }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         loaded = true
     }

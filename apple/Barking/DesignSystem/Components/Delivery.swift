@@ -208,12 +208,25 @@ struct BubbleMeta: View {
     let at: Date
     let alignment: HorizontalAlignment
     let retry: (() -> Void)?
+    /// The contact has not accepted my invitation: On the network reads
+    /// "Awaiting acceptance". Not delivered keeps its word and Retry.
+    let awaitingAcceptance: Bool
+    @Environment(\.locale) private var locale
 
-    init(state: DeliveryState?, at: Date, alignment: HorizontalAlignment, retry: (() -> Void)?) {
+    init(state: DeliveryState?, at: Date, alignment: HorizontalAlignment, retry: (() -> Void)?,
+         awaitingAcceptance: Bool = false) {
         self.state = state
         self.at = at
         self.alignment = alignment
         self.retry = retry
+        self.awaitingAcceptance = awaitingAcceptance
+    }
+
+    /// The word the Large Content Viewer shows: "Awaiting acceptance" for
+    /// On the network while the contact has not accepted my invitation
+    /// (spec §10); nil without a state.
+    func largeContentWord(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        state?.wordString(awaitingAcceptance: awaitingAcceptance, bundle: bundle, locale: locale)
     }
 
     var body: some View {
@@ -224,7 +237,9 @@ struct BubbleMeta: View {
             }
             .accessibilityHidden(true)
             .accessibilityShowsLargeContentViewer {
-                if let state { Label { Text(state.word) } icon: { state.symbolView(size: 24) } }
+                if let state, let word = largeContentWord(bundle: .strings(for: locale), locale: locale) {
+                    Label { Text(verbatim: word) } icon: { state.symbolView(size: 24) }
+                }
             }
             if state == .notDelivered, let retry {
                 TextLink("Retry", tint: .warnFg, action: retry).frame(minWidth: 44)

@@ -733,6 +733,12 @@
 "Accepted" = "Acceptée";
 "Resend the invitation" = "Renvoyer l’invitation";
 
+/* Invitations/rescue §11.1: the conversation with a contact who has not accepted my invitation, and the resend's wait (also on the contact page). */
+"%@ hasn’t accepted your invitation yet" = "%@ n’a pas encore accepté ton invitation";
+"Your messages will reach them once it’s accepted." = "Tes messages lui arriveront dès qu’elle sera acceptée.";
+"Resend" = "Renvoyer";
+"Resend possible in %@" = "Renvoi possible dans %@";
+
 /* Contact requests: the invitations setting (design decision 8). */
 "Notify invitations" = "Notifier les invitations";
 "Off, an invitation still arrives in your list." = "Coupé, une invitation arrive quand même dans ta liste.";

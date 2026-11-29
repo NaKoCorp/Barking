@@ -228,4 +228,55 @@ final class ContactModelTests: XCTestCase {
         XCTAssertEqual(m.retryAt, now.addingTimeInterval(86_400))
         XCTAssertEqual(m.hoursUntilRetry, 24)
     }
+
+    // MARK: Invitations/rescue §11.1
+
+    private func lang(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
+        return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))
+    }
+
+    /// The page is titled with the contact's name (its alias first); until
+    /// the contact is read, "Safety code" (an empty title leaves iOS 26
+    /// without a bar).
+    func testContactPageTitleIsContactName() async throws {
+        let en = try lang("en"), fr = try lang("fr")
+        let d = FakeDevice()
+        let m = make(d)
+        XCTAssertEqual(m.title(bundle: en.bundle, locale: en.locale), "Safety code")
+        XCTAssertEqual(m.title(bundle: fr.bundle, locale: fr.locale), "Code de sécurité")
+        await m.load()
+        XCTAssertEqual(m.title(bundle: en.bundle, locale: en.locale), "Maya")
+        d.contactList = [Contact(fingerprint: m.contact, alias: "Mai", displayName: "Maya", verified: false,
+                                 inviteLine: .none)]
+        await m.load()
+        XCTAssertEqual(m.title(bundle: fr.bundle, locale: fr.locale), "Mai")
+    }
+
+    /// The "too soon" line after an add says when the resend opens, with
+    /// the conversation banner's words.
+    func testTooSoonNoticeSaysWhenResendOpens() async throws {
+        let en = try lang("en"), fr = try lang("fr")
+        let m = makeInvite(FakeDevice(), .sent(at: nowSecs - 18 * 3600))
+        await m.load()
+        XCTAssertEqual(m.tooSoonText(bundle: en.bundle, locale: en.locale), "Resend possible in 6 h")
+        XCTAssertEqual(m.tooSoonText(bundle: fr.bundle, locale: fr.locale), "Renvoi possible dans 6\u{00A0}h")
+    }
+
+    /// After an add whose invitation failed (or could not fit), the page
+    /// offers one action: the banner's "Show my code". The section's send
+    /// button comes back once an invitation is recorded, and after any
+    /// other add.
+    func testFailedAddInviteLeavesOneAction() async {
+        let m = makeInvite(FakeDevice(), .none)
+        await m.load()
+        XCTAssertFalse(m.offersInviteButton(after: .failed))
+        XCTAssertFalse(m.offersInviteButton(after: .tooLarge))
+        XCTAssertTrue(m.offersInviteButton(after: .tooSoon))
+        XCTAssertTrue(m.offersInviteButton(after: .sent))
+        XCTAssertTrue(m.offersInviteButton(after: nil))
+        let sent = makeInvite(FakeDevice(), .sent(at: nowSecs - 60))
+        await sent.load()
+        XCTAssertTrue(sent.offersInviteButton(after: .failed), "an invitation is recorded: its resend shows")
+    }
 }

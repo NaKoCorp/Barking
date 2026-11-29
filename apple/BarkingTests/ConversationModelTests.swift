@@ -972,6 +972,117 @@ final class ConversationModelTests: XCTestCase {
                        "Alice keeps their copy.")
     }
 
+    // MARK: The pending invitation (invitations/rescue spec §11.1)
+
+    private func pending(_ d: FakeDevice, _ line: InviteLine) -> ConversationModel {
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false, inviteLine: line)]
+        return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
+    }
+
+    private func detail(_ id: Int64, awaiting: Bool) -> MessageDelivery {
+        MessageDelivery(messageId: id, delivery: .state(.onNetwork), devices: [], relays: [],
+                        ownCopies: OwnCopies(total: 0, left: 0, waiting: 0), awaitingAcceptance: awaiting)
+    }
+
+    /// The banner shows while the core would say "awaiting acceptance": an
+    /// invitation sent or unanswered, and nothing from the contact. The
+    /// list's invitation line is the cheap gate; a receipt from the contact
+    /// (read on my latest message's delivery) closes it, and so does an
+    /// acceptance, read at the end of a sync.
+    func testPendingBannerShownOnlyWhenAwaitingAcceptance() async throws {
+        let t0: UInt64 = 1_800_000_000
+        // No invitation: no banner, no core call for it.
+        let none = FakeDevice()
+        let m0 = pending(none, .none)
+        await m0.onAppear()
+        XCTAssertFalse(m0.showsPendingInvite)
+        XCTAssertFalse(m0.awaitingAcceptance)
+
+        // Sent, no message yet: the banner says it before the first one.
+        let d = FakeDevice()
+        let m = pending(d, .sent(at: t0))
+        await m.onAppear()
+        XCTAssertTrue(m.showsPendingInvite)
+        XCTAssertTrue(m.awaitingAcceptance)
+
+        // A message of mine: its delivery says what the core derives.
+        d.messageList = ["b": [Message(id: 5, outgoing: true, body: "hi", at: t0, delivery: .state(.onNetwork))]]
+        d.messageDeliveries[5] = detail(5, awaiting: true)
+        await m.handle(.messages(contact: "b"))
+        XCTAssertTrue(m.showsPendingInvite)
+
+        // The contact acked (it has my card) but never wrote: no banner.
+        d.messageDeliveries[5] = detail(5, awaiting: false)
+        d.deliveryUpdates[5] = DeliveryUpdate(messageId: 5, delivery: .state(.received), removed: false)
+        await m.handle(.delivery(contact: "b", ids: [5]))
+        XCTAssertFalse(m.showsPendingInvite, "a receipt from the contact closes it")
+        XCTAssertFalse(m.awaitingAcceptance)
+
+        // Unanswered and nothing came: the banner again.
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false,
+                                 inviteLine: .unanswered(at: t0))]
+        d.messageDeliveries[5] = detail(5, awaiting: true)
+        await m.handle(.contacts)
+        XCTAssertTrue(m.showsPendingInvite)
+
+        // Accepted: only a sync's end says so (no message comes with it).
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false,
+                                 inviteLine: .accepted(at: t0 + 60))]
+        await m.handle(.network)
+        XCTAssertFalse(m.showsPendingInvite, "an acceptance read at the end of a sync")
+
+        // The title and its message, in French.
+        let fr = try bundle("fr")
+        XCTAssertEqual(m.pendingInviteTitle(bundle: fr.bundle, locale: fr.locale),
+                       "Léa n’a pas encore accepté ton invitation")
+    }
+
+    /// Before the 24 h between two invitations, "Resend" is off and says
+    /// when it opens, in words; then it sends. A "too soon" from the core
+    /// keeps its own later date.
+    func testResendDisabledBefore24hWithCountdownHint() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let en = try bundle("en"), fr = try bundle("fr")
+        let d = FakeDevice()
+        let m = pending(d, .sent(at: t0))
+        var clock = Date(timeIntervalSince1970: TimeInterval(t0 + 18 * 3600))
+        m.now = { clock }
+        await m.onAppear()
+        XCTAssertFalse(m.resendAllowed)
+        XCTAssertEqual(m.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 6 h")
+        XCTAssertEqual(m.resendWait(bundle: fr.bundle, locale: fr.locale), "Renvoi possible dans 6\u{00A0}h")
+        // Under an hour left: "1 h", never "0 h".
+        clock = Date(timeIntervalSince1970: TimeInterval(t0 + 86_400 - 60))
+        XCTAssertEqual(m.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 1 h")
+        await m.resendInvite()
+        XCTAssertTrue(d.invited.isEmpty, "a disabled resend sends nothing")
+
+        // The day is over: on, and it sends.
+        clock = Date(timeIntervalSince1970: TimeInterval(t0 + 86_400))
+        XCTAssertTrue(m.resendAllowed)
+        XCTAssertNil(m.resendWait(bundle: en.bundle, locale: en.locale))
+        await m.resendInvite()
+        XCTAssertEqual(d.invited, ["b"])
+        XCTAssertFalse(m.resendAllowed, "the next one waits a day again")
+        XCTAssertEqual(m.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 24 h")
+
+        // The core refuses with its own date (sent from another device).
+        let other = FakeDevice()
+        let m2 = pending(other, .sent(at: t0))
+        m2.now = { Date(timeIntervalSince1970: TimeInterval(t0 + 86_400)) }
+        await m2.onAppear()
+        other.inviteError = .TooSoon(retryAt: t0 + 86_400 + 2 * 3600)
+        await m2.resendInvite()
+        XCTAssertEqual(m2.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 2 h")
+        XCTAssertNil(m2.notice)
+
+        // Any other failure is said, never silent.
+        other.inviteError = .Internal(detail: "x")
+        m2.now = { Date(timeIntervalSince1970: TimeInterval(t0 + 2 * 86_400)) }
+        await m2.resendInvite()
+        XCTAssertEqual(m2.notice, .inviteFailed)
+    }
+
     private func bundle(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
         let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
         return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))

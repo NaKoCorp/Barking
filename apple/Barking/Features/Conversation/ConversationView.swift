@@ -88,6 +88,9 @@ struct ConversationView: View {
                     .padding(.horizontal, 16).padding(.top, 8)
                     .accessibilityIdentifier("conversation.unverified")
             }
+            if model.showsPendingInvite {
+                pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
+            }
             if let notice = model.notice {
                 noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
             }
@@ -359,11 +362,30 @@ struct ConversationView: View {
         Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
     }
 
+    /// The contact has not accepted my invitation (invitations/rescue
+    /// §11.1): what that means for my messages, and "Resend". Before the
+    /// 24 h between two invitations, the action is off and says when it
+    /// opens, in words. Redrawn each minute, so the hours keep up.
+    private var pendingInviteBanner: some View {
+        TimelineView(.everyMinute) { _ in
+            let strings = Bundle.strings(for: locale)
+            let countdown = model.hoursUntilResend.map { String(localized: "\($0) h", bundle: strings, locale: locale) }
+            Banner(kind: .info, verbatim: model.pendingInviteTitle(bundle: strings, locale: locale),
+                   message: "Your messages will reach them once it’s accepted.",
+                   action: .init(label: "Resend",
+                                 hint: countdown.map { "Resend possible in \($0)" } ?? "Resend the invitation",
+                                 enabled: countdown == nil) {
+                       Task { await model.resendInvite() }
+                   })
+        }
+        .accessibilityIdentifier("conversation.pendingInvite")
+    }
+
     @ViewBuilder private func noticeBanner(_ notice: ConversationModel.Notice) -> some View {
         switch notice {
         case .deleted(let message): Banner(kind: .info, title: message.key)
         case .deleteFailed, .noReachableDevice, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved:
+             .contactRemoved, .inviteFailed, .inviteTooLarge:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }
@@ -403,7 +425,8 @@ struct ConversationView: View {
                     .frame(maxWidth: .infinity, alignment: Alignment(horizontal: side, vertical: .center))
             } else if showsMeta {
                 BubbleMeta(state: item.state, at: item.at, alignment: side,
-                           retry: item.state == .notDelivered ? { retry(item.id) } : nil)
+                           retry: item.state == .notDelivered ? { retry(item.id) } : nil,
+                           awaitingAcceptance: model.awaitingAcceptance)
             }
             // Not grouped with the time: each ephemeral says how long it has left.
             if !deleting, item.ttl != nil {
@@ -512,7 +535,8 @@ struct ConversationView: View {
     /// The bubble's value: a GIF's caption first (what is shown), then the
     /// time and state as for any bubble.
     private func spokenValue(_ item: ConversationModel.Item, gif: GifLoad?, strings: Bundle) -> String {
-        let base = Self.spoken(item, now: .now, bundle: strings, locale: locale)
+        let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
+                               locale: locale)
         guard item.gif != nil, let caption = GifBubble.caption(gif, providerName: gifs.provider?.name ?? "",
                                                                 now: .now, bundle: strings, locale: locale)
         else { return base }
@@ -550,11 +574,15 @@ struct ConversationView: View {
     /// The bubble's VoiceOver value (§7.1): the state sentence of a sent
     /// message, "Sent from another of your devices" without a record, the
     /// time of a received one. An ephemeral adds how long it has left.
-    static func spoken(_ item: ConversationModel.Item, now: Date = .now, bundle: Bundle = .main,
-                       locale: Locale = .current) -> String {
+    /// `awaitingAcceptance`: On the network says "Awaiting acceptance"
+    /// alone, as the bubble's Large Content Viewer (invitations/rescue §10).
+    static func spoken(_ item: ConversationModel.Item, awaitingAcceptance: Bool = false, now: Date = .now,
+                       bundle: Bundle = .main, locale: Locale = .current) -> String {
         let base: String
         if item.outgoing {
-            if let d = item.delivery {
+            if let d = item.delivery, d.state == .onNetwork, awaitingAcceptance {
+                base = d.state.wordString(awaitingAcceptance: true, bundle: bundle, locale: locale)
+            } else if let d = item.delivery {
                 let rescueSentAt = d.rescueSentAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 base = d.state.spoken(d, rescueSentAt: rescueSentAt, bundle: bundle, locale: locale)
             } else {

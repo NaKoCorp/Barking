@@ -545,6 +545,21 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Sent invitations, readable (invitations/rescue §11.1): the
+    /// conversation banner and its resend.
+    func testSentInvitationStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "%@ hasn’t accepted your invitation yet": "%@ n’a pas encore accepté ton invitation",
+            "Your messages will reach them once it’s accepted.": "Tes messages lui arriveront dès qu’elle sera acceptée.",
+            "Resend": "Renvoyer",
+            "Resend possible in %@": "Renvoi possible dans %@",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+    }
+
     /// Spec invitations/rescue §10: the rescued state and "Awaiting
     /// acceptance", in French, the one term « copie de secours », a
     /// no-break space before the colon.

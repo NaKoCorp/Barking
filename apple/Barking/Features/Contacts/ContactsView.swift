@@ -91,9 +91,13 @@ struct ContactsView: View {
     }
 }
 
-/// One contact: its avatar, its name and whether its code was compared.
+/// One contact: its avatar, its name, whether its code was compared, and
+/// the invitation I sent (also in "New message": a contact who has not
+/// accepted is worth knowing before writing). Redrawn each minute, so
+/// "2 h ago" keeps up and "Accepted" goes after 7 days.
 struct ContactRowView: View {
     let row: ContactRow
+    @Environment(\.locale) private var locale
 
     var body: some View {
         HStack(spacing: 12) {
@@ -102,6 +106,14 @@ struct ContactRowView: View {
                 Text(row.name).font(BarkingFont.sans(.headline, size: 16, weight: .semibold))
                     .foregroundStyle(Color.fg).lineLimit(1)
                 TrustLine(trust: Trust(verified: row.verified))
+                if row.inviteLine != .none {
+                    TimelineView(.everyMinute) { context in
+                        if let line = row.inviteText(now: context.date, bundle: .strings(for: locale), locale: locale) {
+                            Text(verbatim: line).font(.bMeta).foregroundStyle(Color.fgSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
             }
             Spacer(minLength: 0)
         }
