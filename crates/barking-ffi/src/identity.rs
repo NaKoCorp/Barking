@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use barking_core::core::RestoreLookup;
 use barking_core::core::{BackupError as CoreBackupError, BackupStatus as CoreBackupStatus};
+use barking_core::core::{NO_READABLE_BACKUP, RestoreLookup};
 use barking_core::identity::DeviceId;
 use barking_core::{Core, CoreError};
 use barking_net::slots::SlotLookup;
@@ -314,7 +314,7 @@ impl Device {
                             Ok(out) => Ok(RestoreSummary::Found {
                                 contacts: out.contacts,
                             }),
-                            Err(CoreError::Malformed("no readable backup")) => {
+                            Err(CoreError::Malformed(detail)) if detail == NO_READABLE_BACKUP => {
                                 Err(BarkingError::BackupUnreadable)
                             }
                             Err(e) => Err(e.into()),

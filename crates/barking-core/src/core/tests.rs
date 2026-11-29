@@ -15711,6 +15711,48 @@ fn restore_does_not_invite_removed_contacts() {
     );
 }
 
+/// Ruling R33: syncs far apart never send the restore invitations in one
+/// burst. One call sends at most `RESTORE_INVITES_PER_CALL`, and the rows
+/// left are spaced again from it, a minute apart.
+#[test]
+fn restore_invites_leave_three_at_most_then_spaced_again() {
+    let mut w = backup_world();
+    let others: Vec<(TempDir, Core)> = [("eve", 6), ("fay", 7), ("gus", 8), ("hal", 9)]
+        .into_iter()
+        .map(|(n, seed)| party(n, seed))
+        .collect();
+    for (_, c) in &others {
+        w.a.add_contact(&c.contact_card("X").unwrap(), None, NOW, &mut w.rng)
+            .unwrap();
+    }
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    r.finish_restore(
+        RestoreLookup::Found(vec![candidate(&written)]),
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Bob and the four others (Carol is blocked).
+    assert_eq!(restore_rows(&r).len(), 5);
+    // The first sync comes a day later: every row is due, 3 leave.
+    let day = at + 86_400;
+    assert_eq!(r.send_restore_invites(day, &mut w.rng).unwrap(), 3);
+    let left: Vec<u64> = restore_rows(&r).iter().map(|(_, d)| *d).collect();
+    assert_eq!(left, vec![day + 60, day + 120]);
+    assert_eq!(r.send_restore_invites(day + 59, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.send_restore_invites(day + 60, &mut w.rng).unwrap(), 1);
+    // The last one keeps its spacing from the one before.
+    assert_eq!(
+        restore_rows(&r).iter().map(|(_, d)| *d).collect::<Vec<_>>(),
+        vec![day + 120]
+    );
+    assert_eq!(r.send_restore_invites(day + 10_000, &mut w.rng).unwrap(), 1);
+    assert!(restore_rows(&r).is_empty());
+}
+
 #[test]
 fn restore_invites_are_staggered() {
     let mut w = backup_world();

@@ -91,11 +91,14 @@ impl Core {
         })?;
         // Committed: a failed replay is logged, and retried by the next receive.
         requests::replay_committed(self, fp, now, rng);
-        if via_rescue && let Some(body) = self.acceptance_invite()? {
+        // Best effort, like the replay: the contact is added and committed,
+        // so a store error here must not report the add as failed. The
+        // user's own invitation, or my next message, still tells it.
+        if via_rescue && let Ok(Some(body)) = self.acceptance_invite() {
             let Core { store, device, .. } = self;
-            store.transaction(|tx| {
+            let _ = store.transaction(|tx| {
                 requests::send_acceptance_invite(tx, device, fp, &body, now, rng).map(drop)
-            })?;
+            });
         }
         Ok(fp)
     }

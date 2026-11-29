@@ -70,6 +70,13 @@ pub const BACKUP_VERSION: u8 = 1;
 /// Time between two restore invitations (spec §8.5): the `n`th contact
 /// (from 0) is invited `n` minutes after the restore.
 pub const RESTORE_INVITE_SPACING_SECS: u64 = 60;
+/// Restore invitations sent by one `send_restore_invites` call at most
+/// (ruling R33): the rest wait, spaced again from that call, so that syncs
+/// spread far apart never send them in one burst.
+pub const RESTORE_INVITES_PER_CALL: u32 = 3;
+/// The `CoreError::Malformed` detail of a restore whose candidates were
+/// served but none opens (`finish_restore`): the caller tells it apart.
+pub const NO_READABLE_BACKUP: &str = "no readable backup";
 /// Most bytes in one part of a slot (`barking_proto::MAX_SLOT_PART`).
 pub const MAX_SLOT_PART: usize = 48 * 1024;
 /// Most parts of a block: the largest bucket in parts of `MAX_SLOT_PART`.
@@ -881,6 +888,23 @@ fn due_invites(q: &impl Queries, now: u64) -> Result<Vec<Fingerprint>> {
         .collect()
 }
 
+/// Spaces the restore invitations still queued from `now` (ruling R33): the
+/// `i`th left (from 1, oldest first) is due at least `i` spacings after
+/// `now`, never earlier than it was.
+fn respace_invites(q: &impl Queries, now: u64) -> Result<()> {
+    let left = due_invites(q, u64::MAX)?;
+    for (i, fp) in (1u64..).zip(left) {
+        let at = now.saturating_add(i.saturating_mul(RESTORE_INVITE_SPACING_SECS));
+        q.conn()
+            .execute(
+                "UPDATE restore_invites SET due_at = max(due_at, ?2) WHERE fp = ?1",
+                params![fp.0.as_slice(), to_i64(at)],
+            )
+            .map_err(map_err)?;
+    }
+    Ok(())
+}
+
 /// Forgets the restore invitation of `fp`, sent or skipped.
 fn drop_invite(q: &impl Queries, fp: Fingerprint) -> Result<()> {
     q.conn()
@@ -1161,7 +1185,7 @@ impl Core {
         let (opened, backup) = candidates
             .iter()
             .find_map(|c| open(&keys, c).ok().map(|b| (c.seq, b)))
-            .ok_or(CoreError::Malformed("no readable backup"))?;
+            .ok_or(CoreError::Malformed(NO_READABLE_BACKUP))?;
         // A node may hold a newer seq I cannot read, but nothing signs the
         // seq a node serves: a higher one moves mine at most
         // `MAX_SEQ_LEAD_SECS` ahead of the clock (ruling R30).
@@ -1184,7 +1208,10 @@ impl Core {
     /// that knew my former device), then my rescue certificate. Neither the
     /// invitation's date nor its state is kept, as for the invitation of an
     /// acceptance. A contact removed or blocked since is skipped; its row
-    /// goes either way. Returns the number of contacts invited.
+    /// goes either way. At most `RESTORE_INVITES_PER_CALL` are sent; the
+    /// rows left are then spaced again from `now` (ruling R33), so that a
+    /// burst never tells the nodes how many contacts came back. Returns
+    /// the number of contacts invited.
     pub fn send_restore_invites(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<u32> {
         self.ensure_active()?;
         let due = due_invites(&self.store, now)?;
@@ -1200,6 +1227,9 @@ impl Core {
         store.transaction(|tx| {
             let mut sent = 0u32;
             for fp in due {
+                if sent == RESTORE_INVITES_PER_CALL {
+                    break;
+                }
                 drop_invite(tx, fp)?;
                 if tx.get_contact(fp)?.is_none() || tx.block_state(fp)?.blocked {
                     continue;
@@ -1213,6 +1243,7 @@ impl Core {
                     sent = sent.saturating_add(1);
                 }
             }
+            respace_invites(tx, now)?;
             Ok(sent)
         })
     }

@@ -1,7 +1,7 @@
 //! Durable slots on the nodes (protocol 6): the write, deletion and read of
 //! the contacts backup (spec §8.3 to §8.5), outside the sync's executor.
 //! Writes happen at most hourly and reads after a recovery only, so each
-//! call dials the nodes it needs, one after the other, and closes them.
+//! call dials the nodes it needs, all at once, and closes them.
 //!
 //! **Which nodes.** A slot's place among the nodes is `slot_mailbox`: the
 //! first 16 bytes of the slot, read as a mailbox (the bytes its proof of
@@ -21,8 +21,10 @@
 //! already hold my seq) only leads to that check, which tells my seq from a
 //! newer one. A deletion counts on a node that took it or holds nothing
 //! (`NotFound`). A restore keeps, per node, the parts `0..parts` of one seq;
-//! it finds no backup only when at least `MIN_NOT_FOUND` nodes answered
-//! `NotFound` and none served anything, and is otherwise unreachable.
+//! it finds no backup only when at least `MIN_NOT_FOUND` of the
+//! `RESPONSIBLES` closest answered `NotFound` (the farther ones never held
+//! it: nodes do not copy slots, ruling R32) and none of the nodes read
+//! served anything; it is otherwise unreachable.
 //!
 //! Neither scores nor the transparency log are touched here (the core logs
 //! the write and the deletion); the view enriched by a bootstrap or a
@@ -31,6 +33,8 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::Core;
@@ -49,8 +53,9 @@ use crate::{CandidateBudget, RESPONSIBLES};
 
 /// Nodes a restore reads: the closest to the slot, the responsibles first.
 pub const RESTORE_NODES: usize = 10;
-/// `NotFound` answers a restore needs, with no node serving anything, to
-/// conclude there is no backup.
+/// `NotFound` answers a restore needs from the slot's `RESPONSIBLES`
+/// closest nodes, with no node serving anything, to conclude there is no
+/// backup.
 pub const MIN_NOT_FOUND: usize = 3;
 /// Longest wait for a connection to close once its work is over.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -188,19 +193,22 @@ where
         deadline,
     )
     .await;
-    let mut held = Vec::new();
-    for (id, addrs) in nodes {
-        let Some(mut conn) = connect(dialer, id, &addrs, deadline).await else {
-            continue;
+    let done = join_all(nodes.iter().map(|(id, addrs)| async move {
+        let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
+            return false;
         };
         let work = tokio::time::timeout_at(deadline, write_node(dialer, &mut conn, write));
         let ok = matches!(work.await, Ok(true));
         close(dialer, conn).await;
-        if ok {
-            held.push(short_id(&id));
-        }
-    }
-    held
+        ok
+    }))
+    .await;
+    nodes
+        .iter()
+        .zip(done)
+        .filter(|(_, ok)| *ok)
+        .map(|((id, _), _)| short_id(id))
+        .collect()
 }
 
 /// Sends the deletion `del` to the slot's responsibles; returns the short
@@ -225,19 +233,22 @@ where
         deadline,
     )
     .await;
-    let mut taken = Vec::new();
-    for (id, addrs) in nodes {
-        let Some(mut conn) = connect(dialer, id, &addrs, deadline).await else {
-            continue;
+    let done = join_all(nodes.iter().map(|(id, addrs)| async move {
+        let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
+            return false;
         };
         let work = tokio::time::timeout_at(deadline, dialer.delete_slot(&mut conn, del));
         let ok = matches!(work.await, Ok(Ok(r)) if delete_taken(&r));
         close(dialer, conn).await;
-        if ok {
-            taken.push(short_id(&id));
-        }
-    }
-    taken
+        ok
+    }))
+    .await;
+    nodes
+        .iter()
+        .zip(done)
+        .filter(|(_, ok)| *ok)
+        .map(|((id, _), _)| short_id(id))
+        .collect()
 }
 
 /// Reads `slot` from its `RESTORE_NODES` closest nodes, after a lookup of
@@ -253,11 +264,10 @@ where
 {
     let deadline = Instant::now() + opts.deadline;
     let nodes = targets(core, dialer, &slot, RESTORE_NODES, true, &opts, deadline).await;
-    let mut answers = Vec::new();
-    for (id, addrs) in nodes {
-        let Some(mut conn) = connect(dialer, id, &addrs, deadline).await else {
-            answers.push(NodeAnswer::Failed);
-            continue;
+    // In ranking order: the verdict reads the first `RESPONSIBLES` apart.
+    let answers = join_all(nodes.iter().map(|(id, addrs)| async move {
+        let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
+            return NodeAnswer::Failed;
         };
         let mut read = Vec::new();
         let work = tokio::time::timeout_at(deadline, read_node(dialer, &mut conn, slot, &mut read));
@@ -268,9 +278,37 @@ where
             Ok(Err(_)) | Err(_) => node_answer(Err(&read)),
         };
         close(dialer, conn).await;
-        answers.push(answer);
-    }
+        answer
+    }))
+    .await;
     verdict(answers)
+}
+
+/// Runs `futures` together and returns their outputs in their order: the
+/// nodes of a slot call are asked at once, so that the slowest one (a dial
+/// timing out) bounds the call, not their sum. Each future is polled only
+/// until it is ready.
+async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut out: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut pending = false;
+        for (future, slot) in futures.iter_mut().zip(out.iter_mut()) {
+            if slot.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(v) => *slot = Some(v),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    out.into_iter().flatten().collect()
 }
 
 /// `now`, or the system clock.
@@ -282,9 +320,11 @@ fn clock(now: Option<u64>) -> u64 {
     })
 }
 
-/// The `count` nodes closest to `slot` that are not blocked, with their
+/// The `count` nodes closest to `slot`, in ranking order, with their
 /// addresses (see the module documentation for the bootstrap and the
-/// lookup). The view is saved when either ran.
+/// lookup). Blocked nodes are not in the view, so never among them; a node
+/// without an address keeps its rank (it then fails to connect). The view
+/// is saved when either ran.
 async fn targets<D: Dialer + Sync>(
     core: &mut Core,
     dialer: &D,
@@ -350,10 +390,9 @@ async fn targets<D: Dialer + Sync>(
         .view
         .closest(&mailbox, count, now)
         .into_iter()
-        .filter(|id| !state.blocked.contains_key(id))
-        .filter_map(|id| {
-            let addrs = state.view.get(&id)?.addrs();
-            (!addrs.is_empty()).then_some((id, addrs))
+        .map(|id| {
+            let addrs = state.view.get(&id).map(|e| e.addrs()).unwrap_or_default();
+            (id, addrs)
         })
         .collect()
 }
@@ -502,16 +541,21 @@ fn node_answer(read: Result<&[SlotPart], &[SlotPart]>) -> NodeAnswer {
     }
 }
 
-/// The restore's verdict from every node's answer.
+/// The restore's verdict from every node's answer, in ranking order.
+/// Nodes do not copy slots to each other, so only the `RESPONSIBLES`
+/// closest ever held it: a `NotFound` counts towards `NoBackup` only from
+/// them (ruling R32). The farther ones may still hold a whole slot (a
+/// writer whose view ranked them closer), so any node's candidate counts,
+/// and any node serving part of it blocks `NoBackup`.
 fn verdict(answers: Vec<NodeAnswer>) -> SlotLookup {
     let mut candidates = Vec::new();
     let (mut not_found, mut served) = (0usize, 0usize);
-    for answer in answers {
+    for (rank, answer) in answers.into_iter().enumerate() {
         match answer {
             NodeAnswer::Candidate(c) => candidates.push(c),
             NodeAnswer::Served => served += 1,
-            NodeAnswer::NotFound => not_found += 1,
-            NodeAnswer::Failed => {}
+            NodeAnswer::NotFound if rank < RESPONSIBLES => not_found += 1,
+            NodeAnswer::NotFound | NodeAnswer::Failed => {}
         }
     }
     if !candidates.is_empty() {

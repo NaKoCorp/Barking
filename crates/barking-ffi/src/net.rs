@@ -162,9 +162,22 @@ fn note_leave_deposits(core: &mut Core, now: u64, allow_private: bool) -> Result
 /// Time a runtime is given to close once the sync has returned.
 const SHUTDOWN: Duration = Duration::from_secs(1);
 
-/// Least time left in a sync for the backup write to start: with less, it
-/// waits for the next sync (nothing sent, nothing recorded).
-const BACKUP_MIN_TIME: Duration = Duration::from_secs(10);
+/// Least time a sync gives a due backup write: with less (a deadline below
+/// twice this), it waits for a longer sync (nothing sent, nothing
+/// recorded).
+const BACKUP_MIN_TIME: Duration = Duration::from_secs(3);
+/// Most time a sync gives a due backup write. Its nodes are asked at once,
+/// so a write takes about one node's dial, put and read back.
+const BACKUP_MAX_TIME: Duration = Duration::from_secs(15);
+
+/// The time a sync of `deadline` gives a due backup write, before its own
+/// stages (ruling R34): half the deadline, at most `BACKUP_MAX_TIME`;
+/// `None` below `BACKUP_MIN_TIME`. The app's foreground sync (8 s) gives
+/// 4 s, a background refresh (25 s) 12.5 s; the sync gets the rest.
+fn backup_time(deadline: Duration) -> Option<Duration> {
+    let time = (deadline / 2).min(BACKUP_MAX_TIME);
+    (time >= BACKUP_MIN_TIME).then_some(time)
+}
 
 /// What a full sync queues once its deposits are done (spec §7.2, §7.5,
 /// §8.5): my rescue certificate for the contacts that never got it, the
@@ -603,10 +616,11 @@ impl Device {
     /// given to `set_push`. It also follows the stored notification
     /// preferences: with instant notifications off, it holds no subscriptions.
     /// It first erases the ephemeral messages due (`SyncSummary::expired`).
-    /// After the deposits, it queues the rescue certificates, rescue copies
-    /// and restore invitations due (they leave with the next sync), then
-    /// writes the contacts backup if one is due, with the time left (at
-    /// least `BACKUP_MIN_TIME`, else at the next sync).
+    /// A contacts backup due is written first, within its share of the
+    /// deadline (`backup_time`, ruling R34): left to the end, the stages
+    /// before it took the whole deadline. After the deposits, it queues the
+    /// rescue certificates, rescue copies and restore invitations due (they
+    /// leave with the next sync).
     pub fn sync(&self, deadline_ms: u64) -> Result<SyncSummary, BarkingError> {
         guard(|| {
             let opts_private = self.allow_private();
@@ -615,8 +629,13 @@ impl Device {
             self.with_core_sync(|core| {
                 self.tracking_requests(core, |core| {
                     let expired = core.expire_ephemeral(now())?;
+                    if let Some(time) = backup_time(deadline)
+                        && let Err(e) = write_backup_if_due(core, time, opts_private)
+                    {
+                        tracing::warn!("contacts backup not written: {e}");
+                    }
                     let opts = SyncOptions {
-                        deadline,
+                        deadline: deadline.saturating_sub(started.elapsed()),
                         allow_private: opts_private,
                         push: PushConfig::effective(core)?,
                         ..SyncOptions::default()
@@ -624,12 +643,6 @@ impl Device {
                     let report = block_on(barking_net::sync(core, &QuicDialer, opts))?;
                     note_leave_deposits(core, now(), opts_private)?;
                     queue_after_deposits(core, now());
-                    let left = deadline.saturating_sub(started.elapsed());
-                    if left >= BACKUP_MIN_TIME
-                        && let Err(e) = write_backup_if_due(core, left, opts_private)
-                    {
-                        tracing::warn!("contacts backup not written: {e}");
-                    }
                     Ok(summary(core, report, expired))
                 })
             })
@@ -1184,6 +1197,18 @@ mod tests {
             via_rescue: false,
             held: 0,
         }
+    }
+
+    /// A due backup write gets half a sync, at most 15 s, and none from a
+    /// sync too short to give it 3 s (ruling R34).
+    #[test]
+    fn backup_time_is_half_the_sync_within_bounds() {
+        let ms = Duration::from_millis;
+        assert_eq!(backup_time(ms(8_000)), Some(ms(4_000)));
+        assert_eq!(backup_time(ms(25_000)), Some(ms(12_500)));
+        assert_eq!(backup_time(ms(180_000)), Some(BACKUP_MAX_TIME));
+        assert_eq!(backup_time(ms(6_000)), Some(BACKUP_MIN_TIME));
+        assert_eq!(backup_time(ms(5_999)), None);
     }
 
     /// A second rescue copy holds more messages, or turns a request into

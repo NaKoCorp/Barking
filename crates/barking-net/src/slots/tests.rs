@@ -178,6 +178,19 @@ fn restore_verdict_needs_three_not_found_and_nothing_served() {
         SlotLookup::Unreachable
     );
     assert_eq!(verdict(Vec::new()), SlotLookup::Unreachable);
+    // Ruling R32: the 5 closest unreachable, the 5 farther (which never
+    // held the slot) all `NotFound`: not a verdict of no backup.
+    let mut far = vec![Failed; 5];
+    far.extend(vec![NotFound; 5]);
+    assert_eq!(verdict(far), SlotLookup::Unreachable);
+    // 2 `NotFound` among the 5 closest, 5 more farther: still too few.
+    let mut two = vec![NotFound, Failed, NotFound, Failed, Failed];
+    two.extend(vec![NotFound; 5]);
+    assert_eq!(verdict(two), SlotLookup::Unreachable);
+    // 3 among the 5 closest: no backup.
+    let mut three = vec![Failed, NotFound, NotFound, Failed, NotFound];
+    three.extend(vec![Failed; 5]);
+    assert_eq!(verdict(three), SlotLookup::NoBackup);
     // Every whole slot is a candidate: the core opens the highest seq.
     let two = verdict(vec![candidate(), Served, candidate()]);
     assert!(
@@ -477,6 +490,29 @@ async fn restore_tells_no_backup_from_unreachable() {
         read_slot(&mut core, &net, slot, opts()).await,
         SlotLookup::Unreachable
     );
+}
+
+/// Ruling R32: the backup is on its 5 holders, which cannot be reached;
+/// the 5 farther nodes of the restore answer `NotFound`, having never held
+/// it. The restore must not conclude there is no backup.
+#[tokio::test]
+async fn restore_with_the_holders_down_is_unreachable() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    let w = write(&[b"one"]);
+    let holders = responsibles_of(&mut core, &w.slot);
+    assert_eq!(write_slot(&mut core, &net, &w, opts()).await.len(), 5);
+    net.down.extend(holders.iter().copied());
+    assert_eq!(
+        read_slot(&mut core, &net, w.slot, opts()).await,
+        SlotLookup::Unreachable
+    );
+    // Back up: found.
+    net.down.clear();
+    assert!(matches!(
+        read_slot(&mut core, &net, w.slot, opts()).await,
+        SlotLookup::Found(_)
+    ));
 }
 
 /// A deletion counts on the nodes that took it and on those that hold
