@@ -204,9 +204,11 @@ final class ChatUITests: XCTestCase {
     /// The mark waits for the core's lock while a sync holds it. The tap is
     /// answered at once (spinner, "They don't match" off), past a second the
     /// screen says why, more taps change nothing, and the mark lands once
-    /// the sync ends.
+    /// the sync ends. The launch sync lasts 20 s here: the six-second default
+    /// ended before the second tap on a slow runner, and the mark had landed.
     func testMatchDuringASyncSaysItWaits() throws {
-        let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestOpenCard", samCard, "-BarkingUITestSlowSync"])
+        let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestOpenCard", samCard,
+                                                            "-BarkingUITestSlowSync", "20"])
         app.launch()
         XCTAssertTrue(app.staticTexts["Sam"].waitForExistence(timeout: 10))
         app.buttons["Add"].tap()
@@ -223,7 +225,8 @@ final class ChatUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         match.tap()
-        XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout: 15))
+        XCTAssertEqual(match.value as? String, "In progress", "a repeat tap changes nothing")
+        XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout: 30))
         XCTAssertFalse(app.descendants(matching: .any)["conversation.unverified"].exists)
     }
 
