@@ -192,6 +192,7 @@ extension ChatsView {
     /// deleted from its safety code meanwhile.
     private func openAdded() {
         pendingLink = nil
+        router.addSheetClosed()
         guard let contact = addedContact else { return }
         addedContact = nil
         Task {

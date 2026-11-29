@@ -39,33 +39,33 @@ struct OnboardingFlow: View {
         if let core = model.createdCore { ready(core) }
     }
 
-    /// A recovery: the contacts come back first, and the screen that says so
-    /// goes before `ready`, or its notification alert would cover it. With no
-    /// restore pending there is nothing to say: straight to ready.
+    /// The ways out of the restore screen, with the app's real effects.
+    private var exits: OnboardingModel.RestoreExits {
+        .init(becomeReady: { core in
+                  PhraseMemory.shared.phrase = model.phrase
+                  router.becomeReady(core: core)
+              },
+              requestAddContact: { router.requestAddContact() },
+              askNotifications: { core in Task { await Self.askForNotifications(core: core) } },
+              askNotificationsAfterSheet: { core in
+                  // The alert would land over the add sheet: it waits for it.
+                  router.deferUntilAddSheetCloses { Task { await Self.askForNotifications(core: core) } }
+              })
+    }
+
     private func recovered(_ core: CoreService) {
-        Task { if await !model.startRestore(core: core) { ready(core) } }
+        let exits = exits
+        Task { await model.recovered(core, exits: exits) }
     }
 
     private func restoreAction(_ action: RestoreState.Action) {
-        switch action {
-        case .retry:
-            Task { _ = await model.retryRestore() }
-        case .addContact:
-            guard let core = model.restoredCore else { return }
-            router.requestAddContact()
-            ready(core)
-        case .continue, .later, .continueWithout:
-            // « Continuer sans » leaves the restore pending: Settings offers
-            // to retry it later (no `abandon_restore` here).
-            guard let core = model.restoredCore else { return }
-            ready(core)
-        }
+        let exits = exits
+        Task { await model.handle(action, exits: exits) }
     }
 
     private func ready(_ core: CoreService) {
-        PhraseMemory.shared.phrase = model.phrase
-        router.becomeReady(core: core)
-        Task { await Self.askForNotifications(core: core) }
+        exits.becomeReady(core)
+        exits.askNotifications(core)
     }
 
     /// Asks iOS for the notification permission, then applies the push guard

@@ -269,6 +269,19 @@ final class AppRouter {
     /// Asks the chats to open the add-contact sheet.
     func requestAddContact() { pendingAddContact = true }
 
+    /// Work that waits for the add sheet to close (the notification prompt
+    /// after a restore: it must not cover the sheet).
+    private var afterAddSheet: (() -> Void)?
+
+    func deferUntilAddSheetCloses(_ work: @escaping () -> Void) { afterAddSheet = work }
+
+    /// The add sheet closed (or never came): runs the deferred work once.
+    func addSheetClosed() {
+        let work = afterAddSheet
+        afterAddSheet = nil
+        work?()
+    }
+
     func takePendingAddContact() -> Bool {
         defer { pendingAddContact = false }
         return pendingAddContact

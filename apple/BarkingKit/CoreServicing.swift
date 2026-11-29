@@ -44,6 +44,8 @@ public protocol DeviceHandle: AnyObject, Sendable {
     /// `NotFound` / `NotAdmin`: no restore pending here; `BackupUnreadable`: the
     /// backup was served but does not open (the restore stays pending).
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary
+    /// Gives up the pending restore (Settings only; never from the restore screen).
+    func abandonRestore() throws
     func nodes() throws -> [NodeInfo]
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail

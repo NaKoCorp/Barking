@@ -20,10 +20,14 @@ final class LocalizationTests: XCTestCase {
                     "Disconnect this device", "Remove %@", "Handing over to %@…",
                     "Everything on this iPhone will be erased. Your contacts will not be told. To get your identity back, you will need the 24-word phrase.",
                     "The handover to %@ did not finish. Nothing was erased: this device is still your admin.",
+                    "Your message history doesn’t come back. Your contacts do if you had turned on their backup.",
+                    "Your backup was found but couldn’t be opened. Try again later.",
+                    "Looking for your backup on the nodes…", "Continue without",
                     "Internet relay · %@", "%@'s phone", "Path not recorded",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
+        XCTAssertNil(fr["Contacts and history are not restored"], "the old banner key is gone")
     }
 
     /// Every key the core can log (`logKeys()`) and every arg token has an

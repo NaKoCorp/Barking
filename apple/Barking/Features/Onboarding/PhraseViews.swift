@@ -314,7 +314,7 @@ struct RecoverView: View {
 
     var body: some View {
         Group {
-            Banner(kind: .info, title: "Contacts and history are not restored")
+            Banner(kind: .info, title: "Your message history doesn’t come back. Your contacts do if you had turned on their backup.")
             VStack(alignment: .leading, spacing: Space.s2) {
                 SecondaryButton("Paste the 24 words") { pasted = RecoverPaste.take(from: UIPasteboard.general, into: model) }
                 if let pasted { pasteLine(pasted) }

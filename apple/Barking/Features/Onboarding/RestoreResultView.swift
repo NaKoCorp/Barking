@@ -17,6 +17,8 @@ struct RestoreResultView: View {
             String(localized: "\(n) contacts found. Barking is sending them your new card.", bundle: bundle, locale: locale)
         case .noBackup:
             String(localized: "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code.", bundle: bundle, locale: locale)
+        case .unreadable:
+            String(localized: "Your backup was found but couldn’t be opened. Try again later.", bundle: bundle, locale: locale)
         case .unreachable:
             String(localized: "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost.", bundle: bundle, locale: locale)
         }
@@ -48,6 +50,12 @@ struct RestoreResultView: View {
         }
     }
 
+    /// VoiceOver hears the answer when the search ends.
+    private func announce(_ old: RestoreState, _ new: RestoreState) {
+        guard old == .searching, new != .searching else { return }
+        AccessibilityNotification.Announcement(Self.message(for: new)).post()
+    }
+
     private var screen: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             if state == .searching {
@@ -61,5 +69,6 @@ struct RestoreResultView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .barkingScreen()
         .navigationBarBackButtonHidden()
+        .onChange(of: state) { announce($0, $1) }
     }
 }

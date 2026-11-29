@@ -722,6 +722,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
     }
+    func abandonRestore() throws { try device.abandonRestore() }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }

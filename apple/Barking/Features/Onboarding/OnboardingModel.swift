@@ -9,6 +9,8 @@ enum RestoreState: Equatable {
     case found(Int)
     case noBackup
     case unreachable
+    /// A backup was served but does not open (the restore stays pending).
+    case unreadable
 
     enum Action: Equatable { case `continue`, addContact, later, retry, continueWithout }
 
@@ -18,7 +20,7 @@ enum RestoreState: Equatable {
         case .searching: []
         case .found: [.continue]
         case .noBackup: [.addContact, .later]
-        case .unreachable: [.retry, .continueWithout]
+        case .unreachable, .unreadable: [.retry, .continueWithout]
         }
     }
 }
@@ -187,14 +189,60 @@ final class OnboardingModel {
         }
     }
 
-    /// After a recovery: pushes the result screen, then reads the backup.
-    /// False when no restore is pending (R42): no screen, the caller goes
-    /// straight to ready.
+    /// What leaves the restore screen: the app becoming ready, the add sheet,
+    /// the notification prompt (now, or once the add sheet is gone).
+    struct RestoreExits {
+        var becomeReady: (CoreService) -> Void
+        var requestAddContact: () -> Void
+        var askNotifications: (CoreService) -> Void
+        var askNotificationsAfterSheet: (CoreService) -> Void
+    }
+
+    /// After a recovery: reads the backup and, unless no restore is pending,
+    /// shows the result before the app is ready (R42, R45). With nothing
+    /// pending there is nothing to say: straight to ready.
+    func recovered(_ core: CoreService, exits: RestoreExits) async {
+        guard await startRestore(core: core) else {
+            exits.becomeReady(core)
+            exits.askNotifications(core)
+            return
+        }
+    }
+
+    /// A button of the result screen. « Continuer sans » leaves the restore
+    /// pending (R41: no `abandon_restore`), so Settings can retry it later.
+    func handle(_ action: RestoreState.Action, exits: RestoreExits) async {
+        guard let core = restoredCore else { return }
+        switch action {
+        case .retry:
+            _ = await retryRestore()
+        case .addContact:
+            exits.becomeReady(core)
+            exits.requestAddContact()
+            exits.askNotificationsAfterSheet(core)
+        case .continue, .later, .continueWithout:
+            exits.becomeReady(core)
+            exits.askNotifications(core)
+        }
+    }
+
+    /// Reads the backup. The screen is pushed with the answer, or after a
+    /// short wait if the nodes are slow, so a restore with nothing pending
+    /// never flashes it. False when no restore is pending (R42).
     func startRestore(core: CoreService) async -> Bool {
         restoredCore = core
         restoreState = .searching
-        if path.last != .restoreResult { path.append(.restoreResult) }
-        return await runRestore(core)
+        busy = true
+        defer { busy = false }
+        let slow = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.path.last != .restoreResult else { return }
+            self.path.append(.restoreResult)
+        }
+        defer { slow.cancel() }
+        let shown = await runRestore(core)
+        if shown, path.last != .restoreResult { path.append(.restoreResult) }
+        return shown
     }
 
     /// "Try again" on the Unreachable screen: the same call, the same screen.
@@ -215,11 +263,12 @@ final class OnboardingModel {
         } catch BarkingError.NotFound, BarkingError.NotAdmin {
             // No restore pending: nothing to explain.
             restoreState = nil
-            path.removeAll { $0 == .restoreResult }
             return false
+        } catch BarkingError.BackupUnreadable {
+            // The restore stays pending in the core: retrying works.
+            restoreState = .unreadable
+            return true
         } catch {
-            // An unreadable backup or a transport error: the restore stays
-            // pending in the core, so retrying (here or from Settings) works.
             restoreState = .unreachable
             return true
         }

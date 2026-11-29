@@ -186,6 +186,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var restoreError: Error?
     private var _restoreDeadlines: [UInt64] = []
     var restoreDeadlines: [UInt64] { lock.withLock { _restoreDeadlines } }
+    private var _abandonCalls = 0
+    /// How many times `abandonRestore` ran.
+    var abandonCalls: Int { lock.withLock { _abandonCalls } }
+    func abandonRestore() throws { lock.withLock { _abandonCalls += 1 } }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         let i = lock.withLock { () -> Int in _restoreDeadlines.append(deadlineMs); return _restoreDeadlines.count - 1 }
         if let restoreError { throw restoreError }

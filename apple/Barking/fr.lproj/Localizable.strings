@@ -28,7 +28,6 @@
 "Compare your safety code again." = "Comparez à nouveau votre code de sécurité.";
 "Confirm" = "Confirmer";
 "Contact" = "Contact";
-"Contacts and history are not restored" = "Les contacts et l’historique ne sont pas restaurés";
 "Continue" = "Continuer";
 "Conversation" = "Conversation";
 "Copy" = "Copier";
@@ -832,3 +831,5 @@
 "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code." = "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.";
 "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost." = "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.";
 "Continue without" = "Continuer sans";
+"Your message history doesn’t come back. Your contacts do if you had turned on their backup." = "Ton historique de messages ne revient pas. Tes contacts reviennent si tu avais activé leur sauvegarde.";
+"Your backup was found but couldn’t be opened. Try again later." = "Ta sauvegarde a été trouvée mais n’a pas pu être ouverte. Réessaie plus tard.";
