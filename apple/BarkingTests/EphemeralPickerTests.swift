@@ -101,7 +101,7 @@ final class EphemeralPickerTests: XCTestCase {
         XCTAssertNil(m.ephemeralBanner(bundle: fr.bundle, locale: fr.locale), "no delay, no banner")
         m.ttl = 300
         XCTAssertEqual(m.ephemeralBanner(bundle: fr.bundle, locale: fr.locale),
-                       "S’efface 5\u{00A0}min après l’envoi chez vous, 5\u{00A0}min après lecture chez Alice. Alice peut faire une capture d’écran.")
+                       "S’efface 5\u{00A0}min après l’envoi chez toi, 5\u{00A0}min après lecture chez Alice. Alice peut faire une capture d’écran.")
         m.ttl = 7200
         XCTAssertEqual(m.ephemeralBanner(bundle: en.bundle, locale: en.locale),
                        "Disappears 2 hours after sending for you, 2 hours after reading for Alice. Alice can take a screenshot.")

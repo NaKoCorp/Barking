@@ -230,7 +230,7 @@ final class NodeDetailModelTests: XCTestCase {
 
         let fr = try lang("fr")
         XCTAssertEqual(String(localized: "Sync in progress, try again in a moment", bundle: fr.bundle, locale: fr.locale),
-                       "Synchronisation en cours, réessayez dans un instant")
+                       "Synchronisation en cours, réessaie dans un instant")
     }
 
     /// Only `NotFound` (and, on refresh, a block from elsewhere) says the

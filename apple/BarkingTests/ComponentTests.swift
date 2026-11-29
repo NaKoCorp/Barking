@@ -267,7 +267,7 @@ final class ComponentTests: XCTestCase {
     func testSentElsewhereIsSpoken() throws {
         let en = try lang("en"), fr = try lang("fr")
         XCTAssertEqual(BubbleMeta.sentElsewhere(bundle: en.bundle, locale: en.locale), "Sent from another of your devices")
-        XCTAssertEqual(BubbleMeta.sentElsewhere(bundle: fr.bundle, locale: fr.locale), "Envoyé depuis un autre de vos appareils")
+        XCTAssertEqual(BubbleMeta.sentElsewhere(bundle: fr.bundle, locale: fr.locale), "Envoyé depuis un autre de tes appareils")
     }
 
     func testSpokenPhrases() throws {

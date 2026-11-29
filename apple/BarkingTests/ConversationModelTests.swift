@@ -537,7 +537,7 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(DeleteConfirmation.sentElsewhere.message(name: "Alice", bundle: en.bundle, locale: en.locale),
                        "Alice keeps their copy.")
         XCTAssertEqual(DeleteConfirmation.sentElsewhere.message(name: "Alice", bundle: fr.bundle, locale: fr.locale),
-                       "Alice garde sa copie.")
+                       "Alice garde sa copie")
         XCTAssertEqual(DeleteConfirmation.pending.message(name: "Alice", bundle: fr.bundle, locale: fr.locale),
                        "Il n’a pas quitté cet iPhone. Alice ne le recevra pas.")
         var a = DeliveryAnnouncements()
@@ -681,11 +681,11 @@ final class ConversationModelTests: XCTestCase {
             Message(id: 6, outgoing: false, body: "ok", at: 2, replyTo: quote),
         ])
         m.startReply(5)
-        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.name, "Vous")
+        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.name, "Toi")
         XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.excerpt, "oui")
         m.startReply(6)
         XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.name, "bob")
-        XCTAssertEqual(m.quoteLine(for: m.items[1], bundle: fr.bundle, locale: fr.locale)?.author, "Vous")
+        XCTAssertEqual(m.quoteLine(for: m.items[1], bundle: fr.bundle, locale: fr.locale)?.author, "Toi")
         XCTAssertNil(m.quoteLine(for: m.items[0]), "not a reply")
     }
 
@@ -897,7 +897,7 @@ final class ConversationModelTests: XCTestCase {
         m.language = (Bundle.strings(for: fr), fr)
         d.sendError = BarkingError.InvalidEmoji
         await m.toggle("👍", on: 5)
-        XCTAssertEqual(said, ["Réaction non enregistrée. Réessayez."])
+        XCTAssertEqual(said, ["Réaction non enregistrée. Réessaie."])
     }
 
     func testSuccessfulToggleClearsAnOldReactionNotice() async {
@@ -935,7 +935,7 @@ final class ConversationModelTests: XCTestCase {
         let one: [DeleteConfirmation] = [.receivedMessage, .sentElsewhere]
         for c in all {
             XCTAssertEqual(c.title(otherDevices: 1, bundle: en.bundle, locale: en.locale), "Delete from all your devices?")
-            XCTAssertEqual(c.title(otherDevices: 2, bundle: fr.bundle, locale: fr.locale), "Supprimer de tous vos appareils\u{202F}?")
+            XCTAssertEqual(c.title(otherDevices: 2, bundle: fr.bundle, locale: fr.locale), "Supprimer de tous tes appareils\u{202F}?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: en.bundle, locale: en.locale), "Delete from this iPhone?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: fr.bundle, locale: fr.locale), "Supprimer de cet iPhone\u{202F}?")
         }
@@ -943,7 +943,7 @@ final class ConversationModelTests: XCTestCase {
             XCTAssertEqual(c.title(otherDevices: 1, bundle: en.bundle, locale: en.locale),
                            "Delete this message from all your devices?")
             XCTAssertEqual(c.title(otherDevices: 1, bundle: fr.bundle, locale: fr.locale),
-                           "Supprimer ce message de tous vos appareils\u{202F}?")
+                           "Supprimer ce message de tous tes appareils\u{202F}?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: en.bundle, locale: en.locale),
                            "Delete this message from this iPhone?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: fr.bundle, locale: fr.locale),

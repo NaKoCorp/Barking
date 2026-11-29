@@ -33,7 +33,7 @@ final class TourUITests: XCTestCase {
             match: "The numbers match", mismatch: "They don't match", sync: "Sync now")
         static let fr = Labels(
             create: "Créer mon identité",
-            phraseTitle: "Votre phrase de récupération", cont: "Continuer", confirm: "Confirmer", later: "Plus tard",
+            phraseTitle: "Ta phrase de récupération", cont: "Continuer", confirm: "Confirmer", later: "Plus tard",
             add: "Ajouter", message: "Message", send: "Envoyer", chats: "Discussions", network: "Réseau",
             settings: "Réglages", linked: "Appareils liés", identity: "Mon identité", security: "Sécurité",
             recover: "Restaurer avec 24 mots", link: "Lier à un appareil existant", pdf: "PDF chiffré",

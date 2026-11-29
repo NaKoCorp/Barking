@@ -239,7 +239,7 @@ final class RestoreResultTests: XCTestCase {
     func testRestoreResultWithBackupShowsCount() async throws {
         let en = try bundle("en"), fr = try bundle("fr")
         for (n, textEn, textFr) in [
-            (0, "Backup found, no contacts.", "Sauvegarde trouvée, sans contact."),
+            (0, "Backup found, no contacts.", "Sauvegarde trouvée, sans contact"),
             (1, "1 contact found. Barking is sending them your new card.",
              "1 contact retrouvé. Barking lui envoie ta nouvelle carte."),
             (12, "12 contacts found. Barking is sending them your new card.",

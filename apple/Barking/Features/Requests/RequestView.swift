@@ -37,7 +37,7 @@ struct RequestView: View {
             if let request = model.request { historySection(request) }
             actions
             DangerZone {
-                DangerButton("Refuse", hint: "Nothing is sent. A new invitation brings it back.",
+                DangerButton("Decline", hint: "Nothing is sent. A new invitation brings it back.",
                              identifier: "request.refuse", enabled: !model.isWorking) {
                     confirmRefuse = true
                 }
@@ -62,7 +62,7 @@ struct RequestView: View {
         .onChange(of: model.vanished) { _, gone in if gone { dismiss() } }
         .confirmationDialog(Text(verbatim: confirmation(.refuse).title), isPresented: $confirmRefuse,
                             titleVisibility: RequestConfirmation.titleVisibility) {
-            Button("Refuse", role: .destructive) { Task { finish(await model.refuse()) } }
+            Button("Decline", role: .destructive) { Task { finish(await model.refuse()) } }
                 .accessibilityIdentifier("request.refuse.confirm")
         } message: {
             Text(verbatim: confirmation(.refuse).message)
