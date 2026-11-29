@@ -271,6 +271,9 @@ final class ConversationModel {
     /// The contact's invitation line, read with the contact: the cheap gate
     /// of `awaitingAcceptance`, and the date the next resend counts from.
     private(set) var inviteLine: InviteLine = .none
+    /// The core says I added this contact and my invitation never went
+    /// (R55): never after I accepted theirs, nor for an established contact.
+    private(set) var invitationMissing = false
     /// My messages wait for the contact to accept my invitation, as the
     /// core derives it: sent or unanswered, and nothing from the contact
     /// (`MessageDelivery.awaitingAcceptance`). Bubbles On the network then
@@ -294,11 +297,12 @@ final class ConversationModel {
 
     var showsPendingInvite: Bool { awaitingAcceptance && !removed }
 
-    /// No invitation recorded (its send failed at the add) and nothing from
-    /// the contact, neither a message nor a receipt (R39): my messages
-    /// cannot reach them until the invitation goes.
+    /// The core says my invitation to a contact I added never went (it
+    /// failed or was not sent, R55), and nothing from the contact, neither
+    /// a message nor a receipt (R39): my messages cannot reach them until
+    /// the invitation goes.
     var showsNoInvitation: Bool {
-        guard contactLoaded, loaded, !removed, inviteLine == .none else { return false }
+        guard contactLoaded, loaded, !removed, invitationMissing, inviteLine == .none else { return false }
         return !items.contains { !$0.outgoing || ($0.outgoing && $0.delivery?.state == .received) }
     }
 
@@ -544,6 +548,7 @@ final class ConversationModel {
             name = c.alias ?? c.displayName
             verified = c.verified
             inviteLine = c.inviteLine
+            invitationMissing = c.invitationMissing
             contactLoaded = true
         }
     }

@@ -974,8 +974,9 @@ final class ConversationModelTests: XCTestCase {
 
     // MARK: The pending invitation (invitations/rescue spec §11.1)
 
-    private func pending(_ d: FakeDevice, _ line: InviteLine) -> ConversationModel {
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false, inviteLine: line)]
+    private func pending(_ d: FakeDevice, _ line: InviteLine, missing: Bool = false) -> ConversationModel {
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false, inviteLine: line,
+                                 invitationMissing: missing)]
         return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
     }
 
@@ -1105,15 +1106,15 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertTrue(d.invited.isEmpty, "no resend once the card is too large")
     }
 
-    /// R39: after an add whose invitation failed, nothing is recorded. While
-    /// nothing came from the contact either (no message, no receipt), the
-    /// conversation says it and offers "Resend"; never with an invitation
-    /// recorded, nor once the contact showed it has me.
+    /// R39, R55: the core says my invitation to a contact I added never
+    /// went. While nothing came from the contact either (no message, no
+    /// receipt), the conversation says it and offers "Resend"; never with
+    /// an invitation recorded, nor once the contact showed it has me.
     func testNoInvitationBannerShownOnlyWithoutInvitationOrNews() async throws {
         let t0: UInt64 = 1_800_000_000
         let fr = try bundle("fr")
         let d = FakeDevice()
-        let m = pending(d, .none)
+        let m = pending(d, .none, missing: true)
         await m.onAppear()
         XCTAssertTrue(m.showsNoInvitation)
         XCTAssertFalse(m.showsPendingInvite)
@@ -1143,12 +1144,23 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertFalse(m2.showsPendingInvite)
     }
 
+    /// R55: no line and nothing from the contact, but the core says no
+    /// invitation of mine was needed (I accepted theirs, or an established
+    /// contact whose line went after 7 days): never the banner.
+    func testNoInvitationBannerNeverWhenTheCoreSaysNoneWasNeeded() async {
+        let d = FakeDevice()
+        let m = pending(d, .none)
+        await m.onAppear()
+        XCTAssertFalse(m.showsNoInvitation)
+        XCTAssertFalse(m.showsPendingInvite)
+    }
+
     /// R39: "Resend" from the no-invitation banner sends the invitation;
     /// once the core records it, the awaiting banner takes over.
     func testResendFromNoInvitationSwitchesToAwaitingBanner() async throws {
         let t0: UInt64 = 1_800_000_000
         let d = FakeDevice()
-        let m = pending(d, .none)
+        let m = pending(d, .none, missing: true)
         m.now = { Date(timeIntervalSince1970: TimeInterval(t0)) }
         await m.onAppear()
         XCTAssertTrue(m.showsNoInvitation)
@@ -1164,7 +1176,7 @@ final class ConversationModelTests: XCTestCase {
 
         // A failure is said, and the banner stays with its Resend.
         let failing = FakeDevice()
-        let m2 = pending(failing, .none)
+        let m2 = pending(failing, .none, missing: true)
         await m2.onAppear()
         failing.inviteError = .Internal(detail: "x")
         await m2.resendInvite()
