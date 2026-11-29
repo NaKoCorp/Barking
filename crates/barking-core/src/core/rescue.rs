@@ -68,6 +68,13 @@ pub const RESCUE_AFTER_SECS: u64 = 48 * 3_600;
 /// (spec §7.5, condition 4).
 pub const RESCUE_INTERVAL_SECS: u64 = 7 * 86_400;
 
+/// Oldest a message may be (from its `sent_at`) to be rescued (ruling R58):
+/// the 8-day ack window, a packet's lifetime and the ack grace. The rescue
+/// path recovers the messages I still await an ack for; an older unacked
+/// one is never carried, so that a copy never brings back long-dead texts.
+pub const RESCUE_MAX_AGE_SECS: u64 =
+    crate::packet::DEFAULT_TTL_SECS + crate::packet::ACK_GRACE_SECS;
+
 /// Set once `announce_rescue_keys` has run with the root.
 pub(super) const META_RESCUE_ANNOUNCED: &str = "rescue_keys_announced";
 /// Prefix of the per-contact mark: the packets that carried my certificate
@@ -242,7 +249,7 @@ fn random_message_id(rng: &mut impl CryptoRng) -> MessageId {
 /// hold its rescue certificate, the last copy (from any of my devices) is
 /// at least `RESCUE_INTERVAL_SECS` old, and fewer than
 /// `MAX_UNANSWERED_RESCUES` went unanswered. A blocked contact never gets
-/// one.
+/// one. Only a message sent within `RESCUE_MAX_AGE_SECS` counts (R58).
 pub(super) fn rescue_due(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Option<u8>> {
     let unanswered = match q.rescue_send(fp)? {
         None => 0,
@@ -269,12 +276,14 @@ pub(super) fn rescue_due(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<
              AND NOT EXISTS (SELECT 1 FROM deliveries d \
                  WHERE d.message_id = m.message_id AND d.own = 0 AND d.status = ?3) \
              AND (SELECT min(d.deposited_at) FROM deliveries d \
-                 WHERE d.message_id = m.message_id AND d.own = 0) <= ?4)",
+                 WHERE d.message_id = m.message_id AND d.own = 0) <= ?4 \
+             AND m.at >= ?5)",
             params![
                 fp.0.as_slice(),
                 Direction::Out as i64,
                 MessageStatus::Received as i64,
-                to_i64(deposited_by)
+                to_i64(deposited_by),
+                to_i64(now.saturating_sub(RESCUE_MAX_AGE_SECS))
             ],
             |r| r.get(0),
         )
@@ -285,9 +294,10 @@ pub(super) fn rescue_due(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<
 /// The messages a rescue copy to `fp` may carry, oldest first, at most
 /// `MAX_RESCUED`, with their row ids: my texts and replies to `fp` without
 /// a receipt, never an ephemeral message nor a GIF (reactions are no
-/// messages). Each has a delivery to the contact on this device, so that
-/// its state follows the rescue packet (`recompute_message_status`).
-fn rescuable(q: &impl Queries, fp: Fingerprint) -> Result<Vec<(i64, RescuedMessage)>> {
+/// messages), sent within `RESCUE_MAX_AGE_SECS` of `now` (R58). Each has a
+/// delivery to the contact on this device, so that its state follows the
+/// rescue packet (`recompute_message_status`).
+fn rescuable(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Vec<(i64, RescuedMessage)>> {
     let rows: Vec<i64> = {
         let mut stmt = q
             .conn()
@@ -299,6 +309,7 @@ fn rescuable(q: &impl Queries, fp: Fingerprint) -> Result<Vec<(i64, RescuedMessa
                      WHERE d.message_id = m.message_id AND d.own = 0) \
                  AND NOT EXISTS (SELECT 1 FROM deliveries d \
                      WHERE d.message_id = m.message_id AND d.own = 0 AND d.status = ?3) \
+                 AND m.at >= ?5 \
                  ORDER BY m.at, m.id LIMIT ?4",
             )
             .map_err(map_err)?;
@@ -307,7 +318,8 @@ fn rescuable(q: &impl Queries, fp: Fingerprint) -> Result<Vec<(i64, RescuedMessa
                 fp.0.as_slice(),
                 Direction::Out as i64,
                 MessageStatus::Received as i64,
-                i64::try_from(MAX_RESCUED).unwrap_or(i64::MAX)
+                i64::try_from(MAX_RESCUED).unwrap_or(i64::MAX),
+                to_i64(now.saturating_sub(RESCUE_MAX_AGE_SECS))
             ],
             |r| r.get(0),
         )
@@ -356,7 +368,7 @@ fn send_rescue(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<bool> {
-    let mut carried = rescuable(q, fp)?;
+    let mut carried = rescuable(q, fp, now)?;
     let body = loop {
         let body = ExtContent::Rescue {
             card: Box::new(card.clone()),

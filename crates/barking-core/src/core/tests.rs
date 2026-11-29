@@ -13723,29 +13723,28 @@ fn no_rescue_for_undeposited_message() {
 }
 
 #[test]
-fn deposited_then_expired_message_stays_eligible_for_second_copy() {
+fn deposited_then_expired_message_stays_eligible_within_the_ack_window() {
     let mut p = rescue_pair();
     let bob = p.b.fingerprint();
     let sent = deposited_text(&mut p, "lost", NOW);
     let mid = message_id_of(&p.a, &bob, "lost");
-    // Day 2: the first copy.
-    let first = NOW + RESCUE_AFTER_SECS;
-    assert_eq!(p.a.send_rescues(first, &mut p.rng).unwrap(), 1);
-    // Day 7: the message packet is confirmed lost on the network.
+    // Day 7: the message packet is confirmed lost on the network, before
+    // any copy left (no sync since day 0).
     let expires = u64::from(sent.expires_at);
     assert!(p.a.confirm_expired(sent.id, expires + 1).unwrap());
-    // Day 9: the first copy expired undeposited (just past its 7 days), the
-    // message failed; it still goes in the second copy.
-    let second = first + RESCUE_INTERVAL_SECS + 1;
-    p.a.expire_due(second).unwrap();
+    let at = expires + 2;
+    p.a.expire_due(at).unwrap();
     assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
-    assert_eq!(p.a.send_rescues(second, &mut p.rng).unwrap(), 1);
+    // The message failed, but is still within the 8-day ack window (R58):
+    // it goes in the copy.
+    assert!(at - NOW <= rescue::RESCUE_MAX_AGE_SECS);
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
     let messages = last_rescue_messages(&p.a, &p.b);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].id, mid);
     assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
-    assert_eq!(rescue_sent_at(&p.a, mid), Some(i(second)));
-    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((second, 2)));
+    assert_eq!(rescue_sent_at(&p.a, mid), Some(i(at)));
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((at, 1)));
 }
 
 #[test]
@@ -13805,8 +13804,15 @@ fn one_rescue_per_7_days_across_my_devices() {
     assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((at, 1)));
     assert_eq!(tablet.send_rescues(at + 60, &mut rng).unwrap(), 0);
     assert!(queued_rescues(&tablet).is_empty());
-    // A week later, the tablet's turn counts the copy A sent.
+    // A week later, the tablet's turn counts the copy A sent (for a newer
+    // message: the first are past the ack window by then, R58).
     let next = at + RESCUE_INTERVAL_SECS;
+    let sent = tablet
+        .send_text(&bob, "again", next - RESCUE_AFTER_SECS, &mut rng)
+        .unwrap();
+    tablet
+        .record_deposit(sent[0].id, NODE, next - RESCUE_AFTER_SECS)
+        .unwrap();
     assert_eq!(tablet.send_rescues(next, &mut rng).unwrap(), 1);
     assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
     // An older copy arriving late changes nothing.
@@ -13823,7 +13829,11 @@ fn rescue_stops_after_two_unanswered_and_resumes_after_ack() {
     let t2 = t1 + RESCUE_INTERVAL_SECS;
     let t3 = t2 + RESCUE_INTERVAL_SECS;
     assert_eq!(p.a.send_rescues(t1, &mut p.rng).unwrap(), 1);
+    // Each later copy has a message of its week to carry: one past the
+    // 8-day ack window is never rescued (R58).
+    deposited_text(&mut p, "lost 2", t2 - RESCUE_AFTER_SECS);
     assert_eq!(p.a.send_rescues(t2, &mut p.rng).unwrap(), 1);
+    deposited_text(&mut p, "lost 3", t3 - RESCUE_AFTER_SECS);
     // Two copies unanswered: no third.
     assert_eq!(p.a.send_rescues(t3, &mut p.rng).unwrap(), 0);
     assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t2, 2)));
@@ -13836,7 +13846,7 @@ fn rescue_stops_after_two_unanswered_and_resumes_after_ack() {
     assert_eq!(p.a.send_rescues(t3 + 1, &mut p.rng).unwrap(), 1);
     let messages = last_rescue_messages(&p.a, &p.b);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].id, message_id_of(&p.a, &bob, "lost"));
+    assert_eq!(messages[0].id, message_id_of(&p.a, &bob, "lost 3"));
     assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t3 + 1, 1)));
 }
 
@@ -14229,6 +14239,27 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
         t.own_intro_mailboxes(&[today])
             .contains(&intro_mailbox(&t_me, today))
     );
+}
+
+/// R58: only messages sent within the 8-day ack window are rescued; an
+/// older unacked one never makes a copy due and is never carried.
+#[test]
+fn rescue_skips_messages_older_than_the_ack_window() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    // A text from 9 days before, deposited then, never acked.
+    let old = w.a.send_text(&bob, "old", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(old[0].id, NODE, NOW).unwrap();
+    let late = NOW + 9 * 86_400;
+    assert_eq!(w.a.send_rescues(late, &mut w.rng).unwrap(), 0);
+    assert_ne!(status_of(&w.a, &bob, "old"), MessageStatus::Rescued);
+    // A recent one makes a copy due: it carries that one alone.
+    let sent_at = late - RESCUE_AFTER_SECS - 1;
+    let new = w.a.send_text(&bob, "new", sent_at, &mut w.rng).unwrap();
+    w.a.record_deposit(new[0].id, NODE, sent_at).unwrap();
+    assert_eq!(w.a.send_rescues(late, &mut w.rng).unwrap(), 1);
+    assert_eq!(status_of(&w.a, &bob, "new"), MessageStatus::Rescued);
+    assert_ne!(status_of(&w.a, &bob, "old"), MessageStatus::Rescued);
 }
 
 #[test]
