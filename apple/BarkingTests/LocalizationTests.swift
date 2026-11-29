@@ -28,6 +28,8 @@ final class LocalizationTests: XCTestCase {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
         XCTAssertNil(fr["Contacts and history are not restored"], "the old banner key is gone")
+        // R47: no phrase export outside onboarding, where the backup is off.
+        XCTAssertNil(fr["Your contacts backup is also encrypted with your phrase"], "the phrase-export line is gone")
     }
 
     /// Every key the core can log (`logKeys()`) and every arg token has an

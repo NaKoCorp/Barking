@@ -85,9 +85,24 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .off)
     }
 
-    /// No node took the deletion: the backup is off anyway, and the screen
-    /// says the erase did not go through.
-    func testEraseThatReachesNoNodeReadsBackOff() async {
+    /// R48: `erase_backup` returned 0 nodes. The backup is off here, the
+    /// screen says it stays on the network, and no failure banner shows.
+    func testEraseReachingZeroNodesSaysItStaysOnTheNetwork() async {
+        let d = FakeDevice()
+        d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5)
+        d.eraseNodes = 0
+        let m = model(d, OwnerStub(allow: true))
+        await m.load()
+        await m.requestErase()
+        await m.confirmErase()
+        XCTAssertEqual(m.phase, .off)
+        XCTAssertTrue(m.eraseUndelivered)
+        XCTAssertFalse(m.failed)
+    }
+
+    /// R48: `erase_backup` threw `Network` after turning the backup off:
+    /// the same state, not the failure banner.
+    func testEraseThrowingNetworkSaysItStaysOnTheNetwork() async {
         let d = FakeDevice()
         d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5)
         d.backupError = BarkingError.Network(detail: "no node took the deletion")
@@ -95,8 +110,80 @@ final class BackupModelTests: XCTestCase {
         await m.load()
         await m.requestErase()
         await m.confirmErase()
-        XCTAssertTrue(m.failed)
         XCTAssertEqual(m.phase, .off)
+        XCTAssertTrue(m.eraseUndelivered)
+        XCTAssertFalse(m.failed)
+    }
+
+    /// R48: "Retry erasing" asks the owner (refused: nothing sent), then
+    /// sends a new deletion with no second confirmation; reaching nodes
+    /// clears the state.
+    func testRetryErasingAsksOwnerThenErasesAgain() async {
+        let d = FakeDevice()
+        d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5)
+        d.eraseNodes = 0
+        let owner = OwnerStub(allow: true)
+        let m = model(d, owner)
+        await m.load()
+        await m.requestErase()
+        await m.confirmErase()
+        XCTAssertTrue(m.eraseUndelivered)
+        XCTAssertEqual(d.eraseDeadlines.count, 1)
+
+        owner.allow = false
+        await m.retryErase()
+        XCTAssertEqual(d.eraseDeadlines.count, 1, "refused: no new deletion")
+        XCTAssertTrue(m.eraseUndelivered)
+
+        owner.allow = true
+        d.eraseNodes = 4
+        await m.retryErase()
+        XCTAssertEqual(d.eraseDeadlines, [Budget.appSyncMs, Budget.appSyncMs])
+        XCTAssertFalse(m.confirmingErase, "no second confirmation")
+        XCTAssertFalse(m.eraseUndelivered)
+        XCTAssertFalse(m.failed)
+
+        // Nothing left to retry: the action does nothing.
+        await m.retryErase()
+        XCTAssertEqual(d.eraseDeadlines.count, 2)
+    }
+
+    /// R49: too large to write. The row says so in the warn tint, never
+    /// "no node reachable", and the screen gets its own state.
+    func testTooLargeNeverClaimsNoNodeReachable() async throws {
+        let bundle = try french()
+        let d = FakeDevice()
+        d.backup = status(enabled: true, error: .tooLarge)
+        let m = model(d, OwnerStub(allow: true))
+        await m.load()
+        XCTAssertEqual(m.phase, .on(.tooLarge))
+        XCTAssertEqual(BackupModel.subtitle(d.backup, now: now, bundle: bundle, locale: fr), "Trop volumineuse")
+        XCTAssertTrue(BackupModel.subtitleWarns(d.backup))
+        let written = status(enabled: true, written: 1_794_990_000, nodes: 5, error: .tooLarge)
+        XCTAssertEqual(BackupModel.subtitle(written, now: now, bundle: bundle, locale: fr), "Trop volumineuse")
+        XCTAssertFalse(BackupModel.subtitleWarns(status(enabled: true, error: .unreachable)))
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
+                                                  forLocalization: "fr"))
+        let strings = try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String])
+        XCTAssertEqual(strings["Your contact list is over 1 MB and can’t be backed up."],
+                       "Ta liste de contacts dépasse 1 Mo et ne peut pas être sauvegardée.")
+        XCTAssertEqual(strings["Retry erasing"], "Réessayer l’effacement")
+        XCTAssertEqual(strings["Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write."],
+                       "Désactivée. Aucun nœud n’a pu être joint\u{00A0}: ta sauvegarde reste sur le réseau jusqu’à son expiration, 90 jours après la dernière écriture.")
+    }
+
+    /// A status read that fails before any is known: the screen offers a retry.
+    func testFailedFirstReadOffersRetry() async {
+        let d = FakeDevice()
+        d.backupStatusError = BarkingError.Network(detail: "locked")
+        let m = model(d, OwnerStub(allow: true))
+        await m.load()
+        XCTAssertEqual(m.phase, .loading)
+        XCTAssertTrue(m.loadFailed)
+        d.backupStatusError = nil
+        await m.load()
+        XCTAssertEqual(m.phase, .off)
+        XCTAssertFalse(m.loadFailed)
     }
 
     /// A linked device shows the state read-only: nothing asks the owner,
@@ -149,7 +236,7 @@ final class BackupModelTests: XCTestCase {
         d.restoreAnswers = [.found(contacts: 3)]
         await m.retryRestore()
         XCTAssertEqual(m.restoreOutcome, .found(3))
-        XCTAssertEqual(m.phase, .off, "found: activation is possible")
+        XCTAssertEqual(m.phase, .on(.notYet), "found: the backup is on again")
         XCTAssertEqual(d.restoreDeadlines.count, 3)
         XCTAssertEqual(d.abandonCalls, 0)
     }

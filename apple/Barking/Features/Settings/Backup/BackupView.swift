@@ -10,7 +10,12 @@ struct BackupView: View {
         Group {
             switch model.phase {
             case .loading:
-                ProgressView().frame(maxWidth: .infinity)
+                if model.loadFailed {
+                    TextLink("Try again", glyph: "›") { Task { await model.load() } }
+                        .accessibilityIdentifier("backup.reload")
+                } else {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
             case .linked:
                 linked
             case .restorePending:
@@ -53,6 +58,17 @@ struct BackupView: View {
     /// the risk; then the one button.
     private var activation: some View {
         Group {
+            if model.eraseUndelivered {
+                // R48: off here, still on the network until it expires.
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Banner(kind: .warning, title: "Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write.")
+                        .accessibilityIdentifier("backup.eraseUndelivered")
+                    TextLink("Retry erasing", glyph: "›") { Task { await model.retryErase() } }
+                        .disabled(model.busy)
+                        .accessibilityIdentifier("backup.retryErase")
+                }
+            }
+            restoreBanner
             VStack(alignment: .leading, spacing: Space.s3) {
                 paragraph("Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back.")
                 paragraph("Never backed up: messages, photos, invitations.")
@@ -72,6 +88,7 @@ struct BackupView: View {
     // MARK: On
 
     @ViewBuilder private func state(_ health: BackupModel.Health) -> some View {
+        restoreBanner
         VStack(alignment: .leading, spacing: Space.s2) {
             if let status = model.status, let line = BackupModel.statusLine(status, now: .now) {
                 Text(verbatim: line).font(.bBody).foregroundStyle(Color.fg)
@@ -93,7 +110,12 @@ struct BackupView: View {
                 TextLink("Try again", glyph: "›") { Task { await model.retryWrite() } }
                     .disabled(model.busy)
                     .accessibilityIdentifier("backup.retry")
-            case .ok, .tooLarge:
+            case .tooLarge:
+                Text("Your contact list is over 1 MB and can’t be backed up.")
+                    .font(.bBodySmall.weight(.semibold)).foregroundStyle(Color.warnFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("backup.tooLarge")
+            case .ok:
                 EmptyView()
             }
             if let nodes = model.status?.nodes, !nodes.isEmpty {
@@ -122,9 +144,7 @@ struct BackupView: View {
     private var restorePending: some View {
         Group {
             paragraph("You can turn it on once your backup is found")
-            if let outcome = model.restoreOutcome {
-                Banner(kind: .info, verbatim: RestoreResultView.message(for: outcome))
-            }
+            restoreBanner
             VStack(spacing: Space.s3) {
                 PrimaryButton("Retry restore", isLoading: model.busy, identifier: "backup.retryRestore") {
                     Task { await model.retryRestore() }
@@ -134,6 +154,14 @@ struct BackupView: View {
                 }
                 .accessibilityIdentifier("backup.abandon")
             }
+        }
+    }
+
+    /// What the last "Retry restore" came to, also once it ended the
+    /// restore (found: the contacts are back).
+    @ViewBuilder private var restoreBanner: some View {
+        if let outcome = model.restoreOutcome {
+            Banner(kind: .info, verbatim: RestoreResultView.message(for: outcome))
         }
     }
 

@@ -859,4 +859,7 @@
 "Lock, wipe, rescue key" = "Verrou, effacement, clé de secours";
 "Rescue key · on" = "Clé de secours · active";
 "If you change phones without a backup, your contacts can still reach you: their messages arrive as rescue copies. Whoever has your phrase can read these copies." = "Si tu changes de téléphone sans sauvegarde, tes contacts peuvent encore te joindre : leurs messages t’arrivent en copie de secours. Qui a ta phrase peut lire ces copies.";
-"Your contacts backup is also encrypted with your phrase" = "La sauvegarde de tes contacts est aussi chiffrée avec ta phrase";
+"Too large" = "Trop volumineuse";
+"Your contact list is over 1 MB and can’t be backed up." = "Ta liste de contacts dépasse 1 Mo et ne peut pas être sauvegardée.";
+"Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write." = "Désactivée. Aucun nœud n’a pu être joint : ta sauvegarde reste sur le réseau jusqu’à son expiration, 90 jours après la dernière écriture.";
+"Retry erasing" = "Réessayer l’effacement";

@@ -210,7 +210,14 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var enableDeadlines: [UInt64] { lock.withLock { _enableDeadlines } }
     /// Each `eraseBackup` call's deadline.
     var eraseDeadlines: [UInt64] { lock.withLock { _eraseDeadlines } }
-    func backupStatus() throws -> BackupStatus { lock.withLock { backup } }
+    /// Thrown by `backupStatus` when set.
+    var backupStatusError: Error?
+    func backupStatus() throws -> BackupStatus {
+        try lock.withLock {
+            if let backupStatusError { throw backupStatusError }
+            return backup
+        }
+    }
     func enableBackup(deadlineMs: UInt64) throws -> BackupStatus {
         try lock.withLock {
             _enableDeadlines.append(deadlineMs)
@@ -226,6 +233,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             backup.enabled = false
             backup.lastWritten = nil
             backup.nodes = []
+            backup.lastError = nil
             if let backupError { throw backupError }
             return eraseNodes
         }
@@ -235,7 +243,13 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         if let restoreError { throw restoreError }
         let answer = restoreAnswers[min(i, restoreAnswers.count - 1)]
         // Found or no backup ends the restore, as in the core.
-        if answer != .unreachable { lock.withLock { backup.restorePending = false } }
+        // Found turns the backup on again (barking-ffi `RestoreSummary::Found`).
+        if answer != .unreachable {
+            lock.withLock {
+                backup.restorePending = false
+                if case .found = answer { backup.enabled = true }
+            }
+        }
         return answer
     }
     func sync(deadlineMs: UInt64) throws -> SyncSummary {

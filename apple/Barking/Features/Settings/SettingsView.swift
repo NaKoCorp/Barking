@@ -51,7 +51,10 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.gifs")
                     NavigationLink { BackupView(model: backup) } label: {
                         FormRow(title: Text("Contacts backup"),
-                                subtitle: BackupModel.subtitle(backup.status, now: .now).map { Text(verbatim: $0) },
+                                subtitle: BackupModel.subtitle(backup.status, now: .now).map {
+                                    Text(verbatim: $0)
+                                        .foregroundStyle(BackupModel.subtitleWarns(backup.status) ? Color.warnFg : Color.fgMuted)
+                                },
                                 icon: "archivebox") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.backup")

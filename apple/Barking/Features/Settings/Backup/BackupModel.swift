@@ -46,6 +46,14 @@ final class BackupModel {
     private(set) var status: BackupStatus?
     /// A call is running: the buttons wait.
     private(set) var busy = false
+    /// Face ID or the passcode is up: a second tap asks nothing more.
+    private var asking = false
+    /// The last status read failed and none is known: the screen offers a retry.
+    private(set) var loadFailed = false
+    /// The last erase reached no node (R48): the backup is off here but stays
+    /// on the network until it expires. For this session only: once off, the
+    /// core's status no longer tells (`erase_backup` resets it).
+    private(set) var eraseUndelivered = false
     /// The last action did not go through: the screen shows the state the
     /// core holds now.
     private(set) var failed = false
@@ -81,18 +89,25 @@ final class BackupModel {
     }
 
     func load() async {
-        if let s = try? await core.backupStatus() { status = s }
+        do {
+            status = try await core.backupStatus()
+            loadFailed = false
+        } catch {
+            loadFailed = status == nil
+        }
     }
 
     /// "Turn on backup": the owner, then the first write, whose outcome
     /// the screen shows.
     func enable() async {
-        guard !busy, phase == .off, await confirmOwner(String(localized: "Turn on backup")) else { return }
+        guard phase == .off, await confirmOwner(String(localized: "Turn on backup")) else { return }
         busy = true
         defer { busy = false }
+        restoreOutcome = nil
         do {
             status = try await core.enableBackup()
             failed = false
+            eraseUndelivered = false
         } catch {
             failed = true
             await load()
@@ -111,26 +126,47 @@ final class BackupModel {
 
     /// "Turn off and erase from the network": the owner, then the confirmation.
     func requestErase() async {
-        guard !busy, case .on = phase, await confirmOwner(String(localized: "Erase backup")) else { return }
+        guard case .on = phase, await confirmOwner(String(localized: "Erase backup")) else { return }
         eraseAllowed = true
         confirmingErase = true
     }
 
-    /// The confirmation's button. The backup is off even when no node took
-    /// the deletion: the screen reads the state back.
+    /// The confirmation's button.
     func confirmErase() async {
         guard eraseAllowed, !busy else { return }
         eraseAllowed = false
         confirmingErase = false
+        await erase()
+    }
+
+    /// "Retry erasing" after an erase that reached no node (R48): the owner
+    /// again, no second confirmation, then a new deletion.
+    func retryErase() async {
+        guard eraseUndelivered, phase == .off,
+              await confirmOwner(String(localized: "Erase backup")) else { return }
+        await erase()
+    }
+
+    /// The backup is off even when no node took the deletion (`erase_backup`
+    /// then returns 0 or throws `Network`): that case gets its own state,
+    /// not the failure banner.
+    private func erase() async {
         busy = true
         defer { busy = false }
+        restoreOutcome = nil
         do {
-            try await core.eraseBackup()
+            let nodes = try await core.eraseBackup()
             failed = false
+            eraseUndelivered = nodes == 0
+        } catch BarkingError.Network {
+            failed = false
+            eraseUndelivered = true
         } catch {
             failed = true
         }
         await load()
+        // Still on: the core did not turn it off, nothing was left behind.
+        if status?.enabled == true { eraseUndelivered = false }
     }
 
     /// "Retry restore": the same read as after the recovery (Task 17's
@@ -147,7 +183,7 @@ final class BackupModel {
 
     /// "Go on without your backup": the owner, then the confirmation (R46).
     func requestAbandon() async {
-        guard !busy, phase == .restorePending,
+        guard phase == .restorePending,
               await confirmOwner(String(localized: "Go on without your backup")) else { return }
         abandonAllowed = true
         confirmingAbandon = true
@@ -171,7 +207,11 @@ final class BackupModel {
         await load()
     }
 
+    /// Never while a call runs or a prompt is already up (a double tap).
     private func confirmOwner(_ reason: String) async -> Bool {
+        guard !busy, !asking else { return false }
+        asking = true
+        defer { asking = false }
         if let owner { return await owner() }
         return await Owner.check(reason: reason)
     }
@@ -185,10 +225,20 @@ final class BackupModel {
         guard status.enabled, !status.restorePending else {
             return String(localized: "Off (backup)", bundle: bundle, locale: locale)
         }
+        // Nothing was sent: never "no node reachable" (R49).
+        if status.lastError == .tooLarge {
+            return String(localized: "Too large", bundle: bundle, locale: locale)
+        }
         guard let at = status.lastWritten else {
             return String(localized: "Not backed up yet · no node reachable", bundle: bundle, locale: locale)
         }
         return String(localized: "On · \(ago(at, now: now, locale: locale))", bundle: bundle, locale: locale)
+    }
+
+    /// The row's subtitle takes the warn tint: the backup cannot be written.
+    static func subtitleWarns(_ status: BackupStatus?) -> Bool {
+        guard let status, status.enabled, !status.restorePending else { return false }
+        return status.lastError == .tooLarge
     }
 
     /// "Last backup · 3 h ago · 5 nodes · 64 KB"; nil before any write.
