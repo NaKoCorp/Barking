@@ -707,8 +707,17 @@ fn stored_bodies(row: &mut MessageRow) -> (Plain, Plain) {
     (Plain(body), Plain(copy))
 }
 
-/// Most messages `resend_unreceived` sends again in one go.
+/// Most messages `resend_unreceived` sends again in one go, and most
+/// packets it seals for one contact in one day (Minor 13): a contact that
+/// keeps changing devices cannot make me deposit 50 packets each time.
 pub(super) const MAX_RESENT: u32 = 50;
+/// Prefix of the per-contact resend budget: `(day, packets sealed that day)`.
+const META_RESEND_BUDGET: &str = "resend_budget/";
+
+fn resend_budget_key(fp: Fingerprint) -> String {
+    let hex: String = fp.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{META_RESEND_BUDGET}{hex}")
+}
 
 /// Sends my messages to the contact `fp` that no device of it received
 /// again to its devices `new_devices`, after a card update added them (spec
@@ -721,7 +730,8 @@ pub(super) const MAX_RESENT: u32 = 50;
 /// device (a copy synced from another of my devices is that device's to
 /// resend), no contact delivery nor rescue packet of it is `Received`, it
 /// is younger than `MAX_AGE_SECS` and is not an ephemeral due at `now`. At
-/// most `MAX_RESENT`, oldest first.
+/// most `MAX_RESENT`, oldest first, and at most `MAX_RESENT` packets for
+/// this contact per day, all calls together.
 ///
 /// A `REQUEST_ACCEPTED` read before the card excludes the messages it
 /// lists (they are `Received`). In an acceptance through rescue (spec §7.7)
@@ -783,8 +793,17 @@ pub(super) fn resend_unreceived(
         .map_err(map_err)?
     };
     let target = Target::ContactDevices(fp, new_devices.to_vec());
+    let today = crate::mailbox::day_of(now);
+    let budget_key = resend_budget_key(fp);
+    let mut used = match q.get_meta::<(u32, u32)>(&budget_key)? {
+        Some((day, used)) if day == today => used,
+        _ => 0,
+    };
     let mut resent = 0u32;
     for row_id in rows {
+        if used >= MAX_RESENT {
+            break;
+        }
         let Some(mut row) = q.message_by_row(row_id)? else {
             continue;
         };
@@ -810,6 +829,10 @@ pub(super) fn resend_unreceived(
         delivery::recompute_message_status(q, message_id)?;
         q.note_change(fp, row_id);
         resent += 1;
+        used = used.saturating_add(u32::try_from(sealed.len()).unwrap_or(u32::MAX));
+    }
+    if resent > 0 {
+        q.put_meta(&budget_key, &(today, used))?;
     }
     Ok(resent)
 }

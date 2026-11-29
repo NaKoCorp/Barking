@@ -15227,6 +15227,44 @@ fn resend_takes_the_oldest_fifty() {
     assert_eq!(resent, oldest);
 }
 
+/// Minor 13: card updates that keep adding devices reseal my unreceived
+/// messages at most `MAX_RESENT` packets per contact per day.
+#[test]
+fn resends_are_capped_per_contact_per_day() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let count = u64::from(send::MAX_RESENT);
+    for k in 0..count {
+        w.a.send_text(&bob, &format!("m{k}"), NOW + k, &mut w.rng)
+            .unwrap();
+    }
+    let b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    let at = NOW + count + 10;
+    w.a.receive(&update.encode(), "t", at, &mut w.rng).unwrap();
+    let resent_to = |c: &Core| {
+        c.messages_with(&bob, NOW)
+            .unwrap()
+            .iter()
+            .map(|m| deliveries_to(c, m.message_id, new_device).len())
+            .sum::<usize>()
+    };
+    assert_eq!(resent_to(&w.a), 50);
+    // Another device flip the same day: nothing more.
+    let again = w.a.store.transaction(|tx| {
+        send::resend_unreceived(tx, &w.a.device, bob, &[new_device], at + 60, &mut w.rng)
+    });
+    assert_eq!(again.unwrap(), 0);
+    assert_eq!(resent_to(&w.a), 50);
+    // The next day, the budget is back.
+    let next = at + 86_400;
+    let later = w.a.store.transaction(|tx| {
+        send::resend_unreceived(tx, &w.a.device, bob, &[new_device], next, &mut w.rng)
+    });
+    assert_eq!(later.unwrap(), 50);
+}
+
 // --- Contacts backup (spec §8).
 
 use backup::{
