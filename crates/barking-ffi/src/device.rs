@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
-use barking_core::core::GifUse;
+use barking_core::core::{GifUse, InviteOutcome};
 use barking_core::gif::GIF_PREVIEW;
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
@@ -70,6 +70,12 @@ pub struct Contact {
     /// The line under the name (spec §11.1): the invitation I sent, with
     /// "Accepted" shown for 7 days only.
     pub invite_line: InviteLine,
+    /// I added this contact myself and my invitation never went (it failed
+    /// or was not sent), and nothing came from them since (ruling R55):
+    /// the conversation says they haven't received it. Never for a contact
+    /// whose invitation I accepted, nor an established one.
+    #[uniffi(default = false)]
+    pub invitation_missing: bool,
 }
 
 /// The contact `c` as the lists show it at `now`.
@@ -86,6 +92,7 @@ pub(crate) fn contact_of(
         verified: c.verified,
         blocked: c.blocked,
         invite_line: invite_line(state, now),
+        invitation_missing: core.invite_outcome(&c.fingerprint)? == InviteOutcome::NotSent,
     })
 }
 
