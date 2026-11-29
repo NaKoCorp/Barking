@@ -112,21 +112,18 @@ impl Core {
             Kind::Ack => self.receive_ack(&packet, now, rng),
             Kind::Message => {
                 let outcome = self.receive_message(&packet, transport, now, rng)?;
-                match outcome {
+                if moves_root(&outcome) {
                     // A list may also remove this device: its root goes.
-                    ReceiveOutcome::Synced {
-                        kind: SyncKind::Devices,
-                        ..
-                    } => {
+                    if matches!(
+                        outcome,
+                        ReceiveOutcome::Synced {
+                            kind: SyncKind::Devices,
+                            ..
+                        }
+                    ) {
                         self.reload_own_devices()?;
-                        self.reload_root()?;
                     }
-                    ReceiveOutcome::Synced {
-                        kind: SyncKind::Admin,
-                        ..
-                    }
-                    | ReceiveOutcome::Removed => self.reload_root()?,
-                    _ => {}
+                    self.reload_root()?;
                 }
                 // A contact added by another of my devices (`SyncContact`), or
                 // a known contact's card updated by its invite (spec §7.7):
@@ -340,6 +337,19 @@ pub(super) struct Rx<'a> {
 /// opened with the rescue keys instead (`rescue::rx_rescue`): no session is
 /// written, nothing is acked.
 #[allow(clippy::too_many_arguments)]
+/// Whether `outcome` may have moved the root (and so the rescue keys
+/// derived from it) to or from this device: a device list or admin sync,
+/// or this device removed. The caller then reloads them (`reload_root`).
+pub(super) fn moves_root(outcome: &ReceiveOutcome) -> bool {
+    matches!(
+        outcome,
+        ReceiveOutcome::Synced {
+            kind: SyncKind::Devices | SyncKind::Admin,
+            ..
+        } | ReceiveOutcome::Removed
+    )
+}
+
 pub(super) fn rx_packet(
     tx: &impl Queries,
     me: Rx<'_>,

@@ -1570,6 +1570,13 @@ pub(super) fn replay_held(
     if let Some(p) = new_prekeys {
         *prekeys = p;
     }
+    // Only the first packets of contacts are held: never my own devices'
+    // syncs, so a replay never moves the root, and the root and rescue keys
+    // kept in memory need no reload here (Minor 1).
+    debug_assert!(
+        !super::receive::moves_root(&outcome),
+        "a replayed packet moved the root: {outcome:?}"
+    );
     Ok(outcome)
 }
 

@@ -16459,3 +16459,22 @@ fn adding_a_rescued_sender_directly_sends_my_card() {
     // The user's own invitation is not refused as too soon.
     assert_eq!(b_new.invite(&alice, at + 30, &mut w.rng).unwrap().len(), 1);
 }
+
+/// Minor 1: the outcomes that may move the root, which the receive path
+/// reloads after and a replay asserts it never returns.
+#[test]
+fn moves_root_names_device_admin_syncs_and_removal() {
+    use super::receive::moves_root;
+    for kind in [SyncKind::Devices, SyncKind::Admin] {
+        assert!(moves_root(&ReceiveOutcome::Synced {
+            kind,
+            contact: None
+        }));
+    }
+    assert!(moves_root(&ReceiveOutcome::Removed));
+    assert!(!moves_root(&ReceiveOutcome::Synced {
+        kind: SyncKind::Sent,
+        contact: None
+    }));
+    assert!(!moves_root(&ReceiveOutcome::Expired));
+}
