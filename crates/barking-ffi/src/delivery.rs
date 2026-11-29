@@ -130,7 +130,7 @@ pub struct MessageDelivery {
     /// timeline; `None` if none ever did. The rescue copy is not in
     /// `devices` nor in `relays`.
     #[uniffi(default = None)]
-    pub rescue_sent_at: Option<i64>,
+    pub rescue_sent_at: Option<u64>,
     /// State of that rescue copy: `Pending` while it waits here,
     /// `OnNetwork` once a node took it, `Received` once answered,
     /// `NotDelivered` once it expired unanswered.
@@ -463,9 +463,7 @@ fn detail_of(
         devices: p.devices,
         relays: p.relays,
         own_copies: p.own_copies,
-        rescue_sent_at: d
-            .rescue_sent_at
-            .map(|t| i64::try_from(t).unwrap_or(i64::MAX)),
+        rescue_sent_at: d.rescue_sent_at,
         rescue_state: d.rescue_state.map(state_of),
         awaiting_acceptance,
     })
@@ -772,6 +770,17 @@ mod tests {
             ..summary
         });
         assert_eq!(none.rescue_sent_at, None);
+    }
+
+    /// M8: the rescue copy's date has one type in both records, the
+    /// bubble's `Delivery` and the sheet's `MessageDelivery` (uniffi
+    /// records are hard to change once shipped).
+    #[test]
+    fn rescue_sent_at_is_u64_in_both_records() {
+        fn dates(d: &Delivery, md: &MessageDelivery) -> [Option<u64>; 2] {
+            [d.rescue_sent_at, md.rescue_sent_at]
+        }
+        let _ = dates;
     }
 
     /// A message whose rescue copy left without an answer has a state of
