@@ -251,7 +251,7 @@ final class MessageSheetModelTests: XCTestCase {
             let on = MessageSheetModel.dayAndTime(until, bundle: l.bundle, locale: l.locale, timeZone: utc)
             let last = try XCTUnwrap(lines(md, size: 1024, code).last)
             XCTAssertEqual(last.phase, .ahead)
-            XCTAssertEqual(last.detail, code == "en" ? "\(prefix)\(on)." : "\(prefix)\(on)", code)
+            XCTAssertEqual(last.detail, "\(prefix)\(on).", code)
         }
         // Past the expiry, the verdict line speaks: no "waits until" a past date.
         let l = try lang("en")

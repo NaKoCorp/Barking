@@ -606,19 +606,19 @@ final class LocalizationTests: XCTestCase {
         }
         let fr = try XCTUnwrap(table("fr"))
         XCTAssertNotNil(fr["It waits on the relays until %@."])
-        XCTAssertEqual(fr["It waits on the relays until %@."] as? String, "Il attend sur les relais jusqu’au %@")
+        XCTAssertEqual(fr["It waits on the relays until %@."] as? String, "Il attend sur les relais jusqu’au %@.")
     }
 
     func testPendingStrings() throws {
         let fr = try XCTUnwrap(table("fr"))
         let expected: [String: String] = [
             "Nothing pending": "Rien en attente", "Select": "Sélectionner", "Done": "OK",
-            "Couldn’t read the list. Your messages are unchanged.": "Impossible de lire la liste. Vos messages n’ont pas changé.",
+            "Couldn’t read the list. Your messages are unchanged.": "Impossible de lire la liste. Tes messages n’ont pas changé.",
             "Select all": "Tout sélectionner", "Cancel all · %lld": "Tout annuler · %lld",
-            "Select messages to delete.": "Sélectionnez des messages à supprimer.",
+            "Select messages to delete.": "Sélectionne des messages à supprimer.",
             "Nothing pending. Everything has gone out.": "Rien en attente. Tout est parti.",
-            "None of your messages are waiting.": "Aucun de vos messages n’attend.",
-            "Only your messages. Sync packets stay.": "Seulement vos messages. Les paquets de synchronisation restent.",
+            "None of your messages are waiting.": "Aucun de tes messages n’attend.",
+            "Only your messages. Sync packets stay.": "Seulement tes messages. Les paquets de synchronisation restent.",
         ]
         for (key, value) in expected { XCTAssertEqual(fr[key] as? String, value, key) }
         for lang in ["en", "fr"] {
@@ -640,8 +640,8 @@ final class LocalizationTests: XCTestCase {
         let cases: [(String, Int, Int, String)] = [
             ("en", 2, 3, "Your messages · 2 messages · 3 packets"),
             ("en", 1, 1, "Your messages · 1 message · 1 packet"),
-            ("fr", 2, 3, "Vos messages · 2 messages · 3 paquets"),
-            ("fr", 1, 1, "Vos messages · 1 message · 1 paquet"),
+            ("fr", 2, 3, "Tes messages · 2 messages · 3 paquets"),
+            ("fr", 1, 1, "Tes messages · 1 message · 1 paquet"),
         ]
         for (lang, messages, packets, expected) in cases {
             let path = try XCTUnwrap(Bundle.main.path(forResource: lang, ofType: "lproj"))
@@ -763,6 +763,7 @@ final class LocalizationTests: XCTestCase {
         "Appearance",
         "Arrived as a rescue copy",
         "At least 12 characters.",
+        "Avatar of %@",
         "Awaiting acceptance",
         "Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back.",
         "Backup is managed from the device that holds your phrase",
@@ -776,6 +777,9 @@ final class LocalizationTests: XCTestCase {
         "Cancel reply",
         "Check three words",
         "Choose a password to continue.",
+        "Choose a photo",
+        "Choose a photo or an emoji. Your linked devices get it, not the contact.",
+        "Choose an emoji",
         "Choose the next admin",
         "Close",
         "Compare it aloud with the person before you accept.",
@@ -956,6 +960,7 @@ final class LocalizationTests: XCTestCase {
         "Recovery phrase",
         "Remove",
         "Remove %@",
+        "Remove the avatar",
         "Remove the verified mark",
         "Removed device",
         "Reply",
@@ -1066,6 +1071,7 @@ final class LocalizationTests: XCTestCase {
         "Your other device",
         "Your other devices",
         "Your other devices will remove this one, then everything on this iPhone will be erased.",
+        "Your other devices · %@",
         "Your reaction · %@",
         "Your reaction · removed",
         "Your recovery phrase",
@@ -1155,10 +1161,38 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The length of a French text for the « short label » rule: a
+    /// placeholder counts for 10 characters, a name or a date, so that rows
+    /// next to each other agree.
+    private func labelLength(_ text: String) -> Int {
+        text.replacing(/%(\d+\$)?(@|lld)/, with: String(repeating: "x", count: 10)).count
+    }
+
+    /// Ruling R50: the French of the whole app says « tu », in every value
+    /// of Localizable.strings and of the .stringsdict (every plural form).
+    func testFrenchSpeaksTutoiementEverywhere() throws {
+        let strings = try XCTUnwrap(table("fr"))
+        let plurals = try XCTUnwrap(table("fr", "Localizable", "stringsdict"))
+        var texts: [String: String] = [:]
+        for case let (key as String, value as String) in strings { texts[key] = value }
+        for case let (key as String, entry as NSDictionary) in plurals {
+            for case let rule as NSDictionary in entry.allValues {
+                for case let (form as String, text as String) in rule where form != "NSStringFormatSpecTypeKey" && form != "NSStringFormatValueTypeKey" {
+                    texts["\(key)#\(form)"] = text
+                }
+            }
+            if let format = entry["NSStringLocalizedFormatKey"] as? String { texts["\(key)#format"] = format }
+        }
+        XCTAssertGreaterThan(texts.count, 500)
+        for (key, text) in texts {
+            XCTAssertNil(text.firstMatch(of: /(?i)\b(vous|votre|vos)\b/), "vouvoiement: \(key) → \(text)")
+        }
+    }
+
     /// The French copy of the touched screens speaks with one voice:
-    /// « tu », no « Demande », « copie de secours » as the only term, French
-    /// typography, and no full stop on a short label. The list of keys is
-    /// explicit (what these screens display), not a prefix.
+    /// « tu », no « Demande » for an invitation, « copie de secours » as the
+    /// only term, French typography, and no full stop on a short label. The
+    /// list of keys is explicit (what these screens display), not a prefix.
     func testTouchedScreensVoice() throws {
         let strings = try XCTUnwrap(table("fr"))
         let plurals = table("fr", "Localizable", "stringsdict")
@@ -1170,21 +1204,22 @@ final class LocalizationTests: XCTestCase {
             for text in texts {
                 checked += 1
                 let at = "\(key) → \(text)"
-                XCTAssertNil(text.firstMatch(of: /(?i)\b(vous|votre|vos|demandes?)\b/), "vouvoiement or « Demande »: \(at)")
+                XCTAssertNil(text.firstMatch(of: /(?i)\b(vous|votre|vos)\b/), "vouvoiement: \(at)")
+                // « Demande » (capital) for an invitation; « la demande » of a
+                // device request and the verb « Demande d’abord » are fine.
+                XCTAssertNil(text.firstMatch(of: /\bDemandes?\b(?! d’abord)/), "« Demande » for an invitation: \(at)")
                 if let m = text.firstMatch(of: imperativeEz), !["chez", "assez"].contains(String(m.output).lowercased()) {
                     XCTFail("vouvoiement (imperative in -ez): \(at)")
                 }
                 XCTAssertFalse(text.contains("!"), "exclamation mark: \(at)")
                 XCTAssertFalse(text.contains("'"), "straight apostrophe, use ’: \(at)")
-                // U+00A0 before « : », U+00A0 or U+202F before « ? » and « ! ».
+                // U+00A0 before « : », U+202F before « ? » and « ! ».
                 XCTAssertNil(text.firstMatch(of: /[^\u{00A0}]:(\s|$)/), "no U+00A0 before « : »: \(at)")
-                XCTAssertNil(text.firstMatch(of: /[^\u{00A0}\u{202F}][?!]/), "no U+202F before « ? »: \(at)")
+                XCTAssertNil(text.firstMatch(of: /[^\u{202F}][?!]/), "no U+202F before « ? »: \(at)")
                 // Full stops: none on a short one-sentence label, one on every longer text.
                 let sentences = text.replacing(/[.?!…]\s+/, with: "\u{0}").split(separator: "\u{0}")
-                if !Self.voiceExceptions.contains(key) {
-                    if sentences.count == 1, text.count < 40 {
-                        XCTAssertFalse(text.hasSuffix("."), "full stop on a short label: \(at)")
-                    }
+                if !Self.voiceExceptions.contains(key), sentences.count == 1, labelLength(text) < 40 {
+                    XCTAssertFalse(text.hasSuffix("."), "full stop on a short label: \(at)")
                 }
                 if sentences.count > 1 {
                     XCTAssertTrue(text.hasSuffix("."), "a text of several sentences ends with a full stop: \(at)")

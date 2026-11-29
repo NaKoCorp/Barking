@@ -21,7 +21,7 @@
 "Cancel" = "Annuler";
 "Card" = "Carte";
 "Chats" = "Discussions";
-"Check the identifier (52 characters) and the address (ip:port)." = "Vérifiez l’identifiant (52 caractères) et l’adresse (ip:port).";
+"Check the identifier (52 characters) and the address (ip:port)." = "Vérifie l’identifiant (52 caractères) et l’adresse (ip:port).";
 "Check three words" = "Vérifie trois mots";
 "Close" = "Fermer";
 "Compare with %@" = "Compare avec %@";
@@ -38,7 +38,6 @@
 "Delete" = "Supprimer";
 "Delete it: your recovery phrase should never be stored in a photo." = "Supprime-la : ta phrase de récupération ne doit jamais rester dans une photo.";
 "Delete this contact" = "Supprimer ce contact";
-"Delete this contact? The history is kept." = "Supprimer ce contact ? L’historique est conservé.";
 "Development" = "Développement";
 "Device name" = "Nom de l’appareil";
 "End-to-end encrypted, post-quantum" = "Chiffré de bout en bout, post-quantique";
@@ -63,7 +62,6 @@
 "Message" = "Message";
 "Messages that get through. Even when the internet doesn't." = "Des messages qui passent. Même quand Internet ne passe plus.";
 "Messages wait and leave as soon as one is." = "Les messages attendent et partent dès qu’il y en a un.";
-"My QR code" = "Mon code QR";
 "My code" = "Mon code";
 "My identity" = "Mon identité";
 "NEW_MESSAGE" = "Nouveau message";
@@ -74,14 +72,14 @@
 "No chats yet" = "Aucune discussion";
 "No phone number" = "Aucun numéro de téléphone";
 "No relay reachable." = "Aucun relais joignable.";
-"No relay yet. Until public relays exist, add one by hand." = "Aucun relais. Tant qu’il n’existe pas de relais publics, ajoutez-en un à la main.";
+"No relay yet. Until public relays exist, add one by hand." = "Aucun relais. Tant qu’il n’existe pas de relais publics, ajoute-en un à la main.";
 "Node" = "Nœud";
 "None" = "Aucun";
 "OK" = "OK";
-"On your other device: Settings, Linked devices, Link a new device. Scan its code." = "Sur votre autre appareil : Réglages, Appareils liés, Lier un nouvel appareil. Scannez son code.";
+"On your other device: Settings, Linked devices, Link a new device. Scan its code." = "Sur ton autre appareil : Réglages, Appareils liés, Lier un nouvel appareil. Scanne son code.";
 "One identity on several devices." = "Une seule identité sur plusieurs appareils.";
 "One of the words is wrong. Check your copy." = "Un des mots est faux. Vérifie ta copie.";
-"Only your first device can link new ones" = "Seul votre premier appareil peut en lier de nouveaux";
+"Only your first device can link new ones" = "Seul ton premier appareil peut en lier de nouveaux";
 "Open the link file" = "Ouvrir le fichier de liaison";
 "Paste a relay link" = "Coller un lien de relais";
 "Paste the 24 words" = "Coller les 24 mots";
@@ -97,7 +95,7 @@
 "Safety code" = "Code de sécurité";
 "Scan" = "Scanner";
 "Scan the new device's code" = "Scanner le code du nouvel appareil";
-"Scan this code with your other device." = "Scannez ce code avec votre autre appareil.";
+"Scan this code with your other device." = "Scanne ce code avec ton autre appareil.";
 "Screenshot taken" = "Capture d’écran prise";
 "Search" = "Rechercher";
 "Send" = "Envoyer";
@@ -105,7 +103,7 @@
 "Settings" = "Réglages";
 "Share my card" = "Partager ma carte";
 "Share my link" = "Partager mon lien";
-"Show your code from your first device" = "Affichez votre code depuis votre premier appareil";
+"Show your code from your first device" = "Affiche ton code depuis ton premier appareil";
 "Something went wrong. Your data is safe." = "Un problème est survenu. Tes données sont intactes.";
 "Start again" = "Recommencer";
 "Status" = "État";
@@ -113,27 +111,26 @@
 "Sync now" = "Synchroniser";
 "System" = "Système";
 "Text" = "Texte";
-"The camera is not available. Ask your contact for their link." = "La caméra n’est pas disponible. Demandez son lien à votre contact.";
+"The camera is not available. Ask your contact for their link." = "La caméra n’est pas disponible. Demande son lien à ton contact.";
 "The numbers match" = "Les chiffres sont identiques";
 "The same code shows on all your linked devices: verifying here is enough." = "Le même code s’affiche sur tous tes appareils liés : vérifier ici suffit.";
 "These 24 words do not match an identity." = "Ces 24 mots ne correspondent à aucune identité.";
-"These codes do not belong together. Start again." = "Ces codes ne vont pas ensemble. Recommencez.";
+"These codes do not belong together. Start again." = "Ces codes ne vont pas ensemble. Recommence.";
 "They don't match" = "Ils ne correspondent pas";
 "This device is not waiting for a link." = "Cet appareil n’attend pas de liaison.";
 "This device's name" = "Nom de cet appareil";
 "This is not a Barking card" = "Ce n’est pas une carte Barking";
 "This is not a Barking link file." = "Ce n’est pas un fichier de liaison Barking.";
-"This is your own card" = "C’est votre propre carte";
-"This offer has expired. Start again." = "Cette offre a expiré. Recommencez.";
-"This offer was already used. Start again." = "Cette offre a déjà servi. Recommencez.";
+"This is your own card" = "C’est ta propre carte";
+"This offer has expired. Start again." = "Cette offre a expiré. Recommence.";
+"This offer was already used. Start again." = "Cette offre a déjà servi. Recommence.";
 "This relay could not be added." = "Ce relais n’a pas pu être ajouté.";
 "Transfer encrypted history" = "Transférer l’historique chiffré";
 "Valid for 10 minutes and usable once." = "Valable 10 minutes, utilisable une seule fois.";
-"Valid for 10 minutes and usable once. Hand the file to the new device over a channel you control." = "Valable 10 minutes, utilisable une seule fois. Transmettez le fichier au nouvel appareil par un canal que vous contrôlez.";
-"Waiting for your other device" = "En attente de votre autre appareil";
+"Valid for 10 minutes and usable once. Hand the file to the new device over a channel you control." = "Valable 10 minutes, utilisable une seule fois. Transmets le fichier au nouvel appareil par un canal que tu contrôles.";
+"Waiting for your other device" = "En attente de ton autre appareil";
 "Word %lld" = "Mot %lld";
 "Write it down offline." = "Note-la hors ligne";
-"Write your phrase down now: it cannot be shown again" = "Notez votre phrase : elle ne pourra plus être affichée";
 "Your name travels in your contact card. No phone number, no email." = "Ton nom voyage dans ta carte de contact. Ni numéro ni e-mail.";
 "Your recovery phrase" = "Ta phrase de récupération";
 "added %@" = "ajouté %@";
@@ -153,7 +150,7 @@
 "verified" = "vérifié";
 "welcome" = "bienvenue";
 "✓ verified · safety code matched" = "✓ vérifié · code identique";
-"Barking could not open your data" = "Barking n’a pas pu ouvrir vos données";
+"Barking could not open your data" = "Barking n’a pas pu ouvrir tes données";
 "Your data is safe. Unlock the phone and try again." = "Tes données sont intactes. Déverrouille le téléphone et réessaie.";
 "Try again" = "Réessayer";
 "Not sent. Try again in a moment." = "Non envoyé. Réessaie dans un instant.";
@@ -187,10 +184,10 @@
 "The admin key is on its way to your other device." = "La clé d’administration est en route vers ton autre appareil.";
 "Only your admin device can link new ones" = "Seul ton appareil administrateur peut en lier de nouveaux";
 "This device was removed from your account" = "Cet appareil a été retiré de ton compte";
-"It can still read, but no longer send. Reset it, then link it again from your administrator device." = "Il peut encore lire, mais plus envoyer. Réinitialisez-le, puis liez-le à nouveau depuis votre appareil administrateur.";
+"It can still read, but no longer send. Reset it, then link it again from your administrator device." = "Il peut encore lire, mais plus envoyer. Réinitialise-le, puis lie-le à nouveau depuis ton appareil administrateur.";
 "Reset this device" = "Réinitialiser cet appareil";
 "Its chats and history will be erased." = "Ses discussions et son historique seront effacés.";
-"Confirm it is you" = "Confirmez que c’est vous";
+"Confirm it is you" = "Confirme que c’est toi";
 "Remove" = "Retirer";
 "Remove %@" = "Retirer %@";
 "%@ will no longer receive or send your messages." = "%@ ne recevra plus et n’enverra plus tes messages.";
@@ -206,11 +203,11 @@
 "%@ receives the admin key, then removes this device. Everything on this iPhone will then be erased." = "%@ reçoit la clé d’administration, puis retire cet appareil. Tout ce qui est sur cet iPhone sera ensuite effacé.";
 "Handing over to %@…" = "Transmission à %@…";
 "The handover to %@ did not finish. Nothing was erased: this device is still your admin." = "La transmission à %@ n’a pas abouti. Rien n’a été effacé : cet appareil reste ton administrateur.";
-"Sending the request to your other devices…" = "Envoi de l’invitation à tes autres appareils…";
-"The request has not left this iPhone yet. Nothing was erased: try again." = "L’invitation n’a pas encore quitté cet iPhone. Rien n’a été effacé : réessaie.";
+"Sending the request to your other devices…" = "Envoi de la demande à tes autres appareils…";
+"The request has not left this iPhone yet. Nothing was erased: try again." = "La demande n’a pas encore quitté cet iPhone. Rien n’a été effacé : réessaie.";
 "Barking could not erase everything. Try again." = "Barking n’a pas pu tout effacer. Réessaie.";
 "Barking could not finish erasing. Try again." = "Barking n’a pas pu terminer l’effacement. Réessaie.";
-"This iPhone can no longer read your data, for example after restoring a backup from another iPhone." = "Cet iPhone ne peut plus lire vos données, par exemple après la restauration d’une sauvegarde d’un autre iPhone.";
+"This iPhone can no longer read your data, for example after restoring a backup from another iPhone." = "Cet iPhone ne peut plus lire tes données, par exemple après la restauration d’une sauvegarde d’un autre iPhone.";
 "The unreadable data on this iPhone will be erased." = "Les données illisibles de cet iPhone seront effacées.";
 "Erase and continue" = "Effacer et continuer";
 "Security" = "Sécurité";
@@ -234,7 +231,7 @@
 "Internet relay · %@" = "Relais internet · %@";
 "%@'s phone" = "Téléphone de %@";
 "Your other devices" = "Tes autres appareils";
-"Your other devices · %@" = "Vos autres appareils · %@";
+"Your other devices · %@" = "Tes autres appareils · %@";
 "wrote and encrypted" = "écrit et chiffré";
 "wrote and encrypted · %@" = "écrit et chiffré · %@";
 "deposited · %@" = "déposé · %@";
@@ -278,7 +275,7 @@
 "Kept 30 days on this iPhone, never sent." = "Gardés 30 jours sur cet iPhone, jamais envoyés.";
 "Wrapped by a key that never leaves this iPhone's chip." = "Enveloppée par une clé qui ne quitte jamais la puce de cet iPhone.";
 "Kept in the keychain, without the Secure Enclave." = "Gardée dans le trousseau, sans le Secure Enclave.";
-"Your contacts and messages are kept here, encrypted with SQLCipher." = "Vos contacts et vos messages sont gardés ici, chiffrés avec SQLCipher.";
+"Your contacts and messages are kept here, encrypted with SQLCipher." = "Tes contacts et tes messages sont gardés ici, chiffrés avec SQLCipher.";
 "Tap to show the whole text" = "Touchez pour afficher tout le texte";
 
 /* Buttons: VoiceOver value while the action runs. */
@@ -306,9 +303,9 @@
 "Saved" = "Enregistré";
 "Not saved. Try again." = "Non enregistré. Réessaie.";
 "Show larger" = "Afficher en grand";
-"My QR code. A contact scans it to add you." = "Mon code QR. Un contact le scanne pour vous ajouter.";
-"After adding, compare the safety code with %@ to be sure it is them." = "Après l’ajout, comparez le code de sécurité avec %@ pour vérifier que c’est bien cette personne.";
-"The camera is not available. Linking needs it to scan your other device's code." = "La caméra n’est pas disponible. Elle est nécessaire pour scanner le code de votre autre appareil.";
+"My QR code. A contact scans it to add you." = "Mon code QR. Un contact le scanne pour t’ajouter.";
+"After adding, compare the safety code with %@ to be sure it is them." = "Après l’ajout, compare le code de sécurité avec %@ pour vérifier que c’est bien cette personne.";
+"The camera is not available. Linking needs it to scan your other device's code." = "La caméra n’est pas disponible. Elle est nécessaire pour scanner le code de ton autre appareil.";
 "Address" = "Adresse";
 "Choose a password to continue." = "Choisis un mot de passe pour continuer";
 
@@ -324,11 +321,11 @@
 "Pick one word per row." = "Choisis un mot par ligne";
 "See the 24 words again" = "Revoir les 24 mots";
 "Recover (%lld/24)" = "Restaurer (%lld/24)";
-"Word %lld is not in the word list." = "Le mot %lld n’est pas dans la liste";
+"Word %lld is not in the word list." = "Le mot %lld n’est pas dans la liste.";
 "Not in the word list" = "Pas dans la liste";
 "Check now" = "Vérifier";
 "Opens the 3-word check." = "Ouvre la vérification des 3 mots.";
-"Check three words while you still have your copy." = "Vérifiez trois mots tant que vous avez votre copie.";
+"Check three words while you still have your copy." = "Vérifie trois mots tant que tu as ta copie.";
 "Opens the safety code." = "Ouvre le code de sécurité";
 "Unreachable · nothing is lost" = "Injoignable · rien n’est perdu";
 "Checking…" = "Vérification…";
@@ -404,7 +401,7 @@
 "Could see: a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it." = "A pu voir : un paquet scellé de %@ pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.";
 "Could see: a sealed packet for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it." = "A pu voir : un paquet scellé pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.";
 "Received on all their devices" = "Reçu sur tous ses appareils";
-"It waits on the relays until %@." = "Il attend sur les relais jusqu’au %@";
+"It waits on the relays until %@." = "Il attend sur les relais jusqu’au %@.";
 "Expired on %@ before a relay accepted it. It never left this iPhone." = "Expiré le %@ avant qu’un relais l’accepte. Il n’a jamais quitté cet iPhone.";
 "Expired at %@. Checking with the relays at the next sync." = "Expiré à %@. Vérification auprès des relais à la prochaine synchro.";
 "Expired at %@. Couldn’t be confirmed with the relays." = "Expiré à %@. Les relais n’ont pas pu le confirmer.";
@@ -433,30 +430,30 @@
 "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone." = "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours est partie le %2$@ : %1$@ pourra la lire même sur un nouveau téléphone.";
 
 /* Lot M §6.5, §7.3: Deliveries (the group titles are in the stringsdict) */
-"Couldn’t read the list. Your messages are unchanged." = "Impossible de lire la liste. Vos messages n’ont pas changé.";
+"Couldn’t read the list. Your messages are unchanged." = "Impossible de lire la liste. Tes messages n’ont pas changé.";
 "Reads the list again." = "Relit la liste.";
 
 /* Lot M §6.6, §7.3, §7.4: Pending (the plurals are in the stringsdict) */
 "Select" = "Sélectionner";
 "Done" = "OK";
 "Nothing pending" = "Rien en attente";
-"None of your messages are waiting." = "Aucun de vos messages n’attend.";
+"None of your messages are waiting." = "Aucun de tes messages n’attend.";
 "%lld h" = "%lld h";
 "%lld min" = "%lld min";
 "%@ ago" = "il y a %@";
 "expires in %@" = "expire dans %@";
 "Receipts for %@ · %lld" = "Accusés de réception pour %@ · %lld";
 "Receipts · %lld" = "Accusés de réception · %lld";
-"Copies of your messages for your other devices · %lld" = "Copies de vos messages pour vos autres appareils · %lld";
-"Updates for your other devices · %lld" = "Mises à jour pour vos autres appareils · %lld";
-"Your card, for your contacts · %lld" = "Votre carte, pour vos contacts · %lld";
+"Copies of your messages for your other devices · %lld" = "Copies de tes messages pour tes autres appareils · %lld";
+"Updates for your other devices · %lld" = "Mises à jour pour tes autres appareils · %lld";
+"Your card, for your contacts · %lld" = "Ta carte, pour tes contacts · %lld";
 "Reactions · %lld" = "Réactions · %lld";
 "Erased message · %lld" = "Message effacé · %lld";
-"Receipts tell your contacts their messages arrived. Copies and updates keep your other devices in step; copies hold your messages, encrypted. Barking sends them on its own, and they can’t be deleted here." = "Les accusés disent à vos contacts que leurs messages sont arrivés. Les copies et les mises à jour gardent vos autres appareils à jour ; les copies contiennent vos messages, chiffrés. Barking les envoie seul, ils ne se suppriment pas d’ici.";
+"Receipts tell your contacts their messages arrived. Copies and updates keep your other devices in step; copies hold your messages, encrypted. Barking sends them on its own, and they can’t be deleted here." = "Les accusés disent à tes contacts que leurs messages sont arrivés. Les copies et les mises à jour gardent tes autres appareils à jour ; les copies contiennent tes messages, chiffrés. Barking les envoie seul, ils ne se suppriment pas d’ici.";
 "Cancel all · %lld" = "Tout annuler · %lld";
-"Only your messages. Sync packets stay." = "Seulement vos messages. Les paquets de synchronisation restent.";
+"Only your messages. Sync packets stay." = "Seulement tes messages. Les paquets de synchronisation restent.";
 "Select all" = "Tout sélectionner";
-"Select messages to delete." = "Sélectionnez des messages à supprimer.";
+"Select messages to delete." = "Sélectionne des messages à supprimer.";
 "Nothing pending. Everything has gone out." = "Rien en attente. Tout est parti.";
 
 /* Verify after adding, and the unverified warning in a conversation. */
@@ -502,16 +499,16 @@
 "until %@" = "jusqu’au %@";
 "Unavailable" = "Indisponible";
 "Add this relay?" = "Ajouter ce relais ?";
-"Barking will use %@ to send and receive your sealed messages.\n%@…" = "Barking utilisera %@ pour envoyer et recevoir vos messages scellés.\n%@…";
+"Barking will use %@ to send and receive your sealed messages.\n%@…" = "Barking utilisera %@ pour envoyer et recevoir tes messages scellés.\n%@…";
 "Share this relay" = "Partager ce relais";
 "Show its QR code" = "Afficher son code QR";
 "Relay QR code. Another phone scans it to add this relay." = "Code QR du relais. Un autre téléphone le scanne pour ajouter ce relais.";
 "Scan a relay QR code" = "Scanner le code QR d’un relais";
-"The camera is not available. Paste the relay link instead." = "La caméra n’est pas disponible. Collez plutôt le lien du relais.";
+"The camera is not available. Paste the relay link instead." = "La caméra n’est pas disponible. Colle plutôt le lien du relais.";
 "This is not a Barking relay code" = "Ce n’est pas un code de relais Barking";
 "Hide this reminder" = "Masquer ce rappel";
 "Hide this reminder?" = "Masquer ce rappel ?";
-"Your phrase will be erased from this iPhone and can never be shown again. Without a written copy, losing this phone means losing your identity." = "Votre phrase sera effacée de cet iPhone et ne pourra plus jamais être affichée. Sans copie écrite, perdre ce téléphone, c’est perdre votre identité.";
+"Your phrase will be erased from this iPhone and can never be shown again. Without a written copy, losing this phone means losing your identity." = "Ta phrase sera effacée de cet iPhone et ne pourra plus jamais être affichée. Sans copie écrite, perdre ce téléphone, c’est perdre ton identité.";
 "Block this contact" = "Bloquer ce contact";
 "Their messages stop reaching you. They are not told." = "Ses messages ne te parviennent plus. Cette personne n’est pas prévenue.";
 "Block %@?" = "Bloquer %@ ?";
@@ -523,7 +520,7 @@
 "No blocked contacts" = "Aucun contact bloqué";
 "Unblock" = "Débloquer";
 "Unblock %@" = "Débloquer %@";
-"You blocked this person. Unblock them in Settings › Blocked contacts first." = "Vous avez bloqué cette personne. Débloquez-la d’abord dans Réglages › Contacts bloqués.";
+"You blocked this person. Unblock them in Settings › Blocked contacts first." = "Tu as bloqué cette personne. Débloque-la d’abord dans Réglages › Contacts bloqués.";
 
 /* Reply and reactions (spec §5.6) */
 "Reply" = "Répondre";
@@ -574,9 +571,9 @@
 "avoided until %@" = "évité jusqu’à %@";
 "avoided until %@ (date)" = "évité jusqu’au %@";
 "This iPhone hasn't exchanged enough with this relay to judge it yet." = "Cet iPhone n’a pas encore assez échangé avec ce relais pour le juger.";
-"This relay has been answering your iPhone well lately." = "Ce relais répond bien à votre iPhone ces derniers temps.";
-"This relay doesn't always answer. Your messages stay safe: they're also kept elsewhere." = "Ce relais ne répond pas toujours. Vos messages restent en sécurité : ils sont aussi gardés ailleurs.";
-"This relay has often failed. Barking uses it less and hands your messages to others." = "Ce relais a souvent échoué. Barking s’en sert moins et confie vos messages à d’autres.";
+"This relay has been answering your iPhone well lately." = "Ce relais répond bien à ton iPhone ces derniers temps.";
+"This relay doesn't always answer. Your messages stay safe: they're also kept elsewhere." = "Ce relais ne répond pas toujours. Tes messages restent en sécurité : ils sont aussi gardés ailleurs.";
+"This relay has often failed. Barking uses it less and hands your messages to others." = "Ce relais a souvent échoué. Barking s’en sert moins et confie tes messages à d’autres.";
 "A message left with this relay disappeared. Barking avoids it for now and will try again later." = "Un message confié à ce relais a disparu. Barking l’évite pour l’instant et réessaiera plus tard.";
 "This relay stopped answering. Barking avoids it for now and will try again later." = "Ce relais ne répondait plus. Barking l’évite pour l’instant et réessaiera plus tard.";
 "fast" = "rapide";
@@ -599,13 +596,13 @@
 "Can't be checked · this node doesn't share its origin" = "Non vérifiable · ce nœud ne communique pas son origine";
 "Can't be checked · address missing from the base" = "Non vérifiable · adresse absente de la base";
 "Can't be checked · no address to compare" = "Non vérifiable · aucune adresse à comparer";
-"Address databases are sometimes behind. If the gap stays, you can block this node." = "Les bases d’adresses ont parfois du retard. Si l’écart persiste, vous pouvez bloquer ce nœud.";
+"Address databases are sometimes behind. If the gap stays, you can block this node." = "Les bases d’adresses ont parfois du retard. Si l’écart persiste, tu peux bloquer ce nœud.";
 "never" = "jamais";
 "less than an hour ago" = "il y a moins d’une heure";
 "%lld h ago" = "il y a %lld h";
 "yesterday" = "hier";
 "%lld subscriptions" = "%lld abonnements";
-"The %lld nodes that came with Barking and that you removed come back to the list. Blocked nodes stay blocked." = "Les %lld nœuds fournis avec Barking que vous avez retirés reviennent dans la liste. Les nœuds bloqués restent bloqués.";
+"The %lld nodes that came with Barking and that you removed come back to the list. Blocked nodes stay blocked." = "Les %lld nœuds fournis avec Barking que tu as retirés reviennent dans la liste. Les nœuds bloqués restent bloqués.";
 "wakes" = "réveils";
 "origin unknown" = "origine inconnue";
 "reliability %@" = "fiabilité %@";
@@ -617,21 +614,21 @@
 "Restore the default nodes?" = "Rétablir les nœuds par défaut ?";
 "Restore" = "Rétablir";
 "The default nodes could not be restored." = "Les nœuds par défaut n’ont pas pu être rétablis.";
-"Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves." = "Les relais gardent vos messages scellés le temps que vos contacts les récupèrent. Touchez un relais pour voir qui l’héberge et comment il se comporte.";
+"Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves." = "Les relais gardent tes messages scellés le temps que tes contacts les récupèrent. Touche un relais pour voir qui l’héberge et comment il se comporte.";
 "No other node known yet." = "Aucun autre nœud connu pour l’instant.";
 "No relay in use yet." = "Aucun relais utilisé pour l’instant.";
 
 /* Node transparency: the node's detail, its explanations and the blocked nodes (spec §7.2 to §7.4). */
 "not shared · node version older than 0.5" = "non communiqué · version du nœud antérieure à 0.5";
-"not asked yet · pull down to ask the node" = "pas encore demandé · tirez vers le bas pour interroger le nœud";
+"not asked yet · pull down to ask the node" = "pas encore demandé · tire vers le bas pour interroger le nœud";
 "online for less than an hour" = "en ligne depuis moins d’une heure";
 "online for %lld h" = "en ligne depuis %lld h";
 "online for %lld d" = "en ligne depuis %lld j";
 "protocol %lld" = "protocole %lld";
-"Barking stops talking to it at once. What it keeps for you will only be picked up through the other copies. The wake-ups set on it stop." = "Barking cesse immédiatement de lui parler. Ce qu’il garde pour vous ne sera récupéré que via les autres copies. Les réveils posés chez lui s’arrêtent.";
-"No usable node would be left: your messages could no longer leave this iPhone." = "Aucun nœud utilisable ne resterait : vos messages ne pourraient plus quitter cet iPhone.";
-"Only 1 usable node would be left: your messages would be kept in fewer places than usual." = "Il ne resterait qu’1 nœud utilisable : vos messages seraient gardés en moins d’endroits que d’habitude.";
-"Only %lld usable nodes would be left: your messages would be kept in fewer places than usual." = "Il ne resterait que %lld nœuds utilisables : vos messages seraient gardés en moins d’endroits que d’habitude.";
+"Barking stops talking to it at once. What it keeps for you will only be picked up through the other copies. The wake-ups set on it stop." = "Barking cesse immédiatement de lui parler. Ce qu’il garde pour toi ne sera récupéré que via les autres copies. Les réveils posés chez lui s’arrêtent.";
+"No usable node would be left: your messages could no longer leave this iPhone." = "Aucun nœud utilisable ne resterait : tes messages ne pourraient plus quitter cet iPhone.";
+"Only 1 usable node would be left: your messages would be kept in fewer places than usual." = "Il ne resterait qu’1 nœud utilisable : tes messages seraient gardés en moins d’endroits que d’habitude.";
+"Only %lld usable nodes would be left: your messages would be kept in fewer places than usual." = "Il ne resterait que %lld nœuds utilisables : tes messages seraient gardés en moins d’endroits que d’habitude.";
 "It no longer comes back at launch. “Restore the default nodes” brings it back." = "Il ne revient plus au lancement. « Rétablir les nœuds par défaut » le fait revenir.";
 "Its address is forgotten. If the network finds it again, it comes back as an ordinary node." = "Son adresse est oubliée. Si le réseau le retrouve, il revient comme un nœud ordinaire.";
 "How Barking judges a relay" = "Comment Barking juge un relais";
@@ -641,15 +638,15 @@
 "Subscriptions" = "Abonnements";
 "Push relay" = "Relais push";
 "My subscriptions" = "Mes abonnements";
-"Each time your iPhone leaves or picks up a message, it notes whether the relay answered and whether it kept what it was given. This judgement is made by your iPhone alone: it is sent to no one, and another phone may see the same relay differently." = "Chaque fois que votre iPhone dépose ou récupère un message, il note si le relais a répondu et s’il a bien gardé ce qu’on lui a confié. Ce jugement est fait par votre iPhone seul : il n’est envoyé à personne, et un autre téléphone peut voir le même relais autrement.";
-"A relay that fails loses your iPhone's trust, then slowly wins it back over time. Your messages are always left with several relays at once: one unreliable relay is not enough to lose one." = "Un relais qui échoue perd la confiance de votre iPhone, puis la regagne doucement avec le temps. Vos messages sont toujours confiés à plusieurs relais à la fois : un relais peu fiable ne suffit pas à en perdre un.";
-"The time this relay takes to answer your iPhone. The lower it is, the faster your messages leave." = "Le temps que met ce relais à répondre à votre iPhone. Plus c’est bas, plus vos messages partent vite.";
-"The host and the country are announced by the relay itself. Your iPhone compares them with its own list of addresses, without asking anyone." = "L’hébergeur et le pays sont annoncés par le relais lui-même. Votre iPhone les compare avec sa propre liste d’adresses, sans rien demander à personne.";
+"Each time your iPhone leaves or picks up a message, it notes whether the relay answered and whether it kept what it was given. This judgement is made by your iPhone alone: it is sent to no one, and another phone may see the same relay differently." = "Chaque fois que ton iPhone dépose ou récupère un message, il note si le relais a répondu et s’il a bien gardé ce qu’on lui a confié. Ce jugement est fait par ton iPhone seul : il n’est envoyé à personne, et un autre téléphone peut voir le même relais autrement.";
+"A relay that fails loses your iPhone's trust, then slowly wins it back over time. Your messages are always left with several relays at once: one unreliable relay is not enough to lose one." = "Un relais qui échoue perd la confiance de ton iPhone, puis la regagne doucement avec le temps. Tes messages sont toujours confiés à plusieurs relais à la fois : un relais peu fiable ne suffit pas à en perdre un.";
+"The time this relay takes to answer your iPhone. The lower it is, the faster your messages leave." = "Le temps que met ce relais à répondre à ton iPhone. Plus c’est bas, plus tes messages partent vite.";
+"The host and the country are announced by the relay itself. Your iPhone compares them with its own list of addresses, without asking anyone." = "L’hébergeur et le pays sont annoncés par le relais lui-même. Ton iPhone les compare avec sa propre liste d’adresses, sans rien demander à personne.";
 "The room this relay still has to keep messages. When it is full, Barking uses others." = "La place que ce relais a encore pour garder des messages. Quand il est plein, Barking en utilise d’autres.";
 "How many phones this relay can still alert when a message arrives." = "Combien de téléphones ce relais peut encore prévenir quand un message arrive.";
-"The service that rings your iPhone when a message is waiting for you. “Reached” means this relay manages to alert it." = "Le service qui fait sonner votre iPhone quand un message vous attend. « Joint » veut dire que ce relais arrive à le prévenir.";
+"The service that rings your iPhone when a message is waiting for you. “Reached” means this relay manages to alert it." = "Le service qui fait sonner ton iPhone quand un message t’attend. « Joint » veut dire que ce relais arrive à le prévenir.";
 "This relay checks that service by itself every few minutes and has not been able to tell yet." = "Ce relais vérifie lui-même ce service toutes les quelques minutes et n’a pas encore pu le dire.";
-"This relay will alert you as soon as a message reaches you there." = "Ce relais vous préviendra dès qu’un message vous arrive chez lui.";
+"This relay will alert you as soon as a message reaches you there." = "Ce relais te préviendra dès qu’un message t’arrive chez lui.";
 "This node is no longer in the list." = "Ce nœud n’est plus dans la liste.";
 "Block this node?" = "Bloquer ce nœud ?";
 "Remove this node?" = "Retirer ce nœud ?";
@@ -678,7 +675,7 @@
 "Node blocked" = "Nœud bloqué";
 "Explains this" = "Explique cette information";
 "blocked on %@" = "bloqué le %@";
-"Barking no longer contacts a blocked node. Unblocking it doesn't bring it back: it returns only if the network finds it again or you add it by hand." = "Barking ne contacte plus un nœud bloqué. Le débloquer ne le fait pas revenir : il ne revient que si le réseau le retrouve ou si vous l’ajoutez à la main.";
+"Barking no longer contacts a blocked node. Unblocking it doesn't bring it back: it returns only if the network finds it again or you add it by hand." = "Barking ne contacte plus un nœud bloqué. Le débloquer ne le fait pas revenir : il ne revient que si le réseau le retrouve ou si tu l’ajoutes à la main.";
 "No blocked node." = "Aucun nœud bloqué.";
 "Couldn't load the list. Try again." = "Impossible de charger la liste. Réessaie.";
 "Reads the list again" = "Relit la liste";
@@ -687,7 +684,7 @@
 "Loading the relays…" = "Chargement des relais…";
 "Loading the list…" = "Chargement de la liste…";
 "Sync in progress, try again in a moment" = "Synchronisation en cours, réessaie dans un instant";
-"Barking could not count the usable nodes that would be left: your messages may be kept in fewer places than usual." = "Barking n’a pas pu compter les nœuds utilisables qui resteraient : vos messages pourraient être gardés en moins d’endroits que d’habitude.";
+"Barking could not count the usable nodes that would be left: your messages may be kept in fewer places than usual." = "Barking n’a pas pu compter les nœuds utilisables qui resteraient : tes messages pourraient être gardés en moins d’endroits que d’habitude.";
 
 /* Settings › Licences (node transparency spec §6.3). */
 "Licenses" = "Licences";
@@ -826,7 +823,7 @@
 "GIF: %@" = "GIF : %@";
 "Play" = "Lire";
 "Plays the GIF." = "Lit le GIF.";
-"Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with." = "Votre adresse IP, vos recherches de GIF et les GIF que vous affichez. Il peut deviner avec qui vous échangez des GIF.";
+"Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with." = "Ton adresse IP, tes recherches de GIF et les GIF que tu affiches. Il peut deviner avec qui tu échanges des GIF.";
 "Looking for your backup on the nodes…" = "Recherche de ta sauvegarde sur les nœuds…";
 "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code." = "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.";
 "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost." = "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.";
