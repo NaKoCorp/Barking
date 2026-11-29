@@ -572,7 +572,6 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertNil(m.reaction)
     }
 
-    /// §6.4 "Erreur de lecture": a warning, the message unchanged.
     // MARK: Rescue (spec invitations/rescue §10)
 
     /// 2026-11-27 14:02:00 UTC: 48 h and more after `t0`'s deposit would be
@@ -624,6 +623,21 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertNil(rescue.at)
         XCTAssertNil(rescue.detail, "no node saw it yet")
         XCTAssertNil(MessageSheetModel.rescueVerdict(rescued(rescueState: .pending), contactName: "Alice"))
+    }
+
+    /// A rescue time without a rescue packet row (pruned, or known only
+    /// from another device): the copy left, so it reads as dropped off.
+    func testRescueTimeWithoutStateReadsAsLeft() throws {
+        let md = rescued(rescueState: nil)
+        let rescue = try XCTUnwrap(try lines(md).first { $0.id == "rescue" })
+        XCTAssertEqual(rescue.phase, .done)
+        XCTAssertEqual(rescue.at, Date(timeIntervalSince1970: TimeInterval(rescueAt)))
+        XCTAssertTrue(rescue.privacy)
+        XCTAssertNotNil(rescue.detail)
+        let fr = try lang("fr")
+        XCTAssertEqual(MessageSheetModel.rescueVerdict(md, contactName: "Alice", bundle: fr.bundle, locale: fr.locale,
+                                                       timeZone: utc),
+                       "Aucun appareil de Alice n’a confirmé la réception. Une copie de secours est partie le 27 nov. à 14:02\u{00A0}: Alice pourra la lire même sur un nouveau téléphone.")
     }
 
     /// Answered after the rescue: the step stays as history, no verdict.
@@ -680,6 +694,7 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertEqual(m.lines.last?.title, "Not delivered")
     }
 
+    /// §6.4 "Erreur de lecture": a warning, the message unchanged.
     func testReadErrorSaysDetailsUnavailable() async throws {
         let d = FakeDevice()
         let m = make(d)

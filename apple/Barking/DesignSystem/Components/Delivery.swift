@@ -500,7 +500,7 @@ private enum Sample {
     static let rescued: [DeliveryTimeline.Step] = [
         steps[0], steps[1],
         .init(id: "rescue", glyph: .rescued, title: Text(verbatim: "Rescue copy dropped off"), at: time + 48 * 3_600,
-              detail: Text(verbatim: "Could see: a sealed packet, like an invitation, for a mailbox that changes every day."),
+              detail: Text(verbatim: "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off."),
               phase: .done, privacy: true),
         .init(id: "received", glyph: .received, title: Text(verbatim: "Received"), at: nil, detail: nil, phase: .ahead),
     ]

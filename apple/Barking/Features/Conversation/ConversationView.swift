@@ -555,7 +555,8 @@ struct ConversationView: View {
         let base: String
         if item.outgoing {
             if let d = item.delivery {
-                base = d.state.spoken(d, bundle: bundle, locale: locale)
+                let rescueSentAt = d.rescueSentAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                base = d.state.spoken(d, rescueSentAt: rescueSentAt, bundle: bundle, locale: locale)
             } else {
                 base = BubbleMeta.sentElsewhere(bundle: bundle, locale: locale)
             }

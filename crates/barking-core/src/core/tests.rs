@@ -4347,6 +4347,7 @@ fn summary_counts_devices_per_state() {
         devices_tried: 0,
         devices_pending: 1,
         awaiting_verdict: false,
+        rescue_sent_at: None,
     };
     let rows = b.messages_with_delivery(&alice, NOW + 5).unwrap();
     let (m, summary) = rows.iter().find(|(m, _)| m.id == row).unwrap();
@@ -16162,6 +16163,36 @@ fn message_delivery_shows_the_rescue_apart_from_devices() {
     assert_eq!(after.deliveries, before.deliveries);
     assert_eq!(after.relays, before.relays);
     assert_eq!(after.own_copies, before.own_copies);
+}
+
+/// Every delivery summary of a rescued message carries when its rescue copy
+/// left, so a bubble can say it (the list, a delivery change, the sheet).
+#[test]
+fn delivery_summaries_carry_the_rescue_time() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let row = row_of(&p.a, &bob, "lost");
+    let summary_of = |c: &mut Core, now| {
+        c.messages_with_delivery(&bob, now)
+            .unwrap()
+            .into_iter()
+            .find(|(m, _)| m.id == row)
+            .and_then(|(_, s)| s)
+            .unwrap()
+    };
+    assert_eq!(summary_of(&mut p.a, NOW + 10).rescue_sent_at, None);
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let listed = summary_of(&mut p.a, at);
+    assert_eq!(listed.state, MessageStatus::Rescued);
+    assert_eq!(listed.rescue_sent_at, Some(at));
+    assert_eq!(
+        p.a.deliveries_of(&[row], at).unwrap(),
+        vec![(row, Some(listed))]
+    );
+    let detail = p.a.message_delivery(row, at).unwrap().unwrap();
+    assert_eq!(detail.summary.rescue_sent_at, Some(at));
 }
 
 /// A rescued message has its own count and page: neither "on the network"

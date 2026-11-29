@@ -452,6 +452,10 @@ pub struct DeliverySummary {
     /// (past the nodes' ack grace, or a migrated delivery without a queue
     /// row): the relays can no longer confirm it.
     pub awaiting_verdict: bool,
+    /// When a rescue copy last carried the message (`messages.rescue_sent_at`),
+    /// so a bubble can say when it left; `None` if none ever did, and for a
+    /// reaction's send.
+    pub rescue_sent_at: Option<u64>,
 }
 
 /// One delivery of a sent message (`Queries::message_delivery`).
@@ -2960,7 +2964,8 @@ pub trait Queries {
                 |r| summary_agg(r, 0),
             )
             .map_err(map_err)?;
-        let Some(summary) = summary_from_agg(state, agg) else {
+        // A reaction's send: rescue copies never carry reactions.
+        let Some(summary) = summary_from_agg(state, agg, None) else {
             return Ok(None);
         };
         let (deliveries, relays, own_copies) = deliveries_and_relays(self.conn(), tie)?;
@@ -3340,6 +3345,9 @@ const SUMMARY_AGG_SQL: &str = "count(d.packet_id), coalesce(sum(d.status = 3), 0
      coalesce(sum(d.status = 0 AND o.deposit_tried_at IS NOT NULL), 0), \
      coalesce(sum(d.status = 1 AND o.packet_id IS NOT NULL), 0)";
 
+/// Number of columns in `SUMMARY_AGG_SQL`.
+const SUMMARY_AGG_COLUMNS: usize = 10;
+
 /// The values of `SUMMARY_AGG_SQL`, in its order.
 type SummaryAgg = (
     i64,
@@ -3372,8 +3380,12 @@ fn summary_agg(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<SummaryAgg>
 
 /// The summary of a send in `state` from its aggregate; `None` without
 /// any delivery to the contact. The latest expiry counts only once the
-/// send is `NotDelivered`.
-fn summary_from_agg(state: MessageStatus, agg: SummaryAgg) -> Option<DeliverySummary> {
+/// send is `NotDelivered`. `rescue_sent_at` is the message's column.
+fn summary_from_agg(
+    state: MessageStatus,
+    agg: SummaryAgg,
+    rescue_sent_at: Option<i64>,
+) -> Option<DeliverySummary> {
     let (devices, received, left, pending, sealed, deposited, acked, expired, tried, awaiting) =
         agg;
     let count = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
@@ -3391,6 +3403,7 @@ fn summary_from_agg(state: MessageStatus, agg: SummaryAgg) -> Option<DeliverySum
         devices_tried: count(tried),
         devices_pending: count(pending),
         awaiting_verdict: awaiting > 0,
+        rescue_sent_at: rescue_sent_at.map(to_u64),
     })
 }
 
@@ -3423,7 +3436,7 @@ fn summaries(
     let sql = format!(
         "SELECT m.id, m.contact_fp, m.direction, m.body, m.status, m.at, m.message_id, \
          m.wire_id, m.reply_to, m.reply_ref, m.placeholder, m.ttl_secs, m.seen_at, m.expire_at, m.gif, \
-         {SUMMARY_AGG_SQL} \
+         {SUMMARY_AGG_SQL}, m.rescue_sent_at \
          FROM messages m \
          LEFT JOIN deliveries d ON d.message_id = m.message_id AND d.own = 0 AND m.direction = 0 \
          LEFT JOIN outbox o ON o.packet_id = d.packet_id \
@@ -3432,15 +3445,19 @@ fn summaries(
     let mut stmt = conn.prepare_cached(&sql).map_err(map_err)?;
     let raws = stmt
         .query_map(all.as_slice(), |r| {
-            Ok((message_raw(r)?, summary_agg(r, MESSAGE_COLUMNS)?))
+            Ok((
+                message_raw(r)?,
+                summary_agg(r, MESSAGE_COLUMNS)?,
+                r.get::<_, Option<i64>>(MESSAGE_COLUMNS + SUMMARY_AGG_COLUMNS)?,
+            ))
         })
         .map_err(map_err)?
-        .collect::<rusqlite::Result<Vec<(MessageRaw, SummaryAgg)>>>()
+        .collect::<rusqlite::Result<Vec<(MessageRaw, SummaryAgg, Option<i64>)>>>()
         .map_err(map_err)?;
     raws.into_iter()
-        .map(|(raw, agg)| {
+        .map(|(raw, agg, rescue_sent_at)| {
             let message = message_from_raw(raw)?;
-            let summary = summary_from_agg(message.status, agg);
+            let summary = summary_from_agg(message.status, agg, rescue_sent_at);
             Ok((message, summary))
         })
         .collect()

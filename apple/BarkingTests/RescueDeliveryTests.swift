@@ -82,6 +82,22 @@ final class RescueDeliveryTests: XCTestCase {
         XCTAssertEqual(d.state.spoken(d, bundle: fr.bundle, locale: fr.locale, timeZone: utc), "Secours envoyé")
     }
 
+    /// The bubble's VoiceOver value: its delivery carries the rescue time,
+    /// and the conversation passes it on.
+    func testRescuedBubbleSpeaksTheRescueDate() throws {
+        let fr = try lang("fr"), en = try lang("en")
+        var d = delivery(.rescued)
+        d.rescueSentAt = rescueAt
+        let item = ConversationModel.Item(id: 7, outgoing: true, text: "On se voit au marché",
+                                          at: Date(timeIntervalSince1970: TimeInterval(d.sealedAt)), delivery: d)
+        let spokenFr = ConversationView.spoken(item, bundle: fr.bundle, locale: fr.locale)
+        XCTAssertTrue(spokenFr.hasPrefix("Secours envoyé le "), spokenFr)
+        XCTAssertTrue(spokenFr.hasSuffix(". Pas encore reçu."), spokenFr)
+        let spokenEn = ConversationView.spoken(item, bundle: en.bundle, locale: en.locale)
+        XCTAssertTrue(spokenEn.hasPrefix("Rescue sent on "), spokenEn)
+        XCTAssertTrue(spokenEn.hasSuffix(". Not received yet."), spokenEn)
+    }
+
     // MARK: Legend
 
     func testLegendShowsRescuedOnlyWhenCurrent() {

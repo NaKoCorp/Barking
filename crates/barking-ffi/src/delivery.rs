@@ -72,6 +72,11 @@ pub struct Delivery {
     /// stays `OnNetwork`.
     #[uniffi(default = false)]
     pub awaiting_verdict: bool,
+    /// When a rescue copy last carried the message (Unix seconds), so the
+    /// bubble can say when it left; `None` if none ever did. Same value as
+    /// `MessageDelivery::rescue_sent_at`.
+    #[uniffi(default = None)]
+    pub rescue_sent_at: Option<u64>,
 }
 
 /// One delivery of a sent message to a contact device.
@@ -133,7 +138,7 @@ pub struct MessageDelivery {
     pub rescue_state: Option<DeliveryState>,
     /// The contact has my invitation (sent or unanswered) and nothing came
     /// from it: the app reads "Awaiting acceptance" instead of "On the
-    /// network" or "Not delivered" (spec §10).
+    /// network" (spec §10). "Not delivered" keeps its word and its Retry.
     #[uniffi(default = false)]
     pub awaiting_acceptance: bool,
 }
@@ -317,6 +322,7 @@ pub(crate) fn delivery_of(s: DeliverySummary) -> Delivery {
         devices_tried: s.devices_tried,
         devices_pending: s.devices_pending,
         awaiting_verdict: s.awaiting_verdict,
+        rescue_sent_at: s.rescue_sent_at,
     }
 }
 
@@ -738,6 +744,34 @@ mod tests {
             barking_core::packet::DEFAULT_TTL_SECS
         );
         assert_eq!(message_lifetime_secs() % 86_400, 0);
+    }
+
+    /// The bubble's delivery carries the rescue time with the state, so
+    /// VoiceOver can say when the rescue copy left.
+    #[test]
+    fn delivery_carries_the_rescue_time() {
+        let summary = DeliverySummary {
+            state: MessageStatus::Rescued,
+            sealed_at: 10,
+            deposited_at: Some(12),
+            received_at: None,
+            expired_at: None,
+            devices: 1,
+            devices_received: 0,
+            devices_left: 1,
+            devices_tried: 0,
+            devices_pending: 0,
+            awaiting_verdict: true,
+            rescue_sent_at: Some(172_813),
+        };
+        let d = delivery_of(summary);
+        assert_eq!(d.state, DeliveryState::Rescued);
+        assert_eq!(d.rescue_sent_at, Some(172_813));
+        let none = delivery_of(DeliverySummary {
+            rescue_sent_at: None,
+            ..summary
+        });
+        assert_eq!(none.rescue_sent_at, None);
     }
 
     /// A message whose rescue copy left without an answer has a state of
