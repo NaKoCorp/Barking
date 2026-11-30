@@ -82,7 +82,7 @@ final class ContactModelTests: XCTestCase {
         let d = FakeDevice()
         d.networkDelay = 0.8
         let core = CoreService(device: d, runner: DirectRunner())
-        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         let m = ContactModel(contact: "zab2-2ccf-kzfa-fsms-5gfi", core: core, slowAfter: .milliseconds(100))
         await m.load()
         let sync = Task { await core.sync(reason: .pull) }
