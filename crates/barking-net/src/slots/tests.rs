@@ -251,9 +251,10 @@ fn restore_verdict_needs_the_five_closest_and_three_not_found() {
     );
 }
 
-/// R57: a signed deletion at or above every seq served is an erase: no
-/// backup, even with nodes failing or holding the older backup. A newer
-/// write (turned on again after the erase) is found.
+/// R57, R59: a signed deletion at or above every seq served is an erase:
+/// no backup, even with nodes holding the older backup, but not while a
+/// close node failed. A newer write (turned on again after the erase) is
+/// found.
 #[test]
 fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
     let candidate = |seq| {
