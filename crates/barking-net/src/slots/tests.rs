@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use barking_core::core::BACKUP_NODES;
 use barking_proto::NodeRecord;
-use barking_proto::slot::{SlotPart, pow_mailbox};
+use barking_proto::slot::{ProofParams, SlotPart, check_proof, pow_mailbox, proof_epoch};
 
 use super::*;
 use crate::View;
@@ -501,6 +501,8 @@ struct Held {
     pending: Option<(u64, Vec<Option<Signed>>)>,
     /// The tombstone of the last deletion: its seq and signature.
     deleted: Option<(u64, [u8; 64])>,
+    /// The newest epoch whose slot proof the node checked.
+    proven: Option<u64>,
 }
 
 impl Held {
@@ -536,12 +538,26 @@ struct SlotNet {
     cut_after_first: HashSet<NodeId>,
     /// Nodes that serve altered bytes under the owner's signature.
     forged: HashSet<NodeId>,
+    /// Nodes reached only after a while.
+    slow: HashSet<NodeId>,
+    /// Nodes that refuse every write as too large (`SlotTooLarge`).
+    too_large: HashSet<NodeId>,
+    /// The slot proof the nodes ask for, as a node does: on a creation and
+    /// on the first write of a newer epoch. `None`: never.
+    proof: Option<ProofParams>,
+    /// `SlotProofRequired` answers, per node.
+    asked: Mutex<HashMap<NodeId, usize>>,
+    /// Every valid slot proof the nodes were sent.
+    proofs: Mutex<HashSet<u64>>,
     held: Mutex<HashMap<NodeId, Held>>,
 }
 
 impl SlotNet {
     fn new() -> SlotNet {
-        let mut net = SlotNet::default();
+        let mut net = SlotNet {
+            proof: Some(ProofParams::LIGHT),
+            ..SlotNet::default()
+        };
         for n in 0..11 {
             net.records.insert(id_of(n), record(n, NOW));
         }
@@ -584,6 +600,9 @@ impl Connector for SlotNet {
     type Conn = NodeId;
 
     async fn connect(&self, id: NodeId, _addrs: &[SocketAddr]) -> Result<NodeId, DialError> {
+        if self.slow.contains(&id) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         if self.up(&id) {
             Ok(id)
         } else {
@@ -607,6 +626,9 @@ impl Slotter for SlotNet {
         if self.full.contains(conn) {
             return Ok(Err(ErrorReason::NodeFull));
         }
+        if self.too_large.contains(conn) {
+            return Ok(Err(ErrorReason::SlotTooLarge));
+        }
         let mut all = self.held.lock().unwrap();
         let held = all.entry(*conn).or_default();
         let stored = held
@@ -616,6 +638,21 @@ impl Slotter for SlotNet {
             .max(held.deleted.map(|(seq, _)| seq));
         if stored.is_some_and(|seq| req.seq <= seq) {
             return Ok(Err(ErrorReason::StaleSeq));
+        }
+        let epoch = proof_epoch(req.seq);
+        if let Some(params) = self.proof
+            && held.proven.is_none_or(|e| e < epoch)
+        {
+            match req.slot_proof {
+                Some(n) if check_proof(params, &req.slot, &req.owner, epoch, n) => {
+                    held.proven = Some(epoch);
+                    self.proofs.lock().unwrap().insert(n);
+                }
+                _ => {
+                    *self.asked.lock().unwrap().entry(*conn).or_default() += 1;
+                    return Ok(Err(ErrorReason::SlotProofRequired));
+                }
+            }
         }
         if held.pending.as_ref().is_none_or(|(seq, _)| *seq < req.seq) {
             held.pending = Some((req.seq, vec![None; usize::from(req.parts)]));
@@ -704,6 +741,7 @@ fn opts() -> SlotOptions {
         allow_private: true,
         builtin: Vec::new(),
         now: Some(NOW),
+        proof: ProofParams::LIGHT,
     }
 }
 
@@ -757,6 +795,99 @@ async fn write_reaches_the_responsibles_and_reads_back() {
             .iter()
             .all(|c| c.seq == SEQ && c.parts == [b"one".to_vec(), b"two".to_vec()])
     );
+}
+
+/// E1: the nodes ask for the slot proof; the write solves it once and
+/// every node of the write gets the same one: retried to the nodes that
+/// asked, sent with the first part to a node reached later. It is kept for
+/// the next writes of the epoch.
+#[tokio::test]
+async fn write_solves_the_slot_proof_once_for_every_node() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    let w = write(&[b"one", b"two"]);
+    let r = responsibles_of(&mut core, &w.slot);
+    net.slow.insert(r[4]);
+    let held = write_slot(&mut core, &net, &w, opts()).await;
+    assert_eq!(held.len(), 5);
+    for id in &r {
+        assert_eq!(net.holds(id), Some(SEQ));
+    }
+    // One solve: one proof, sent to all; the slow node never asked.
+    assert_eq!(net.proofs.lock().unwrap().len(), 1);
+    let asked = net.asked.lock().unwrap().clone();
+    assert_eq!(asked.get(&r[4]), None);
+    assert!(
+        r[..4].iter().all(|id| asked.get(id) == Some(&1)),
+        "{asked:?}"
+    );
+    // Kept: another write of the epoch, to nodes that never saw the
+    // slot, sends it with its first part and solves nothing.
+    let fresh = SlotNet::new();
+    assert_eq!(write_slot(&mut core, &fresh, &w, opts()).await.len(), 5);
+    assert!(fresh.asked.lock().unwrap().is_empty());
+    assert_eq!(*fresh.proofs.lock().unwrap(), *net.proofs.lock().unwrap());
+    // The epoch proved on every node: the next write asks nothing.
+    let mut next = write(&[b"three"]);
+    next.seq = SEQ + 1;
+    next.parts[0].3 = sign(&barking_proto::slot::put_signed_bytes(
+        &next.slot, next.seq, 0, 1, b"three",
+    ));
+    net.asked.lock().unwrap().clear();
+    assert_eq!(write_slot(&mut core, &net, &next, opts()).await.len(), 5);
+    assert!(net.asked.lock().unwrap().is_empty());
+}
+
+/// E1: a slot proof that cannot be solved within the write's deadline
+/// gives up there: the nodes waiting for it do not count, and the call
+/// returns on time.
+#[tokio::test]
+async fn slot_proof_solve_stops_at_the_deadline() {
+    // 16 MiB and 16 bits: about 65,000 evaluations of ~5 ms, never solved
+    // within the deadline.
+    let steep = ProofParams {
+        mem_kib: 16 * 1024,
+        bits: barking_proto::slot::MAX_PROOF_BITS,
+    };
+    let mut net = SlotNet::new();
+    net.proof = Some(steep);
+    let (_dir, mut core) = core_with_view(&net);
+    let w = write(&[b"one"]);
+    let deadline = Duration::from_millis(800);
+    let started = std::time::Instant::now();
+    let held = write_slot(
+        &mut core,
+        &net,
+        &w,
+        SlotOptions {
+            deadline,
+            proof: steep,
+            ..opts()
+        },
+    )
+    .await;
+    assert!(held.is_empty());
+    assert!(
+        started.elapsed() < deadline + Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A node that refuses a write as too large for the slot yet
+/// (`SlotTooLarge`, measure 3) does not count; the others do.
+#[tokio::test]
+async fn a_node_refusing_the_size_does_not_count() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    let w = write(&[b"one"]);
+    let r = responsibles_of(&mut core, &w.slot);
+    net.too_large.insert(r[0]);
+    let held = write_slot(&mut core, &net, &w, opts()).await;
+    assert_eq!(held.len(), 4);
+    assert!(!held.contains(&short_id(&r[0])));
+    assert!(!put_answer_goes_on(&Err(ErrorReason::SlotTooLarge)));
+    assert!(!put_answer_goes_on(&Err(ErrorReason::SlotProofRequired)));
 }
 
 /// A node that cannot be reached, refuses the write, or holds a newer

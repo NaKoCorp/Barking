@@ -488,6 +488,8 @@ where
             allow_private: opts.allow_private,
             builtin: opts.builtin.clone(),
             now: opts.now,
+            // A read: no slot proof.
+            proof: barking_proto::slot::ProofParams::SLOT,
         };
         let _ = slots::cover_read(core, dialer, slot_opts).await;
     }

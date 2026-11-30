@@ -5155,6 +5155,7 @@ async fn sync_cover_reads_the_backup_after_a_write() {
         allow_private: true,
         builtin: Vec::new(),
         now: Some(NOW),
+        proof: barking_proto::slot::ProofParams::LIGHT,
     };
     let held = slots::write_slot(&mut core, &net, &w, slot_opts).await;
     assert_eq!(held.len(), crate::RESPONSIBLES);

@@ -36,6 +36,26 @@
 //! nodes do not copy slots, ruling R32), and none of the nodes read served
 //! anything (ruling R56); it is otherwise unreachable.
 //!
+//! **Slot proof** (security review E1). A node asks for the slot proof of
+//! the write's epoch (`slot::solve_proof`, `SlotOptions::proof`) on a
+//! creation and on the first write of a newer epoch
+//! (`SlotProofRequired`). A write solves it once, off the async runtime,
+//! when the first node asks (`ProofCache`), and every node of the write
+//! shares it: retried at once to the nodes that asked, sent with the first
+//! part to those reached afterwards. The solve stops at the write's
+//! deadline; the nodes still waiting for it then do not count. A proof
+//! solved is kept (`PROOF_KEY`) and sent with every part of the next
+//! writes of its epoch, so that a write cut short does not solve it again.
+//!
+//! **Growth.** A node lets a new slot hold the smallest bucket (16 KiB)
+//! and a slot grow one bucket a day (`SlotTooLarge`). A larger first write
+//! is refused at its first part, but leaves the slot held there, without
+//! data, so that it can grow: the core's retries (`record_backup_failed`,
+//! backing off to 6 hours at most) reach it again, and a first backup of
+//! 64 KiB, 256 KiB or 1 MiB is on that node after one, two or three days.
+//! A write that some nodes take counts as `Partial`, and the others take
+//! it with a later write (a change, or the monthly refresh).
+//!
 //! Neither scores nor the transparency log are touched here (the core logs
 //! the write and the deletion); the view enriched by a bootstrap or a
 //! lookup is saved. Nothing logs an address or a slot.
@@ -53,9 +73,11 @@ use barking_dht::{BootstrapEntry, builtin_bootstrap};
 use barking_packet::MailboxId;
 use barking_proto::client::{ClientError, Session};
 use barking_proto::slot::{
-    PutSlot, SlotPart, SlotRead, deletion_signed, part_signed, pow_mailbox, slot_of,
+    self, ProofParams, PutSlot, SlotPart, SlotRead, deletion_signed, part_signed, pow_mailbox,
+    slot_of,
 };
 use barking_proto::{ErrorReason, NodeId};
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use crate::discover::{self, DialError, Dialer, FallbackLog, QuicDialer, dial_error};
@@ -94,6 +116,10 @@ pub const COVER_JITTER_SECS: u64 = 6 * 3_600;
 /// Least delay between a write and its cover read: never on the heels of
 /// the write, whose own read back is on the writing session.
 pub const COVER_AFTER_WRITE_SECS: u64 = 3_600;
+/// Key of the last slot proof solved (`ProofCache`) in the core's
+/// database, beside the network state: the slot, then the epoch and the
+/// nonce, each a `u64`, little endian.
+pub const PROOF_KEY: &str = "net_slot_proof";
 /// Longest cover read within a sync.
 pub const COVER_READ_TIME: Duration = Duration::from_secs(20);
 /// Least time a sync must have left for a cover read.
@@ -184,6 +210,9 @@ pub struct SlotOptions {
     pub builtin: Vec<BootstrapEntry>,
     /// Date of the call (tests); `None`: the system clock.
     pub now: Option<u64>,
+    /// Cost of the slot proof the nodes ask for: the network's
+    /// (`ProofParams::SLOT`); test networks agree on another.
+    pub proof: ProofParams,
 }
 
 impl Default for SlotOptions {
@@ -193,6 +222,7 @@ impl Default for SlotOptions {
             allow_private: false,
             builtin: builtin_bootstrap(),
             now: None,
+            proof: ProofParams::SLOT,
         }
     }
 }
@@ -238,16 +268,22 @@ where
         deadline,
     )
     .await;
+    let saved = load_proof(core, opts.proof, write).await;
+    let proof = ProofCache::new(opts.proof, write, deadline, saved);
+    let proof = &proof;
     let done = join_all(nodes.iter().map(|(id, addrs)| async move {
         let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
             return false;
         };
-        let work = tokio::time::timeout_at(deadline, write_node(dialer, &mut conn, write));
+        let work = tokio::time::timeout_at(deadline, write_node(dialer, &mut conn, write, proof));
         let ok = matches!(work.await, Ok(true));
         close(dialer, conn).await;
         ok
     }))
     .await;
+    if let Some(nonce) = proof.known().filter(|n| saved != Some(*n)) {
+        save_proof(core, write, nonce);
+    }
     let held: Vec<String> = nodes
         .iter()
         .zip(done)
@@ -656,11 +692,103 @@ async fn close<D: Connector>(dialer: &D, conn: D::Conn) {
     let _ = tokio::time::timeout(CLOSE_WAIT, dialer.close(conn)).await;
 }
 
-/// Puts every part of `write` on the node, then reads them back: true if
-/// the node holds my seq (`holds_write`).
-async fn write_node<D: Slotter>(dialer: &D, conn: &mut D::Conn, write: &SlotWrite) -> bool {
+/// The slot proof of one write, shared by its nodes: solved once, when a
+/// node first asks for it, off the async runtime, from a random nonce and
+/// until the write's deadline; `None` if it could not be.
+struct ProofCache {
+    params: ProofParams,
+    slot: [u8; 32],
+    owner: [u8; 32],
+    epoch: u64,
+    deadline: Instant,
+    nonce: OnceCell<Option<u64>>,
+}
+
+impl ProofCache {
+    /// `saved`: a proof of this write's epoch kept from an earlier write.
+    fn new(
+        params: ProofParams,
+        write: &SlotWrite,
+        deadline: Instant,
+        saved: Option<u64>,
+    ) -> ProofCache {
+        ProofCache {
+            params,
+            slot: write.slot,
+            owner: write.owner,
+            epoch: slot::proof_epoch(write.seq),
+            deadline,
+            nonce: saved.map_or_else(OnceCell::new, |n| OnceCell::new_with(Some(Some(n)))),
+        }
+    }
+
+    /// The proof, if solved already: sent with every part.
+    fn known(&self) -> Option<u64> {
+        self.nonce.get().copied().flatten()
+    }
+
+    /// The proof, solved by the first caller while the others wait.
+    async fn solve(&self) -> Option<u64> {
+        *self
+            .nonce
+            .get_or_init(|| async {
+                let (params, slot, owner, epoch) = (self.params, self.slot, self.owner, self.epoch);
+                let stop = std::time::Instant::now()
+                    + self.deadline.saturating_duration_since(Instant::now());
+                let start = rand_core::Rng::next_u64(&mut rand::rng());
+                tokio::task::spawn_blocking(move || {
+                    slot::solve_proof(params, &slot, &owner, epoch, start, Some(stop))
+                })
+                .await
+                .ok()
+                .flatten()
+            })
+            .await
+    }
+}
+
+/// The slot proof kept for the epoch of `write` (`PROOF_KEY`), checked
+/// again (one evaluation, off the async runtime): `None` if none is kept
+/// for it, or if it does not check.
+async fn load_proof(core: &Core, params: ProofParams, write: &SlotWrite) -> Option<u64> {
+    let bytes = core.transport_state(PROOF_KEY).ok().flatten()?;
+    let word = |i: usize| -> Option<u64> {
+        let b: [u8; 8] = bytes.get(32 + i * 8..40 + i * 8)?.try_into().ok()?;
+        Some(u64::from_le_bytes(b))
+    };
+    let epoch = slot::proof_epoch(write.seq);
+    if bytes.get(..32)? != write.slot || word(0)? != epoch {
+        return None;
+    }
+    let nonce = word(1)?;
+    let (slot_id, owner) = (write.slot, write.owner);
+    tokio::task::spawn_blocking(move || slot::check_proof(params, &slot_id, &owner, epoch, nonce))
+        .await
+        .ok()?
+        .then_some(nonce)
+}
+
+/// Keeps `nonce`, the slot proof of the epoch of `write`.
+fn save_proof(core: &mut Core, write: &SlotWrite, nonce: u64) {
+    let mut bytes = write.slot.to_vec();
+    bytes.extend_from_slice(&slot::proof_epoch(write.seq).to_le_bytes());
+    bytes.extend_from_slice(&nonce.to_le_bytes());
+    if let Err(e) = core.set_transport_state(PROOF_KEY, &bytes) {
+        tracing::warn!("slot proof not saved: {e}");
+    }
+}
+
+/// Writes every part of `write` on `conn`, then reads them back: true if
+/// the node holds my seq (`holds_write`). A part refused for want of the
+/// slot proof goes again once with it (`ProofCache`).
+async fn write_node<D: Slotter>(
+    dialer: &D,
+    conn: &mut D::Conn,
+    write: &SlotWrite,
+    proof: &ProofCache,
+) -> bool {
     for (part, parts, data, sig) in &write.parts {
-        let req = PutSlot {
+        let mut req = PutSlot {
             slot: write.slot,
             owner: write.owner,
             seq: write.seq,
@@ -669,9 +797,17 @@ async fn write_node<D: Slotter>(dialer: &D, conn: &mut D::Conn, write: &SlotWrit
             data: data.clone(),
             sig: *sig,
             pow: 0,
-            slot_proof: None,
+            slot_proof: proof.known(),
         };
-        match dialer.put_slot(conn, req).await {
+        let mut answer = dialer.put_slot(conn, req.clone()).await;
+        if matches!(answer, Ok(Err(ErrorReason::SlotProofRequired))) && req.slot_proof.is_none() {
+            let Some(nonce) = proof.solve().await else {
+                return false;
+            };
+            req.slot_proof = Some(nonce);
+            answer = dialer.put_slot(conn, req).await;
+        }
+        match answer {
             Ok(answer) if put_answer_goes_on(&answer) => {}
             _ => return false,
         }
