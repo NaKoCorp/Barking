@@ -124,7 +124,8 @@ extension ReactionChip {
         guard mine, let state else { return base }
         let word: String = switch state {
         case .pending: String(localized: "reaction pending", bundle: bundle, locale: locale)
-        case .onNetwork: String(localized: "reaction on the network", bundle: bundle, locale: locale)
+        // A rescue copy never carries a reaction; read as on the network.
+        case .onNetwork, .rescued: String(localized: "reaction on the network", bundle: bundle, locale: locale)
         case .received: String(localized: "reaction received", bundle: bundle, locale: locale)
         case .notDelivered: String(localized: "reaction not delivered", bundle: bundle, locale: locale)
         }
@@ -289,7 +290,8 @@ struct ReactionChipLook: Equatable {
                                     lineWidth: 1.5, warning: false)
         case .notDelivered?:
             return ReactionChipLook(stroke: .warnBorder, dashed: false, fill: .warnBg, lineWidth: 1, warning: true)
-        case .onNetwork?, nil:
+        // A rescue copy never carries a reaction.
+        case .onNetwork?, .rescued?, nil:
             return ReactionChipLook(stroke: .accent, dashed: false, fill: .surfaceCard, lineWidth: 1, warning: false)
         }
     }

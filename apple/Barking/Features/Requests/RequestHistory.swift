@@ -2,7 +2,8 @@ import BarkingKit
 import Foundation
 
 /// The history of a contact request, in words: the list row's second line
-/// (`short`) and the request page's History section (`long`).
+/// (`row`: `short` and the messages waiting) and the request page's History
+/// section (`long`).
 enum RequestHistory {
     /// "2 hr. ago", "il y a 3 j": the Copie's relative durations, from
     /// `Date.RelativeFormatStyle(presentation: .named, unitsStyle: .abbreviated)`
@@ -27,12 +28,31 @@ enum RequestHistory {
         return String(localized: "Invitation resent · \(ago)", bundle: bundle, locale: locale)
     }
 
-    /// The short line, then, after a resend, how many invitations came.
+    /// The short line, then, after a resend, how many invitations came, and
+    /// whether one came through a rescue copy (invitations/rescue §11.2: a
+    /// fact, never "they knew you", which cannot be checked).
     static func long(_ r: ContactRequestInfo, now: Date, bundle: Bundle = .main, locale: Locale = .current) -> [String] {
-        let first = short(r, now: now, bundle: bundle, locale: locale)
-        guard r.inviteCount > 1 else { return [first] }
-        let count = Int(r.inviteCount)
-        return [first, String(localized: "\(count) invitations", bundle: bundle, locale: locale)]
+        var lines = [short(r, now: now, bundle: bundle, locale: locale)]
+        if r.inviteCount > 1 {
+            let count = Int(r.inviteCount)
+            lines.append(String(localized: "\(count) invitations", bundle: bundle, locale: locale))
+        }
+        if r.viaRescue { lines.append(String(localized: "Arrived as a rescue copy", bundle: bundle, locale: locale)) }
+        return lines
+    }
+
+    /// Messages kept until the request is accepted: its first messages and
+    /// those of its rescue copies, held apart by the core.
+    static func waitingCount(_ r: ContactRequestInfo) -> Int {
+        Int(r.pendingMessages) + Int(r.heldCount)
+    }
+
+    /// A list row's line: the short history, then the messages waiting.
+    static func row(_ r: ContactRequestInfo, now: Date, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        let line = short(r, now: now, bundle: bundle, locale: locale)
+        let count = waitingCount(r)
+        guard count > 0 else { return line }
+        return line + " · " + waiting(count, bundle: bundle, locale: locale)
     }
 
     /// "2 messages waiting", after the history on a list row.

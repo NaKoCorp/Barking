@@ -7,7 +7,7 @@ final class MinorFixTests: XCTestCase {
     // A failed message stays hidden once a later copy of it was sent.
     func testRetriedFailedMessageStaysHiddenAfterReopen() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
         d.messageList = ["b": [
             Message(id: 1, outgoing: true, body: "hello", at: 1, delivery: .state(.notDelivered)),
             Message(id: 2, outgoing: true, body: "hello", at: 2, delivery: .state(.onNetwork)),
@@ -54,7 +54,7 @@ final class MinorFixTests: XCTestCase {
 
     func testChatsUseOneSummaryCall() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "a", alias: nil, displayName: "Léa", verified: true)]
+        d.contactList = [Contact(fingerprint: "a", alias: nil, displayName: "Léa", verified: true, inviteLine: .none)]
         d.messageList = ["a": [Message(id: 4, outgoing: false, body: "hi", at: 9)]]
         d.unread = [UnreadCount(contact: "a", count: 1)]
         let m = ChatsModel(core: CoreService(device: d, runner: DirectRunner()))

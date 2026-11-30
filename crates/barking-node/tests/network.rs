@@ -11,8 +11,9 @@ use barking_node::limits::LimitConfig;
 use barking_node::server::{self, ServerConfig, ServerStats};
 use barking_node::{NodeStore, Policy};
 use barking_packet::{DEFAULT_HOPS, Kind, MailboxId, Packet, PacketId, Tier};
-use barking_proto::client::{self, Client, ClientError};
+use barking_proto::client::{self, Client, ClientError, Session};
 use barking_proto::frame::{self, MAX_REQUEST_BYTES};
+use barking_proto::slot::ProofParams;
 use barking_proto::{ErrorReason, NodeId, PROTOCOL_VERSION, Request, Response, tls};
 use ed25519_dalek::SigningKey;
 use rand::SeedableRng;
@@ -77,6 +78,8 @@ fn start_with(
     let addr = socket.local_addr().unwrap();
     let id = id_of(&key);
     let mut cfg = ServerConfig::new(vec![socket], key);
+    // The slot writes below carry a light slot proof (`slot_put`).
+    cfg.slot_proof = ProofParams::LIGHT;
     tweak(&mut cfg);
     let store = NodeStore::open(db).unwrap();
     let (tx, rx) = oneshot::channel::<()>();
@@ -294,16 +297,30 @@ async fn old_version_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hello_v2_peer_accepted() {
-    // A protocol 2 peer (an older node or client) is served, not refused:
-    // the node announces its own highest version and its minimum, 2.
+async fn hello_v5_is_refused() {
+    // Protocol 6 is the oldest a node serves: an older peer is told so.
     let (_d, path) = db();
     let node = start(&path);
+    for (version, min_version) in [(2, 2), (5, 2), (5, 5)] {
+        let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
+        let resp = client::request(
+            &conn,
+            &Request::Hello {
+                version,
+                min_version,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp, Response::Error(ErrorReason::VersionTooOld));
+        conn.close(0u32.into(), b"");
+    }
+    // A peer that reaches 6 is served: the node announces 6 and its minimum, 6.
     let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
     let resp = client::request(
         &conn,
         &Request::Hello {
-            version: 2,
+            version: 6,
             min_version: 2,
         },
     )
@@ -317,7 +334,7 @@ async fn hello_v2_peer_accepted() {
             ..
         } => {
             assert_eq!(version, PROTOCOL_VERSION);
-            assert_eq!(min_version, 2);
+            assert_eq!(min_version, 6);
             assert_eq!(node_id, node.id);
         }
         other => panic!("expected Hello, got {other:?}"),
@@ -327,22 +344,21 @@ async fn hello_v2_peer_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_proof_unsupported_on_v2_node() {
-    // A node that only speaks protocol 2 does not understand `SubscribeOwned`:
-    // the client must not send it there.
+async fn client_refuses_node_below_v6() {
+    // A node that only speaks protocol 2 is refused by the client.
     let (_d, path) = db();
     let node = start_with(&path, key(0), policy(), |c| {
         c.version = 2;
         c.min_version = 2;
     });
-    let s = timeout(LONG, Client::connect(node.addr, node.id))
+    let err = timeout(LONG, Client::connect(node.addr, node.id))
         .await
         .unwrap()
-        .unwrap();
-    assert!(!s.owner_proof_supported());
-    s.close().await;
-    // The default node does.
+        .err()
+        .expect("refused");
+    assert!(matches!(err, ClientError::Version), "{err:?}");
     node.stop().await;
+    // The default node speaks 6 and understands `SubscribeOwned`.
     let (_d, path) = db();
     let node = start(&path);
     let s = timeout(LONG, Client::connect(node.addr, node.id))
@@ -1742,7 +1758,7 @@ async fn info_request_answers_over_quic() {
         .unwrap()
         .expect("the node answers Info");
     assert_eq!(report.software, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.protocol, 5);
+    assert_eq!(report.protocol, 6);
     assert_eq!(report.protocol, PROTOCOL_VERSION);
     assert_eq!(report.uptime_secs % 3600, 0);
     assert_eq!(report.push_link, None);
@@ -1817,5 +1833,673 @@ async fn info_request_logs_nothing() {
     drop(guard);
     let logged = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     assert_eq!(logged, "", "Info logged something");
+    node.stop().await;
+}
+
+// Durable slots (protocol 6).
+
+/// Difficulty of a slot creation on a node at `TEST_BITS` with empty slots.
+const CREATE_BITS: u8 = TEST_BITS + barking_node::limits::SLOT_CREATE_SURCHARGE;
+
+/// Slot `seq` number `n`: a Unix time, as clients write, fixed for the
+/// whole test binary (a node refuses a `seq` older than
+/// `SLOT_SEQ_MAX_AGE_SECS`).
+fn seq(n: u64) -> u64 {
+    static BASE: OnceLock<u64> = OnceLock::new();
+    *BASE.get_or_init(now) + n
+}
+
+fn slot_owner() -> SigningKey {
+    SigningKey::from_bytes(&[42; 32])
+}
+
+/// Part `part` of `parts` of `seq` of `key`'s slot, signed, with its proof
+/// of work at `bits` and its slot proof (`ProofParams::LIGHT`, as the test
+/// nodes ask: a node checks it only when it needs it).
+fn slot_put(
+    key: &SigningKey,
+    seq: u64,
+    part: u16,
+    parts: u16,
+    data: Vec<u8>,
+    bits: u8,
+) -> barking_proto::PutSlot {
+    use barking_proto::slot;
+    use ed25519_dalek::Signer;
+    let owner = key.verifying_key().to_bytes();
+    let s = slot::slot_of(&owner);
+    let signed = slot::put_signed_bytes(&s, seq, part, parts, &data);
+    barking_proto::PutSlot {
+        slot: s,
+        owner,
+        seq,
+        part,
+        parts,
+        sig: key.sign(&signed).to_bytes(),
+        pow: slot::solve_pow(&s, &signed, bits).unwrap(),
+        data,
+        slot_proof: Some(light_proof(&s, &owner, seq)),
+    }
+}
+
+/// The light slot proof of `slot` and `owner` for the epoch of `seq`.
+fn light_proof(slot_id: &[u8; 32], owner: &[u8; 32], seq: u64) -> u64 {
+    use barking_proto::slot;
+    let epoch = slot::proof_epoch(seq);
+    slot::solve_proof(ProofParams::LIGHT, slot_id, owner, epoch, 0, None).unwrap()
+}
+
+/// `(slot, owner, sig, pow)` of a deletion of `key`'s slot up to `seq`.
+fn slot_delete(key: &SigningKey, seq: u64, bits: u8) -> ([u8; 32], [u8; 32], [u8; 64], u64) {
+    use barking_proto::slot;
+    use ed25519_dalek::Signer;
+    let owner = key.verifying_key().to_bytes();
+    let s = slot::slot_of(&owner);
+    let signed = slot::delete_signed_bytes(&s, seq);
+    let pow = slot::solve_pow(&s, &signed, bits).unwrap();
+    (s, owner, key.sign(&signed).to_bytes(), pow)
+}
+
+/// The part a `GetSlot` served, if it served one.
+fn served(r: barking_proto::SlotRead) -> Option<barking_proto::SlotPart> {
+    match r {
+        barking_proto::SlotRead::Part(p) => Some(p),
+        _ => None,
+    }
+}
+
+fn refused(r: barking_proto::client::Result<()>) -> ErrorReason {
+    match r {
+        Err(ClientError::Refused(reason)) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_put_get_delete_roundtrip() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    // Within the smallest bucket, the most a new slot holds.
+    let full = vec![7u8; 8 << 10];
+    let p0 = slot_put(&key, seq(1), 0, 2, full.clone(), CREATE_BITS);
+    let slot = p0.slot;
+    s.put_slot(p0).await.unwrap();
+    // Incomplete: not served.
+    assert_eq!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::NotFound
+    );
+    // The slot is held from its first part: the next ones pay the base.
+    s.put_slot(slot_put(&key, seq(1), 1, 2, vec![8; 10], TEST_BITS))
+        .await
+        .unwrap();
+    let got = served(s.get_slot(slot, 0).await.unwrap()).unwrap();
+    assert_eq!((got.seq, got.part, got.parts), (seq(1), 0, 2));
+    assert_eq!(got.data, full);
+    assert!(got.stored_at.abs_diff(now()) < 60);
+    // Served with the owner's signature, which the reader checks (M6).
+    let owner = key.verifying_key().to_bytes();
+    assert!(barking_proto::slot::part_signed(&slot, &owner, &got));
+    assert_eq!(
+        served(s.get_slot(slot, 1).await.unwrap()).unwrap().data,
+        vec![8; 10]
+    );
+    // A retry of the complete seq is stale.
+    assert_eq!(
+        refused(
+            s.put_slot(slot_put(&key, seq(1), 1, 2, vec![8; 10], TEST_BITS))
+                .await
+        ),
+        ErrorReason::StaleSeq
+    );
+    let (slot, owner, sig, pow) = slot_delete(&key, seq(1), TEST_BITS);
+    s.delete_slot(slot, owner, seq(1), sig, pow).await.unwrap();
+    // The tombstone is served as the signed deletion (R57).
+    match s.get_slot(slot, 0).await.unwrap() {
+        barking_proto::SlotRead::Deleted { seq: q, sig } => {
+            assert_eq!(q, seq(1));
+            assert!(barking_proto::slot::deletion_signed(&slot, &owner, q, &sig));
+        }
+        other => panic!("expected the deletion, got {other:?}"),
+    }
+    // Nothing left to delete under an unknown slot.
+    let (slot, owner, sig, pow) =
+        slot_delete(&SigningKey::from_bytes(&[44; 32]), seq(1), TEST_BITS);
+    assert_eq!(
+        refused(s.delete_slot(slot, owner, seq(1), sig, pow).await),
+        ErrorReason::NotFound
+    );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_requires_owner_signature() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    s.put_slot(slot_put(&key, seq(3), 0, 1, vec![1; 5], CREATE_BITS))
+        .await
+        .unwrap();
+    // Altered signature.
+    let (slot, owner, mut sig, pow) = slot_delete(&key, seq(3), TEST_BITS);
+    sig[0] ^= 1;
+    assert_eq!(
+        refused(s.delete_slot(slot, owner, seq(3), sig, pow).await),
+        ErrorReason::Malformed
+    );
+    // Another key cannot delete it, under its own key or the owner's.
+    let thief = SigningKey::from_bytes(&[43; 32]);
+    let (_, thief_owner, thief_sig, _) = slot_delete(&thief, seq(3), TEST_BITS);
+    assert_eq!(
+        refused(
+            s.delete_slot(slot, thief_owner, seq(3), thief_sig, pow)
+                .await
+        ),
+        ErrorReason::Malformed
+    );
+    assert_eq!(
+        refused(s.delete_slot(slot, owner, seq(3), thief_sig, pow).await),
+        ErrorReason::Malformed
+    );
+    // An older deletion is stale.
+    let (slot, owner, sig, pow) = slot_delete(&key, seq(2), TEST_BITS);
+    assert_eq!(
+        refused(s.delete_slot(slot, owner, seq(2), sig, pow).await),
+        ErrorReason::StaleSeq
+    );
+    assert!(served(s.get_slot(slot, 0).await.unwrap()).is_some());
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleted_slot_refuses_replayed_put() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    let put = slot_put(&key, seq(5), 0, 1, vec![9; 32], CREATE_BITS);
+    s.put_slot(put.clone()).await.unwrap();
+    let (slot, owner, sig, pow) = slot_delete(&key, seq(5), TEST_BITS);
+    s.delete_slot(slot, owner, seq(5), sig, pow).await.unwrap();
+    // The signed write, captured before the deletion, cannot bring it back.
+    assert_eq!(refused(s.put_slot(put).await), ErrorReason::StaleSeq);
+    assert_eq!(
+        refused(
+            s.put_slot(slot_put(&key, seq(4), 0, 1, vec![9; 32], TEST_BITS))
+                .await
+        ),
+        ErrorReason::StaleSeq
+    );
+    assert!(matches!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::Deleted { seq: q, .. } if q == seq(5)
+    ));
+    // The owner can write again with a newer seq, as a creation (E1: a
+    // deletion does not take a slot out of the young slots' draws).
+    s.put_slot(slot_put(&key, seq(6), 0, 1, vec![1; 3], CREATE_BITS))
+        .await
+        .unwrap();
+    assert_eq!(
+        served(s.get_slot(slot, 0).await.unwrap()).unwrap().seq,
+        seq(6)
+    );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_requests_require_proof_of_work() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    let mut put = slot_put(&key, seq(1), 0, 1, vec![1; 4], TEST_BITS);
+    let signed = barking_proto::slot::put_signed_bytes(&put.slot, seq(1), 0, 1, &put.data);
+    put.pow = (0..)
+        .find(|n| !barking_proto::slot::check_pow(&put.slot, &signed, *n, TEST_BITS))
+        .unwrap();
+    assert_eq!(
+        refused(s.put_slot(put.clone()).await),
+        ErrorReason::PowTooWeak
+    );
+    // A put proof does not pay for a delete.
+    put.pow = slot_put(&key, seq(1), 0, 1, vec![1; 4], CREATE_BITS).pow;
+    s.put_slot(put.clone()).await.unwrap();
+    let (slot, owner, sig, _) = slot_delete(&key, seq(1), TEST_BITS);
+    let del = barking_proto::slot::delete_signed_bytes(&slot, seq(1));
+    assert!(!barking_proto::slot::check_pow(
+        &slot, &del, put.pow, TEST_BITS
+    ));
+    assert_eq!(
+        refused(s.delete_slot(slot, owner, seq(1), sig, put.pow).await),
+        ErrorReason::PowTooWeak
+    );
+    assert!(served(s.get_slot(slot, 0).await.unwrap()).is_some());
+    node.stop().await;
+}
+
+/// E1: at the caps, a creation evicts a young slot drawn at random
+/// rather than being refused (all are young here: the established case is
+/// in the node's unit tests), and a slot held is still refreshed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_caps_evict_young_slots() {
+    use barking_node::limits::SlotLimits;
+    let (_d, path) = db();
+    let node = start_with(&path, key(0), policy(), |c| {
+        c.slot_limits = SlotLimits {
+            max_slots: 2,
+            max_slot_bytes_total: 1_000,
+            young_percent: 100,
+            ..SlotLimits::default()
+        };
+    });
+    // Proofs through the session: the fill surcharge rises as slots fill.
+    let mut s = Client::connect(node.addr, node.id).await.unwrap();
+    let keys: Vec<SigningKey> = (50..53).map(|n| SigningKey::from_bytes(&[n; 32])).collect();
+    let slot_of = |k: &SigningKey| barking_proto::slot::slot_of(&k.verifying_key().to_bytes());
+    let held = async |s: &Session, k: &SigningKey| {
+        served(s.get_slot(slot_of(k), 0).await.unwrap()).is_some()
+    };
+    s.put_slot_proved(slot_put(&keys[0], seq(1), 0, 1, vec![0; 600], TEST_BITS))
+        .await
+        .unwrap();
+    s.put_slot_proved(slot_put(&keys[1], seq(1), 0, 1, vec![0; 300], TEST_BITS))
+        .await
+        .unwrap();
+    // A third slot: one of the first two goes.
+    s.put_slot_proved(slot_put(&keys[2], seq(1), 0, 1, vec![0; 1], TEST_BITS))
+        .await
+        .unwrap();
+    assert!(held(&s, &keys[2]).await);
+    let survivor = if held(&s, &keys[0]).await { 0 } else { 1 };
+    assert!(!held(&s, &keys[1 - survivor]).await);
+    // The survivor is refreshed; growing past the bytes evicts the third.
+    s.put_slot(slot_put(
+        &keys[survivor],
+        seq(2),
+        0,
+        1,
+        vec![1; 1_000],
+        TEST_BITS,
+    ))
+    .await
+    .unwrap();
+    assert!(!held(&s, &keys[2]).await);
+    assert_eq!(
+        served(s.get_slot(slot_of(&keys[survivor]), 0).await.unwrap())
+            .unwrap()
+            .seq,
+        seq(2)
+    );
+    // Alone and too large: nothing left to evict.
+    assert_eq!(
+        refused(
+            s.put_slot(slot_put(
+                &keys[survivor],
+                seq(3),
+                0,
+                1,
+                vec![1; 1_001],
+                TEST_BITS
+            ))
+            .await
+        ),
+        ErrorReason::NodeFull
+    );
+    node.stop().await;
+}
+
+/// E1: a creation, and the first write of a newer epoch, need the slot
+/// proof: missing or wrong, `SlotProofRequired`; each proof checked takes
+/// one of the address's checks (`RateLimited` beyond). The other writes of
+/// an epoch proved need none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_writes_need_the_slot_proof() {
+    use barking_node::limits::SlotLimits;
+    use barking_proto::slot;
+    let (_d, path) = db();
+    let node = start_with(&path, key(0), policy(), |c| {
+        c.slot_limits = SlotLimits {
+            proof_checks_per_hour: 3,
+            ..SlotLimits::default()
+        };
+    });
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    let mut put = slot_put(&key, seq(1), 0, 1, vec![1; 4], CREATE_BITS);
+    let proof = put.slot_proof;
+    put.slot_proof = None;
+    assert_eq!(
+        refused(s.put_slot(put.clone()).await),
+        ErrorReason::SlotProofRequired
+    );
+    // A wrong nonce: checked (one check), refused.
+    let epoch = slot::proof_epoch(seq(1));
+    let wrong = (0..)
+        .find(|n| !slot::check_proof(ProofParams::LIGHT, &put.slot, &put.owner, epoch, *n))
+        .unwrap();
+    put.slot_proof = Some(wrong);
+    assert_eq!(
+        refused(s.put_slot(put.clone()).await),
+        ErrorReason::SlotProofRequired
+    );
+    assert_eq!(
+        s.get_slot(put.slot, 0).await.unwrap(),
+        barking_proto::SlotRead::NotFound
+    );
+    // The right one (a second check): created.
+    put.slot_proof = proof;
+    s.put_slot(put.clone()).await.unwrap();
+    // The same epoch: none needed, none checked.
+    let mut next = slot_put(&key, seq(2), 0, 1, vec![2; 4], TEST_BITS);
+    next.slot_proof = None;
+    s.put_slot(next).await.unwrap();
+    // A third check is the last of the hour: a fourth proof sent is
+    // refused before it is checked, even a right one.
+    let other = SigningKey::from_bytes(&[90; 32]);
+    let mut wrong_put = slot_put(&other, seq(1), 0, 1, vec![1], CREATE_BITS);
+    let other_epoch = slot::proof_epoch(seq(1));
+    wrong_put.slot_proof = (0..).find(|n| {
+        !slot::check_proof(
+            ProofParams::LIGHT,
+            &wrong_put.slot,
+            &wrong_put.owner,
+            other_epoch,
+            *n,
+        )
+    });
+    assert_eq!(
+        refused(s.put_slot(wrong_put).await),
+        ErrorReason::SlotProofRequired
+    );
+    assert_eq!(
+        refused(
+            s.put_slot(slot_put(&other, seq(1), 0, 1, vec![1], CREATE_BITS))
+                .await
+        ),
+        ErrorReason::RateLimited
+    );
+    node.stop().await;
+}
+
+/// E1: a first write beyond the smallest bucket is refused at its first
+/// part, but holds the slot (created, proved) so that it can grow: the
+/// owner's next writes are updates, at the base difficulty, without a
+/// proof in the same epoch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_first_write_holds_the_slot_to_grow() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    let big = slot_put(
+        &key,
+        seq(1),
+        0,
+        2,
+        vec![1; barking_proto::MAX_SLOT_PART],
+        CREATE_BITS,
+    );
+    let slot = big.slot;
+    assert_eq!(refused(s.put_slot(big).await), ErrorReason::SlotTooLarge);
+    assert_eq!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::NotFound
+    );
+    // Refused again the same day, now as an update.
+    let mut again = slot_put(
+        &key,
+        seq(2),
+        0,
+        2,
+        vec![1; barking_proto::MAX_SLOT_PART],
+        TEST_BITS,
+    );
+    again.slot_proof = None;
+    assert_eq!(refused(s.put_slot(again).await), ErrorReason::SlotTooLarge);
+    let mut small = slot_put(&key, seq(3), 0, 1, vec![2; 16 << 10], TEST_BITS);
+    small.slot_proof = None;
+    s.put_slot(small).await.unwrap();
+    assert_eq!(
+        served(s.get_slot(slot, 0).await.unwrap()).unwrap().seq,
+        seq(3)
+    );
+    node.stop().await;
+}
+
+/// E1: a slot `seq` far ahead of the node's clock could prove an epoch
+/// for good: refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_seq_far_ahead_is_refused() {
+    use barking_node::store::SLOT_SEQ_MAX_LEAD_SECS;
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let ahead = now() + SLOT_SEQ_MAX_LEAD_SECS + 3_600;
+    assert_eq!(
+        refused(
+            s.put_slot(slot_put(&slot_owner(), ahead, 0, 1, vec![1], CREATE_BITS))
+                .await
+        ),
+        ErrorReason::TooFarInFuture
+    );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_proof_rises_with_slot_fill() {
+    use barking_node::limits::SlotLimits;
+    let (_d, path) = db();
+    // An eighth of 8 slots is 1: from the second slot held, one more bit.
+    let node = start_with(&path, key(0), policy(), |c| {
+        c.slot_limits = SlotLimits {
+            max_slots: 8,
+            max_slot_bytes_total: 1 << 20,
+            creations_per_day: 8,
+            young_percent: 100,
+            ..SlotLimits::default()
+        };
+    });
+    let mut s = Client::connect(node.addr, node.id).await.unwrap();
+    for n in 0..2u8 {
+        s.put_slot(slot_put(
+            &SigningKey::from_bytes(&[60 + n; 32]),
+            seq(1),
+            0,
+            1,
+            vec![n],
+            CREATE_BITS,
+        ))
+        .await
+        .unwrap();
+    }
+    // A creation proof that misses the fill surcharge's bit is refused.
+    let key = SigningKey::from_bytes(&[70; 32]);
+    let mut put = slot_put(&key, seq(1), 0, 1, vec![1], TEST_BITS);
+    let signed = barking_proto::slot::put_signed_bytes(&put.slot, seq(1), 0, 1, &put.data);
+    put.pow = (0..)
+        .find(|n| {
+            barking_proto::slot::check_pow(&put.slot, &signed, *n, CREATE_BITS)
+                && !barking_proto::slot::check_pow(&put.slot, &signed, *n, CREATE_BITS + 1)
+        })
+        .unwrap();
+    assert_eq!(
+        refused(s.put_slot(put.clone()).await),
+        ErrorReason::PowTooWeak
+    );
+    // The session learns the difficulty from the node, as for a deposit.
+    s.put_slot_proved(put).await.unwrap();
+    assert!(
+        served(
+            s.get_slot(
+                barking_proto::slot::slot_of(&key.verifying_key().to_bytes()),
+                0
+            )
+            .await
+            .unwrap()
+        )
+        .is_some()
+    );
+    // An update of a slot held pays the base difficulty only.
+    s.put_slot(slot_put(&key, seq(2), 0, 1, vec![2], TEST_BITS))
+        .await
+        .unwrap();
+    // Deletes pay the fill surcharge.
+    let (slot, owner, sig, _) = slot_delete(&key, seq(2), TEST_BITS);
+    let del = barking_proto::slot::delete_signed_bytes(&slot, seq(2));
+    let weak = (0..)
+        .find(|n| {
+            barking_proto::slot::check_pow(&slot, &del, *n, TEST_BITS)
+                && !barking_proto::slot::check_pow(&slot, &del, *n, TEST_BITS + 1)
+        })
+        .unwrap();
+    assert_eq!(
+        refused(s.delete_slot(slot, owner, seq(2), sig, weak).await),
+        ErrorReason::PowTooWeak
+    );
+    s.delete_slot_proved(slot, owner, seq(2), sig)
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::Deleted { seq: q, .. } if q == seq(2)
+    ));
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_creation_costs_more_than_an_update() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    // A creation at the base difficulty, or one bit short of the creation
+    // surcharge, is refused.
+    let mut put = slot_put(&key, seq(1), 0, 1, vec![1; 4], TEST_BITS);
+    let signed = barking_proto::slot::put_signed_bytes(&put.slot, seq(1), 0, 1, &put.data);
+    put.pow = (0..)
+        .find(|n| {
+            barking_proto::slot::check_pow(&put.slot, &signed, *n, CREATE_BITS - 1)
+                && !barking_proto::slot::check_pow(&put.slot, &signed, *n, CREATE_BITS)
+        })
+        .unwrap();
+    assert_eq!(
+        refused(s.put_slot(put.clone()).await),
+        ErrorReason::PowTooWeak
+    );
+    assert_eq!(
+        s.get_slot(put.slot, 0).await.unwrap(),
+        barking_proto::SlotRead::NotFound
+    );
+    put.pow = slot_put(&key, seq(1), 0, 1, vec![1; 4], CREATE_BITS).pow;
+    s.put_slot(put.clone()).await.unwrap();
+    // Its updates pay the base only.
+    for n in 2..5 {
+        s.put_slot(slot_put(&key, seq(n), 0, 1, vec![1; 4], TEST_BITS))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        served(s.get_slot(put.slot, 0).await.unwrap()).unwrap().seq,
+        seq(4)
+    );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_creations_are_rate_limited_per_address() {
+    use barking_node::limits::SlotLimits;
+    let (_d, path) = db();
+    let node = start_with(&path, key(0), policy(), |c| {
+        c.slot_limits = SlotLimits {
+            creations_per_day: 2,
+            ..SlotLimits::default()
+        };
+    });
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let a = SigningKey::from_bytes(&[80; 32]);
+    let b = SigningKey::from_bytes(&[81; 32]);
+    let c = SigningKey::from_bytes(&[82; 32]);
+    for k in [&a, &b] {
+        s.put_slot(slot_put(k, seq(1), 0, 1, vec![1], CREATE_BITS))
+            .await
+            .unwrap();
+    }
+    // A third creation from the same address is refused, and takes nothing.
+    let third = slot_put(&c, seq(1), 0, 1, vec![1], CREATE_BITS);
+    assert_eq!(
+        refused(s.put_slot(third.clone()).await),
+        ErrorReason::RateLimited
+    );
+    assert_eq!(
+        s.get_slot(third.slot, 0).await.unwrap(),
+        barking_proto::SlotRead::NotFound
+    );
+    // The slots held are still refreshed.
+    s.put_slot(slot_put(&a, seq(2), 0, 1, vec![2], TEST_BITS))
+        .await
+        .unwrap();
+    // The bucket belongs to the address, not to the connection.
+    let s2 = Client::connect(node.addr, node.id).await.unwrap();
+    assert_eq!(refused(s2.put_slot(third).await), ErrorReason::RateLimited);
+    node.stop().await;
+}
+
+/// M3: a deletion of a slot the node holds only pending parts of plants no
+/// tombstone, so a stale deletion replayed with an old part cannot make a
+/// fresh node read the slot as erased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_of_a_pending_slot_leaves_no_tombstone() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    let old = slot_put(&key, seq(1), 0, 2, vec![1; 8], CREATE_BITS);
+    let slot = old.slot;
+    s.put_slot(old).await.unwrap();
+    let (_, owner, sig, pow) = slot_delete(&key, seq(1), TEST_BITS);
+    assert_eq!(
+        refused(s.delete_slot(slot, owner, seq(1), sig, pow).await),
+        ErrorReason::NotFound
+    );
+    assert_eq!(
+        s.get_slot(slot, 0).await.unwrap(),
+        barking_proto::SlotRead::NotFound
+    );
+    // The slot is gone: writing it again is a creation, and it completes.
+    s.put_slot(slot_put(&key, seq(2), 0, 1, vec![2; 8], CREATE_BITS))
+        .await
+        .unwrap();
+    assert_eq!(
+        served(s.get_slot(slot, 0).await.unwrap()).unwrap().seq,
+        seq(2)
+    );
+    node.stop().await;
+}
+
+/// F4: a write whose seq is older than the retention, plus a margin, is
+/// refused, so parts kept past their deletion's tombstone cannot come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ancient_slot_seq_is_refused() {
+    use barking_node::store::SLOT_SEQ_MAX_AGE_SECS;
+    let (_d, path) = db();
+    let node = start(&path);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let key = slot_owner();
+    let ancient = now() - SLOT_SEQ_MAX_AGE_SECS - 60;
+    assert_eq!(
+        refused(
+            s.put_slot(slot_put(&key, ancient, 0, 1, vec![1], CREATE_BITS))
+                .await
+        ),
+        ErrorReason::StaleSeq
+    );
+    // Within the margin: taken.
+    let old = now() - SLOT_SEQ_MAX_AGE_SECS + 3_600;
+    s.put_slot(slot_put(&key, old, 0, 1, vec![1], CREATE_BITS))
+        .await
+        .unwrap();
     node.stop().await;
 }

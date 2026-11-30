@@ -147,7 +147,7 @@ final class AddContactModelTests: XCTestCase {
         let ok = await m.add(alias: "")
         XCTAssertTrue(ok)
         XCTAssertEqual(m.added, "fp-new")
-        XCTAssertEqual(m.inviteResult, .tooSoon)
+        XCTAssertEqual(m.inviteResult, .tooSoon(retryAt: 1_000), "the core's date reaches the page")
     }
 
     /// `CoreError::TooLarge` reaches Swift as `InvalidInput("data too large")`.
@@ -178,7 +178,7 @@ final class AddContactModelTests: XCTestCase {
 @MainActor
 final class ChatsModelTests: XCTestCase {
     func contact(_ fp: String, _ name: String, alias: String? = nil) -> Contact {
-        Contact(fingerprint: fp, alias: alias, displayName: name, verified: false)
+        Contact(fingerprint: fp, alias: alias, displayName: name, verified: false, inviteLine: .none)
     }
 
     func testRowsSortedByLastMessageAndFiltered() async {

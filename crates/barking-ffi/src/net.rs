@@ -4,11 +4,13 @@
 
 use std::future::Future;
 use std::sync::PoisonError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use barking_core::core::{BackupError as CoreBackupError, SlotDelete};
 use barking_core::identity::root::Fingerprint;
-use barking_core::{Core, ReceiveOutcome, SyncKind};
+use barking_core::{Core, CoreError, ReceiveOutcome, SyncKind};
 use barking_net::push::{PushConfig, PushPrefs};
+use barking_net::slots::{self, SlotLookup, SlotOptions};
 use barking_net::{NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
 
 use crate::delivery::{DeliveryChange, changes_of};
@@ -38,7 +40,8 @@ pub struct SyncSummary {
     #[uniffi(default = [])]
     pub failed: Vec<DeliveryChange>,
     /// Contacts a copy of a message I sent from another of my devices
-    /// arrived for, each once: their conversations gain a row.
+    /// arrived for, or whose rescue copy brought messages, each once: their
+    /// conversations gain rows.
     #[uniffi(default = [])]
     pub synced_contacts: Vec<String>,
     /// Wake subscriptions a node accepted during the sync.
@@ -159,6 +162,116 @@ fn note_leave_deposits(core: &mut Core, now: u64, allow_private: bool) -> Result
 /// Time a runtime is given to close once the sync has returned.
 const SHUTDOWN: Duration = Duration::from_secs(1);
 
+/// Least time a sync gives a due backup write: with less (a deadline below
+/// twice this), it waits for a longer sync (nothing sent, nothing
+/// recorded).
+const BACKUP_MIN_TIME: Duration = Duration::from_secs(3);
+/// Most time a sync gives a due backup write. Its nodes are asked at once,
+/// so a write takes about one node's dial, put and read back.
+const BACKUP_MAX_TIME: Duration = Duration::from_secs(15);
+
+/// The time a sync of `deadline` gives a due backup write, before its own
+/// stages (ruling R34): half the deadline, at most `BACKUP_MAX_TIME`;
+/// `None` below `BACKUP_MIN_TIME`. The app's foreground sync (8 s) gives
+/// 4 s, a background refresh (25 s) 12.5 s; the sync gets the rest.
+fn backup_time(deadline: Duration) -> Option<Duration> {
+    let time = (deadline / 2).min(BACKUP_MAX_TIME);
+    (time >= BACKUP_MIN_TIME).then_some(time)
+}
+
+/// What a full sync queues once its deposits are done (spec §7.2, §7.5,
+/// §8.5): my rescue certificate for the contacts that never got it, the
+/// rescue copies due, and the restore invitations due. They leave with the
+/// next sync's deposits; a rescue copy is decided after this sync's fetch,
+/// so a receipt it brought cancels it, and only after a complete one
+/// (`fetched_all`, Minor 7): a receipt still on a node would be missed. An
+/// error is logged and stops nothing: the sync still reports.
+fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
+    let rng = &mut rand::rng();
+    if let Err(e) = core.announce_rescue_keys(now, rng) {
+        tracing::warn!("rescue certificate not announced: {e}");
+    }
+    if fetched_all && let Err(e) = core.send_rescues(now, rng) {
+        tracing::warn!("rescue copies not queued: {e}");
+    }
+    if let Err(e) = core.send_restore_invites(now, rng) {
+        tracing::warn!("restore invitations not queued: {e}");
+    }
+}
+
+/// Settings of a slot call that may take `wait`.
+fn slot_options(wait: Duration, allow_private: bool) -> SlotOptions {
+    SlotOptions {
+        deadline: wait,
+        allow_private,
+        ..SlotOptions::default()
+    }
+}
+
+/// Writes the contacts backup if one is due (spec §8.4), within `wait`, the
+/// core held throughout (ruling R22). Once parts may have left, the outcome
+/// is always recorded, so that a seq is never handed out again with other
+/// bytes (R21): the nodes that read back the write
+/// (`record_backup_written`, `Partial` below 5), or `Unreachable` when none
+/// did. A backup beyond the largest bucket is recorded as `TooLarge`,
+/// nothing sent.
+pub(crate) fn write_backup_if_due(
+    core: &mut Core,
+    wait: Duration,
+    allow_private: bool,
+) -> Result<(), BarkingError> {
+    let t = now();
+    let write = match core.backup_due(t) {
+        Ok(Some(write)) => write,
+        Ok(None) => return Ok(()),
+        Err(CoreError::TooLarge) => {
+            core.record_backup_failed(CoreBackupError::TooLarge, t)?;
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let opts = slot_options(wait, allow_private);
+    let nodes = block_on(slots::write_slot(core, &QuicDialer, &write, opts))?;
+    let t = now();
+    if nodes.is_empty() {
+        core.record_backup_failed(CoreBackupError::Unreachable, t)?;
+    } else {
+        core.record_backup_written(
+            write.seq,
+            write.generation,
+            nodes,
+            write.size_bucket,
+            t,
+            &mut rand::rng(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Sends the deletion `del` to the slot's responsibles within `wait`;
+/// returns the short ids of the nodes that took it or hold nothing.
+pub(crate) fn delete_backup(
+    core: &mut Core,
+    del: &SlotDelete,
+    wait: Duration,
+    allow_private: bool,
+) -> Result<Vec<String>, BarkingError> {
+    let opts = slot_options(wait, allow_private);
+    block_on(slots::delete_slot(core, &QuicDialer, del, opts))
+}
+
+/// Reads the backup's slot (that of `owner`) from its closest nodes within
+/// `wait`, every part checked against `owner`'s signature.
+pub(crate) fn read_backup(
+    core: &mut Core,
+    owner: [u8; 32],
+    wait: Duration,
+    allow_private: bool,
+) -> Result<SlotLookup, BarkingError> {
+    let opts = slot_options(wait, allow_private);
+    block_on(slots::read_slot(core, &QuicDialer, owner, opts))
+}
+
 pub(crate) fn block_on<F: Future>(f: F) -> Result<F::Output, BarkingError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -247,6 +360,28 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
             // A message already in its conversation, received again: no
             // new row, but the push may have come for it.
             ReceiveOutcome::DuplicateMessage => repeats += 1,
+            // A contact's rescue copy: its new messages are in the
+            // conversation, notified as one received message (the newest
+            // text). One that brought nothing new still holds rows shown
+            // there, like a repeat.
+            ReceiveOutcome::Rescued {
+                from,
+                alias,
+                messages,
+                text,
+            } => {
+                if messages > 0 {
+                    new_messages.push(NewMessage {
+                        contact: from.to_string(),
+                        name: name_of(&from, alias),
+                        text,
+                        needs_update: false,
+                        ephemeral: false,
+                    });
+                } else {
+                    repeats += 1;
+                }
+            }
             // The core notifies a requester at most once per 24 hours; the
             // user may turn these notifications off.
             ReceiveOutcome::ContactRequest {
@@ -345,6 +480,8 @@ pub(crate) struct RequestStamp {
     last_seen: u64,
     invite_count: u32,
     pending_messages: u32,
+    via_rescue: bool,
+    held: u32,
 }
 
 /// The stamps of `core`'s requests; nil when they cannot be read (no
@@ -359,6 +496,8 @@ fn request_stamps(core: &Core) -> Option<Vec<RequestStamp>> {
                 last_seen: r.last_seen,
                 invite_count: r.invite_count,
                 pending_messages: r.pending_messages,
+                via_rescue: r.via_rescue,
+                held: r.held,
             })
             .collect(),
     )
@@ -438,18 +577,22 @@ fn reaction_contacts(received: &[ReceiveOutcome]) -> Vec<String> {
     out
 }
 
-/// Contacts of the synced sent copies among `received`, in first-seen order.
+/// Contacts whose conversation gained rows that no `new_messages` entry
+/// stands for alone: those of the synced sent copies, and those of rescue
+/// copies (several messages each, dated in the past), in first-seen order.
 fn synced_contacts(received: &[ReceiveOutcome]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for o in received {
-        if let ReceiveOutcome::Synced {
-            contact: Some(c), ..
-        } = o
-        {
-            let c = c.to_string();
-            if !out.contains(&c) {
-                out.push(c);
+        let c = match o {
+            ReceiveOutcome::Synced {
+                contact: Some(c), ..
             }
+            | ReceiveOutcome::Rescued { from: c, .. } => c,
+            _ => continue,
+        };
+        let c = c.to_string();
+        if !out.contains(&c) {
+            out.push(c);
         }
     }
     out
@@ -475,20 +618,33 @@ impl Device {
     /// given to `set_push`. It also follows the stored notification
     /// preferences: with instant notifications off, it holds no subscriptions.
     /// It first erases the ephemeral messages due (`SyncSummary::expired`).
+    /// A contacts backup due is written first, within its share of the
+    /// deadline (`backup_time`, ruling R34): left to the end, the stages
+    /// before it took the whole deadline. After the deposits, it queues the
+    /// rescue certificates, rescue copies and restore invitations due (they
+    /// leave with the next sync).
     pub fn sync(&self, deadline_ms: u64) -> Result<SyncSummary, BarkingError> {
         guard(|| {
             let opts_private = self.allow_private();
+            let deadline = Duration::from_millis(deadline_ms);
+            let started = Instant::now();
             self.with_core_sync(|core| {
                 self.tracking_requests(core, |core| {
                     let expired = core.expire_ephemeral(now())?;
+                    if let Some(time) = backup_time(deadline)
+                        && let Err(e) = write_backup_if_due(core, time, opts_private)
+                    {
+                        tracing::warn!("contacts backup not written: {e}");
+                    }
                     let opts = SyncOptions {
-                        deadline: Duration::from_millis(deadline_ms),
+                        deadline: deadline.saturating_sub(started.elapsed()),
                         allow_private: opts_private,
                         push: PushConfig::effective(core)?,
                         ..SyncOptions::default()
                     };
                     let report = block_on(barking_net::sync(core, &QuicDialer, opts))?;
                     note_leave_deposits(core, now(), opts_private)?;
+                    queue_after_deposits(core, now(), report.fetched_all);
                     Ok(summary(core, report, expired))
                 })
             })
@@ -776,6 +932,40 @@ mod tests {
         assert!(s.new_messages.is_empty() && s.nothing_to_show);
     }
 
+    /// A contact's rescue copy: notified as a received message with its
+    /// newest text, its conversation reloaded; one that brought nothing new
+    /// still keeps the wake-up (its rows are shown), without a notification.
+    #[test]
+    fn rescue_copy_is_notified_and_reloads_the_conversation() {
+        let (_dir, mut core, bob) = core_with_bob_message();
+        let report = |messages, text: &str| SyncReport {
+            items_received: 1,
+            network_up: true,
+            fetched_all: true,
+            received: vec![ReceiveOutcome::Rescued {
+                from: bob,
+                alias: Some("bob".into()),
+                messages,
+                text: text.into(),
+            }],
+            ..SyncReport::default()
+        };
+        let s = summary(&mut core, report(2, "lost"), Vec::new());
+        assert_eq!(s.new_messages.len(), 1);
+        let m = &s.new_messages[0];
+        assert_eq!(
+            (m.contact.as_str(), m.name.as_str(), m.text.as_str()),
+            (&*bob.to_string(), "bob", "lost")
+        );
+        assert!(!m.needs_update && !m.ephemeral);
+        assert_eq!(s.synced_contacts, vec![bob.to_string()]);
+        assert!(!s.nothing_to_show);
+        let s = summary(&mut core, report(0, ""), Vec::new());
+        assert!(s.new_messages.is_empty());
+        assert_eq!(s.synced_contacts, vec![bob.to_string()]);
+        assert!(!s.nothing_to_show);
+    }
+
     /// A message already stored (an earlier sync, another node serving it
     /// again) beside a removed reaction: the push may be for that message,
     /// so it is kept; other repeats (a reaction, an ack) still leave
@@ -888,6 +1078,44 @@ mod tests {
         assert_eq!(out.len(), 1);
         let fa = a.fingerprint();
         (a, b, fa, out.remove(0))
+    }
+
+    /// Alice and Bob know each other, Bob acked one of her texts (with his
+    /// rescue certificate), then one more of hers was deposited at `T` and
+    /// never acked: a rescue copy is due from `T + RESCUE_AFTER_SECS`.
+    fn alice_owes_bob_a_rescue(dir: &tempfile::TempDir) -> Core {
+        let mut rng = rand::rng();
+        let (pa, pb) = (dir.path().join("a.db"), dir.path().join("b.db"));
+        let (mut a, _) = Core::create(&pa, &[1; 32], "a-phone", T, &mut rng).unwrap();
+        let (mut b, _) = Core::create(&pb, &[2; 32], "b-phone", T, &mut rng).unwrap();
+        a.add_contact(&b.contact_card("Bob").unwrap(), None, T, &mut rng)
+            .unwrap();
+        b.add_contact(&a.contact_card("Alice").unwrap(), None, T, &mut rng)
+            .unwrap();
+        let x = a.send_text(&b.fingerprint(), "x", T, &mut rng).unwrap();
+        b.receive(&x[0].encode(), "t", T, &mut rng).unwrap();
+        for bytes in b.pending_outbox(T).unwrap() {
+            a.receive(&bytes, "t", T, &mut rng).unwrap();
+        }
+        let lost = a.send_text(&b.fingerprint(), "lost", T, &mut rng).unwrap();
+        a.record_deposit(lost[0].id, "K7QX2M4A", T).unwrap();
+        a
+    }
+
+    /// Minor 7: a rescue copy is decided after a complete fetch only; a
+    /// partial one may have missed the receipt that cancels it.
+    #[test]
+    fn rescues_wait_for_a_complete_fetch() {
+        let at = T + barking_core::core::RESCUE_AFTER_SECS + 1;
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = alice_owes_bob_a_rescue(&dir);
+        queue_after_deposits(&mut a, at, false);
+        // Still due: the partial sync queued none.
+        assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = alice_owes_bob_a_rescue(&dir);
+        queue_after_deposits(&mut a, at, true);
+        assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 0);
     }
 
     /// A clean, complete sync that brought `received`.
@@ -1006,7 +1234,39 @@ mod tests {
             last_seen,
             invite_count: 1,
             pending_messages,
+            via_rescue: false,
+            held: 0,
         }
+    }
+
+    /// A due backup write gets half a sync, at most 15 s, and none from a
+    /// sync too short to give it 3 s (ruling R34).
+    #[test]
+    fn backup_time_is_half_the_sync_within_bounds() {
+        let ms = Duration::from_millis;
+        assert_eq!(backup_time(ms(8_000)), Some(ms(4_000)));
+        assert_eq!(backup_time(ms(25_000)), Some(ms(12_500)));
+        assert_eq!(backup_time(ms(180_000)), Some(BACKUP_MAX_TIME));
+        assert_eq!(backup_time(ms(6_000)), Some(BACKUP_MIN_TIME));
+        assert_eq!(backup_time(ms(5_999)), None);
+    }
+
+    /// A second rescue copy holds more messages, or turns a request into
+    /// one that came through rescue: the list reloads.
+    #[test]
+    fn rescue_copies_move_a_request() {
+        let before = [stamp(1, 10, 0)];
+        let held = [RequestStamp {
+            held: 2,
+            ..stamp(1, 10, 0)
+        }];
+        let rescued = [RequestStamp {
+            via_rescue: true,
+            ..stamp(1, 10, 0)
+        }];
+        let fp = Fingerprint([1; 32]).to_string();
+        assert_eq!(moved_requests(&before, &held), vec![fp.clone()]);
+        assert_eq!(moved_requests(&before, &rescued), vec![fp]);
     }
 
     /// New, changed, then gone (an expiry, a decision from another

@@ -46,6 +46,12 @@ final class AppRouter {
         let messageId: Int64?
     }
     private(set) var pendingOpen: OpenTarget?
+    /// A contact request whose page opens (a tapped invitation): its
+    /// fingerprint, taken by the chats once they show.
+    private(set) var pendingRequest: String?
+    /// "Add a contact" after a restore found no backup: the chats open the
+    /// add sheet once they show.
+    private(set) var pendingAddContact = false
     /// Where onboarding starts after erasing unreadable data.
     private(set) var pendingOnboardingStep: OnboardingModel.Step?
     /// Erasing the unreadable data failed; the screen offers it again.
@@ -216,12 +222,17 @@ final class AppRouter {
         pendingCardLink = card
     }
 
-    /// A tapped notification: its `contact` (and `message_id`, for a failure)
-    /// say where to go. False when it names no contact.
+    /// A tapped notification: an invitation's `fp` opens the request page;
+    /// otherwise its `contact` (and `message_id`, for a failure) say where
+    /// to go. False when it names neither.
     @discardableResult
     func open(notification userInfo: [AnyHashable: Any]) -> Bool {
         // Only an open identity has conversations: no stale target to fire later.
         guard case .ready = state else { return false }
+        if let fp = userInfo[NotificationContent.fingerprintKey] as? String, !fp.isEmpty {
+            pendingRequest = fp
+            return true
+        }
         guard let contact = userInfo[FailureNotifier.contactKey] as? String, !contact.isEmpty else { return false }
         let id = (userInfo[FailureNotifier.messageIdKey] as? NSNumber)?.int64Value
         pendingOpen = OpenTarget(contact: contact, messageId: id)
@@ -240,6 +251,11 @@ final class AppRouter {
         return pendingOpen
     }
 
+    func takePendingRequest() -> String? {
+        defer { pendingRequest = nil }
+        return pendingRequest
+    }
+
     func takePendingLinkFile() -> URL? {
         defer { pendingLinkFile = nil }
         return pendingLinkFile
@@ -248,6 +264,27 @@ final class AppRouter {
     func takePendingRelayLink() -> RelayLink? {
         defer { pendingRelayLink = nil }
         return pendingRelayLink
+    }
+
+    /// Asks the chats to open the add-contact sheet.
+    func requestAddContact() { pendingAddContact = true }
+
+    /// Work that waits for the add sheet to close (the notification prompt
+    /// after a restore: it must not cover the sheet).
+    private var afterAddSheet: (() -> Void)?
+
+    func deferUntilAddSheetCloses(_ work: @escaping () -> Void) { afterAddSheet = work }
+
+    /// The add sheet closed (or never came): runs the deferred work once.
+    func addSheetClosed() {
+        let work = afterAddSheet
+        afterAddSheet = nil
+        work?()
+    }
+
+    func takePendingAddContact() -> Bool {
+        defer { pendingAddContact = false }
+        return pendingAddContact
     }
 
     func takePendingCardLink() -> String? {

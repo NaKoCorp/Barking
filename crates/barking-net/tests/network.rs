@@ -155,7 +155,35 @@ fn acquainted() -> (Client, Client, Fingerprint, Fingerprint) {
         };
         bob.core.receive(&ack.encode(), "test", t, rng).unwrap();
     }
+    // Each one's first packet got the other's rescue certificate (spec
+    // §7.2): handed over too, with its receipt.
+    hand_over_certificate(&mut bob.core, &mut alice.core, t, rng);
+    hand_over_certificate(&mut alice.core, &mut bob.core, t, rng);
     (alice, bob, fb, fa)
+}
+
+/// Hands `from`'s queued rescue certificate (its only queued message) to
+/// `to`, and `to`'s receipt for it back to `from`: afterwards `from` has no
+/// message left in its send queue.
+fn hand_over_certificate(from: &mut Core, to: &mut Core, t: u64, rng: &mut impl rand::CryptoRng) {
+    let queued = |c: &mut Core, kind: Kind| -> Vec<Vec<u8>> {
+        c.pending_outbox(t)
+            .unwrap()
+            .into_iter()
+            .filter(|b| Packet::decode(b).is_ok_and(|p| p.kind == kind))
+            .collect()
+    };
+    let certs = queued(from, Kind::Message);
+    assert_eq!(certs.len(), 1, "one rescue certificate queued");
+    let acks_before: HashSet<Vec<u8>> = queued(to, Kind::Ack).into_iter().collect();
+    to.receive(&certs[0], "test", t, rng).unwrap();
+    let receipts: Vec<Vec<u8>> = queued(to, Kind::Ack)
+        .into_iter()
+        .filter(|b| !acks_before.contains(b))
+        .collect();
+    assert_eq!(receipts.len(), 1, "one receipt for the certificate");
+    from.receive(&receipts[0], "test", t, rng).unwrap();
+    assert!(queued(from, Kind::Message).is_empty());
 }
 
 /// What a client is bootstrapped on: one node, added by hand.

@@ -10,12 +10,15 @@ struct SettingsView: View {
     @State private var model: SettingsModel
     /// Shared with Settings › GIFs: the row's subtitle follows the switch.
     @State private var gifs: GifSettingsModel
+    /// Shared with Settings › Contacts backup: the row's subtitle follows it.
+    @State private var backup: BackupModel
 
     init(core: CoreService, openNetwork: @escaping () -> Void = {}) {
         self.core = core
         self.openNetwork = openNetwork
         _model = State(initialValue: SettingsModel(core: core))
         _gifs = State(initialValue: GifSettingsModel(core: core))
+        _backup = State(initialValue: BackupModel(core: core))
     }
 
     var body: some View {
@@ -46,8 +49,17 @@ struct SettingsView: View {
                                 icon: "photo.on.rectangle") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.gifs")
-                    NavigationLink { SecuritySettingsView() } label: {
-                        FormRow("Security", subtitle: "Lock and erase", icon: "lock") { RowGlyph() }
+                    NavigationLink { BackupView(model: backup) } label: {
+                        FormRow(title: Text("Contacts backup"),
+                                subtitle: BackupModel.subtitle(backup.status, now: .now).map {
+                                    Text(verbatim: $0)
+                                        .foregroundStyle(BackupModel.subtitleWarns(backup.status) ? Color.warnFg : Color.fgMuted)
+                                },
+                                icon: "archivebox") { RowGlyph() }
+                    }
+                    .accessibilityIdentifier("settings.backup")
+                    NavigationLink { SecuritySettingsView(core: core) } label: {
+                        FormRow("Security", subtitle: "Lock, wipe, rescue key", icon: "lock") { RowGlyph() }
                     }
                     NavigationLink { BlockedContactsView(core: core) } label: {
                         FormRow("Blocked contacts", subtitle: "Their messages no longer reach you", icon: "hand.raised") { RowGlyph() }
@@ -95,6 +107,7 @@ struct SettingsView: View {
         .task {
             await model.load()
             await gifs.load()
+            await backup.load()
         }
     }
 

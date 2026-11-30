@@ -22,6 +22,11 @@ public enum Budget {
     /// reads go through at once, its writes queue behind the sync, and the
     /// extension's 2 s lock wait gives up and falls back to "New message".
     public static let refreshSyncMs: UInt64 = 25_000
+    /// Restore of the contacts backup after a recovery (R56): bootstrap,
+    /// a lookup, up to 10 dials and their reads, from an empty view, often
+    /// on cellular. Its own budget, the searching screen already up; the
+    /// app's other calls wait for nothing then.
+    public static let restoreMs: UInt64 = 25_000
     /// Lock wait in the extension (spec iOS push §6.1).
     public static let extensionLockMs: UInt64 = 2_000
     /// The extension's work from its start; 5 s of margin on the 25 s.

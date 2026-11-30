@@ -31,6 +31,15 @@ struct ConversationView: View {
     /// `navigationDestination(isPresented:)` in the chats' path-bound stack
     /// looped SwiftUI's layout at 100 % CPU on the push.
     @State private var verifying = false
+    /// My code, from the "card too large" notice.
+    @State private var showsMyCode = false
+    /// The screen's height under the bar, keyboard or not: the banners take
+    /// half of it at most (0 until measured).
+    @State private var contentHeight: CGFloat = 0
+    /// The width `contentHeight` was measured at.
+    @State private var contentWidth: CGFloat = 0
+    /// The banners' height at their ideal size (`bannerArea`).
+    @State private var bannersHeight: CGFloat = 0
 
     /// A message to bring into view once the conversation is loaded.
     let focus: Int64?
@@ -40,6 +49,13 @@ struct ConversationView: View {
     private static let bottomSlack: CGFloat = 24
 
     private struct SheetTarget: Identifiable { let id: Int64 }
+
+    /// The messages' viewport height, and whether the last message was in
+    /// view: a shrink at the bottom keeps the bottom.
+    private struct ViewportBottom: Equatable {
+        let height: CGFloat
+        let atBottom: Bool
+    }
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: GifSettingsModel
@@ -77,20 +93,7 @@ struct ConversationView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            if model.keyChanged {
-                Banner(kind: .danger, title: "\(model.name)'s key changed.",
-                       message: "Compare your safety code again.")
-                    .padding(.horizontal, 16).padding(.top, 8)
-            } else if model.showsUnverified {
-                Banner(kind: .warning, title: "\(model.name) is not verified.",
-                       message: "Compare your safety code before sending anything sensitive.",
-                       action: .init(label: "Verify now", hint: "Opens the safety code.") { verifying = true })
-                    .padding(.horizontal, 16).padding(.top, 8)
-                    .accessibilityIdentifier("conversation.unverified")
-            }
-            if let notice = model.notice {
-                noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
-            }
+            bannerArea
             // A system line like the day separators, not a banner: the root
             // key did not change (§7.7).
             if let line = model.deviceChangedText {
@@ -111,8 +114,76 @@ struct ConversationView: View {
             }
             ComposerView(model: model) { openGifs() }
         }
+        // The tallest seen at this width: a keyboard only takes height away,
+        // so it never moves the banners' share; a rotation (a new width)
+        // starts over.
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+            if size.width != contentWidth {
+                contentWidth = size.width
+                contentHeight = size.height
+            } else {
+                contentHeight = max(contentHeight, size.height)
+            }
+        }
         .background(Color.surface)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The banners whole, at every text size: when they no longer fit half
+    /// the screen (two or three stacked at accessibility sizes), they
+    /// scroll in that half rather than cut their words, and every action
+    /// stays within reach (invitations/rescue §11.1, AX5).
+    ///
+    /// The banners' own height is measured (a hidden copy at their ideal
+    /// height) rather than left to `ViewThatFits`: on iOS 26 that one took
+    /// the whole half it was offered, the banner centred in empty space. The
+    /// half is of the screen without the keyboard (`contentHeight`), so a
+    /// keyboard does not resize the banners too: the messages resize once
+    /// and keep their last line in view.
+    private var bannerArea: some View {
+        let cap = contentHeight > 0 ? contentHeight / 2 : .infinity
+        return Group {
+            if bannersHeight <= cap {
+                banners
+            } else {
+                ScrollView { banners.padding(.bottom, 8) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: cap)
+                    .accessibilityIdentifier("conversation.banners")
+            }
+        }
+        .background(alignment: .top) {
+            banners
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .accessibilityHidden(true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { bannersHeight = $0 }
+        }
+    }
+
+    /// Key changed or not verified, then the invitation, then a notice.
+    private var banners: some View {
+        VStack(spacing: 0) {
+            if model.keyChanged {
+                Banner(kind: .danger, title: "\(model.name)'s key changed.",
+                       message: "Compare your safety code again.")
+                    .padding(.horizontal, 16).padding(.top, 8)
+            } else if model.showsUnverified {
+                Banner(kind: .warning, title: "\(model.name) is not verified.",
+                       message: "Compare your safety code before sending anything sensitive.",
+                       action: .init(label: "Verify now", hint: "Opens the safety code.") { verifying = true })
+                    .padding(.horizontal, 16).padding(.top, 8)
+                    .accessibilityIdentifier("conversation.unverified")
+            }
+            if model.showsPendingInvite {
+                pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
+            } else if model.showsNoInvitation {
+                noInvitationBanner.padding(.horizontal, 16).padding(.top, 8)
+            }
+            if let notice = model.notice {
+                noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
+            }
+        }
     }
 
     private var messages: some View {
@@ -140,10 +211,28 @@ struct ConversationView: View {
             // Held at the bottom: it opens there, and the keyboard or a
             // new bubble keeps the last message in view without a jump.
             .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { g in
                 g.visibleRect.maxY >= g.contentSize.height - Self.bottomSlack
             } action: { _, bottom in
                 atBottom = bottom
+            }
+            // The view shrinking (the keyboard, banners above) while the last
+            // message was in view: brought back to it. On iOS 26 the anchor
+            // alone left it under the keyboard once banners took room above.
+            .onScrollGeometryChange(for: ViewportBottom.self) { g in
+                ViewportBottom(height: g.containerSize.height,
+                               atBottom: g.visibleRect.maxY >= g.contentSize.height - Self.bottomSlack)
+            } action: { old, new in
+                guard new.height < old.height, old.atBottom, scrollTarget == nil,
+                      let last = model.items.last?.id else { return }
+                proxy.scrollTo(last, anchor: .bottom)
+                // Again once the keyboard's animation is over: a scroll
+                // asked during it may be dropped.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    guard scrollTarget == nil, model.items.last?.id == last else { return }
+                    proxy.scrollTo(last, anchor: .bottom)
+                }
             }
             // A message I send while reading higher up: brought into
             // view. At the bottom the anchor already shows it, and a
@@ -181,6 +270,7 @@ struct ConversationView: View {
                     model.showDeleted($0)
                 }
             }
+            .sheet(isPresented: $showsMyCode) { myCode }
             .sheet(item: $reactingTo) { target in
                 EmojiPicker { emoji in react(emoji, on: target.id) }
             }
@@ -359,11 +449,63 @@ struct ConversationView: View {
         Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
     }
 
+    /// The contact has not accepted my invitation (invitations/rescue
+    /// §11.1): what that means for my messages, and "Resend". Before the
+    /// 24 h between two invitations, the action is off and says when it
+    /// opens, in words. Redrawn each minute, so the hours keep up.
+    private var pendingInviteBanner: some View {
+        TimelineView(.everyMinute) { _ in
+            let strings = Bundle.strings(for: locale)
+            let countdown = model.hoursUntilResend.map { String(localized: "\($0) h", bundle: strings, locale: locale) }
+            Banner(kind: .info, verbatim: model.pendingInviteTitle(bundle: strings, locale: locale),
+                   message: "Your messages will reach them once it’s accepted.",
+                   // Not for a card too large: every resend would be refused.
+                   action: model.offersResend ? .init(label: "Resend",
+                                 hint: countdown.map { "Resend possible in \($0)" } ?? "Resend the invitation",
+                                 enabled: countdown == nil) {
+                       Task { await model.resendInvite() }
+                   } : nil)
+        }
+        .accessibilityIdentifier("conversation.pendingInvite")
+    }
+
+    /// No invitation recorded (its send failed at the add) and nothing from
+    /// the contact (R39): my messages cannot reach them, and "Resend" sends
+    /// it. Once recorded, the pending banner takes over.
+    private var noInvitationBanner: some View {
+        let strings = Bundle.strings(for: locale)
+        return Banner(kind: .info, verbatim: model.noInvitationTitle(bundle: strings, locale: locale),
+                      message: "Send it again so your messages can reach them.",
+                      action: model.offersResend ? .init(label: "Resend", hint: "Resend the invitation") {
+                          Task { await model.resendInvite() }
+                      } : nil)
+            .accessibilityIdentifier("conversation.noInvitation")
+    }
+
+    /// My code, for the contact to scan when my card no longer fits in an
+    /// invitation (as on the contact page).
+    private var myCode: some View {
+        NavigationStack {
+            ScrollView { MyCodeView(core: core).padding(Space.gutter) }
+                .background(Color.surface)
+                .navigationTitle(Text("My code"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showsMyCode = false } } }
+        }
+        .presentationBackground(Color.surface)
+    }
+
     @ViewBuilder private func noticeBanner(_ notice: ConversationModel.Notice) -> some View {
         switch notice {
         case .deleted(let message): Banner(kind: .info, title: message.key)
+        case .inviteTooLarge:
+            // One way on, as on the contact page: my code (R37).
+            Banner(kind: .info, title: "Your card is too large for an invitation",
+                   message: "Show them your code instead.",
+                   action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
+                .accessibilityIdentifier("conversation.inviteTooLarge")
         case .deleteFailed, .noReachableDevice, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved:
+             .contactRemoved, .inviteFailed:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }
@@ -403,7 +545,8 @@ struct ConversationView: View {
                     .frame(maxWidth: .infinity, alignment: Alignment(horizontal: side, vertical: .center))
             } else if showsMeta {
                 BubbleMeta(state: item.state, at: item.at, alignment: side,
-                           retry: item.state == .notDelivered ? { retry(item.id) } : nil)
+                           retry: item.state == .notDelivered ? { retry(item.id) } : nil,
+                           awaitingAcceptance: model.awaitingAcceptance)
             }
             // Not grouped with the time: each ephemeral says how long it has left.
             if !deleting, item.ttl != nil {
@@ -512,7 +655,8 @@ struct ConversationView: View {
     /// The bubble's value: a GIF's caption first (what is shown), then the
     /// time and state as for any bubble.
     private func spokenValue(_ item: ConversationModel.Item, gif: GifLoad?, strings: Bundle) -> String {
-        let base = Self.spoken(item, now: .now, bundle: strings, locale: locale)
+        let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
+                               locale: locale)
         guard item.gif != nil, let caption = GifBubble.caption(gif, providerName: gifs.provider?.name ?? "",
                                                                 now: .now, bundle: strings, locale: locale)
         else { return base }
@@ -550,12 +694,21 @@ struct ConversationView: View {
     /// The bubble's VoiceOver value (§7.1): the state sentence of a sent
     /// message, "Sent from another of your devices" without a record, the
     /// time of a received one. An ephemeral adds how long it has left.
-    static func spoken(_ item: ConversationModel.Item, now: Date = .now, bundle: Bundle = .main,
-                       locale: Locale = .current) -> String {
+    /// `awaitingAcceptance`: On the network says "Awaiting acceptance", as
+    /// the bubble's Large Content Viewer (invitations/rescue §10), then the
+    /// bubble's time, which VoiceOver reads nowhere else.
+    static func spoken(_ item: ConversationModel.Item, awaitingAcceptance: Bool = false, now: Date = .now,
+                       bundle: Bundle = .main, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         let base: String
         if item.outgoing {
-            if let d = item.delivery {
-                base = d.state.spoken(d, bundle: bundle, locale: locale)
+            if let d = item.delivery, d.state == .onNetwork, awaitingAcceptance {
+                let word = d.state.wordString(awaitingAcceptance: true, bundle: bundle, locale: locale)
+                let time = item.at.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale,
+                                                              timeZone: timeZone))
+                base = "\(word), \(time)"
+            } else if let d = item.delivery {
+                let rescueSentAt = d.rescueSentAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                base = d.state.spoken(d, rescueSentAt: rescueSentAt, bundle: bundle, locale: locale)
             } else {
                 base = BubbleMeta.sentElsewhere(bundle: bundle, locale: locale)
             }

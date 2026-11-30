@@ -100,4 +100,27 @@ final class AppDelegateTests: XCTestCase {
         XCTAssertEqual(d.pushSettings.count, 1)
         XCTAssertNotNil(d.pushSettings.last ?? nil)
     }
+
+    // MARK: A tapped invitation
+
+    /// The invitation's notification names the requester (`fp`): the tap
+    /// asks the chats for its page, never for a conversation. Ignored until
+    /// the identity is open.
+    func testTappingInvitationNotificationOpensRequest() {
+        let content = UNMutableNotificationContent()
+        content.userInfo = [NotificationContent.fingerprintKey: "a11ce000"]
+        XCTAssertEqual(AppDelegate.request(of: content), "a11ce000")
+        XCTAssertNil(AppDelegate.target(of: content), "no conversation to open")
+        XCTAssertNil(AppDelegate.request(of: UNMutableNotificationContent()))
+
+        let router = AppRouter(start: .ready(CoreService(device: FakeDevice(), runner: DirectRunner())))
+        XCTAssertTrue(router.open(notification: content.userInfo))
+        XCTAssertEqual(router.takePendingRequest(), "a11ce000")
+        XCTAssertNil(router.takePendingRequest())
+        XCTAssertNil(router.takePendingOpen())
+
+        let onboarding = AppRouter(start: .onboarding)
+        XCTAssertFalse(onboarding.open(notification: content.userInfo))
+        XCTAssertNil(onboarding.takePendingRequest())
+    }
 }

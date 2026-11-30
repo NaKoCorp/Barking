@@ -766,6 +766,24 @@
 			<string>%lld messages waiting</string>
 		</dict>
 	</dict>
+	<key>%lld contacts found. Barking is sending them your new card.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>zero</key>
+			<string>Backup found, no contacts.</string>
+			<key>one</key>
+			<string>1 contact found. Barking is sending them your new card.</string>
+			<key>other</key>
+			<string>%lld contacts found. Barking is sending them your new card.</string>
+		</dict>
+	</dict>
 	<key>%lld new</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
@@ -877,6 +895,54 @@
 			<string>%5$lld GIF shown</string>
 			<key>other</key>
 			<string>%5$lld GIFs shown</string>
+		</dict>
+	</dict>
+	<key>%lld nodes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld node</string>
+			<key>other</key>
+			<string>%lld nodes</string>
+		</dict>
+	</dict>
+	<key>Erased on %lld of %lld nodes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Erased on %1$lld of %2$#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld node</string>
+			<key>other</key>
+			<string>%lld nodes</string>
+		</dict>
+	</dict>
+	<key>Backed up on %lld of 5 nodes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Backed up on %lld of 5 nodes</string>
+			<key>other</key>
+			<string>Backed up on %lld of 5 nodes</string>
 		</dict>
 	</dict>
 </dict>

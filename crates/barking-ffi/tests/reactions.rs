@@ -9,7 +9,7 @@ use std::sync::Arc;
 use barking_core::Core;
 use barking_core::store::{Direction, MessageId, MessageInsert, MessageStatus, Queries, Store};
 use barking_ffi::{BarkingError, DeliveryState, Device, Quote, ReactionChip, excerpt};
-use barking_node::testing::{TestNode, network, stop_all, wait_packets};
+use barking_node::testing::{TestNode, network, stop_all, wait_converged};
 use common::device;
 
 /// Alice holds Bob's card and the other way round; no network: nothing here
@@ -44,11 +44,11 @@ async fn step<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.unwrap()
 }
 
-/// Waits for the deposits to reach every node (replication), so that the
-/// next reader gets everything from the one node it asks.
+/// Waits for the deposits, and the deletions their acks cause, to reach
+/// every node (replication), so that the next reader gets everything from
+/// the one node it asks.
 async fn settle(nodes: &[TestNode]) {
-    let most = nodes.iter().map(TestNode::stored_packets).max().unwrap();
-    wait_packets(nodes, most).await;
+    wait_converged(nodes).await;
 }
 
 struct Pair {

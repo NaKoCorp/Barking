@@ -35,12 +35,17 @@ final class InvitationsModel {
     }
 }
 
-struct InvitationsView: View {
+/// Every invitation, visible then hidden, reached from Chats (hidden ones)
+/// or Contacts (all). `requestRoute` is a request page in the stack that
+/// shows the screen.
+struct InvitationsView<Route: Hashable>: View {
     let core: CoreService
+    let requestRoute: (String) -> Route
     @State private var model: InvitationsModel
 
-    init(core: CoreService) {
+    init(core: CoreService, requestRoute: @escaping (String) -> Route) {
         self.core = core
+        self.requestRoute = requestRoute
         _model = State(initialValue: InvitationsModel(core: core))
     }
 
@@ -77,7 +82,7 @@ struct InvitationsView: View {
     }
 
     private func row(_ request: ContactRequestInfo) -> some View {
-        NavigationLink(value: ChatsRoute.request(request.fingerprint)) { RequestRowView(request: request) }
+        NavigationLink(value: requestRoute(request.fingerprint)) { RequestRowView(request: request) }
             .accessibilityIdentifier("invitations.row.\(request.fingerprint.prefix(8))")
             .listRowBackground(Color.surface)
             .listRowSeparator(.hidden)
@@ -94,15 +99,19 @@ struct InvitationsView: View {
     }
 }
 
-/// The chats' way to hidden requests (design decision 2): shown only when
-/// one is hidden, with a dot while one of them is new. VoiceOver reads one
-/// message: "Invitations, 3, 1 new".
-struct InvitationsEntry: View {
+/// The way to the Invitations screen, with a count and a dot while one is
+/// new. Chats shows it for hidden requests only (design decision 2);
+/// Contacts for every request, hidden or not (invitations/rescue §11.2).
+/// `route` is the screen in the stack that shows the entry. VoiceOver reads
+/// one message: "Invitations, 3, 1 new".
+struct InvitationsEntry<Route: Hashable>: View {
     let count: Int
     let unseen: Int
+    let route: Route
+    let identifier: String
 
     var body: some View {
-        NavigationLink(value: ChatsRoute.invitations) {
+        NavigationLink(value: route) {
             HStack(spacing: Space.s3) {
                 Image(systemName: "envelope").font(.bSymbol(16, relativeTo: .body))
                     .foregroundStyle(Color.fgMuted).accessibilityHidden(true)
@@ -119,6 +128,6 @@ struct InvitationsEntry: View {
         }
         .accessibilityLabel(Text("Invitations") + Text(verbatim: ", \(count)"))
         .accessibilityValue(unseen > 0 ? Text("\(unseen) new") : Text(verbatim: ""))
-        .accessibilityIdentifier("chats.invitations")
+        .accessibilityIdentifier(identifier)
     }
 }

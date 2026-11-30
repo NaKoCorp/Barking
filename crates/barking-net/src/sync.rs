@@ -18,14 +18,22 @@
 //!    may be lost while the node stores the packet), and each accepted
 //!    deposit is recorded at once (`Core::record_deposit`).
 //! 4. **Introduction fetch**, within `INTRO_FETCH_BYTES` and
-//!    `INTRO_FETCH_SLICE`; a partial one blocks nothing. Then a second
+//!    `INTRO_FETCH_SLICE`; a partial one blocks nothing. My rescue device's
+//!    introduction mailboxes (on the device that holds the root) are
+//!    fetched apart (M5), at random before or after my own, sharing their
+//!    byte budget: never in a request with another mailbox, each on a
+//!    session dialled for it and closed after it (`FetchKind::Rescue`).
+//!    They are the same before and after a phrase restore, so a node
+//!    seeing them beside this device's own mailboxes, or on a session that
+//!    carries them, would link the old and the restored device. Then a second
 //!    deposit pass for receipts only (no proof of work), so that the
 //!    receipts of first contacts leave in the same sync. Then the mailboxes
 //!    of my deposited packets past their expiry, in a stage of their own,
 //!    and the failure **verdict** (see below).
 //! 5. **Maintenance**, with the time left: random lookups, candidate
-//!    confirmation, fallback lookups while the view is small, then the node
-//!    hints of my contact card. Skipped when nodes were tried and none
+//!    confirmation, fallback lookups while the view is small (my rescue
+//!    device's mailboxes in turns, `RESCUE_FALLBACKS_PER_SYNC` at most),
+//!    then the node hints of my contact card. Skipped when nodes were tried and none
 //!    answered (the client's own connection is down). Lookups never ask a
 //!    node that failed, rate-limited or was cut short during this sync.
 //! 6. **Wake subscriptions** (spec §5.2), with the time left: my mailboxes
@@ -55,6 +63,12 @@
 //!    on and the node holds one of this device's subscriptions (any other
 //!    node is asked about itself). Neither scores nor the log are touched.
 //! 8. `mark_polled` only if every session mailbox was fetched in full.
+//! 9. **Cover read** of my contacts backup's slot (`slots::cover_read`),
+//!    once the state is saved, when due (at most daily, on the device that
+//!    holds the root with the backup on), a node having answered and
+//!    `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
+//!    read of the slot is then no longer a signal. Its own dials, as a
+//!    restore's.
 //!
 //! **Latency.** The round trip times each session measured
 //! (`Connector::rtt_samples`) are recorded once per session at the end of
@@ -124,8 +138,8 @@
 //! my own session mailboxes of yesterday and today (`Core::own_mailboxes`)
 //! with the mailboxes where a message I sent awaits its ack
 //! (`Core::awaited_ack_mailboxes`, so that a receipt wake-up finds the ack)
-//! then my introduction mailboxes of those days, are fetched from their
-//! best responsible, the next one only when the best failed, refused or
+//! then my introduction mailboxes of those days (my rescue device's apart,
+//! as in a full sync), are fetched from their best responsible, the next one only when the best failed, refused or
 //! rate-limited (a truncated fetch is kept as it is), resumed from the
 //! positions of the network state; then the mailboxes of my deposited
 //! packets past their expiry, so that an expiry wake-up finds a late
@@ -166,6 +180,7 @@ use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
 };
 use crate::score::ScoreEvent;
+use crate::slots::{self, COVER_READ_MIN_TIME, COVER_READ_TIME, SlotOptions, Slotter};
 use crate::state::{CachedInfo, NetState};
 use crate::{BOOTSTRAP_VIEW, CandidateBudget};
 
@@ -260,6 +275,19 @@ fn too_old(packet: &Packet, max_expiry: u64, now: u64) -> bool {
 pub const NOT_RESPONSIBLE_FALLBACK: usize = 2;
 /// Time given to closing the connections at the end of a sync.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Fallback lookups a full sync runs at most for my rescue device's
+/// introduction mailboxes while the view is small: the root device watches
+/// one per day of the poll window, and a lookup for each in every sync
+/// would double the lookups of a device with few sessions.
+pub const RESCUE_FALLBACKS_PER_SYNC: usize = 2;
+/// Turns of the rotation over the rescue mailboxes: in turn `t`, the
+/// mailboxes of the days `d` with `d % RESCUE_FALLBACK_TURNS == t`, two of
+/// the ten days of the window, so that every one is looked up within this
+/// many syncs that run fallback lookups.
+pub const RESCUE_FALLBACK_TURNS: u32 = 5;
+/// Key of the rotation's next turn (`u32`, little endian) in the core's
+/// database, beside the network state.
+pub const RESCUE_FALLBACK_KEY: &str = "net_rescue_fallback";
 /// Transport name given to `Core::receive` (noted in the core's log).
 pub const TRANSPORT: &str = "node";
 
@@ -435,7 +463,7 @@ pub struct SyncReport {
 /// Synchronizes with the network (see the module documentation).
 pub async fn sync<D>(core: &mut Core, dialer: &D, opts: SyncOptions) -> SyncReport
 where
-    D: Dialer + Depositor + Fetcher + Subscriber + Sync,
+    D: Dialer + Depositor + Fetcher + Subscriber + Slotter + Sync,
 {
     let now = clock(opts.now);
     let deadline = Instant::now() + opts.deadline;
@@ -451,7 +479,21 @@ where
     let mut run = Run::new(core, dialer, state, now, deadline, opts.pow_budget);
     run.report.state_reset = state_reset;
     run.run(&opts).await;
-    run.finish().await
+    let report = run.finish().await;
+    // Once the sync's state is saved: the slot call keeps its own.
+    let left = deadline.saturating_duration_since(Instant::now());
+    if report.network_up && left >= COVER_READ_MIN_TIME {
+        let slot_opts = SlotOptions {
+            deadline: left.min(COVER_READ_TIME),
+            allow_private: opts.allow_private,
+            builtin: opts.builtin.clone(),
+            now: opts.now,
+            // A read: no slot proof.
+            proof: barking_proto::slot::ProofParams::SLOT,
+        };
+        let _ = slots::cover_read(core, dialer, slot_opts).await;
+    }
+    report
 }
 
 /// Quick sync for the notification extension (see the module
@@ -481,6 +523,26 @@ where
     run.finish().await
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where a full sync fetches my rescue device's mailboxes (see
+    /// `rescue_position`) in this thread's tests: `None`, at random; by
+    /// default after my own introductions, so that the order of every
+    /// other call stays the same from one run to the next.
+    pub(crate) static RESCUE_AT: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(Some(1)) };
+}
+
+/// Where a full sync fetches my rescue device's introduction mailboxes
+/// (M5), at random: 0 before my own introductions, 1 after them.
+fn rescue_position() -> u64 {
+    #[cfg(test)]
+    if let Some(at) = RESCUE_AT.with(std::cell::Cell::get) {
+        return at;
+    }
+    rand_core::Rng::next_u64(&mut rand::rng()) % 2
+}
+
 /// `now`, or the system clock.
 fn clock(now: Option<u64>) -> u64 {
     now.unwrap_or_else(|| {
@@ -502,6 +564,7 @@ impl<'a, D: Connector> Run<'a, D> {
         Run {
             mode: Mode::Full,
             quick_bytes: QUICK_FETCH_BYTES,
+            intro_spent: 0,
             core,
             dialer,
             state,
@@ -557,6 +620,9 @@ struct Run<'a, D: Connector> {
     mode: Mode,
     /// Quick sync: bytes left to fetch (`QUICK_FETCH_BYTES` at first).
     quick_bytes: usize,
+    /// Bytes the introduction and rescue stages fetched so far: they share
+    /// one budget (`INTRO_FETCH_BYTES`, `QUICK_INTRO_BYTES`).
+    intro_spent: usize,
     core: &'a mut Core,
     dialer: &'a D,
     state: NetState,
@@ -811,24 +877,33 @@ where
         };
         self.load_verdicts();
         // Introductions apart, with their own small budget, after the
-        // sessions: a flood there cannot take the sessions' bytes.
+        // sessions: a flood there cannot take the sessions' bytes. My rescue
+        // device's in a stage of their own, on sessions of their own (M5).
         let intro_set: HashSet<MailboxId> =
             self.core.own_intro_mailboxes(&days).into_iter().collect();
-        let (mut intro, mut sessions): (Vec<MailboxId>, Vec<MailboxId>) = own
+        let (intro, mut sessions): (Vec<MailboxId>, Vec<MailboxId>) = own
             .into_iter()
             .map(|(m, _)| m)
             .partition(|m| intro_set.contains(m));
-        for list in [&mut sessions, &mut intro] {
+        let (mut intro, mut rescue) = self.split_rescue(intro);
+        for list in [&mut sessions, &mut intro, &mut rescue] {
             list.sort_unstable_by_key(|m| m.0);
             list.dedup();
         }
         let polled_sessions = self.fetch_stage(&sessions, FetchKind::Sessions).await;
         // Introductions the deadline left no time for are not fetched.
+        // `intro_partial` only for a stage that ran, as before M5.
         let mut polled_intro = intro.is_empty();
         if !intro.is_empty() && !self.over() {
             polled_intro = self.fetch_stage(&intro, FetchKind::Intro).await;
             self.report.intro_partial = !polled_intro;
         }
+        let mut polled_rescue = rescue.is_empty();
+        if !rescue.is_empty() && !self.over() {
+            polled_rescue = self.rescue_stage(&rescue).await;
+            self.report.intro_partial |= !polled_rescue;
+        }
+        polled_intro &= polled_rescue;
         self.verdict_stage().await;
         self.report.fetched_all =
             polled_sessions && polled_intro && self.report.receive_errors == 0;
@@ -836,6 +911,33 @@ where
         if !self.over() {
             self.deposit_stage(true).await;
         }
+    }
+
+    /// `intro` split into my own introduction mailboxes and my rescue
+    /// device's (`Core::watched_rescue_mailboxes`, on the device that holds
+    /// the root; none elsewhere), in their order.
+    fn split_rescue(&self, intro: Vec<MailboxId>) -> (Vec<MailboxId>, Vec<MailboxId>) {
+        let rescue: HashSet<MailboxId> = self
+            .core
+            .watched_rescue_mailboxes(self.now)
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
+        intro.into_iter().partition(|m| !rescue.contains(m))
+    }
+
+    /// Fetches my rescue device's introduction mailboxes `rescue` in a
+    /// stage of their own (M5, `FetchKind::Rescue`): never in a request
+    /// with another mailbox, each on a session dialled for it. True if
+    /// every one was fetched in full (none: true); the deadline over: false.
+    async fn rescue_stage(&mut self, rescue: &[MailboxId]) -> bool {
+        if rescue.is_empty() {
+            return true;
+        }
+        if self.over() {
+            return false;
+        }
+        self.fetch_stage(rescue, FetchKind::Rescue).await
     }
 
     /// Reads the packets awaiting a verdict at the start of the sync
@@ -1491,8 +1593,20 @@ where
         true
     }
 
+    /// The turn of the rotation over my rescue mailboxes' fallback lookups
+    /// (`RESCUE_FALLBACK_TURNS`); 0 when none is stored or it is unreadable.
+    fn rescue_fallback_turn(&self) -> u32 {
+        self.core
+            .transport_state(RESCUE_FALLBACK_KEY)
+            .ok()
+            .flatten()
+            .and_then(|b| <[u8; 4]>::try_from(b.as_slice()).ok())
+            .map_or(0, |b| u32::from_le_bytes(b) % RESCUE_FALLBACK_TURNS)
+    }
+
     /// Random lookups, candidate confirmation, fallback lookups while the
-    /// view is small, then the node hints of my contact card.
+    /// view is small (my rescue mailboxes in turns), then the node hints of
+    /// my contact card.
     async fn maintenance(&mut self, sessions: &[MailboxId], intro: &[MailboxId]) {
         let now = self.now;
         self.report.maintenance_done = true;
@@ -1527,7 +1641,24 @@ where
         self.confirm_candidates().await;
 
         if self.state.view.needs_fallback() {
-            let mut mine: Vec<MailboxId> = sessions.iter().chain(intro).copied().collect();
+            // My rescue device's mailboxes take turns (`RESCUE_FALLBACK_TURNS`),
+            // at most `RESCUE_FALLBACKS_PER_SYNC` per sync; every other
+            // mailbox of mine gets its lookup.
+            let rescue = self.core.watched_rescue_mailboxes(now);
+            let mut mine: Vec<MailboxId> = sessions
+                .iter()
+                .chain(intro)
+                .filter(|m| !rescue.iter().any(|(r, _)| r == *m))
+                .copied()
+                .collect();
+            let turn = self.rescue_fallback_turn();
+            let in_turn: Vec<MailboxId> = rescue
+                .iter()
+                .filter(|(_, d)| d % RESCUE_FALLBACK_TURNS == turn)
+                .map(|(m, _)| *m)
+                .take(RESCUE_FALLBACKS_PER_SYNC)
+                .collect();
+            mine.extend(&in_turn);
             if let Ok(outbox) = self.core.pending_outbox(now) {
                 mine.extend(
                     outbox
@@ -1542,6 +1673,17 @@ where
                     break;
                 }
                 self.fallback(m).await;
+            }
+            // The next turn once this one's mailboxes were looked up (or
+            // still in their cooldown); a sync cut short tries them again.
+            if !in_turn.is_empty() && in_turn.iter().all(|m| !self.state.fallbacks.due(m, now)) {
+                let next = (turn + 1) % RESCUE_FALLBACK_TURNS;
+                if let Err(e) = self
+                    .core
+                    .set_transport_state(RESCUE_FALLBACK_KEY, &next.to_le_bytes())
+                {
+                    tracing::warn!("rescue fallback turn not saved: {e}");
+                }
             }
         }
 
@@ -1621,6 +1763,11 @@ where
         let watched: HashSet<MailboxId> = sessions.iter().chain(&intro).copied().collect();
         self.state.retain_positions(&watched);
         self.load_verdicts();
+        // My rescue device's introductions apart, at a random point of the
+        // introductions (M5): before or after my own, after the sessions and
+        // the deposits they must never delay, before the receipts.
+        let (own_intro, rescue) = self.split_rescue(intro.clone());
+        let rescue_first = !rescue.is_empty() && rescue_position() == 0;
 
         let polled_sessions = self.fetch_stage(&sessions, FetchKind::Sessions).await;
         self.report.polled_all_sessions = polled_sessions;
@@ -1639,9 +1786,19 @@ where
         }
         self.deposit_stage(false).await;
 
+        let mut polled_rescue = true;
+        if rescue_first {
+            polled_rescue = self.rescue_stage(&rescue).await;
+        }
+        let mut polled_intro = true;
+        if !own_intro.is_empty() {
+            polled_intro = self.fetch_stage(&own_intro, FetchKind::Intro).await;
+        }
+        if !rescue_first {
+            polled_rescue = self.rescue_stage(&rescue).await;
+        }
         if !intro.is_empty() {
-            let polled_intro = self.fetch_stage(&intro, FetchKind::Intro).await;
-            self.report.intro_partial = !polled_intro;
+            self.report.intro_partial = !(polled_intro && polled_rescue);
             // Receipts of what the introductions brought.
             if !self.over() {
                 self.deposit_stage(true).await;
@@ -1694,13 +1851,13 @@ where
             }
         };
         let loaded = push.clone();
-        // My mailboxes for messages, then those where a message I sent
-        // awaits its ack, for acks.
+        // My mailboxes for messages (my rescue device's apart: only polled,
+        // R52), then those where a message I sent awaits its ack, for acks.
         let wanted: Vec<(MailboxId, u32, SubKind)> = match cfg {
             Some(_) => {
                 let today = day_of(now);
                 let days: Vec<u32> = (today..=today.saturating_add(HORIZON_DAYS)).collect();
-                let read = self.core.own_mailboxes(&days).and_then(|own| {
+                let read = self.core.own_wake_mailboxes(&days).and_then(|own| {
                     let awaited = self.core.awaited_ack_mailboxes(now)?;
                     Ok(own
                         .into_iter()

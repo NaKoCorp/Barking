@@ -329,7 +329,7 @@ final class GifPickerModelTests: XCTestCase {
     /// Bob's conversation with one received message (id 7).
     private func conversation() async -> (FakeDevice, ConversationModel) {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         d.messageList = ["b": [Message(id: 7, outgoing: false, body: "hi", at: 1)]]
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
         await m.onAppear()
@@ -373,7 +373,7 @@ final class GifPickerModelTests: XCTestCase {
     /// the app's removed-device wording, never "Try again".
     func testConversationGifOnRemovedDeviceSaysRemoved() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         d.removedInfo = RemovedInfo(version: 3, at: 1)
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
         await m.onAppear()

@@ -150,7 +150,7 @@ final class FailureNotifierTests: XCTestCase {
     @MainActor
     func testTapOnAnUnknownContactDoesNotPush() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let model = ChatsModel(core: CoreService(device: d, runner: DirectRunner()))
         let known = await model.canOpen("b")
         let removed = await model.canOpen("gone")

@@ -40,6 +40,21 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func contactDevices(contact: String) throws -> [MyDeviceInfo]
     func sync(deadlineMs: UInt64) throws -> SyncSummary
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary
+    /// After a recovery: reads the contacts back from the backup, within `deadlineMs`.
+    /// `NotFound` / `NotAdmin`: no restore pending here; `BackupUnreadable`: the
+    /// backup was served but does not open (the restore stays pending).
+    func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary
+    /// Gives up the pending restore (Settings only; never from the restore screen).
+    func abandonRestore() throws
+    /// State of the contacts backup (a read).
+    func backupStatus() throws -> BackupStatus
+    /// Turns the backup on and writes it within `deadlineMs`; the state after
+    /// the write. `NotAdmin` on a linked device, `RestorePending` before the
+    /// backup was read.
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus
+    /// Turns the backup off and erases it from its nodes within `deadlineMs`;
+    /// how many took the deletion. Off even when it throws `Network`.
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary
     func nodes() throws -> [NodeInfo]
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail
@@ -104,6 +119,14 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func inviteStatus(contact: String) throws -> InviteStatus
     func setInviteNotifications(on: Bool) throws
     func deviceChanges(since: UInt64) throws -> [DeviceChange]
+
+    // Root protection (security review M4)
+    func protectRoot(key: Data) throws -> RootState
+    func unlockRoot(key: Data) throws -> RootState
+    func lockRoot()
+    func rootState() throws -> RootState
+    func rootProtected() throws -> Bool
+    func resealRoot(phrase: String, key: Data) throws -> RootState
 
     // GIFs (spec GIF §6.6)
     /// The provider keys the app was built with (memory only); nil: none.

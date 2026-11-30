@@ -158,6 +158,27 @@ final class ComponentTests: XCTestCase {
         XCTAssertNotNil(Motion.gated(Motion.enter, reduceMotion: false))
     }
 
+    // MARK: Banner action
+
+    /// A disabled banner action (invitations/rescue §11.1, "Resend" before
+    /// the 24 h): off for VoiceOver too, its hint says why, and its target
+    /// keeps 44 pt. On, it is a normal button.
+    func testBannerActionDisabledKeeps44pt() throws {
+        let off = Banner(kind: .info, title: "Sam hasn’t accepted your invitation yet",
+                         message: "Your messages will reach them once it’s accepted.",
+                         action: .init(label: "Resend", hint: "Resend possible in \("6 h")", enabled: false) {})
+        let button = try XCTUnwrap(AccessibilityProbe.element(labelled: "Resend", in: off.padding(16)))
+        XCTAssertTrue(button.accessibilityTraits.contains(.notEnabled), "the action is not disabled")
+        XCTAssertEqual(button.accessibilityHint, "Resend possible in 6 h")
+        XCTAssertGreaterThanOrEqual(button.accessibilityFrame.height, 44, "\(button.accessibilityFrame)")
+
+        let on = Banner(kind: .info, title: "Sam hasn’t accepted your invitation yet",
+                        action: .init(label: "Resend", hint: "Sends the invitation again.") {})
+        let enabled = try XCTUnwrap(AccessibilityProbe.element(labelled: "Resend", in: on.padding(16)))
+        XCTAssertFalse(enabled.accessibilityTraits.contains(.notEnabled))
+        XCTAssertGreaterThanOrEqual(enabled.accessibilityFrame.height, 44)
+    }
+
     // MARK: Delivery (spec Lot M §6.1, §6.2, §7.1)
 
     private func hex(_ c: UIColor) -> String {
@@ -179,12 +200,12 @@ final class ComponentTests: XCTestCase {
 
     /// §6.2: the table of symbols and tints.
     func testSymbolsAndTints() {
-        XCTAssertEqual(DeliveryState.ordered, [.pending, .onNetwork, .received, .notDelivered])
+        XCTAssertEqual(DeliveryState.ordered, [.pending, .onNetwork, .rescued, .received, .notDelivered])
         XCTAssertEqual(DeliveryState.ordered.map(\.symbol),
-                       ["clock", "checkmark", "checkmark", "exclamationmark.triangle.fill"])
-        XCTAssertEqual(DeliveryState.ordered.map(\.isDouble), [false, false, true, false])
-        XCTAssertEqual(DeliveryState.ordered.map(\.tintToken), ["fgSoft", "fgSoft", "accent", "warnFg"])
-        XCTAssertEqual(DeliveryState.ordered.map(\.tint), [.fgSoft, .fgSoft, .accent, .warnFg])
+                       ["clock", "checkmark", "lifepreserver.fill", "checkmark", "exclamationmark.triangle.fill"])
+        XCTAssertEqual(DeliveryState.ordered.map(\.isDouble), [false, false, false, true, false])
+        XCTAssertEqual(DeliveryState.ordered.map(\.tintToken), ["fgSoft", "fgSoft", "warnFg", "accent", "warnFg"])
+        XCTAssertEqual(DeliveryState.ordered.map(\.tint), [.fgSoft, .fgSoft, .warnFg, .accent, .warnFg])
         // Never red for a network problem.
         XCTAssertFalse(DeliveryState.ordered.map(\.tintToken).contains("danger"))
     }
@@ -246,7 +267,7 @@ final class ComponentTests: XCTestCase {
     func testSentElsewhereIsSpoken() throws {
         let en = try lang("en"), fr = try lang("fr")
         XCTAssertEqual(BubbleMeta.sentElsewhere(bundle: en.bundle, locale: en.locale), "Sent from another of your devices")
-        XCTAssertEqual(BubbleMeta.sentElsewhere(bundle: fr.bundle, locale: fr.locale), "Envoyé depuis un autre de vos appareils")
+        XCTAssertEqual(BubbleMeta.sentElsewhere(bundle: fr.bundle, locale: fr.locale), "Envoyé depuis un autre de tes appareils")
     }
 
     func testSpokenPhrases() throws {
@@ -294,9 +315,9 @@ final class ComponentTests: XCTestCase {
     func testWordsInBothLanguages() throws {
         let en = try lang("en"), fr = try lang("fr")
         XCTAssertEqual(DeliveryState.ordered.map { $0.wordString(bundle: en.bundle, locale: en.locale) },
-                       ["Pending", "On the network", "Received", "Not delivered"])
+                       ["Pending", "On the network", "Rescue sent", "Received", "Not delivered"])
         XCTAssertEqual(DeliveryState.ordered.map { $0.wordString(bundle: fr.bundle, locale: fr.locale) },
-                       ["En attente", "Sur le réseau", "Reçu", "Non distribué"])
+                       ["En attente", "Sur le réseau", "Secours envoyé", "Reçu", "Non distribué"])
     }
 
     func testLegendShowsNotDeliveredOnlyWhenCurrent() {

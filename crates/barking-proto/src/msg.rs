@@ -102,6 +102,39 @@ pub enum Request {
     Info {
         relay: Option<NodeId>,
     },
+    /// Writes part `part` of `parts` of the slot `slot` (protocol 6): replaces
+    /// the stored slot if `seq` is newer, `sig` is `owner`'s signature of
+    /// `slot::put_signed_bytes` and `slot == slot::slot_of(owner)`.
+    PutSlot {
+        slot: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        part: u16,
+        parts: u16,
+        data: Vec<u8>,
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+        pow: u64,
+        /// The slot proof (`slot::check_proof`) for the epoch of `seq`,
+        /// which the node requires of a creation and of the first write of
+        /// a new epoch (`ErrorReason::SlotProofRequired`).
+        slot_proof: Option<u64>,
+    },
+    /// Reads part `part` of a slot (protocol 6).
+    GetSlot {
+        slot: [u8; 32],
+        part: u16,
+    },
+    /// Deletes a slot (protocol 6): `sig` is `owner`'s signature of
+    /// `slot::delete_signed_bytes`.
+    DeleteSlot {
+        slot: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+        pow: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +173,29 @@ pub enum Response {
     },
     /// Answer to `Request::Info` (protocol 5).
     Info(NodeInfoReport),
+    /// Answer to `Request::GetSlot` (protocol 6): one part of the slot, the
+    /// sequence number it was written with and when it was stored (seconds
+    /// since the Unix epoch).
+    Slot {
+        seq: u64,
+        part: u16,
+        parts: u16,
+        data: Vec<u8>,
+        stored_at: u64,
+        /// The owner's signature of the part (`slot::put_signed_bytes`),
+        /// as written: the reader checks it.
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+    },
+    /// Answer to `Request::GetSlot` for a deleted slot (protocol 6): the
+    /// tombstone's seq and the owner's signature of the deletion
+    /// (`slot::delete_signed_bytes`), so that a restore reading it knows
+    /// the backup was erased, and that no node can fake it.
+    SlotDeleted {
+        seq: u64,
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+    },
 }
 
 /// How full a resource is, coarsely: exact figures stay private.
@@ -269,6 +325,16 @@ pub enum ErrorReason {
     TooManyMailboxes,
     Unsupported,
     NotResponsible,
+    /// A slot write whose `seq` is not above the stored one (protocol 6).
+    StaleSeq,
+    /// No such slot (protocol 6).
+    NotFound,
+    /// A slot write needs a valid slot proof for the epoch of its `seq`
+    /// (protocol 6): a creation, or the first write of a new epoch.
+    SlotProofRequired,
+    /// A slot write larger than the slot may hold yet (protocol 6): a new
+    /// slot holds the smallest bucket, and grows one bucket a day.
+    SlotTooLarge,
 }
 
 impl ErrorReason {
@@ -290,6 +356,10 @@ impl ErrorReason {
             ErrorReason::TooManyMailboxes => "too many mailboxes requested in a single request",
             ErrorReason::Unsupported => "request not supported by this node",
             ErrorReason::NotResponsible => "this node is not responsible for this mailbox",
+            ErrorReason::StaleSeq => "the node holds a newer version of this slot",
+            ErrorReason::NotFound => "the node holds no such slot",
+            ErrorReason::SlotProofRequired => "the slot write needs a valid slot proof",
+            ErrorReason::SlotTooLarge => "the slot cannot grow that much yet",
         }
     }
 }
@@ -413,6 +483,10 @@ mod tests {
             ErrorReason::TooManyMailboxes,
             ErrorReason::Unsupported,
             ErrorReason::NotResponsible,
+            ErrorReason::StaleSeq,
+            ErrorReason::NotFound,
+            ErrorReason::SlotProofRequired,
+            ErrorReason::SlotTooLarge,
         ] {
             rt(Response::Error(r));
             assert!(!r.describe().is_empty());
@@ -509,6 +583,11 @@ mod tests {
             reason(ErrorReason::NotResponsible),
             reason(ErrorReason::Unsupported) + 1
         );
+        // Protocol 6: appended after `NotResponsible`, in this order.
+        assert_eq!(reason(ErrorReason::StaleSeq), 13);
+        assert_eq!(reason(ErrorReason::NotFound), 14);
+        assert_eq!(reason(ErrorReason::SlotProofRequired), 15);
+        assert_eq!(reason(ErrorReason::SlotTooLarge), 16);
     }
 
     #[test]
@@ -559,6 +638,26 @@ mod tests {
         .unwrap()[0];
         let report = postcard::to_allocvec(&Response::Info(report_none())).unwrap()[0];
         assert_eq!(report, holdings + 1);
+    }
+
+    #[test]
+    fn slot_answers_round_trip_and_deleted_goes_last() {
+        let slot = Response::Slot {
+            seq: 3,
+            part: 0,
+            parts: 1,
+            data: vec![1, 2],
+            stored_at: 9,
+            sig: [7; 64],
+        };
+        rt(slot.clone());
+        let deleted = Response::SlotDeleted {
+            seq: 4,
+            sig: [8; 64],
+        };
+        rt(deleted.clone());
+        let tag = |r: &Response| postcard::to_allocvec(r).unwrap()[0];
+        assert_eq!(tag(&deleted), tag(&slot) + 1);
     }
 
     fn report_none() -> NodeInfoReport {

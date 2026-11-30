@@ -50,14 +50,18 @@ public struct WipePaths {
     public var lockTimeoutMs: UInt64
     /// The notifications to remove; `nil` leaves them (tests without a center).
     public var notifications: (any NotificationClearing)?
+    /// The root's protection key (app only); `nil` leaves it (tests, and
+    /// the extension, which cannot see it).
+    public var rootKey: (any RootKeyStoring)?
 
     public init(container: URL?, temporary: URL, defaults: [UserDefaults], lockTimeoutMs: UInt64,
-                notifications: (any NotificationClearing)? = nil) {
+                notifications: (any NotificationClearing)? = nil, rootKey: (any RootKeyStoring)? = nil) {
         self.container = container
         self.temporary = temporary
         self.defaults = defaults
         self.lockTimeoutMs = lockTimeoutMs
         self.notifications = notifications
+        self.rootKey = rootKey
     }
 
     public static var live: WipePaths {
@@ -65,7 +69,8 @@ public struct WipePaths {
                   temporary: FileManager.default.temporaryDirectory,
                   defaults: [.standard, UserDefaults(suiteName: SharedPaths.appGroup)].compactMap { $0 },
                   lockTimeoutMs: Budget.appLockMs,
-                  notifications: SystemNotifications())
+                  notifications: SystemNotifications(),
+                  rootKey: RootKeyStore.live)
     }
 }
 
@@ -146,6 +151,8 @@ public enum Wipe {
         defer { if let lock, lock >= 0 { close(lock) } }
 
         do { try keys.deleteAll() } catch { failures.append(error) }
+        // The seed it sealed goes with the database: the key opens nothing more.
+        do { try paths.rootKey?.delete() } catch { failures.append(error) }
 
         if let container = paths.container {
             let items = (try? fm.contentsOfDirectory(at: container, includingPropertiesForKeys: nil)) ?? []

@@ -77,4 +77,31 @@ final class RequestHistoryTests: XCTestCase {
         let fr = try bundle("fr")
         XCTAssertEqual(RequestHistory.waiting(2, bundle: fr.bundle, locale: fr.locale), "2 messages en attente")
     }
+
+    /// A request that came through a rescue copy: the history says so, and
+    /// its held messages count with the others as "N messages waiting", on
+    /// the row as on the page.
+    func testRescueRequestShowsOriginAndHeldCount() throws {
+        var r = request(first: 3_600, last: 3_600, count: 1)
+        r.viaRescue = true
+        r.heldCount = 3
+        let en = try bundle("en")
+        let short = RequestHistory.short(r, now: now, bundle: en.bundle, locale: en.locale)
+        XCTAssertEqual(RequestHistory.long(r, now: now, bundle: en.bundle, locale: en.locale),
+                       [short, "Arrived as a rescue copy"])
+        XCTAssertEqual(RequestHistory.waitingCount(r), 3)
+        XCTAssertEqual(RequestHistory.row(r, now: now, bundle: en.bundle, locale: en.locale),
+                       short + " · 3 messages waiting")
+        let fr = try bundle("fr")
+        XCTAssertEqual(RequestHistory.long(r, now: now, bundle: fr.bundle, locale: fr.locale).last,
+                       "Arrivée par une copie de secours")
+
+        r.pendingMessages = 2
+        XCTAssertEqual(RequestHistory.waitingCount(r), 5, "held and first messages are kept apart")
+        let plain = request(first: 3_600, last: 3_600, count: 1)
+        XCTAssertEqual(RequestHistory.row(plain, now: now, bundle: en.bundle, locale: en.locale),
+                       RequestHistory.short(plain, now: now, bundle: en.bundle, locale: en.locale))
+        XCTAssertFalse(RequestHistory.long(plain, now: now, bundle: en.bundle, locale: en.locale)
+            .contains("Arrived as a rescue copy"))
+    }
 }

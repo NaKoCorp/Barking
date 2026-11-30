@@ -381,6 +381,14 @@ impl View {
     /// `MAX_PER_PREFIX` per address block. Avoided nodes only complete the
     /// list when too few others exist. Entries without a record are skipped.
     pub fn responsibles(&self, mailbox: &MailboxId, now: u64) -> Vec<NodeId> {
+        self.closest(mailbox, RESPONSIBLES, now)
+    }
+
+    /// The `count` entries closest to the mailbox key, ranked as
+    /// `responsibles` ranks them (which are its first `RESPONSIBLES`): at
+    /// most `MAX_PER_PREFIX` per address block, avoided nodes last, entries
+    /// without a record skipped.
+    pub fn closest(&self, mailbox: &MailboxId, count: usize, now: u64) -> Vec<NodeId> {
         let key = mailbox_key(mailbox);
         let mut ranked: Vec<(&NodeId, &NodeEntry, &NodeRecord)> = self
             .entries
@@ -388,11 +396,11 @@ impl View {
             .filter_map(|(id, e)| e.record.as_ref().map(|r| (id, e, r)))
             .collect();
         ranked.sort_by_key(|(id, _, _)| distance(&id.0, &key));
-        let mut out = Vec::with_capacity(RESPONSIBLES);
+        let mut out = Vec::with_capacity(count);
         let mut per_prefix: HashMap<Prefix, usize> = HashMap::new();
         for pass_avoided in [false, true] {
             for (id, e, record) in &ranked {
-                if out.len() == RESPONSIBLES {
+                if out.len() == count {
                     return out;
                 }
                 if e.avoided(now) != pass_avoided {

@@ -665,6 +665,9 @@ fn valid_header_bad_body_keeps_session() {
 /// Bob receives only Alice's 3rd message: 2 skipped keys, dated NOW.
 fn bob_with_two_skipped() -> Pair {
     let mut p = pair();
+    // Alice's rescue certificate is the next message of her chain: delivered,
+    // it leaves no gap before her three texts.
+    pump(&mut p.a, &mut p.b, NOW, &mut p.rng);
     let mut pkts = Vec::new();
     for t in ["1", "2", "3"] {
         let v =
@@ -2469,16 +2472,19 @@ fn own_mailboxes_cover_sessions_and_intro_per_day() {
         .unwrap();
     let d = day_of(NOW);
     let own = p.a.own_mailboxes(&[d, d + 1]).unwrap();
-    assert_eq!(own.len(), 6);
-    assert_eq!(own.iter().filter(|(_, x)| *x == d).count(), 3);
-    assert_eq!(own.iter().filter(|(_, x)| *x == d + 1).count(), 3);
+    // Per day: my intro mailbox, my rescue device's (Alice holds her
+    // root), and one per session.
+    assert_eq!(own.len(), 8);
+    assert_eq!(own.iter().filter(|(_, x)| *x == d).count(), 4);
+    assert_eq!(own.iter().filter(|(_, x)| *x == d + 1).count(), 4);
     // The ack mailboxes (send mailboxes of my sessions) are not mine.
     let me = p.a.device.public();
+    let rescue = *own_cert(&p.a).unwrap().device();
     let my_id = me.id();
     let expected: Vec<MailboxId> = [d, d + 1]
         .iter()
         .flat_map(|&day| {
-            let mut v = vec![intro_mailbox(&me, day)];
+            let mut v = vec![intro_mailbox(&me, day), intro_mailbox(&rescue, day)];
             for s in p.a.store.all_sessions().unwrap() {
                 v.push(session_mailbox(&s.mailbox_secret, &my_id, day));
             }
@@ -2495,7 +2501,12 @@ fn own_mailboxes_cover_sessions_and_intro_per_day() {
     // The introduction part, in the order of the days.
     assert_eq!(
         p.a.own_intro_mailboxes(&[d, d + 1, d]),
-        vec![intro_mailbox(&me, d), intro_mailbox(&me, d + 1)]
+        vec![
+            intro_mailbox(&me, d),
+            intro_mailbox(&rescue, d),
+            intro_mailbox(&me, d + 1),
+            intro_mailbox(&rescue, d + 1)
+        ]
     );
 }
 
@@ -2508,7 +2519,8 @@ fn own_mailboxes_empty_while_awaiting_link() {
     let (t, _req) =
         Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", NOW, &mut rng).unwrap();
     assert!(t.own_mailboxes(&[day_of(NOW)]).unwrap().is_empty());
-    assert_eq!(a.own_mailboxes(&[day_of(NOW)]).unwrap().len(), 1);
+    // The admin: its intro mailbox and its rescue device's.
+    assert_eq!(a.own_mailboxes(&[day_of(NOW)]).unwrap().len(), 2);
 }
 
 /// A card of `c`'s identity, version `version`, with only a new device.
@@ -3196,6 +3208,30 @@ fn emitted_ack_keeps_its_reference() {
 
 /// Short id of a test node.
 const NODE: &str = "K7QX2M4A";
+
+/// Deposits what `c` still holds in its send queue for a contact without a
+/// message row: the rescue certificate it sent on a first contact (shown as
+/// a card update on the Pending screen). Tests about what else is pending
+/// call it first.
+fn deposit_rescue_keys(c: &mut Core, now: u64) {
+    let ids: Vec<Vec<u8>> = c
+        .store
+        .conn()
+        .prepare(
+            "SELECT o.packet_id FROM outbox o JOIN deliveries d ON d.packet_id = o.packet_id \
+             WHERE o.kind = ?1 AND o.deposited_at IS NULL AND d.own = 0 \
+             AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.message_id = d.message_id)",
+        )
+        .unwrap()
+        .query_map([Kind::Message as i64], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    for id in ids {
+        let id = PacketId(id.try_into().unwrap());
+        c.record_deposit(id, NODE, now).unwrap();
+    }
+}
 
 /// `(status, deposited_at, node, expired_at)` of the delivery carrying `packet`.
 fn delivery_state(c: &Core, packet: PacketId) -> (i64, Option<i64>, Option<String>, Option<i64>) {
@@ -4311,6 +4347,7 @@ fn summary_counts_devices_per_state() {
         devices_tried: 0,
         devices_pending: 1,
         awaiting_verdict: false,
+        rescue_sent_at: None,
     };
     let rows = b.messages_with_delivery(&alice, NOW + 5).unwrap();
     let (m, summary) = rows.iter().find(|(m, _)| m.id == row).unwrap();
@@ -4421,7 +4458,7 @@ fn message_from_another_device_has_no_summary() {
     assert_eq!(rows[0].1, None);
     assert_eq!(t.deliveries_of(&[row], NOW).unwrap(), vec![(row, None)]);
     assert_eq!(t.message_delivery(row, NOW).unwrap(), None);
-    assert_eq!(t.delivery_counts(&bob, NOW).unwrap(), [0; 4]);
+    assert_eq!(t.delivery_counts(&bob, NOW).unwrap(), [0; 5]);
     // A received message has none either.
     assert!(ack_from(&mut b, &sent[0], &mut rng).is_some());
     let b_row = row_of(&b, &alice, "elsewhere");
@@ -4457,7 +4494,10 @@ fn counts_and_pages_ignore_messages_without_contact_delivery() {
     }
     let dep = p.a.send_text(&bob, "dep", NOW + 20, &mut p.rng).unwrap();
     p.a.record_deposit(dep[0].id, NODE, NOW + 21).unwrap();
-    assert_eq!(p.a.delivery_counts(&bob, NOW + 30).unwrap(), [3, 1, 1, 0]);
+    assert_eq!(
+        p.a.delivery_counts(&bob, NOW + 30).unwrap(),
+        [3, 1, 1, 0, 0]
+    );
     let page =
         p.a.delivery_page(&bob, MessageStatus::OnNetwork, 50, 0, NOW + 30)
             .unwrap();
@@ -4498,7 +4538,7 @@ fn reads_expire_due_packets_first() {
     assert_eq!(summary.state, MessageStatus::NotDelivered);
     assert_eq!(summary.expired_at, Some(u64::from(sent[0].expires_at)));
     assert_eq!(summary.devices_pending, 0);
-    assert_eq!(p.a.delivery_counts(&bob, later).unwrap(), [0, 0, 1, 1]);
+    assert_eq!(p.a.delivery_counts(&bob, later).unwrap(), [0, 0, 1, 1, 0]);
 }
 
 /// Alice (with a tablet) and Bob, with one pending packet of each sort on
@@ -4600,15 +4640,16 @@ fn pending_kinds_are_classified() {
                 packets: 2,
                 contacts: vec![],
             },
-            // The card update sent to Bob when the tablet was linked.
+            // The card update sent to Bob when the tablet was linked, and
+            // Alice's rescue certificate, sent when Bob first wrote.
             PendingSync {
                 kind: PendingKind::CardUpdate,
-                packets: 1,
+                packets: 2,
                 contacts: vec![bob],
             },
         ]
     );
-    assert_eq!(pending.packets, 8);
+    assert_eq!(pending.packets, 9);
 }
 
 #[test]
@@ -4804,7 +4845,7 @@ fn removed_contact_leaves_true_states() {
     p.a.take_delivery_changes();
     p.a.remove_contact(&bob, NOW + 1, &mut p.rng).unwrap();
     // "x" (from `pair`) was received.
-    assert_eq!(p.a.delivery_counts(&bob, NOW + 1).unwrap(), [1, 1, 1, 1]);
+    assert_eq!(p.a.delivery_counts(&bob, NOW + 1).unwrap(), [1, 1, 1, 1, 0]);
     assert_eq!(status_of(&p.a, &bob, "pend"), MessageStatus::NotDelivered);
     assert_eq!(delivery_state(&p.a, pend[0].id).3, Some(i(NOW + 1)));
     assert_eq!(p.a.take_delivery_changes(), vec![(bob, r_pend)]);
@@ -6248,6 +6289,7 @@ fn removed_set_is_resent_as_empty() {
 fn pending_reaction_listed_as_reaction() {
     let mut p = pair();
     let b = p.b.fingerprint();
+    deposit_rescue_keys(&mut p.a, NOW);
     react_x(&mut p, &["👍"], NOW);
     let pending = p.a.pending_packets(NOW + 1).unwrap();
     let reactions: Vec<_> = pending
@@ -6694,6 +6736,7 @@ fn block_from_my_other_device_drops_queued_reaction_packets() {
 fn deleting_the_message_drops_its_queued_reaction_packets() {
     let mut p = pair();
     let b = p.b.fingerprint();
+    deposit_rescue_keys(&mut p.a, NOW);
     let pk = react_x(&mut p, &["👍"], NOW);
     p.a.delete_message(row_of(&p.a, &b, "x"), NOW + 1, &mut p.rng)
         .unwrap();
@@ -8521,8 +8564,8 @@ fn expired_send_is_hidden_from_delivery_screens() {
     assert!(listed(&mut p.a, due - 1));
     assert!(!listed(&mut p.a, due));
     // "x", Alice's first message, stays counted as received.
-    assert_eq!(p.a.delivery_counts(&bob, due - 1).unwrap(), [1, 0, 1, 0]);
-    assert_eq!(p.a.delivery_counts(&bob, due).unwrap(), [0, 0, 1, 0]);
+    assert_eq!(p.a.delivery_counts(&bob, due - 1).unwrap(), [1, 0, 1, 0, 0]);
+    assert_eq!(p.a.delivery_counts(&bob, due).unwrap(), [0, 0, 1, 0, 0]);
     assert!(p.a.message_delivery(row, due - 1).unwrap().is_some());
     assert!(p.a.message_delivery(row, due).unwrap().is_none());
     assert!(
@@ -8878,6 +8921,7 @@ fn erased_messages_are_pending_as_such() {
     // An ephemeral that is due (then erased) before it leaves.
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
+    deposit_rescue_keys(&mut p.a, NOW);
     p.a.send_message(&bob, "brief", None, Some(60), NOW, &mut p.rng)
         .unwrap();
     let erased = vec![(PendingKind::ErasedMessage, 1, vec![bob])];
@@ -8894,6 +8938,7 @@ fn erased_messages_are_pending_as_such() {
     // A plain message deleted after a deposit was tried: it may still go.
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
+    deposit_rescue_keys(&mut p.a, NOW);
     let sent = p.a.send_text(&bob, "tried", NOW, &mut p.rng).unwrap();
     p.a.record_deposit_tried(sent[0].id, NOW + 1).unwrap();
     p.a.delete_message(row_of(&p.a, &bob, "tried"), NOW + 2, &mut p.rng)
@@ -10229,8 +10274,10 @@ fn adding_requester_resolves_request() {
     assert!(requests::get_request(&b.store, alice).unwrap().is_none());
     assert_eq!(count_table(&b, "pending_initials"), 0);
     assert_eq!(texts_with(&b, alice, NOW), ["un", "deux"]);
-    // No REQUEST_ACCEPTED: nothing but the acks (Bob has no other device).
-    assert_eq!(outbox_of(&mut b, Kind::Message, NOW), 0);
+    // No REQUEST_ACCEPTED: nothing but the acks and Bob's rescue certificate,
+    // which the replayed first packets of Alice triggered (Bob has no other
+    // device).
+    assert_eq!(outbox_of(&mut b, Kind::Message, NOW), 1);
     assert_eq!(outbox_of(&mut b, Kind::Ack, NOW), 3);
     assert_eq!(
         count_events(&b, |e| matches!(
@@ -12747,4 +12794,4178 @@ fn gif_sent_counts_on_the_local_day() {
     let rows = p.a.gif_usage(1).unwrap();
     assert_eq!(rows[0].day, local_day(evening, -8 * 3600));
     assert_eq!(rows[0].sent, 1);
+}
+
+// --- Rescue certificates, task 4: exchange between contacts.
+
+/// Hands every packet in `from`'s send queue to `to` at `now`; returns the
+/// outcomes. Packets that are not for `to` come back as `NotForUs`.
+fn pump(from: &mut Core, to: &mut Core, now: u64, rng: &mut StdRng) -> Vec<ReceiveOutcome> {
+    from.pending_outbox(now)
+        .unwrap()
+        .iter()
+        .map(|bytes| to.receive(bytes, "t", now, rng).unwrap())
+        .collect()
+}
+
+/// The rescue certificate `c` hands to its contacts (`None`: no root here).
+fn own_cert(c: &Core) -> Option<crate::identity::RescueCert> {
+    rescue::own_cert(&c.store).unwrap()
+}
+
+/// Number of rows, over every column of every table of `c`'s database,
+/// that contain `needle`.
+fn db_rows_containing(c: &Core, needle: &[u8]) -> usize {
+    let conn = c.store.conn();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let mut hits = 0;
+    for table in tables {
+        let columns: Vec<String> = conn
+            .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+            .unwrap()
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for col in columns {
+            let sql = format!(
+                "SELECT count(*) FROM \"{table}\" WHERE instr(CAST(\"{col}\" AS BLOB), ?1) > 0"
+            );
+            let n: i64 = conn.query_row(&sql, [needle], |r| r.get(0)).unwrap();
+            hits += usize::try_from(n).unwrap();
+        }
+    }
+    hits
+}
+
+#[test]
+fn accepting_invitation_sends_rescue_key() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let invite = invite_one(&mut a, bob, NOW, &mut rng);
+    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    assert!(a.store.contact_rescue(bob).unwrap().is_none());
+    b.accept_request(&alice, None, NOW, &mut rng).unwrap();
+    pump(&mut b, &mut a, NOW, &mut rng);
+    let cert = a.store.contact_rescue(bob).unwrap().expect("cert stored");
+    assert_eq!(Some(cert.clone()), own_cert(&b));
+    cert.verify(&b.contact_card("Bob").unwrap().devices.root)
+        .unwrap();
+}
+
+#[test]
+fn first_authenticated_packet_from_new_contact_sends_rescue_key() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    assert!(b.store.contact_rescue(alice).unwrap().is_none());
+    // Bob's first packet to Alice: she answers with her certificate.
+    let first = b.send_text(&alice, "salut", NOW, &mut rng).unwrap();
+    a.receive(&first[0].encode(), "t", NOW, &mut rng).unwrap();
+    pump(&mut a, &mut b, NOW, &mut rng);
+    assert_eq!(b.store.contact_rescue(alice).unwrap(), own_cert(&a));
+    // Only the first one: a second packet costs Alice an ack and nothing else.
+    let sealed = count_events(&a, |e| matches!(e, TransparencyEvent::PacketSealed { .. }));
+    let second = b.send_text(&alice, "encore", NOW, &mut rng).unwrap();
+    a.receive(&second[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(
+        count_events(&a, |e| matches!(e, TransparencyEvent::PacketSealed { .. })),
+        sealed
+    );
+    // Alice's certificate went out, so Bob's follows once he receives it.
+    pump(&mut b, &mut a, NOW, &mut rng);
+    assert_eq!(a.store.contact_rescue(bob).unwrap(), own_cert(&b));
+}
+
+#[test]
+fn rescue_key_with_foreign_root_is_refused() {
+    let mut p = pair();
+    let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+    // pair() queued the genuine certificates; Alice receives Bob's.
+    pump(&mut p.b, &mut p.a, NOW, &mut p.rng);
+    let genuine = p.a.store.contact_rescue(bob).unwrap();
+    assert_eq!(genuine, own_cert(&p.b));
+    // A certificate over a bundle of Bob's choosing, signed by another root.
+    let other_seed = [9u8; 32];
+    let other = RootIdentity::from_seed(&Zeroizing::new(other_seed));
+    let cert = crate::identity::RescueKeys::from_seed(&other_seed)
+        .unwrap()
+        .cert(&other);
+    let body = ExtContent::RescueKey { cert }.to_body();
+    let packet = seal_body(
+        &mut p.b,
+        &send::Target::Contact(alice),
+        &body,
+        MessageId([77; 16]),
+        &mut p.rng,
+    )
+    .remove(0)
+    .0;
+    let got = p.a.receive(&packet.encode(), "t", NOW, &mut p.rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+    assert_eq!(p.a.store.contact_rescue(bob).unwrap(), genuine);
+    assert_eq!(
+        count_events(&p.a, |e| matches!(
+            e,
+            TransparencyEvent::RescueKeyRefused { from } if *from == bob
+        )),
+        1
+    );
+}
+
+#[test]
+fn rescue_key_from_my_own_device_is_unexpected() {
+    let (_d, mut a, mut t, mut rng) = linked();
+    let cert = own_cert(&a).unwrap();
+    let body = ExtContent::RescueKey { cert }.to_body();
+    let packet = seal_body(
+        &mut a,
+        &send::Target::OwnDevices,
+        &body,
+        MessageId([78; 16]),
+        &mut rng,
+    )
+    .remove(0)
+    .0;
+    let got = t.receive(&packet.encode(), "t", NOW, &mut rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Quarantined { .. }), "{got:?}");
+    assert!(t.store.contact_rescue(a.fingerprint()).unwrap().is_none());
+}
+
+/// Plaintext envelopes of the packets in `packets` that `to` can open, read
+/// without touching `to`'s state: the sessions are rebuilt on copies, in
+/// order, from the Initials. `from` is the sending device.
+fn open_packets_for(to: &Core, from: DeviceId, packets: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut sessions: Vec<(RatchetState, Vec<u8>)> = Vec::new();
+    let mut opened = Vec::new();
+    for bytes in packets {
+        let Ok(packet) = Packet::decode(bytes) else {
+            continue;
+        };
+        if packet.kind != Kind::Message {
+            continue;
+        }
+        match parse_wire(&packet.payload).unwrap() {
+            Wire::Initial {
+                ek,
+                sealed_init,
+                msg,
+            } => {
+                let Ok(init) = crate::envelope::open_initial(&to.device, &ek, &sealed_init) else {
+                    continue;
+                };
+                let mut pk = to
+                    .store
+                    .get_meta::<PrekeySecrets>(META_PREKEYS)
+                    .unwrap()
+                    .unwrap();
+                let Ok(secrets) = crate::handshake::pqxdh::respond(&to.device, &mut pk, &init)
+                else {
+                    continue;
+                };
+                let mut ratchet = RatchetState::init_responder(&secrets.sk, pk.spk());
+                let ad = session_ad(&secrets.ad, &from, &this_device(to));
+                if let Ok(pt) = ratchet.decrypt(&msg, &ad, NOW) {
+                    opened.push(pt);
+                    sessions.push((ratchet, ad));
+                }
+            }
+            Wire::Normal { msg } => {
+                for (ratchet, ad) in &mut sessions {
+                    if !ratchet.could_open(&msg) {
+                        continue;
+                    }
+                    if let Ok(pt) = ratchet.decrypt(&msg, ad, NOW) {
+                        opened.push(pt);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    opened
+}
+
+/// A (admin) with a contact C whose certificate it holds, and T linked to A.
+/// T is handed everything A queued, the link's packets included; the
+/// envelopes T could open (read before T receives them) come with it.
+fn linked_with_contact_cert_opened() -> (TempDir, Core, Core, Fingerprint, Vec<Vec<u8>>, StdRng) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(78);
+    let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+    let (c, _) = Core::create(&dir.path().join("c"), &[4; 32], "c", NOW, &mut rng).unwrap();
+    let c_fp = c.fingerprint();
+    a.add_contact(
+        &c.contact_card("Carol").unwrap(),
+        Some("carol"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    a.store
+        .put_contact_rescue(c_fp, &own_cert(&c).unwrap(), NOW)
+        .unwrap();
+    let offer = a.link_offer(NOW, &mut rng).unwrap();
+    let (mut t, req) =
+        Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", NOW, &mut rng).unwrap();
+    let out = a.link_device(&req, false, NOW, &mut rng).unwrap();
+    t.finish_link(&out.bundle, None, NOW).unwrap();
+    // Traffic for T after the link: a verification and a sent message, as
+    // syncs (the link itself reaches T through the bundle only).
+    a.mark_verified(&c_fp, NOW, &mut rng).unwrap();
+    a.send_text(&c_fp, "hello", NOW, &mut rng).unwrap();
+    let queued = a.pending_outbox(NOW).unwrap();
+    let opened = open_packets_for(&t, this_device(&a), &queued);
+    for bytes in &queued {
+        t.receive(bytes, "t", NOW, &mut rng).unwrap();
+    }
+    (dir, a, t, c_fp, opened, rng)
+}
+
+fn linked_with_contact_cert() -> (TempDir, Core, Core, Fingerprint, StdRng) {
+    let (d, a, t, c, _, rng) = linked_with_contact_cert_opened();
+    (d, a, t, c, rng)
+}
+
+#[test]
+fn contact_snapshot_carries_contact_rescue_certs() {
+    let (_d, a, t, c_fp, _rng) = linked_with_contact_cert();
+    let cert = t.store.contact_rescue(c_fp).unwrap().expect("cert copied");
+    assert_eq!(Some(cert), a.store.contact_rescue(c_fp).unwrap());
+}
+
+#[test]
+fn linked_device_never_holds_rescue_keys() {
+    let (_d, a, t, _c, opened, _rng) = linked_with_contact_cert_opened();
+    assert!(a.rescue.is_some());
+    assert!(t.rescue.is_none());
+    let seed = a.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().unwrap();
+    let keys = crate::identity::RescueKeys::from_seed(&seed).unwrap();
+    let needles = [
+        seed.to_vec(),
+        keys.device.to_bytes().to_vec(),
+        postcard::to_allocvec(&keys.prekeys).unwrap(),
+    ];
+    // The packets A queued for T, decoded: several syncs (devices, contact,
+    // card update...), and none carries a rescue secret or the root seed.
+    assert!(opened.len() >= 2, "{} packets opened", opened.len());
+    for pt in &opened {
+        crate::envelope::decode(pt).expect("a well-formed envelope");
+        for needle in &needles {
+            assert!(!pt.windows(needle.len()).any(|w| w == &needle[..]));
+        }
+    }
+    // The scan sees a secret where it is stored (A's root seed)...
+    assert!(opened.iter().all(|pt| !pt.is_empty()));
+    assert!(db_rows_containing(&a, &seed) > 0);
+    // ...and T's database holds none of them.
+    for needle in &needles {
+        assert_eq!(db_rows_containing(&t, needle), 0);
+    }
+    // T has nothing to announce either.
+    assert!(
+        t.store
+            .get_meta::<bool>(rescue::META_RESCUE_ANNOUNCED)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn announce_rescue_keys_runs_once() {
+    let mut p = pair();
+    // Contacts made before this version: no certificate exchanged, and the
+    // announcement not done yet (a new identity marks it done, R53).
+    p.a.store
+        .delete_meta(rescue::META_RESCUE_ANNOUNCED)
+        .unwrap();
+    p.a.store
+        .conn()
+        .execute("DELETE FROM contact_rescue", [])
+        .unwrap();
+    p.b.store
+        .conn()
+        .execute("DELETE FROM contact_rescue", [])
+        .unwrap();
+    assert_eq!(p.a.announce_rescue_keys(NOW, &mut p.rng).unwrap(), 1);
+    assert_eq!(p.a.announce_rescue_keys(NOW, &mut p.rng).unwrap(), 0);
+    pump(&mut p.a, &mut p.b, NOW, &mut p.rng);
+    assert_eq!(
+        p.b.store.contact_rescue(p.a.fingerprint()).unwrap(),
+        own_cert(&p.a)
+    );
+}
+
+#[test]
+fn announce_rescue_keys_does_nothing_without_the_root() {
+    let (_d, _a, mut t, _c, mut rng) = linked_with_contact_cert();
+    assert_eq!(t.announce_rescue_keys(NOW, &mut rng).unwrap(), 0);
+    // Not marked as done: a later admin still announces.
+    assert!(
+        t.store
+            .get_meta::<bool>(rescue::META_RESCUE_ANNOUNCED)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn new_admin_derives_rescue_keys_after_transfer() {
+    let (_d, mut a, mut t, mut rng) = linked();
+    let t_id = this_device(&t);
+    let before = own_cert(&a).unwrap();
+    assert!(t.rescue.is_none());
+    a.transfer_admin(t_id, NOW, &mut rng).unwrap();
+    pump(&mut a, &mut t, NOW, &mut rng);
+    pump(&mut t, &mut a, NOW, &mut rng);
+    // Same root, same derived keys: T hands out the certificate A did.
+    assert_eq!(own_cert(&t), Some(before.clone()));
+    assert!(t.rescue.is_some());
+    assert!(a.rescue.is_none());
+    // The keys kept in memory follow the root: T now watches the rescue
+    // mailbox, A no longer does; neither proves it owns it (R52).
+    let rescue = *before.device();
+    let day = day_of(NOW);
+    let mailbox = intro_mailbox(&rescue, day);
+    let hash = [0x5Au8; 32];
+    assert!(
+        t.watched_rescue_mailboxes(NOW)
+            .iter()
+            .any(|(m, _)| *m == mailbox)
+    );
+    assert!(t.watched_mailboxes(NOW).unwrap().contains(&mailbox));
+    assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_none());
+    assert!(a.watched_rescue_mailboxes(NOW).is_empty());
+    assert!(!a.watched_mailboxes(NOW).unwrap().contains(&mailbox));
+    assert!(a.sign_intro_ownership(&mailbox, day, &hash).is_none());
+}
+
+/// Alice with Bob as a contact and the first packet from Bob already
+/// received (Alice's certificate for Bob queued, not deposited).
+fn alice_got_bobs_first_packet() -> (TempDir, Core, TempDir, Core, StdRng) {
+    let (da, mut a, db, mut b, mut rng) = alice_knows_bob();
+    let alice = a.fingerprint();
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let first = b.send_text(&alice, "salut", NOW, &mut rng).unwrap();
+    a.receive(&first[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, NOW), 1);
+    (da, a, db, b, rng)
+}
+
+#[test]
+fn rescue_key_is_sent_again_after_remove_and_readd() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_got_bobs_first_packet();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    // Alice removes Bob before depositing: the queued certificate goes with him.
+    a.remove_contact(&bob, NOW, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, NOW), 0);
+    // Both add each other again, and Bob writes anew.
+    a.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    b.remove_contact(&alice, NOW, &mut rng).unwrap();
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let again = b.send_text(&alice, "re-salut", NOW, &mut rng).unwrap();
+    a.receive(&again[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, NOW), 1);
+    pump(&mut a, &mut b, NOW, &mut rng);
+    assert_eq!(b.store.contact_rescue(alice).unwrap(), own_cert(&a));
+}
+
+#[test]
+fn rescue_key_that_expired_unsent_is_sent_again() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_got_bobs_first_packet();
+    let alice = a.fingerprint();
+    // Never deposited, and past its lifetime.
+    let later = NOW + DEFAULT_TTL_SECS + 2 * 86_400;
+    assert_eq!(outbox_of(&mut a, Kind::Message, later), 0);
+    let next = b.send_text(&alice, "toujours là", later, &mut rng).unwrap();
+    a.receive(&next[0].encode(), "t", later, &mut rng).unwrap();
+    assert_eq!(outbox_of(&mut a, Kind::Message, later), 1);
+    pump(&mut a, &mut b, later, &mut rng);
+    assert_eq!(b.store.contact_rescue(alice).unwrap(), own_cert(&a));
+}
+
+#[test]
+fn rescue_key_still_queued_or_acked_is_not_sent_again() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_got_bobs_first_packet();
+    let alice = a.fingerprint();
+    let sealed =
+        |c: &Core| count_events(c, |e| matches!(e, TransparencyEvent::PacketSealed { .. }));
+    // Still queued.
+    let before = sealed(&a);
+    let next = b.send_text(&alice, "deux", NOW, &mut rng).unwrap();
+    a.receive(&next[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(sealed(&a), before);
+    // Delivered and acked: still not.
+    pump(&mut a, &mut b, NOW, &mut rng);
+    pump(&mut b, &mut a, NOW, &mut rng);
+    let before = sealed(&a);
+    let next = b.send_text(&alice, "trois", NOW, &mut rng).unwrap();
+    a.receive(&next[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(sealed(&a), before);
+}
+
+// --- Rescue delivery state: `ever_acked`, `Rescued`, receipt by fingerprint.
+
+/// Records a pending rescue packet `id` to `fp` carrying `messages`, queued
+/// for `expires_at`, as the rescue sender will (nothing sends one yet).
+fn put_rescue(
+    c: &mut Core,
+    fp: Fingerprint,
+    id: u8,
+    messages: &[MessageId],
+    expires_at: u64,
+    bytes: &Packet,
+) {
+    c.store
+        .transaction(|tx| {
+            tx.insert_rescue_packet(PacketId([id; 16]), fp, NOW, messages)?;
+            tx.outbox_put(
+                PacketId([id; 16]),
+                &bytes.encode(),
+                Kind::Message,
+                expires_at,
+                NOW,
+                None,
+            )?;
+            for m in messages {
+                delivery::recompute_message_status(tx, *m)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ack_sets_ever_acked() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    // A rescue was sent twice without an answer.
+    p.a.store.put_rescue_send(bob, NOW - 10, 2).unwrap();
+    let sent = p.a.send_text(&bob, "ack me", NOW, &mut p.rng).unwrap();
+    p.a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 0", [])
+        .unwrap();
+    assert!(!p.a.store.ever_acked(bob).unwrap());
+    let ack = ack_from(&mut p.b, &sent[0], &mut p.rng).unwrap();
+    p.a.receive(&ack.encode(), "t", NOW + 1, &mut p.rng)
+        .unwrap();
+    assert!(p.a.store.ever_acked(bob).unwrap());
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((NOW - 10, 0)));
+}
+
+#[test]
+fn ack_of_my_own_device_does_not_set_ever_acked() {
+    let (_dir, mut a, mut tablet, mut rng) = linked();
+    let (_db, b) = party("b", 2);
+    let bob = b.fingerprint();
+    a.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let sent = a.send_text(&bob, "copy", NOW, &mut rng).unwrap();
+    let own: Vec<Packet> = a
+        .pending_outbox(NOW)
+        .unwrap()
+        .iter()
+        .map(|b| Packet::decode(b).unwrap())
+        .filter(|p| p.kind == Kind::Message && !sent.iter().any(|s| s.id == p.id))
+        .collect();
+    assert!(!own.is_empty());
+    a.store.put_rescue_send(bob, NOW, 1).unwrap();
+    for packet in &own {
+        tablet
+            .receive(&packet.encode(), "t", NOW, &mut rng)
+            .unwrap();
+    }
+    let acks = acks_of(&mut tablet, NOW);
+    assert!(!acks.is_empty());
+    for ack in &acks {
+        let got = a.receive(&ack.encode(), "t", NOW + 1, &mut rng).unwrap();
+        assert!(matches!(got, ReceiveOutcome::AckReceived { .. }), "{got:?}");
+    }
+    assert!(!a.store.ever_acked(bob).unwrap());
+    assert_eq!(a.store.rescue_send(bob).unwrap(), Some((NOW, 1)));
+}
+
+#[test]
+fn rescued_status_while_rescue_packet_on_network() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "lost", NOW, &mut p.rng).unwrap();
+    let mid = message_id_of(&p.a, &bob, "lost");
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::OnNetwork);
+    // A rescue packet queued: Rescued, and still once it is deposited.
+    put_rescue(&mut p.a, bob, 0x51, &[mid], NOW + 86_400, &sent[0]);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    p.a.take_delivery_changes();
+    p.a.record_deposit(PacketId([0x51; 16]), NODE, NOW + 2)
+        .unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(
+        p.a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::OnNetwork]
+    );
+    assert_eq!(
+        p.a.take_delivery_changes(),
+        vec![(bob, row_of(&p.a, &bob, "lost"))]
+    );
+    // The contact's own ack beats it.
+    let ack = ack_from(&mut p.b, &sent[0], &mut p.rng).unwrap();
+    p.a.receive(&ack.encode(), "t", NOW + 3, &mut p.rng)
+        .unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Received);
+}
+
+#[test]
+fn expired_rescue_packet_makes_message_not_delivered() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "gone", NOW, &mut p.rng).unwrap();
+    let mid = message_id_of(&p.a, &bob, "gone");
+    let expires = u64::from(sent[0].expires_at);
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    put_rescue(&mut p.a, bob, 0x52, &[mid], expires + 100, &sent[0]);
+    p.a.record_deposit(PacketId([0x52; 16]), NODE, NOW + 2)
+        .unwrap();
+    // The message packet is lost on the network (verdict), but the rescue
+    // one is still out there: the message stays rescued.
+    assert!(p.a.confirm_expired(sent[0].id, expires + 1).unwrap());
+    assert_eq!(status_of(&p.a, &bob, "gone"), MessageStatus::Rescued);
+    p.a.take_failed_notices();
+    // Then the rescue packet is lost too.
+    assert!(
+        p.a.awaiting_verdict(expires + 101)
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == PacketId([0x52; 16]))
+    );
+    assert!(
+        p.a.confirm_expired(PacketId([0x52; 16]), expires + 101)
+            .unwrap()
+    );
+    assert_eq!(status_of(&p.a, &bob, "gone"), MessageStatus::NotDelivered);
+    assert_eq!(
+        p.a.take_failed_notices(),
+        vec![(bob, row_of(&p.a, &bob, "gone"))]
+    );
+    assert_eq!(
+        p.a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::NotDelivered]
+    );
+    assert!(
+        !p.a.confirm_expired(PacketId([0x52; 16]), expires + 102)
+            .unwrap()
+    );
+}
+
+#[test]
+fn rescue_packet_expiring_before_deposit_falls_back_to_deliveries() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "never", NOW, &mut p.rng).unwrap();
+    let mid = message_id_of(&p.a, &bob, "never");
+    put_rescue(&mut p.a, bob, 0x53, &[mid], NOW + 50, &sent[0]);
+    assert_eq!(status_of(&p.a, &bob, "never"), MessageStatus::Rescued);
+    // The rescue packet expires first: the message goes back to Pending.
+    p.a.expire_due(NOW + 51).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "never"), MessageStatus::Pending);
+    assert!(p.a.take_failed_notices().is_empty());
+    // Then its own packet: now it fails.
+    p.a.expire_due(u64::from(sent[0].expires_at) + 1).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "never"), MessageStatus::NotDelivered);
+}
+
+/// Alice sent "salut" to Bob's phone only, still queued, and a rescue packet
+/// for it is on the network. Bob's tablet, which is in Bob's card but got no packet, knows Alice.
+fn alice_rescued_to_bobs_phone() -> (TempDir, TempDir, Core, Core, Core, StdRng, MessageId) {
+    let (da, db, mut a, b, mut bt, mut rng) = alice_and_bob_with_tablet();
+    let bob = b.fingerprint();
+    let sent = a.send_text(&bob, "salut", NOW, &mut rng).unwrap();
+    let mid = message_id_of(&a, &bob, "salut");
+    // Only the phone was a recipient.
+    let tablet = bt.device.public().id();
+    bt.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    a.store
+        .conn()
+        .execute(
+            "DELETE FROM deliveries WHERE device = ?1",
+            [tablet.0.as_slice()],
+        )
+        .unwrap();
+    put_rescue(&mut a, bob, 0x54, &[mid], NOW + 7 * 86_400, &sent[0]);
+    a.record_deposit(PacketId([0x54; 16]), NODE, NOW + 2)
+        .unwrap();
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Rescued);
+    a.store.put_rescue_send(bob, NOW, 2).unwrap();
+    (da, db, a, b, bt, rng, mid)
+}
+
+#[test]
+fn request_accepted_from_new_device_marks_rescued_received() {
+    let (_da, _db, mut a, b, mut bt, mut rng, mid) = alice_rescued_to_bobs_phone();
+    let alice = a.fingerprint();
+    let bob = b.fingerprint();
+    let body = ExtContent::RequestAccepted {
+        replayed: vec![mid],
+    }
+    .to_body();
+    let accepted = seal_body(
+        &mut bt,
+        &send::Target::Contact(alice),
+        &body,
+        MessageId([9; 16]),
+        &mut rng,
+    )
+    .remove(0)
+    .0;
+    let at = NOW + 60;
+    a.take_delivery_changes();
+    let got = a.receive(&accepted.encode(), "t", at, &mut rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Received);
+    assert_eq!(
+        a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::Received]
+    );
+    // The phone's delivery too, though the tablet answered.
+    assert_eq!(
+        count_table(&a, "deliveries WHERE own = 0 AND status = 3"),
+        1
+    );
+    // Its packets left the queue, and the rescue sender may try again.
+    assert_eq!(outbox_row(&a, PacketId([0x54; 16])), None);
+    assert_eq!(a.store.rescue_send(bob).unwrap(), Some((NOW, 0)));
+    assert_eq!(
+        a.take_delivery_changes(),
+        vec![(bob, row_of(&a, &bob, "salut"))]
+    );
+}
+
+#[test]
+fn request_accepted_from_unlisted_device_is_ignored() {
+    let (_da, _db, mut a, b, _bt, mut rng, mid) = alice_rescued_to_bobs_phone();
+    let bob = b.fingerprint();
+    let stranger = DeviceId([0xee; 16]);
+    let marked = a
+        .store
+        .transaction(|tx| {
+            delivery::mark_received_by_fingerprint(tx, bob, stranger, &[mid], NOW + 5)
+        })
+        .unwrap();
+    assert_eq!(marked, 0);
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Rescued);
+    assert_eq!(
+        a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::OnNetwork]
+    );
+    assert_eq!(a.store.rescue_send(bob).unwrap(), Some((NOW, 2)));
+    // A listed device of another contact does not count either.
+    let (_dc, c) = party("c", 7);
+    a.add_contact(&c.contact_card("Carol").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let marked = a
+        .store
+        .transaction(|tx| {
+            delivery::mark_received_by_fingerprint(
+                tx,
+                c.fingerprint(),
+                c.device.public().id(),
+                &[mid],
+                NOW + 5,
+            )
+        })
+        .unwrap();
+    assert_eq!(marked, 0);
+    assert_eq!(status_of(&a, &bob, "salut"), MessageStatus::Rescued);
+}
+
+#[test]
+fn receipt_of_one_message_settles_the_whole_rescue_packet() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let one = p.a.send_text(&bob, "one", NOW, &mut p.rng).unwrap();
+    p.a.send_text(&bob, "two", NOW, &mut p.rng).unwrap();
+    let (m1, m2) = (
+        message_id_of(&p.a, &bob, "one"),
+        message_id_of(&p.a, &bob, "two"),
+    );
+    put_rescue(&mut p.a, bob, 0x55, &[m1, m2], NOW + 86_400, &one[0]);
+    assert_eq!(status_of(&p.a, &bob, "one"), MessageStatus::Rescued);
+    assert_eq!(status_of(&p.a, &bob, "two"), MessageStatus::Rescued);
+    p.a.take_delivery_changes();
+    // Only "one" is replayed, by a device of Bob's card.
+    let sender = p.b.device.public().id();
+    let marked = p
+        .a
+        .store
+        .transaction(|tx| delivery::mark_received_by_fingerprint(tx, bob, sender, &[m1], NOW + 5))
+        .unwrap();
+    assert_eq!(marked, 2);
+    assert_eq!(status_of(&p.a, &bob, "one"), MessageStatus::Received);
+    assert_eq!(status_of(&p.a, &bob, "two"), MessageStatus::Received);
+    let mut changes = p.a.take_delivery_changes();
+    changes.sort_by_key(|c| c.1);
+    let mut expected = vec![
+        (bob, row_of(&p.a, &bob, "one")),
+        (bob, row_of(&p.a, &bob, "two")),
+    ];
+    expected.sort_by_key(|c| c.1);
+    assert_eq!(changes, expected);
+}
+
+// --- Rescue copies, task 6: sending them.
+
+/// `settled_pair` where Alice holds Bob's rescue certificate; Bob already
+/// acknowledged one of her packets.
+fn rescue_pair() -> Pair {
+    let p = settled_pair();
+    let bob = p.b.fingerprint();
+    p.a.store
+        .put_contact_rescue(bob, &own_cert(&p.b).unwrap(), NOW)
+        .unwrap();
+    assert!(p.a.store.ever_acked(bob).unwrap());
+    p
+}
+
+/// Alice's text `text` to Bob, sent at `at` and deposited at once, never
+/// acknowledged.
+fn deposited_text(p: &mut Pair, text: &str, at: u64) -> Packet {
+    let bob = p.b.fingerprint();
+    let mut sent = p.a.send_text(&bob, text, at, &mut p.rng).unwrap();
+    p.a.record_deposit(sent[0].id, NODE, at).unwrap();
+    sent.remove(0)
+}
+
+/// The rescue packets `c` still holds in its send queue, oldest first.
+fn queued_rescues(c: &Core) -> Vec<Packet> {
+    c.store
+        .conn()
+        .prepare(
+            "SELECT o.bytes FROM outbox o JOIN rescue_packets r ON r.packet_id = o.packet_id \
+             ORDER BY r.sent_at, r.rowid",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|b| Packet::decode(&b.unwrap()).unwrap())
+        .collect()
+}
+
+/// Opens `packet` as the rescue device of `to` would (keys derived from its
+/// root seed), the Initial sent by `from`; nothing of `to` is touched.
+fn open_rescue(to: &Core, from: DeviceId, packet: &Packet) -> Envelope {
+    let seed = to.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().unwrap();
+    let mut keys = crate::identity::RescueKeys::from_seed(&seed).unwrap();
+    let Wire::Initial {
+        ek,
+        sealed_init,
+        msg,
+    } = parse_wire(&packet.payload).unwrap()
+    else {
+        panic!("Initial expected");
+    };
+    let init = crate::envelope::open_initial(&keys.device, &ek, &sealed_init).unwrap();
+    let secrets = crate::handshake::pqxdh::respond(&keys.device, &mut keys.prekeys, &init).unwrap();
+    let mut ratchet = RatchetState::init_responder(&secrets.sk, keys.prekeys.spk());
+    let ad = session_ad(&secrets.ad, &from, &keys.device.public().id());
+    let pt = ratchet.decrypt(&msg, &ad, NOW).unwrap();
+    crate::envelope::decode(&pt).unwrap()
+}
+
+/// The card and messages a rescue envelope carries.
+fn rescued_content(env: &Envelope) -> (ContactCard, Vec<crate::content::RescuedMessage>) {
+    let Body::Ext { kind, data, .. } = &env.body else {
+        panic!("Ext expected, got {:?}", env.body);
+    };
+    match ExtContent::decode(*kind, data).unwrap() {
+        Some(ExtContent::Rescue { card, messages }) => (*card, messages),
+        other => panic!("Rescue expected, got {other:?}"),
+    }
+}
+
+/// The messages carried by the last rescue packet `a` queued for `b`.
+fn last_rescue_messages(a: &Core, b: &Core) -> Vec<crate::content::RescuedMessage> {
+    let packet = queued_rescues(a).pop().expect("a rescue packet");
+    rescued_content(&open_rescue(b, this_device(a), &packet)).1
+}
+
+fn rescue_sent_at(c: &Core, message: MessageId) -> Option<i64> {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT rescue_sent_at FROM messages WHERE message_id = ?1",
+            [message.0.as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn rescue_sent_after_48h_without_ack() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let mid = message_id_of(&p.a, &bob, "lost");
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    p.a.take_delivery_changes();
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(rescue_sent_at(&p.a, mid), Some(i(at)));
+    assert_eq!(
+        p.a.take_delivery_changes(),
+        vec![(bob, row_of(&p.a, &bob, "lost"))]
+    );
+    // A genuine Initial in the rescue device's introduction mailbox, tier L,
+    // expiring like any message.
+    let cert = p.a.store.contact_rescue(bob).unwrap().unwrap();
+    let packets = queued_rescues(&p.a);
+    assert_eq!(packets.len(), 1);
+    let packet = &packets[0];
+    assert_eq!(packet.mailbox, intro_mailbox(cert.device(), day_of(at)));
+    assert_eq!(packet.kind, Kind::Message);
+    assert_eq!(packet.tier, Tier::L);
+    assert_eq!(packet.expires_at, crate::envelope::sealed_expiry(at));
+    // Only Bob's rescue device opens it: my card and the message.
+    let env = open_rescue(&p.b, this_device(&p.a), packet);
+    let (card, messages) = rescued_content(&env);
+    assert_eq!(card.fingerprint(), p.a.fingerprint());
+    assert_eq!(
+        messages,
+        vec![crate::content::RescuedMessage {
+            id: mid,
+            sent_at: NOW,
+            body: crate::content::RescuedBody::Text("lost".into()),
+        }]
+    );
+    // Its own row, no delivery, no session kept with the rescue device.
+    assert_eq!(
+        p.a.store.rescue_packets_for_message(mid).unwrap(),
+        [MessageStatus::Pending]
+    );
+    assert_eq!(
+        count_table(
+            &p.a,
+            &format!(
+                "deliveries WHERE packet_id = x'{}'",
+                packet
+                    .id
+                    .0
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
+        ),
+        0
+    );
+    assert!(
+        p.a.store
+            .sessions_for(bob, cert.device().id())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((at, 1)));
+    assert_eq!(
+        count_events(&p.a, |e| matches!(
+            e,
+            TransparencyEvent::RescueSent { to, messages: 1 } if *to == bob
+        )),
+        1
+    );
+    // Nothing more within the interval.
+    assert_eq!(p.a.send_rescues(at + 60, &mut p.rng).unwrap(), 0);
+}
+
+#[test]
+fn no_rescue_before_48h() {
+    let mut p = rescue_pair();
+    deposited_text(&mut p, "lost", NOW);
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS - 1, &mut p.rng)
+            .unwrap(),
+        0
+    );
+    assert!(queued_rescues(&p.a).is_empty());
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn no_rescue_for_undeposited_message() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    p.a.send_text(&bob, "never left", NOW, &mut p.rng).unwrap();
+    for at in [NOW + RESCUE_AFTER_SECS + 1, NOW + 8 * 86_400] {
+        p.a.expire_due(at).unwrap();
+        assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 0);
+    }
+    assert!(queued_rescues(&p.a).is_empty());
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), None);
+}
+
+#[test]
+fn deposited_then_expired_message_stays_eligible_within_the_ack_window() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let sent = deposited_text(&mut p, "lost", NOW);
+    let mid = message_id_of(&p.a, &bob, "lost");
+    // Day 7: the message packet is confirmed lost on the network, before
+    // any copy left (no sync since day 0).
+    let expires = u64::from(sent.expires_at);
+    assert!(p.a.confirm_expired(sent.id, expires + 1).unwrap());
+    let at = expires + 2;
+    p.a.expire_due(at).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
+    // The message failed, but is still within the 8-day ack window (R58):
+    // it goes in the copy.
+    assert!(at - NOW <= rescue::RESCUE_MAX_AGE_SECS);
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let messages = last_rescue_messages(&p.a, &p.b);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, mid);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(rescue_sent_at(&p.a, mid), Some(i(at)));
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((at, 1)));
+}
+
+#[test]
+fn no_rescue_without_ever_acked() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    p.a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 0", [])
+        .unwrap();
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 0);
+    p.a.store.set_ever_acked(bob).unwrap();
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+}
+
+#[test]
+fn no_rescue_without_cert() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 0);
+    assert!(queued_rescues(&p.a).is_empty());
+    p.a.store
+        .put_contact_rescue(bob, &own_cert(&p.b).unwrap(), NOW)
+        .unwrap();
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+}
+
+#[test]
+fn one_rescue_per_7_days_across_my_devices() {
+    let (_dir, mut a, mut tablet, mut rng) = linked();
+    let (_db, b) = party("b", 2);
+    let bob = b.fingerprint();
+    a.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), NOW, &mut rng)
+        .unwrap();
+    deliver_all_at(&mut a, &mut tablet, NOW, &mut rng);
+    assert!(tablet.resolve("bob").is_ok());
+    // Both devices hold Bob's certificate, he answered both, and each has
+    // a message to him deposited and never acknowledged.
+    for (c, text) in [(&mut a, "from a"), (&mut tablet, "from tablet")] {
+        c.store
+            .put_contact_rescue(bob, &own_cert(&b).unwrap(), NOW)
+            .unwrap();
+        c.store.set_ever_acked(bob).unwrap();
+        let sent = c.send_text(&bob, text, NOW, &mut rng).unwrap();
+        c.record_deposit(sent[0].id, NODE, NOW).unwrap();
+    }
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    // The tablet alone would send one.
+    assert_eq!(rescue::rescue_due(&tablet.store, bob, at).unwrap(), Some(0));
+    assert_eq!(a.send_rescues(at, &mut rng).unwrap(), 1);
+    // The copy is shared: the tablet learns it and sends nothing.
+    deliver_all_at(&mut a, &mut tablet, at, &mut rng);
+    assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((at, 1)));
+    assert_eq!(tablet.send_rescues(at + 60, &mut rng).unwrap(), 0);
+    assert!(queued_rescues(&tablet).is_empty());
+    // A week later, the tablet's turn counts the copy A sent (card only:
+    // the message is past the ack window by then, R58, R60).
+    let next = at + RESCUE_INTERVAL_SECS;
+    assert_eq!(tablet.send_rescues(next, &mut rng).unwrap(), 1);
+    assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
+    // An older copy arriving late changes nothing.
+    assert!(!rescue::apply_sync_rescue(&tablet.store, bob, at, 1, at).unwrap());
+    assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
+    // A copy dated far ahead (a skewed or compromised device) is taken an
+    // hour ahead at most: it holds the copies back one interval, not forever.
+    let later = next + 10;
+    assert!(rescue::apply_sync_rescue(&tablet.store, bob, u64::MAX, 0, later).unwrap());
+    assert_eq!(
+        tablet.store.rescue_send(bob).unwrap(),
+        Some((later + 3_600, 0))
+    );
+}
+
+#[test]
+fn rescue_stops_after_two_unanswered_and_resumes_after_ack() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let t1 = NOW + RESCUE_AFTER_SECS;
+    let t2 = t1 + RESCUE_INTERVAL_SECS;
+    let t3 = t2 + RESCUE_INTERVAL_SECS;
+    assert_eq!(p.a.send_rescues(t1, &mut p.rng).unwrap(), 1);
+    // The second copy, for the same lost message, is card only (R60).
+    assert_eq!(p.a.send_rescues(t2, &mut p.rng).unwrap(), 1);
+    assert!(last_rescue_messages(&p.a, &p.b).is_empty());
+    // A newer message lost too; two copies unanswered: no third.
+    deposited_text(&mut p, "lost 3", t3 - RESCUE_AFTER_SECS);
+    assert_eq!(p.a.send_rescues(t3, &mut p.rng).unwrap(), 0);
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t2, 2)));
+    // Bob acknowledges another message: the count goes back to 0, and the
+    // message he never got is rescued again.
+    let ping = p.a.send_text(&bob, "ping", t3, &mut p.rng).unwrap();
+    let ack = ack_at(&mut p.b, &ping[0], t3, &mut p.rng).unwrap();
+    p.a.receive(&ack.encode(), "t", t3, &mut p.rng).unwrap();
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t2, 0)));
+    assert_eq!(p.a.send_rescues(t3 + 1, &mut p.rng).unwrap(), 1);
+    let messages = last_rescue_messages(&p.a, &p.b);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, message_id_of(&p.a, &bob, "lost 3"));
+    assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t3 + 1, 1)));
+}
+
+#[test]
+fn rescue_never_carries_ephemeral_gif_or_reaction() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let deposit = |p: &mut Pair, packets: Vec<Packet>, at: u64| {
+        for packet in packets {
+            p.a.record_deposit(packet.id, NODE, at).unwrap();
+        }
+    };
+    // A reaction alone never triggers a copy: it is no message.
+    let y = row_of(&p.a, &bob, "y");
+    let reaction =
+        p.a.set_reactions(y, &emo(&["👍"]), NOW, &mut p.rng)
+            .unwrap();
+    deposit(&mut p, reaction, NOW);
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS + 1, &mut p.rng)
+            .unwrap(),
+        0
+    );
+    let ephemeral =
+        p.a.send_message(
+            &bob,
+            "vanishing",
+            None,
+            Some(crate::content::MIN_TTL_SECS),
+            NOW + 1,
+            &mut p.rng,
+        )
+        .unwrap();
+    deposit(&mut p, ephemeral, NOW + 1);
+    let gif =
+        p.a.send_gif(&bob, hello_gif(), None, None, NOW + 2, 0, &mut p.rng)
+            .unwrap();
+    deposit(&mut p, gif, NOW + 2);
+    let plain = p.a.send_text(&bob, "plain", NOW + 3, &mut p.rng).unwrap();
+    deposit(&mut p, plain, NOW + 3);
+    let reply =
+        p.a.send_message(&bob, "answer", Some(y), None, NOW + 4, &mut p.rng)
+            .unwrap();
+    deposit(&mut p, reply, NOW + 4);
+    let at = NOW + 4 + RESCUE_AFTER_SECS;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let messages = last_rescue_messages(&p.a, &p.b);
+    let bodies: Vec<_> = messages.iter().map(|m| m.body.clone()).collect();
+    let reply_ref =
+        p.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == "answer")
+            .unwrap()
+            .reply_ref
+            .unwrap();
+    assert_eq!(
+        bodies,
+        vec![
+            crate::content::RescuedBody::Text("plain".into()),
+            crate::content::RescuedBody::Reply {
+                text: "answer".into(),
+                reply_to: reply_ref,
+            },
+        ]
+    );
+    // The ephemeral message and the GIF are not rescued.
+    for row in p.a.messages_with(&bob, NOW).unwrap() {
+        if row.ttl_secs.is_some() || row.gif.is_some() {
+            assert!(
+                p.a.store
+                    .rescue_packets_for_message(row.message_id)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(rescue_sent_at(&p.a, row.message_id), None);
+        }
+    }
+}
+
+#[test]
+fn rescue_for_an_ephemeral_alone_carries_the_card_only() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let sent =
+        p.a.send_message(
+            &bob,
+            "vanishing",
+            None,
+            Some(crate::content::MIN_TTL_SECS),
+            NOW,
+            &mut p.rng,
+        )
+        .unwrap();
+    p.a.record_deposit(sent[0].id, NODE, NOW).unwrap();
+    // A message without a receipt is due a copy whatever it is: the card
+    // goes alone, so Bob can still invite Alice back.
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
+            .unwrap(),
+        1
+    );
+    let packet = queued_rescues(&p.a).pop().unwrap();
+    let (card, messages) = rescued_content(&open_rescue(&p.b, this_device(&p.a), &packet));
+    assert_eq!(card.fingerprint(), p.a.fingerprint());
+    assert!(messages.is_empty());
+    assert_eq!(
+        count_events(&p.a, |e| matches!(
+            e,
+            TransparencyEvent::RescueSent { messages: 0, .. }
+        )),
+        1
+    );
+}
+
+#[test]
+fn rescue_degrades_to_fit_tier_l() {
+    let texts: Vec<String> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|c| c.repeat(crate::envelope::MAX_TEXT_LEN))
+        .collect();
+    let rescue_of_four = |big_card: bool| {
+        let mut p = rescue_pair();
+        let bob = p.b.fingerprint();
+        if big_card {
+            let card = max_card(crate::identity::device_list::MAX_DEVICES, &mut p.rng);
+            p.a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+        }
+        let mut ids = Vec::new();
+        for (n, text) in texts.iter().enumerate() {
+            deposited_text(&mut p, text, NOW + n as u64);
+            ids.push(message_id_of(&p.a, &bob, text));
+        }
+        assert_eq!(
+            p.a.send_rescues(NOW + 3 + RESCUE_AFTER_SECS, &mut p.rng)
+                .unwrap(),
+            1
+        );
+        let packet = queued_rescues(&p.a).pop().unwrap();
+        assert_eq!(packet.tier, Tier::L);
+        let (card, messages) = rescued_content(&open_rescue(&p.b, this_device(&p.a), &packet));
+        if big_card {
+            assert_eq!(
+                card.devices.certs.len(),
+                crate::identity::device_list::MAX_DEVICES
+            );
+        }
+        // The oldest first; only those carried are rescued.
+        let carried: Vec<MessageId> = messages.iter().map(|m| m.id).collect();
+        assert_eq!(carried, ids[..carried.len()]);
+        for (n, id) in ids.iter().enumerate() {
+            let expected = if n < carried.len() {
+                MessageStatus::Rescued
+            } else {
+                MessageStatus::OnNetwork
+            };
+            assert_eq!(status_of(&p.a, &bob, &texts[n]), expected, "message {n}");
+            assert_eq!(rescue_sent_at(&p.a, *id).is_some(), n < carried.len());
+        }
+        carried.len()
+    };
+    // My usual card leaves room for three of them; the largest card, for
+    // fewer still.
+    let usual = rescue_of_four(false);
+    assert_eq!(usual, 3);
+    assert!(rescue_of_four(true) < usual);
+}
+
+#[test]
+fn rescue_packet_is_tier_l_and_initial_shaped() {
+    let (mut p, _dc, carol) = with_carol();
+    let bob = p.b.fingerprint();
+    let invite =
+        p.a.invite(&carol.fingerprint(), NOW, &mut p.rng)
+            .unwrap()
+            .remove(0);
+    p.a.store
+        .put_contact_rescue(bob, &own_cert(&p.b).unwrap(), NOW)
+        .unwrap();
+    p.a.store.set_ever_acked(bob).unwrap();
+    deposited_text(&mut p, "lost", NOW);
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
+            .unwrap(),
+        1
+    );
+    let rescue = queued_rescues(&p.a).pop().unwrap();
+    // What a node reads is the same as for an invitation: kind, hops,
+    // tier, payload size, wire variant; the expiry differs only by date.
+    assert_eq!(rescue.kind, invite.kind);
+    assert_eq!(rescue.hops, invite.hops);
+    assert_eq!(rescue.tier, invite.tier);
+    assert_eq!(rescue.tier, Tier::L);
+    assert_eq!(rescue.encode().len(), invite.encode().len());
+    assert_eq!(rescue.payload.len(), invite.payload.len());
+    assert_eq!(rescue.payload[0], invite.payload[0]);
+    assert!(matches!(
+        parse_wire(&rescue.payload).unwrap(),
+        Wire::Initial { .. }
+    ));
+    assert!(matches!(
+        parse_wire(&invite.payload).unwrap(),
+        Wire::Initial { .. }
+    ));
+    assert_eq!(
+        u64::from(rescue.expires_at) - u64::from(invite.expires_at),
+        RESCUE_AFTER_SECS
+    );
+}
+
+// --- Receiving a rescue copy (spec §7.6).
+
+/// When Alice's rescue copy is due for a text deposited at `NOW`.
+const RESCUED_AT: u64 = NOW + RESCUE_AFTER_SECS + 1;
+
+/// Alice and Bob in contact: sessions both ways, Alice's first message
+/// acked and Bob's rescue certificate received by Alice the normal way.
+/// Bob's phrase is kept for a recovery.
+struct RescueWorld {
+    dir: TempDir,
+    a: Core,
+    b: Core,
+    phrase: String,
+    rng: StdRng,
+}
+
+fn rescue_world() -> RescueWorld {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(71);
+    let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+    let (mut b, phrase) =
+        Core::create(&dir.path().join("b"), &[2; 32], "b", NOW, &mut rng).unwrap();
+    a.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), NOW, &mut rng)
+        .unwrap();
+    b.add_contact(
+        &a.contact_card("Alice").unwrap(),
+        Some("alice"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    let x = a.send_text(&b.fingerprint(), "x", NOW, &mut rng).unwrap();
+    assert!(matches!(
+        b.receive(&x[0].encode(), "t", NOW, &mut rng).unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    // Bob's ack and rescue certificate.
+    deliver_all_at(&mut b, &mut a, NOW, &mut rng);
+    let bob = b.fingerprint();
+    assert!(a.store.ever_acked(bob).unwrap());
+    assert!(a.store.contact_rescue(bob).unwrap().is_some());
+    RescueWorld {
+        dir,
+        a,
+        b,
+        phrase: phrase.as_str().to_owned(),
+        rng,
+    }
+}
+
+impl RescueWorld {
+    /// Bob recovered from his phrase at `at`, without a backup: Alice is
+    /// unknown to this device.
+    fn recover_bob(&mut self, name: &str, at: u64) -> Core {
+        Core::recover(
+            &self.dir.path().join(name),
+            &[3; 32],
+            &self.phrase,
+            name,
+            at,
+            &mut self.rng,
+        )
+        .unwrap()
+    }
+
+    /// Alice's texts `texts` to Bob, sent and deposited at `NOW`, never
+    /// acked, then her rescue copy at `RESCUED_AT`: the copy, and the
+    /// original packets.
+    fn rescue_of(&mut self, texts: &[&str]) -> (Packet, Vec<Packet>) {
+        let bob = self.b.fingerprint();
+        let mut originals = Vec::new();
+        for text in texts {
+            let mut sent = self.a.send_text(&bob, text, NOW, &mut self.rng).unwrap();
+            self.a.record_deposit(sent[0].id, NODE, NOW).unwrap();
+            originals.push(sent.remove(0));
+        }
+        assert_eq!(self.a.send_rescues(RESCUED_AT, &mut self.rng).unwrap(), 1);
+        (queued_rescues(&self.a).pop().unwrap(), originals)
+    }
+}
+
+/// The `RescueReceived` events of `c`'s log, oldest first.
+fn rescue_logged(c: &Core) -> Vec<(Fingerprint, u8)> {
+    c.transparency_log(100_000)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            TransparencyEvent::RescueReceived { from, outcome } => Some((from, outcome)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn request_of(c: &Core, fp: Fingerprint) -> Option<ContactRequest> {
+    c.requests()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.fingerprint == fp)
+}
+
+fn rescued_text(n: u8) -> crate::content::RescuedMessage {
+    crate::content::RescuedMessage {
+        id: MessageId([n; 16]),
+        sent_at: NOW,
+        body: crate::content::RescuedBody::Text(format!("m{n}")),
+    }
+}
+
+/// `on_rescue` on `to` for a copy of `from`'s current card, sealed at
+/// `sent_at` by `sender`, received at `now`.
+#[allow(clippy::too_many_arguments)]
+fn on_rescue_as(
+    to: &mut Core,
+    from: &Core,
+    sender: DevicePublic,
+    messages: Vec<crate::content::RescuedMessage>,
+    sent_at: u64,
+    now: u64,
+    rng: &mut StdRng,
+) -> rescue::RescueOutcome {
+    let card = from.current_card().unwrap();
+    let Core { store, device, .. } = to;
+    store
+        .transaction(|tx| rescue::on_rescue(tx, device, sender, card, messages, sent_at, now, rng))
+        .unwrap()
+}
+
+/// `on_rescue_as` with the device that holds `from`'s card.
+fn on_rescue_from(
+    to: &mut Core,
+    from: &Core,
+    messages: Vec<crate::content::RescuedMessage>,
+    sent_at: u64,
+    now: u64,
+    rng: &mut StdRng,
+) -> rescue::RescueOutcome {
+    on_rescue_as(to, from, from.device.public(), messages, sent_at, now, rng)
+}
+
+/// Security review F1: a contact sending rescue copies in a loop gets one
+/// answer per hour at most, and my certificate once, not a burst of
+/// packets for each of its devices on every copy.
+#[test]
+fn rescue_copies_in_a_loop_get_one_answer_an_hour() {
+    let mut w = rescue_world();
+    let at = NOW + 1_000;
+    let before = count_table(&w.b, "outbox");
+    let first = on_rescue_from(&mut w.b, &w.a, vec![rescued_text(1)], at, at, &mut w.rng);
+    assert_eq!(first, rescue::RescueOutcome::Recorded(1));
+    let answered = count_table(&w.b, "outbox");
+    assert!(answered > before);
+    // More copies within the hour: recorded, never answered.
+    for n in 2..6 {
+        let out = on_rescue_from(
+            &mut w.b,
+            &w.a,
+            vec![rescued_text(n)],
+            at + 10,
+            at + 10,
+            &mut w.rng,
+        );
+        assert_eq!(out, rescue::RescueOutcome::Recorded(1));
+    }
+    assert_eq!(count_table(&w.b, "outbox"), answered);
+    // An hour later: answered again.
+    let later = at + 3_600;
+    on_rescue_from(
+        &mut w.b,
+        &w.a,
+        vec![rescued_text(9)],
+        later,
+        later,
+        &mut w.rng,
+    );
+    assert!(count_table(&w.b, "outbox") > answered);
+}
+
+/// Security review F2: a rescued message dated before the rescue window
+/// (or after its copy) is taken at the bound, never years back.
+#[test]
+fn rescued_message_dates_are_bounded_by_the_copy() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let at = NOW + 1_000;
+    let mut ancient = rescued_text(1);
+    ancient.sent_at = 1;
+    let mut ahead = rescued_text(2);
+    ahead.sent_at = at + 500;
+    on_rescue_from(
+        &mut w.b,
+        &w.a,
+        vec![ancient, ahead],
+        at,
+        at + 1_000,
+        &mut w.rng,
+    );
+    let mut dates: Vec<i64> = {
+        let mut stmt =
+            w.b.store
+                .conn()
+                .prepare(
+                    "SELECT at FROM messages WHERE contact_fp = ?1 AND direction = ?2 \
+                 AND wire_id IN (?3, ?4)",
+                )
+                .unwrap();
+        stmt.query_map(
+            rusqlite::params![
+                alice.0.as_slice(),
+                Direction::In as i64,
+                [1u8; 16].as_slice(),
+                [2u8; 16].as_slice()
+            ],
+            |r| r.get(0),
+        )
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    dates.sort_unstable();
+    let floor = i64::try_from(at - rescue::RESCUE_MAX_AGE_SECS).unwrap();
+    assert_eq!(dates, vec![floor, i64::try_from(at).unwrap()]);
+}
+
+#[test]
+fn admin_watches_rescue_mailbox_linked_device_does_not() {
+    let (_dir, a, t, _rng) = linked();
+    let rescue = *own_cert(&a).unwrap().device();
+    let today = day_of(NOW);
+    let days: Vec<u32> = (today - MAX_POLL_BACK_DAYS..=today + 1).collect();
+    // The admin polls its rescue device's mailbox over the whole window,
+    // with its intro mailboxes, and subscribes to it.
+    let watched = a.watched_mailbox_groups(NOW).unwrap();
+    for &d in &days {
+        assert!(
+            watched.intro.contains(&intro_mailbox(&rescue, d)),
+            "day {d}"
+        );
+        assert!(!watched.sessions.contains(&intro_mailbox(&rescue, d)));
+    }
+    let rescue_today = intro_mailbox(&rescue, today);
+    assert!(a.watched_mailboxes(NOW).unwrap().contains(&rescue_today));
+    assert!(
+        a.own_mailboxes(&[today])
+            .unwrap()
+            .contains(&(rescue_today, today))
+    );
+    assert!(a.own_intro_mailboxes(&[today]).contains(&rescue_today));
+    // The linked device has no root, so no rescue key: none of it.
+    assert!(own_cert(&t).is_none());
+    let t_watched = t.watched_mailboxes(NOW).unwrap();
+    for &d in &days {
+        assert!(!t_watched.contains(&intro_mailbox(&rescue, d)), "day {d}");
+    }
+    assert!(
+        !t.own_mailboxes(&[today])
+            .unwrap()
+            .iter()
+            .any(|(m, _)| *m == rescue_today)
+    );
+    assert!(!t.own_intro_mailboxes(&[today]).contains(&rescue_today));
+    // Its own intro mailbox is still there (control).
+    let t_me = t.device.public();
+    assert!(
+        t.own_intro_mailboxes(&[today])
+            .contains(&intro_mailbox(&t_me, today))
+    );
+}
+
+/// R58: only messages sent within the 8-day ack window are rescued; an
+/// older unacked one never makes a copy due and is never carried.
+/// R58, R60: a copy carries only messages sent within the 8-day ack
+/// window; one older still makes a copy due (up to 17 days), card only.
+#[test]
+fn rescue_carries_only_messages_within_the_ack_window() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    // A text from 9 days before, deposited then, never acked: a copy is
+    // due, with the card alone.
+    let old = w.a.send_text(&bob, "old", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(old[0].id, NODE, NOW).unwrap();
+    let late = NOW + 9 * 86_400;
+    let sent_at = late - RESCUE_AFTER_SECS - 1;
+    let new = w.a.send_text(&bob, "new", sent_at, &mut w.rng).unwrap();
+    w.a.record_deposit(new[0].id, NODE, sent_at).unwrap();
+    assert_eq!(w.a.send_rescues(late, &mut w.rng).unwrap(), 1);
+    let carried: Vec<MessageId> = last_rescue_messages(&w.a, &w.b)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(carried, [message_id_of(&w.a, &bob, "new")]);
+    assert_eq!(status_of(&w.a, &bob, "new"), MessageStatus::Rescued);
+    assert_ne!(status_of(&w.a, &bob, "old"), MessageStatus::Rescued);
+}
+
+/// R60: one lost message and nothing newer: the first copy carries it,
+/// the second (a week later, past the 8-day window) is card only, and the
+/// cap of 2 unanswered copies stops a third.
+#[test]
+fn one_lost_message_gets_two_copies_the_second_card_only() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let lost = w.a.send_text(&bob, "lost", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(lost[0].id, NODE, NOW).unwrap();
+    let t1 = NOW + RESCUE_AFTER_SECS;
+    let t2 = t1 + RESCUE_INTERVAL_SECS;
+    let t3 = t2 + RESCUE_INTERVAL_SECS;
+    assert_eq!(w.a.send_rescues(t1, &mut w.rng).unwrap(), 1);
+    let first: Vec<MessageId> = last_rescue_messages(&w.a, &w.b)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(first, [message_id_of(&w.a, &bob, "lost")]);
+    assert_eq!(w.a.send_rescues(t2, &mut w.rng).unwrap(), 1);
+    assert!(last_rescue_messages(&w.a, &w.b).is_empty(), "card only");
+    assert_eq!(w.a.store.rescue_send(bob).unwrap(), Some((t2, 2)));
+    assert_eq!(w.a.send_rescues(t3, &mut w.rng).unwrap(), 0);
+}
+
+/// R60: a message unacked for 20 days triggers nothing: the rescue path
+/// recovers recent losses, not long-dead ones.
+#[test]
+fn twenty_day_old_message_triggers_no_rescue() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let old = w.a.send_text(&bob, "old", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(old[0].id, NODE, NOW).unwrap();
+    assert_eq!(w.a.send_rescues(NOW + 20 * 86_400, &mut w.rng).unwrap(), 0);
+    assert!(queued_rescues(&w.a).is_empty());
+}
+
+#[test]
+fn recovered_device_finds_rescue_sent_days_before() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    // Day 2: Alice's copy.
+    let (packet, _) = w.rescue_of(&["lost"]);
+    assert_eq!(day_of(RESCUED_AT), day_of(NOW) + 2);
+    // Day 7: Bob restores without a backup. The poll window
+    // (`MAX_POLL_BACK_DAYS`) still covers the copy's mailbox.
+    let restored_at = NOW + 7 * 86_400;
+    let mut b_new = w.recover_bob("b_new", restored_at);
+    assert!(
+        b_new
+            .watched_mailboxes(restored_at)
+            .unwrap()
+            .contains(&packet.mailbox)
+    );
+    let out = b_new
+        .receive(&packet.encode(), "t", restored_at, &mut w.rng)
+        .unwrap();
+    assert!(
+        matches!(out, ReceiveOutcome::ContactRequest { contact, resent: false, notify: true } if contact == alice),
+        "{out:?}"
+    );
+    let request = request_of(&b_new, alice).unwrap();
+    assert!(request.via_rescue);
+    assert_eq!(request.held, 1);
+}
+
+#[test]
+fn rescue_mailbox_gets_no_wake_subscription_or_proof() {
+    // R52: a wake subscription would show a node the rescue device's keys,
+    // which a restore keeps, so the rescue mailboxes are only polled.
+    let (_dir, a, t, _rng) = linked();
+    let rescue = *own_cert(&a).unwrap().device();
+    let day = day_of(NOW);
+    let hash = [0x5Au8; 32];
+    let mailbox = intro_mailbox(&rescue, day);
+    assert!(a.sign_intro_ownership(&mailbox, day, &hash).is_none());
+    assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_none());
+    let days: Vec<u32> = (day..=day + 3).collect();
+    let wake = a.own_wake_mailboxes(&days).unwrap();
+    for &d in &days {
+        assert!(!wake.iter().any(|(m, _)| *m == intro_mailbox(&rescue, d)));
+    }
+    // Still polled (control), and this device's own intro mailbox still
+    // gets its wake-up and its proof.
+    assert!(a.own_mailboxes(&[day]).unwrap().contains(&(mailbox, day)));
+    let me = a.device.public();
+    assert!(wake.contains(&(intro_mailbox(&me, day), day)));
+    let s = a
+        .sign_intro_ownership(&intro_mailbox(&me, day), day, &hash)
+        .unwrap();
+    assert_eq!((s.sig, s.dh), (me.sig, me.dh));
+}
+
+#[test]
+fn rescue_from_unknown_creates_request_with_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let (packet, _) = w.rescue_of(&["one", "two"]);
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    let at = RESCUED_AT + 10;
+    let out = b_new
+        .receive(&packet.encode(), "t", at, &mut w.rng)
+        .unwrap();
+    assert!(
+        matches!(out, ReceiveOutcome::ContactRequest { contact, resent: false, notify: true } if contact == alice),
+        "{out:?}"
+    );
+    let request = request_of(&b_new, alice).unwrap();
+    assert!(request.via_rescue);
+    assert_eq!(request.held, 2);
+    assert_eq!(request.pending_messages, 0);
+    assert_eq!(request.invite_count, 1);
+    // Held unread: nothing in a conversation, no session, no ack.
+    assert_eq!(count_table(&b_new, "messages"), 0);
+    assert!(b_new.store.all_sessions().unwrap().is_empty());
+    assert!(b_new.pending_outbox(at).unwrap().is_empty());
+    let held: Vec<crate::content::RescuedBody> = b_new
+        .store
+        .held_for(alice)
+        .unwrap()
+        .into_iter()
+        .map(|h| postcard::from_bytes(&h.body).unwrap())
+        .collect();
+    assert_eq!(
+        held,
+        vec![
+            crate::content::RescuedBody::Text("one".into()),
+            crate::content::RescuedBody::Text("two".into())
+        ]
+    );
+    assert_eq!(
+        rescue_logged(&b_new),
+        vec![(alice, crate::transparency::RESCUE_HELD)]
+    );
+    // The same copy again (nodes keep it until it expires): nothing more.
+    assert!(matches!(
+        b_new
+            .receive(&packet.encode(), "t", at + 60, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::Duplicate
+    ));
+    assert_eq!(request_of(&b_new, alice).unwrap().held, 2);
+    assert_eq!(rescue_logged(&b_new).len(), 1);
+}
+
+#[test]
+fn rescue_from_known_contact_records_and_confirms() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let (packet, originals) = w.rescue_of(&["lost"]);
+    let mid = message_id_of(&w.a, &bob, "lost");
+    let at = RESCUED_AT + 10;
+    let out = w.b.receive(&packet.encode(), "t", at, &mut w.rng).unwrap();
+    assert!(
+        matches!(&out, ReceiveOutcome::Rescued { from, messages: 1, text, .. } if *from == alice && text == "lost"),
+        "{out:?}"
+    );
+    // In Bob's conversation, received, at its sending date, under the
+    // identifier the original packet would give.
+    let row =
+        w.b.messages_with(&alice, at)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == "lost")
+            .unwrap();
+    assert_eq!(row.direction, Direction::In);
+    assert_eq!(row.status, MessageStatus::Received);
+    assert_eq!(row.at, NOW);
+    assert_eq!(row.message_id, MessageId::incoming(&alice, &mid.0));
+    assert_eq!(
+        rescue_logged(&w.b),
+        vec![(alice, crate::transparency::RESCUE_RECORDED)]
+    );
+    // Bob's REQUEST_ACCEPTED reaches Alice: her message is Received.
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Rescued);
+    deliver_all_at(&mut w.b, &mut w.a, at + 20, &mut w.rng);
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+    // The copy again: nothing recorded nor sent again.
+    let queued = w.b.pending_outbox(at + 30).unwrap().len();
+    assert!(matches!(
+        w.b.receive(&packet.encode(), "t", at + 30, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::Duplicate
+    ));
+    assert_eq!(w.b.pending_outbox(at + 30).unwrap().len(), queued);
+    assert_eq!(rescue_logged(&w.b).len(), 1);
+    // The original packet, late: a duplicate, still one row.
+    let late =
+        w.b.receive(&originals[0].encode(), "t", at + 40, &mut w.rng)
+            .unwrap();
+    assert!(matches!(late, ReceiveOutcome::DuplicateMessage), "{late:?}");
+    let rows = w.b.messages_with(&alice, at).unwrap();
+    assert_eq!(rows.iter().filter(|m| m.body == "lost").count(), 1);
+}
+
+#[test]
+fn rescue_after_the_original_adds_nothing_and_still_confirms() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let (packet, originals) = w.rescue_of(&["lost"]);
+    // Bob got the original after all; its ack never reached Alice.
+    assert!(matches!(
+        w.b.receive(&originals[0].encode(), "t", RESCUED_AT + 5, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    w.b.pending_outbox(RESCUED_AT + 5).unwrap();
+    let out =
+        w.b.receive(&packet.encode(), "t", RESCUED_AT + 10, &mut w.rng)
+            .unwrap();
+    assert!(
+        matches!(&out, ReceiveOutcome::Rescued { from, messages: 0, text, .. } if *from == alice && text.is_empty()),
+        "{out:?}"
+    );
+    let rows = w.b.messages_with(&alice, RESCUED_AT).unwrap();
+    assert_eq!(rows.iter().filter(|m| m.body == "lost").count(), 1);
+    // REQUEST_ACCEPTED lists it all the same: Alice's copy turns Received
+    // through it alone (the ack is dropped here).
+    for bytes in w.b.pending_outbox(RESCUED_AT + 20).unwrap() {
+        if Packet::decode(&bytes).unwrap().kind == Kind::Message {
+            w.a.receive(&bytes, "t", RESCUED_AT + 20, &mut w.rng)
+                .unwrap();
+        }
+    }
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+}
+
+#[test]
+fn rescue_from_removed_contact_is_dropped_silently() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let (packet, _) = w.rescue_of(&["lost"]);
+    w.b.remove_contact(&alice, NOW + 100, &mut w.rng).unwrap();
+    let at = RESCUED_AT + 10;
+    let queued = w.b.pending_outbox(at).unwrap().len();
+    let out = w.b.receive(&packet.encode(), "t", at, &mut w.rng).unwrap();
+    assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+    // No request, nothing held, no log, nothing sent.
+    assert!(w.b.requests().unwrap().is_empty());
+    assert!(w.b.store.held_for(alice).unwrap().is_empty());
+    assert!(rescue_logged(&w.b).is_empty());
+    assert!(w.b.store.get_contact(alice).unwrap().is_none());
+    assert_eq!(w.b.pending_outbox(at).unwrap().len(), queued);
+    assert_eq!(
+        on_rescue_from(&mut w.b, &w.a, vec![rescued_text(1)], at, at, &mut w.rng),
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Removed)
+    );
+    assert!(w.b.requests().unwrap().is_empty());
+}
+
+#[test]
+fn rescue_from_blocked_contact_is_dropped() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let (packet, _) = w.rescue_of(&["lost"]);
+    w.b.block_contact(&alice, NOW + 100, &mut w.rng).unwrap();
+    let at = RESCUED_AT + 10;
+    let queued = w.b.pending_outbox(at).unwrap().len();
+    let out = w.b.receive(&packet.encode(), "t", at, &mut w.rng).unwrap();
+    assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+    assert!(!has_message(&w.b, &alice, "lost"));
+    assert!(rescue_logged(&w.b).is_empty());
+    assert_eq!(w.b.pending_outbox(at).unwrap().len(), queued);
+    assert_eq!(
+        on_rescue_from(&mut w.b, &w.a, vec![rescued_text(1)], at, at, &mut w.rng),
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Blocked)
+    );
+    // Blocked and then removed: still dropped as blocked, never a request.
+    w.b.remove_contact(&alice, NOW + 200, &mut w.rng).unwrap();
+    assert_eq!(
+        on_rescue_from(&mut w.b, &w.a, vec![rescued_text(1)], at, at, &mut w.rng),
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Blocked)
+    );
+    assert!(w.b.requests().unwrap().is_empty());
+}
+
+#[test]
+fn rescue_with_sender_not_in_card_is_dropped() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    // Carol holds Bob's certificate and seals a copy carrying Alice's card.
+    let (_dc, mut carol) = party("c", 9);
+    carol
+        .store
+        .put_contact_rescue(bob, &own_cert(&w.b).unwrap(), NOW)
+        .unwrap();
+    let body = ExtContent::Rescue {
+        card: Box::new(w.a.current_card().unwrap()),
+        messages: vec![crate::content::RescuedMessage {
+            id: MessageId([7; 16]),
+            sent_at: NOW,
+            body: crate::content::RescuedBody::Text("forged".into()),
+        }],
+    }
+    .to_body();
+    let sealed = seal_body(
+        &mut carol,
+        &send::Target::Rescue(bob),
+        &body,
+        MessageId([8; 16]),
+        &mut w.rng,
+    );
+    let forged = sealed[0].0.encode();
+    // To Bob, who knows Alice, and to Bob restored, who does not.
+    for c in [&mut w.b, &mut b_new] {
+        let queued = c.pending_outbox(NOW + 10).unwrap().len();
+        let out = c.receive(&forged, "t", NOW + 10, &mut w.rng).unwrap();
+        assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+        assert!(request_of(c, alice).is_none());
+        assert!(c.store.held_for(alice).unwrap().is_empty());
+        assert!(rescue_logged(c).is_empty());
+        assert_eq!(c.pending_outbox(NOW + 10).unwrap().len(), queued);
+    }
+    assert!(!has_message(&w.b, &alice, "forged"));
+    // Directly: a device the card does not list, or a card its root did
+    // not sign.
+    let stranger = DeviceKeys::generate(&mut w.rng).public();
+    assert_eq!(
+        on_rescue_as(
+            &mut b_new,
+            &w.a,
+            stranger,
+            vec![rescued_text(1)],
+            NOW,
+            NOW + 20,
+            &mut w.rng
+        ),
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Forged)
+    );
+    let mut tampered = w.a.current_card().unwrap();
+    tampered.display_name = "Mallory".into();
+    let sender = w.a.device.public();
+    let Core { store, device, .. } = &mut b_new;
+    let out = store
+        .transaction(|tx| {
+            rescue::on_rescue(
+                tx,
+                device,
+                sender,
+                tampered,
+                vec![rescued_text(1)],
+                NOW,
+                NOW + 20,
+                &mut w.rng,
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        out,
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Forged)
+    );
+    assert!(request_of(&b_new, alice).is_none());
+    // Control: the device the card lists is taken.
+    assert_eq!(
+        on_rescue_from(
+            &mut b_new,
+            &w.a,
+            vec![rescued_text(1)],
+            NOW,
+            NOW + 20,
+            &mut w.rng
+        ),
+        rescue::RescueOutcome::Held(1)
+    );
+}
+
+#[test]
+fn rescue_after_refusal_with_older_card_is_dropped() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    // Two copies Alice sealed at NOW, with the card she had then.
+    let card = w.a.current_card().unwrap();
+    let copy = |w: &mut RescueWorld, n: u8| {
+        let body = ExtContent::Rescue {
+            card: Box::new(card.clone()),
+            messages: vec![rescued_text(n)],
+        }
+        .to_body();
+        seal_body(
+            &mut w.a,
+            &send::Target::Rescue(bob),
+            &body,
+            MessageId([n + 100; 16]),
+            &mut w.rng,
+        )
+        .remove(0)
+        .0
+    };
+    let first = copy(&mut w, 1);
+    let second = copy(&mut w, 2);
+    assert!(matches!(
+        b_new
+            .receive(&first.encode(), "t", NOW + 10, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::ContactRequest { .. }
+    ));
+    b_new.refuse_request(&alice, NOW + 20, &mut w.rng).unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    // The second one, sealed before the refusal, arrives after it.
+    let out = b_new
+        .receive(&second.encode(), "t", NOW + 30, &mut w.rng)
+        .unwrap();
+    assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(rescue_logged(&b_new).len(), 1);
+    assert_eq!(
+        on_rescue_from(
+            &mut b_new,
+            &w.a,
+            vec![rescued_text(3)],
+            NOW + 20,
+            NOW + 40,
+            &mut w.rng
+        ),
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Refused)
+    );
+    // Control: a copy sealed after the refusal brings the request back.
+    assert_eq!(
+        on_rescue_from(
+            &mut b_new,
+            &w.a,
+            vec![rescued_text(3)],
+            NOW + 21,
+            NOW + 40,
+            &mut w.rng
+        ),
+        rescue::RescueOutcome::Held(1)
+    );
+    assert!(request_of(&b_new, alice).unwrap().via_rescue);
+}
+
+#[test]
+fn rescue_beyond_caps_is_dropped() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let (packet, _) = w.rescue_of(&["lost"]);
+    // A full list of requests: a new sender is dropped.
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    for n in 0..requests::MAX_PENDING_REQUESTS {
+        let fp = Fingerprint([u8::try_from(n).unwrap() + 100; 32]);
+        requests::upsert_request(
+            &b_new.store,
+            &requests::RequestRow {
+                fp,
+                card: Vec::new(),
+                display_name: format!("r{n}"),
+                first_seen: NOW,
+                last_seen: NOW,
+                invite_count: 1,
+                hidden: false,
+                unseen: false,
+                last_notified: None,
+            },
+        )
+        .unwrap();
+    }
+    let at = RESCUED_AT + 10;
+    let out = b_new
+        .receive(&packet.encode(), "t", at, &mut w.rng)
+        .unwrap();
+    assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+    assert!(request_of(&b_new, alice).is_none());
+    assert!(b_new.store.held_for(alice).unwrap().is_empty());
+    assert!(rescue_logged(&b_new).is_empty());
+    assert_eq!(
+        on_rescue_from(&mut b_new, &w.a, vec![rescued_text(1)], at, at, &mut w.rng),
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Caps)
+    );
+    // Held messages per request: up to `MAX_PACKETS_PER_REQUEST`, then a
+    // copy with a new message is dropped; one with known messages only is
+    // not beyond the cap.
+    let mut b_other = w.recover_bob("b_other", NOW + 1);
+    let four: Vec<_> = (1..=4).map(rescued_text).collect();
+    assert_eq!(
+        u32::try_from(four.len()).unwrap(),
+        requests::MAX_PACKETS_PER_REQUEST
+    );
+    assert_eq!(
+        on_rescue_from(&mut b_other, &w.a, four, NOW, NOW + 10, &mut w.rng),
+        rescue::RescueOutcome::Held(4)
+    );
+    assert_eq!(
+        on_rescue_from(
+            &mut b_other,
+            &w.a,
+            vec![rescued_text(5)],
+            NOW,
+            NOW + 20,
+            &mut w.rng
+        ),
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Caps)
+    );
+    assert_eq!(request_of(&b_other, alice).unwrap().held, 4);
+    assert_eq!(
+        on_rescue_from(
+            &mut b_other,
+            &w.a,
+            vec![rescued_text(1)],
+            NOW,
+            NOW + 30,
+            &mut w.rng
+        ),
+        rescue::RescueOutcome::Held(0)
+    );
+}
+
+#[test]
+fn rescued_reply_is_recorded_as_the_original_would_be() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    // Bob's message Alice answers; her reply never reaches Bob.
+    let sent = w.b.send_text(&alice, "question", NOW, &mut w.rng).unwrap();
+    w.a.receive(&sent[0].encode(), "t", NOW, &mut w.rng)
+        .unwrap();
+    let question = row_of(&w.a, &bob, "question");
+    let wire =
+        w.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == "question")
+            .unwrap()
+            .wire_id
+            .unwrap();
+    let packets =
+        w.a.send_message(&bob, "answer", Some(question), None, NOW, &mut w.rng)
+            .unwrap();
+    w.a.record_deposit(packets[0].id, NODE, NOW).unwrap();
+    assert_eq!(w.a.send_rescues(RESCUED_AT, &mut w.rng).unwrap(), 1);
+    let copy = queued_rescues(&w.a).pop().unwrap();
+    let (_, messages) = rescued_content(&open_rescue(&w.b, this_device(&w.a), &copy));
+    assert!(matches!(
+        &messages[..],
+        [crate::content::RescuedMessage {
+            body: crate::content::RescuedBody::Reply { .. },
+            ..
+        }]
+    ));
+    // What Bob stores from the copy, and what the original packet gives on
+    // a second Bob that receives it normally.
+    let out =
+        w.b.receive(&copy.encode(), "t", RESCUED_AT + 10, &mut w.rng)
+            .unwrap();
+    assert!(
+        matches!(&out, ReceiveOutcome::Rescued { messages: 1, text, .. } if text == "answer"),
+        "{out:?}"
+    );
+    let rescued =
+        w.b.messages_with(&alice, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body == "answer")
+            .unwrap();
+    // Bob's own question, as Bob stores it.
+    let mine = message_id_of(&w.b, &alice, "question");
+    assert_eq!(rescued.reply_to, Some(mine));
+    let reply_ref = rescued.reply_ref.unwrap();
+    assert_eq!(reply_ref.id, wire);
+    assert!(!reply_ref.by_sender);
+    assert_eq!(reply_ref.resolve(false, &alice), mine);
+    // The original, late: the same row, a duplicate.
+    assert!(matches!(
+        w.b.receive(&packets[0].encode(), "t", RESCUED_AT + 20, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::DuplicateMessage
+    ));
+    let rows = w.b.messages_with(&alice, NOW).unwrap();
+    assert_eq!(rows.iter().filter(|m| m.body == "answer").count(), 1);
+}
+
+// --- Accepting, refusing or closing a request that came through rescue
+// (spec §7.7).
+
+/// Bob restored without a backup at `NOW + 1` (a card strictly newer than
+/// the one Alice holds) holding a request of Alice's with the copy of her
+/// texts `texts`, received at `RESCUED_AT + 10`.
+fn rescued_request(w: &mut RescueWorld, texts: &[&str]) -> Core {
+    let alice = w.a.fingerprint();
+    let (packet, _) = w.rescue_of(texts);
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    let out = b_new
+        .receive(&packet.encode(), "t", RESCUED_AT + 10, &mut w.rng)
+        .unwrap();
+    assert!(
+        matches!(out, ReceiveOutcome::ContactRequest { contact, .. } if contact == alice),
+        "{out:?}"
+    );
+    let request = request_of(&b_new, alice).unwrap();
+    assert!(request.via_rescue);
+    assert_eq!(request.held, u32::try_from(texts.len()).unwrap());
+    b_new
+}
+
+/// `c`'s messages with `contact` as (direction, status, at, body).
+fn conversation(c: &Core, contact: &Fingerprint) -> Vec<(Direction, MessageStatus, u64, String)> {
+    c.messages_with(contact, NOW)
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.direction, m.status, m.at, m.body))
+        .collect()
+}
+
+#[test]
+fn restore_without_backup_full_scenario() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let b_old = w.b.device.public();
+    let mut b_new = rescued_request(&mut w, &["lost"]);
+    let b_new_device = b_new.device.public();
+    let at = RESCUED_AT + 20;
+    let accepted = b_new.accept_request(&alice, None, at, &mut w.rng).unwrap();
+    assert_eq!(accepted.contact, alice);
+    // Held messages: in the conversation, received, at their sending date.
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert!(request_of(&b_new, alice).is_none());
+    // On the wire, in order: the invitation (my new card, in new sessions),
+    // REQUEST_ACCEPTED, then my rescue certificate. Alice has one device.
+    assert_eq!(accepted.packets.len(), 2);
+    let queued = b_new.pending_outbox(at).unwrap();
+    assert_eq!(queued.len(), 3);
+    assert_eq!(queued[0], accepted.packets[0].encode());
+    assert_eq!(queued[1], accepted.packets[1].encode());
+    let outcomes: Vec<ReceiveOutcome> = queued
+        .iter()
+        .map(|bytes| w.a.receive(bytes, "t", at + 10, &mut w.rng).unwrap())
+        .collect();
+    // The invitation of a device Bob's card does not list is his card
+    // update, held to be replayed; REQUEST_ACCEPTED and the certificate are
+    // answers from a contact.
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                ReceiveOutcome::Quarantined { reason },
+                ReceiveOutcome::Ignored,
+                ReceiveOutcome::Ignored
+            ] if reason == receive::R_PENDING_REQUEST
+        ),
+        "{outcomes:?}"
+    );
+    // At Alice's: Bob's card now lists the restored device only, the old
+    // device is dropped, and she is told Bob changed devices.
+    let card = load_card(&w.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+    assert!(requests::lists(&card, &b_new_device));
+    assert!(!requests::lists(&card, &b_old));
+    assert!(w.a.store.sessions_for(bob, b_old.id()).unwrap().is_empty());
+    assert!(w.a.transparency_log(100_000).unwrap().iter().any(|(_, e)| matches!(
+        e,
+        TransparencyEvent::ContactCardUpdated { contact, removed, .. } if *contact == bob && *removed >= 1
+    )));
+    // REQUEST_ACCEPTED lists the held message: Received at Alice's.
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+    // Alice acked the invitation (opened by its replay).
+    let invite = accepted.packets[0].id;
+    assert!(w.a.pending_outbox(at + 10).unwrap().iter().any(|b| {
+        let p = Packet::decode(b).unwrap();
+        p.kind == Kind::Ack && p.payload[..16] == invite.0
+    }));
+    // Alice's answers reach Bob; the conversation still holds one copy.
+    deliver_all_at(&mut w.a, &mut b_new, at + 20, &mut w.rng);
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+    assert!(
+        !queued_contents(&mut b_new, at + 20)
+            .iter()
+            .any(|b| Packet::decode(b).unwrap().id == invite)
+    );
+    // Back and forth until quiet: every content Bob's new device queued is
+    // acked, and leaves its send queue.
+    for round in 0..4 {
+        let t = at + 30 + round * 10;
+        deliver_all_at(&mut b_new, &mut w.a, t, &mut w.rng);
+        deliver_all_at(&mut w.a, &mut b_new, t + 5, &mut w.rng);
+    }
+    assert_eq!(queued_contents(&mut b_new, at + 100), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn refusing_rescue_request_drops_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    b_new
+        .refuse_request(&alice, RESCUED_AT + 20, &mut w.rng)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(count_table(&b_new, "messages"), 0);
+}
+
+#[test]
+fn blocking_rescue_request_drops_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    b_new
+        .block_request(&alice, RESCUED_AT + 20, &mut w.rng)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(count_table(&b_new, "messages"), 0);
+}
+
+#[test]
+fn expired_rescue_request_drops_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one"]);
+    b_new
+        .mark_polled(RESCUED_AT + 10 + requests::REQUEST_RETENTION_SECS + 1)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(count_table(&b_new, "messages"), 0);
+}
+
+#[test]
+fn adding_rescue_sender_directly_records_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    let card = w.a.contact_card("Alice").unwrap();
+    b_new
+        .add_contact(&card, Some("alice"), RESCUED_AT + 20, &mut w.rng)
+        .unwrap();
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![
+            (Direction::In, MessageStatus::Received, NOW, "one".into()),
+            (Direction::In, MessageStatus::Received, NOW, "two".into()),
+        ]
+    );
+}
+
+#[test]
+fn synced_add_of_rescue_sender_records_held_messages() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let mut b_new = rescued_request(&mut w, &["one"]);
+    // A tablet linked to the restored account adds Alice by her card; the
+    // admin, which holds the request, learns it by synchronization.
+    let at = RESCUED_AT + 20;
+    let offer = b_new.link_offer(at, &mut w.rng).unwrap();
+    let (mut tablet, req) = Core::begin_link(
+        &w.dir.path().join("tablet"),
+        &[4; 32],
+        &offer,
+        "tablet",
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    let out = b_new.link_device(&req, false, at, &mut w.rng).unwrap();
+    tablet.finish_link(&out.bundle, None, at).unwrap();
+    let card = w.a.contact_card("Alice").unwrap();
+    tablet
+        .add_contact(&card, Some("alice"), at + 10, &mut w.rng)
+        .unwrap();
+    deliver_all_at(&mut tablet, &mut b_new, at + 20, &mut w.rng);
+    assert!(b_new.store.get_contact(alice).unwrap().is_some());
+    assert!(request_of(&b_new, alice).is_none());
+    assert_eq!(count_table(&b_new, "rescue_held"), 0);
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "one".into())]
+    );
+}
+
+// --- Resending to a contact's new device (spec §9).
+
+/// The packets of `c`'s contact deliveries of `message` to `device`.
+fn deliveries_to(c: &Core, message: MessageId, device: DeviceId) -> Vec<PacketId> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare(
+            "SELECT packet_id FROM deliveries \
+             WHERE message_id = ?1 AND device = ?2 AND own = 0",
+        )
+        .unwrap();
+    stmt.query_map(
+        rusqlite::params![message.0.as_slice(), device.0.as_slice()],
+        |r| r.get::<_, Vec<u8>>(0),
+    )
+    .unwrap()
+    .map(|p| PacketId(p.unwrap().try_into().unwrap()))
+    .collect()
+}
+
+/// The queued packet `id` of `c`, encoded.
+fn queued_packet(c: &mut Core, id: PacketId, now: u64) -> Vec<u8> {
+    c.pending_outbox(now)
+        .unwrap()
+        .into_iter()
+        .find(|b| Packet::decode(b).unwrap().id == id)
+        .expect("the packet is queued")
+}
+
+/// `c`'s queued packets that carry a content (receipts left out: they stay
+/// queued until they expire).
+fn queued_contents(c: &mut Core, now: u64) -> Vec<Vec<u8>> {
+    c.pending_outbox(now)
+        .unwrap()
+        .into_iter()
+        .filter(|b| Packet::decode(b).unwrap().kind == Kind::Message)
+        .collect()
+}
+
+/// Bob's card from the device he recovered at `NOW + 1`, sent to Alice by
+/// his old device as a card update: his old device goes, the new one comes.
+fn bob_moves_to(w: &mut RescueWorld, b_new: &Core) -> Packet {
+    let alice = w.a.fingerprint();
+    let card = b_new.contact_card("Bob").unwrap();
+    card_update(&mut w.b, alice, card, &mut w.rng)
+}
+
+#[test]
+fn card_update_resends_unreceived_to_new_device() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let sent = w.a.send_text(&bob, "lost", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(sent[0].id, NODE, NOW).unwrap();
+    let id = message_id_of(&w.a, &bob, "lost");
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    let at = NOW + 100;
+    assert!(matches!(
+        w.a.receive(&update.encode(), "t", at, &mut w.rng).unwrap(),
+        ReceiveOutcome::CardUpdated { .. }
+    ));
+    // A new delivery to Bob's new device, with the same message id.
+    let resent = deliveries_to(&w.a, id, new_device);
+    assert_eq!(resent.len(), 1);
+    // The delivery to the old device keeps its state.
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::OnNetwork);
+    let bytes = queued_packet(&mut w.a, resent[0], at);
+    // Bob's new device, which knows Alice again, reads it as her message.
+    b_new
+        .add_contact(&w.a.contact_card("Alice").unwrap(), None, at, &mut w.rng)
+        .unwrap();
+    let out = b_new.receive(&bytes, "t", at + 10, &mut w.rng).unwrap();
+    assert!(
+        matches!(&out, ReceiveOutcome::Message { text, .. } if text == "lost"),
+        "{out:?}"
+    );
+    let row = b_new
+        .messages_with(&alice, NOW)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.body == "lost")
+        .unwrap();
+    assert_eq!(row.wire_id, Some(id.0));
+    // Its receipt makes the message received at Alice's.
+    deliver_all_at(&mut b_new, &mut w.a, at + 20, &mut w.rng);
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+}
+
+#[test]
+fn resend_skips_already_received() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let at = NOW + 100;
+    // Received by Bob's old device (rescue_world's "x", and "seen").
+    let seen = w.a.send_text(&bob, "seen", NOW, &mut w.rng).unwrap();
+    w.b.receive(&seen[0].encode(), "t", NOW, &mut w.rng)
+        .unwrap();
+    deliver_all_at(&mut w.b, &mut w.a, NOW, &mut w.rng);
+    assert_eq!(status_of(&w.a, &bob, "seen"), MessageStatus::Received);
+    // An ephemeral already erased at `at`, and a message out of the window.
+    w.a.send_message(&bob, "gone", None, Some(60), NOW, &mut w.rng)
+        .unwrap();
+    w.a.send_text(&bob, "old", NOW, &mut w.rng).unwrap();
+    w.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET at = ?1 WHERE body = 'old'",
+            [i(at - MAX_AGE_SECS)],
+        )
+        .unwrap();
+    // Only this one goes again.
+    w.a.send_text(&bob, "pending", NOW, &mut w.rng).unwrap();
+    let b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    w.a.receive(&update.encode(), "t", at, &mut w.rng).unwrap();
+    let resent: Vec<String> =
+        w.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .filter(|m| !deliveries_to(&w.a, m.message_id, new_device).is_empty())
+            .map(|m| m.body)
+            .collect();
+    assert_eq!(resent, vec!["pending".to_owned()]);
+}
+
+#[test]
+fn rescue_then_resend_shows_message_once() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let mut b_new = rescued_request(&mut w, &["lost"]);
+    let new_device = this_device(&b_new);
+    let at = RESCUED_AT + 20;
+    b_new.accept_request(&alice, None, at, &mut w.rng).unwrap();
+    // Only the invitation reaches Alice: Bob's card, not REQUEST_ACCEPTED.
+    let invite = b_new.pending_outbox(at).unwrap().remove(0);
+    w.a.receive(&invite, "t", at + 10, &mut w.rng).unwrap();
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Rescued);
+    // Alice resends her message to the new device, which got its copy.
+    let id = message_id_of(&w.a, &bob, "lost");
+    let resent = deliveries_to(&w.a, id, new_device);
+    assert_eq!(resent.len(), 1);
+    let bytes = queued_packet(&mut w.a, resent[0], at + 10);
+    let out = b_new.receive(&bytes, "t", at + 20, &mut w.rng).unwrap();
+    assert!(
+        matches!(
+            out,
+            ReceiveOutcome::DuplicateMessage | ReceiveOutcome::Duplicate
+        ),
+        "{out:?}"
+    );
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+    // The duplicate is acked: its receipt alone makes the message received.
+    let acks: Vec<Vec<u8>> = b_new
+        .pending_outbox(at + 20)
+        .unwrap()
+        .into_iter()
+        .filter(|b| {
+            let p = Packet::decode(b).unwrap();
+            p.kind == Kind::Ack && p.payload[..16] == resent[0].0
+        })
+        .collect();
+    assert_eq!(acks.len(), 1);
+    w.a.receive(&acks[0], "t", at + 30, &mut w.rng).unwrap();
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+}
+
+#[test]
+fn request_accepted_cancels_resends_of_listed_messages() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let mut b_new = rescued_request(&mut w, &["one", "two"]);
+    let new_device = this_device(&b_new);
+    let at = RESCUED_AT + 20;
+    b_new.accept_request(&alice, None, at, &mut w.rng).unwrap();
+    // The invitation (Bob's card) and REQUEST_ACCEPTED behind it, read in
+    // one pass, as one introduction fetch brings them.
+    for bytes in b_new.pending_outbox(at).unwrap() {
+        w.a.receive(&bytes, "t", at + 10, &mut w.rng).unwrap();
+    }
+    let queued: Vec<PacketId> =
+        w.a.pending_outbox(at + 10)
+            .unwrap()
+            .iter()
+            .map(|b| Packet::decode(b).unwrap().id)
+            .collect();
+    for text in ["one", "two"] {
+        // The card resent it to the new device; the list cancelled that.
+        let resent = deliveries_to(&w.a, message_id_of(&w.a, &bob, text), new_device);
+        assert_eq!(resent.len(), 1, "{text}");
+        assert!(!queued.contains(&resent[0]), "{text}");
+        assert_eq!(status_of(&w.a, &bob, text), MessageStatus::Received);
+    }
+}
+
+#[test]
+fn resend_takes_the_oldest_fifty() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let count = u64::from(send::MAX_RESENT) + 1;
+    for k in 0..count {
+        w.a.send_text(&bob, &format!("m{k}"), NOW + k, &mut w.rng)
+            .unwrap();
+    }
+    let b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    w.a.receive(&update.encode(), "t", NOW + count + 10, &mut w.rng)
+        .unwrap();
+    let resent: Vec<String> =
+        w.a.messages_with(&bob, NOW)
+            .unwrap()
+            .into_iter()
+            .filter(|m| !deliveries_to(&w.a, m.message_id, new_device).is_empty())
+            .map(|m| m.body)
+            .collect();
+    let oldest: Vec<String> = (0..count - 1).map(|k| format!("m{k}")).collect();
+    assert_eq!(resent, oldest);
+}
+
+/// Minor 13: card updates that keep adding devices reseal my unreceived
+/// messages at most `MAX_RESENT` packets per contact per day.
+#[test]
+fn resends_are_capped_per_contact_per_day() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let count = u64::from(send::MAX_RESENT);
+    for k in 0..count {
+        w.a.send_text(&bob, &format!("m{k}"), NOW + k, &mut w.rng)
+            .unwrap();
+    }
+    let b_new = w.recover_bob("b_new", NOW + 1);
+    let new_device = this_device(&b_new);
+    let update = bob_moves_to(&mut w, &b_new);
+    let at = NOW + count + 10;
+    w.a.receive(&update.encode(), "t", at, &mut w.rng).unwrap();
+    let resent_to = |c: &Core| {
+        c.messages_with(&bob, NOW)
+            .unwrap()
+            .iter()
+            .map(|m| deliveries_to(c, m.message_id, new_device).len())
+            .sum::<usize>()
+    };
+    assert_eq!(resent_to(&w.a), 50);
+    // Another device flip the same day: nothing more.
+    let again = w.a.store.transaction(|tx| {
+        send::resend_unreceived(tx, &w.a.device, bob, &[new_device], at + 60, &mut w.rng)
+    });
+    assert_eq!(again.unwrap(), 0);
+    assert_eq!(resent_to(&w.a), 50);
+    // The next day, the budget is back.
+    let next = at + 86_400;
+    let later = w.a.store.transaction(|tx| {
+        send::resend_unreceived(tx, &w.a.device, bob, &[new_device], next, &mut w.rng)
+    });
+    assert_eq!(later.unwrap(), 50);
+}
+
+// --- Contacts backup (spec §8).
+
+use backup::{
+    BACKUP_MAX_JITTER_SECS, BACKUP_MIN_INTERVAL_SECS, BACKUP_REFRESH_SECS, BACKUP_RETRY_FIRST_SECS,
+    BACKUP_RETRY_MAX_SECS, BackupError, RestoreLookup, SlotCandidate, SlotWrite,
+};
+
+/// Past this long after the last write, any change has made the backup due.
+const CHANGE_DUE: u64 = BACKUP_MIN_INTERVAL_SECS + BACKUP_MAX_JITTER_SECS;
+
+/// When `c`'s unwritten changes make its backup due, the last write at
+/// `last`.
+fn change_due_at(c: &Core, last: u64) -> u64 {
+    let keys = c.backup_keys().unwrap().unwrap();
+    backup::change_due_at(&c.store, &keys, last)
+        .unwrap()
+        .expect("a change not written yet")
+}
+
+/// What a node that holds every part of `w` serves back.
+fn candidate(w: &SlotWrite) -> SlotCandidate {
+    SlotCandidate {
+        seq: w.seq,
+        parts: w.parts.iter().map(|(_, _, data, _)| data.clone()).collect(),
+    }
+}
+
+/// Five node names, as the network layer reports them.
+fn five_nodes() -> Vec<String> {
+    (0..5).map(|i| format!("node{i}")).collect()
+}
+
+/// `c`'s due write at `now`, recorded as stored on five nodes.
+fn write_backup(c: &mut Core, now: u64, rng: &mut StdRng) -> SlotWrite {
+    let w = c.backup_due(now).unwrap().expect("a backup is due");
+    c.record_backup_written(w.seq, w.generation, five_nodes(), w.size_bucket, now, rng)
+        .unwrap();
+    w
+}
+
+/// Alice (admin, phrase kept) with Bob (alias "bob", verified, with his
+/// rescue certificate), Carol (a contact she blocked) and Dave (a contact
+/// she removed).
+struct BackupWorld {
+    dir: TempDir,
+    a: Core,
+    phrase: String,
+    bob: Core,
+    carol: Core,
+    dave: Core,
+    rng: StdRng,
+}
+
+fn backup_world() -> BackupWorld {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(91);
+    let (mut a, phrase) =
+        Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+    let mut others = Vec::new();
+    for (name, key) in [("bob", 2u8), ("carol", 3), ("dave", 4)] {
+        let (c, _) = Core::create(&dir.path().join(name), &[key; 32], name, NOW, &mut rng).unwrap();
+        a.add_contact(&c.contact_card(name).unwrap(), Some(name), NOW, &mut rng)
+            .unwrap();
+        others.push(c);
+    }
+    let dave = others.pop().unwrap();
+    let carol = others.pop().unwrap();
+    let bob = others.pop().unwrap();
+    a.mark_verified(&bob.fingerprint(), NOW, &mut rng).unwrap();
+    a.store
+        .put_contact_rescue(bob.fingerprint(), &own_cert(&bob).unwrap(), NOW)
+        .unwrap();
+    a.block_contact(&carol.fingerprint(), NOW, &mut rng)
+        .unwrap();
+    a.remove_contact(&dave.fingerprint(), NOW, &mut rng)
+        .unwrap();
+    BackupWorld {
+        dir,
+        a,
+        phrase: phrase.as_str().to_owned(),
+        bob,
+        carol,
+        dave,
+        rng,
+    }
+}
+
+impl BackupWorld {
+    /// Alice recovered from her phrase on a new device at `at`.
+    fn recover_alice(&mut self, name: &str, at: u64) -> Core {
+        Core::recover(
+            &self.dir.path().join(name),
+            &[9; 32],
+            &self.phrase,
+            name,
+            at,
+            &mut self.rng,
+        )
+        .unwrap()
+    }
+}
+
+fn restore_rows(c: &Core) -> Vec<(Fingerprint, u64)> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT fp, due_at FROM restore_invites ORDER BY due_at, fp")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))
+        .unwrap()
+        .map(|r| {
+            let (fp, at) = r.unwrap();
+            (
+                Fingerprint(fp.try_into().unwrap()),
+                u64::try_from(at).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// R53: rescue keys derive from the root and the restored contacts already
+/// hold my certificate (from the backup's own invitations), so a restored
+/// device announces nothing: no burst of Initials in its first sync.
+#[test]
+fn restored_device_announces_no_rescue_key() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW + 1, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.contacts, 2);
+    let before = r.pending_outbox(at).unwrap().len();
+    assert_eq!(r.announce_rescue_keys(at, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.pending_outbox(at).unwrap().len(), before);
+    // A new identity has no older contact to tell either.
+    let (_dir, mut fresh) = {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = Core::create(&dir.path().join("f"), &[9; 32], "f", NOW, &mut w.rng).unwrap();
+        (dir, c)
+    };
+    assert!(
+        fresh
+            .store
+            .get_meta::<bool>(rescue::META_RESCUE_ANNOUNCED)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(fresh.announce_rescue_keys(NOW, &mut w.rng).unwrap(), 0);
+}
+
+#[test]
+fn backup_round_trip_restores_contacts_blocked_removed_and_certs() {
+    let mut w = backup_world();
+    let (bob, carol, dave) = (
+        w.bob.fingerprint(),
+        w.carol.fingerprint(),
+        w.dave.fingerprint(),
+    );
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW + 1, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!((out.contacts, out.skipped_removed), (2, 1));
+    // Bob: card, alias, verified mark and rescue certificate.
+    let row = r.store.get_contact(bob).unwrap().unwrap();
+    assert_eq!(row.alias, "bob");
+    assert!(row.verified);
+    assert_eq!(row.card, w.a.store.get_contact(bob).unwrap().unwrap().card);
+    assert_eq!(
+        r.store.contact_rescue(bob).unwrap(),
+        Some(own_cert(&w.bob).unwrap())
+    );
+    // Carol: a contact again, still blocked.
+    assert!(r.store.get_contact(carol).unwrap().is_some());
+    assert!(r.store.block_state(carol).unwrap().blocked);
+    // Dave: not a contact, his removal trace kept.
+    assert!(r.store.get_contact(dave).unwrap().is_none());
+    assert!(r.store.contact_clock(dave).unwrap().unwrap().removed);
+    // The backup is back on, written from this device from now on.
+    let status = r.backup_status().unwrap();
+    assert!(status.enabled && status.is_admin && !status.restore_pending);
+    let next = r
+        .backup_due(at)
+        .unwrap()
+        .expect("due on the restored device");
+    assert!(next.seq > written.seq);
+    assert_eq!(r.backup_slot(), w.a.backup_slot());
+    // Only Bob is invited: Carol is blocked, Dave removed.
+    assert_eq!(restore_rows(&r), vec![(bob, at)]);
+}
+
+#[test]
+fn backup_padded_to_bucket() {
+    let mut w = backup_world();
+    // Three contacts (Carol blocked, Dave removed: one trace).
+    let (_de, eve) = party("eve", 6);
+    w.a.add_contact(&eve.contact_card("Eve").unwrap(), None, NOW, &mut w.rng)
+        .unwrap();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let due = w.a.backup_due(NOW).unwrap().unwrap();
+    assert_eq!(due.size_bucket, 16 * 1024);
+    let total: usize = due.parts.iter().map(|(_, _, d, _)| d.len()).sum();
+    assert_eq!(total, 16 * 1024);
+    // One part: 16 KiB fits in a slot part.
+    assert_eq!(due.parts.len(), 1);
+    assert_eq!((due.parts[0].0, due.parts[0].1), (0, 1));
+    assert_eq!(backup::bucket_for(16 * 1024).unwrap(), 16 * 1024);
+    assert_eq!(backup::bucket_for(16 * 1024 + 1).unwrap(), 64 * 1024);
+    assert_eq!(backup::bucket_for(1 << 20).unwrap(), 1 << 20);
+    assert_eq!(backup::bucket_for((1 << 20) + 1), Err(CoreError::TooLarge));
+}
+
+#[test]
+fn backup_not_due_on_linked_device() {
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    write_backup(&mut a, NOW + 1, &mut rng);
+    deliver_all(&mut a, &mut t, &mut rng);
+    // The tablet never has the backup keys: nothing due, nothing to enable,
+    // no slot to read. It shows what the admin told it.
+    assert_eq!(t.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    assert_eq!(t.enable_backup(NOW, &mut rng), Err(CoreError::NotAdmin));
+    assert_eq!(t.backup_slot(), None);
+    let status = t.backup_status().unwrap();
+    assert!(status.enabled && !status.is_admin);
+    assert_eq!(status.last_written, Some(NOW + 1));
+    assert_eq!(status.nodes, five_nodes());
+    assert_eq!(status.size_bucket, 16 * 1024);
+    assert_eq!(status.last_error, None);
+    // A contact added on the tablet reaches the admin: its backup is due
+    // again once the hour has passed.
+    let (_db, bob) = party("bob", 5);
+    t.add_contact(&bob.contact_card("Bob").unwrap(), None, NOW + 2, &mut rng)
+        .unwrap();
+    assert_eq!(a.backup_due(NOW + 1 + CHANGE_DUE).unwrap(), None);
+    deliver_all(&mut t, &mut a, &mut rng);
+    assert!(a.store.get_contact(bob.fingerprint()).unwrap().is_some());
+    assert!(a.backup_due(NOW + 1 + CHANGE_DUE).unwrap().is_some());
+}
+
+#[test]
+fn backup_due_after_change_but_at_most_hourly() {
+    let mut w = backup_world();
+    // Off by default.
+    assert_eq!(w.a.backup_due(NOW).unwrap(), None);
+    assert!(!w.a.backup_status().unwrap().enabled);
+    // Turned on: written at once.
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let first = write_backup(&mut w.a, NOW, &mut w.rng);
+    assert_eq!(first.seq, NOW - NOW % SEQ_CLOCK_STEP_SECS);
+    assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
+    // A change: due again, at least an hour after the last write plus a
+    // keyed delay below six hours, never before.
+    w.a.set_alias(&w.bob.fingerprint(), "bobby", NOW + 10, &mut w.rng)
+        .unwrap();
+    let at = change_due_at(&w.a, NOW);
+    assert!((NOW + BACKUP_MIN_INTERVAL_SECS..NOW + CHANGE_DUE).contains(&at));
+    assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
+    assert_eq!(w.a.backup_due(at - 1).unwrap(), None);
+    let second = w.a.backup_due(at).unwrap().expect("due after the delay");
+    assert!(second.seq > first.seq && second.seq <= at);
+    w.a.record_backup_written(
+        second.seq,
+        second.generation,
+        five_nodes(),
+        second.size_bucket,
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    assert_eq!(w.a.backup_due(at + CHANGE_DUE).unwrap(), None);
+    // Every kind of change counts: a block, a verification, a removal, a
+    // received certificate.
+    let carol = w.carol.fingerprint();
+    let bob = w.bob.fingerprint();
+    let mut t = at;
+    for case in 0..3 {
+        let last = t;
+        t += 10;
+        match case {
+            0 => w.a.unblock_contact(&carol, t, &mut w.rng).unwrap(),
+            1 => w.a.unmark_verified(&bob, t, &mut w.rng).unwrap(),
+            _ => w.a.remove_contact(&bob, t, &mut w.rng).unwrap(),
+        }
+        t = change_due_at(&w.a, last);
+        assert_eq!(w.a.backup_due(t - 1).unwrap(), None, "case {case}");
+        let due = w.a.backup_due(t).unwrap().expect("a change makes it due");
+        w.a.record_backup_written(
+            due.seq,
+            due.generation,
+            five_nodes(),
+            due.size_bucket,
+            t,
+            &mut w.rng,
+        )
+        .unwrap();
+        assert_eq!(w.a.backup_due(t + CHANGE_DUE).unwrap(), None);
+    }
+    let carol_cert = own_cert(&w.carol).unwrap();
+    {
+        let Core { store, .. } = &mut w.a;
+        store
+            .transaction(|tx| rescue::on_rescue_key(tx, carol, carol_cert.clone(), t + 10))
+            .unwrap();
+    }
+    assert!(w.a.backup_due(t + CHANGE_DUE).unwrap().is_some());
+    // The delay is a keyed function of the change: it varies from one
+    // change to the next, always within its bound.
+    let keys = w.a.backup_keys().unwrap().unwrap();
+    let delays: std::collections::HashSet<u64> = (1..=64)
+        .map(|g| BACKUP_MIN_INTERVAL_SECS + backup::change_jitter(&keys, g))
+        .collect();
+    assert!(
+        delays
+            .iter()
+            .all(|d| (BACKUP_MIN_INTERVAL_SECS..CHANGE_DUE).contains(d))
+    );
+    assert!(delays.len() > 50, "{}", delays.len());
+}
+
+#[test]
+fn change_during_a_write_keeps_the_backup_due() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    // A write is handed out; while it travels, a removal comes in.
+    let due = w.a.backup_due(NOW).unwrap().unwrap();
+    w.a.remove_contact(&w.bob.fingerprint(), NOW + 1, &mut w.rng)
+        .unwrap();
+    w.a.record_backup_written(
+        due.seq,
+        due.generation,
+        five_nodes(),
+        due.size_bucket,
+        NOW + 2,
+        &mut w.rng,
+    )
+    .unwrap();
+    // The block written still holds Bob: due again after the delay.
+    assert!(w.a.backup_due(NOW + 2 + CHANGE_DUE).unwrap().is_some());
+    let next = write_backup(&mut w.a, NOW + 2 + CHANGE_DUE, &mut w.rng);
+    // Written with nothing new: not due before the refresh.
+    assert_eq!(w.a.backup_due(NOW + 2 + 2 * CHANGE_DUE).unwrap(), None);
+    assert!(next.seq > due.seq);
+}
+
+/// R54: a due write that keeps failing waits 1 min, then twice as long
+/// each time, at most 6 h; nothing is due before its retry date.
+#[test]
+fn failing_backup_write_backs_off_exponentially() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let mut t = NOW;
+    let mut delay = BACKUP_RETRY_FIRST_SECS;
+    for failure in 1..=12 {
+        assert!(w.a.backup_due(t).unwrap().is_some(), "failure {failure}");
+        w.a.record_backup_failed(BackupError::Unreachable, t)
+            .unwrap();
+        assert_eq!(w.a.backup_due(t + delay - 1).unwrap(), None, "{failure}");
+        t += delay;
+        delay = (delay * 2).min(BACKUP_RETRY_MAX_SECS);
+    }
+    assert_eq!(delay, BACKUP_RETRY_MAX_SECS);
+    // A write that succeeds starts the back-off again from 1 min.
+    write_backup(&mut w.a, t, &mut w.rng);
+    let t = t + BACKUP_REFRESH_SECS;
+    w.a.record_backup_failed(BackupError::Unreachable, t)
+        .unwrap();
+    assert_eq!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS - 1).unwrap(),
+        None
+    );
+    assert!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS)
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// R54: a new change (a new dirty generation) ends the back-off: the write
+/// is due on the usual terms, and its next failure waits 1 min again.
+#[test]
+fn backup_back_off_resets_on_a_new_change() {
+    let mut w = backup_world();
+    let bob = w.bob.fingerprint();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let mut t = NOW;
+    for _ in 0..6 {
+        w.a.record_backup_failed(BackupError::Unreachable, t)
+            .unwrap();
+        t += 1;
+    }
+    assert_eq!(w.a.backup_due(t).unwrap(), None);
+    w.a.set_alias(&bob, "bobby", t, &mut w.rng).unwrap();
+    assert!(w.a.backup_due(t).unwrap().is_some());
+    w.a.record_backup_failed(BackupError::Unreachable, t)
+        .unwrap();
+    assert_eq!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS - 1).unwrap(),
+        None
+    );
+    assert!(
+        w.a.backup_due(t + BACKUP_RETRY_FIRST_SECS)
+            .unwrap()
+            .is_some()
+    );
+    // Turning it on again also clears it.
+    w.a.record_backup_failed(BackupError::Unreachable, t)
+        .unwrap();
+    w.a.enable_backup(t, &mut w.rng).unwrap();
+    assert!(w.a.backup_due(t).unwrap().is_some());
+}
+
+/// M11: a backup too large for the largest bucket is not collected and
+/// sealed again on every sync: `TooLarge` holds for its dirty generation,
+/// and a change makes it due again.
+#[test]
+fn too_large_backup_waits_for_a_change() {
+    let mut w = backup_world();
+    let bob = w.bob.fingerprint();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    w.a.record_backup_failed(BackupError::TooLarge, NOW)
+        .unwrap();
+    assert_eq!(w.a.backup_due(NOW).unwrap(), None);
+    assert_eq!(w.a.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    assert_eq!(
+        w.a.backup_status().unwrap().last_error,
+        Some(BackupError::TooLarge)
+    );
+    w.a.set_alias(&bob, "bobby", NOW + 10, &mut w.rng).unwrap();
+    assert!(w.a.backup_due(NOW + 10).unwrap().is_some());
+}
+
+#[test]
+fn backup_refreshed_after_30_days() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    assert_eq!(w.a.backup_due(NOW + BACKUP_REFRESH_SECS - 1).unwrap(), None);
+    let due = w.a.backup_due(NOW + BACKUP_REFRESH_SECS).unwrap().unwrap();
+    let clock = NOW + BACKUP_REFRESH_SECS;
+    assert_eq!(due.seq, clock - clock % SEQ_CLOCK_STEP_SECS);
+    // A failure leaves it due after its back-off (R54), and never reuses
+    // the seq it handed out.
+    w.a.record_backup_failed(BackupError::Unreachable, NOW + BACKUP_REFRESH_SECS)
+        .unwrap();
+    assert_eq!(
+        w.a.backup_status().unwrap().last_error,
+        Some(BackupError::Unreachable)
+    );
+    let retry =
+        w.a.backup_due(NOW + BACKUP_REFRESH_SECS + BACKUP_RETRY_FIRST_SECS)
+            .unwrap()
+            .unwrap();
+    assert!(retry.seq > due.seq);
+    // Stored on two nodes out of five: written, but partial.
+    w.a.record_backup_written(
+        retry.seq,
+        retry.generation,
+        vec!["n1".into(), "n2".into()],
+        retry.size_bucket,
+        NOW + BACKUP_REFRESH_SECS,
+        &mut w.rng,
+    )
+    .unwrap();
+    let status = w.a.backup_status().unwrap();
+    assert_eq!(status.last_error, Some(BackupError::Partial));
+    assert_eq!(status.last_written, Some(NOW + BACKUP_REFRESH_SECS));
+    assert!(
+        w.a.transparency_log(100)
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(
+                e,
+                TransparencyEvent::BackupWritten {
+                    size_bucket: 16_384,
+                    nodes: 2
+                }
+            ))
+    );
+}
+
+#[test]
+fn restore_picks_highest_valid_seq() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let old = write_backup(&mut w.a, NOW, &mut w.rng);
+    let (_de, eve) = party("eve", 6);
+    let later = NOW + CHANGE_DUE;
+    w.a.add_contact(
+        &eve.contact_card("Eve").unwrap(),
+        None,
+        NOW + 10,
+        &mut w.rng,
+    )
+    .unwrap();
+    let new = write_backup(&mut w.a, later, &mut w.rng);
+    assert!(new.seq > old.seq);
+    // The older block served under a higher seq (it would bring back what
+    // changed since), a higher seq whose bytes were tampered with, the
+    // newer parts served under the older seq, an empty answer: all skipped.
+    let mut replayed = candidate(&old);
+    replayed.seq = new.seq + 10;
+    let mut relabelled = candidate(&new);
+    relabelled.seq = old.seq;
+    let mut flipped = candidate(&new);
+    flipped.parts[0][100] ^= 1;
+    flipped.seq = new.seq + 7;
+    let empty = SlotCandidate {
+        seq: new.seq + 20,
+        parts: Vec::new(),
+    };
+    // A seq no node stores (above `i64::MAX`) is not taken as mine.
+    let absurd = SlotCandidate {
+        seq: u64::MAX,
+        parts: vec![vec![0; 100]],
+    };
+    let mut r = w.recover_alice("r", later + 10);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![
+                candidate(&old),
+                replayed,
+                relabelled,
+                flipped,
+                empty,
+                absurd,
+                candidate(&new),
+            ]),
+            later + 10,
+            &mut w.rng,
+        )
+        .unwrap();
+    // The newer backup, with Eve.
+    assert_eq!(out.contacts, 3);
+    assert!(r.store.get_contact(eve.fingerprint()).unwrap().is_some());
+    // The next write goes above every seq a node served, readable or not
+    // (a node holding seq + 20 would refuse anything lower).
+    let next = r.backup_due(later + 10).unwrap().unwrap();
+    assert!(next.seq > new.seq + 20, "{} {}", next.seq, new.seq);
+    assert!(next.seq < 1 << 40);
+}
+
+#[test]
+fn restore_rejects_missing_or_mixed_parts() {
+    let mut w = backup_world();
+    // Enough contacts for more than one part: a 64 KiB block.
+    for k in 0..12u8 {
+        let (_d, c) = party("x", 20 + k);
+        w.a.add_contact(&c.contact_card("X").unwrap(), None, NOW, &mut w.rng)
+            .unwrap();
+    }
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let old = write_backup(&mut w.a, NOW, &mut w.rng);
+    assert!(old.parts.len() > 1, "{}", old.parts.len());
+    let later = NOW + CHANGE_DUE;
+    w.a.set_alias(&w.bob.fingerprint(), "bobby", NOW + 10, &mut w.rng)
+        .unwrap();
+    let new = write_backup(&mut w.a, later, &mut w.rng);
+    assert_eq!(new.parts.len(), old.parts.len());
+    let mut missing = candidate(&new);
+    missing.parts.pop();
+    let mut mixed = candidate(&new);
+    mixed.parts[0] = old.parts[0].2.clone();
+    let mut r = w.recover_alice("r", later + 10);
+    let refused = r.finish_restore(
+        RestoreLookup::Found(vec![missing, mixed]),
+        later + 10,
+        &mut w.rng,
+    );
+    assert!(refused.is_err());
+    // Nothing usable: the guard stays, and a retry can still succeed.
+    assert!(r.backup_status().unwrap().restore_pending);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&old)]),
+            later + 20,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.contacts, 2 + 12);
+}
+
+#[test]
+fn restore_does_not_invite_removed_contacts() {
+    let mut w = backup_world();
+    let dave = w.dave.fingerprint();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let out = r
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.skipped_removed, 1);
+    assert!(restore_rows(&r).iter().all(|(fp, _)| *fp != dave));
+    assert_eq!(r.send_restore_invites(at + 1_000, &mut w.rng).unwrap(), 1);
+    // Nothing sealed for Dave's device.
+    let dave_device = w.dave.device.public().id();
+    let to_dave: i64 = r
+        .store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM deliveries WHERE device = ?1",
+            [dave_device.0.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(to_dave, 0);
+    // Not a contact, and a rescue copy from him is still dropped.
+    assert!(r.store.get_contact(dave).unwrap().is_none());
+    let w_dave = &w.dave;
+    let outcome = on_rescue_from(&mut r, w_dave, vec![rescued_text(1)], at, at, &mut w.rng);
+    assert_eq!(
+        outcome,
+        rescue::RescueOutcome::Dropped(rescue::DropReason::Removed)
+    );
+}
+
+/// Ruling R33: syncs far apart never send the restore invitations in one
+/// burst. One call sends at most `RESTORE_INVITES_PER_CALL`, and the rows
+/// left are spaced again from it, a random gap apart.
+#[test]
+fn restore_invites_leave_three_at_most_then_spaced_again() {
+    let mut w = backup_world();
+    let others: Vec<(TempDir, Core)> = [("eve", 6), ("fay", 7), ("gus", 8), ("hal", 9)]
+        .into_iter()
+        .map(|(n, seed)| party(n, seed))
+        .collect();
+    for (_, c) in &others {
+        w.a.add_contact(&c.contact_card("X").unwrap(), None, NOW, &mut w.rng)
+            .unwrap();
+    }
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    r.finish_restore(
+        RestoreLookup::Found(vec![candidate(&written)]),
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Bob and the four others (Carol is blocked).
+    assert_eq!(restore_rows(&r).len(), 5);
+    // The first sync comes a day later: every row is due, 3 leave.
+    let day = at + 86_400;
+    assert_eq!(r.send_restore_invites(day, &mut w.rng).unwrap(), 3);
+    let left: Vec<u64> = restore_rows(&r).iter().map(|(_, d)| *d).collect();
+    assert_eq!(left.len(), 2);
+    assert_gaps(day, &left);
+    assert_eq!(r.send_restore_invites(left[0] - 1, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.send_restore_invites(left[0], &mut w.rng).unwrap(), 1);
+    // The last one keeps its spacing from the one before.
+    let last: Vec<u64> = restore_rows(&r).iter().map(|(_, d)| *d).collect();
+    assert_eq!(last.len(), 1);
+    assert!(last[0] >= left[0] + RESTORE_INVITE_SPACING_SECS);
+    assert_eq!(
+        r.send_restore_invites(day + 100_000, &mut w.rng).unwrap(),
+        1
+    );
+    assert!(restore_rows(&r).is_empty());
+}
+
+#[test]
+fn restore_invites_are_staggered() {
+    let mut w = backup_world();
+    let (_de, eve) = party("eve", 6);
+    let (_df, fay) = party("fay", 7);
+    for c in [&eve, &fay] {
+        w.a.add_contact(&c.contact_card("X").unwrap(), None, NOW, &mut w.rng)
+            .unwrap();
+    }
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    r.finish_restore(
+        RestoreLookup::Found(vec![candidate(&written)]),
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Bob, Eve and Fay (Carol is blocked), a random gap apart.
+    let rows = restore_rows(&r);
+    let due: Vec<u64> = rows.iter().map(|(_, d)| *d).collect();
+    assert_eq!(due.len(), 3);
+    assert_eq!(due[0], at);
+    assert_gaps(at, &due[1..]);
+    let contents = |r: &mut Core, now: u64| -> Vec<Packet> {
+        queued_contents(r, now)
+            .iter()
+            .map(|b| Packet::decode(b).unwrap())
+            .collect()
+    };
+    assert_eq!(r.send_restore_invites(at, &mut w.rng).unwrap(), 1);
+    // To the first contact: an invitation (a first message in a new
+    // session), then my rescue certificate behind it.
+    let first = contents(&mut r, at);
+    assert_eq!(first.len(), 2);
+    assert!(matches!(
+        parse_wire(&first[0].payload).unwrap(),
+        Wire::Initial { .. }
+    ));
+    // The rows left are spaced again from that call.
+    let next = |r: &Core| restore_rows(r).first().map(|(_, d)| *d).unwrap();
+    let second = next(&r);
+    assert_gaps(at, &[second]);
+    assert_eq!(r.send_restore_invites(second - 1, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.send_restore_invites(second, &mut w.rng).unwrap(), 1);
+    assert_eq!(contents(&mut r, second).len(), 4);
+    let third = next(&r);
+    assert_gaps(second, &[third]);
+    assert_eq!(r.send_restore_invites(third, &mut w.rng).unwrap(), 1);
+    assert_eq!(contents(&mut r, third).len(), 6);
+    assert_eq!(restore_rows(&r), Vec::new());
+    assert_eq!(
+        r.send_restore_invites(third + 10_000, &mut w.rng).unwrap(),
+        0
+    );
+}
+
+/// Each of `due` comes a gap in `RESTORE_INVITE_SPACING_SECS..=
+/// RESTORE_INVITE_MAX_SPACING_SECS` after the one before, the first after
+/// `from`.
+fn assert_gaps(from: u64, due: &[u64]) {
+    let mut prev = from;
+    for &d in due {
+        let gap = d - prev;
+        assert!(
+            (RESTORE_INVITE_SPACING_SECS..=RESTORE_INVITE_MAX_SPACING_SECS).contains(&gap),
+            "gap {gap}"
+        );
+        prev = d;
+    }
+}
+
+#[test]
+fn restore_with_backup_full_scenario() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let b_old = w.b.device.public();
+    // Bob's backup holds Alice.
+    w.b.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.b, NOW, &mut w.rng);
+    // Alice writes; Bob's old device never reads it.
+    let sent = w.a.send_text(&bob, "lost", NOW + 5, &mut w.rng).unwrap();
+    w.a.record_deposit(sent[0].id, NODE, NOW + 5).unwrap();
+    // Bob restores with his phrase and finds his backup.
+    let at = NOW + 100;
+    let mut b_new = w.recover_bob("b_new", at);
+    let b_new_device = b_new.device.public();
+    let out = b_new
+        .finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+    assert_eq!(out.contacts, 1);
+    assert!(b_new.store.get_contact(alice).unwrap().is_some());
+    assert_eq!(b_new.send_restore_invites(at, &mut w.rng).unwrap(), 1);
+    // Alice reads the invitation as Bob's new card: no request.
+    deliver_all_at(&mut b_new, &mut w.a, at + 10, &mut w.rng);
+    assert!(request_of(&w.a, bob).is_none());
+    let card = load_card(&w.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+    assert!(requests::lists(&card, &b_new_device));
+    assert!(!requests::lists(&card, &b_old));
+    // She resends what Bob never got to his new device, which knows her.
+    deliver_all_at(&mut w.a, &mut b_new, at + 20, &mut w.rng);
+    assert!(request_of(&b_new, alice).is_none());
+    assert!(
+        b_new
+            .messages_with(&alice, NOW)
+            .unwrap()
+            .iter()
+            .any(|m| m.body == "lost" && m.direction == Direction::In)
+    );
+    // Its receipt: received at Alice's.
+    deliver_all_at(&mut b_new, &mut w.a, at + 30, &mut w.rng);
+    assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
+}
+
+/// R57: an erase counts as done only once every node of the last write
+/// took the deletion; until then the core remembers it (across launches)
+/// and a retry adds the nodes it reaches.
+#[test]
+fn erase_is_done_only_when_every_writer_took_it() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    assert_eq!(w.a.backup_status().unwrap().erase, None);
+    w.a.erase_backup(NOW + 1, &mut w.rng).unwrap();
+    let got =
+        w.a.record_erase(vec!["node0".into(), "node1".into(), "elsewhere".into()])
+            .unwrap();
+    assert_eq!(
+        got,
+        backup::EraseProgress {
+            reached: 2,
+            expected: 5,
+            done: false
+        }
+    );
+    assert_eq!(w.a.backup_status().unwrap().erase, Some(got));
+    // The retry sends a new deletion, to the same 5, and adds the 3 left.
+    w.a.erase_backup(NOW + 2, &mut w.rng).unwrap();
+    let got =
+        w.a.record_erase(vec!["node2".into(), "node3".into(), "node4".into()])
+            .unwrap();
+    assert_eq!(
+        got,
+        backup::EraseProgress {
+            reached: 5,
+            expected: 5,
+            done: true
+        }
+    );
+    assert_eq!(w.a.backup_status().unwrap().erase, None);
+}
+
+/// R57: a backup never written has no node to wait for: any node taking
+/// the deletion ends it. Turning the backup on again forgets a pending
+/// erase (the new write goes above the deletion).
+#[test]
+fn erase_without_a_write_and_enable_after_a_partial_erase() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    w.a.erase_backup(NOW + 1, &mut w.rng).unwrap();
+    let got = w.a.record_erase(vec!["n".into()]).unwrap();
+    assert_eq!((got.reached, got.expected, got.done), (1, 1, true));
+    w.a.enable_backup(NOW + 2, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW + 2, &mut w.rng);
+    w.a.erase_backup(NOW + 3, &mut w.rng).unwrap();
+    assert!(!w.a.record_erase(vec!["node0".into()]).unwrap().done);
+    w.a.enable_backup(NOW + 4, &mut w.rng).unwrap();
+    assert_eq!(w.a.backup_status().unwrap().erase, None);
+}
+
+#[test]
+fn erase_backup_returns_delete_and_syncs() {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    let written = write_backup(&mut a, NOW, &mut rng);
+    deliver_all(&mut a, &mut t, &mut rng);
+    assert!(t.backup_status().unwrap().enabled);
+    let del = a.erase_backup(NOW + 5, &mut rng).unwrap();
+    assert_eq!(Some(del.slot), a.backup_slot());
+    assert_eq!(del.owner, written.owner);
+    assert!(del.seq > written.seq);
+    VerifyingKey::from_bytes(&del.owner)
+        .unwrap()
+        .verify_strict(
+            &backup::delete_signed_bytes(&del.slot, del.seq),
+            &Signature::from_bytes(&del.sig),
+        )
+        .unwrap();
+    // Off, forgotten, logged, and told to the tablet.
+    let status = a.backup_status().unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.last_written, None);
+    assert_eq!(status.nodes, Vec::<String>::new());
+    assert_eq!(a.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    assert!(
+        a.transparency_log(100)
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, TransparencyEvent::BackupDeleted))
+    );
+    deliver_all(&mut a, &mut t, &mut rng);
+    assert!(!t.backup_status().unwrap().enabled);
+    assert_eq!(t.erase_backup(NOW + 6, &mut rng), Err(CoreError::NotAdmin));
+    // Turned on again: a seq above the deletion's, which nodes keep.
+    a.enable_backup(NOW + 7, &mut rng).unwrap();
+    let again = a.backup_due(NOW + 7).unwrap().unwrap();
+    assert!(again.seq > del.seq);
+}
+
+#[test]
+fn no_backup_write_while_restore_pending() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let status = r.backup_status().unwrap();
+    assert!(status.restore_pending && status.is_admin && !status.enabled);
+    assert_eq!(r.backup_due(at).unwrap(), None);
+    assert_eq!(
+        r.enable_backup(at, &mut w.rng),
+        Err(CoreError::RestorePending)
+    );
+    // Nor a deletion: it would go above the backup not read yet.
+    assert_eq!(
+        r.erase_backup(at, &mut w.rng),
+        Err(CoreError::RestorePending)
+    );
+    // The nodes said there is no backup: the guard goes, the backup can be
+    // turned on.
+    let out = r
+        .finish_restore(RestoreLookup::NoBackup, at + 1, &mut w.rng)
+        .unwrap();
+    assert_eq!((out.contacts, out.skipped_removed), (0, 0));
+    assert!(!r.backup_status().unwrap().restore_pending);
+    assert_eq!(r.backup_due(at + 1).unwrap(), None);
+    r.enable_backup(at + 2, &mut w.rng).unwrap();
+    assert!(r.backup_due(at + 2).unwrap().is_some());
+    // A fresh identity never has the guard.
+    let (_d, fresh) = party("fresh", 8);
+    assert!(!fresh.backup_status().unwrap().restore_pending);
+}
+
+#[test]
+fn restore_reconciles_what_came_before_it() {
+    let mut w = backup_world();
+    let (bob, carol, dave) = (
+        w.bob.fingerprint(),
+        w.carol.fingerprint(),
+        w.dave.fingerprint(),
+    );
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let alice = r.fingerprint();
+    // Before the backup is read: a rescue copy from each of them, and an
+    // invitation from Bob. To this device they are strangers: requests.
+    for (from, n) in [(&w.bob, 1u8), (&w.carol, 2), (&w.dave, 3)] {
+        let out = on_rescue_from(&mut r, from, vec![rescued_text(n)], at, at, &mut w.rng);
+        assert_eq!(out, rescue::RescueOutcome::Held(1));
+    }
+    w.bob
+        .add_contact(&r.contact_card("Alice").unwrap(), None, at, &mut w.rng)
+        .unwrap();
+    let invite = w.bob.invite(&alice, at, &mut w.rng).unwrap();
+    assert!(matches!(
+        r.receive(&invite[0].encode(), "t", at + 1, &mut w.rng)
+            .unwrap(),
+        ReceiveOutcome::ContactRequest { .. }
+    ));
+    assert_eq!(r.requests().unwrap().len(), 3);
+    r.finish_restore(
+        RestoreLookup::Found(vec![candidate(&written)]),
+        at + 2,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Bob, restored: his request is resolved as an addition, his rescued
+    // message is in the conversation, his invitation replayed.
+    assert!(request_of(&r, bob).is_none());
+    assert_eq!(
+        conversation(&r, &bob),
+        vec![(Direction::In, MessageStatus::Received, NOW, "m1".into())]
+    );
+    assert_eq!(
+        count_events(&r, |e| matches!(
+            e,
+            TransparencyEvent::ContactRequestResolved {
+                contact,
+                how: RequestResolution::AddedDirectly
+            } if *contact == bob
+        )),
+        1
+    );
+    // Carol, restored and blocked: her request closed for good, her
+    // message never shown.
+    assert!(request_of(&r, carol).is_none());
+    assert!(conversation(&r, &carol).is_empty());
+    assert!(r.store.block_state(carol).unwrap().blocked);
+    // Dave, removed: his request closed for good, nothing to accept, not a
+    // contact again.
+    assert!(request_of(&r, dave).is_none());
+    assert_eq!(
+        r.accept_request(&dave, None, at + 3, &mut w.rng).map(drop),
+        Err(CoreError::UnknownContact)
+    );
+    assert!(r.store.get_contact(dave).unwrap().is_none());
+    assert!(conversation(&r, &dave).is_empty());
+    assert_eq!(count_table(&r, "rescue_held"), 0);
+    assert!(r.requests().unwrap().is_empty());
+}
+
+#[test]
+fn abandon_restore_goes_on_without_the_backup() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    // The backup could not be read: the user goes on without it.
+    r.abandon_restore(at, &mut w.rng).unwrap();
+    let status = r.backup_status().unwrap();
+    assert!(!status.restore_pending && !status.enabled);
+    assert!(r.contacts().unwrap().is_empty());
+    assert_eq!(count_table(&r, "restore_invites"), 0);
+    // The backup can be turned on again, and then written.
+    r.enable_backup(at + 1, &mut w.rng).unwrap();
+    assert!(r.backup_due(at + 1).unwrap().is_some());
+    // Without the root: refused.
+    let (_dir, _a, mut t, mut rng) = linked();
+    assert_eq!(t.abandon_restore(NOW, &mut rng), Err(CoreError::NotAdmin));
+}
+
+#[test]
+fn new_admin_continues_the_backup_seq() {
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    // The admin's clock runs far ahead: its seqs too.
+    let ahead = NOW + 10_000_000;
+    let written = write_backup(&mut a, ahead, &mut rng);
+    deliver_all_at(&mut a, &mut t, ahead, &mut rng);
+    let t_id = this_device(&t);
+    let root = RootIdentity::from_seed(&a.root.as_ref().unwrap().to_seed());
+    a.transfer_admin(t_id, NOW, &mut rng).unwrap();
+    pump(&mut a, &mut t, NOW, &mut rng);
+    pump(&mut t, &mut a, NOW, &mut rng);
+    assert!(t.backup_status().unwrap().is_admin);
+    assert!(t.backup_status().unwrap().enabled);
+    // An older copy changes nothing; a copy's seq moves mine at most 30
+    // days ahead of the clock.
+    let copy = |at, seq| {
+        let mut c = crate::content::BackupSync {
+            enabled: false,
+            at,
+            last_written: None,
+            nodes: Vec::new(),
+            size_bucket: 0,
+            last_error: None,
+            seq,
+            sig: [0; 64],
+        };
+        c.sig = root.sign(crate::crypto::labels::BACKUP_SYNC, &c.signed_bytes());
+        c
+    };
+    assert!(!backup::apply_sync(&t.store, &copy(1, u64::MAX), NOW + 20).unwrap());
+    assert!(t.backup_status().unwrap().enabled);
+    // At the right time, it still goes above the old admin's seq, and the
+    // forged seq did not pin it.
+    let del = t.erase_backup(NOW + 20, &mut rng).unwrap();
+    assert!(del.seq > written.seq);
+    assert!(del.seq <= ahead.max(NOW + 20 + 30 * 86_400) + 1);
+}
+
+/// A linked device holds no root: a backup state it sends (turning the
+/// backup on, or off) is refused by the admin, which keeps the state the
+/// user chose behind Face ID (security review M1). A copy signed by the
+/// root with a date far ahead is capped, so it cannot pin the state.
+#[test]
+fn backup_state_from_a_linked_device_is_refused() {
+    let (_dir, mut a, t, mut rng) = linked();
+    assert!(!a.backup_status().unwrap().enabled);
+    let forged = |sig| crate::content::BackupSync {
+        enabled: true,
+        at: NOW + 1,
+        last_written: None,
+        nodes: Vec::new(),
+        size_bucket: 0,
+        last_error: None,
+        seq: NOW + 1,
+        sig,
+    };
+    // Unsigned, or signed by the linked device's own key: refused.
+    assert!(!backup::apply_sync(&a.store, &forged([0; 64]), NOW + 2).unwrap());
+    let mut by_device = forged([0; 64]);
+    by_device.sig = t.device.sign(
+        crate::crypto::labels::BACKUP_SYNC,
+        &by_device.signed_bytes(),
+    );
+    assert!(!backup::apply_sync(&a.store, &by_device, NOW + 2).unwrap());
+    assert!(!a.backup_status().unwrap().enabled);
+    assert!(a.backup_due(NOW + 2).unwrap().is_none());
+    // Signed by the root, dated far ahead: applied with its date capped.
+    let root = RootIdentity::from_seed(&a.root.as_ref().unwrap().to_seed());
+    let mut far = forged([0; 64]);
+    far.at = u64::MAX;
+    far.sig = root.sign(crate::crypto::labels::BACKUP_SYNC, &far.signed_bytes());
+    assert!(backup::apply_sync(&a.store, &far, NOW + 2).unwrap());
+    a.enable_backup(NOW + 3, &mut rng).unwrap();
+    a.erase_backup(NOW + 4, &mut rng).unwrap();
+    assert!(!a.backup_status().unwrap().enabled);
+}
+
+#[test]
+fn erase_on_the_old_admin_during_a_handover_stands() {
+    let (_dir, mut a, mut t, mut rng) = linked();
+    a.enable_backup(NOW, &mut rng).unwrap();
+    write_backup(&mut a, NOW, &mut rng);
+    deliver_all(&mut a, &mut t, &mut rng);
+    let t_id = this_device(&t);
+    a.transfer_admin(t_id, NOW + 10, &mut rng).unwrap();
+    // The tablet holds the root now; the old admin, not acked yet, still does.
+    pump(&mut a, &mut t, NOW + 10, &mut rng);
+    assert!(t.backup_status().unwrap().is_admin);
+    assert!(a.backup_status().unwrap().is_admin);
+    // The user erases the backup on the old admin in that window.
+    let del = a.erase_backup(NOW + 20, &mut rng).unwrap();
+    pump(&mut a, &mut t, NOW + 20, &mut rng);
+    pump(&mut t, &mut a, NOW + 20, &mut rng);
+    // The new admin takes it: off, nothing to write, above the deletion
+    // when turned on again.
+    assert!(!t.backup_status().unwrap().enabled);
+    assert_eq!(t.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
+    t.enable_backup(NOW + 30, &mut rng).unwrap();
+    assert!(t.backup_due(NOW + 30).unwrap().unwrap().seq > del.seq);
+}
+
+#[test]
+fn change_long_after_a_write_waits_for_its_delay() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    // Days later, a change: not written at the next sync, but within the
+    // keyed delay of it, at most six hours.
+    let change = NOW + 5 * 86_400;
+    w.a.set_alias(&w.bob.fingerprint(), "bobby", change, &mut w.rng)
+        .unwrap();
+    let at = change_due_at(&w.a, NOW);
+    assert!(
+        (change..change + BACKUP_MAX_JITTER_SECS).contains(&at),
+        "{}",
+        at - change
+    );
+    assert_eq!(w.a.backup_due(at - 1).unwrap(), None);
+    // Further changes before the write do not move it.
+    for k in 1..=5 {
+        w.a.set_alias(
+            &w.bob.fingerprint(),
+            &format!("b{k}"),
+            change + k,
+            &mut w.rng,
+        )
+        .unwrap();
+        assert_eq!(change_due_at(&w.a, NOW), at);
+    }
+    let due = w.a.backup_due(at).unwrap().expect("due at its delay");
+    assert!(w.a.backup_due(change + CHANGE_DUE).unwrap().is_some());
+    w.a.record_backup_written(
+        due.seq,
+        due.generation,
+        five_nodes(),
+        due.size_bucket,
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    assert_eq!(w.a.backup_due(at + CHANGE_DUE).unwrap(), None);
+}
+
+#[test]
+fn forged_seq_on_restore_leaves_the_seq_usable() {
+    let mut w = backup_world();
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    let written = write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 100;
+    let mut r = w.recover_alice("r", at);
+    let forged = SlotCandidate {
+        seq: i64::MAX as u64,
+        parts: vec![vec![0; 16 * 1024]],
+    };
+    r.finish_restore(
+        RestoreLookup::Found(vec![forged, candidate(&written)]),
+        at,
+        &mut w.rng,
+    )
+    .unwrap();
+    // Above the backup read, at most 30 days ahead of the clock.
+    let next = r.backup_due(at).unwrap().unwrap();
+    assert!(next.seq > written.seq);
+    assert!(next.seq <= at + 30 * 86_400 + 1, "{}", next.seq);
+}
+
+// --- Task 13: what the interface reads of rescues and invitations.
+
+/// The message sheet shows the rescue copy apart: its date and state, while
+/// the deliveries to the contact's devices and the relays stay those of the
+/// original packets (the rescue packet is no delivery, spec §10).
+#[test]
+fn message_delivery_shows_the_rescue_apart_from_devices() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let row = row_of(&p.a, &bob, "lost");
+    let before = p.a.message_delivery(row, NOW + 10).unwrap().unwrap();
+    assert_eq!((before.rescue_sent_at, before.rescue_state), (None, None));
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let queued = p.a.message_delivery(row, at).unwrap().unwrap();
+    assert_eq!(queued.summary.state, MessageStatus::Rescued);
+    assert_eq!(queued.rescue_sent_at, Some(at));
+    assert_eq!(queued.rescue_state, Some(MessageStatus::Pending));
+    let rescue = queued_rescues(&p.a).pop().unwrap();
+    p.a.record_deposit(rescue.id, "R3SCUE77", at + 1).unwrap();
+    let after = p.a.message_delivery(row, at + 2).unwrap().unwrap();
+    assert_eq!(after.summary.state, MessageStatus::Rescued);
+    assert_eq!(after.rescue_sent_at, Some(at));
+    assert_eq!(after.rescue_state, Some(MessageStatus::OnNetwork));
+    assert_eq!(after.deliveries, before.deliveries);
+    assert_eq!(after.relays, before.relays);
+    assert_eq!(after.own_copies, before.own_copies);
+}
+
+/// Every delivery summary of a rescued message carries when its rescue copy
+/// left, so a bubble can say it (the list, a delivery change, the sheet).
+#[test]
+fn delivery_summaries_carry_the_rescue_time() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let row = row_of(&p.a, &bob, "lost");
+    let summary_of = |c: &mut Core, now| {
+        c.messages_with_delivery(&bob, now)
+            .unwrap()
+            .into_iter()
+            .find(|(m, _)| m.id == row)
+            .and_then(|(_, s)| s)
+            .unwrap()
+    };
+    assert_eq!(summary_of(&mut p.a, NOW + 10).rescue_sent_at, None);
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let listed = summary_of(&mut p.a, at);
+    assert_eq!(listed.state, MessageStatus::Rescued);
+    assert_eq!(listed.rescue_sent_at, Some(at));
+    assert_eq!(
+        p.a.deliveries_of(&[row], at).unwrap(),
+        vec![(row, Some(listed))]
+    );
+    let detail = p.a.message_delivery(row, at).unwrap().unwrap();
+    assert_eq!(detail.summary.rescue_sent_at, Some(at));
+}
+
+/// A rescued message has its own count and page: neither "on the network"
+/// nor any other state lists it.
+#[test]
+fn rescued_messages_are_counted_and_paged_apart() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    deposited_text(&mut p, "lost", NOW);
+    let at = NOW + RESCUE_AFTER_SECS + 1;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    // Sent after the rescue copy left: only on the network.
+    deposited_text(&mut p, "late", at + 10);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert_eq!(status_of(&p.a, &bob, "late"), MessageStatus::OnNetwork);
+    // [pending, on_network, received, not_delivered, rescued]: the pair's
+    // first exchange is the received one.
+    assert_eq!(p.a.delivery_counts(&bob, at + 10).unwrap(), [0, 1, 1, 0, 1]);
+    let rescued =
+        p.a.delivery_page(&bob, MessageStatus::Rescued, 10, 0, at)
+            .unwrap();
+    assert_eq!(
+        rescued
+            .iter()
+            .map(|(m, _)| m.body.as_str())
+            .collect::<Vec<_>>(),
+        ["lost"]
+    );
+    let on_network =
+        p.a.delivery_page(&bob, MessageStatus::OnNetwork, 10, 0, at)
+            .unwrap();
+    assert_eq!(
+        on_network
+            .iter()
+            .map(|(m, _)| m.body.as_str())
+            .collect::<Vec<_>>(),
+        ["late"]
+    );
+}
+
+/// "Awaiting acceptance" (spec §10): an invitation sent or unanswered,
+/// and nothing received from the contact, neither a message (which marks
+/// the invitation accepted) nor a receipt.
+#[test]
+fn awaiting_acceptance_follows_the_invitation() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let alice = a.fingerprint();
+    let bob = b.fingerprint();
+    assert!(!a.awaiting_acceptance(&bob, NOW).unwrap());
+    invite_one(&mut a, bob, NOW, &mut rng);
+    assert!(a.awaiting_acceptance(&bob, NOW + 1).unwrap());
+    // Unanswered still waits.
+    let late = NOW + DEFAULT_TTL_SECS;
+    assert_eq!(
+        a.invite_state(&bob, late).unwrap(),
+        InviteState::Unanswered { at: NOW }
+    );
+    assert!(a.awaiting_acceptance(&bob, late).unwrap());
+    // A receipt from the contact: it has me.
+    a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 1", [])
+        .unwrap();
+    assert!(!a.awaiting_acceptance(&bob, NOW + 1).unwrap());
+    a.store
+        .conn()
+        .execute("UPDATE contacts SET ever_acked = 0", [])
+        .unwrap();
+    // A message from the contact accepts the invitation.
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let hello = b.send_text(&alice, "hello", NOW + 2, &mut rng).unwrap();
+    a.receive(&hello[0].encode(), "t", NOW + 3, &mut rng)
+        .unwrap();
+    assert!(matches!(
+        a.invite_state(&bob, NOW + 4).unwrap(),
+        InviteState::Accepted { .. }
+    ));
+    assert!(!a.awaiting_acceptance(&bob, NOW + 4).unwrap());
+}
+
+/// Adding directly a sender whose request came through a rescue copy
+/// (ruling R14): as when the request is accepted, my current card goes to
+/// it in new sessions, so that it learns my new device. The invitation
+/// keeps no state: the user's own invitation still goes, without
+/// `TooSoon`.
+#[test]
+fn adding_a_rescued_sender_directly_sends_my_card() {
+    let mut w = rescue_world();
+    let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+    let b_old = w.b.device.public();
+    let mut b_new = rescued_request(&mut w, &["lost"]);
+    let b_new_device = b_new.device.public();
+    let at = RESCUED_AT + 20;
+    let card = w.a.contact_card("Alice").unwrap();
+    assert_eq!(
+        b_new.add_contact(&card, None, at, &mut w.rng).unwrap(),
+        alice
+    );
+    assert_eq!(
+        conversation(&b_new, &alice),
+        vec![(Direction::In, MessageStatus::Received, NOW, "lost".into())]
+    );
+    assert_eq!(b_new.invite_state(&alice, at).unwrap(), InviteState::None);
+    let queued = queued_contents(&mut b_new, at);
+    assert!(!queued.is_empty());
+    for bytes in &queued {
+        w.a.receive(bytes, "t", at + 10, &mut w.rng).unwrap();
+    }
+    // At Alice's: Bob's card now lists the restored device only.
+    let card = load_card(&w.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+    assert!(requests::lists(&card, &b_new_device));
+    assert!(!requests::lists(&card, &b_old));
+    // The user's own invitation is not refused as too soon.
+    assert_eq!(b_new.invite(&alice, at + 30, &mut w.rng).unwrap().len(), 1);
+}
+
+/// Minor 1: the outcomes that may move the root, which the receive path
+/// reloads after and a replay asserts it never returns.
+#[test]
+fn moves_root_names_device_admin_syncs_and_removal() {
+    use super::receive::moves_root;
+    for kind in [SyncKind::Devices, SyncKind::Admin] {
+        assert!(moves_root(&ReceiveOutcome::Synced {
+            kind,
+            contact: None
+        }));
+    }
+    assert!(moves_root(&ReceiveOutcome::Removed));
+    assert!(!moves_root(&ReceiveOutcome::Synced {
+        kind: SyncKind::Sent,
+        contact: None
+    }));
+    assert!(!moves_root(&ReceiveOutcome::Expired));
+}
+
+// --- R55: the invitation outcome recorded at add.
+
+/// A contact I added myself, whose invitation never went: `NotSent`; the
+/// invitation sent: `Sent`. Something from the contact makes it moot.
+#[test]
+fn invite_outcome_of_a_contact_i_added() {
+    let (_da, mut a) = party("a", 1);
+    let (_db, b) = party("b", 2);
+    let mut rng = StdRng::seed_from_u64(5);
+    let bob = b.fingerprint();
+    a.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    assert_eq!(a.invite_outcome(&bob).unwrap(), InviteOutcome::NotSent);
+    let sent = a.invite(&bob, NOW, &mut rng).unwrap();
+    assert!(!sent.is_empty());
+    assert_eq!(a.invite_outcome(&bob).unwrap(), InviteOutcome::Sent);
+    // Another one, never invited, then a message from it: moot.
+    let (_dc, mut c) = party("c", 3);
+    let carol = c.fingerprint();
+    a.add_contact(&c.contact_card("Carol").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    c.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let hi = c.send_text(&a.fingerprint(), "hi", NOW, &mut rng).unwrap();
+    a.receive(&hi[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(a.invite_outcome(&carol).unwrap(), InviteOutcome::NoneNeeded);
+}
+
+/// A contact whose invitation I accepted, or who invited me before I added
+/// them, never needed mine; nor did an established contact (no record).
+#[test]
+fn invite_outcome_none_needed_after_their_invitation() {
+    let (_da, a, _db, mut b, mut rng) = bob_with_request(NOW);
+    let alice = a.fingerprint();
+    b.accept_request(&alice, None, NOW, &mut rng).unwrap();
+    assert_eq!(b.invite_outcome(&alice).unwrap(), InviteOutcome::NoneNeeded);
+    // Added from the card while their request waits: resolved, none needed.
+    let (_da, a, _db, mut b, mut rng) = bob_with_request(NOW);
+    b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    assert_eq!(b.invite_outcome(&alice).unwrap(), InviteOutcome::NoneNeeded);
+    // An established pair: no record at all.
+    let p = pair();
+    p.a.store
+        .delete_meta(&requests::invite_outcome_key(p.b.fingerprint()))
+        .unwrap();
+    assert_eq!(
+        p.a.invite_outcome(&p.b.fingerprint()).unwrap(),
+        InviteOutcome::NoneNeeded
+    );
+}
+
+// --- Security review M4: the root seed sealed behind the user's presence.
+
+const PROTECT: [u8; 32] = [0x42; 32];
+
+#[test]
+fn protected_root_is_sealed_and_locked_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(5);
+    let path = dir.path().join("db");
+    let (mut a, _) = Core::create(&path, &[3; 32], "a", NOW, &mut rng).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unprotected);
+    let seed = a.root.as_ref().unwrap().to_seed();
+    a.protect_root(&PROTECT).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
+    assert!(a.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().is_none());
+    assert_eq!(db_rows_containing(&a, &*seed), 0);
+    a.enable_backup(NOW, &mut rng).unwrap();
+    let cert = own_cert(&a).unwrap();
+    drop(a);
+    let mut a = Core::open(&path, &[3; 32], NOW).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Locked);
+    assert!(a.holds_root());
+    assert!(a.backup_status().unwrap().is_admin);
+    // Automatic paths skip; the ones the user starts say `RootLocked`.
+    assert_eq!(a.backup_due(NOW).unwrap(), None);
+    assert!(a.watched_rescue_mailboxes(NOW).is_empty());
+    assert!(matches!(
+        a.erase_backup(NOW, &mut rng),
+        Err(CoreError::RootLocked)
+    ));
+    assert_eq!(a.leave(NOW, &mut rng), Err(CoreError::IsAdmin));
+    // My certificate is public: still handed out.
+    assert_eq!(own_cert(&a), Some(cert));
+    // A wrong key is refused, mine unlocks.
+    assert_eq!(
+        a.unlock_root(&[1; 32], NOW, &mut rng),
+        Err(CoreError::Crypto)
+    );
+    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
+    assert!(!a.watched_rescue_mailboxes(NOW).is_empty());
+    assert!(a.backup_due(NOW).unwrap().is_some());
+    a.lock_root().unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Locked);
+    assert_eq!(a.backup_due(NOW).unwrap(), None);
+}
+
+/// A locked admin goes through a whole tick (receive, rescue copies,
+/// announcements, backup) without an error and never watches its rescue
+/// mailbox.
+#[test]
+fn locked_admin_runs_a_tick_without_errors() {
+    let mut p = pair();
+    p.a.protect_root(&PROTECT).unwrap();
+    p.a.lock_root().unwrap();
+    let bob = p.b.fingerprint();
+    let alice = p.a.fingerprint();
+    for packet in p.b.send_text(&alice, "hi", NOW + 10, &mut p.rng).unwrap() {
+        p.a.receive(&packet.encode(), "t", NOW + 10, &mut p.rng)
+            .unwrap();
+    }
+    p.a.send_text(&bob, "back", NOW + 20, &mut p.rng).unwrap();
+    let later = NOW + 3 * 86_400;
+    p.a.send_rescues(later, &mut p.rng).unwrap();
+    p.a.announce_rescue_keys(later, &mut p.rng).unwrap();
+    assert_eq!(p.a.backup_due(later).unwrap(), None);
+    p.a.send_restore_invites(later, &mut p.rng).unwrap();
+    assert!(p.a.watched_rescue_mailboxes(later).is_empty());
+    assert_eq!(p.a.root_state().unwrap(), RootState::Locked);
+}
+
+/// A seed handed over by an admin transfer to a protected device is sealed
+/// at once, never in clear, and usable once unlocked.
+#[test]
+fn transferred_root_is_sealed_on_a_protected_device() {
+    let (_d, mut a, mut t, mut rng) = linked();
+    t.protect_root(&[9; 32]).unwrap();
+    assert_eq!(t.root_state().unwrap(), RootState::None);
+    let t_id = this_device(&t);
+    a.transfer_admin(t_id, NOW, &mut rng).unwrap();
+    pump(&mut a, &mut t, NOW, &mut rng);
+    pump(&mut t, &mut a, NOW, &mut rng);
+    assert!(t.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().is_none());
+    assert_eq!(t.root_state().unwrap(), RootState::Locked);
+    assert!(t.holds_root());
+    t.unlock_root(&[9; 32], NOW, &mut rng).unwrap();
+    assert_eq!(t.root_state().unwrap(), RootState::Unlocked);
+    assert_eq!(a.root_state().unwrap(), RootState::None);
+}
+
+/// `RemoveMe` received while the admin's root is locked is not lost: it is
+/// carried out at the next unlock.
+#[test]
+fn remove_me_waits_for_the_unlock() {
+    let (_d, mut a, mut t, b, _v1, mut rng) = alice_tablet_bob();
+    for p in a.send_text(&b.fingerprint(), "hi", NOW, &mut rng).unwrap() {
+        t.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    }
+    a.protect_root(&PROTECT).unwrap();
+    a.lock_root().unwrap();
+    let packets = t.leave(NOW, &mut rng).unwrap();
+    a.receive(&packets[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(a.my_devices().len(), 2);
+    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
+    assert_eq!(a.my_devices().len(), 1);
+}
+
+/// The protection key gone (the passcode removed), the phrase seals the
+/// root again to a new key; another phrase is refused.
+#[test]
+fn lost_protection_key_is_replaced_with_the_phrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(6);
+    let path = dir.path().join("db");
+    let (mut a, phrase) = Core::create(&path, &[3; 32], "a", NOW, &mut rng).unwrap();
+    a.protect_root(&PROTECT).unwrap();
+    a.lock_root().unwrap();
+    let wrong = Core::create(&dir.path().join("w"), &[4; 32], "w", NOW, &mut rng)
+        .unwrap()
+        .1;
+    assert_eq!(
+        a.reseal_root(wrong.as_str(), &[5; 32], NOW, &mut rng),
+        Err(CoreError::InvalidPhrase)
+    );
+    a.reseal_root(phrase.as_str(), &[5; 32], NOW, &mut rng)
+        .unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
+    a.lock_root().unwrap();
+    assert_eq!(
+        a.unlock_root(&PROTECT, NOW, &mut rng),
+        Err(CoreError::Crypto)
+    );
+    a.unlock_root(&[5; 32], NOW, &mut rng).unwrap();
+}
+
+/// A read that finds my last write missing from some nodes makes the backup
+/// due again, after the keyed delay; never while it is off.
+#[test]
+fn missing_copies_make_the_backup_due_again() {
+    let mut w = backup_world();
+    w.a.backup_copies_missing(NOW).unwrap();
+    assert_eq!(w.a.backup_due(NOW + CHANGE_DUE).unwrap(), None);
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 10;
+    assert_eq!(w.a.backup_due(at + CHANGE_DUE).unwrap(), None);
+    w.a.backup_copies_missing(at).unwrap();
+    assert!(w.a.backup_due(at + CHANGE_DUE).unwrap().is_some());
 }

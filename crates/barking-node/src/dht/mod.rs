@@ -352,7 +352,10 @@ impl Dht {
             | Request::Unsubscribe { .. }
             | Request::Wake { .. }
             | Request::SubscribeOwned { .. }
-            | Request::Info { .. } => err(ErrorReason::Malformed),
+            | Request::Info { .. }
+            | Request::PutSlot { .. }
+            | Request::GetSlot { .. }
+            | Request::DeleteSlot { .. } => err(ErrorReason::Malformed),
         }
     }
 
@@ -458,6 +461,17 @@ impl Dht {
             }
         }
         rules::copy_pow_ok(policy, packet, pow)
+    }
+
+    /// True if we are within the responsibility window of the slot `slot`
+    /// (`RESPONSIBLE_WINDOW`, twice the nodes a client writes to: a
+    /// writer's view may rank nodes a little differently), at the key
+    /// clients rank nodes by: `mailbox_key` of `slot::pow_mailbox`. A table
+    /// of fewer than `RESPONSIBLE_WINDOW` nodes holds every key. A node
+    /// takes the creation of a slot only within it.
+    pub fn slot_in_range(&self, slot: &[u8; 32]) -> bool {
+        let key = mailbox_key(&barking_proto::slot::pow_mailbox(slot));
+        self.table().may_hold(&key, &self.id)
     }
 
     /// `Ping` of node `id` at address `addr`; its record if it is valid and
@@ -825,6 +839,46 @@ mod tests {
             d.check_store(&policy, &near, &packet, weak, now),
             Err(ErrorReason::PowTooWeak)
         );
+    }
+
+    /// Identifiers that differ from ours by one bit, closer to `key` than
+    /// we are (`closer`) or farther.
+    fn one_bit_away(d: &Dht, key: &[u8; 32], closer: bool) -> Vec<NodeId> {
+        let own = d.id().0;
+        let dist = distance(&own, key);
+        (0..256usize)
+            .rev()
+            .filter_map(|bit| {
+                let (byte, mask) = (bit / 8, 0x80u8 >> (bit % 8));
+                ((dist[byte] & mask != 0) == closer).then(|| {
+                    let mut id = own;
+                    id[byte] ^= mask;
+                    NodeId(id)
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn slot_range_follows_the_responsibility_window() {
+        let slot = [0x5a; 32];
+        // The key clients rank nodes by: the slot's first 16 bytes.
+        let key = mailbox_key(&barking_proto::slot::pow_mailbox(&slot));
+        let d = dht();
+        let closer = one_bit_away(&d, &key, true);
+        let farther = one_bit_away(&d, &key, false);
+        // Fewer than 10 nodes: every slot is in range.
+        assert!(d.slot_in_range(&slot));
+        // Nine nodes closer than us and one farther: we rank tenth, within
+        // the window (twice the nodes a client writes to).
+        for (n, id) in closer.iter().take(9).enumerate() {
+            add(&d, *id, u8::try_from(n + 1).unwrap());
+        }
+        add(&d, farther[0], 20);
+        assert!(d.slot_in_range(&slot));
+        // A tenth node closer than us: out of range.
+        add(&d, closer[9], 30);
+        assert!(!d.slot_in_range(&slot));
     }
 
     #[test]
