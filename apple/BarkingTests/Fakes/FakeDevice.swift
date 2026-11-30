@@ -193,6 +193,85 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         return Array(all.filter { before == nil || $0.id < before! }.prefix(Int(limit)))
     }
     func contactDevices(contact: String) throws -> [MyDeviceInfo] { contactDeviceList[contact] ?? [] }
+    /// What `restoreContacts` answers, in order (the last one repeats); an
+    /// error to throw is `restoreError`. Each call's deadline is recorded.
+    var restoreAnswers: [RestoreSummary] = [.noBackup]
+    var restoreError: Error?
+    private var _restoreDeadlines: [UInt64] = []
+    var restoreDeadlines: [UInt64] { lock.withLock { _restoreDeadlines } }
+    private var _abandonCalls = 0
+    /// How many times `abandonRestore` ran.
+    var abandonCalls: Int { lock.withLock { _abandonCalls } }
+    func abandonRestore() throws {
+        lock.withLock {
+            _abandonCalls += 1
+            backup.restorePending = false
+        }
+    }
+    /// What `backupStatus` answers; `enableBackup` turns it on and applies
+    /// `enableResult` when set, `eraseBackup` turns it off.
+    var backup = BackupStatus(enabled: false, isAdmin: true, restorePending: false, lastWritten: nil,
+                              nodes: [], sizeBucket: 0, lastError: nil)
+    var enableResult: BackupStatus?
+    /// Thrown by `enableBackup` / `eraseBackup` when set (erase still turns it off).
+    var backupError: Error?
+    /// How many of the last write's nodes `eraseBackup` reaches (R57): as
+    /// the core, it keeps an erase that is not done in `backup.erase`.
+    var eraseNodes: UInt32 = 5
+    private var _enableDeadlines: [UInt64] = []
+    private var _eraseDeadlines: [UInt64] = []
+    /// Each `enableBackup` call's deadline.
+    var enableDeadlines: [UInt64] { lock.withLock { _enableDeadlines } }
+    /// Each `eraseBackup` call's deadline.
+    var eraseDeadlines: [UInt64] { lock.withLock { _eraseDeadlines } }
+    /// Thrown by `backupStatus` when set.
+    var backupStatusError: Error?
+    func backupStatus() throws -> BackupStatus {
+        try lock.withLock {
+            if let backupStatusError { throw backupStatusError }
+            return backup
+        }
+    }
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus {
+        try lock.withLock {
+            _enableDeadlines.append(deadlineMs)
+            if let backupError { throw backupError }
+            backup = enableResult ?? backup
+            backup.enabled = true
+            backup.erase = nil
+            return backup
+        }
+    }
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary {
+        try lock.withLock {
+            _eraseDeadlines.append(deadlineMs)
+            let expected = backup.erase?.expected ?? UInt32(max(backup.nodes.count, 1))
+            let before = backup.erase?.reached ?? 0
+            backup.enabled = false
+            backup.lastWritten = nil
+            backup.nodes = []
+            backup.lastError = nil
+            let reached = backupError == nil ? min(expected, before + eraseNodes) : before
+            let summary = EraseSummary(reached: reached, expected: expected, done: reached == expected)
+            backup.erase = summary.done ? nil : summary
+            if let backupError { throw backupError }
+            return summary
+        }
+    }
+    func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
+        let i = lock.withLock { () -> Int in _restoreDeadlines.append(deadlineMs); return _restoreDeadlines.count - 1 }
+        if let restoreError { throw restoreError }
+        let answer = restoreAnswers[min(i, restoreAnswers.count - 1)]
+        // Found or no backup ends the restore, as in the core.
+        // Found turns the backup on again (barking-ffi `RestoreSummary::Found`).
+        if answer != .unreachable {
+            lock.withLock {
+                backup.restorePending = false
+                if case .found = answer { backup.enabled = true }
+            }
+        }
+        return answer
+    }
     func sync(deadlineMs: UInt64) throws -> SyncSummary {
         // A sync deposits what was queued when it started.
         let queued = lock.withLock {
@@ -655,9 +734,13 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _seenMarks += 1
         }
     }
+    /// Run after a successful `invite`: a test records the invitation the
+    /// way the core would (its contact's line, its status).
+    var onInvite: ((String) -> Void)?
     func invite(contact: String) throws {
         if let inviteError { throw inviteError }
         lock.withLock { _invited.append(contact) }
+        onInvite?(contact)
     }
     func inviteStatus(contact: String) throws -> InviteStatus {
         if let inviteStatusError { throw inviteStatusError }
@@ -670,6 +753,58 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         lock.withLock { _inviteNotifications.append(on); prefs.invites = on }
     }
     func deviceChanges(since: UInt64) throws -> [DeviceChange] { deviceChangeList.filter { $0.at >= since } }
+
+    // MARK: Root protection
+
+    /// Where the root stands, as the core's `root_state`; `protectRoot`,
+    /// `unlockRoot`, `resealRoot` and `lockRoot` move it as the core does.
+    var root: RootState = .unprotected
+    /// The protection key the seed is sealed to; nil: not protected.
+    var rootKey: Data?
+    /// The phrase `resealRoot` accepts.
+    var rootPhrase = "right phrase"
+    /// Thrown by `protectRoot` when set.
+    var protectRootError: Error?
+    /// Thrown by `unlockRoot` when set, before the key is checked.
+    var unlockRootError: Error?
+    private var _rootCalls: [String] = []
+    /// `protect`, `unlock`, `lock`, `reseal`, in order.
+    var rootCalls: [String] { lock.withLock { _rootCalls } }
+    func protectRoot(key: Data) throws -> RootState {
+        try lock.withLock {
+            _rootCalls.append("protect")
+            if let protectRootError { throw protectRootError }
+            rootKey = key
+            if root == .unprotected { root = .unlocked }
+            return root
+        }
+    }
+    func unlockRoot(key: Data) throws -> RootState {
+        try lock.withLock {
+            _rootCalls.append("unlock")
+            if let unlockRootError { throw unlockRootError }
+            guard key == rootKey else { throw BarkingError.Internal(detail: "cryptographic error") }
+            if root == .locked { root = .unlocked }
+            return root
+        }
+    }
+    func lockRoot() {
+        lock.withLock {
+            _rootCalls.append("lock")
+            if root == .unlocked { root = .locked }
+        }
+    }
+    func rootState() throws -> RootState { lock.withLock { root } }
+    func rootProtected() throws -> Bool { lock.withLock { rootKey != nil } }
+    func resealRoot(phrase: String, key: Data) throws -> RootState {
+        try lock.withLock {
+            _rootCalls.append("reseal")
+            guard phrase == rootPhrase else { throw BarkingError.InvalidInput(detail: "phrase") }
+            rootKey = key
+            root = .unlocked
+            return root
+        }
+    }
 
     // MARK: GIFs
 

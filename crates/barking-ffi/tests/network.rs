@@ -4,12 +4,21 @@ use std::sync::Arc;
 
 use barking_core::store::{Queries, Store};
 use barking_ffi::{
-    BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, DeviceConfig, Message,
-    NodeOriginKind, PushSettings, Reliability,
+    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, DeviceConfig,
+    EraseSummary, Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary,
+    recover_device,
 };
 use barking_node::testing::{
     FakeRelay, TICK, id_of, key, network, network_with, set_clock_offset, stop_all,
 };
+
+/// The nodes' clock offset (`set_clock_offset`) is process-wide, and
+/// `cargo test` runs the tests of this file in parallel in one process: a
+/// test that moves it holds `NODE_CLOCK` for writing, every other test that
+/// runs nodes holds it for reading. Without it, a deposit of another test
+/// made while the clock is days ahead is refused `Expired` and never retried
+/// (`sync_reports_delivery_changes` left its ack undeposited this way).
+static NODE_CLOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 fn config(dir: &tempfile::TempDir, key_byte: u8) -> DeviceConfig {
     DeviceConfig {
@@ -42,6 +51,7 @@ fn paired_devices(da: &tempfile::TempDir, db: &tempfile::TempDir) -> (Arc<Device
 
 #[tokio::test(flavor = "multi_thread")]
 async fn quick_sync_receives_message() {
+    let _clock = NODE_CLOCK.read().await;
     // 3 nodes: each one is a responsible of every mailbox, so the quick sync
     // (best responsible only) finds the message without waiting for copies.
     let nodes = network(0..3, |_| u64::MAX).await;
@@ -154,6 +164,7 @@ fn bad_push_settings_are_invalid() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn push_settings_subscribe_wake_and_cancel() {
+    let _clock = NODE_CLOCK.read().await;
     let relay = FakeRelay::start().await;
     // The fake relay listens on 127.0.0.1: the nodes are allowed to reach it.
     let nodes = network_with(0..3, |spec| spec.wake_allow_private = true).await;
@@ -310,6 +321,7 @@ fn has_message(d: &Device, contact: &str, body: &str) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_reports_delivery_changes() {
+    let _clock = NODE_CLOCK.read().await;
     let nodes = network(0..3, |_| u64::MAX).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -377,6 +389,7 @@ async fn sync_reports_delivery_changes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_and_quick_sync_report_expired_messages() {
+    let _clock = NODE_CLOCK.read().await;
     let nodes = network(0..3, |_| u64::MAX).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -428,6 +441,8 @@ impl Drop for ClockReset {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_reports_failed_after_verdict() {
+    // Declared first, dropped last: the clock is reset before others run.
+    let _clock = NODE_CLOCK.write().await;
     let _reset = ClockReset;
     let nodes = network_with(0..3, |spec| spec.purge_interval = Some(TICK)).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
@@ -541,36 +556,9 @@ fn nodes_sorted_in_use_first() {
     assert_eq!(d.usable_nodes_if_blocked(id(1)).unwrap(), 3);
 }
 
-/// A node forced to protocol 4 knows nothing of `Info`: no report, and
-/// the version it spoke.
-#[tokio::test(flavor = "multi_thread")]
-async fn detail_of_v4_node_reports_unknown() {
-    let nodes = network_with(0..1, |spec| spec.version = 4).await;
-    let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
-    let dir = tempfile::tempdir().unwrap();
-    tokio::task::spawn_blocking(move || {
-        let d = Device::create(config(&dir, 1), "a".into()).unwrap().device;
-        d.add_node(id.clone(), addr).unwrap();
-        let detail = d.node_detail(id.clone()).unwrap();
-        assert_eq!(detail.report, None);
-        assert_eq!(detail.peer_version, None);
-        assert_eq!(detail.fetched_at, None);
-        // The refresh dials it: still no report, the version it speaks.
-        let detail = d.refresh_node_info(id.clone()).unwrap();
-        assert_eq!(detail.report, None);
-        assert_eq!(detail.peer_version, Some(4));
-        assert_eq!(detail.fetched_at, None);
-        assert!(detail.node.latency_ms.is_some());
-        // Nothing stored about the version: the cached detail does not know it.
-        assert_eq!(d.node_detail(id).unwrap().peer_version, None);
-    })
-    .await
-    .unwrap();
-    stop_all(nodes).await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn refresh_node_info_against_test_node() {
+    let _clock = NODE_CLOCK.read().await;
     let nodes = network(0..1, |_| u64::MAX).await;
     let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
     let (node_id, node_ip) = (nodes[0].id, nodes[0].addr.ip());
@@ -583,17 +571,17 @@ async fn refresh_node_info_against_test_node() {
         ));
         d.add_node(id.clone(), addr).unwrap();
         let detail = d.refresh_node_info(id.clone()).unwrap();
-        let report = detail.report.clone().expect("a protocol 5 node reports");
-        assert_eq!(report.protocol, 5);
+        let report = detail.report.clone().expect("a protocol 6 node reports");
+        assert_eq!(report.protocol, 6);
         assert!(!report.software.is_empty());
-        assert_eq!(detail.peer_version, Some(5));
+        assert_eq!(detail.peer_version, Some(6));
         assert!(detail.fetched_at.is_some());
         assert!(detail.node.latency_ms.is_some());
         assert_eq!(detail.node.id, id);
         // Cached: the detail reads it back without a dial.
         let cached = d.node_detail(id.clone()).unwrap();
         assert_eq!(cached.report, Some(report));
-        assert_eq!(cached.peer_version, Some(5));
+        assert_eq!(cached.peer_version, Some(6));
         // The node answered as itself.
         assert_ne!(cached.node.reliability, Reliability::New);
         // The address it answered on is kept beside its report: its
@@ -838,4 +826,164 @@ fn origin_checked_against_ipdb() {
     let origin = blocked[0].origin.clone().unwrap();
     assert_eq!((origin.asn, origin.country.as_str()), (64501, "DE"));
     assert_eq!(origin.verdict, OriginVerdictView::NoRecord);
+}
+
+/// `count` nodes of a test network, as `(id, address)` for `add_node`.
+fn seeds_of(nodes: &[barking_node::testing::TestNode]) -> Vec<(String, String)> {
+    nodes
+        .iter()
+        .map(|n| (n.id.to_string(), n.addr.to_string()))
+        .collect()
+}
+
+fn add_seeds(d: &Device, seeds: &[(String, String)]) {
+    for (id, addr) in seeds {
+        d.add_node(id.clone(), addr.clone()).unwrap();
+    }
+}
+
+/// Every test node listens on 127.0.0.1, one /24: the responsibles of a
+/// slot are capped at 2 per address block (`MAX_PER_PREFIX`), so a write
+/// reaches 2 nodes here (`Partial`), and a restore reads 2 (too few
+/// `NotFound` answers for `NoBackup`). A restore concludes only from a
+/// complete view or 3 nodes agreeing (security review M2, M3), so here it
+/// stays `Unreachable` and pending: the 5 nodes, the 10 read, `Found` and
+/// `NoBackup` are covered with nodes in distinct blocks in
+/// `barking_net::slots`.
+const LOCAL_RESPONSIBLES: usize = 2;
+
+/// The contacts backup is written to the slot's responsibles as soon as
+/// it is turned on (spec §8.4), then read by a device recovered from the
+/// phrase (spec §8.5). On this one-block network the read is never
+/// conclusive (`LOCAL_RESPONSIBLES`): the restore waits and writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn backup_is_written_and_a_partial_view_does_not_restore() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..5, |_| u64::MAX).await;
+    let seeds = seeds_of(&nodes);
+    let (da, db, dr) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let created = Device::create(config(&da, 1), "alice-phone".into()).unwrap();
+        let alice = created.device;
+        let bob = Device::create(config(&db, 2), "bob-phone".into())
+            .unwrap()
+            .device;
+        alice
+            .add_contact(bob.contact_card("Bob".into()).unwrap(), Some("bob".into()))
+            .unwrap();
+        add_seeds(&alice, &seeds);
+        assert!(alice.sync(30_000).unwrap().network_up);
+        assert!(!alice.backup_status().unwrap().enabled);
+
+        let status = alice.enable_backup(60_000).unwrap();
+        assert!(status.enabled && status.is_admin, "{status:?}");
+        assert_eq!(status.last_error, Some(BackupError::Partial), "{status:?}");
+        assert_eq!(status.nodes.len(), LOCAL_RESPONSIBLES, "{status:?}");
+        assert!(status.last_written.is_some());
+        assert_eq!(status.size_bucket, 16 * 1024);
+        // Written: not due again at the next sync.
+        alice.sync(30_000).unwrap();
+        assert_eq!(
+            alice.backup_status().unwrap().last_written,
+            status.last_written
+        );
+
+        let restored =
+            recover_device(config(&dr, 3), created.recovery_phrase, "new-phone".into()).unwrap();
+        assert!(restored.backup_status().unwrap().restore_pending);
+        add_seeds(&restored, &seeds);
+        // Two holders, a view of one address block: never enough to rule
+        // out a newer copy elsewhere (M2), so the restore waits, writes
+        // nothing and stays pending for a later try.
+        assert_eq!(
+            restored.restore_contacts(60_000).unwrap(),
+            RestoreSummary::Unreachable
+        );
+        assert!(restored.contacts().unwrap().is_empty());
+        let after = restored.backup_status().unwrap();
+        assert!(after.restore_pending && !after.enabled, "{after:?}");
+        // Pending: its own sync never writes over the backup it could not read.
+        assert!(restored.sync(60_000).unwrap().network_up);
+        assert_eq!(restored.backup_status().unwrap().last_written, None);
+        let _ = bob;
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// Erasing the backup turns it off and reaches its nodes, every one of the
+/// last write's: done. A device recovered afterwards reads the signed
+/// deletion they keep, so it knows the backup was erased (ruling R57):
+/// no backup, the restore is over, nothing written.
+#[tokio::test(flavor = "multi_thread")]
+async fn erased_backup_is_gone_from_its_nodes() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..5, |_| u64::MAX).await;
+    let seeds = seeds_of(&nodes);
+    let (de, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let created = Device::create(config(&de, 4), "e-phone".into()).unwrap();
+        let erased = created.device;
+        add_seeds(&erased, &seeds);
+        assert!(erased.sync(30_000).unwrap().network_up);
+        let on = erased.enable_backup(60_000).unwrap();
+        assert_eq!(on.nodes.len(), LOCAL_RESPONSIBLES, "{on:?}");
+        let count = u32::try_from(LOCAL_RESPONSIBLES).unwrap();
+        assert_eq!(
+            erased.erase_backup(60_000).unwrap(),
+            EraseSummary {
+                reached: count,
+                expected: count,
+                done: true
+            }
+        );
+        let off = erased.backup_status().unwrap();
+        assert!(!off.enabled && off.nodes.is_empty() && off.last_written.is_none());
+        assert_eq!(off.erase, None);
+        // Off: the next sync writes nothing.
+        erased.sync(30_000).unwrap();
+        assert_eq!(erased.backup_status().unwrap(), off);
+        let restored =
+            recover_device(config(&dr, 5), created.recovery_phrase, "e2".into()).unwrap();
+        add_seeds(&restored, &seeds);
+        // Two tombstones on a view of one address block: an erase is
+        // concluded only from a complete view (M3), so the restore waits.
+        assert_eq!(
+            restored.restore_contacts(60_000).unwrap(),
+            RestoreSummary::Unreachable
+        );
+        let after = restored.backup_status().unwrap();
+        assert!(after.restore_pending && !after.enabled, "{after:?}");
+        assert!(restored.contacts().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// No node answers: the restore says so and writes nothing, the guard
+/// stays for a later try, and the user may go on without the backup
+/// (`abandon_restore`).
+#[test]
+fn restore_with_no_node_reachable_is_unreachable() {
+    let (da, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let created = Device::create(config(&da, 1), "a-phone".into()).unwrap();
+    let restored = recover_device(config(&dr, 3), created.recovery_phrase, "a2".into()).unwrap();
+    // A node nobody listens on.
+    restored
+        .add_node(id_of(&key(9)).to_string(), "127.0.0.1:9".into())
+        .unwrap();
+    assert_eq!(
+        restored.restore_contacts(5_000).unwrap(),
+        RestoreSummary::Unreachable
+    );
+    assert!(restored.backup_status().unwrap().restore_pending);
+    restored.abandon_restore().unwrap();
+    let status = restored.backup_status().unwrap();
+    assert!(!status.restore_pending && !status.enabled, "{status:?}");
 }

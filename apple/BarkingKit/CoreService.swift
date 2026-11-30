@@ -94,7 +94,18 @@ public actor CoreService {
         if outcome.deleted > 0 { Task { _ = await self.sync(reason: .afterSend) } }
     }
 
+    /// One device call. An operation that needs the root and finds it
+    /// locked (`RootLocked`) asks the app to unlock it (`rootUnlocker`:
+    /// Face ID or the passcode), then runs once more.
     private func call<T: Sendable>(_ name: String, _ body: @escaping @Sendable (any DeviceHandle) throws -> T) async throws -> T {
+        guard let unlocker = rootUnlocker else { return try await rawCall(name, body) }
+        return try await RootRetry.run(unlock: unlocker) { try await rawCall(name, body) }
+    }
+
+    /// One device call, never retried: syncs (the core skips what needs the
+    /// root while it is locked, and a sync must never raise a prompt) and
+    /// the root's own calls.
+    private func rawCall<T: Sendable>(_ name: String, _ body: @escaping @Sendable (any DeviceHandle) throws -> T) async throws -> T {
         if closed { throw CancellationError() }
         let device = self.device
         running += 1
@@ -111,6 +122,37 @@ public actor CoreService {
         pendingDelivery = [:]
         if let inFlight { _ = await inFlight.value }
         while running > 0 { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    // MARK: Root protection (security review M4)
+
+    /// Unlocks the root when an operation finds it locked; `true` once it
+    /// is open. Set by the app only (`RootController`): the extension never
+    /// asks the owner for anything.
+    private var rootUnlocker: (@Sendable () async -> Bool)?
+
+    public func setRootUnlocker(_ unlocker: (@Sendable () async -> Bool)?) { rootUnlocker = unlocker }
+
+    public func rootState() async throws -> RootState { try await rawCall("root-state") { try $0.rootState() } }
+    public func rootProtected() async throws -> Bool { try await rawCall("root-protected") { try $0.rootProtected() } }
+    /// Seals the seed to this device's protection `key` (32 bytes); the
+    /// root stays unlocked until `lockRoot`.
+    public func protectRoot(_ key: Data) async throws -> RootState {
+        try await rawCall("root-protect") { try $0.protectRoot(key: key) }
+    }
+    /// Opens the root with `key`, kept in memory until `lockRoot`.
+    public func unlockRoot(_ key: Data) async throws -> RootState {
+        try await rawCall("root-unlock") { try $0.unlockRoot(key: key) }
+    }
+    /// Seals the root again from the 24 words to a new `key` (the old one is gone).
+    public func resealRoot(phrase: String, key: Data) async throws -> RootState {
+        try await rawCall("root-reseal") { try $0.resealRoot(phrase: phrase, key: key) }
+    }
+    /// Forgets the key: the root is locked again at the next call. Runs
+    /// even after `close` (nothing is read or written).
+    public func lockRoot() async {
+        let device = self.device
+        _ = try? await runner.run("root-lock") { device.lockRoot() }
     }
 
     // MARK: Identity
@@ -443,6 +485,39 @@ public actor CoreService {
         try await call("pending-packets") { try $0.pendingPackets() }
     }
 
+    /// Reads the contacts back from the backup after a recovery, within `deadlineMs`
+    /// (the restore's own budget by default, R56). `Unreachable` can be asked again.
+    public func restoreContacts(deadlineMs: UInt64 = Budget.restoreMs) async throws -> RestoreSummary {
+        let summary = try await call("restore") { try $0.restoreContacts(deadlineMs: deadlineMs) }
+        if case .found = summary { publish(.contacts); publish(.network) }
+        return summary
+    }
+
+    /// Gives up the pending restore (Settings, after the owner confirmed):
+    /// nothing is restored and a new backup can be turned on.
+    public func abandonRestore() async throws {
+        try await call("abandon-restore") { try $0.abandonRestore() }
+    }
+
+    // MARK: Contacts backup
+
+    /// State of the contacts backup.
+    public func backupStatus() async throws -> BackupStatus {
+        try await call("backup-status") { try $0.backupStatus() }
+    }
+    /// Turns the backup on and writes it within `deadlineMs`. One foreground
+    /// sync's budget by default: the call holds the database lock for its
+    /// whole round, so it stays under the other calls' lock wait.
+    public func enableBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> BackupStatus {
+        try await call("backup-enable") { try $0.enableBackup(deadlineMs: deadlineMs) }
+    }
+    /// Turns the backup off and erases it from its nodes within `deadlineMs`
+    /// (same budget as `enableBackup`); how far the erase got (R57).
+    @discardableResult
+    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> EraseSummary {
+        try await call("backup-erase") { try $0.eraseBackup(deadlineMs: deadlineMs) }
+    }
+
     public func chatSummaries() async throws -> [ChatSummary] {
         try await call("chats") { try $0.chatSummaries() }
     }
@@ -504,7 +579,7 @@ public actor CoreService {
         }
         let task = Task { () -> SyncOutcome in
             do {
-                let summary = try await call(name, body)
+                let summary = try await rawCall(name, body)
                 return SyncOutcome.from(summary)
             } catch {
                 return SyncOutcome(networkUp: false, received: 0, sent: 0,

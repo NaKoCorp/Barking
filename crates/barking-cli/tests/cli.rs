@@ -934,7 +934,18 @@ mod node {
 
     #[test]
     fn two_clis_talk_via_node() {
-        let node = TestNode::start(0);
+        // Both CLIs share the node's per-address token bucket (default: 20
+        // requests/s, half of a ×5 burst at start) over three syncs in
+        // about a second. At default limits this test fails when run alone,
+        // on main c41eddf as at 6a4202f, before any rescue mailbox was
+        // watched: A's second sync has its fetch refused (`RateLimited`).
+        // It only passed within the full suite, slowed by the other tests.
+        // The raised limits keep it about the two CLIs, not about the
+        // bucket's refill timing.
+        let node = TestNode::start_with(0, |c| {
+            c.limits.requests_per_sec = 100_000;
+            c.limits.bytes_per_sec = 1 << 30;
+        });
         let ((da, a), (_db, b)) = pair();
         node_add(&a, node.addr, &node.id);
         node_add(&b, node.addr, &node.id);
@@ -1171,7 +1182,10 @@ mod node {
             std::thread::sleep(std::time::Duration::from_secs(3));
             let s = ok(&a, &["sync"]);
             assert!(s.contains("Poll recorded"), "{s}");
-            if node.stats().packets == N as u64 {
+            // The N messages and Alice's rescue certificate for Bob, queued
+            // when his first packet reached her (spec §7.2); Bob does not
+            // sync again to fetch it.
+            if node.stats().packets == N as u64 + 1 {
                 done = true;
                 break;
             }
@@ -1274,7 +1288,13 @@ mod node {
                 path_arg(&out2),
             ],
         );
-        ok(&a, &["sync"]);
+        let sync_a = ok(&a, &["sync"]);
+        // Alice's message and her rescue certificate for Bob, queued when
+        // his first packet reached her (spec §7.2).
+        assert!(
+            sync_a.contains("deposited 2 (first copies 2, extra 0)"),
+            "{sync_a}"
+        );
         let got = barking(&b)
             .env("BARKING_TEST_INTRO_SLICE_MS", "0")
             .arg("sync")
@@ -1286,9 +1306,12 @@ mod node {
         assert!(s.contains("[alice] through the session"), "{s}");
         assert!(s.contains("introductions: partial poll"), "{s}");
         assert!(s.contains("Poll recorded"), "{s}");
-        // Bob's receipt is deposited (Alice's for "retour" awaits its
-        // packet: deferred, not kept by the node).
-        assert_eq!(node.stats().acks, 1);
+        // Bob's receipts are deposited, for Alice's message and for her
+        // rescue certificate: both are erased, and only Bob's own "retour"
+        // and certificate are left (Alice's receipt for "retour" awaited
+        // its packet: deferred, not kept by the node).
+        let st = node.stats();
+        assert_eq!((st.packets, st.acks), (2, 2));
     }
 
     /// A node that went down does not prevent receiving nor recording the
@@ -1803,7 +1826,7 @@ mod census {
         for node in listed {
             assert_eq!(node["id"].as_str().unwrap().len(), 8);
             assert_eq!(node["in_table"], true);
-            assert_eq!(node["protocol"], 5);
+            assert_eq!(node["protocol"], 6);
             assert!(node.get("addr").is_none());
         }
         assert!(stderr.contains("3 nodes answered"), "{stderr}");

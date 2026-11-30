@@ -80,6 +80,13 @@ final class ConversationModel {
         case reactionResendFailed
         /// The contact was removed meanwhile; nothing can be sent to them.
         case contactRemoved
+        /// "Resend" of the pending invitation failed (not "too soon").
+        case inviteFailed
+        /// My card no longer fits in an invitation: a resend cannot help.
+        case inviteTooLarge
+
+        /// The notice's one action is "Show my code" (R37).
+        var offersMyCode: Bool { self == .inviteTooLarge }
 
         /// What the banner says, spoken when it appears.
         func text(bundle: Bundle = .main, locale: Locale = .current) -> String {
@@ -98,6 +105,10 @@ final class ConversationModel {
                 String(localized: "Couldn't resend the reaction.", bundle: bundle, locale: locale)
             case .contactRemoved:
                 String(localized: "This contact was removed. Nothing can be sent to them.", bundle: bundle, locale: locale)
+            case .inviteFailed:
+                String(localized: "Not sent. Try again in a moment.", bundle: bundle, locale: locale)
+            case .inviteTooLarge:
+                String(localized: "Your card is too large for an invitation", bundle: bundle, locale: locale)
             }
         }
     }
@@ -255,6 +266,126 @@ final class ConversationModel {
                          author: quote.authorIsMe ? String(localized: "You", bundle: bundle, locale: locale) : name)
     }
 
+    // MARK: Pending invitation (invitations/rescue spec §10, §11.1)
+
+    /// The contact's invitation line, read with the contact: the cheap gate
+    /// of `awaitingAcceptance`, and the date the next resend counts from.
+    private(set) var inviteLine: InviteLine = .none
+    /// The core says I added this contact and my invitation never went
+    /// (R55): never after I accepted theirs, nor for an established contact.
+    private(set) var invitationMissing = false
+    /// My messages wait for the contact to accept my invitation, as the
+    /// core derives it: sent or unanswered, and nothing from the contact
+    /// (`MessageDelivery.awaitingAcceptance`). Bubbles On the network then
+    /// read "Awaiting acceptance", and the banner shows.
+    private(set) var awaitingAcceptance = false
+    /// A later resend date than the line gives: after a resend from here,
+    /// or the core's own `TooSoon`.
+    private var resendHeldUntil: Date?
+    /// A resend is under way: a second tap does nothing.
+    private var resendingInvite = false
+    /// My card no longer fits in an invitation: Resend is not offered again
+    /// while the conversation is open (R37).
+    private(set) var cardTooLarge = false
+
+    private var invitePending: Bool {
+        switch inviteLine {
+        case .sent, .unanswered: true
+        case .none, .accepted: false
+        }
+    }
+
+    var showsPendingInvite: Bool { awaitingAcceptance && !removed }
+
+    /// The core says my invitation to a contact I added never went (it
+    /// failed or was not sent, R55), and nothing from the contact, neither
+    /// a message nor a receipt (R39): my messages cannot reach them until
+    /// the invitation goes.
+    var showsNoInvitation: Bool {
+        guard contactLoaded, loaded, !removed, invitationMissing, inviteLine == .none else { return false }
+        return !items.contains { !$0.outgoing || ($0.outgoing && $0.delivery?.state == .received) }
+    }
+
+    /// "Resend" is in the banner, enabled or saying when it opens; never
+    /// once my card proved too large.
+    var offersResend: Bool { !cardTooLarge }
+
+    /// "Léa hasn’t received your invitation".
+    func noInvitationTitle(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "\(name) hasn’t received your invitation", bundle: bundle, locale: locale)
+    }
+
+    /// When a resend becomes possible: 24 h after the last invitation
+    /// (`ContactModel.inviteInterval`, as the core counts it), or later.
+    private var resendAt: Date? {
+        let fromLine: Date? = switch inviteLine {
+        case .sent(let at), .unanswered(let at):
+            Date(timeIntervalSince1970: TimeInterval(at + ContactModel.inviteInterval))
+        case .none, .accepted: nil
+        }
+        return [fromLine, resendHeldUntil].compactMap { $0 }.max()
+    }
+
+    var resendAllowed: Bool { resendAt.map { $0 <= now() } ?? true }
+
+    /// Whole hours until "Resend" opens, never under 1; nil once open.
+    var hoursUntilResend: Int? {
+        guard let resendAt, !resendAllowed else { return nil }
+        return ContactModel.hours(until: resendAt, now: now())
+    }
+
+    /// "Resend possible in 6 h", the disabled action's words; nil once open.
+    func resendWait(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        hoursUntilResend.map { ContactModel.resendWait(hours: $0, bundle: bundle, locale: locale) }
+    }
+
+    /// "Léa hasn’t accepted your invitation yet".
+    func pendingInviteTitle(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "\(name) hasn’t accepted your invitation yet", bundle: bundle, locale: locale)
+    }
+
+    /// Sends the invitation again, once the day is over. A "too soon" from
+    /// the core (sent from another device) moves the date; any other
+    /// failure is said.
+    func resendInvite() async {
+        guard offersResend, resendAllowed, !resendingInvite else { return }
+        resendingInvite = true
+        defer { resendingInvite = false }
+        do {
+            try await core.invite(contact)
+            // Holds even before the contact is read again.
+            resendHeldUntil = now().addingTimeInterval(TimeInterval(ContactModel.inviteInterval))
+            if notice == .inviteFailed { notice = nil }
+            // The invitation is now recorded: the banner follows at once
+            // (the core's `.contacts` comes too, when subscribed).
+            await refreshContact()
+            await refreshAwaiting()
+        } catch BarkingError.TooSoon(let at) {
+            resendHeldUntil = Date(timeIntervalSince1970: TimeInterval(at))
+        } catch let e as BarkingError where e.isCardTooLarge {
+            cardTooLarge = true
+            notice = .inviteTooLarge
+        } catch {
+            notice = .inviteFailed
+        }
+    }
+
+    /// Reads `awaitingAcceptance`. The invitation line gates it at no cost;
+    /// while it is pending, the core's answer comes with my latest
+    /// message's details (a receipt from the contact closes it). With no
+    /// message of mine yet, the line alone says it.
+    private func refreshAwaiting() async {
+        guard invitePending else { awaitingAcceptance = false; return }
+        if let last = items.last(where: { $0.outgoing && !$0.local && $0.delivery != nil }),
+           let detail = (try? await core.messageDelivery(last.id)) ?? nil {
+            awaitingAcceptance = detail.awaitingAcceptance
+        } else {
+            // No message of mine, or its details could not be read: the
+            // line alone (it may miss a receipt from the contact).
+            awaitingAcceptance = invitePending
+        }
+    }
+
     var byteCount: Int { draft.utf8.count }
     var lastMessageId: Int64? { items.last?.id }
     var showsCounter: Bool { byteCount >= Self.counterFrom }
@@ -396,8 +527,17 @@ final class ConversationModel {
     func handle(_ change: CoreChange) async {
         switch change {
         case .messages(let c) where c == contact: await reload()
-        case .delivery(let c, let ids) where c == contact: await refresh(ids)
-        case .contacts: await refreshContact()
+        case .delivery(let c, let ids) where c == contact:
+            await refresh(ids)
+            // A receipt from the contact: it has my card.
+            if awaitingAcceptance { await refreshAwaiting() }
+        case .contacts:
+            await refreshContact()
+            await refreshAwaiting()
+        // An acceptance brings no message, only the end of a sync.
+        case .network where invitePending:
+            await refreshContact()
+            await refreshAwaiting()
         case .expired(let ids) where items.contains(where: { ids.contains($0.id) }): await reload()
         default: break
         }
@@ -407,6 +547,8 @@ final class ConversationModel {
         if let c = try? await core.contacts().first(where: { $0.fingerprint == contact }) {
             name = c.alias ?? c.displayName
             verified = c.verified
+            inviteLine = c.inviteLine
+            invitationMissing = c.invitationMissing
             contactLoaded = true
         }
     }
@@ -415,6 +557,7 @@ final class ConversationModel {
         await refreshContact()
         let messages = (try? await core.messages(with: contact)) ?? []
         show(messages)
+        await refreshAwaiting()
         // What arrives while the conversation is on screen is read.
         if visible, let last = items.last(where: { !$0.outgoing }) {
             try? await core.markRead(contact, upTo: last.id)

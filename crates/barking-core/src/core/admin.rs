@@ -19,7 +19,7 @@ use zeroize::Zeroize;
 use super::delivery;
 use super::send::{SealTime, Target, seal_for};
 use super::sync::R_SYNC_REFUSED;
-use super::{Core, META_ROOT, OwnDevices, log, remove};
+use super::{Core, OwnDevices, log, remove};
 use crate::envelope::Body;
 use crate::identity::{DeviceId, DeviceKeys, RootIdentity};
 use crate::packet::PacketId;
@@ -93,7 +93,8 @@ pub(super) fn on_ack(
         return Ok(false);
     }
     let leave = q.get_meta::<DeviceId>(META_LEAVE_AFTER_TRANSFER)? == Some(p.target);
-    q.delete_meta(META_ROOT)?;
+    super::root_lock::delete_seed(q)?;
+    q.delete_meta(super::rescue::META_RESCUE_CERT)?;
     forget(q)?;
     q.put_meta(META_ROOT_HOLDER, &p.target)?;
     log(
@@ -127,7 +128,9 @@ pub(super) fn apply(
     {
         return Ok(Err(R_SYNC_REFUSED));
     }
-    q.put_meta(META_ROOT, seed)?;
+    // Sealed to this device's protection key at once, when it has one:
+    // the seed may arrive in the notification extension, phone locked.
+    super::root_lock::store_seed(q, seed)?;
     q.delete_meta(META_ROOT_HOLDER)?;
     Ok(Ok(Some(SyncKind::Admin)))
 }
@@ -170,6 +173,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
         self.ensure_active()?;
+        self.admin_root()?;
         let Core {
             store,
             device,
@@ -244,12 +248,18 @@ impl Core {
     }
 
     /// Rereads the root key from the database (after an admin transfer
-    /// received or completed, or a removal).
+    /// received or completed, or a removal): gone if the seed went, kept if
+    /// it was unlocked and stays, read if held in clear. A seed received
+    /// sealed stays locked until `unlock_root`.
     pub(super) fn reload_root(&mut self) -> Result<()> {
-        self.root = self
-            .store
-            .get_meta::<[u8; 32]>(META_ROOT)?
-            .map(|seed| RootIdentity::from_seed(&zeroize::Zeroizing::new(seed)));
+        if !super::root_lock::holds_seed(&self.store)? {
+            self.root = None;
+        } else if self.root.is_none() {
+            self.root = super::root_lock::clear_seed(&self.store)?
+                .map(|seed| RootIdentity::from_seed(&seed));
+        }
+        self.rescue = super::rescue_keys_of(self.root.as_ref())?;
+        super::rescue::cache_cert(&self.store, self.root.as_ref(), self.rescue.as_ref())?;
         Ok(())
     }
 }
@@ -265,13 +275,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut rng = StdRng::seed_from_u64(1);
         let (core, _) = Core::create(&d.path().join("a"), &[1; 32], "a", 1, &mut rng).unwrap();
-        let mine = core.store.get_meta::<[u8; 32]>(META_ROOT).unwrap();
+        let mine = core
+            .store
+            .get_meta::<[u8; 32]>(super::super::META_ROOT)
+            .unwrap();
         let (other, _) = RootIdentity::generate(&mut rng);
         assert_eq!(
             apply(&core.store, &other.to_seed(), 0).unwrap(),
             Err(R_SYNC_REFUSED)
         );
-        assert_eq!(core.store.get_meta::<[u8; 32]>(META_ROOT).unwrap(), mine);
+        assert_eq!(
+            core.store
+                .get_meta::<[u8; 32]>(super::super::META_ROOT)
+                .unwrap(),
+            mine
+        );
         assert_eq!(
             apply(&core.store, &mine.unwrap(), 0).unwrap(),
             Ok(Some(SyncKind::Admin))

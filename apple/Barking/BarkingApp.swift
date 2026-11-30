@@ -6,6 +6,8 @@ struct BarkingApp: App {
     @State private var router: AppRouter
     @State private var settings = AppSettings()
     @State private var lock: LockController
+    /// The root's protection key: provisioned, unlocked and locked with the app.
+    @State private var root = RootController()
 
     init() {
         BarkingNavigationAppearance.apply()
@@ -27,6 +29,7 @@ struct BarkingApp: App {
                 .environment(router)
                 .environment(settings)
                 .environment(lock)
+                .environment(root)
                 // At the root, so onboarding, sheets, alerts and dialogs
                 // inherit it, not only the tabs.
                 .tint(Color.accent)

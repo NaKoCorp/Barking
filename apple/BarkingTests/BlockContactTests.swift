@@ -8,7 +8,7 @@ final class BlockContactTests: XCTestCase {
 
     private func device() -> FakeDevice {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         return d
     }
 

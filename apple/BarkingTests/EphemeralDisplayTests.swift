@@ -31,7 +31,7 @@ final class EphemeralDisplayTests: XCTestCase {
     private let t0: UInt64 = 1_800_000_000
 
     private func make(_ d: FakeDevice, now: UInt64? = nil) -> ConversationModel {
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
         let at = TimeInterval(now ?? t0)
         m.now = { Date(timeIntervalSince1970: at) }
@@ -329,7 +329,7 @@ final class EphemeralDisplayTests: XCTestCase {
 
     func testDetailsShowDelayAndEraseTime() async throws {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
         d.messageList = ["b": [Message(id: 7, outgoing: false, body: "x", at: t0, ttlSecs: 300,
                                        expireAt: t0 + 604_800)]]
         let core = CoreService(device: d, runner: DirectRunner())
@@ -359,7 +359,7 @@ final class EphemeralDisplayTests: XCTestCase {
 
     func testSheetClosesWhenItsMessageExpires() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
         d.messageList = ["b": [Message(id: 7, outgoing: false, body: "x", at: t0, ttlSecs: 60)]]
         let m = MessageSheetModel(core: CoreService(device: d, runner: DirectRunner()), messageId: 7,
                                   contact: "b", contactName: "Bob")

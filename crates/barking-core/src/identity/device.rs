@@ -63,6 +63,14 @@ impl DeviceKeys {
         keys
     }
 
+    /// Keys from raw secrets (deterministic derivation).
+    pub(crate) fn from_secrets(sig: [u8; 32], dh: [u8; 32]) -> DeviceKeys {
+        DeviceKeys {
+            signing: SigningKey::from_bytes(&sig),
+            dh: x25519_dalek::StaticSecret::from(dh),
+        }
+    }
+
     /// Secret keys `signature(32) || dh(32)`, for encrypted storage only.
     pub(crate) fn to_bytes(&self) -> Zeroizing<[u8; 64]> {
         let mut out = Zeroizing::new([0u8; 64]);

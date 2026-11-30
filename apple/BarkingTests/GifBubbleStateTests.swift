@@ -495,7 +495,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// (the old retry rule matched on the text, "GIF" for every GIF).
     func testConversationRowsCarryTheGif() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let failed = Delivery.state(.notDelivered)
         d.messageList = ["b": [
             Message(id: 1, outgoing: true, body: "GIF", at: 1, delivery: failed, gif: gif),

@@ -15,7 +15,9 @@ use barking_core::fragment::{REASON_BAD_HASH, REASON_CONTRADICTORY};
 use barking_core::gif::GifProviderId;
 use barking_core::identity::root::Fingerprint;
 use barking_core::packet::Tier;
-use barking_core::transparency::{AvoidReason, RequestResolution, SyncKind, TransparencyEvent};
+use barking_core::transparency::{
+    AvoidReason, RESCUE_HELD, RequestResolution, SyncKind, TransparencyEvent,
+};
 
 use crate::device::Device;
 use crate::{BarkingError, guard};
@@ -42,7 +44,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 34;
+const VARIANTS: usize = 39;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -82,6 +84,11 @@ const KEYS: [&str; VARIANTS] = [
     "log.contact_request_received",
     "log.contact_request_resolved",
     "log.gif_consent",
+    "log.rescue_key_refused",
+    "log.rescue_sent",
+    "log.rescue_received",
+    "log.backup_written",
+    "log.backup_deleted",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -123,6 +130,11 @@ fn index(e: &TransparencyEvent) -> usize {
         E::ContactRequestReceived { .. } => 31,
         E::ContactRequestResolved { .. } => 32,
         E::GifConsent { .. } => 33,
+        E::RescueKeyRefused { .. } => 34,
+        E::RescueSent { .. } => 35,
+        E::RescueReceived { .. } => 36,
+        E::BackupWritten { .. } => 37,
+        E::BackupDeleted => 38,
     }
 }
 
@@ -178,6 +190,8 @@ const TOKENS: &[&str] = &[
     "gif_off",
     "changed_here",
     "changed_elsewhere",
+    "rescue_recorded",
+    "rescue_held",
 ];
 
 /// Keys of the log, for the app's translation check.
@@ -412,6 +426,21 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
         E::InviteSent { contact } | E::ContactRequestReceived { contact } => {
             ("session", vec![name(contact)])
         }
+        E::RescueKeyRefused { from } => ("session", vec![name(from)]),
+        E::RescueSent { to, messages } => ("session", vec![name(to), n(u32::from(*messages))]),
+        E::BackupWritten { size_bucket, nodes } => (
+            "node",
+            vec![(size_bucket / 1024).to_string(), nodes.to_string()],
+        ),
+        E::BackupDeleted => ("node", Vec::new()),
+        E::RescueReceived { from, outcome } => {
+            let how = if *outcome == RESCUE_HELD {
+                "rescue_held"
+            } else {
+                "rescue_recorded"
+            };
+            ("session", vec![name(from), token(how)])
+        }
         E::ContactRequestResolved { contact, how } => {
             ("session", vec![name(contact), resolution_token(*how)])
         }
@@ -631,6 +660,20 @@ mod tests {
                 enabled: true,
                 remote: true,
             },
+            E::RescueKeyRefused { from: fp(7) },
+            E::RescueSent {
+                to: fp(7),
+                messages: 2,
+            },
+            E::RescueReceived {
+                from: fp(7),
+                outcome: barking_core::transparency::RESCUE_RECORDED,
+            },
+            E::BackupWritten {
+                size_bucket: 65_536,
+                nodes: 5,
+            },
+            E::BackupDeleted,
         ]
     }
 

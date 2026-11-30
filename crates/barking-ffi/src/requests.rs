@@ -27,6 +27,13 @@ pub struct ContactRequestInfo {
     /// The declared name equals (ignoring case) the alias or the name of a
     /// contact that is not blocked.
     pub name_clash: bool,
+    /// The request came (at least once) through a rescue copy (spec §11.2:
+    /// "Arrivée par la voie de secours").
+    #[uniffi(default = false)]
+    pub via_rescue: bool,
+    /// Messages of its rescue copies held until the request is accepted.
+    #[uniffi(default = 0)]
+    pub held_count: u32,
 }
 
 /// State of the invite I sent to a contact.
@@ -50,6 +57,38 @@ impl From<InviteState> for InviteStatus {
             InviteState::Unanswered { at } => InviteStatus::Unanswered { at },
             InviteState::Accepted { at } => InviteStatus::Accepted { at },
         }
+    }
+}
+
+/// How long "Accepted" stays under a contact's name (spec §11.1), in
+/// seconds from when I learned it.
+pub(crate) const ACCEPTED_LINE_SECS: u64 = 7 * 86_400;
+
+/// The invitation line under a contact's name in the list (spec §11.1):
+/// the invitation's state, except that `Accepted` shows for
+/// `ACCEPTED_LINE_SECS` only, then the line goes (`None`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum InviteLine {
+    /// No line.
+    None,
+    /// Sent at `at`, no answer yet.
+    Sent { at: u64 },
+    /// Sent at `at`, refused or no answer before it expired.
+    Unanswered { at: u64 },
+    /// Accepted; `at` is when I learned it, less than 7 days ago.
+    Accepted { at: u64 },
+}
+
+/// The line of an invitation in `state` at `now`.
+pub(crate) fn invite_line(state: InviteState, now: u64) -> InviteLine {
+    match state {
+        InviteState::None => InviteLine::None,
+        InviteState::Sent { at } => InviteLine::Sent { at },
+        InviteState::Unanswered { at } => InviteLine::Unanswered { at },
+        InviteState::Accepted { at } if now < at.saturating_add(ACCEPTED_LINE_SECS) => {
+            InviteLine::Accepted { at }
+        }
+        InviteState::Accepted { .. } => InviteLine::None,
     }
 }
 
@@ -94,6 +133,8 @@ fn info(r: ContactRequest, contacts: &[ContactSummary]) -> ContactRequestInfo {
         pending_messages: r.pending_messages,
         hidden: r.hidden,
         unseen: r.unseen,
+        via_rescue: r.via_rescue,
+        held_count: r.held,
     }
 }
 
@@ -247,5 +288,31 @@ mod tests {
         assert!(!name_clash("Alicia", &alice));
         // Nothing left once cleaned: clashes with nothing.
         assert!(!name_clash(" \u{202E} ", &[contact("", None)]));
+    }
+
+    /// The line under a contact's name (spec §11.1): "Accepted" shows for
+    /// 7 days after I learned it, then the line goes; the other states
+    /// stay as long as they hold.
+    #[test]
+    fn accepted_invite_line_disappears_after_7_days() {
+        let at = 1_800_000_000;
+        let accepted = InviteState::Accepted { at };
+        assert_eq!(invite_line(accepted, at), InviteLine::Accepted { at });
+        assert_eq!(
+            invite_line(accepted, at + 7 * 86_400 - 1),
+            InviteLine::Accepted { at }
+        );
+        assert_eq!(invite_line(accepted, at + 7 * 86_400), InviteLine::None);
+        assert_eq!(invite_line(accepted, at + 30 * 86_400), InviteLine::None);
+        let far = at + 365 * 86_400;
+        assert_eq!(
+            invite_line(InviteState::Sent { at }, far),
+            InviteLine::Sent { at }
+        );
+        assert_eq!(
+            invite_line(InviteState::Unanswered { at }, far),
+            InviteLine::Unanswered { at }
+        );
+        assert_eq!(invite_line(InviteState::None, far), InviteLine::None);
     }
 }

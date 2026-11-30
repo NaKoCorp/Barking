@@ -311,33 +311,40 @@ async fn hello_announces_relay_limits() {
 }
 
 #[tokio::test]
-async fn hello_v2_peer() {
-    // A protocol 2 peer (an older node or client) is served, not refused.
+async fn hello_below_v6_refused() {
+    // Protocol 6 is the oldest a relay serves; a peer that reaches it is
+    // served whatever its minimum.
     let relay = start(ConnLimits::default()).await;
     let session = Client::connect(relay.addr, relay.id).await.unwrap();
-    let (mut send, mut recv) = session.connection().open_bi().await.unwrap();
-    let hello = Request::Hello {
-        version: 2,
-        min_version: 2,
-    };
-    barking_proto::frame::write(&mut send, &hello, barking_proto::frame::MAX_REQUEST_BYTES)
-        .await
-        .unwrap();
-    send.finish().unwrap();
-    let resp: Response =
-        barking_proto::frame::read(&mut recv, barking_proto::frame::MAX_RESPONSE_BYTES)
-            .await
-            .unwrap();
-    match resp {
-        Response::Hello {
+    for (version, min_version) in [(2, 2), (5, 5), (6, 2)] {
+        let (mut send, mut recv) = session.connection().open_bi().await.unwrap();
+        let hello = Request::Hello {
             version,
             min_version,
-            ..
-        } => {
-            assert_eq!(version, barking_proto::PROTOCOL_VERSION);
-            assert_eq!(min_version, 2);
+        };
+        barking_proto::frame::write(&mut send, &hello, barking_proto::frame::MAX_REQUEST_BYTES)
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        let resp: Response =
+            barking_proto::frame::read(&mut recv, barking_proto::frame::MAX_RESPONSE_BYTES)
+                .await
+                .unwrap();
+        match (version, resp) {
+            (
+                6,
+                Response::Hello {
+                    version,
+                    min_version,
+                    ..
+                },
+            ) => {
+                assert_eq!(version, barking_proto::PROTOCOL_VERSION);
+                assert_eq!(min_version, 6);
+            }
+            (v, Response::Error(barking_proto::ErrorReason::VersionTooOld)) if v < 6 => {}
+            (_, other) => panic!("unexpected answer to Hello: {other:?}"),
         }
-        other => panic!("expected Hello, got {other:?}"),
     }
     let _ = relay.stop.send(true);
 }

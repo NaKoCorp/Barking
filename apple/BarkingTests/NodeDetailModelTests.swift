@@ -67,7 +67,7 @@ final class NodeDetailModelTests: XCTestCase {
         XCTAssertEqual(line.state, .waiting)
         XCTAssertEqual(flat(line.text), "Déclaré France · constaté Pays-Bas")
         XCTAssertEqual(flat(NodeLabels.mismatchAdvice(lang: fr)),
-                       "Les bases d'adresses ont parfois du retard. Si l'écart persiste, vous pouvez bloquer ce nœud.")
+                       "Les bases d'adresses ont parfois du retard. Si l'écart persiste, tu peux bloquer ce nœud.")
         // The table marks the country row, not the AS row.
         let rows = model.originRows
         XCTAssertEqual(rows.map(\.kind), [.asn, .country])
@@ -173,7 +173,7 @@ final class NodeDetailModelTests: XCTestCase {
         XCTAssertFalse(model.refreshing)
         let fr = try lang("fr")
         XCTAssertEqual(flat(NodeLabels.notAsked(lang: fr)),
-                       "pas encore demandé · tirez vers le bas pour interroger le nœud")
+                       "pas encore demandé · tire vers le bas pour interroger le nœud")
 
         // The explicit pull asks it.
         d.refreshedDetail = detail(report: report(), lastSeen: 1_800_000_000)
@@ -230,7 +230,7 @@ final class NodeDetailModelTests: XCTestCase {
 
         let fr = try lang("fr")
         XCTAssertEqual(String(localized: "Sync in progress, try again in a moment", bundle: fr.bundle, locale: fr.locale),
-                       "Synchronisation en cours, réessayez dans un instant")
+                       "Synchronisation en cours, réessaie dans un instant")
     }
 
     /// Only `NotFound` (and, on refresh, a block from elsewhere) says the
@@ -425,7 +425,7 @@ final class NodeDetailModelTests: XCTestCase {
         let fr = try lang("fr")
         let en = try lang("en")
         XCTAssertEqual(flat(NodeLabels.blockMessage(usableLeft: nil, lang: fr)),
-                       "Barking cesse immédiatement de lui parler. Ce qu'il garde pour vous ne sera récupéré que via les autres copies. Les réveils posés chez lui s'arrêtent.")
+                       "Barking cesse immédiatement de lui parler. Ce qu'il garde pour toi ne sera récupéré que via les autres copies. Les réveils posés chez lui s'arrêtent.")
         for n in 0...2 {
             let text = flat(NodeLabels.blockMessage(usableLeft: n, lang: fr))
             XCTAssertTrue(text.hasPrefix("Barking cesse immédiatement"), text)
@@ -457,7 +457,7 @@ final class NodeDetailModelTests: XCTestCase {
     // MARK: Explanations (§7.3)
 
     /// Every explanation has a title and at least one sentence, says
-    /// « vous » in French (Ruling K), and none of the forbidden words.
+    /// « tu » in French (Ruling R50, which replaces K), and none of the forbidden words.
     func testExplanationsInPlainWords() throws {
         let fr = try lang("fr")
         let en = try lang("en")
@@ -476,13 +476,13 @@ final class NodeDetailModelTests: XCTestCase {
                 }
             }
             for p in NodeLabels.explainText(topic, lang: fr).map(flat) {
-                for tu in [" tu ", " ton ", " ta ", " tes ", " te ", " t'"] {
-                    XCTAssertFalse(" \(p.lowercased())".contains(tu), "« tu » in \(p)")
+                for vous in [" vous ", " votre ", " vos "] {
+                    XCTAssertFalse(" \(p.lowercased())".contains(vous), "« vous » in \(p)")
                 }
             }
         }
         XCTAssertEqual(flat(NodeLabels.explainText(.latency, lang: fr).first ?? ""),
-                       "Le temps que met ce relais à répondre à votre iPhone. Plus c'est bas, plus vos messages partent vite.")
+                       "Le temps que met ce relais à répondre à ton iPhone. Plus c'est bas, plus tes messages partent vite.")
         XCTAssertEqual(NodeLabels.explainTitle(.reliability, lang: fr), "Comment Barking juge un relais")
         // "Unknown" adds why the node doesn't say.
         XCTAssertEqual(NodeLabels.explainText(.pushLink, unknownPushLink: true, lang: fr).count,

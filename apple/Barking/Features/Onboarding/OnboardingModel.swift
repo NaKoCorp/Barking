@@ -3,11 +3,54 @@ import Foundation
 import Observation
 import UIKit
 
+/// What the restore screen shows.
+enum RestoreState: Equatable {
+    case searching
+    case found(Int)
+    case noBackup
+    case unreachable
+    /// A backup was served but does not open (the restore stays pending).
+    case unreadable
+
+    enum Action: Equatable { case `continue`, addContact, later, retry, continueWithout }
+
+    /// The buttons of the state, the main one first.
+    var actions: [Action] {
+        switch self {
+        case .searching: []
+        case .found: [.continue]
+        case .noBackup: [.addContact, .later]
+        case .unreachable, .unreadable: [.retry, .continueWithout]
+        }
+    }
+}
+
+extension RestoreState {
+    /// What a restore call came to (R42, R44); nil when no restore is
+    /// pending (`NotFound`, `NotAdmin`): nothing to explain. Unreadable and
+    /// unreachable leave the restore pending in the core: retrying works.
+    @MainActor static func outcome(_ restore: () async throws -> RestoreSummary) async -> RestoreState? {
+        do {
+            switch try await restore() {
+            case .found(let contacts): return .found(Int(contacts))
+            case .noBackup: return .noBackup
+            case .unreachable: return .unreachable
+            }
+        } catch BarkingError.NotFound, BarkingError.NotAdmin {
+            return nil
+        } catch BarkingError.BackupUnreadable {
+            return .unreadable
+        } catch {
+            return .unreachable
+        }
+    }
+}
+
 /// Onboarding state (spec iOS messaging §5.1, §5.2). The phrase stays in
 /// memory only; whether it was confirmed is a plain flag (no secret).
 @MainActor @Observable
 final class OnboardingModel {
-    enum Step: Hashable { case create, phrase, confirm, recover, link }
+    enum Step: Hashable { case create, phrase, confirm, recover, link, restoreResult }
 
     static let confirmedKey = "barking.phraseConfirmed"
 
@@ -31,6 +74,11 @@ final class OnboardingModel {
     var errorText: String?
     /// The identity just created, handed to the router once the phrase is done.
     private(set) var createdCore: CoreService?
+    /// Where the restore of the contacts stands; nil outside a restore.
+    private(set) var restoreState: RestoreState?
+    /// The recovered identity, kept while the restore screen is up: the app
+    /// is not ready before the screen is done.
+    private(set) var restoredCore: CoreService?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -111,6 +159,12 @@ final class OnboardingModel {
         return left > 0 ? .missing(left) : nil
     }
 
+    /// The 24 words as one phrase, trimmed and lowercased.
+    var recoveryPhrase: String { recoveryWords.map(normalized).joined(separator: " ") }
+
+    /// Forgets the typed words (they are the phrase).
+    func clearRecoveryWords() { recoveryWords = Array(repeating: "", count: recoveryWords.count) }
+
     var canRecover: Bool {
         recoveryWords.allSatisfy { !normalized($0).isEmpty } && invalidRecoveryIndexes.isEmpty
     }
@@ -162,11 +216,79 @@ final class OnboardingModel {
         }
     }
 
+    /// What leaves the restore screen: the app becoming ready, the add sheet,
+    /// the notification prompt (now, or once the add sheet is gone).
+    struct RestoreExits {
+        var becomeReady: (CoreService) -> Void
+        var requestAddContact: () -> Void
+        var askNotifications: (CoreService) -> Void
+        var askNotificationsAfterSheet: (CoreService) -> Void
+    }
+
+    /// After a recovery: reads the backup and, unless no restore is pending,
+    /// shows the result before the app is ready (R42, R45). With nothing
+    /// pending there is nothing to say: straight to ready.
+    func recovered(_ core: CoreService, exits: RestoreExits) async {
+        guard await startRestore(core: core) else {
+            exits.becomeReady(core)
+            exits.askNotifications(core)
+            return
+        }
+    }
+
+    /// A button of the result screen. « Continuer sans » leaves the restore
+    /// pending (R41: no `abandon_restore`), so Settings can retry it later.
+    func handle(_ action: RestoreState.Action, exits: RestoreExits) async {
+        guard let core = restoredCore else { return }
+        switch action {
+        case .retry:
+            _ = await retryRestore()
+        case .addContact:
+            exits.becomeReady(core)
+            exits.requestAddContact()
+            exits.askNotificationsAfterSheet(core)
+        case .continue, .later, .continueWithout:
+            exits.becomeReady(core)
+            exits.askNotifications(core)
+        }
+    }
+
+    /// Reads the backup. The screen is pushed with the answer, or after a
+    /// short wait if the nodes are slow, so a restore with nothing pending
+    /// never flashes it. False when no restore is pending (R42).
+    func startRestore(core: CoreService) async -> Bool {
+        restoredCore = core
+        restoreState = .searching
+        busy = true
+        defer { busy = false }
+        let slow = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.path.last != .restoreResult else { return }
+            self.path.append(.restoreResult)
+        }
+        defer { slow.cancel() }
+        let shown = await runRestore(core)
+        if shown, path.last != .restoreResult { path.append(.restoreResult) }
+        return shown
+    }
+
+    /// "Try again" on the Unreachable screen: the same call, the same screen.
+    func retryRestore() async -> Bool {
+        guard let core = restoredCore else { return false }
+        restoreState = .searching
+        return await runRestore(core)
+    }
+
+    private func runRestore(_ core: CoreService) async -> Bool {
+        restoreState = await RestoreState.outcome { try await core.restoreContacts() }
+        return restoreState != nil
+    }
+
     func recover() async -> CoreService? {
         guard !busy else { return nil }
         busy = true
         defer { busy = false }
-        let phrase = recoveryWords.map(normalized).joined(separator: " ")
+        let phrase = recoveryPhrase
         let name = deviceName.trimmingCharacters(in: .whitespaces)
         do {
             let device = try await DeviceCall.run("recover") {

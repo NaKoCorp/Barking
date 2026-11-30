@@ -71,6 +71,17 @@ pub enum CoreError {
     /// seconds). Added last.
     #[error("invite sent less than 24 hours ago")]
     TooSoon { retry_at: u64 },
+    /// This device was restored from the recovery phrase and has not yet
+    /// read its contacts backup from the nodes (`Core::finish_restore`):
+    /// turning the backup on now could overwrite the good one with an
+    /// empty list. Added last.
+    #[error("contacts backup restore pending")]
+    RestorePending,
+    /// This device holds the root, sealed to its protection key, and the
+    /// app has not unlocked it (`Core::unlock_root`, after Face ID or the
+    /// device passcode). Added last.
+    #[error("root key locked")]
+    RootLocked,
 }
 
 impl From<barking_packet::PacketError> for CoreError {

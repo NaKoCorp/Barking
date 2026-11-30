@@ -4,19 +4,21 @@
 //! Behind the non-default `test-harness` feature: production builds
 //! (`scripts/repro-build.sh`, `cargo build -p barking-node`) never compile
 //! it. Everything here relaxes the spec for a single shared address: private
-//! addresses allowed, diversity limits lifted, per-address caps raised,
+//! addresses allowed, diversity limits lifted, per-address caps (slot
+//! creations and slot proof checks included) raised,
 //! cadences brought down to `TICK`, and the test-only hooks of
 //! `ServerConfig` (`test_swallow_deposits`, `test_response_delay`,
 //! `test_send_rate`, `test_purge_interval`), and a clock offset shared by
 //! the nodes of the process (`set_clock_offset`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
 
 use barking_dht::{BootstrapEntry, DiversityLimits};
 use barking_proto::client::{Client, Session};
+use barking_proto::slot::ProofParams;
 use barking_proto::{NodeId, PROTOCOL_VERSION, RecordPolicy, Request, Response};
 use ed25519_dalek::SigningKey;
 use tokio::sync::oneshot;
@@ -139,6 +141,10 @@ pub struct NodeSpec {
     /// `ServerConfig::version`: highest protocol version spoken (an older
     /// node, for the clients' fallbacks).
     pub version: u16,
+    /// `ServerConfig::slot_proof`: the network's by default, which the
+    /// clients of other crates use; `ProofParams::LIGHT` for tests that
+    /// create many slots and solve with it.
+    pub slot_proof: ProofParams,
 }
 
 impl NodeSpec {
@@ -158,6 +164,7 @@ impl NodeSpec {
             wake: WakeConfig::default(),
             wake_allow_private: false,
             version: PROTOCOL_VERSION,
+            slot_proof: ProofParams::SLOT,
         }
     }
 }
@@ -217,6 +224,24 @@ impl TestNode {
             .stats()
             .expect("node statistics read")
             .packets
+    }
+
+    /// What the node holds, read from its database: the packets (by id
+    /// and hash) and the acks (by packet id and mailbox).
+    pub fn holdings(&self) -> Holdings {
+        let store = NodeStore::open_read_only(self.dir.path().join("node.db"))
+            .expect("node database opens read-only");
+        let set = |sql: &str| -> BTreeSet<(Vec<u8>, Vec<u8>)> {
+            let mut st = store.conn().prepare(sql).expect("holdings query prepares");
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("holdings query runs")
+                .collect::<rusqlite::Result<_>>()
+                .expect("holdings rows read")
+        };
+        Holdings {
+            packets: set("SELECT id, hash FROM packets"),
+            acks: set("SELECT packet_id, mailbox FROM acks"),
+        }
     }
 
     pub fn entry(&self) -> BootstrapEntry {
@@ -283,6 +308,10 @@ fn launch(
     cfg.dht_tick = Some(TICK);
     cfg.dht_diversity = spec.limits;
     cfg.limits.max_connections_per_ipv4_24 = 1_000;
+    // Every client of the tests creates and proves its slots from 127.0.0.1.
+    cfg.slot_limits.creations_per_day = 1_000_000;
+    cfg.slot_limits.proof_checks_per_hour = 1_000_000;
+    cfg.slot_proof = spec.slot_proof;
     if spec.shared_ip {
         cfg.limits.max_connections_per_ip = 1_000;
         cfg.limits.requests_per_sec = 10_000;
@@ -411,6 +440,38 @@ pub async fn wait_packets(nodes: &[TestNode], packets: u64) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the packets were not replicated to every node"
+        );
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+/// Packets and acks a node holds (`TestNode::holdings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holdings {
+    pub packets: BTreeSet<(Vec<u8>, Vec<u8>)>,
+    pub acks: BTreeSet<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Waits until every node of `nodes` holds the same packets and acks: the
+/// deposits and acks a client left on one node have reached the others by
+/// replication, and so have the deletions those acks cause. Unlike
+/// `wait_packets` with a count taken beforehand, it does not assume the
+/// count only grows: an ack deposited in the same sync as a new packet
+/// deletes one everywhere while the new one spreads, so a snapshot of the
+/// largest count can be a transient that no node ever settles at.
+pub async fn wait_converged(nodes: &[TestNode]) {
+    let deadline = tokio::time::Instant::now() + LONG;
+    loop {
+        let held: Vec<Holdings> = nodes.iter().map(TestNode::holdings).collect();
+        if held.windows(2).all(|w| w[0] == w[1]) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the nodes never came to hold the same packets and acks: {:?}",
+            held.iter()
+                .map(|h| (h.packets.len(), h.acks.len()))
+                .collect::<Vec<_>>()
         );
         tokio::time::sleep(TICK).await;
     }

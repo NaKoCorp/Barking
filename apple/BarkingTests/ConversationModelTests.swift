@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class ConversationModelTests: XCTestCase {
     func make(_ d: FakeDevice) -> ConversationModel {
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
     }
 
@@ -537,7 +537,7 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(DeleteConfirmation.sentElsewhere.message(name: "Alice", bundle: en.bundle, locale: en.locale),
                        "Alice keeps their copy.")
         XCTAssertEqual(DeleteConfirmation.sentElsewhere.message(name: "Alice", bundle: fr.bundle, locale: fr.locale),
-                       "Alice garde sa copie.")
+                       "Alice garde sa copie")
         XCTAssertEqual(DeleteConfirmation.pending.message(name: "Alice", bundle: fr.bundle, locale: fr.locale),
                        "Il n’a pas quitté cet iPhone. Alice ne le recevra pas.")
         var a = DeliveryAnnouncements()
@@ -600,7 +600,7 @@ final class ConversationModelTests: XCTestCase {
         m = make(d)
         m.now = { now }
         await m.onAppear()
-        d.contactList = [Contact(fingerprint: "b", alias: "Bobby", displayName: "Bob", verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: "Bobby", displayName: "Bob", verified: false, inviteLine: .none)]
         await m.handle(.contacts)
         XCTAssertTrue(m.deviceChangedText?.hasPrefix("Bobby changed device · ") == true,
                       String(describing: m.deviceChangedText))
@@ -627,7 +627,7 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertFalse(m.showsUnverified, "nothing is said before the contact is read")
         await m.onAppear()
         XCTAssertTrue(m.showsUnverified)
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true, inviteLine: .none)]
         await m.handle(.contacts)
         XCTAssertFalse(m.showsUnverified)
     }
@@ -638,7 +638,7 @@ final class ConversationModelTests: XCTestCase {
         let m = make(d)
         await m.onAppear()
         XCTAssertEqual(m.trust, .notVerified)
-        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true)]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: true, inviteLine: .none)]
         await m.reload()
         XCTAssertEqual(m.trust, .verified)
     }
@@ -681,11 +681,11 @@ final class ConversationModelTests: XCTestCase {
             Message(id: 6, outgoing: false, body: "ok", at: 2, replyTo: quote),
         ])
         m.startReply(5)
-        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.name, "Vous")
+        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.name, "Toi")
         XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.excerpt, "oui")
         m.startReply(6)
         XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.name, "bob")
-        XCTAssertEqual(m.quoteLine(for: m.items[1], bundle: fr.bundle, locale: fr.locale)?.author, "Vous")
+        XCTAssertEqual(m.quoteLine(for: m.items[1], bundle: fr.bundle, locale: fr.locale)?.author, "Toi")
         XCTAssertNil(m.quoteLine(for: m.items[0]), "not a reply")
     }
 
@@ -897,7 +897,7 @@ final class ConversationModelTests: XCTestCase {
         m.language = (Bundle.strings(for: fr), fr)
         d.sendError = BarkingError.InvalidEmoji
         await m.toggle("👍", on: 5)
-        XCTAssertEqual(said, ["Réaction non enregistrée. Réessayez."])
+        XCTAssertEqual(said, ["Réaction non enregistrée. Réessaie."])
     }
 
     func testSuccessfulToggleClearsAnOldReactionNotice() async {
@@ -935,7 +935,7 @@ final class ConversationModelTests: XCTestCase {
         let one: [DeleteConfirmation] = [.receivedMessage, .sentElsewhere]
         for c in all {
             XCTAssertEqual(c.title(otherDevices: 1, bundle: en.bundle, locale: en.locale), "Delete from all your devices?")
-            XCTAssertEqual(c.title(otherDevices: 2, bundle: fr.bundle, locale: fr.locale), "Supprimer de tous vos appareils\u{202F}?")
+            XCTAssertEqual(c.title(otherDevices: 2, bundle: fr.bundle, locale: fr.locale), "Supprimer de tous tes appareils\u{202F}?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: en.bundle, locale: en.locale), "Delete from this iPhone?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: fr.bundle, locale: fr.locale), "Supprimer de cet iPhone\u{202F}?")
         }
@@ -943,7 +943,7 @@ final class ConversationModelTests: XCTestCase {
             XCTAssertEqual(c.title(otherDevices: 1, bundle: en.bundle, locale: en.locale),
                            "Delete this message from all your devices?")
             XCTAssertEqual(c.title(otherDevices: 1, bundle: fr.bundle, locale: fr.locale),
-                           "Supprimer ce message de tous vos appareils\u{202F}?")
+                           "Supprimer ce message de tous tes appareils\u{202F}?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: en.bundle, locale: en.locale),
                            "Delete this message from this iPhone?")
             XCTAssertEqual(c.title(otherDevices: 0, bundle: fr.bundle, locale: fr.locale),
@@ -970,6 +970,219 @@ final class ConversationModelTests: XCTestCase {
         let en = try bundle("en")
         XCTAssertEqual(DeleteConfirmation.sentElsewhere.message(name: "Alice", bundle: en.bundle, locale: en.locale),
                        "Alice keeps their copy.")
+    }
+
+    // MARK: The pending invitation (invitations/rescue spec §11.1)
+
+    private func pending(_ d: FakeDevice, _ line: InviteLine, missing: Bool = false) -> ConversationModel {
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false, inviteLine: line,
+                                 invitationMissing: missing)]
+        return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
+    }
+
+    private func detail(_ id: Int64, awaiting: Bool) -> MessageDelivery {
+        MessageDelivery(messageId: id, delivery: .state(.onNetwork), devices: [], relays: [],
+                        ownCopies: OwnCopies(total: 0, left: 0, waiting: 0), awaitingAcceptance: awaiting)
+    }
+
+    /// The banner shows while the core would say "awaiting acceptance": an
+    /// invitation sent or unanswered, and nothing from the contact. The
+    /// list's invitation line is the cheap gate; a receipt from the contact
+    /// (read on my latest message's delivery) closes it, and so does an
+    /// acceptance, read at the end of a sync.
+    func testPendingBannerShownOnlyWhenAwaitingAcceptance() async throws {
+        let t0: UInt64 = 1_800_000_000
+        // No invitation: no banner, no core call for it.
+        let none = FakeDevice()
+        let m0 = pending(none, .none)
+        await m0.onAppear()
+        XCTAssertFalse(m0.showsPendingInvite)
+        XCTAssertFalse(m0.awaitingAcceptance)
+
+        // Sent, no message yet: the banner says it before the first one.
+        let d = FakeDevice()
+        let m = pending(d, .sent(at: t0))
+        await m.onAppear()
+        XCTAssertTrue(m.showsPendingInvite)
+        XCTAssertTrue(m.awaitingAcceptance)
+
+        // A message of mine: its delivery says what the core derives.
+        d.messageList = ["b": [Message(id: 5, outgoing: true, body: "hi", at: t0, delivery: .state(.onNetwork))]]
+        d.messageDeliveries[5] = detail(5, awaiting: true)
+        await m.handle(.messages(contact: "b"))
+        XCTAssertTrue(m.showsPendingInvite)
+
+        // The contact acked (it has my card) but never wrote: no banner.
+        d.messageDeliveries[5] = detail(5, awaiting: false)
+        d.deliveryUpdates[5] = DeliveryUpdate(messageId: 5, delivery: .state(.received), removed: false)
+        await m.handle(.delivery(contact: "b", ids: [5]))
+        XCTAssertFalse(m.showsPendingInvite, "a receipt from the contact closes it")
+        XCTAssertFalse(m.awaitingAcceptance)
+
+        // Unanswered and nothing came: the banner again.
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false,
+                                 inviteLine: .unanswered(at: t0))]
+        d.messageDeliveries[5] = detail(5, awaiting: true)
+        await m.handle(.contacts)
+        XCTAssertTrue(m.showsPendingInvite)
+
+        // Accepted: only a sync's end says so (no message comes with it).
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: "Léa", verified: false,
+                                 inviteLine: .accepted(at: t0 + 60))]
+        await m.handle(.network)
+        XCTAssertFalse(m.showsPendingInvite, "an acceptance read at the end of a sync")
+
+        // The title and its message, in French.
+        let fr = try bundle("fr")
+        XCTAssertEqual(m.pendingInviteTitle(bundle: fr.bundle, locale: fr.locale),
+                       "Léa n’a pas encore accepté ton invitation")
+    }
+
+    /// Before the 24 h between two invitations, "Resend" is off and says
+    /// when it opens, in words; then it sends. A "too soon" from the core
+    /// keeps its own later date.
+    func testResendDisabledBefore24hWithCountdownHint() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let en = try bundle("en"), fr = try bundle("fr")
+        let d = FakeDevice()
+        let m = pending(d, .sent(at: t0))
+        var clock = Date(timeIntervalSince1970: TimeInterval(t0 + 18 * 3600))
+        m.now = { clock }
+        await m.onAppear()
+        XCTAssertFalse(m.resendAllowed)
+        XCTAssertEqual(m.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 6 h")
+        XCTAssertEqual(m.resendWait(bundle: fr.bundle, locale: fr.locale), "Renvoi possible dans 6\u{00A0}h")
+        // Under an hour left: "1 h", never "0 h".
+        clock = Date(timeIntervalSince1970: TimeInterval(t0 + 86_400 - 60))
+        XCTAssertEqual(m.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 1 h")
+        await m.resendInvite()
+        XCTAssertTrue(d.invited.isEmpty, "a disabled resend sends nothing")
+
+        // The day is over: on, and it sends.
+        clock = Date(timeIntervalSince1970: TimeInterval(t0 + 86_400))
+        XCTAssertTrue(m.resendAllowed)
+        XCTAssertNil(m.resendWait(bundle: en.bundle, locale: en.locale))
+        await m.resendInvite()
+        XCTAssertEqual(d.invited, ["b"])
+        XCTAssertFalse(m.resendAllowed, "the next one waits a day again")
+        XCTAssertEqual(m.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 24 h")
+
+        // The core refuses with its own date (sent from another device).
+        let other = FakeDevice()
+        let m2 = pending(other, .sent(at: t0))
+        m2.now = { Date(timeIntervalSince1970: TimeInterval(t0 + 86_400)) }
+        await m2.onAppear()
+        other.inviteError = .TooSoon(retryAt: t0 + 86_400 + 2 * 3600)
+        await m2.resendInvite()
+        XCTAssertEqual(m2.resendWait(bundle: en.bundle, locale: en.locale), "Resend possible in 2 h")
+        XCTAssertNil(m2.notice)
+
+        // Any other failure is said, never silent.
+        other.inviteError = .Internal(detail: "x")
+        m2.now = { Date(timeIntervalSince1970: TimeInterval(t0 + 2 * 86_400)) }
+        await m2.resendInvite()
+        XCTAssertEqual(m2.notice, .inviteFailed)
+    }
+
+    /// R37: my card no longer fits in an invitation. The notice offers "Show
+    /// my code" (as the contact page), and Resend is not offered any more:
+    /// every tap would meet the same refusal.
+    func testCardTooLargeOffersCodeNotResend() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let d = FakeDevice()
+        let m = pending(d, .sent(at: t0))
+        m.now = { Date(timeIntervalSince1970: TimeInterval(t0 + 86_400)) }
+        await m.onAppear()
+        XCTAssertTrue(m.offersResend)
+        d.inviteError = .InvalidInput(detail: "data too large")
+        await m.resendInvite()
+        XCTAssertEqual(m.notice, .inviteTooLarge)
+        XCTAssertTrue(ConversationModel.Notice.inviteTooLarge.offersMyCode)
+        XCTAssertFalse(ConversationModel.Notice.inviteFailed.offersMyCode)
+        XCTAssertFalse(m.offersResend, "Resend is not offered for a card too large")
+        XCTAssertTrue(m.showsPendingInvite, "the banner still says why messages wait")
+        d.inviteError = nil
+        await m.resendInvite()
+        XCTAssertTrue(d.invited.isEmpty, "no resend once the card is too large")
+    }
+
+    /// R39, R55: the core says my invitation to a contact I added never
+    /// went. While nothing came from the contact either (no message, no
+    /// receipt), the conversation says it and offers "Resend"; never with
+    /// an invitation recorded, nor once the contact showed it has me.
+    func testNoInvitationBannerShownOnlyWithoutInvitationOrNews() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let fr = try bundle("fr")
+        let d = FakeDevice()
+        let m = pending(d, .none, missing: true)
+        await m.onAppear()
+        XCTAssertTrue(m.showsNoInvitation)
+        XCTAssertFalse(m.showsPendingInvite)
+        XCTAssertTrue(m.offersResend)
+        XCTAssertEqual(m.noInvitationTitle(bundle: fr.bundle, locale: fr.locale), "Léa n’a pas reçu ton invitation")
+
+        // My message still on the network: nothing from the contact yet.
+        d.messageList = ["b": [Message(id: 5, outgoing: true, body: "hi", at: t0, delivery: .state(.onNetwork))]]
+        await m.handle(.messages(contact: "b"))
+        XCTAssertTrue(m.showsNoInvitation)
+
+        // A receipt: the contact has my card.
+        d.messageList = ["b": [Message(id: 5, outgoing: true, body: "hi", at: t0, delivery: .state(.received))]]
+        await m.handle(.messages(contact: "b"))
+        XCTAssertFalse(m.showsNoInvitation, "a receipt shows the contact has me")
+
+        // A message from the contact.
+        d.messageList = ["b": [Message(id: 6, outgoing: false, body: "yo", at: t0, delivery: nil)]]
+        await m.handle(.messages(contact: "b"))
+        XCTAssertFalse(m.showsNoInvitation, "a message shows the contact has me")
+
+        // An invitation recorded (here accepted): never this banner.
+        let accepted = FakeDevice()
+        let m2 = pending(accepted, .accepted(at: t0))
+        await m2.onAppear()
+        XCTAssertFalse(m2.showsNoInvitation)
+        XCTAssertFalse(m2.showsPendingInvite)
+    }
+
+    /// R55: no line and nothing from the contact, but the core says no
+    /// invitation of mine was needed (I accepted theirs, or an established
+    /// contact whose line went after 7 days): never the banner.
+    func testNoInvitationBannerNeverWhenTheCoreSaysNoneWasNeeded() async {
+        let d = FakeDevice()
+        let m = pending(d, .none)
+        await m.onAppear()
+        XCTAssertFalse(m.showsNoInvitation)
+        XCTAssertFalse(m.showsPendingInvite)
+    }
+
+    /// R39: "Resend" from the no-invitation banner sends the invitation;
+    /// once the core records it, the awaiting banner takes over.
+    func testResendFromNoInvitationSwitchesToAwaitingBanner() async throws {
+        let t0: UInt64 = 1_800_000_000
+        let d = FakeDevice()
+        let m = pending(d, .none, missing: true)
+        m.now = { Date(timeIntervalSince1970: TimeInterval(t0)) }
+        await m.onAppear()
+        XCTAssertTrue(m.showsNoInvitation)
+        d.onInvite = { fp in
+            d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Léa", verified: false,
+                                     inviteLine: .sent(at: t0))]
+        }
+        await m.resendInvite()
+        XCTAssertEqual(d.invited, ["b"])
+        XCTAssertFalse(m.showsNoInvitation)
+        XCTAssertTrue(m.showsPendingInvite)
+        XCTAssertFalse(m.resendAllowed, "the next one waits a day")
+
+        // A failure is said, and the banner stays with its Resend.
+        let failing = FakeDevice()
+        let m2 = pending(failing, .none, missing: true)
+        await m2.onAppear()
+        failing.inviteError = .Internal(detail: "x")
+        await m2.resendInvite()
+        XCTAssertEqual(m2.notice, .inviteFailed)
+        XCTAssertTrue(m2.showsNoInvitation)
+        XCTAssertTrue(m2.offersResend)
     }
 
     private func bundle(_ code: String) throws -> (bundle: Bundle, locale: Locale) {

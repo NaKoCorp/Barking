@@ -394,3 +394,30 @@ fn blocked_contact_is_not_a_blocked_fingerprint() {
     assert_eq!(s.bob.blocked_contacts().unwrap().len(), 1);
     assert!(s.bob.blocked_fingerprints().unwrap().is_empty());
 }
+
+/// R55: the contact list says when my invitation to a contact I added is
+/// still to go; never for a contact whose invitation I accepted.
+#[test]
+fn invitation_missing_only_for_a_contact_i_added_without_invitation() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = device(&da, 1, "Alice");
+    let bob = device(&db, 2, "Bob");
+    let fb = alice
+        .add_contact_bytes(bob.contact_card_bytes().unwrap(), None)
+        .unwrap();
+    let missing = |d: &Device, fp: &str| {
+        d.contacts()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.fingerprint == fp)
+            .unwrap()
+            .invitation_missing
+    };
+    assert!(missing(&alice, &fb));
+    alice.invite(fb.clone()).unwrap();
+    assert!(!missing(&alice, &fb));
+    deliver((&da, 1), (&db, 2));
+    let fa = alice.fingerprint().unwrap();
+    bob.accept_request(fa.clone(), None).unwrap();
+    assert!(!missing(&bob, &fa));
+}

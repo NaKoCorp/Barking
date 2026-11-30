@@ -63,6 +63,8 @@ final class LinkModel {
             let url = FileManager.default.temporaryDirectory.appending(path: Self.fileName(for: name))
             try package.write(to: url, options: .completeFileProtection)
             state = .share(url)
+        } catch BarkingError.RootLocked {
+            // Face ID for the identity cancelled: the confirmation stays, nothing shown.
         } catch { fail(error) }
     }
 

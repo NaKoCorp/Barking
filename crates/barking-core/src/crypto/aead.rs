@@ -39,6 +39,21 @@ pub fn xseal(key: &[u8; 32], ad: &[u8], pt: &[u8], rng: &mut impl CryptoRng) -> 
     out
 }
 
+/// As [`xseal`], with a nonce the caller chose: prefixed the same way, and
+/// opened by [`xopen`]. The caller guarantees that one (key, nonce) pair
+/// never seals two different plaintexts (for example a nonce derived from
+/// the associated data and the plaintext).
+pub fn xseal_with_nonce(key: &[u8; 32], nonce: &[u8; XNONCE_LEN], ad: &[u8], pt: &[u8]) -> Vec<u8> {
+    let cipher = XChaCha20Poly1305::new(&(*key).into());
+    let body = cipher
+        .encrypt(&(*nonce).into(), Payload { msg: pt, aad: ad })
+        .expect("message size within the AEAD limits");
+    let mut out = Vec::with_capacity(XNONCE_LEN + body.len());
+    out.extend_from_slice(nonce);
+    out.extend_from_slice(&body);
+    out
+}
+
 /// Inverse of [`xseal`]: reads the prefixed nonce, then decrypts.
 pub fn xopen(key: &[u8; 32], ad: &[u8], ct: &[u8]) -> Result<Vec<u8>> {
     let (nonce, body) = ct.split_at_checked(XNONCE_LEN).ok_or(CoreError::Crypto)?;

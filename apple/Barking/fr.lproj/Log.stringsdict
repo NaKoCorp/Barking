@@ -13,9 +13,9 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld message d’historique copié depuis votre autre appareil. Il n’est passé par aucun nœud.</string>
+			<string>%lld message d’historique copié depuis ton autre appareil. Il n’est passé par aucun nœud.</string>
 			<key>other</key>
-			<string>%lld messages d’historique copiés depuis votre autre appareil. Ils ne sont passés par aucun nœud.</string>
+			<string>%lld messages d’historique copiés depuis ton autre appareil. Ils ne sont passés par aucun nœud.</string>
 		</dict>
 	</dict>
 </dict>

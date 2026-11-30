@@ -89,6 +89,10 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         BarkingAppGroup: $(BARKING_APP_GROUP)
         BarkingKeychainGroup: $(BARKING_KEYCHAIN_GROUP)
+        # The root's protection key (security review M4): the app's own
+        # keychain group (its application identifier), which the extension
+        # does not share.
+        BarkingRootKeychainGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
         # Wake-up relay (empty: push off); set in Local.xcconfig.
         BarkingRelayHost: $(BARKING_RELAY_HOST)
         BarkingRelayPort: $(BARKING_RELAY_PORT)
@@ -104,7 +108,7 @@ targets:
         BGTaskSchedulerPermittedIdentifiers: [com.nakocorp.barking.refresh]
         UIAppFonts: [FiraCode-Regular.ttf, FiraCode-Medium.ttf, FiraCode-SemiBold.ttf]
         NSCameraUsageDescription: Scan a contact's or a relay's Barking code.
-        NSFaceIDUsageDescription: Confirm it is you before exporting your recovery phrase.
+        NSFaceIDUsageDescription: Confirm it’s you before a sensitive action
         LSSupportsOpeningDocumentsInPlace: false
         # Export compliance: end-to-end encryption (PQXDH, Double Ratchet) and
         # SQLCipher are not exempt. App Store Connect then asks its questions per

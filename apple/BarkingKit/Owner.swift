@@ -15,6 +15,9 @@ public enum Owner {
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             return (error as? LAError)?.code == .passcodeNotSet
         }
-        return (try? await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        let ok = (try? await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
+        // The root key read right after opens with this check (one prompt).
+        if ok { AuthContexts.remember(ctx) }
+        return ok
     }
 }

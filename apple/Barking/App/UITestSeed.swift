@@ -43,11 +43,14 @@ enum UITestSeed {
     }
 
     /// A confirmed identity named Alice, with Sam in the contacts if a card
-    /// is given; returns the device and Sam's fingerprint.
+    /// is given, added as the app adds by default: with an invitation sent
+    /// (otherwise his conversation says no invitation reached him); returns
+    /// the device and Sam's fingerprint.
     private static func ready(card: String?) throws -> (device: Device, sam: String?) {
         let created = try DeviceFactory.createNew(deviceName: "iPhone")
         try created.device.setDisplayName(name: "Alice")
         let sam = try card.map { try created.device.addContact(card: $0, alias: "Sam") }
+        if let sam { try created.device.invite(contact: sam) }
         UserDefaults.standard.set(true, forKey: OnboardingModel.confirmedKey)
         return (created.device, sam)
     }

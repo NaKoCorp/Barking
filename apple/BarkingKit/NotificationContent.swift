@@ -3,6 +3,10 @@ import UserNotifications
 
 /// What the extension shows (spec iOS foundations §5.3).
 public enum NotificationContent {
+    /// The `userInfo` key of an invitation's requester fingerprint: a tap
+    /// opens its request page (invitations/rescue spec §11.2).
+    public static let fingerprintKey = "fp"
+
     /// Fills `content` from the quick sync; returns `shown`, `original` (the
     /// push stays as it came, "New message") or `suppressed` (the wake had
     /// nothing visible: title, body and thread are cleared, and the extension
@@ -16,7 +20,8 @@ public enum NotificationContent {
     /// message", and a reaction to one says so without its emoji (spec
     /// deletion/ephemeral §5.4). A wake with no message or reaction but
     /// contact requests to notify shows the invitation ("INVITE_*"); a message
-    /// in the same wake wins. `bundle`: the strings (tests pass French);
+    /// in the same wake wins. A single invitation shown with its name carries the
+    /// requester's fingerprint (`fingerprintKey`). `bundle`: the strings (tests pass French);
     /// `locale`: the quotation marks around a declared name (nil: the
     /// language of `bundle`, so quotes and text agree).
     public static func apply(_ summary: SyncSummary?, to content: UNMutableNotificationContent,
@@ -29,10 +34,17 @@ public enum NotificationContent {
         guard count > 0 else {
             let requests = summary.newRequests
             if !requests.isEmpty {
+                let hidden = locked || preview == .generic
                 content.title = ""
-                content.body = invitationBody(requests, hidden: locked || preview == .generic,
+                content.body = invitationBody(requests, hidden: hidden,
                                               bundle: bundle, locale: locale ?? DeclaredName.textLocale(bundle))
                 content.threadIdentifier = ""
+                // One requester, named: the tap opens its page. Like the
+                // thread, the fingerprint designates the person, so never
+                // while the name must not show.
+                if !hidden, requests.count == 1, let r = requests.first {
+                    content.userInfo[fingerprintKey] = r.contact
+                }
                 return "shown"
             }
             guard summary.nothingToShow else { return "original" }

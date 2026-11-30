@@ -215,6 +215,11 @@ pub(super) fn on_remove_me(
     rng: &mut impl CryptoRng,
 ) -> Result<bool> {
     let Some((root, prekeys)) = admin else {
+        // The administrator with its root sealed and not unlocked yet
+        // (security review M4): the request waits for `unlock_root`.
+        if super::root_lock::holds_seed(q)? {
+            defer_removal(q, sender)?;
+        }
         return Ok(false);
     };
     let plan = match plan(q, device, prekeys.bundle(device, false), root, sender, now) {
@@ -233,6 +238,22 @@ pub(super) fn on_remove_me(
         },
     )?;
     Ok(true)
+}
+
+/// Most `RemoveMe` requests kept for a locked administrator.
+const MAX_DEFERRED_REMOVALS: usize = 16;
+/// The senders of `RemoveMe` received while my root was locked.
+pub(super) const META_DEFERRED_REMOVALS: &str = "deferred_removals";
+
+fn defer_removal(q: &impl Queries, sender: DeviceId) -> Result<()> {
+    let mut list = q
+        .get_meta::<Vec<DeviceId>>(META_DEFERRED_REMOVALS)?
+        .unwrap_or_default();
+    if !list.contains(&sender) && list.len() < MAX_DEFERRED_REMOVALS {
+        list.push(sender);
+        q.put_meta(META_DEFERRED_REMOVALS, &list)?;
+    }
+    Ok(())
 }
 
 /// Seals `RemoveMe` for `target` (my other devices, or the new holder of
@@ -291,6 +312,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<Packet>> {
         self.ensure_active()?;
+        self.admin_root()?;
         let Core {
             store,
             device: me,
@@ -316,7 +338,7 @@ impl Core {
     /// `transfer_and_leave`), and without any reachable device (`NoSession`).
     pub fn leave(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<Vec<Packet>> {
         self.ensure_active()?;
-        if self.root.is_some() {
+        if self.holds_root() {
             return Err(CoreError::IsAdmin);
         }
         let Core { store, device, .. } = self;

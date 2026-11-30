@@ -9,7 +9,7 @@ final class EphemeralPickerTests: XCTestCase {
     private let en = (bundle: Bundle.strings(for: Locale(identifier: "en")), locale: Locale(identifier: "en"))
 
     private func make(_ d: FakeDevice, name: String = "Bob") -> ConversationModel {
-        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: name, verified: false)]
+        d.contactList = [Contact(fingerprint: "b", alias: nil, displayName: name, verified: false, inviteLine: .none)]
         return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
     }
 
@@ -101,7 +101,7 @@ final class EphemeralPickerTests: XCTestCase {
         XCTAssertNil(m.ephemeralBanner(bundle: fr.bundle, locale: fr.locale), "no delay, no banner")
         m.ttl = 300
         XCTAssertEqual(m.ephemeralBanner(bundle: fr.bundle, locale: fr.locale),
-                       "S’efface 5\u{00A0}min après l’envoi chez vous, 5\u{00A0}min après lecture chez Alice. Alice peut faire une capture d’écran.")
+                       "S’efface 5\u{00A0}min après l’envoi chez toi, 5\u{00A0}min après lecture chez Alice. Alice peut faire une capture d’écran.")
         m.ttl = 7200
         XCTAssertEqual(m.ephemeralBanner(bundle: en.bundle, locale: en.locale),
                        "Disappears 2 hours after sending for you, 2 hours after reading for Alice. Alice can take a screenshot.")

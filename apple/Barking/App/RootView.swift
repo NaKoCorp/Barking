@@ -5,6 +5,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppRouter.self) private var router
     @Environment(LockController.self) private var lock
+    @Environment(RootController.self) private var root
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -13,7 +14,11 @@ struct RootView: View {
             .onChange(of: phase) { _, now in lock.phaseChanged(to: now) }
             .task(id: phase) { if phase == .active { await lock.keepOpen() } }
             // The cover is a window above everything, sheets and alerts included.
-            .onAppear { router.lock = lock; LockWindow.shared.install(lock: lock, router: router) }
+            .onAppear {
+                router.lock = lock
+                root.lock = lock
+                LockWindow.shared.install(lock: lock, router: router)
+            }
     }
 
     @ViewBuilder private var content: some View {
@@ -42,7 +47,15 @@ struct MainTabView: View {
     /// The photos and emoji I gave my contacts, for every screen.
     @State private var avatars: AvatarStore
     @Environment(AppRouter.self) private var router
+    @Environment(LockController.self) private var lock
+    @Environment(RootController.self) private var root
     @Environment(\.scenePhase) private var phase
+
+    /// In front and not under the lock cover: the root may be opened.
+    private struct RootTrigger: Hashable {
+        let phase: ScenePhase
+        let covered: Bool
+    }
 
     init(core: CoreService) {
         self.core = core
@@ -62,6 +75,8 @@ struct MainTabView: View {
         }
         // A tapped notification opens a conversation, which lives under Chats.
         .onChange(of: router.pendingOpen, initial: true) { _, target in if target != nil { tab = .chats } }
+        // A tapped invitation opens its page, under Chats too.
+        .onChange(of: router.pendingRequest, initial: true) { _, fp in if fp != nil { tab = .chats } }
         // A shared link: a card is added from Chats, a relay from Network.
         .onChange(of: router.pendingCardLink, initial: true) { _, link in if link != nil { tab = .chats } }
         .onChange(of: router.pendingRelayLink, initial: true) { _, link in if link != nil { tab = .network } }
@@ -84,6 +99,16 @@ struct MainTabView: View {
                 default: break
                 }
             }
+        }
+        // The root (security review M4): its key is created if there is none,
+        // and the root opened in front once the lock cover is gone (the
+        // lock's Face ID serves both); forgotten as the app leaves.
+        .task { await root.attach(core) }
+        .task(id: RootTrigger(phase: phase, covered: lock.locked)) {
+            if phase == .active, !lock.locked { await root.activated(core) }
+        }
+        .onChange(of: phase) { _, now in
+            if now == .background { Task { await root.backgrounded(core) } }
         }
         // The core goes (a reset, a removed device): its syncs go with it.
         .onDisappear {

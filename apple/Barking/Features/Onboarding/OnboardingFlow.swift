@@ -23,9 +23,11 @@ struct OnboardingFlow: View {
                     case .confirm:
                         PhraseConfirmView(model: model) { finish() }
                     case .recover:
-                        RecoverView(model: model) { core in ready(core) }
+                        RecoverView(model: model) { core in recovered(core) }
                     case .link:
                         LinkFromExistingView()
+                    case .restoreResult:
+                        RestoreResultView(state: model.restoreState ?? .searching) { restoreAction($0) }
                     }
                 }
         }
@@ -37,10 +39,33 @@ struct OnboardingFlow: View {
         if let core = model.createdCore { ready(core) }
     }
 
+    /// The ways out of the restore screen, with the app's real effects.
+    private var exits: OnboardingModel.RestoreExits {
+        .init(becomeReady: { core in
+                  PhraseMemory.shared.phrase = model.phrase
+                  router.becomeReady(core: core)
+              },
+              requestAddContact: { router.requestAddContact() },
+              askNotifications: { core in Task { await Self.askForNotifications(core: core) } },
+              askNotificationsAfterSheet: { core in
+                  // The alert would land over the add sheet: it waits for it.
+                  router.deferUntilAddSheetCloses { Task { await Self.askForNotifications(core: core) } }
+              })
+    }
+
+    private func recovered(_ core: CoreService) {
+        let exits = exits
+        Task { await model.recovered(core, exits: exits) }
+    }
+
+    private func restoreAction(_ action: RestoreState.Action) {
+        let exits = exits
+        Task { await model.handle(action, exits: exits) }
+    }
+
     private func ready(_ core: CoreService) {
-        PhraseMemory.shared.phrase = model.phrase
-        router.becomeReady(core: core)
-        Task { await Self.askForNotifications(core: core) }
+        exits.becomeReady(core)
+        exits.askNotifications(core)
     }
 
     /// Asks iOS for the notification permission, then applies the push guard
