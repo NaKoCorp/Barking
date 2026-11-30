@@ -486,8 +486,10 @@ fn cover_after_write(core: &mut Core, seq: u64, now: u64) {
 /// at most once every `COVER_EVERY_SECS` (plus up to `COVER_JITTER_SECS`),
 /// so that such a read is no longer a signal. The next date is saved
 /// before the read: a read that fails waits for it too. The read also
-/// checks that the nodes serve my last write (`CoverCheck`); a mismatch is
-/// only logged (no address, no slot).
+/// checks that the nodes serve my last write (`CoverCheck`): when fewer
+/// nodes hold it than took it, the backup is due again
+/// (`Core::backup_copies_missing`); a mismatch is also logged (no
+/// address, no slot).
 pub async fn cover_read<D>(core: &mut Core, dialer: &D, opts: SlotOptions) -> Option<CoverCheck>
 where
     D: Dialer + Slotter + Sync,
@@ -528,8 +530,19 @@ where
     );
     let answers = read_answers(core, dialer, owner, &opts).await;
     let check = cover_check(&answers, cover.seq);
+    // Fewer holders than nodes took the write (a copy evicted, a node that
+    // lost it), or none: the backup is written again, so that the nodes
+    // hold it before the next refresh.
+    let missing = match check {
+        CoverCheck::Mismatch => true,
+        CoverCheck::Verified(holders) => holders < status.nodes.len(),
+        CoverCheck::Unreachable | CoverCheck::Unchecked => false,
+    };
     if check == CoverCheck::Mismatch {
         tracing::warn!("contacts backup: the nodes do not serve its last write");
+    }
+    if missing && let Err(e) = core.backup_copies_missing(now) {
+        tracing::warn!("contacts backup: rewrite not scheduled: {e}");
     }
     Some(check)
 }

@@ -16954,3 +16954,18 @@ fn lost_protection_key_is_replaced_with_the_phrase() {
     );
     a.unlock_root(&[5; 32], NOW, &mut rng).unwrap();
 }
+
+/// A read that finds my last write missing from some nodes makes the backup
+/// due again, after the keyed delay; never while it is off.
+#[test]
+fn missing_copies_make_the_backup_due_again() {
+    let mut w = backup_world();
+    w.a.backup_copies_missing(NOW).unwrap();
+    assert_eq!(w.a.backup_due(NOW + CHANGE_DUE).unwrap(), None);
+    w.a.enable_backup(NOW, &mut w.rng).unwrap();
+    write_backup(&mut w.a, NOW, &mut w.rng);
+    let at = NOW + 10;
+    assert_eq!(w.a.backup_due(at + CHANGE_DUE).unwrap(), None);
+    w.a.backup_copies_missing(at).unwrap();
+    assert!(w.a.backup_due(at + CHANGE_DUE).unwrap().is_some());
+}

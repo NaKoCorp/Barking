@@ -1247,6 +1247,22 @@ impl Core {
         })
     }
 
+    /// A read of my slot found my last write missing from some of the nodes
+    /// that took it (a young copy evicted by a node under a flood, a node
+    /// that lost it): the backup is due again, after the usual keyed delay
+    /// (`change_due_at`), so that the nodes hold it again before the next
+    /// refresh. Nothing on a device whose root is not unlocked, with the
+    /// backup off or a restore pending.
+    pub fn backup_copies_missing(&mut self, now: u64) -> Result<()> {
+        if self.backup_keys()?.is_none()
+            || restore_pending(&self.store)?
+            || !read_state(&self.store)?.enabled
+        {
+            return Ok(());
+        }
+        self.store.transaction(|tx| mark_dirty(tx, now))
+    }
+
     /// State of the backup, for the interface. On a device without the
     /// root, as the admin last told it.
     pub fn backup_status(&self) -> Result<BackupStatus> {
