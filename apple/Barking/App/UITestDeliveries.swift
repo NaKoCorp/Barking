@@ -42,9 +42,10 @@ import Foundation
 ///   unblocking and removing change the lists; the guard-rail always says
 ///   2 usable nodes would be left.
 ///
-/// - `-BarkingUITestSlowSync`: every sync takes six seconds, then reports
-///   the network unreachable (the launch sync is still running when a test
-///   opens the Network tab).
+/// - `-BarkingUITestSlowSync [secs]`: every sync takes six seconds (or the
+///   given number), holding the core's lock, then reports the network
+///   unreachable (the launch sync is still running when a test opens the
+///   Network tab).
 ///
 /// - `-BarkingUITestRequests`: three contact requests, kept in memory:
 ///   “Alice” in the list (invited 2 h ago, 2 messages waiting), “Bob”,
@@ -177,8 +178,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                                                    verdict: .noRecord)),
     ]
     private var fakeRemoved: Set<String> = []
-    /// `-BarkingUITestSlowSync`.
-    private let slowSync: Bool
+    /// `-BarkingUITestSlowSync`: how long each sync takes, nil for the core's.
+    private let slowSync: TimeInterval?
+    /// The core's lock under the slow sync: held for its whole run.
+    private let coreGate = NSLock()
     /// `-BarkingUITestRequests`: the faked requests, nil without the flag.
     private var fakeRequests: [ContactRequestInfo]?
     /// The requests accepted so far, as contacts.
@@ -214,7 +217,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
 
     init(device: any DeviceHandle, seed: Seed?, rescued: Bool = false, fakeReceived: Bool,
          reactionState: DeliveryState? = nil,
-         ephemeral: Bool = false, nodes: Bool = false, slowSync: Bool = false, requests: Bool = false,
+         ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false) {
         self.device = device
@@ -265,7 +268,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         let ephemeral = arguments.contains("-BarkingUITestEphemeral")
         let nodes = arguments.contains("-BarkingUITestNodes")
-        let slowSync = arguments.contains("-BarkingUITestSlowSync")
+        let slowSync = arguments.firstIndex(of: "-BarkingUITestSlowSync").map { i -> TimeInterval in
+            i + 1 < arguments.count ? TimeInterval(arguments[i + 1]) ?? slowSyncSecs : slowSyncSecs
+        }
         let requests = arguments.contains("-BarkingUITestRequests")
         let deviceChanged = arguments.contains("-BarkingUITestDeviceChanged")
         let inviteFailure = arguments.firstIndex(of: "-BarkingUITestInvite").flatMap { i -> BarkingError? in
@@ -296,7 +301,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let gifResults = arguments.contains("-BarkingUITestGifResults")
         let fakeGifs = arguments.contains("-BarkingUITestFakeGifs")
         let gifUsage = arguments.contains("-BarkingUITestGifUsage")
-        guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync || requests
+        guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
             || gifResults || fakeGifs || gifUsage else {
             return device
@@ -686,8 +691,16 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func removeContact(contact: String) throws { try device.removeContact(contact: contact) }
     func setDraft(contact: String, text: String) throws { try device.setDraft(contact: contact, text: text) }
     func draft(contact: String) throws -> String? { try device.draft(contact: contact) }
-    func markVerified(contact: String) throws { try device.markVerified(contact: contact) }
-    func unmarkVerified(contact: String) throws { try device.unmarkVerified(contact: contact) }
+    /// Writes wait for the core's lock while the slow sync holds it, as in
+    /// barking-ffi (`with_core`).
+    func markVerified(contact: String) throws {
+        if slowSync != nil { coreGate.lock(); coreGate.unlock() }
+        try device.markVerified(contact: contact)
+    }
+    func unmarkVerified(contact: String) throws {
+        if slowSync != nil { coreGate.lock(); coreGate.unlock() }
+        try device.unmarkVerified(contact: contact)
+    }
     func blockContact(contact: String) throws { try device.blockContact(contact: contact) }
     func unblockContact(contact: String) throws {
         let faked = lock.withLock { () -> Bool in
@@ -716,8 +729,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     }
     func contactDevices(contact: String) throws -> [MyDeviceInfo] { try device.contactDevices(contact: contact) }
     func sync(deadlineMs: UInt64) throws -> SyncSummary {
-        if slowSync {
-            Thread.sleep(forTimeInterval: Self.slowSyncSecs)
+        if let slowSync {
+            coreGate.lock()
+            defer { coreGate.unlock() }
+            Thread.sleep(forTimeInterval: slowSync)
             return Self.offline
         }
         return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
