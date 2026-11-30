@@ -12810,13 +12810,7 @@ fn pump(from: &mut Core, to: &mut Core, now: u64, rng: &mut StdRng) -> Vec<Recei
 
 /// The rescue certificate `c` hands to its contacts (`None`: no root here).
 fn own_cert(c: &Core) -> Option<crate::identity::RescueCert> {
-    let seed = c.store.get_meta::<[u8; 32]>(META_ROOT).unwrap()?;
-    let root = RootIdentity::from_seed(&Zeroizing::new(seed));
-    Some(
-        crate::identity::RescueKeys::from_seed(&seed)
-            .unwrap()
-            .cert(&root),
-    )
+    rescue::own_cert(&c.store).unwrap()
 }
 
 /// Number of rows, over every column of every table of `c`'s database,
@@ -13050,8 +13044,8 @@ fn contact_snapshot_carries_contact_rescue_certs() {
 #[test]
 fn linked_device_never_holds_rescue_keys() {
     let (_d, a, t, _c, opened, _rng) = linked_with_contact_cert_opened();
-    assert!(rescue::own_rescue(&a.store).unwrap().is_some());
-    assert!(rescue::own_rescue(&t.store).unwrap().is_none());
+    assert!(a.rescue.is_some());
+    assert!(t.rescue.is_none());
     let seed = a.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().unwrap();
     let keys = crate::identity::RescueKeys::from_seed(&seed).unwrap();
     let needles = [
@@ -13127,14 +13121,14 @@ fn new_admin_derives_rescue_keys_after_transfer() {
     let (_d, mut a, mut t, mut rng) = linked();
     let t_id = this_device(&t);
     let before = own_cert(&a).unwrap();
-    assert!(rescue::own_rescue(&t.store).unwrap().is_none());
+    assert!(t.rescue.is_none());
     a.transfer_admin(t_id, NOW, &mut rng).unwrap();
     pump(&mut a, &mut t, NOW, &mut rng);
     pump(&mut t, &mut a, NOW, &mut rng);
     // Same root, same derived keys: T hands out the certificate A did.
     assert_eq!(own_cert(&t), Some(before.clone()));
-    assert!(rescue::own_rescue(&t.store).unwrap().is_some());
-    assert!(rescue::own_rescue(&a.store).unwrap().is_none());
+    assert!(t.rescue.is_some());
+    assert!(a.rescue.is_none());
     // The keys kept in memory follow the root: T now watches the rescue
     // mailbox, A no longer does; neither proves it owns it (R52).
     let rescue = *before.device();
@@ -16824,4 +16818,111 @@ fn invite_outcome_none_needed_after_their_invitation() {
         p.a.invite_outcome(&p.b.fingerprint()).unwrap(),
         InviteOutcome::NoneNeeded
     );
+}
+
+// --- Security review M4: the root seed sealed behind the user's presence.
+
+const PROTECT: [u8; 32] = [0x42; 32];
+
+#[test]
+fn protected_root_is_sealed_and_locked_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(5);
+    let path = dir.path().join("db");
+    let (mut a, _) = Core::create(&path, &[3; 32], "a", NOW, &mut rng).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unprotected);
+    let seed = a.root.as_ref().unwrap().to_seed();
+    a.protect_root(&PROTECT).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
+    assert!(a.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().is_none());
+    assert_eq!(db_rows_containing(&a, &*seed), 0);
+    a.enable_backup(NOW, &mut rng).unwrap();
+    let cert = own_cert(&a).unwrap();
+    drop(a);
+    let mut a = Core::open(&path, &[3; 32], NOW).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Locked);
+    assert!(a.holds_root());
+    assert!(a.backup_status().unwrap().is_admin);
+    // Automatic paths skip; the ones the user starts say `RootLocked`.
+    assert_eq!(a.backup_due(NOW).unwrap(), None);
+    assert!(a.watched_rescue_mailboxes(NOW).is_empty());
+    assert!(matches!(
+        a.erase_backup(NOW, &mut rng),
+        Err(CoreError::RootLocked)
+    ));
+    assert_eq!(a.leave(NOW, &mut rng), Err(CoreError::IsAdmin));
+    // My certificate is public: still handed out.
+    assert_eq!(own_cert(&a), Some(cert));
+    // A wrong key is refused, mine unlocks.
+    assert_eq!(
+        a.unlock_root(&[1; 32], NOW, &mut rng),
+        Err(CoreError::Crypto)
+    );
+    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
+    assert!(!a.watched_rescue_mailboxes(NOW).is_empty());
+    assert!(a.backup_due(NOW).unwrap().is_some());
+    a.lock_root().unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Locked);
+    assert_eq!(a.backup_due(NOW).unwrap(), None);
+}
+
+/// A locked admin goes through a whole tick (receive, rescue copies,
+/// announcements, backup) without an error and never watches its rescue
+/// mailbox.
+#[test]
+fn locked_admin_runs_a_tick_without_errors() {
+    let mut p = pair();
+    p.a.protect_root(&PROTECT).unwrap();
+    p.a.lock_root().unwrap();
+    let bob = p.b.fingerprint();
+    let alice = p.a.fingerprint();
+    for packet in p.b.send_text(&alice, "hi", NOW + 10, &mut p.rng).unwrap() {
+        p.a.receive(&packet.encode(), "t", NOW + 10, &mut p.rng)
+            .unwrap();
+    }
+    p.a.send_text(&bob, "back", NOW + 20, &mut p.rng).unwrap();
+    let later = NOW + 3 * 86_400;
+    p.a.send_rescues(later, &mut p.rng).unwrap();
+    p.a.announce_rescue_keys(later, &mut p.rng).unwrap();
+    assert_eq!(p.a.backup_due(later).unwrap(), None);
+    p.a.send_restore_invites(later, &mut p.rng).unwrap();
+    assert!(p.a.watched_rescue_mailboxes(later).is_empty());
+    assert_eq!(p.a.root_state().unwrap(), RootState::Locked);
+}
+
+/// A seed handed over by an admin transfer to a protected device is sealed
+/// at once, never in clear, and usable once unlocked.
+#[test]
+fn transferred_root_is_sealed_on_a_protected_device() {
+    let (_d, mut a, mut t, mut rng) = linked();
+    t.protect_root(&[9; 32]).unwrap();
+    assert_eq!(t.root_state().unwrap(), RootState::None);
+    let t_id = this_device(&t);
+    a.transfer_admin(t_id, NOW, &mut rng).unwrap();
+    pump(&mut a, &mut t, NOW, &mut rng);
+    pump(&mut t, &mut a, NOW, &mut rng);
+    assert!(t.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().is_none());
+    assert_eq!(t.root_state().unwrap(), RootState::Locked);
+    assert!(t.holds_root());
+    t.unlock_root(&[9; 32], NOW, &mut rng).unwrap();
+    assert_eq!(t.root_state().unwrap(), RootState::Unlocked);
+    assert_eq!(a.root_state().unwrap(), RootState::None);
+}
+
+/// `RemoveMe` received while the admin's root is locked is not lost: it is
+/// carried out at the next unlock.
+#[test]
+fn remove_me_waits_for_the_unlock() {
+    let (_d, mut a, mut t, b, _v1, mut rng) = alice_tablet_bob();
+    for p in a.send_text(&b.fingerprint(), "hi", NOW, &mut rng).unwrap() {
+        t.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    }
+    a.protect_root(&PROTECT).unwrap();
+    a.lock_root().unwrap();
+    let packets = t.leave(NOW, &mut rng).unwrap();
+    a.receive(&packets[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(a.my_devices().len(), 2);
+    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
+    assert_eq!(a.my_devices().len(), 1);
 }

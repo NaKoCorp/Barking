@@ -1,7 +1,7 @@
 //! Rescue certificates between contacts (spec §7.2).
 //!
 //! The rescue keys are derived from the root seed (`RescueKeys::from_seed`),
-//! so only the device that holds `META_ROOT` has them: never stored, never
+//! so only the device that holds the root seed has them: never stored, never
 //! sent to a linked device. What goes to a contact is the public certificate
 //! (`RescueCert`: the rescue bundle, attested by the root), as a
 //! `RescueKey` content. A contact verifies it against the root of the card
@@ -37,7 +37,6 @@
 
 use rand_core::CryptoRng;
 use rusqlite::params;
-use zeroize::Zeroizing;
 
 use super::log_limit::LogLimiter;
 use super::receive::{
@@ -45,7 +44,7 @@ use super::receive::{
     trial_open,
 };
 use super::send::{SealTime, Target, seal_for};
-use super::{Core, META_ROOT, ReceiveOutcome, contacts, delivery, load_card, log, requests, sync};
+use super::{Core, ReceiveOutcome, contacts, delivery, load_card, log, requests, sync};
 use crate::contact::ContactCard;
 use crate::content::{
     ExtContent, MAX_REPLAYED, MAX_RESCUED, MAX_UNANSWERED_RESCUES, RescuedBody, RescuedMessage,
@@ -87,25 +86,36 @@ pub(super) const META_RESCUE_ANNOUNCED: &str = "rescue_keys_announced";
 /// to this contact (`Vec<PacketId>`).
 const META_RESCUE_SENT: &str = "rescue_key_sent/";
 
-/// The root seed, on the device that holds it.
-fn root_seed(q: &impl Queries) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    Ok(q.get_meta::<[u8; 32]>(META_ROOT)?.map(Zeroizing::new))
+/// My rescue certificate, cached (it is public) while the root is
+/// unlocked, so that a device whose root is sealed (security review M4)
+/// still hands it to a new contact.
+pub(super) const META_RESCUE_CERT: &str = "rescue_cert";
+
+/// Caches the certificate of `rescue`, attested by `root`, when both are
+/// at hand; forgets it when this device no longer holds the root.
+pub(super) fn cache_cert(
+    q: &impl Queries,
+    root: Option<&RootIdentity>,
+    rescue: Option<&RescueKeys>,
+) -> Result<()> {
+    if let (Some(root), Some(rescue)) = (root, rescue) {
+        let cert = rescue.cert(root);
+        if q.get_meta::<RescueCert>(META_RESCUE_CERT)?.as_ref() != Some(&cert) {
+            q.put_meta(META_RESCUE_CERT, &cert)?;
+        }
+    } else if !super::root_lock::holds_seed(q)? {
+        q.delete_meta(META_RESCUE_CERT)?;
+    }
+    Ok(())
 }
 
-/// The rescue keys derived from the root seed, `None` on a device without
-/// the root (a linked device, or one that handed the root over).
-pub(super) fn own_rescue(q: &impl Queries) -> Result<Option<RescueKeys>> {
-    root_seed(q)?
-        .map(|seed| RescueKeys::from_seed(&seed))
-        .transpose()
-}
-
-/// My certificate, `None` without the root.
-fn own_cert(q: &impl Queries) -> Result<Option<RescueCert>> {
-    let (Some(keys), Some(seed)) = (own_rescue(q)?, root_seed(q)?) else {
+/// My certificate, `None` on a device that does not hold the root (or
+/// whose root was never unlocked since this version).
+pub(super) fn own_cert(q: &impl Queries) -> Result<Option<RescueCert>> {
+    if !super::root_lock::holds_seed(q)? {
         return Ok(None);
-    };
-    Ok(Some(keys.cert(&RootIdentity::from_seed(&seed))))
+    }
+    q.get_meta::<RescueCert>(META_RESCUE_CERT)
 }
 
 fn sent_key(to: Fingerprint) -> String {

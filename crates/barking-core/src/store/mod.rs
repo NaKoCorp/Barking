@@ -820,6 +820,15 @@ impl Store {
         Self::keyed(conn)
     }
 
+    /// Flushes and empties the write-ahead log, if the database uses one,
+    /// so that a page overwritten since (`secure_delete`) leaves no copy
+    /// there. Nothing to do in the default rollback journal mode.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(map_err)
+    }
+
     /// Opened by `open_read`: every write fails.
     pub fn is_read_only(&self) -> bool {
         self.conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(false)

@@ -13,7 +13,7 @@
 use rand_core::CryptoRng;
 
 use super::send::SealTime;
-use super::{Core, META_ROOT, admin, log, sync};
+use super::{Core, admin, log, sync};
 use crate::contact::ContactCard;
 use crate::envelope::Body;
 use crate::identity::{DeviceKeys, DeviceList, DevicePublic};
@@ -77,7 +77,8 @@ pub(super) fn enter(
         rng,
     )?;
     q.put_meta(META_REMOVED, &(&card.devices, now))?;
-    q.delete_meta(META_ROOT)?;
+    super::root_lock::delete_seed(q)?;
+    q.delete_meta(super::rescue::META_RESCUE_CERT)?;
     admin::forget(q)?;
     log(
         q,

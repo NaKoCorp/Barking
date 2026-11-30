@@ -477,6 +477,17 @@ fn capped(nodes: Vec<String>) -> Vec<String> {
 /// changed (security review, seq-as-timestamp residual).
 pub const SEQ_CLOCK_STEP_SECS: u64 = 1 << 16;
 
+/// A restore that read no backup (`NoBackup`, `abandon_restore`) starts its
+/// seq half a step above the rounded clock: the lost device may have
+/// written a few seqs above it in the same step, which the nodes would
+/// hold against a new write (`StaleSeq`).
+fn seq_after_lost_device(q: &impl Queries, now: u64) -> Result<()> {
+    raise_seq(
+        q,
+        (now - now % SEQ_CLOCK_STEP_SECS).saturating_add(SEQ_CLOCK_STEP_SECS / 2),
+    )
+}
+
 /// The seq of the next write or deletion: `max(last + 1, now rounded down
 /// to SEQ_CLOCK_STEP_SECS)`.
 fn next_seq(q: &impl Queries, now: u64) -> Result<u64> {
@@ -1142,7 +1153,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
         if self.backup_keys()?.is_none() {
-            return Err(CoreError::NotAdmin);
+            return Err(self.no_root());
         }
         if nodes.is_empty() {
             return self.record_backup_failed(BackupError::Unreachable, now);
@@ -1191,7 +1202,7 @@ impl Core {
     /// Without the root: `NotAdmin`.
     pub fn record_backup_failed(&mut self, error: BackupError, now: u64) -> Result<()> {
         if self.backup_keys()?.is_none() {
-            return Err(CoreError::NotAdmin);
+            return Err(self.no_root());
         }
         self.store.transaction(|tx| {
             let seq = next_seq(tx, now)?;
@@ -1210,7 +1221,7 @@ impl Core {
     /// `RestorePending`.
     pub fn enable_backup(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<()> {
         if self.backup_keys()?.is_none() {
-            return Err(CoreError::NotAdmin);
+            return Err(self.no_root());
         }
         if restore_pending(&self.store)? {
             return Err(CoreError::RestorePending);
@@ -1242,7 +1253,7 @@ impl Core {
         let s = read_state(&self.store)?;
         Ok(BackupStatus {
             enabled: s.enabled,
-            is_admin: self.root.is_some(),
+            is_admin: self.holds_root(),
             restore_pending: restore_pending(&self.store)?,
             last_written: s.last_written,
             nodes: s.nodes,
@@ -1262,7 +1273,7 @@ impl Core {
     /// `erase_backup`, whose nodes add up). Without the root: `NotAdmin`.
     pub fn record_erase(&mut self, acked: Vec<String>) -> Result<EraseProgress> {
         if self.backup_keys()?.is_none() {
-            return Err(CoreError::NotAdmin);
+            return Err(self.no_root());
         }
         self.store.transaction(|tx| {
             let mut pending = tx.get_meta::<PendingErase>(META_ERASE)?.unwrap_or_default();
@@ -1303,7 +1314,7 @@ impl Core {
     /// backup not read yet: `RestorePending` (ruling R24), since a deletion
     /// now would go above the backup the restore is still to read.
     pub fn erase_backup(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<SlotDelete> {
-        let keys = self.backup_keys()?.ok_or(CoreError::NotAdmin)?;
+        let keys = self.backup_keys()?.ok_or_else(|| self.no_root())?;
         if restore_pending(&self.store)? {
             return Err(CoreError::RestorePending);
         }
@@ -1367,9 +1378,12 @@ impl Core {
             RestoreLookup::Found(candidates) => self.restore_from_backup(candidates, now, rng),
             RestoreLookup::NoBackup => {
                 if self.backup_keys()?.is_none() {
-                    return Err(CoreError::NotAdmin);
+                    return Err(self.no_root());
                 }
-                self.store.delete_meta(META_RESTORE_PENDING)?;
+                self.store.transaction(|tx| {
+                    seq_after_lost_device(tx, now)?;
+                    tx.delete_meta(META_RESTORE_PENDING).map(drop)
+                })?;
                 Ok(RestoreOutcome::default())
             }
         }
@@ -1378,14 +1392,16 @@ impl Core {
     /// The user goes on without the backup (ruling R25): the restore guard
     /// goes, nothing is restored, and the backup stays off until turned on
     /// (which then writes over what the nodes held). For a backup that
-    /// could not be read or reached. Without the root: `NotAdmin`. `now`
-    /// and `rng` are unused today: the guard is local.
-    pub fn abandon_restore(&mut self, _now: u64, _rng: &mut impl CryptoRng) -> Result<()> {
+    /// could not be read or reached. Without the root: `NotAdmin`. Its seq
+    /// starts above what the lost device may have written (`rng` unused).
+    pub fn abandon_restore(&mut self, now: u64, _rng: &mut impl CryptoRng) -> Result<()> {
         if self.backup_keys()?.is_none() {
-            return Err(CoreError::NotAdmin);
+            return Err(self.no_root());
         }
-        self.store.delete_meta(META_RESTORE_PENDING)?;
-        Ok(())
+        self.store.transaction(|tx| {
+            seq_after_lost_device(tx, now)?;
+            tx.delete_meta(META_RESTORE_PENDING).map(drop)
+        })
     }
 
     /// Restores the backup from the nodes' candidates: the highest seq that
@@ -1411,7 +1427,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<RestoreOutcome> {
         self.ensure_active()?;
-        let keys = self.backup_keys()?.ok_or(CoreError::NotAdmin)?;
+        let keys = self.backup_keys()?.ok_or_else(|| self.no_root())?;
         candidates.sort_by_key(|c| core::cmp::Reverse(c.seq));
         let (opened, backup) = candidates
             .iter()

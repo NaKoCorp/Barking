@@ -30,6 +30,7 @@ mod remove;
 mod removed;
 mod requests;
 mod rescue;
+mod root_lock;
 mod route;
 mod send;
 mod sync;
@@ -347,6 +348,21 @@ pub struct IntroOwnerSignature {
     pub signature: [u8; 64],
 }
 
+/// Where the root of this device stands (security review M4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootState {
+    /// This device does not hold the root (a linked device).
+    None,
+    /// Held in clear: no protection key yet (`Core::protect_root`), or a
+    /// phone without passcode.
+    Unprotected,
+    /// Sealed to the protection key, not unlocked: the app asks for Face ID
+    /// (or the passcode) and calls `Core::unlock_root`.
+    Locked,
+    /// Sealed, and unlocked until `Core::lock_root`.
+    Unlocked,
+}
+
 /// Messaging core for one device.
 pub struct Core {
     store: Store,
@@ -459,7 +475,7 @@ impl Core {
         let devices = DeviceList::sign(&root, now.max(1), vec![cert])?;
         let linked_bundles: Vec<PrekeyBundle> = Vec::new();
         store.transaction(|tx| {
-            tx.put_meta(META_ROOT, &*root.to_seed())?;
+            root_lock::store_seed(tx, &root.to_seed())?;
             let dev = Zeroizing::new(device.to_bytes().to_vec());
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &device_name)?;
@@ -495,6 +511,7 @@ impl Core {
         pending: bool,
     ) -> Result<Core> {
         let rescue = rescue_keys_of(root.as_ref())?;
+        rescue::cache_cert(&store, root.as_ref(), rescue.as_ref())?;
         Ok(Core {
             store,
             root,
@@ -553,9 +570,8 @@ impl Core {
         }
         dev_bytes.copy_from_slice(&dev);
         let device = DeviceKeys::from_bytes(&dev_bytes);
-        let root = store
-            .get_meta::<[u8; 32]>(META_ROOT)?
-            .map(|seed| RootIdentity::from_seed(&Zeroizing::new(seed)));
+        // A sealed seed stays sealed until `unlock_root`.
+        let root = root_lock::clear_seed(&store)?.map(|seed| RootIdentity::from_seed(&seed));
         let prekeys = store
             .get_meta::<PrekeySecrets>(META_PREKEYS)?
             .ok_or_else(|| CoreError::Store("key packets missing".into()))?;
@@ -619,8 +635,8 @@ impl Core {
                     name: c.name.clone(),
                     issued_at: c.issued_at,
                     this_device,
-                    admin: (this_device && self.root.is_some())
-                        || (self.root.is_none() && holder == Some(id)),
+                    admin: (this_device && self.holds_root())
+                        || (!self.holds_root() && holder == Some(id)),
                 }
             })
             .collect()
@@ -642,7 +658,7 @@ impl Core {
     /// under `display_name`, with this device's key packet, those of my
     /// linked devices and my node hints. Writes nothing.
     pub(super) fn sign_card(&self, display_name: &str) -> Result<ContactCard> {
-        let root = self.root.as_ref().ok_or(CoreError::NotAdmin)?;
+        let root = self.admin_root()?;
         let mut bundles = vec![self.prekeys.bundle(&self.device, false)];
         bundles.extend(
             self.linked_bundles
@@ -883,6 +899,107 @@ impl Core {
     /// holds the root only; `None` elsewhere.
     fn rescue_device(&self) -> Option<DevicePublic> {
         self.rescue.as_ref().map(|keys| keys.device.public())
+    }
+
+    /// Whether this device holds the root, unlocked or not.
+    pub fn holds_root(&self) -> bool {
+        self.root.is_some() || root_lock::holds_seed(&self.store).unwrap_or(false)
+    }
+
+    /// The root, for an operation that needs it: `RootLocked` while it is
+    /// sealed and not unlocked, `NotAdmin` on a device that does not hold it.
+    pub(super) fn admin_root(&self) -> Result<&RootIdentity> {
+        match &self.root {
+            Some(root) => Ok(root),
+            None if root_lock::holds_seed(&self.store)? => Err(CoreError::RootLocked),
+            None => Err(CoreError::NotAdmin),
+        }
+    }
+
+    /// The error of an operation that needs the root, without it.
+    pub(super) fn no_root(&self) -> CoreError {
+        match root_lock::holds_seed(&self.store) {
+            Ok(true) => CoreError::RootLocked,
+            _ => CoreError::NotAdmin,
+        }
+    }
+
+    /// Where the root of this device stands (security review M4).
+    pub fn root_state(&self) -> Result<RootState> {
+        Ok(if !root_lock::holds_seed(&self.store)? {
+            RootState::None
+        } else if !root_lock::is_sealed(&self.store)? {
+            RootState::Unprotected
+        } else if self.root.is_some() {
+            RootState::Unlocked
+        } else {
+            RootState::Locked
+        })
+    }
+
+    /// Whether this device has a protection key (`protect_root`).
+    pub fn root_protected(&self) -> Result<bool> {
+        root_lock::is_protected(&self.store)
+    }
+
+    /// Sets this device's protection key `k` (32 random bytes the platform
+    /// keeps behind the user's presence) and seals the root seed held in
+    /// clear, if any; a seed received later is sealed to it at once. To be
+    /// called on every device, admin or not, as soon as the platform has the
+    /// key. The root stays usable until `lock_root`. A device already
+    /// protected: `Crypto` unless `k` opens its sealed seed (a key replaced
+    /// by the platform). The freed pages are overwritten (`secure_delete`)
+    /// and the write-ahead log truncated, so the clear seed is gone from disk.
+    pub fn protect_root(&mut self, k: &[u8; 32]) -> Result<()> {
+        self.store.transaction(|tx| root_lock::protect(tx, k))?;
+        self.store.checkpoint_truncate()
+    }
+
+    /// Opens the sealed root with the protection key `k`, read by the app
+    /// after Face ID or the device passcode: the root and the rescue and
+    /// backup keys are usable until `lock_root`. The removal requests
+    /// received meanwhile are carried out. `Crypto` if `k` is not this
+    /// device's key; `NotAdmin` on a device that does not hold the root.
+    pub fn unlock_root(&mut self, k: &[u8; 32], now: u64, rng: &mut impl CryptoRng) -> Result<()> {
+        let seed = root_lock::open_seed(&self.store, k)?.ok_or(CoreError::NotAdmin)?;
+        let root = RootIdentity::from_seed(&seed);
+        if self.devices.root != root.public() {
+            return Err(CoreError::Crypto);
+        }
+        self.rescue = rescue_keys_of(Some(&root))?;
+        self.root = Some(root);
+        let Core {
+            store,
+            root,
+            rescue,
+            device,
+            prekeys,
+            ..
+        } = self;
+        store.transaction(|tx| {
+            rescue::cache_cert(tx, root.as_ref(), rescue.as_ref())?;
+            let waiting = tx
+                .get_meta::<Vec<DeviceId>>(remove::META_DEFERRED_REMOVALS)?
+                .unwrap_or_default();
+            tx.delete_meta(remove::META_DEFERRED_REMOVALS)?;
+            let admin = root.as_ref().map(|r| (r, &*prekeys));
+            for sender in waiting {
+                remove::on_remove_me(tx, device, admin, sender, None, now, rng)?;
+            }
+            Ok(())
+        })?;
+        self.reload_own_devices()
+    }
+
+    /// Forgets the unlocked root (the app going to the background): what
+    /// needs it waits for the next `unlock_root`. A root held in clear (no
+    /// protection key) stays.
+    pub fn lock_root(&mut self) -> Result<()> {
+        if root_lock::is_sealed(&self.store)? {
+            self.root = None;
+            self.rescue = None;
+        }
+        Ok(())
     }
 
     /// My rescue device's introduction mailboxes over the poll window

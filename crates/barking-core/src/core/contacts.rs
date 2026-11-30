@@ -676,7 +676,10 @@ pub(super) fn apply_card_update(
         q.delete_sessions_for_device(c.fp, *id)?;
     }
     q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified)?;
-    backup::mark_dirty(q, now)?;
+    // Not a backup change: a contact free to send card updates could
+    // otherwise trigger my backup writes at will and match their timing to
+    // my slot. The new card goes with the next write (one of my own
+    // changes, or the refresh within `BACKUP_REFRESH_SECS`).
     send::resend_unreceived(q, device, c.fp, &verified.added, now, rng)?;
     let removed = u32::try_from(c.revoked.len()).unwrap_or(u32::MAX);
     Ok((verified.added, removed))

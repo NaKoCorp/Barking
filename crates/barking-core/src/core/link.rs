@@ -475,7 +475,7 @@ impl Core {
     /// replaces the previous offer. Admin only.
     pub fn link_offer(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<LinkOffer> {
         self.ensure_active()?;
-        let root = self.root.as_ref().ok_or(CoreError::NotAdmin)?.public();
+        let root = self.admin_root()?.public();
         super::admin::ensure_none_pending(&self.store, now)?;
         let mut stored = StoredOffer {
             secret: [0u8; 32],
@@ -570,6 +570,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<LinkOutcome> {
         self.ensure_active()?;
+        self.admin_root()?;
         let root = self.root.as_ref().ok_or(CoreError::NotAdmin)?;
         super::admin::ensure_none_pending(&self.store, now)?;
         let root_pub = root.public();

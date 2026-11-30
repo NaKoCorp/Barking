@@ -77,6 +77,11 @@ pub enum CoreError {
     /// empty list. Added last.
     #[error("contacts backup restore pending")]
     RestorePending,
+    /// This device holds the root, sealed to its protection key, and the
+    /// app has not unlocked it (`Core::unlock_root`, after Face ID or the
+    /// device passcode). Added last.
+    #[error("root key locked")]
+    RootLocked,
 }
 
 impl From<barking_packet::PacketError> for CoreError {
