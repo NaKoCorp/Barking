@@ -7,11 +7,34 @@
 //!
 //! Durable slots (protocol 6) live in `slots` (the complete `seq` served for
 //! each slot, or a deletion tombstone with `parts = 0`) and `slot_parts`
-//! (the parts of that `seq`, and of at most one newer pending `seq`). Their
-//! byte total and slot count are kept in `meta('slot_bytes')` and
+//! (the parts of that `seq`, and of at most one newer pending `seq`). Only
+//! pending parts carry a `received_at`; a complete `seq`'s parts have it
+//! `NULL`.
+//!
+//! Every slot held has a row in `slot_meta` (`SlotState`), written with its
+//! first accepted part, or alone for a creation refused as too large (a
+//! reservation, so that the slot can grow): when this node first held it,
+//! the newest epoch whose slot proof it checked, and the bucket it may hold
+//! and since when. The row goes with the slot: with its last data once it
+//! is `SLOT_RETENTION_SECS` old, with its tombstone, with an eviction, or
+//! with the owner's deletion of a slot that has no row in `slots`.
+//!
+//! **Young and established slots** (security review E1). A slot is young
+//! for `SLOT_YOUNG_SECS` after this node first held it, then established.
+//! Young slots may take `SlotLimits::young_percent` of `max_slots` and of
+//! `max_slot_bytes_total`. A write that would go beyond a cap or that share
+//! evicts young slots drawn uniformly at random first (`slot_room`), never
+//! an established slot nor a tombstone, and never the slot written; when
+//! no young slot is left to evict, it is refused (`NodeFull`). A flooder
+//! thus draws lots with honest newcomers and evicts its own slots, and only
+//! the slots that outlive the draws for a week become established.
+//!
+//! The byte total and the slot count are kept in `meta('slot_bytes')` and
 //! `meta('slot_count')`, apart from `stored_bytes`, in the same savepoints as
-//! the writes (rebuilt once, on open, if missing). Only pending parts carry
-//! a `received_at`; a complete `seq`'s parts have it `NULL`.
+//! the writes, evictions included. `slot_count` counts the slots held other
+//! than tombstones (a tombstone takes no room: a deletion cannot turn a young
+//! slot into one that is never evicted). On open, `slot_bytes` is rebuilt if
+//! missing and `slot_count` recounted.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,8 +42,13 @@ use std::time::Duration;
 use barking_packet::{ACK_GRACE_SECS, MailboxId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+use barking_proto::slot::{SLOT_BUCKETS, bucket_index};
+
 use crate::limits::SlotLimits;
 use crate::{Error, Result};
+
+/// Index of the largest of `SLOT_BUCKETS`, the bucket of a legacy slot.
+const LAST_BUCKET: usize = SLOT_BUCKETS.len() - 1;
 
 pub const SCHEMA_VERSION: i64 = 5;
 /// Previous schema, migrated at startup by `NodeStore::open`.
@@ -35,6 +63,14 @@ pub const SLOT_RETENTION_SECS: u64 = 90 * 86_400;
 pub const SLOT_PENDING_SECS: u64 = 3_600;
 /// Largest slot `seq` a node stores (an SQLite integer); larger is `Malformed`.
 pub const MAX_SLOT_SEQ: u64 = i64::MAX as u64;
+/// Most a slot `seq` (a Unix time) may lead the node's clock: the core's
+/// 30-day lead (`MAX_SEQ_LEAD_SECS`) plus two days. Beyond, a writer could
+/// prove one epoch far ahead and refresh under it for good.
+pub const SLOT_SEQ_MAX_LEAD_SECS: u64 = 32 * 86_400;
+/// How long a slot stays young after this node first held it.
+pub const SLOT_YOUNG_SECS: u64 = 7 * 86_400;
+/// A slot may grow by one bucket (`SLOT_BUCKETS`) per this long.
+pub const SLOT_GROWTH_SECS: u64 = 86_400;
 /// Oldest slot write a node takes, as the age of its `seq` (a Unix time,
 /// possibly rounded down by the client): `SLOT_RETENTION_SECS` plus two
 /// days. An older one is `StaleSeq`, so that signed parts kept by anyone
@@ -77,6 +113,48 @@ pub enum SlotReadRow {
     /// The slot's tombstone: the deletion's seq and the owner's signature
     /// of it.
     Deleted(u64, [u8; 64]),
+}
+
+/// What a node keeps of a slot beside its data (`slot_meta`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotState {
+    /// When this node first held the slot.
+    pub created_at: u64,
+    /// The newest epoch whose slot proof this node checked for the slot
+    /// (`slot::proof_epoch`).
+    pub proven_epoch: u64,
+    /// Index in `SLOT_BUCKETS` of the largest bucket a complete seq of the
+    /// slot took, at `grown_at` (a seq grows the slot when it completes).
+    pub bucket: u8,
+    pub grown_at: u64,
+    /// The slot is a deletion tombstone.
+    pub tombstone: bool,
+}
+
+impl SlotState {
+    /// Within `SLOT_YOUNG_SECS` of `created_at`.
+    pub fn young(&self, now: u64) -> bool {
+        now < self.created_at.saturating_add(SLOT_YOUNG_SECS)
+    }
+
+    /// Index of the largest bucket the slot may hold at `now`: its bucket,
+    /// one more per `SLOT_GROWTH_SECS` since it grew to it.
+    pub fn allowed_bucket(&self, now: u64) -> usize {
+        let days = now.saturating_sub(self.grown_at) / SLOT_GROWTH_SECS;
+        usize::from(self.bucket)
+            .saturating_add(usize::try_from(days).unwrap_or(usize::MAX))
+            .min(SLOT_BUCKETS.len() - 1)
+    }
+}
+
+/// What a slot write changes beside its data (`put_slot_part`,
+/// `reserve_slot`), in the same savepoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlotUpkeep {
+    /// Young slots evicted first (`slot_room`).
+    pub evict: Vec<[u8; 32]>,
+    /// The epoch whose slot proof this write carried, checked.
+    pub proven_epoch: Option<u64>,
 }
 
 /// Effect of `NodeStore::put_slot_part`.
@@ -141,6 +219,10 @@ CREATE TABLE IF NOT EXISTS slot_parts(
     slot BLOB, seq INTEGER, part INTEGER, data BLOB, received_at INTEGER, sig BLOB,
     PRIMARY KEY(slot, seq, part));
 CREATE INDEX IF NOT EXISTS slot_parts_received ON slot_parts(received_at);
+CREATE TABLE IF NOT EXISTS slot_meta(
+    slot BLOB PRIMARY KEY, created_at INTEGER NOT NULL, proven_epoch INTEGER NOT NULL,
+    bucket INTEGER NOT NULL, grown_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS slot_meta_created ON slot_meta(created_at);
 ";
 
 impl NodeStore {
@@ -218,7 +300,9 @@ impl NodeStore {
         conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
         conn.set_prepared_statement_cache_capacity(crate::rules::STATEMENT_CACHE);
         // Creation or migration, in a single transaction. A schema 5
-        // database written before slots gains their tables here. The subscriptions
+        // database written before slots gains their tables here, and one
+        // written before `slot_meta` an established row for each slot it
+        // holds, free to grow (legacy slots); `slot_count` is recounted. The subscriptions
         // of a migrated database stay unproved (`owned = 0`); `SCHEMA` does
         // not touch existing tables. The `owned` column is the last one of
         // `subscriptions`, as in a fresh database.
@@ -232,7 +316,11 @@ impl NodeStore {
              INSERT OR IGNORE INTO meta(k,v) VALUES('schema_version', {SCHEMA_VERSION}), ('stored_bytes', 0);
              INSERT OR IGNORE INTO meta(k,v) VALUES
                  ('slot_bytes', (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts)),
-                 ('slot_count', (SELECT COUNT(*) FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts)));
+                 ('slot_count', 0);
+             INSERT OR IGNORE INTO slot_meta(slot,created_at,proven_epoch,bucket,grown_at)
+                 SELECT slot, 0, 0, {LAST_BUCKET}, 0 FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts);
+             UPDATE meta SET v=(SELECT COUNT(*) FROM slot_meta m WHERE NOT EXISTS
+                 (SELECT 1 FROM slots s WHERE s.slot=m.slot AND s.parts=0)) WHERE k='slot_count';
              UPDATE meta SET v={SCHEMA_VERSION} WHERE k='schema_version';
              COMMIT;"
         ))?;
@@ -363,7 +451,8 @@ impl NodeStore {
         meta_value(&self.conn, "slot_bytes")
     }
 
-    /// Slots held, complete, pending or deleted (`meta`, no scan).
+    /// Slots held other than tombstones: complete, pending or reserved
+    /// (`meta`, no scan).
     pub fn slot_count(&self) -> Result<u64> {
         meta_value(&self.conn, "slot_count")
     }
@@ -374,30 +463,95 @@ impl NodeStore {
         stored_slot_seq(&self.conn, slot)
     }
 
-    /// True if `slot` has a row (complete or tombstone) or a part: a write
-    /// to it is an update, not a creation.
+    /// True if `slot` is held (it has a `slot_meta` row): a write to it is
+    /// an update, not a creation.
     pub fn slot_held(&self, slot: &[u8; 32]) -> Result<bool> {
         slot_held(&self.conn, slot)
     }
 
-    /// True if writing `len` bytes as part `part` of `seq` of `slot` stays
-    /// within `limits`. A slot held may always write a `seq` no larger
-    /// than its older seqs, whatever the total: its refresh cannot be
-    /// blocked by others' pending parts. Beyond that, the byte total once
-    /// `seq` replaces the older seqs (a part sent again counts its new size
-    /// only) must fit and, for a slot not held yet, the number of slots.
-    /// While a refresh is pending, its old and new seqs are both held: the
-    /// disk use may reach about twice `max_slot_bytes_total`, for
-    /// `SLOT_PENDING_SECS` without a new part. Reads the `meta` counters
-    /// and indexed rows only.
-    pub fn slot_has_room(
+    /// What this node keeps of `slot` beside its data; `None` if it does
+    /// not hold it.
+    pub fn slot_state(&self, slot: &[u8; 32]) -> Result<Option<SlotState>> {
+        let row: Option<(i64, i64, i64, i64, bool)> = self
+            .conn
+            .prepare_cached(
+                "SELECT m.created_at, m.proven_epoch, m.bucket, m.grown_at, \
+                 EXISTS(SELECT 1 FROM slots s WHERE s.slot=m.slot AND s.parts=0) \
+                 FROM slot_meta m WHERE m.slot=?1",
+            )?
+            .query_row(params![&slot[..]], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()?;
+        Ok(
+            row.map(|(created, epoch, bucket, grown, tombstone)| SlotState {
+                created_at: u64::try_from(created).unwrap_or(0),
+                proven_epoch: u64::try_from(epoch).unwrap_or(0),
+                bucket: u8::try_from(bucket).unwrap_or(0),
+                grown_at: u64::try_from(grown).unwrap_or(0),
+                tombstone,
+            }),
+        )
+    }
+
+    /// Bytes held of `seq` of `slot`, part `part` left out.
+    pub fn slot_seq_bytes(&self, slot: &[u8; 32], seq: u64, part: u16) -> Result<u64> {
+        let n: i64 = self
+            .conn
+            .prepare_cached(
+                "SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts \
+                 WHERE slot=?1 AND seq=?2 AND part!=?3",
+            )?
+            .query_row(params![&slot[..], sql(seq), part], |r| r.get(0))?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// Young slots other than tombstones at `now` and their bytes, through
+    /// the index on `created_at` (at most the young share of the caps).
+    pub fn young_slots(&self, now: u64) -> Result<(u64, u64)> {
+        let (n, bytes): (i64, i64) = self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*), COALESCE(SUM((SELECT COALESCE(SUM(length(p.data)), 0) \
+                 FROM slot_parts p WHERE p.slot=m.slot)), 0) FROM slot_meta m \
+                 WHERE m.created_at > ?1 \
+                 AND NOT EXISTS(SELECT 1 FROM slots s WHERE s.slot=m.slot AND s.parts=0)",
+            )?
+            .query_row(params![young_cut(now)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok((
+            u64::try_from(n).unwrap_or(0),
+            u64::try_from(bytes).unwrap_or(0),
+        ))
+    }
+
+    /// Room for writing `len` bytes as part `part` of `seq` of `slot`
+    /// (`state`: the slot's, `None` for a creation) within `limits`: the
+    /// young slots to evict first (often none), or `None` if no eviction
+    /// makes room (`NodeFull`). Reads the `meta` counters, the young slots
+    /// and indexed rows; writes nothing.
+    ///
+    /// A slot held may always write a `seq` no larger than its older
+    /// seqs, whatever the totals: its refresh cannot be blocked by others'
+    /// pending parts. Beyond that, the byte total once `seq` replaces the
+    /// older seqs (a part sent again counts its new size only) must fit,
+    /// and the slot count for a creation or a write over a tombstone. A
+    /// young slot (a creation is one) must also fit the young share. Each
+    /// eviction, of a young slot other than tombstones and than `slot`
+    /// drawn uniformly at random, frees its bytes and its place. While a
+    /// refresh is pending, its old and new seqs are both held: the disk use
+    /// may reach about twice `max_slot_bytes_total`, for
+    /// `SLOT_PENDING_SECS` without a new part.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_room(
         &self,
         slot: &[u8; 32],
         seq: u64,
         part: u16,
         len: usize,
+        state: Option<&SlotState>,
         limits: &SlotLimits,
-    ) -> Result<bool> {
+        now: u64,
+    ) -> Result<Option<Vec<[u8; 32]>>> {
         let (replaced, older, this_seq): (i64, i64, i64) = self
             .conn
             .prepare_cached(
@@ -415,17 +569,70 @@ impl NodeStore {
         // other slots hold (their pending parts included).
         let new = i64::try_from(len).unwrap_or(i64::MAX);
         if older > 0 && this_seq.saturating_sub(replaced).saturating_add(new) <= older {
-            return Ok(true);
+            return Ok(Some(Vec::new()));
         }
         let freed = u64::try_from(replaced.saturating_add(older)).unwrap_or(0);
-        let bytes = self
-            .slot_bytes()?
-            .saturating_sub(freed)
-            .saturating_add(len as u64);
-        if bytes > limits.max_slot_bytes_total {
-            return Ok(false);
+        let len = len as u64;
+        let adds = u64::from(state.is_none_or(|st| st.tombstone));
+        let young = state.is_none_or(|st| st.young(now) && !st.tombstone);
+        let mut count = self.slot_count()?.saturating_add(adds);
+        let mut bytes = self.slot_bytes()?.saturating_sub(freed).saturating_add(len);
+        let (mut young_count, mut young_bytes) = if young {
+            let (n, b) = self.young_slots(now)?;
+            (
+                n.saturating_add(adds),
+                b.saturating_sub(freed).saturating_add(len),
+            )
+        } else {
+            (0, 0)
+        };
+        let over = |count: u64, bytes: u64, young_count: u64, young_bytes: u64| {
+            count > limits.max_slots
+                || bytes > limits.max_slot_bytes_total
+                || young_count > limits.young_max_slots()
+                || young_bytes > limits.young_max_bytes()
+        };
+        let mut evict = Vec::new();
+        if !over(count, bytes, young_count, young_bytes) {
+            return Ok(Some(evict));
         }
-        Ok(slot_held(&self.conn, slot)? || self.slot_count()? < limits.max_slots)
+        let mut st = self.conn.prepare_cached(
+            "SELECT m.slot, (SELECT COALESCE(SUM(length(p.data)), 0) FROM slot_parts p \
+             WHERE p.slot=m.slot) FROM slot_meta m \
+             WHERE m.created_at > ?1 AND m.slot != ?2 \
+             AND NOT EXISTS(SELECT 1 FROM slots s WHERE s.slot=m.slot AND s.parts=0) \
+             ORDER BY random()",
+        )?;
+        let mut rows = st.query(params![young_cut(now), &slot[..]])?;
+        while over(count, bytes, young_count, young_bytes) {
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            let victim: Vec<u8> = row.get(0)?;
+            let held = u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0);
+            let Ok(victim) = <[u8; 32]>::try_from(victim.as_slice()) else {
+                continue;
+            };
+            count = count.saturating_sub(1);
+            bytes = bytes.saturating_sub(held);
+            young_count = young_count.saturating_sub(1);
+            young_bytes = young_bytes.saturating_sub(held);
+            evict.push(victim);
+        }
+        Ok(Some(evict))
+    }
+
+    /// Holds `slot` without data (a creation refused as too large, so that
+    /// it may grow), or records what `upkeep` says of a slot held, its
+    /// evictions first, in one savepoint.
+    pub fn reserve_slot(&mut self, slot: &[u8; 32], upkeep: &SlotUpkeep, now: u64) -> Result<()> {
+        let tx = self.conn.savepoint()?;
+        evict_slots(&tx, &upkeep.evict)?;
+        if keep_state(&tx, slot, upkeep, now)? {
+            add_meta(&tx, "slot_count", 1)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Writes part `part` of `parts` of `seq` of the slot `slot` of `owner`,
@@ -436,6 +643,10 @@ impl NodeStore {
     /// drops the `seq` as a whole. When its last part arrives, it replaces
     /// the stored slot in the same savepoint, and its parts lose their
     /// reception time (the pending purge never looks at them again).
+    /// Unless `Stale`, `upkeep` applies in the same savepoint, its
+    /// evictions first, and a slot not held gains its `slot_meta` row. A
+    /// complete seq in a larger bucket than the slot's grows it, from
+    /// `now` (`SlotState::bucket`).
     #[allow(clippy::too_many_arguments)]
     pub fn put_slot_part(
         &mut self,
@@ -447,6 +658,7 @@ impl NodeStore {
         data: &[u8],
         sig: &[u8; 64],
         now: u64,
+        upkeep: &SlotUpkeep,
     ) -> Result<PutOutcome> {
         let tx = self.conn.savepoint()?;
         let stored = stored_slot_seq(&tx, slot)?;
@@ -461,7 +673,11 @@ impl NodeStore {
         if pending.is_some_and(|p| sql(seq) < p) {
             return Ok(PutOutcome::Stale);
         }
-        let was_held = stored.is_some() || pending.is_some() || slot_held(&tx, slot)?;
+        evict_slots(&tx, &upkeep.evict)?;
+        let new_slot = keep_state(&tx, slot, upkeep, now)?;
+        let over_tombstone: bool = tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM slots WHERE slot=?1 AND parts=0)")?
+            .query_row(params![&slot[..]], |r| r.get(0))?;
         // A newer seq replaces the pending one.
         let mut delta = -remove_parts(&tx, slot, floor, sql(seq) - 1)?;
         let replaced: Option<i64> = tx
@@ -495,6 +711,18 @@ impl NodeStore {
                  VALUES(?1,?2,?3,?4,?5)",
             )?
             .execute(params![&slot[..], &owner[..], sql(seq), parts, sql(now)])?;
+            let total: i64 = tx
+                .prepare_cached(
+                    "SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts WHERE slot=?1 AND seq=?2",
+                )?
+                .query_row(params![&slot[..], sql(seq)], |r| r.get(0))?;
+            let bucket =
+                i64::try_from(bucket_index(u64::try_from(total).unwrap_or(0)).min(LAST_BUCKET))
+                    .unwrap_or(0);
+            tx.prepare_cached(
+                "UPDATE slot_meta SET bucket=?2, grown_at=?3 WHERE slot=?1 AND bucket<?2",
+            )?
+            .execute(params![&slot[..], bucket, sql(now)])?;
             PutOutcome::Complete
         } else {
             PutOutcome::Pending
@@ -508,7 +736,8 @@ impl NodeStore {
                 if complete { None } else { Some(sql(now)) }
             ])?;
         add_meta(&tx, "slot_bytes", delta)?;
-        if !was_held {
+        // A new slot, or a tombstone written over, takes a place.
+        if new_slot || (complete && over_tombstone) {
             add_meta(&tx, "slot_count", 1)?;
         }
         tx.commit()?;
@@ -589,8 +818,10 @@ impl NodeStore {
     /// tombstone): pending parts at or below `seq` are then dropped, but no
     /// tombstone is planted, so that an old part and an old deletion
     /// replayed to a node that never held the slot cannot make it read as
-    /// erased. A deletion at the tombstone's own `seq` (a replay) is
-    /// accepted without extending the tombstone.
+    /// erased; with no newer part left either, the slot is no longer held.
+    /// A deletion at the tombstone's own `seq` (a replay) is accepted
+    /// without extending the tombstone. A tombstone takes no place in
+    /// `slot_count`.
     pub fn delete_slot(
         &mut self,
         slot: &[u8; 32],
@@ -611,11 +842,10 @@ impl NodeStore {
             return Ok(true);
         }
         if stored.is_none() {
-            // Pending parts only, or nothing: no tombstone.
-            let was_held = slot_held(&tx, slot)?;
+            // Pending parts only, a reservation, or nothing: no tombstone.
             let freed = remove_parts(&tx, slot, -1, sql(seq))?;
             add_meta(&tx, "slot_bytes", -freed)?;
-            if was_held && !slot_held(&tx, slot)? {
+            if !has_parts(&tx, slot)? && drop_state(&tx, &slot[..])? {
                 add_meta(&tx, "slot_count", -1)?;
             }
             tx.commit()?;
@@ -628,7 +858,10 @@ impl NodeStore {
         )?
         .execute(params![&slot[..], &owner[..], sql(seq), sql(now), &sig[..]])?;
         add_meta(&tx, "slot_bytes", -freed)?;
-        // The slot was held already: it had a row.
+        // A complete slot becomes a tombstone: it gives its place back.
+        if !tombstone {
+            add_meta(&tx, "slot_count", -1)?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -771,15 +1004,69 @@ fn stored_slot_seq(conn: &Connection, slot: &[u8; 32]) -> Result<Option<u64>> {
     Ok(seq.map(|q| u64::try_from(q).unwrap_or(0)))
 }
 
-/// True if `slot` has a row (complete or tombstone) or a part: it counts in
-/// `slot_count`. Two primary-key lookups.
+/// True if `slot` is held: it has a `slot_meta` row.
 fn slot_held(conn: &Connection, slot: &[u8; 32]) -> Result<bool> {
     Ok(conn
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM slots WHERE slot=?1) \
-             OR EXISTS(SELECT 1 FROM slot_parts WHERE slot=?1)",
-        )?
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM slot_meta WHERE slot=?1)")?
         .query_row(params![&slot[..]], |r| r.get(0))?)
+}
+
+/// True if `slot` has a part.
+fn has_parts(conn: &Connection, slot: &[u8]) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM slot_parts WHERE slot=?1)")?
+        .query_row(params![slot], |r| r.get(0))?)
+}
+
+/// Drops the `slot_meta` row of `slot`; true if there was one.
+fn drop_state(conn: &Connection, slot: &[u8]) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("DELETE FROM slot_meta WHERE slot=?1")?
+        .execute(params![slot])?
+        > 0)
+}
+
+/// `created_at` above which a slot is young at `now`.
+fn young_cut(now: u64) -> i64 {
+    sql(now.saturating_sub(SLOT_YOUNG_SECS))
+}
+
+/// Writes what `upkeep` says of `slot` into its `slot_meta` row, created
+/// (young, at the first bucket) if missing; true if it was missing.
+fn keep_state(conn: &Connection, slot: &[u8; 32], upkeep: &SlotUpkeep, now: u64) -> Result<bool> {
+    let epoch = upkeep.proven_epoch.map(sql);
+    let created = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO slot_meta(slot,created_at,proven_epoch,bucket,grown_at) \
+             VALUES(?1,?2,?3,0,?2)",
+        )?
+        .execute(params![&slot[..], sql(now), epoch.unwrap_or(0)])?
+        > 0;
+    if created {
+        return Ok(true);
+    }
+    if let Some(epoch) = epoch {
+        conn.prepare_cached(
+            "UPDATE slot_meta SET proven_epoch=?2 WHERE slot=?1 AND proven_epoch<?2",
+        )?
+        .execute(params![&slot[..], epoch])?;
+    }
+    Ok(false)
+}
+
+/// Evicts the young slots `victims` (`NodeStore::slot_room`): their parts,
+/// rows and `slot_meta` rows go, and the counters follow.
+fn evict_slots(conn: &Connection, victims: &[[u8; 32]]) -> Result<()> {
+    for victim in victims {
+        let freed = remove_parts(conn, victim, -1, i64::MAX)?;
+        conn.prepare_cached("DELETE FROM slots WHERE slot=?1")?
+            .execute(params![&victim[..]])?;
+        add_meta(conn, "slot_bytes", -freed)?;
+        if drop_state(conn, &victim[..])? {
+            add_meta(conn, "slot_count", -1)?;
+        }
+    }
+    Ok(())
 }
 
 /// Deletes the parts of `slot` with `above < seq <= upto`; returns their bytes.
@@ -800,8 +1087,13 @@ fn remove_parts(conn: &Connection, slot: &[u8; 32], above: i64, upto: i64) -> Re
 /// - pending parts whose `seq` got no part for `SLOT_PENDING_SECS` (only
 ///   pending parts carry a reception time, through its index).
 ///
-/// Keeps `slot_bytes` and `slot_count` exact. Returns the deleted rows and
-/// whether some may remain.
+/// - the `slot_meta` rows of slots left with neither row nor part whose
+///   first hold is `SLOT_RETENTION_SECS` old (reservations, and pending
+///   slots whose parts expired).
+///
+/// A slot whose row goes loses its `slot_meta` row with it, unless newer
+/// pending parts keep it held. Keeps `slot_bytes` and `slot_count` exact.
+/// Returns the deleted rows and whether some may remain.
 fn purge_slots(conn: &Connection, now: u64, limit: usize) -> Result<(usize, bool)> {
     let slot_cut = sql(now.saturating_sub(SLOT_RETENTION_SECS));
     // A tombstone outlives the oldest seq a write may still carry
@@ -811,17 +1103,10 @@ fn purge_slots(conn: &Connection, now: u64, limit: usize) -> Result<(usize, bool
     let pending_cut = sql(now.saturating_sub(SLOT_PENDING_SECS));
     let part_budget = slot_parts_per_batch(limit);
     let sql_n = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-    let mut touched: Vec<Vec<u8>> = Vec::new();
     let mut freed: i64 = 0;
     let mut collect = |rows: Vec<(Vec<u8>, i64)>| {
-        let n = rows.len();
-        for (slot, len) in rows {
-            freed += len;
-            if !touched.contains(&slot) {
-                touched.push(slot);
-            }
-        }
-        n
+        freed += rows.iter().map(|(_, len)| len).sum::<i64>();
+        rows.len()
     };
     let expired_parts: Vec<(Vec<u8>, i64)> = conn
         .prepare_cached(
@@ -836,19 +1121,31 @@ fn purge_slots(conn: &Connection, now: u64, limit: usize) -> Result<(usize, bool
         .collect::<rusqlite::Result<_>>()?;
     let parts_done = collect(expired_parts);
     let mut more = parts_done >= part_budget;
-    let expired_slots: Vec<Vec<u8>> = conn
+    let expired_slots: Vec<(Vec<u8>, i64)> = conn
         .prepare_cached(
             "DELETE FROM slots WHERE slot IN (SELECT s.slot FROM slots s \
              WHERE s.stored_at <= CASE WHEN s.parts = 0 THEN ?3 ELSE ?1 END \
              AND NOT EXISTS (SELECT 1 FROM slot_parts p \
              WHERE p.slot=s.slot AND p.seq<=s.seq) ORDER BY s.stored_at LIMIT ?2) \
-             RETURNING slot",
+             RETURNING slot, parts",
         )?
-        .query_map(params![slot_cut, sql_n(limit), tomb_cut], |r| r.get(0))?
+        .query_map(params![slot_cut, sql_n(limit), tomb_cut], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     let slots_done = expired_slots.len();
     more |= slots_done >= limit;
-    collect(expired_slots.into_iter().map(|s| (s, 0)).collect());
+    let mut places: i64 = 0;
+    for (slot, parts) in &expired_slots {
+        let tombstone = *parts == 0;
+        if has_parts(conn, slot)? {
+            // Newer pending parts keep it held: a tombstone's slot takes a
+            // place again.
+            places += i64::from(tombstone);
+        } else if drop_state(conn, slot)? && !tombstone {
+            places -= 1;
+        }
+    }
     let mut pending_done = 0;
     let pending_budget = part_budget.saturating_sub(parts_done);
     if pending_budget > 0 {
@@ -865,16 +1162,20 @@ fn purge_slots(conn: &Connection, now: u64, limit: usize) -> Result<(usize, bool
         pending_done = collect(pending);
         more |= pending_done >= pending_budget;
     }
-    let mut gone = 0;
-    for slot in &touched {
-        let slot: [u8; 32] = slot.as_slice().try_into().unwrap_or([0; 32]);
-        if !slot_held(conn, &slot)? {
-            gone += 1;
-        }
-    }
+    let unheld = conn
+        .prepare_cached(
+            "DELETE FROM slot_meta WHERE slot IN (SELECT m.slot FROM slot_meta m \
+             WHERE m.created_at <= ?1 \
+             AND NOT EXISTS (SELECT 1 FROM slots s WHERE s.slot=m.slot) \
+             AND NOT EXISTS (SELECT 1 FROM slot_parts p WHERE p.slot=m.slot) \
+             ORDER BY m.created_at LIMIT ?2)",
+        )?
+        .execute(params![slot_cut, sql_n(limit)])?;
+    more |= unheld >= limit;
+    places -= i64::try_from(unheld).unwrap_or(i64::MAX);
     add_meta(conn, "slot_bytes", -freed)?;
-    add_meta(conn, "slot_count", -gone)?;
-    Ok((parts_done + slots_done + pending_done, more))
+    add_meta(conn, "slot_count", places)?;
+    Ok((parts_done + slots_done + pending_done + unheld, more))
 }
 
 /// Empty database: accepted. Database with `meta`: `schema_version` must be
@@ -997,6 +1298,10 @@ mod tests {
 
     const T0: u64 = 1_800_000_000;
 
+    use std::collections::HashSet;
+
+    use crate::limits::SlotLimits;
+
     fn v4_packet() -> barking_packet::Packet {
         use barking_packet::{DEFAULT_HOPS, Kind, Packet, PacketId, Tier};
         Packet {
@@ -1053,8 +1358,18 @@ mod tests {
         data: &[u8],
         now: u64,
     ) -> PutOutcome {
-        s.put_slot_part(&SLOT, &OWNER, seq, part, parts, data, &SIG, now)
-            .unwrap()
+        s.put_slot_part(
+            &SLOT,
+            &OWNER,
+            seq,
+            part,
+            parts,
+            data,
+            &SIG,
+            now,
+            &SlotUpkeep::default(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1237,14 +1552,28 @@ mod tests {
         assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(9));
     }
 
-    /// The counters, recomputed from the tables.
+    /// The counters, recomputed from the tables: the `slot_meta` rows of
+    /// slots other than tombstones, and the bytes of every part.
     fn recount(s: &NodeStore) -> (u64, u64) {
         s.conn()
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts)), \
+                "SELECT (SELECT COUNT(*) FROM slot_meta m WHERE NOT EXISTS \
+                 (SELECT 1 FROM slots t WHERE t.slot=m.slot AND t.parts=0)), \
                  (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts)",
                 [],
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap()
+    }
+
+    /// Slots with a row or a part but no `slot_meta` row (none, ever).
+    fn unstated(s: &NodeStore) -> i64 {
+        s.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts) d \
+                 WHERE NOT EXISTS (SELECT 1 FROM slot_meta m WHERE m.slot=d.slot)",
+                [],
+                |r| r.get(0),
             )
             .unwrap()
     }
@@ -1254,12 +1583,23 @@ mod tests {
             (s.slot_count().unwrap(), s.slot_bytes().unwrap()),
             recount(s)
         );
+        assert_eq!(unstated(s), 0);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn step(s: &mut NodeStore, slot: &[u8; 32], seq: u64, part: u16, parts: u16, data: &[u8]) {
-        s.put_slot_part(slot, &OWNER, seq, part, parts, data, &SIG, T0)
-            .unwrap();
+        s.put_slot_part(
+            slot,
+            &OWNER,
+            seq,
+            part,
+            parts,
+            data,
+            &SIG,
+            T0,
+            &SlotUpkeep::default(),
+        )
+        .unwrap();
         assert_counters(s);
     }
 
@@ -1281,21 +1621,31 @@ mod tests {
         assert_eq!(s.slot_count().unwrap(), 3);
         // Stale puts change nothing.
         step(&mut s, &a, 3, 0, 1, b"zz");
-        // Delete to a tombstone, delete of a pending-only slot (its parts
-        // go, without a tombstone), refused delete.
+        // Delete to a tombstone (which takes no place), delete of a
+        // pending-only slot (its parts and state go, without a tombstone),
+        // refused delete.
         assert!(s.delete_slot(&a, &OWNER, 3, &SIG, T0).unwrap());
         assert_counters(&s);
         assert!(!s.delete_slot(&c, &OWNER, 5, &SIG, T0).unwrap());
         assert_counters(&s);
         assert!(!s.delete_slot(&[13; 32], &OWNER, 1, &SIG, T0).unwrap());
         assert_counters(&s);
+        assert_eq!(s.slot_count().unwrap(), 1);
+        // A write over the tombstone takes its place back once complete.
+        step(&mut s, &a, 4, 0, 2, b"a4");
+        assert_eq!(s.slot_count().unwrap(), 1);
+        step(&mut s, &a, 4, 1, 2, b"!");
         assert_eq!(s.slot_count().unwrap(), 2);
-        // A pending-only slot purged after an hour, then everything after 90 days.
+        assert!(s.delete_slot(&a, &OWNER, 4, &SIG, T0).unwrap());
+        assert_counters(&s);
+        // A pending-only slot's parts purged after an hour: it stays held,
+        // without data, until its first hold is 90 days old.
         step(&mut s, &[14; 32], 1, 0, 2, b"zz");
-        assert_eq!(s.slot_count().unwrap(), 3);
+        assert_eq!(s.slot_count().unwrap(), 2);
         s.purge_expired(T0 + SLOT_PENDING_SECS).unwrap();
         assert_counters(&s);
         assert_eq!(s.slot_count().unwrap(), 2);
+        assert!(s.slot_held(&[14; 32]).unwrap());
         s.purge_expired(T0 + SLOT_SEQ_MAX_AGE_SECS).unwrap();
         assert_counters(&s);
         assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (0, 0));
@@ -1307,8 +1657,18 @@ mod tests {
         // 3 slots of 22 parts: 66 part rows, all expiring at once.
         for n in 0..3u8 {
             for part in 0..22 {
-                s.put_slot_part(&[20 + n; 32], &OWNER, 1, part, 22, &[n; 4], &SIG, T0)
-                    .unwrap();
+                s.put_slot_part(
+                    &[20 + n; 32],
+                    &OWNER,
+                    1,
+                    part,
+                    22,
+                    &[n; 4],
+                    &SIG,
+                    T0,
+                    &SlotUpkeep::default(),
+                )
+                .unwrap();
             }
         }
         let limit = 30;
@@ -1365,71 +1725,333 @@ mod tests {
         assert_eq!(timed, 1);
     }
 
+    /// The young slots `slot_room` would evict for writing `len` bytes as
+    /// part `part` of `seq` of `slot` at `now`, or `None` (`NodeFull`).
+    fn room(
+        s: &NodeStore,
+        slot: &[u8; 32],
+        (seq, part, len): (u64, u16, usize),
+        caps: &SlotLimits,
+        now: u64,
+    ) -> Option<Vec<[u8; 32]>> {
+        let state = s.slot_state(slot).unwrap();
+        s.slot_room(slot, seq, part, len, state.as_ref(), caps, now)
+            .unwrap()
+    }
+
+    /// Room without evicting anything.
+    fn fits(
+        s: &NodeStore,
+        slot: &[u8; 32],
+        write: (u64, u16, usize),
+        caps: &SlotLimits,
+        now: u64,
+    ) -> bool {
+        room(s, slot, write, caps, now).is_some_and(|v| v.is_empty())
+    }
+
+    /// When everything held is established.
+    const T1: u64 = T0 + SLOT_YOUNG_SECS;
+
     #[test]
     fn slot_room_respects_caps() {
-        use crate::limits::SlotLimits;
         let mut s = NodeStore::open_in_memory().unwrap();
         let caps = SlotLimits {
             max_slots: 2,
             max_slot_bytes_total: 10,
-            creations_per_day: 1,
+            young_percent: 100,
+            ..SlotLimits::default()
         };
         let other = |n: u8| [n; 32];
-        assert!(s.slot_has_room(&SLOT, 1, 0, 6, &caps).unwrap());
+        assert!(fits(&s, &SLOT, (1, 0, 6), &caps, T0));
         put(&mut s, 1, 0, 1, b"123456", T0);
-        // Bytes: 6 held, 4 more fit, 5 do not.
-        assert!(s.slot_has_room(&other(1), 1, 0, 4, &caps).unwrap());
-        assert!(!s.slot_has_room(&other(1), 1, 0, 5, &caps).unwrap());
+        // Bytes: 6 held, 4 more fit, 5 do not, and an established slot is
+        // never evicted for them.
+        assert!(fits(&s, &other(1), (1, 0, 4), &caps, T1));
+        assert_eq!(room(&s, &other(1), (1, 0, 5), &caps, T1), None);
         // A pending slot counts as a slot, and its bytes as bytes.
-        s.put_slot_part(&other(1), &OWNER, 1, 0, 2, b"ab", &SIG, T0)
-            .unwrap();
-        assert!(!s.slot_has_room(&other(2), 1, 0, 1, &caps).unwrap());
+        s.put_slot_part(
+            &other(1),
+            &OWNER,
+            1,
+            0,
+            2,
+            b"ab",
+            &SIG,
+            T1,
+            &SlotUpkeep::default(),
+        )
+        .unwrap();
+        // A third slot evicts the young one rather than being refused.
+        assert_eq!(
+            room(&s, &other(2), (1, 0, 1), &caps, T1),
+            Some(vec![other(1)])
+        );
         // A newer seq of a slot held counts the seq it replaces as freed:
-        // 8 bytes held, 6 of them replaced, so 8 fit and 9 do not.
-        assert!(s.slot_has_room(&SLOT, 2, 0, 8, &caps).unwrap());
-        assert!(!s.slot_has_room(&SLOT, 2, 0, 9, &caps).unwrap());
+        // 8 bytes held, 6 of them replaced, so 8 fit; 9 evict the young slot.
+        assert!(fits(&s, &SLOT, (2, 0, 8), &caps, T1));
+        assert_eq!(room(&s, &SLOT, (2, 0, 9), &caps, T1), Some(vec![other(1)]));
+        // A young slot never evicts itself: alone, it is refused.
+        assert_eq!(room(&s, &other(1), (1, 1, 9), &caps, T1), None);
         // Resending a part counts its new size only.
-        assert!(s.slot_has_room(&other(1), 1, 0, 4, &caps).unwrap());
-        // A tombstone counts as a slot.
-        assert!(s.delete_slot(&SLOT, &OWNER, 1, &SIG, T0).unwrap());
-        assert!(!s.slot_has_room(&other(3), 1, 0, 1, &caps).unwrap());
+        assert!(fits(&s, &other(1), (1, 0, 4), &caps, T1));
+        // Once established too, nothing is left to evict: `NodeFull`.
+        let later = T1 + SLOT_YOUNG_SECS;
+        assert_eq!(room(&s, &other(2), (1, 0, 1), &caps, later), None);
+        // A tombstone takes no place.
+        assert!(s.delete_slot(&SLOT, &OWNER, 1, &SIG, T1).unwrap());
+        assert!(fits(&s, &other(3), (1, 0, 1), &caps, later));
+        // A write over it takes one again: two of two.
+        assert!(fits(&s, &SLOT, (2, 0, 1), &caps, later));
+        assert_eq!(put(&mut s, 2, 0, 1, b"x", later), PutOutcome::Complete);
+        assert_eq!(s.slot_count().unwrap(), 2);
+        assert_eq!(room(&s, &other(3), (1, 0, 1), &caps, later), None);
     }
 
     /// E1 (d): at both caps, a slot held can still be refreshed, part by
     /// part, while a new slot cannot be created.
     #[test]
     fn held_slot_refreshes_at_the_caps() {
-        use crate::limits::SlotLimits;
         let mut s = NodeStore::open_in_memory().unwrap();
         let caps = SlotLimits {
             max_slots: 2,
             max_slot_bytes_total: 10,
             creations_per_day: 1,
+            ..SlotLimits::default()
         };
         put(&mut s, 1, 0, 2, b"abc", T0);
         put(&mut s, 1, 1, 2, b"de", T0);
-        s.put_slot_part(&[1; 32], &OWNER, 1, 0, 1, b"vwxyz", &SIG, T0)
-            .unwrap();
+        s.put_slot_part(
+            &[1; 32],
+            &OWNER,
+            1,
+            0,
+            1,
+            b"vwxyz",
+            &SIG,
+            T0,
+            &SlotUpkeep::default(),
+        )
+        .unwrap();
         assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (2, 10));
-        assert!(!s.slot_has_room(&[2; 32], 1, 0, 1, &caps).unwrap());
+        assert_eq!(room(&s, &[2; 32], (1, 0, 1), &caps, T1), None);
         // The next seq of the same size, part by part.
-        assert!(s.slot_has_room(&SLOT, 2, 0, 3, &caps).unwrap());
-        put(&mut s, 2, 0, 2, b"ABC", T0);
-        assert!(s.slot_has_room(&SLOT, 2, 1, 2, &caps).unwrap());
-        assert!(!s.slot_has_room(&SLOT, 2, 1, 3, &caps).unwrap());
-        assert_eq!(put(&mut s, 2, 1, 2, b"DE", T0), PutOutcome::Complete);
+        assert!(fits(&s, &SLOT, (2, 0, 3), &caps, T1));
+        put(&mut s, 2, 0, 2, b"ABC", T1);
+        assert!(fits(&s, &SLOT, (2, 1, 2), &caps, T1));
+        assert_eq!(room(&s, &SLOT, (2, 1, 3), &caps, T1), None);
+        assert_eq!(put(&mut s, 2, 1, 2, b"DE", T1), PutOutcome::Complete);
         assert_eq!(s.slot_bytes().unwrap(), 10);
         // Another holder's refresh left pending (over the cap) cannot block
         // this one: a seq no larger than the one it replaces always fits.
-        s.put_slot_part(&[1; 32], &OWNER, 2, 0, 2, b"zzz", &SIG, T0)
-            .unwrap();
+        s.put_slot_part(
+            &[1; 32],
+            &OWNER,
+            2,
+            0,
+            2,
+            b"zzz",
+            &SIG,
+            T1,
+            &SlotUpkeep::default(),
+        )
+        .unwrap();
         assert_eq!(s.slot_bytes().unwrap(), 13);
-        assert!(s.slot_has_room(&SLOT, 3, 0, 3, &caps).unwrap());
-        put(&mut s, 3, 0, 2, b"abc", T0);
-        assert!(s.slot_has_room(&SLOT, 3, 1, 2, &caps).unwrap());
+        assert!(fits(&s, &SLOT, (3, 0, 3), &caps, T1));
+        put(&mut s, 3, 0, 2, b"abc", T1);
+        assert!(fits(&s, &SLOT, (3, 1, 2), &caps, T1));
         // Growth beyond it still meets the cap.
-        assert!(!s.slot_has_room(&SLOT, 3, 1, 3, &caps).unwrap());
-        assert_eq!(put(&mut s, 3, 1, 2, b"de", T0), PutOutcome::Complete);
+        assert_eq!(room(&s, &SLOT, (3, 1, 3), &caps, T1), None);
+        assert_eq!(put(&mut s, 3, 1, 2, b"de", T1), PutOutcome::Complete);
+    }
+
+    /// E1: young slots take at most their share of the caps; beyond it, a
+    /// young slot drawn at random among the others is evicted, never an
+    /// established one nor a tombstone, and the eviction is exact.
+    #[test]
+    fn young_slots_are_evicted_within_their_share() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let caps = SlotLimits {
+            max_slots: 10,
+            max_slot_bytes_total: 1_000,
+            ..SlotLimits::default()
+        };
+        assert_eq!((caps.young_max_slots(), caps.young_max_bytes()), (2, 200));
+        let at = |slot: [u8; 32], data: &[u8], now: u64, s: &mut NodeStore| {
+            s.put_slot_part(
+                &slot,
+                &OWNER,
+                1,
+                0,
+                1,
+                data,
+                &SIG,
+                now,
+                &SlotUpkeep::default(),
+            )
+            .unwrap();
+        };
+        // Two established slots and an established tombstone.
+        at([1; 32], b"e1", T0, &mut s);
+        at([2; 32], b"e2", T0, &mut s);
+        at([3; 32], b"t", T0, &mut s);
+        assert!(s.delete_slot(&[3; 32], &OWNER, 1, &SIG, T0).unwrap());
+        // A young tombstone: takes no young place, is never evicted.
+        at([4; 32], b"t", T1, &mut s);
+        assert!(s.delete_slot(&[4; 32], &OWNER, 1, &SIG, T1).unwrap());
+        // Two young slots fill the young share of the slots.
+        at([10; 32], b"y1", T1, &mut s);
+        at([11; 32], b"y2", T1, &mut s);
+        assert_eq!(s.young_slots(T1).unwrap(), (2, 4));
+        // A third draws one of them, uniformly: over many draws, both.
+        let mut drawn = HashSet::new();
+        for _ in 0..64 {
+            let victims = room(&s, &[12; 32], (1, 0, 3), &caps, T1).unwrap();
+            assert_eq!(victims.len(), 1);
+            drawn.insert(victims[0]);
+        }
+        assert_eq!(drawn, HashSet::from([[10; 32], [11; 32]]));
+        // Stored with its eviction, in one savepoint: counters exact, the
+        // victim gone with its state.
+        let victims = room(&s, &[12; 32], (1, 0, 3), &caps, T1).unwrap();
+        let upkeep = SlotUpkeep {
+            evict: victims.clone(),
+            ..SlotUpkeep::default()
+        };
+        s.put_slot_part(&[12; 32], &OWNER, 1, 0, 1, b"y3!", &SIG, T1, &upkeep)
+            .unwrap();
+        assert_counters(&s);
+        assert!(!s.slot_held(&victims[0]).unwrap());
+        assert_eq!(s.slot_part(&victims[0], 0).unwrap(), None);
+        assert_eq!(s.young_slots(T1).unwrap(), (2, 5));
+        // The young share of the bytes: 200 (5 held), so 199 more evict
+        // both other young slots.
+        let held: Vec<[u8; 32]> = [[10; 32], [11; 32], [12; 32]]
+            .into_iter()
+            .filter(|v| s.slot_held(v).unwrap())
+            .collect();
+        let victims = room(&s, &[13; 32], (1, 0, 199), &caps, T1).unwrap();
+        assert_eq!(victims.len(), 2);
+        assert!(victims.iter().all(|v| held.contains(v)));
+        // The established slots and the tombstones are still there.
+        for kept in [[1; 32], [2; 32], [3; 32], [4; 32]] {
+            assert!(s.slot_held(&kept).unwrap());
+        }
+        // Established ones never draw: a week on, the young are old.
+        let later = T1 + SLOT_YOUNG_SECS;
+        assert_eq!(s.young_slots(later).unwrap(), (0, 0));
+        assert!(fits(&s, &[13; 32], (1, 0, 199), &caps, later));
+    }
+
+    /// A creation refused as too large holds the slot without data, so
+    /// that it may grow; it counts, is young, and goes 90 days on.
+    #[test]
+    fn a_reservation_holds_the_slot_without_data() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let upkeep = SlotUpkeep {
+            proven_epoch: Some(7),
+            ..SlotUpkeep::default()
+        };
+        s.reserve_slot(&SLOT, &upkeep, T0).unwrap();
+        assert_counters(&s);
+        assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (1, 0));
+        assert_eq!(
+            s.slot_state(&SLOT).unwrap(),
+            Some(SlotState {
+                created_at: T0,
+                proven_epoch: 7,
+                bucket: 0,
+                grown_at: T0,
+                tombstone: false,
+            })
+        );
+        assert_eq!(s.young_slots(T0).unwrap(), (1, 0));
+        assert_eq!(s.slot_read(&SLOT, 0).unwrap(), None);
+        // Reserving again changes nothing but the proved epoch.
+        s.reserve_slot(&SLOT, &upkeep, T0 + 5).unwrap();
+        assert_eq!(s.slot_count().unwrap(), 1);
+        assert_eq!(s.slot_state(&SLOT).unwrap().unwrap().created_at, T0);
+        s.purge_expired(T0 + SLOT_RETENTION_SECS - 1).unwrap();
+        assert!(s.slot_held(&SLOT).unwrap());
+        s.purge_expired(T0 + SLOT_RETENTION_SECS).unwrap();
+        assert!(!s.slot_held(&SLOT).unwrap());
+        assert_counters(&s);
+        // The owner's deletion drops a reservation, without a tombstone.
+        s.reserve_slot(&SLOT, &upkeep, T0).unwrap();
+        assert!(!s.delete_slot(&SLOT, &OWNER, 9, &SIG, T0).unwrap());
+        assert!(!s.slot_held(&SLOT).unwrap());
+        assert_counters(&s);
+    }
+
+    /// The state of a slot follows its writes: the proved epoch only
+    /// rises, and a complete seq in a larger bucket grows the slot, from
+    /// then on (never back); a slot may grow one bucket a day.
+    #[test]
+    fn slot_state_follows_proofs_and_growth() {
+        const PART: usize = barking_proto::MAX_SLOT_PART;
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let first = SlotUpkeep {
+            proven_epoch: Some(5),
+            ..SlotUpkeep::default()
+        };
+        s.put_slot_part(&SLOT, &OWNER, 1, 0, 1, b"x", &SIG, T0, &first)
+            .unwrap();
+        let st = s.slot_state(&SLOT).unwrap().unwrap();
+        assert_eq!((st.proven_epoch, st.bucket, st.grown_at), (5, 0, T0));
+        assert!(st.young(T1 - 1) && !st.young(T1));
+        assert_eq!(st.allowed_bucket(T0), 0);
+        assert_eq!(st.allowed_bucket(T0 + SLOT_GROWTH_SECS - 1), 0);
+        assert_eq!(st.allowed_bucket(T0 + SLOT_GROWTH_SECS), 1);
+        assert_eq!(st.allowed_bucket(T0 + 30 * SLOT_GROWTH_SECS), 3);
+        // A 64 KiB seq: no growth while pending, growth once complete.
+        let older = SlotUpkeep {
+            proven_epoch: Some(4),
+            ..SlotUpkeep::default()
+        };
+        let t = T0 + SLOT_GROWTH_SECS;
+        s.put_slot_part(&SLOT, &OWNER, 2, 0, 2, &[0; PART], &SIG, t, &older)
+            .unwrap();
+        assert_eq!(s.slot_state(&SLOT).unwrap().unwrap().bucket, 0);
+        s.put_slot_part(&SLOT, &OWNER, 2, 1, 2, &[0; 100], &SIG, t + 9, &older)
+            .unwrap();
+        let st = s.slot_state(&SLOT).unwrap().unwrap();
+        assert_eq!((st.proven_epoch, st.bucket, st.grown_at), (5, 1, t + 9));
+        assert_eq!(st.created_at, T0);
+        // A smaller seq does not move it back.
+        let none = SlotUpkeep::default();
+        s.put_slot_part(&SLOT, &OWNER, 3, 0, 1, b"z", &SIG, t + 99, &none)
+            .unwrap();
+        let st = s.slot_state(&SLOT).unwrap().unwrap();
+        assert_eq!((st.bucket, st.grown_at), (1, t + 9));
+        // A stale write changes nothing.
+        let stale = SlotUpkeep {
+            proven_epoch: Some(50),
+            ..SlotUpkeep::default()
+        };
+        assert_eq!(
+            s.put_slot_part(&SLOT, &OWNER, 3, 0, 1, b"z", &SIG, T0, &stale)
+                .unwrap(),
+            PutOutcome::Stale
+        );
+        assert_eq!(s.slot_state(&SLOT).unwrap().unwrap().proven_epoch, 5);
+    }
+
+    /// A database written before `slot_meta` holds its slots as
+    /// established and free to grow.
+    #[test]
+    fn legacy_slots_gain_an_established_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.db");
+        {
+            let mut s = NodeStore::open(&path).unwrap();
+            put(&mut s, 1, 0, 1, b"abc", T0);
+            s.conn().execute_batch("DROP TABLE slot_meta;").unwrap();
+        }
+        let s = NodeStore::open(&path).unwrap();
+        let st = s.slot_state(&SLOT).unwrap().unwrap();
+        assert_eq!((st.created_at, st.bucket), (0, 3));
+        assert!(!st.young(T0));
+        assert_counters(&s);
     }
 
     #[test]

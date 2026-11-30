@@ -7,6 +7,7 @@ use barking_node::store::SLOT_RETENTION_SECS;
 use barking_node::testing::{
     NodeSpec, TEST_BITS, anon, local_socket, set_clock_offset, start_node,
 };
+use barking_proto::slot::ProofParams;
 use barking_proto::{PutSlot, slot};
 use ed25519_dalek::{Signer, SigningKey};
 
@@ -15,6 +16,7 @@ async fn node_purge_loop_drops_expired_slots() {
     let (socket, v4) = local_socket();
     let mut spec = NodeSpec::new(0, None);
     spec.purge_interval = Some(Duration::from_millis(100));
+    spec.slot_proof = ProofParams::LIGHT;
     let node = start_node(spec, vec![socket], std::net::SocketAddr::V4(v4));
     let mut s = anon(&node).await;
     let key = SigningKey::from_bytes(&[42; 32]);
@@ -38,7 +40,14 @@ async fn node_purge_loop_drops_expired_slots() {
         data,
         sig,
         pow: 0,
-        slot_proof: None,
+        slot_proof: slot::solve_proof(
+            ProofParams::LIGHT,
+            &id,
+            &owner,
+            slot::proof_epoch(seq),
+            0,
+            None,
+        ),
     })
     .await
     .unwrap();

@@ -14,8 +14,9 @@
 //! - Per authenticated node identifier (`PeerLimiter`, spec §5.2): bucket
 //!   of 50 requests/s and 1 MiB/s, burst ×5, full at the start, and a share
 //!   of the database queue. Adds to that of the address group.
-//! - Per address group (/32 or /64), slot creations (`SlotCreations`):
-//!   `SlotLimits::creations_per_day`, full at the start. A group is kept
+//! - Per address group (/32 or /64), slot creations and slot proof checks
+//!   (`GroupTokens`): `SlotLimits::creations_per_day` and
+//!   `SlotLimits::proof_checks_per_hour`, full at the start. A group is kept
 //!   there, under a hash of its key salted per process, until its bucket
 //!   is full again (a day at most).
 //!
@@ -68,10 +69,11 @@ impl Default for LimitConfig {
 pub const SLOT_CREATE_SURCHARGE: u8 = 6;
 
 /// Caps on the durable slots a node holds (protocol 6). A write beyond
-/// them is refused with `NodeFull`. Pending parts and deletion tombstones
-/// count toward them. `max_slots` limits creations only, and a write to a
-/// slot held counts the bytes of the older seqs it replaces as freed
-/// (`NodeStore::slot_has_room`): a slot held can always be refreshed.
+/// them evicts young slots, and is refused with `NodeFull` when none is
+/// left to evict (`NodeStore::slot_room`). Pending parts and reservations
+/// count toward them, tombstones do not. `max_slots` limits creations
+/// only, and a write to a slot held counts the bytes of the older seqs it
+/// replaces as freed: a slot held can always be refreshed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotLimits {
     /// Most slots held, complete, pending or deleted.
@@ -79,8 +81,15 @@ pub struct SlotLimits {
     /// Most bytes of slot data held, pending parts included.
     pub max_slot_bytes_total: u64,
     /// Slot creations allowed per address group (IPv4 /32, IPv6 /64) and
-    /// per day, as a burst (`SlotCreations`); beyond, `RateLimited`.
+    /// per day, as a burst (`GroupTokens`); beyond, `RateLimited`.
     pub creations_per_day: u32,
+    /// Share of `max_slots` and of `max_slot_bytes_total` young slots may
+    /// take, in percent (`NodeStore::slot_room`).
+    pub young_percent: u8,
+    /// Slot proofs checked per address group and per hour, as a burst
+    /// (`GroupTokens`); beyond, `RateLimited`. Each check is one Argon2id
+    /// evaluation (`slot::check_proof`).
+    pub proof_checks_per_hour: u32,
 }
 
 impl SlotLimits {
@@ -97,6 +106,17 @@ impl SlotLimits {
         capped_bits(u32::from(base).saturating_add(fill))
     }
 
+    /// Most young slots: `young_percent` of `max_slots`, at least one.
+    pub fn young_max_slots(&self) -> u64 {
+        share(self.max_slots, self.young_percent).max(1)
+    }
+
+    /// Most bytes of young slots: `young_percent` of
+    /// `max_slot_bytes_total`.
+    pub fn young_max_bytes(&self) -> u64 {
+        share(self.max_slot_bytes_total, self.young_percent)
+    }
+
     /// Proof-of-work difficulty required of a slot creation:
     /// `min(MAX_POW_BITS, pow_bits + SLOT_CREATE_SURCHARGE)`.
     pub fn create_pow_bits(&self, base: u8, count: u64, bytes: u64) -> u8 {
@@ -105,6 +125,11 @@ impl SlotLimits {
                 .saturating_add(u32::from(SLOT_CREATE_SURCHARGE)),
         )
     }
+}
+
+/// `percent` of `n`, rounded down.
+fn share(n: u64, percent: u8) -> u64 {
+    u64::try_from(u128::from(n) * u128::from(percent) / 100).unwrap_or(u64::MAX)
 }
 
 /// `bits`, at most `MAX_POW_BITS`.
@@ -119,6 +144,8 @@ impl Default for SlotLimits {
             max_slots: 10_000,
             max_slot_bytes_total: 2 << 30,
             creations_per_day: 8,
+            young_percent: 20,
+            proof_checks_per_hour: 16,
         }
     }
 }
@@ -126,43 +153,71 @@ impl Default for SlotLimits {
 /// Tracked groups beyond which the full creation buckets are forgotten.
 const CREATIONS_SWEEP_AT: usize = 1024;
 
-/// Slot creations per address group (IPv4 /32, IPv6 /64): a bucket of
-/// `SlotLimits::creations_per_day` tokens, full at the start, refilled
-/// over a day. Groups are keyed by a hash salted per process and forgotten
-/// once their bucket is full again. Only a creation the node accepts takes
-/// a token, so each tracked group cost a creation's proof of work.
-pub struct SlotCreations {
-    per_day: u32,
+/// Tokens per address group (IPv4 /32, IPv6 /64): a bucket of `per_period`
+/// tokens, full at the start, refilled over `period`. Groups are keyed by a
+/// hash salted per process and forgotten once their bucket is full again.
+/// Slot creations (`per_day`): only a creation the node accepts takes a
+/// token, so each tracked group cost a creation's proof of work. Slot
+/// proof checks (`per_hour`): each check of a proof sent takes one.
+pub struct GroupTokens {
+    per_period: u32,
+    period_secs: f64,
     salt: RandomState,
     buckets: Mutex<HashMap<u64, TokenBucket>>,
 }
 
-impl SlotCreations {
-    pub fn new(per_day: u32) -> SlotCreations {
-        SlotCreations {
-            per_day,
+impl GroupTokens {
+    /// `per_day` tokens a day.
+    pub fn per_day(per_day: u32) -> GroupTokens {
+        GroupTokens::new(per_day, 86_400.0)
+    }
+
+    /// `per_hour` tokens an hour.
+    pub fn per_hour(per_hour: u32) -> GroupTokens {
+        GroupTokens::new(per_hour, 3_600.0)
+    }
+
+    fn new(per_period: u32, period_secs: f64) -> GroupTokens {
+        GroupTokens {
+            per_period,
+            period_secs,
             salt: RandomState::new(),
             buckets: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Takes a creation token from the group of `ip`; false if it has none
-    /// left.
+    /// True if the group of `ip` has a token left; takes none.
+    pub fn available(&self, ip: IpAddr, now: Instant) -> bool {
+        self.with_bucket(ip, now, |b| b.available(1.0, now))
+    }
+
+    /// Takes a token from the group of `ip`; false if it has none left.
     pub fn try_take(&self, ip: IpAddr, now: Instant) -> bool {
-        let cap = f64::from(self.per_day);
+        self.with_bucket(ip, now, |b| {
+            if !b.available(1.0, now) {
+                return false;
+            }
+            b.charge(1.0, now);
+            true
+        })
+    }
+
+    fn with_bucket(
+        &self,
+        ip: IpAddr,
+        now: Instant,
+        f: impl FnOnce(&mut TokenBucket) -> bool,
+    ) -> bool {
+        let cap = f64::from(self.per_period);
         let key = self.salt.hash_one(keys(ip).0);
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if buckets.len() >= CREATIONS_SWEEP_AT {
             buckets.retain(|_, b| b.level(now) < cap);
         }
-        let bucket = buckets
+        let rate = cap / self.period_secs;
+        f(buckets
             .entry(key)
-            .or_insert_with(|| TokenBucket::new(cap / 86_400.0, cap, cap, now));
-        if !bucket.available(1.0, now) {
-            return false;
-        }
-        bucket.charge(1.0, now);
-        true
+            .or_insert_with(|| TokenBucket::new(rate, cap, cap, now)))
     }
 
     /// Groups tracked.
@@ -734,6 +789,7 @@ mod tests {
             max_slots: 80,
             max_slot_bytes_total: 800,
             creations_per_day: 1,
+            ..SlotLimits::default()
         };
         // Up to an eighth of either cap: the base difficulty.
         assert_eq!(caps.pow_bits(10, 10, 100), 10);
@@ -752,6 +808,7 @@ mod tests {
             max_slots: 80,
             max_slot_bytes_total: 800,
             creations_per_day: 1,
+            ..SlotLimits::default()
         };
         assert_eq!(caps.create_pow_bits(10, 0, 0), 16);
         // On top of the fill surcharge.
@@ -765,7 +822,7 @@ mod tests {
 
     #[test]
     fn slot_creations_are_limited_per_group() {
-        let c = SlotCreations::new(3);
+        let c = GroupTokens::per_day(3);
         let t0 = Instant::now();
         for _ in 0..3 {
             assert!(c.try_take(ip("10.0.0.1"), t0));
@@ -785,12 +842,44 @@ mod tests {
         assert!(c.try_take(ip("10.0.0.1"), later));
         assert!(!c.try_take(ip("10.0.0.1"), later));
         // No creation at all at a zero rate.
-        assert!(!SlotCreations::new(0).try_take(ip("10.0.0.9"), t0));
+        assert!(!GroupTokens::per_day(0).try_take(ip("10.0.0.9"), t0));
+    }
+
+    /// A peek takes nothing; slot proof checks refill by the hour.
+    #[test]
+    fn proof_checks_are_limited_per_group_and_hour() {
+        let c = GroupTokens::per_hour(2);
+        let t0 = Instant::now();
+        assert!(c.available(ip("10.0.0.1"), t0));
+        assert!(c.available(ip("10.0.0.1"), t0));
+        assert!(c.try_take(ip("10.0.0.1"), t0));
+        assert!(c.try_take(ip("10.0.0.1"), t0));
+        assert!(!c.available(ip("10.0.0.1"), t0));
+        assert!(!c.try_take(ip("10.0.0.1"), t0));
+        assert!(c.try_take(ip("10.0.0.2"), t0));
+        // One back after half an hour.
+        let later = t0 + Duration::from_secs(1_801);
+        assert!(c.try_take(ip("10.0.0.1"), later));
+        assert!(!c.try_take(ip("10.0.0.1"), later));
+    }
+
+    #[test]
+    fn young_share_of_the_caps() {
+        let caps = SlotLimits::default();
+        assert_eq!(caps.young_percent, 20);
+        assert_eq!(caps.young_max_slots(), 2_000);
+        assert_eq!(caps.young_max_bytes(), (2u64 << 30) / 5);
+        // At least one young slot, so that a small node still takes some.
+        let tiny = SlotLimits {
+            max_slots: 2,
+            ..caps
+        };
+        assert_eq!(tiny.young_max_slots(), 1);
     }
 
     #[test]
     fn full_creation_buckets_are_forgotten() {
-        let c = SlotCreations::new(2);
+        let c = GroupTokens::per_day(2);
         let t0 = Instant::now();
         for n in 0..CREATIONS_SWEEP_AT {
             let a = u32::try_from(n).unwrap();
