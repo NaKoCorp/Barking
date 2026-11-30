@@ -48,6 +48,13 @@ struct ConversationView: View {
 
     private struct SheetTarget: Identifiable { let id: Int64 }
 
+    /// The messages' viewport height, and whether the last message was in
+    /// view: a shrink at the bottom keeps the bottom.
+    private struct ViewportBottom: Equatable {
+        let height: CGFloat
+        let atBottom: Bool
+    }
+
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: GifSettingsModel
     /// The GIF sheet open: the warning, or the picker. One sheet at a time.
@@ -198,10 +205,22 @@ struct ConversationView: View {
             // Held at the bottom: it opens there, and the keyboard or a
             // new bubble keeps the last message in view without a jump.
             .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { g in
                 g.visibleRect.maxY >= g.contentSize.height - Self.bottomSlack
             } action: { _, bottom in
                 atBottom = bottom
+            }
+            // The view shrinking (the keyboard, banners above) while the last
+            // message was in view: brought back to it. On iOS 26 the anchor
+            // alone left it under the keyboard once banners took room above.
+            .onScrollGeometryChange(for: ViewportBottom.self) { g in
+                ViewportBottom(height: g.containerSize.height,
+                               atBottom: g.visibleRect.maxY >= g.contentSize.height - Self.bottomSlack)
+            } action: { old, new in
+                guard new.height < old.height, old.atBottom, scrollTarget == nil,
+                      let last = model.items.last?.id else { return }
+                proxy.scrollTo(last, anchor: .bottom)
             }
             // A message I send while reading higher up: brought into
             // view. At the bottom the anchor already shows it, and a
