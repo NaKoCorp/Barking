@@ -63,6 +63,12 @@
 //!    on and the node holds one of this device's subscriptions (any other
 //!    node is asked about itself). Neither scores nor the log are touched.
 //! 8. `mark_polled` only if every session mailbox was fetched in full.
+//! 9. **Cover read** of my contacts backup's slot (`slots::cover_read`),
+//!    once the state is saved, when due (at most daily, on the device that
+//!    holds the root with the backup on), a node having answered and
+//!    `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
+//!    read of the slot is then no longer a signal. Its own dials, as a
+//!    restore's.
 //!
 //! **Latency.** The round trip times each session measured
 //! (`Connector::rtt_samples`) are recorded once per session at the end of
@@ -174,6 +180,7 @@ use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
 };
 use crate::score::ScoreEvent;
+use crate::slots::{self, COVER_READ_MIN_TIME, COVER_READ_TIME, SlotOptions, Slotter};
 use crate::state::{CachedInfo, NetState};
 use crate::{BOOTSTRAP_VIEW, CandidateBudget};
 
@@ -456,7 +463,7 @@ pub struct SyncReport {
 /// Synchronizes with the network (see the module documentation).
 pub async fn sync<D>(core: &mut Core, dialer: &D, opts: SyncOptions) -> SyncReport
 where
-    D: Dialer + Depositor + Fetcher + Subscriber + Sync,
+    D: Dialer + Depositor + Fetcher + Subscriber + Slotter + Sync,
 {
     let now = clock(opts.now);
     let deadline = Instant::now() + opts.deadline;
@@ -472,7 +479,19 @@ where
     let mut run = Run::new(core, dialer, state, now, deadline, opts.pow_budget);
     run.report.state_reset = state_reset;
     run.run(&opts).await;
-    run.finish().await
+    let report = run.finish().await;
+    // Once the sync's state is saved: the slot call keeps its own.
+    let left = deadline.saturating_duration_since(Instant::now());
+    if report.network_up && left >= COVER_READ_MIN_TIME {
+        let slot_opts = SlotOptions {
+            deadline: left.min(COVER_READ_TIME),
+            allow_private: opts.allow_private,
+            builtin: opts.builtin.clone(),
+            now: opts.now,
+        };
+        let _ = slots::cover_read(core, dialer, slot_opts).await;
+    }
+    report
 }
 
 /// Quick sync for the notification extension (see the module

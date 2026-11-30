@@ -37,6 +37,9 @@ enum Call {
     /// Node, and the relay asked about.
     Info(NodeId, Option<NodeId>),
     Close(NodeId),
+    /// A slot part written, read.
+    PutSlot(NodeId),
+    GetSlot(NodeId),
 }
 
 /// In-memory network of the test nodes; every call is logged.
@@ -139,6 +142,8 @@ struct Net {
     calls: Mutex<Vec<Call>>,
     /// Every request and closing, by connection number.
     on_conn: Mutex<Vec<(usize, Call)>>,
+    /// The slot parts each node holds, as written (one slot, one seq).
+    slot_parts: Mutex<HashMap<NodeId, Vec<barking_proto::slot::SlotPart>>>,
 }
 
 /// A session of the test network: the node, and the connection's number.
@@ -435,6 +440,55 @@ impl Depositor for Net {
             outcome: Ok(DepositOutcome::Answered(result)),
             pow_spent: if message { self.pow_cost } else { 0 },
         }
+    }
+}
+
+impl Slotter for Net {
+    async fn put_slot(
+        &self,
+        conn: &mut Conn,
+        req: barking_proto::slot::PutSlot,
+    ) -> Result<Result<(), ErrorReason>, DialError> {
+        self.log(Call::PutSlot(conn.id));
+        self.log_on(conn.n, Call::PutSlot(conn.id));
+        let mut all = self.slot_parts.lock().unwrap();
+        let parts = all.entry(conn.id).or_default();
+        parts.retain(|p| p.seq == req.seq && p.part != req.part);
+        parts.push(barking_proto::slot::SlotPart {
+            seq: req.seq,
+            part: req.part,
+            parts: req.parts,
+            data: req.data,
+            stored_at: NOW,
+            sig: req.sig,
+        });
+        parts.sort_by_key(|p| p.part);
+        Ok(Ok(()))
+    }
+
+    async fn get_slot(
+        &self,
+        conn: &mut Conn,
+        _slot: [u8; 32],
+        part: u16,
+    ) -> Result<barking_proto::slot::SlotRead, DialError> {
+        self.log(Call::GetSlot(conn.id));
+        self.log_on(conn.n, Call::GetSlot(conn.id));
+        let all = self.slot_parts.lock().unwrap();
+        Ok(all
+            .get(&conn.id)
+            .and_then(|parts| parts.iter().find(|p| p.part == part))
+            .map_or(barking_proto::slot::SlotRead::NotFound, |p| {
+                barking_proto::slot::SlotRead::Part(p.clone())
+            }))
+    }
+
+    async fn delete_slot(
+        &self,
+        _conn: &mut Conn,
+        _del: &barking_core::core::SlotDelete,
+    ) -> Result<Result<(), ErrorReason>, DialError> {
+        Ok(Ok(()))
     }
 }
 
@@ -4613,7 +4667,9 @@ fn calls_to(calls: &[Call], node: NodeId) -> Vec<Call> {
             | Call::SubscribeOwned(n, _)
             | Call::Unsubscribe(n, _)
             | Call::Info(n, _)
-            | Call::Close(n) => *n == node,
+            | Call::Close(n)
+            | Call::PutSlot(n)
+            | Call::GetSlot(n) => *n == node,
         })
         .cloned()
         .collect()
@@ -5026,4 +5082,69 @@ async fn quick_sync_fetches_rescue_mailboxes_apart() {
     let report = quick_sync(&mut core, &net, quick_opts()).await;
     assert!(!report.intro_partial);
     assert_rescue_apart(&net, &rescue, best);
+}
+
+/// The slot reads of a sync, by connection: every call made on a session
+/// that read the slot.
+fn slot_read_sessions(net: &Net) -> HashMap<usize, Vec<Call>> {
+    let on_conn = net.on_conn();
+    let reading: HashSet<usize> = on_conn
+        .iter()
+        .filter(|(_, c)| matches!(c, Call::GetSlot(_)))
+        .map(|(n, _)| *n)
+        .collect();
+    let mut out: HashMap<usize, Vec<Call>> = HashMap::new();
+    for (n, c) in on_conn {
+        if reading.contains(&n) {
+            out.entry(n).or_default().push(c);
+        }
+    }
+    out
+}
+
+/// The `GetSlot` residual: a full sync of the admin reads its backup's
+/// slot back (a cover read) once due after a write, as a restore would,
+/// each node on a session that carries nothing else; then not again the
+/// same day. No slot read before it is due, nor with the backup off.
+#[tokio::test(start_paused = true)]
+async fn sync_cover_reads_the_backup_after_a_write() {
+    let (_dir, mut core, net) = setup();
+    // Backup off: nothing read.
+    sync(&mut core, &net, opts()).await;
+    assert!(slot_read_sessions(&net).is_empty());
+    core.enable_backup(NOW, &mut rand::rng()).unwrap();
+    let w = core.backup_due(NOW).unwrap().expect("due once turned on");
+    let slot_opts = SlotOptions {
+        deadline: Duration::from_secs(30),
+        allow_private: true,
+        builtin: Vec::new(),
+        now: Some(NOW),
+    };
+    let held = slots::write_slot(&mut core, &net, &w, slot_opts).await;
+    assert_eq!(held.len(), crate::RESPONSIBLES);
+    // Not due on the heels of the write.
+    net.on_conn.lock().unwrap().clear();
+    sync(&mut core, &net, opts()).await;
+    assert!(slot_read_sessions(&net).is_empty());
+    // A day later: read back from the nodes that took it, and more.
+    let later = SyncOptions {
+        now: Some(NOW + slots::COVER_EVERY_SECS),
+        ..opts()
+    };
+    net.on_conn.lock().unwrap().clear();
+    sync(&mut core, &net, later.clone()).await;
+    let sessions = slot_read_sessions(&net);
+    assert!(sessions.len() >= crate::RESPONSIBLES, "{sessions:?}");
+    for (n, calls) in &sessions {
+        assert!(
+            calls
+                .iter()
+                .all(|c| matches!(c, Call::GetSlot(_) | Call::Close(_))),
+            "session {n}: {calls:?}"
+        );
+    }
+    // Once a day.
+    net.on_conn.lock().unwrap().clear();
+    sync(&mut core, &net, later).await;
+    assert!(slot_read_sessions(&net).is_empty());
 }

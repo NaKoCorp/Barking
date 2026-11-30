@@ -81,6 +81,22 @@ pub const SLOT_RETENTION_SECS: u64 = 90 * 86_400;
 pub const SEQ_MARGIN_SECS: u64 = 2 * 86_400;
 /// Longest wait for a connection to close once its work is over.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// Key of the cover reads' state (`cover_read`) in the core's database,
+/// beside the network state: the seq of my last write (0: unknown), the
+/// date of the last cover read and the date the next one is due, each a
+/// `u64`, little endian.
+pub const COVER_READ_KEY: &str = "net_slot_cover";
+/// Least time between two cover reads.
+pub const COVER_EVERY_SECS: u64 = 86_400;
+/// Random delay added to `COVER_EVERY_SECS` after a cover read.
+pub const COVER_JITTER_SECS: u64 = 6 * 3_600;
+/// Least delay between a write and its cover read: never on the heels of
+/// the write, whose own read back is on the writing session.
+pub const COVER_AFTER_WRITE_SECS: u64 = 3_600;
+/// Longest cover read within a sync.
+pub const COVER_READ_TIME: Duration = Duration::from_secs(20);
+/// Least time a sync must have left for a cover read.
+pub const COVER_READ_MIN_TIME: Duration = Duration::from_secs(10);
 
 /// Where a slot sits among the nodes: the first 16 bytes of the slot, as
 /// a mailbox (`barking_proto::slot::pow_mailbox`). Pinned by a test: any
@@ -231,12 +247,16 @@ where
         ok
     }))
     .await;
-    nodes
+    let held: Vec<String> = nodes
         .iter()
         .zip(done)
         .filter(|(_, ok)| *ok)
         .map(|((id, _), _)| short_id(id))
-        .collect()
+        .collect();
+    if !held.is_empty() {
+        cover_after_write(core, write.seq, clock(opts.now));
+    }
+    held
 }
 
 /// Sends the deletion `del` to the slot's responsibles; returns the short
@@ -261,6 +281,8 @@ where
         deadline,
     )
     .await;
+    // Erased: nothing left to cover-read.
+    save_cover(core, None);
     let done = join_all(nodes.iter().map(|(id, addrs)| async move {
         let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
             return false;
@@ -293,11 +315,27 @@ pub async fn read_slot<D>(
 where
     D: Dialer + Slotter + Sync,
 {
+    let answers = read_answers(core, dialer, owner, &opts).await;
+    verdict(answers, clock(opts.now))
+}
+
+/// Every node's answer to a read of the slot of `owner`, in ranking order
+/// (`read_slot`; `cover_read` reads the same way, so that the two look
+/// alike to the nodes).
+async fn read_answers<D>(
+    core: &mut Core,
+    dialer: &D,
+    owner: [u8; 32],
+    opts: &SlotOptions,
+) -> Vec<NodeAnswer>
+where
+    D: Dialer + Slotter + Sync,
+{
     let slot = slot_of(&owner);
     let deadline = Instant::now() + opts.deadline;
-    let nodes = targets(core, dialer, &slot, RESTORE_NODES, true, &opts, deadline).await;
+    let nodes = targets(core, dialer, &slot, RESTORE_NODES, true, opts, deadline).await;
     // In ranking order: the verdict reads the first `RESPONSIBLES` apart.
-    let answers = join_all(nodes.iter().map(|(id, addrs)| async move {
+    join_all(nodes.iter().map(|(id, addrs)| async move {
         let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
             return NodeAnswer::Failed;
         };
@@ -317,8 +355,165 @@ where
         close(dialer, conn).await;
         answer
     }))
-    .await;
-    verdict(answers, clock(opts.now))
+    .await
+}
+
+/// What a cover read found (`cover_read`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoverCheck {
+    /// This many nodes served my last write whole, and none a newer seq.
+    Verified(usize),
+    /// No node served my last write whole, or one served a newer seq: the
+    /// nodes may have lost or rolled back the backup. Logged.
+    Mismatch,
+    /// No node answered.
+    Unreachable,
+    /// The seq of my last write is not known here (written before this
+    /// check existed): nothing to compare.
+    Unchecked,
+}
+
+/// The cover reads' state (`COVER_READ_KEY`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cover {
+    /// Seq of my last write; 0: unknown.
+    seq: u64,
+    /// Date of the last cover read; 0: none.
+    last: u64,
+    /// Date the next one is due.
+    next: u64,
+}
+
+/// The cover reads' state, if any (an unreadable one counts as none).
+fn load_cover(core: &Core) -> Option<Cover> {
+    let bytes = core.transport_state(COVER_READ_KEY).ok().flatten()?;
+    let word = |i: usize| -> Option<u64> {
+        let b: [u8; 8] = bytes.get(i * 8..i * 8 + 8)?.try_into().ok()?;
+        Some(u64::from_le_bytes(b))
+    };
+    Some(Cover {
+        seq: word(0)?,
+        last: word(1)?,
+        next: word(2)?,
+    })
+}
+
+/// Saves the cover reads' state; `None` clears it.
+fn save_cover(core: &mut Core, cover: Option<Cover>) {
+    let bytes: Vec<u8> = cover
+        .map(|c| {
+            [c.seq, c.last, c.next]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Err(e) = core.set_transport_state(COVER_READ_KEY, &bytes) {
+        tracing::warn!("cover read state not saved: {e}");
+    }
+}
+
+/// A random delay below `span` seconds.
+fn jitter(span: u64) -> u64 {
+    if span == 0 {
+        return 0;
+    }
+    rand_core::Rng::next_u64(&mut rand::rng()) % span
+}
+
+/// My write of `seq` is on the nodes at `now`: its cover read is due at a
+/// random date between `COVER_AFTER_WRITE_SECS` and `COVER_EVERY_SECS`
+/// from now, never within `COVER_EVERY_SECS` of the last one.
+fn cover_after_write(core: &mut Core, seq: u64, now: u64) {
+    let last = load_cover(core).map_or(0, |c| c.last);
+    let after = COVER_AFTER_WRITE_SECS + jitter(COVER_EVERY_SECS - COVER_AFTER_WRITE_SECS);
+    let next = now
+        .saturating_add(after)
+        .max(last.saturating_add(COVER_EVERY_SECS));
+    save_cover(core, Some(Cover { seq, last, next }));
+}
+
+/// A cover read of my backup's slot, on the device that holds the root
+/// with the backup on and no restore pending; `None` when not due (or not
+/// such a device). A restore reads the slot from its `RESTORE_NODES`
+/// closest nodes: alone, that read tells a node holding the slot that its
+/// owner is restoring now. The admin reads it the same way
+/// (`read_answers`: a lookup of the slot's key, then each node on a
+/// session of its own, every part checked against the owner's signature),
+/// once between `COVER_AFTER_WRITE_SECS` and a day after each write, and
+/// at most once every `COVER_EVERY_SECS` (plus up to `COVER_JITTER_SECS`),
+/// so that such a read is no longer a signal. The next date is saved
+/// before the read: a read that fails waits for it too. The read also
+/// checks that the nodes serve my last write (`CoverCheck`); a mismatch is
+/// only logged (no address, no slot).
+pub async fn cover_read<D>(core: &mut Core, dialer: &D, opts: SlotOptions) -> Option<CoverCheck>
+where
+    D: Dialer + Slotter + Sync,
+{
+    let now = clock(opts.now);
+    let owner = core.backup_owner()?;
+    let status = core.backup_status().ok()?;
+    if !status.enabled || !status.is_admin || status.restore_pending {
+        return None;
+    }
+    let Some(cover) = load_cover(core) else {
+        // On, but not written since this check exists: a first cover read
+        // within a day.
+        let next = now.saturating_add(jitter(COVER_EVERY_SECS));
+        save_cover(
+            core,
+            Some(Cover {
+                seq: 0,
+                last: 0,
+                next,
+            }),
+        );
+        return None;
+    };
+    if now < cover.next {
+        return None;
+    }
+    let next = now
+        .saturating_add(COVER_EVERY_SECS)
+        .saturating_add(jitter(COVER_JITTER_SECS));
+    save_cover(
+        core,
+        Some(Cover {
+            last: now,
+            next,
+            ..cover
+        }),
+    );
+    let answers = read_answers(core, dialer, owner, &opts).await;
+    let check = cover_check(&answers, cover.seq);
+    if check == CoverCheck::Mismatch {
+        tracing::warn!("contacts backup: the nodes do not serve its last write");
+    }
+    Some(check)
+}
+
+/// What `answers` say of my last write, of seq `written` (0: unknown).
+fn cover_check(answers: &[NodeAnswer], written: u64) -> CoverCheck {
+    if answers.iter().all(|a| *a == NodeAnswer::Failed) {
+        return CoverCheck::Unreachable;
+    }
+    if written == 0 {
+        return CoverCheck::Unchecked;
+    }
+    let newer = answers.iter().any(|a| match a {
+        NodeAnswer::Candidate(c) => c.seq > written,
+        NodeAnswer::Served(seq) | NodeAnswer::Deleted(seq) => *seq > written,
+        NodeAnswer::NotFound | NodeAnswer::Failed => false,
+    });
+    let holders = answers
+        .iter()
+        .filter(|a| matches!(a, NodeAnswer::Candidate(c) if c.seq == written))
+        .count();
+    if newer || holders == 0 {
+        CoverCheck::Mismatch
+    } else {
+        CoverCheck::Verified(holders)
+    }
 }
 
 /// Runs `futures` together and returns their outputs in their order: the

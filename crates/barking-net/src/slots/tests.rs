@@ -1044,6 +1044,125 @@ async fn restore_with_a_replayed_tombstone_on_a_small_view_is_unreachable() {
     ));
 }
 
+/// A core holding the root, its saved view the 11 test nodes, the backup
+/// turned on, and its first write (due at once).
+fn admin_with_backup(net: &SlotNet) -> (tempfile::TempDir, Core, SlotWrite) {
+    let (dir, mut core) = core_with_view(net);
+    core.enable_backup(NOW, &mut rand::rng()).unwrap();
+    let w = core.backup_due(NOW).unwrap().expect("due once turned on");
+    (dir, core, w)
+}
+
+fn opts_at(now: u64) -> SlotOptions {
+    SlotOptions {
+        now: Some(now),
+        ..opts()
+    }
+}
+
+/// The cover read (the `GetSlot` residual): after a write, the admin reads
+/// its slot back as a restore would, once, between an hour and a day
+/// later, then at most daily; it checks the nodes serve that write. A read
+/// that finds no node, or no copy, consumes its day too.
+#[tokio::test]
+async fn cover_read_follows_a_write_at_most_daily() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core, w) = admin_with_backup(&net);
+    assert_eq!(write_slot(&mut core, &net, &w, opts()).await.len(), 5);
+    // Never on the heels of the write.
+    for t in [NOW, NOW + COVER_AFTER_WRITE_SECS - 1] {
+        assert_eq!(cover_read(&mut core, &net, opts_at(t)).await, None);
+    }
+    let first = NOW + COVER_EVERY_SECS;
+    assert_eq!(
+        cover_read(&mut core, &net, opts_at(first)).await,
+        Some(CoverCheck::Verified(5))
+    );
+    // At most once a day.
+    assert_eq!(cover_read(&mut core, &net, opts_at(first)).await, None);
+    assert_eq!(
+        cover_read(&mut core, &net, opts_at(first + COVER_EVERY_SECS - 1)).await,
+        None
+    );
+    let second = first + COVER_EVERY_SECS + COVER_JITTER_SECS;
+    // The nodes lost it: a mismatch (logged).
+    net.held.lock().unwrap().clear();
+    assert_eq!(
+        cover_read(&mut core, &net, opts_at(second)).await,
+        Some(CoverCheck::Mismatch)
+    );
+    // Every node down: unreachable, and the day is consumed all the same.
+    let third = second + COVER_EVERY_SECS + COVER_JITTER_SECS;
+    net.down = net.records.keys().copied().collect();
+    assert_eq!(
+        cover_read(&mut core, &net, opts_at(third)).await,
+        Some(CoverCheck::Unreachable)
+    );
+    assert_eq!(cover_read(&mut core, &net, opts_at(third)).await, None);
+}
+
+/// A cover read finding a seq newer than my last write (another holder of
+/// the root wrote since, or a node serves something else) is a mismatch;
+/// one that finds part of the nodes holding it is verified for those.
+#[test]
+fn cover_check_compares_with_my_last_write() {
+    let candidate = |seq| {
+        NodeAnswer::Candidate(SlotCandidate {
+            seq,
+            parts: vec![vec![1]],
+        })
+    };
+    use NodeAnswer::{Deleted, Failed, NotFound, Served};
+    assert_eq!(
+        cover_check(&[candidate(9), Failed, NotFound, candidate(9)], 9),
+        CoverCheck::Verified(2)
+    );
+    assert_eq!(
+        cover_check(&[candidate(9), candidate(5), NotFound], 9),
+        CoverCheck::Verified(1)
+    );
+    for newer in [candidate(12), Served(12), Deleted(12)] {
+        assert_eq!(cover_check(&[candidate(9), newer], 9), CoverCheck::Mismatch);
+    }
+    assert_eq!(
+        cover_check(&[candidate(5), NotFound], 9),
+        CoverCheck::Mismatch
+    );
+    assert_eq!(cover_check(&[Failed, Failed], 9), CoverCheck::Unreachable);
+    assert_eq!(cover_check(&[], 9), CoverCheck::Unreachable);
+    assert_eq!(cover_check(&[candidate(9)], 0), CoverCheck::Unchecked);
+}
+
+/// No cover read with the backup off, on a device without the root, or
+/// once erased; a backup on but not written since this check exists gets
+/// its first one within a day, with nothing to compare.
+#[tokio::test]
+async fn cover_read_only_for_a_backup_on() {
+    let net = SlotNet::new();
+    // Off.
+    let (_dir, mut off) = core_with_view(&net);
+    for t in [NOW, NOW + 2 * COVER_EVERY_SECS] {
+        assert_eq!(cover_read(&mut off, &net, opts_at(t)).await, None);
+    }
+    // On, never written here: scheduled, then read, unchecked.
+    let (_dir2, mut on, _) = admin_with_backup(&net);
+    assert_eq!(cover_read(&mut on, &net, opts_at(NOW)).await, None);
+    assert_eq!(
+        cover_read(&mut on, &net, opts_at(NOW + COVER_EVERY_SECS)).await,
+        Some(CoverCheck::Unchecked)
+    );
+    // Erased: the state goes with it, and the backup is off.
+    let (_dir3, mut erased, w) = admin_with_backup(&net);
+    write_slot(&mut erased, &net, &w, opts()).await;
+    let del = erased.erase_backup(NOW, &mut rand::rng()).unwrap();
+    delete_slot(&mut erased, &net, &del, opts()).await;
+    assert!(load_cover(&erased).is_none());
+    assert_eq!(
+        cover_read(&mut erased, &net, opts_at(NOW + 2 * COVER_EVERY_SECS)).await,
+        None
+    );
+}
+
 /// M2 against the network: the 4 holders of the newest seq are down, one
 /// close node keeps an older one, validly signed: unreachable, never that
 /// older seq. With the holders back, the newest one is found alone.
