@@ -274,7 +274,11 @@ fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
         ]),
         SlotLookup::NoBackup
     );
-    assert_eq!(verdict(vec![Failed, Deleted(9)]), SlotLookup::NoBackup);
+    // R59: a close node failed: it may hold a newer write the deletion
+    // does not cover, so never no backup.
+    assert_eq!(verdict(vec![Failed, Deleted(9)]), SlotLookup::Unreachable);
+    // A small network where every node read answered: the erase stands.
+    assert_eq!(verdict(vec![Deleted(9), Deleted(9)]), SlotLookup::NoBackup);
     assert_eq!(
         verdict(vec![Deleted(9), Served(9), NotFound]),
         SlotLookup::NoBackup
@@ -287,6 +291,12 @@ fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
             seq: 12,
             parts: vec![vec![1]],
         }])
+    );
+    // R59: an older signed deletion (stale or replayed) while the holders
+    // of the newer write time out: unreachable, never no backup.
+    assert_eq!(
+        verdict(vec![Deleted(9), Failed, Failed, Failed, Failed]),
+        SlotLookup::Unreachable
     );
     // A newer seq served in part only: not an erase, not found either.
     assert_eq!(
@@ -716,6 +726,41 @@ async fn restore_with_the_holders_down_is_unreachable() {
     assert!(matches!(
         read_slot(&mut core, &net, owner(), opts()).await,
         SlotLookup::Found(_)
+    ));
+}
+
+/// R59: erased at seq 100, then written again at seq 120 on new holders;
+/// a node still keeps the old tombstone. With the new holders timing out,
+/// the restore is unreachable: the old deletion never hides the newer
+/// backup.
+#[tokio::test]
+async fn restore_with_an_old_deletion_and_the_new_holders_down_is_unreachable() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    let r = responsibles_of(&mut core, &slot());
+    {
+        let mut all = net.held.lock().unwrap();
+        all.insert(
+            r[0],
+            Held {
+                deleted: Some((100, deletion(100).sig)),
+                ..Held::default()
+            },
+        );
+        for id in &r[1..] {
+            all.insert(*id, Held::whole(120, &[b"newer"]));
+        }
+    }
+    net.down.extend(r[1..].iter().copied());
+    assert_eq!(
+        read_slot(&mut core, &net, owner(), opts()).await,
+        SlotLookup::Unreachable
+    );
+    // The new holders back: the newer write is found above the deletion.
+    net.down.clear();
+    assert!(matches!(
+        read_slot(&mut core, &net, owner(), opts()).await,
+        SlotLookup::Found(c) if c.iter().all(|c| c.seq == 120)
     ));
 }
 

@@ -23,7 +23,8 @@
 //! (`NotFound`). A restore keeps, per node, the parts `0..parts` of one seq,
 //! each checked against the owner's signature (a node serving anything
 //! else counts as failed, Minor 6). A signed deletion above every seq
-//! served means the backup was erased (ruling R57). Otherwise it finds no
+//! served, with none of the closest nodes failing, means the backup was
+//! erased (rulings R57, R59). Otherwise it finds no
 //! backup only when all of the `RESPONSIBLES` closest answered, at least
 //! `MIN_NOT_FOUND` of them `NotFound` (the farther ones never held it:
 //! nodes do not copy slots, ruling R32), and none of the nodes read served
@@ -586,9 +587,11 @@ fn node_answer(read: Result<&[SlotPart], &[SlotPart]>) -> NodeAnswer {
 ///
 /// A deletion signed by the owner (a tombstone) at or above every seq any
 /// node served is an erase: no backup (ruling R57), even with nodes that
-/// failed or still hold the older backup. A candidate above it (the backup
-/// turned on again since) is found; a newer seq served only in part is
-/// unreachable.
+/// still hold the older backup, as long as none of the `RESPONSIBLES`
+/// closest failed: one that did may hold a newer write the deletion does
+/// not cover, so that is unreachable (ruling R59; fewer nodes read is no
+/// failure). A candidate above it (the backup turned on again since) is
+/// found; a newer seq served only in part is unreachable.
 ///
 /// Otherwise nodes do not copy slots to each other, so only the
 /// `RESPONSIBLES` closest ever held it: no backup takes every one of them
@@ -615,7 +618,9 @@ fn verdict(answers: Vec<NodeAnswer>) -> SlotLookup {
         candidates.retain(|c| c.seq > erased);
         return if !candidates.is_empty() {
             SlotLookup::Found(candidates)
-        } else if served.is_some_and(|seq| seq > erased) {
+        } else if served.is_some_and(|seq| seq > erased) || close_failed > 0 {
+            // A close node that failed may hold a newer write than the
+            // deletion (a stale or replayed tombstone, ruling R59).
             SlotLookup::Unreachable
         } else {
             SlotLookup::NoBackup
