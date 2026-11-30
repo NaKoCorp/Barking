@@ -47,15 +47,12 @@ struct ConversationView: View {
     /// The last message is in view (within `bottomSlack`).
     @State private var atBottom = true
     private static let bottomSlack: CGFloat = 24
+    /// The reader left the conversation at its last message: a shrink (the
+    /// keyboard, banners above) keeps it in view. Set by their own scrolls,
+    /// a focused message and a send that scrolls down, never by a shrink.
+    @State private var pinned = true
 
     private struct SheetTarget: Identifiable { let id: Int64 }
-
-    /// The messages' viewport height, and whether the last message was in
-    /// view: a shrink at the bottom keeps the bottom.
-    private struct ViewportBottom: Equatable {
-        let height: CGFloat
-        let atBottom: Bool
-    }
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: GifSettingsModel
@@ -217,14 +214,24 @@ struct ConversationView: View {
             } action: { _, bottom in
                 atBottom = bottom
             }
-            // The view shrinking (the keyboard, banners above) while the last
-            // message was in view: brought back to it. On iOS 26 the anchor
-            // alone left it under the keyboard once banners took room above.
-            .onScrollGeometryChange(for: ViewportBottom.self) { g in
-                ViewportBottom(height: g.containerSize.height,
-                               atBottom: g.visibleRect.maxY >= g.contentSize.height - Self.bottomSlack)
+            // Held at the bottom or not, from the reader's own scrolls once
+            // they come to rest. Not read at the shrink: on iOS 26 the
+            // keyboard's first shrink already left the last message out of
+            // view before any action ran, so "was it at the bottom" said no
+            // and the last message stayed under the keyboard (ChatUITests).
+            .onScrollPhaseChange { old, new, context in
+                guard new == .idle, old == .interacting || old == .decelerating else { return }
+                let g = context.geometry
+                pinned = g.visibleRect.maxY >= g.contentSize.height - Self.bottomSlack
+            }
+            // The view shrinking (the keyboard, banners above) while held at
+            // the bottom: brought back to the last message. On iOS 26 the
+            // anchor alone left it under the keyboard once banners took room
+            // above.
+            .onScrollGeometryChange(for: CGFloat.self) { g in
+                g.containerSize.height
             } action: { old, new in
-                guard new.height < old.height, old.atBottom, scrollTarget == nil,
+                guard new < old, pinned, scrollTarget == nil,
                       let last = model.items.last?.id else { return }
                 proxy.scrollTo(last, anchor: .bottom)
                 // Again once the keyboard's animation is over: a scroll
@@ -240,12 +247,14 @@ struct ConversationView: View {
             .onChange(of: model.items.last?.id) { _, id in
                 guard let id, scrollTarget == nil, !atBottom,
                       model.items.last?.outgoing == true else { return }
+                pinned = true
                 withAnimation(Motion.gated(Motion.enter, reduceMotion: reduceMotion)) {
                     proxy.scrollTo(id, anchor: .bottom)
                 }
             }
             .onChange(of: scrollTarget) { _, id in
                 guard let id else { return }
+                pinned = model.items.last?.id == id
                 proxy.scrollTo(id, anchor: .center)
                 // Done: new messages scroll into view again.
                 scrollTarget = nil
