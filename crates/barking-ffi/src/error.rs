@@ -84,6 +84,12 @@ pub enum BarkingError {
     /// (`abandon_restore`). Added last.
     #[error("backup unreadable")]
     BackupUnreadable,
+    /// This device holds the root, sealed behind the user's presence, and
+    /// it is not unlocked: the app asks for Face ID (or the passcode),
+    /// reads the protection key and calls `unlock_root`, then tries again.
+    /// Added last.
+    #[error("root locked")]
+    RootLocked,
 }
 
 /// Why a GIF call failed (spec GIF §6.6, §7).
@@ -208,6 +214,7 @@ impl From<CoreError> for BarkingError {
             CoreError::TooSoon { retry_at } => BarkingError::TooSoon { retry_at },
             CoreError::NotAdmin => BarkingError::NotAdmin,
             CoreError::RestorePending => BarkingError::RestorePending,
+            CoreError::RootLocked => BarkingError::RootLocked,
             _ => BarkingError::Internal { detail },
         }
     }

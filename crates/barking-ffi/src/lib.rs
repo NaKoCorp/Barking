@@ -32,7 +32,7 @@ pub use delivery::{
     PendingPackets, PendingSync, ReactionDelivery, RelayHop,
 };
 pub use device::{
-    Contact, CreatedDevice, Device, DeviceConfig, Message, create_device, device_exists,
+    Contact, CreatedDevice, Device, DeviceConfig, Message, RootState, create_device, device_exists,
 };
 pub use error::{BarkingError, GifErrorKind, LinkReason};
 pub use gif::{

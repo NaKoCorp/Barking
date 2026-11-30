@@ -69,3 +69,40 @@ fn restore_without_a_pending_restore_reads_nothing() {
         Err(BarkingError::NotFound)
     ));
 }
+
+/// Security review M4: once protected, the root opens only with the
+/// protection key the app reads after Face ID. Another opening of the
+/// identity (the notification extension) finds it locked; what needs it
+/// answers `RootLocked`; the key unlocks it until `lock_root`.
+#[test]
+fn protected_root_needs_the_protection_key() {
+    use barking_ffi::{Device, RootState};
+    let da = tempfile::tempdir().unwrap();
+    let alice = device(&da, 1, "Alice");
+    assert_eq!(alice.root_state().unwrap(), RootState::Unprotected);
+    assert!(!alice.root_protected().unwrap());
+    assert_eq!(
+        alice.protect_root(vec![7; 32]).unwrap(),
+        RootState::Unlocked
+    );
+    assert!(alice.root_protected().unwrap());
+    // A key of the wrong size is refused.
+    assert!(alice.unlock_root(vec![7; 31]).is_err());
+
+    // Another opening, as the extension: locked.
+    let other = Device::open(config(&da, 1)).unwrap();
+    assert_eq!(other.root_state().unwrap(), RootState::Locked);
+    assert!(other.backup_status().unwrap().is_admin);
+    assert!(matches!(
+        other.enable_backup(1_000),
+        Err(BarkingError::RootLocked)
+    ));
+    assert!(matches!(other.link_offer(), Err(BarkingError::RootLocked)));
+    // A wrong key does not open it.
+    assert!(other.unlock_root(vec![8; 32]).is_err());
+    assert_eq!(other.root_state().unwrap(), RootState::Locked);
+    assert_eq!(other.unlock_root(vec![7; 32]).unwrap(), RootState::Unlocked);
+    assert_eq!(other.root_state().unwrap(), RootState::Unlocked);
+    other.lock_root();
+    assert_eq!(other.root_state().unwrap(), RootState::Locked);
+}
