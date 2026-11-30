@@ -120,3 +120,7 @@ pub const SLOT_PUT: &[u8] = b"barking/v1/slot-put";
 
 /// Signature domain of a slot deletion (shared with `barking-proto`).
 pub const SLOT_DELETE: &[u8] = b"barking/v1/slot-delete";
+
+/// Signature domain of the root over a backup state copied to my other
+/// devices (`BackupSync::signed_bytes`).
+pub const BACKUP_SYNC: &[u8] = b"barking/v1/backup-sync";

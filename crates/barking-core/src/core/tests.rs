@@ -13810,8 +13810,16 @@ fn one_rescue_per_7_days_across_my_devices() {
     assert_eq!(tablet.send_rescues(next, &mut rng).unwrap(), 1);
     assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
     // An older copy arriving late changes nothing.
-    assert!(!rescue::apply_sync_rescue(&tablet.store, bob, at, 1).unwrap());
+    assert!(!rescue::apply_sync_rescue(&tablet.store, bob, at, 1, at).unwrap());
     assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
+    // A copy dated far ahead (a skewed or compromised device) is taken an
+    // hour ahead at most: it holds the copies back one interval, not forever.
+    let later = next + 10;
+    assert!(rescue::apply_sync_rescue(&tablet.store, bob, u64::MAX, 0, later).unwrap());
+    assert_eq!(
+        tablet.store.rescue_send(bob).unwrap(),
+        Some((later + 3_600, 0))
+    );
 }
 
 #[test]
@@ -14187,6 +14195,90 @@ fn on_rescue_from(
     rng: &mut StdRng,
 ) -> rescue::RescueOutcome {
     on_rescue_as(to, from, from.device.public(), messages, sent_at, now, rng)
+}
+
+/// Security review F1: a contact sending rescue copies in a loop gets one
+/// answer per hour at most, and my certificate once, not a burst of
+/// packets for each of its devices on every copy.
+#[test]
+fn rescue_copies_in_a_loop_get_one_answer_an_hour() {
+    let mut w = rescue_world();
+    let at = NOW + 1_000;
+    let before = count_table(&w.b, "outbox");
+    let first = on_rescue_from(&mut w.b, &w.a, vec![rescued_text(1)], at, at, &mut w.rng);
+    assert_eq!(first, rescue::RescueOutcome::Recorded(1));
+    let answered = count_table(&w.b, "outbox");
+    assert!(answered > before);
+    // More copies within the hour: recorded, never answered.
+    for n in 2..6 {
+        let out = on_rescue_from(
+            &mut w.b,
+            &w.a,
+            vec![rescued_text(n)],
+            at + 10,
+            at + 10,
+            &mut w.rng,
+        );
+        assert_eq!(out, rescue::RescueOutcome::Recorded(1));
+    }
+    assert_eq!(count_table(&w.b, "outbox"), answered);
+    // An hour later: answered again.
+    let later = at + 3_600;
+    on_rescue_from(
+        &mut w.b,
+        &w.a,
+        vec![rescued_text(9)],
+        later,
+        later,
+        &mut w.rng,
+    );
+    assert!(count_table(&w.b, "outbox") > answered);
+}
+
+/// Security review F2: a rescued message dated before the rescue window
+/// (or after its copy) is taken at the bound, never years back.
+#[test]
+fn rescued_message_dates_are_bounded_by_the_copy() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let at = NOW + 1_000;
+    let mut ancient = rescued_text(1);
+    ancient.sent_at = 1;
+    let mut ahead = rescued_text(2);
+    ahead.sent_at = at + 500;
+    on_rescue_from(
+        &mut w.b,
+        &w.a,
+        vec![ancient, ahead],
+        at,
+        at + 1_000,
+        &mut w.rng,
+    );
+    let mut dates: Vec<i64> = {
+        let mut stmt =
+            w.b.store
+                .conn()
+                .prepare(
+                    "SELECT at FROM messages WHERE contact_fp = ?1 AND direction = ?2 \
+                 AND wire_id IN (?3, ?4)",
+                )
+                .unwrap();
+        stmt.query_map(
+            rusqlite::params![
+                alice.0.as_slice(),
+                Direction::In as i64,
+                [1u8; 16].as_slice(),
+                [2u8; 16].as_slice()
+            ],
+            |r| r.get(0),
+        )
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    dates.sort_unstable();
+    let floor = i64::try_from(at - rescue::RESCUE_MAX_AGE_SECS).unwrap();
+    assert_eq!(dates, vec![floor, i64::try_from(at).unwrap()]);
 }
 
 #[test]
@@ -15562,7 +15654,7 @@ fn backup_due_after_change_but_at_most_hourly() {
     // Turned on: written at once.
     w.a.enable_backup(NOW, &mut w.rng).unwrap();
     let first = write_backup(&mut w.a, NOW, &mut w.rng);
-    assert_eq!(first.seq, NOW);
+    assert_eq!(first.seq, NOW - NOW % SEQ_CLOCK_STEP_SECS);
     assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
     // A change: due again, at least an hour after the last write plus a
     // keyed delay below six hours, never before.
@@ -15573,7 +15665,7 @@ fn backup_due_after_change_but_at_most_hourly() {
     assert_eq!(w.a.backup_due(NOW + 10).unwrap(), None);
     assert_eq!(w.a.backup_due(at - 1).unwrap(), None);
     let second = w.a.backup_due(at).unwrap().expect("due after the delay");
-    assert_eq!(second.seq, at);
+    assert!(second.seq > first.seq && second.seq <= at);
     w.a.record_backup_written(
         second.seq,
         second.generation,
@@ -15752,7 +15844,8 @@ fn backup_refreshed_after_30_days() {
     write_backup(&mut w.a, NOW, &mut w.rng);
     assert_eq!(w.a.backup_due(NOW + BACKUP_REFRESH_SECS - 1).unwrap(), None);
     let due = w.a.backup_due(NOW + BACKUP_REFRESH_SECS).unwrap().unwrap();
-    assert_eq!(due.seq, NOW + BACKUP_REFRESH_SECS);
+    let clock = NOW + BACKUP_REFRESH_SECS;
+    assert_eq!(due.seq, clock - clock % SEQ_CLOCK_STEP_SECS);
     // A failure leaves it due after its back-off (R54), and never reuses
     // the seq it handed out.
     w.a.record_backup_failed(BackupError::Unreachable, NOW + BACKUP_REFRESH_SECS)
@@ -15936,7 +16029,7 @@ fn restore_does_not_invite_removed_contacts() {
 
 /// Ruling R33: syncs far apart never send the restore invitations in one
 /// burst. One call sends at most `RESTORE_INVITES_PER_CALL`, and the rows
-/// left are spaced again from it, a minute apart.
+/// left are spaced again from it, a random gap apart.
 #[test]
 fn restore_invites_leave_three_at_most_then_spaced_again() {
     let mut w = backup_world();
@@ -15964,15 +16057,18 @@ fn restore_invites_leave_three_at_most_then_spaced_again() {
     let day = at + 86_400;
     assert_eq!(r.send_restore_invites(day, &mut w.rng).unwrap(), 3);
     let left: Vec<u64> = restore_rows(&r).iter().map(|(_, d)| *d).collect();
-    assert_eq!(left, vec![day + 60, day + 120]);
-    assert_eq!(r.send_restore_invites(day + 59, &mut w.rng).unwrap(), 0);
-    assert_eq!(r.send_restore_invites(day + 60, &mut w.rng).unwrap(), 1);
+    assert_eq!(left.len(), 2);
+    assert_gaps(day, &left);
+    assert_eq!(r.send_restore_invites(left[0] - 1, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.send_restore_invites(left[0], &mut w.rng).unwrap(), 1);
     // The last one keeps its spacing from the one before.
+    let last: Vec<u64> = restore_rows(&r).iter().map(|(_, d)| *d).collect();
+    assert_eq!(last.len(), 1);
+    assert!(last[0] >= left[0] + RESTORE_INVITE_SPACING_SECS);
     assert_eq!(
-        restore_rows(&r).iter().map(|(_, d)| *d).collect::<Vec<_>>(),
-        vec![day + 120]
+        r.send_restore_invites(day + 100_000, &mut w.rng).unwrap(),
+        1
     );
-    assert_eq!(r.send_restore_invites(day + 10_000, &mut w.rng).unwrap(), 1);
     assert!(restore_rows(&r).is_empty());
 }
 
@@ -15995,10 +16091,12 @@ fn restore_invites_are_staggered() {
         &mut w.rng,
     )
     .unwrap();
-    // Bob, Eve and Fay (Carol is blocked), a minute apart.
+    // Bob, Eve and Fay (Carol is blocked), a random gap apart.
     let rows = restore_rows(&r);
     let due: Vec<u64> = rows.iter().map(|(_, d)| *d).collect();
-    assert_eq!(due, vec![at, at + 60, at + 120]);
+    assert_eq!(due.len(), 3);
+    assert_eq!(due[0], at);
+    assert_gaps(at, &due[1..]);
     let contents = |r: &mut Core, now: u64| -> Vec<Packet> {
         queued_contents(r, now)
             .iter()
@@ -16014,13 +16112,37 @@ fn restore_invites_are_staggered() {
         parse_wire(&first[0].payload).unwrap(),
         Wire::Initial { .. }
     ));
-    assert_eq!(r.send_restore_invites(at + 59, &mut w.rng).unwrap(), 0);
-    assert_eq!(r.send_restore_invites(at + 60, &mut w.rng).unwrap(), 1);
-    assert_eq!(contents(&mut r, at + 60).len(), 4);
-    assert_eq!(r.send_restore_invites(at + 500, &mut w.rng).unwrap(), 1);
-    assert_eq!(contents(&mut r, at + 500).len(), 6);
+    // The rows left are spaced again from that call.
+    let next = |r: &Core| restore_rows(r).first().map(|(_, d)| *d).unwrap();
+    let second = next(&r);
+    assert_gaps(at, &[second]);
+    assert_eq!(r.send_restore_invites(second - 1, &mut w.rng).unwrap(), 0);
+    assert_eq!(r.send_restore_invites(second, &mut w.rng).unwrap(), 1);
+    assert_eq!(contents(&mut r, second).len(), 4);
+    let third = next(&r);
+    assert_gaps(second, &[third]);
+    assert_eq!(r.send_restore_invites(third, &mut w.rng).unwrap(), 1);
+    assert_eq!(contents(&mut r, third).len(), 6);
     assert_eq!(restore_rows(&r), Vec::new());
-    assert_eq!(r.send_restore_invites(at + 1_000, &mut w.rng).unwrap(), 0);
+    assert_eq!(
+        r.send_restore_invites(third + 10_000, &mut w.rng).unwrap(),
+        0
+    );
+}
+
+/// Each of `due` comes a gap in `RESTORE_INVITE_SPACING_SECS..=
+/// RESTORE_INVITE_MAX_SPACING_SECS` after the one before, the first after
+/// `from`.
+fn assert_gaps(from: u64, due: &[u64]) {
+    let mut prev = from;
+    for &d in due {
+        let gap = d - prev;
+        assert!(
+            (RESTORE_INVITE_SPACING_SECS..=RESTORE_INVITE_MAX_SPACING_SECS).contains(&gap),
+            "gap {gap}"
+        );
+        prev = d;
+    }
 }
 
 #[test]
@@ -16299,6 +16421,7 @@ fn new_admin_continues_the_backup_seq() {
     let written = write_backup(&mut a, ahead, &mut rng);
     deliver_all_at(&mut a, &mut t, ahead, &mut rng);
     let t_id = this_device(&t);
+    let root = RootIdentity::from_seed(&a.root.as_ref().unwrap().to_seed());
     a.transfer_admin(t_id, NOW, &mut rng).unwrap();
     pump(&mut a, &mut t, NOW, &mut rng);
     pump(&mut t, &mut a, NOW, &mut rng);
@@ -16306,14 +16429,19 @@ fn new_admin_continues_the_backup_seq() {
     assert!(t.backup_status().unwrap().enabled);
     // An older copy changes nothing; a copy's seq moves mine at most 30
     // days ahead of the clock.
-    let copy = |at, seq| crate::content::BackupSync {
-        enabled: false,
-        at,
-        last_written: None,
-        nodes: Vec::new(),
-        size_bucket: 0,
-        last_error: None,
-        seq,
+    let copy = |at, seq| {
+        let mut c = crate::content::BackupSync {
+            enabled: false,
+            at,
+            last_written: None,
+            nodes: Vec::new(),
+            size_bucket: 0,
+            last_error: None,
+            seq,
+            sig: [0; 64],
+        };
+        c.sig = root.sign(crate::crypto::labels::BACKUP_SYNC, &c.signed_bytes());
+        c
     };
     assert!(!backup::apply_sync(&t.store, &copy(1, u64::MAX), NOW + 20).unwrap());
     assert!(t.backup_status().unwrap().enabled);
@@ -16322,6 +16450,45 @@ fn new_admin_continues_the_backup_seq() {
     let del = t.erase_backup(NOW + 20, &mut rng).unwrap();
     assert!(del.seq > written.seq);
     assert!(del.seq <= ahead.max(NOW + 20 + 30 * 86_400) + 1);
+}
+
+/// A linked device holds no root: a backup state it sends (turning the
+/// backup on, or off) is refused by the admin, which keeps the state the
+/// user chose behind Face ID (security review M1). A copy signed by the
+/// root with a date far ahead is capped, so it cannot pin the state.
+#[test]
+fn backup_state_from_a_linked_device_is_refused() {
+    let (_dir, mut a, t, mut rng) = linked();
+    assert!(!a.backup_status().unwrap().enabled);
+    let forged = |sig| crate::content::BackupSync {
+        enabled: true,
+        at: NOW + 1,
+        last_written: None,
+        nodes: Vec::new(),
+        size_bucket: 0,
+        last_error: None,
+        seq: NOW + 1,
+        sig,
+    };
+    // Unsigned, or signed by the linked device's own key: refused.
+    assert!(!backup::apply_sync(&a.store, &forged([0; 64]), NOW + 2).unwrap());
+    let mut by_device = forged([0; 64]);
+    by_device.sig = t.device.sign(
+        crate::crypto::labels::BACKUP_SYNC,
+        &by_device.signed_bytes(),
+    );
+    assert!(!backup::apply_sync(&a.store, &by_device, NOW + 2).unwrap());
+    assert!(!a.backup_status().unwrap().enabled);
+    assert!(a.backup_due(NOW + 2).unwrap().is_none());
+    // Signed by the root, dated far ahead: applied with its date capped.
+    let root = RootIdentity::from_seed(&a.root.as_ref().unwrap().to_seed());
+    let mut far = forged([0; 64]);
+    far.at = u64::MAX;
+    far.sig = root.sign(crate::crypto::labels::BACKUP_SYNC, &far.signed_bytes());
+    assert!(backup::apply_sync(&a.store, &far, NOW + 2).unwrap());
+    a.enable_backup(NOW + 3, &mut rng).unwrap();
+    a.erase_backup(NOW + 4, &mut rng).unwrap();
+    assert!(!a.backup_status().unwrap().enabled);
 }
 
 #[test]

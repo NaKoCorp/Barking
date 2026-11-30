@@ -49,7 +49,7 @@ use crate::contact::ContactCard;
 use crate::content::{BackupSync, ExtContent};
 use crate::crypto::{aead, kdf::hkdf_sha256, labels};
 use crate::envelope;
-use crate::identity::{DeviceId, DeviceKeys, Fingerprint, RescueCert};
+use crate::identity::{DeviceId, DeviceKeys, Fingerprint, RescueCert, RootIdentity};
 use crate::store::{BlockState, ContactClock, MessageId, Queries, map_err, to_i64};
 use crate::transparency::{RequestResolution, SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
@@ -72,9 +72,20 @@ pub const BACKUP_RETRY_FIRST_SECS: u64 = 60;
 pub const BACKUP_RETRY_MAX_SECS: u64 = 6 * 3_600;
 /// Format of `ContactsBackup`.
 pub const BACKUP_VERSION: u8 = 1;
-/// Time between two restore invitations (spec §8.5): the `n`th contact
-/// (from 0) is invited `n` minutes after the restore.
-pub const RESTORE_INVITE_SPACING_SECS: u64 = 60;
+/// Least time between two restore invitations (spec §8.5). Each gap is
+/// drawn at random up to `RESTORE_INVITE_MAX_SPACING_SECS`, so that the
+/// deposits after a restore follow no regular beat a node could count
+/// (security review, paced invites residual).
+pub const RESTORE_INVITE_SPACING_SECS: u64 = 120;
+/// Most time between two restore invitations.
+pub const RESTORE_INVITE_MAX_SPACING_SECS: u64 = 1_200;
+
+/// A random gap between two restore invitations, in
+/// `RESTORE_INVITE_SPACING_SECS..=RESTORE_INVITE_MAX_SPACING_SECS`.
+fn invite_gap(rng: &mut impl CryptoRng) -> u64 {
+    let span = RESTORE_INVITE_MAX_SPACING_SECS - RESTORE_INVITE_SPACING_SECS + 1;
+    RESTORE_INVITE_SPACING_SECS + rng.next_u64() % span
+}
 /// Restore invitations sent by one `send_restore_invites` call at most
 /// (ruling R33): the rest wait, spaced again from that call, so that syncs
 /// spread far apart never send them in one burst.
@@ -459,10 +470,18 @@ fn capped(nodes: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// The seq of the next write or deletion: `max(last + 1, now)`.
+/// Granularity of the clock part of a seq: `now` rounded down to a multiple
+/// of it (about 18 hours). The seq stays above every earlier one, and close
+/// to the clock so that nodes and restores can tell an ancient one, but
+/// whoever reads the slot no longer learns to the second when my contacts
+/// changed (security review, seq-as-timestamp residual).
+pub const SEQ_CLOCK_STEP_SECS: u64 = 1 << 16;
+
+/// The seq of the next write or deletion: `max(last + 1, now rounded down
+/// to SEQ_CLOCK_STEP_SECS)`.
 fn next_seq(q: &impl Queries, now: u64) -> Result<u64> {
     let last = q.get_meta::<u64>(META_SEQ)?.unwrap_or(0);
-    Ok(last.saturating_add(1).max(now))
+    Ok(last.saturating_add(1).max(now - now % SEQ_CLOCK_STEP_SECS))
 }
 
 /// Raises the stored seq to at least `seq`.
@@ -790,11 +809,12 @@ fn collect(q: &impl Queries, now: u64) -> Result<ContactsBackup> {
 fn send_sync(
     q: &impl Queries,
     device: &DeviceKeys,
+    root: &RootIdentity,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<()> {
     let s = read_state(q)?;
-    let body = ExtContent::SyncBackup(BackupSync {
+    let mut sync = BackupSync {
         enabled: s.enabled,
         at: s.at,
         last_written: s.last_written,
@@ -802,8 +822,10 @@ fn send_sync(
         size_bucket: s.size_bucket,
         last_error: s.last_error.map(BackupError::code),
         seq: q.get_meta::<u64>(META_SEQ)?.unwrap_or(0),
-    })
-    .to_body();
+        sig: [0; 64],
+    };
+    sync.sig = root.sign(labels::BACKUP_SYNC, &sync.signed_bytes());
+    let body = ExtContent::SyncBackup(sync).to_body();
     let mut id = [0u8; 16];
     rng.fill_bytes(&mut id);
     sync::seal_to_own(
@@ -818,8 +840,13 @@ fn send_sync(
     .map(drop)
 }
 
-/// A `SyncBackup` from one of my devices (a root holder), received at
-/// `now`. Its seq raises mine, at most `MAX_SEQ_LEAD_SECS` ahead of `now`,
+/// A `SyncBackup` from one of my devices, received at `now`. It must be
+/// signed by my root (`BackupSync::sig`): only a device that holds the
+/// root changes the backup state, so a linked device (compromised, or a
+/// stolen phone not removed yet) can neither turn the backup on nor off
+/// for the account, which the user does behind Face ID. Its date is capped
+/// at `MAX_SEQ_LEAD_SECS` ahead of `now`, so that a forged or skewed one
+/// cannot pin the state. Its seq raises mine, at most `MAX_SEQ_LEAD_SECS` ahead of `now`,
 /// so that a device that becomes admin (an admin transfer) writes above
 /// the last write (rulings R26, R30). Its state is applied if newer than
 /// the one I hold, last writer wins on `at`, on every device, the admin
@@ -827,15 +854,28 @@ fn send_sync(
 /// root, and an erase or an enable on either must stand. Returns whether
 /// the state was applied.
 pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<bool> {
-    raise_seq(q, s.seq.min(now.saturating_add(MAX_SEQ_LEAD_SECS)))?;
-    if s.at <= q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0) {
+    let Some(own) = super::OwnDevices::read(q)? else {
+        return Ok(false);
+    };
+    if own
+        .list
+        .root
+        .verify(labels::BACKUP_SYNC, &s.signed_bytes(), &s.sig)
+        .is_err()
+    {
+        return Ok(false);
+    }
+    let lead = now.saturating_add(MAX_SEQ_LEAD_SECS);
+    raise_seq(q, s.seq.min(lead))?;
+    let at = s.at.min(lead);
+    if at <= q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0) {
         return Ok(false);
     }
     write_state(
         q,
         &State {
             enabled: s.enabled,
-            at: s.at,
+            at,
             last_written: s.last_written,
             nodes: capped(s.nodes.clone()),
             size_bucket: s.size_bucket,
@@ -870,6 +910,7 @@ pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<b
 fn apply_backup(
     q: &impl Queries,
     device: &DeviceKeys,
+    root: &RootIdentity,
     backup: &ContactsBackup,
     seq: u64,
     now: u64,
@@ -953,8 +994,11 @@ fn apply_backup(
         requests::close_request(q, *fp, RequestResolution::Refused, now)?;
         out.skipped_removed = out.skipped_removed.saturating_add(1);
     }
-    for (rank, fp) in (0u64..).zip(&invites) {
-        let due = now.saturating_add(rank.saturating_mul(RESTORE_INVITE_SPACING_SECS));
+    let mut due = now;
+    for (rank, fp) in invites.iter().enumerate() {
+        if rank > 0 {
+            due = due.saturating_add(invite_gap(rng));
+        }
         q.conn()
             .execute(
                 "INSERT INTO restore_invites(fp, due_at) VALUES (?1, ?2) \
@@ -972,7 +1016,7 @@ fn apply_backup(
     raise_seq(q, seq)?;
     mark_dirty(q, now)?;
     q.delete_meta(META_RESTORE_PENDING)?;
-    send_sync(q, device, now, rng)?;
+    send_sync(q, device, root, now, rng)?;
     Ok((out, invites))
 }
 
@@ -996,13 +1040,14 @@ fn due_invites(q: &impl Queries, now: u64) -> Result<Vec<Fingerprint>> {
         .collect()
 }
 
-/// Spaces the restore invitations still queued from `now` (ruling R33): the
-/// `i`th left (from 1, oldest first) is due at least `i` spacings after
-/// `now`, never earlier than it was.
-fn respace_invites(q: &impl Queries, now: u64) -> Result<()> {
+/// Spaces the restore invitations still queued from `now` (ruling R33): each
+/// left (oldest first) is due at least one random gap (`invite_gap`) after
+/// the one before, the first one after `now`, never earlier than it was.
+fn respace_invites(q: &impl Queries, now: u64, rng: &mut impl CryptoRng) -> Result<()> {
     let left = due_invites(q, u64::MAX)?;
-    for (i, fp) in (1u64..).zip(left) {
-        let at = now.saturating_add(i.saturating_mul(RESTORE_INVITE_SPACING_SECS));
+    let mut at = now;
+    for fp in left {
+        at = at.saturating_add(invite_gap(rng));
         q.conn()
             .execute(
                 "UPDATE restore_invites SET due_at = max(due_at, ?2) WHERE fp = ?1",
@@ -1104,7 +1149,13 @@ impl Core {
         }
         let count = u8::try_from(nodes.len()).unwrap_or(u8::MAX);
         let partial = nodes.len() < BACKUP_NODES;
-        let Core { store, device, .. } = self;
+        let Core {
+            store,
+            device,
+            root,
+            ..
+        } = self;
+        let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         store.transaction(|tx| {
             raise_seq(tx, seq)?;
             let state = State {
@@ -1127,7 +1178,7 @@ impl Core {
                     nodes: count,
                 },
             )?;
-            send_sync(tx, device, now, rng)
+            send_sync(tx, device, root, now, rng)
         })
     }
 
@@ -1164,7 +1215,13 @@ impl Core {
         if restore_pending(&self.store)? {
             return Err(CoreError::RestorePending);
         }
-        let Core { store, device, .. } = self;
+        let Core {
+            store,
+            device,
+            root,
+            ..
+        } = self;
+        let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         store.transaction(|tx| {
             let mut state = read_state(tx)?;
             state.enabled = true;
@@ -1175,7 +1232,7 @@ impl Core {
             // The next write goes above the deletion: a pending erase is moot.
             tx.delete_meta(META_ERASE)?;
             mark_dirty(tx, now)?;
-            send_sync(tx, device, now, rng)
+            send_sync(tx, device, root, now, rng)
         })
     }
 
@@ -1250,7 +1307,13 @@ impl Core {
         if restore_pending(&self.store)? {
             return Err(CoreError::RestorePending);
         }
-        let Core { store, device, .. } = self;
+        let Core {
+            store,
+            device,
+            root,
+            ..
+        } = self;
+        let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         store.transaction(|tx| {
             // The nodes the deletion must reach: those of the last write,
             // kept until they all took it (R57), across retries.
@@ -1272,7 +1335,7 @@ impl Core {
             mark_clean(tx, dirty_generation(tx)?, now)?;
             tx.delete_meta(META_RETRY)?;
             log(tx, now, None, &TransparencyEvent::BackupDeleted)?;
-            send_sync(tx, device, now, rng)?;
+            send_sync(tx, device, root, now, rng)?;
             Ok(sign_delete(&keys, seq))
         })
     }
@@ -1359,9 +1422,15 @@ impl Core {
         // `MAX_SEQ_LEAD_SECS` ahead of the clock (ruling R30).
         let highest = candidates.first().map_or(0, |c| c.seq);
         let seen = opened.max(highest.min(now.saturating_add(MAX_SEQ_LEAD_SECS)));
-        let Core { store, device, .. } = self;
+        let Core {
+            store,
+            device,
+            root,
+            ..
+        } = self;
+        let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         let (out, restored) =
-            store.transaction(|tx| apply_backup(tx, device, &backup, seen, now, rng))?;
+            store.transaction(|tx| apply_backup(tx, device, root, &backup, seen, now, rng))?;
         // Committed: a failed replay is logged, and retried by the next
         // receive (as `add_contact`).
         for fp in restored {
@@ -1411,7 +1480,7 @@ impl Core {
                     sent = sent.saturating_add(1);
                 }
             }
-            respace_invites(tx, now)?;
+            respace_invites(tx, now, rng)?;
             Ok(sent)
         })
     }

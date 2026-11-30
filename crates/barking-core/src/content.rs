@@ -301,6 +301,25 @@ pub struct BackupSync {
     /// The seq of the last write or deletion of the slot: a device that
     /// becomes admin continues above it.
     pub seq: u64,
+    /// Root signature (label `BACKUP_SYNC`) over `signed_bytes`: only a
+    /// device that holds the root can change the backup state, so a linked
+    /// device cannot turn the backup on or off for the account.
+    pub sig: [u8; 64],
+}
+
+impl BackupSync {
+    /// What the root signs: every field but `sig`, postcard-encoded.
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        encode(&(
+            self.enabled,
+            self.at,
+            self.last_written,
+            &self.nodes,
+            self.size_bucket,
+            self.last_error,
+            self.seq,
+        ))
+    }
 }
 
 impl fmt::Debug for ExtContent {
@@ -535,6 +554,7 @@ impl ExtContent {
                     sync.size_bucket,
                     sync.last_error,
                     sync.seq,
+                    sync.sig.as_slice(),
                 )),
             ),
         };
@@ -674,7 +694,19 @@ impl ExtContent {
                 ExtContent::SyncRescue { to, at, unanswered }
             }
             KIND_SYNC_BACKUP => {
-                let (enabled, at, last_written, nodes, size_bucket, last_error, seq) = parse(data)?;
+                let (enabled, at, last_written, nodes, size_bucket, last_error, seq, sig): (
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    Vec<u8>,
+                ) = parse(data)?;
+                let sig: [u8; 64] = sig
+                    .try_into()
+                    .map_err(|_| CoreError::Malformed("backup sync signature"))?;
                 ExtContent::SyncBackup(BackupSync {
                     enabled,
                     at,
@@ -683,6 +715,7 @@ impl ExtContent {
                     size_bucket,
                     last_error,
                     seq,
+                    sig,
                 })
             }
             _ => return Ok(None),
@@ -1343,6 +1376,7 @@ mod tests {
                     size_bucket: 0,
                     last_error: None,
                     seq: 0,
+                    sig: [7; 64],
                 }),
                 KIND_SYNC_BACKUP,
             ),
@@ -1396,6 +1430,7 @@ mod tests {
             size_bucket: 65_536,
             last_error: Some(2),
             seq: 1_700_000_001,
+            sig: [9; 64],
         });
         let Body::Ext { kind, data, .. } = c.to_body() else {
             panic!()

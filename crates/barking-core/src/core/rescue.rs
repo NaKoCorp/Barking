@@ -233,10 +233,14 @@ pub(super) fn on_rescue_key(
     if cert.verify(&card.devices.root).is_err() {
         return log(q, now, None, &TransparencyEvent::RescueKeyRefused { from });
     }
-    // A certificate I did not hold yet changes what my backup would hold.
-    let changed = q.contact_rescue(from)?.as_ref() != Some(&cert);
+    // A contact's first certificate makes my backup due; a different one
+    // later does not (it goes with the next write). The derivation is
+    // deterministic, so an honest contact never changes it, while a contact
+    // free to send new ones could trigger my writes at will and match
+    // their timing to my slot (security review, write jitter residual).
+    let first = q.contact_rescue(from)?.is_none();
     q.put_contact_rescue(from, &cert, now)?;
-    if changed {
+    if first {
         super::backup::mark_dirty(q, now)?;
     }
     Ok(())
@@ -439,15 +443,24 @@ fn send_rescue(
     Ok(true)
 }
 
-/// Applies a `SyncRescue { to, at, unanswered }` from one of my devices:
-/// the last copy to `to` becomes the one of the later date (last writer
-/// wins on `at`). Returns whether anything was written.
+/// Furthest ahead of the clock the date of a `SyncRescue` may be: a copy
+/// dated later (a device with a skewed clock, or a compromised one) is
+/// taken at `now + RESCUE_SYNC_MAX_LEAD_SECS`, so that it cannot hold back
+/// the rescue copies to a contact for longer than one interval.
+const RESCUE_SYNC_MAX_LEAD_SECS: u64 = 3_600;
+
+/// Applies a `SyncRescue { to, at, unanswered }` from one of my devices,
+/// received at `now`: the last copy to `to` becomes the one of the later
+/// date (last writer wins on `at`, capped at `RESCUE_SYNC_MAX_LEAD_SECS`
+/// ahead of `now`). Returns whether anything was written.
 pub(super) fn apply_sync_rescue(
     q: &impl Queries,
     to: Fingerprint,
     at: u64,
     unanswered: u8,
+    now: u64,
 ) -> Result<bool> {
+    let at = at.min(now.saturating_add(RESCUE_SYNC_MAX_LEAD_SECS));
     if q.rescue_send(to)?.is_some_and(|(last, _)| last >= at) {
         return Ok(false);
     }
@@ -704,6 +717,16 @@ pub(super) fn on_rescue(
     rng: &mut impl CryptoRng,
 ) -> Result<RescueOutcome> {
     use DropReason::{Blocked, Caps, Forged, Refused, Removed};
+    // A carried message is dated within the rescue window before the copy
+    // was sealed: an earlier or later date is taken at the bound, so that a
+    // sender cannot slip messages years back into the conversation
+    // (security review F2). An honest copy carries nothing older.
+    let mut messages = messages;
+    for m in &mut messages {
+        m.sent_at = m
+            .sent_at
+            .clamp(sent_at.saturating_sub(RESCUE_MAX_AGE_SECS), sent_at);
+    }
     let fp = card.fingerprint();
     let contact = q.get_contact(fp)?;
     if card.verify().is_err() || !requests::lists(&card, &sender) {
@@ -752,6 +775,23 @@ pub(super) fn on_rescue(
     Ok(outcome)
 }
 
+/// Least time between two answers (`REQUEST_ACCEPTED`) to the rescue
+/// copies of one contact.
+const RESCUE_REPLY_INTERVAL_SECS: u64 = 3_600;
+/// Prefix of the per-contact date of my last answer to a rescue copy.
+const META_RESCUE_REPLY: &str = "rescue_reply/";
+
+fn reply_key(fp: Fingerprint) -> String {
+    let hex: String = fp.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{META_RESCUE_REPLY}{hex}")
+}
+
+/// Whether a rescue copy of `fp` may be answered at `now`.
+fn reply_due(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<bool> {
+    Ok(q.get_meta::<u64>(&reply_key(fp))?
+        .is_none_or(|at| now.saturating_sub(at) >= RESCUE_REPLY_INTERVAL_SECS || at > now))
+}
+
 /// Step 4 of `on_rescue`, for the contact `current`.
 #[allow(clippy::too_many_arguments)]
 fn record_from_contact(
@@ -797,9 +837,16 @@ fn record_from_contact(
             recorded += 1;
         }
     }
-    let replayed: Vec<MessageId> = messages.iter().map(|m| m.id).take(MAX_REPLAYED).collect();
-    requests::send_request_accepted(q, device, fp, replayed, now, rng)?;
-    send_rescue_key(q, device, fp, now, rng)?;
+    // The answer is sealed for every device of the contact: at most one per
+    // `RESCUE_REPLY_INTERVAL_SECS`, so that a contact sending copies in a
+    // loop cannot make me deposit many packets for each of its (security
+    // review F1). An honest contact sends one copy a week.
+    if reply_due(q, fp, now)? {
+        let replayed: Vec<MessageId> = messages.iter().map(|m| m.id).take(MAX_REPLAYED).collect();
+        requests::send_request_accepted(q, device, fp, replayed, now, rng)?;
+        q.put_meta(&reply_key(fp), &now)?;
+    }
+    send_rescue_key_once(q, device, fp, now, rng)?;
     Ok(RescueOutcome::Recorded(recorded))
 }
 

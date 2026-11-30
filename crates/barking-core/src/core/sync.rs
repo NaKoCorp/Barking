@@ -533,7 +533,7 @@ pub(super) fn apply(
                 {
                     // Last writer wins on the date: the account sends one
                     // rescue copy per interval, whichever device sent it.
-                    let applied = super::rescue::apply_sync_rescue(q, to, at, unanswered)?;
+                    let applied = super::rescue::apply_sync_rescue(q, to, at, unanswered, now)?;
                     return Ok(Ok(applied.then_some(SyncKind::Contact)));
                 }
                 Ok(Some(ExtContent::SyncBackup(state))) => {
