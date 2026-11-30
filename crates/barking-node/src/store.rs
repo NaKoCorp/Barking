@@ -29,6 +29,14 @@
 //! thus draws lots with honest newcomers and evicts its own slots, and only
 //! the slots that outlive the draws for a week become established.
 //!
+//! An established slot stays so only while it pays its upkeep: one whose
+//! proven epoch (`SlotState::proven_epoch`) is more than one epoch behind
+//! the clock has *lapsed* and may be evicted too, after the draw, when the
+//! caps (not only the young share) are reached. An honest owner rewrites
+//! at least monthly and proves each new epoch (~24 days), so it never
+//! lapses; a flooder that proved once and went quiet loses its places
+//! within about two epochs instead of holding them for the whole retention.
+//!
 //! The byte total and the slot count are kept in `meta('slot_bytes')` and
 //! `meta('slot_count')`, apart from `stored_bytes`, in the same savepoints as
 //! the writes, evictions included. `slot_count` counts the slots held other
@@ -42,7 +50,7 @@ use std::time::Duration;
 use barking_packet::{ACK_GRACE_SECS, MailboxId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
-use barking_proto::slot::{SLOT_BUCKETS, bucket_index};
+use barking_proto::slot::{SLOT_BUCKETS, bucket_index, proof_epoch};
 
 use crate::limits::SlotLimits;
 use crate::{Error, Result};
@@ -318,7 +326,8 @@ impl NodeStore {
                  ('slot_bytes', (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts)),
                  ('slot_count', 0);
              INSERT OR IGNORE INTO slot_meta(slot,created_at,proven_epoch,bucket,grown_at)
-                 SELECT slot, 0, 0, {LAST_BUCKET}, 0 FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts);
+                 SELECT slot, 0, CAST(strftime('%s','now') AS INTEGER) >> 21, {LAST_BUCKET}, 0
+                 FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts);
              UPDATE meta SET v=(SELECT COUNT(*) FROM slot_meta m WHERE NOT EXISTS
                  (SELECT 1 FROM slots s WHERE s.slot=m.slot AND s.parts=0)) WHERE k='slot_count';
              UPDATE meta SET v={SCHEMA_VERSION} WHERE k='schema_version';
@@ -597,27 +606,39 @@ impl NodeStore {
         if !over(count, bytes, young_count, young_bytes) {
             return Ok(Some(evict));
         }
+        // Young slots first, in random order, then lapsed established ones
+        // (their proof more than one epoch old), in random order too.
         let mut st = self.conn.prepare_cached(
             "SELECT m.slot, (SELECT COALESCE(SUM(length(p.data)), 0) FROM slot_parts p \
-             WHERE p.slot=m.slot) FROM slot_meta m \
-             WHERE m.created_at > ?1 AND m.slot != ?2 \
+             WHERE p.slot=m.slot), m.created_at > ?1 FROM slot_meta m \
+             WHERE (m.created_at > ?1 OR m.proven_epoch + 1 < ?3) AND m.slot != ?2 \
              AND NOT EXISTS(SELECT 1 FROM slots s WHERE s.slot=m.slot AND s.parts=0) \
-             ORDER BY random()",
+             ORDER BY m.created_at > ?1 DESC, random()",
         )?;
-        let mut rows = st.query(params![young_cut(now), &slot[..]])?;
+        let epoch = i64::try_from(proof_epoch(now)).unwrap_or(i64::MAX);
+        let mut rows = st.query(params![young_cut(now), &slot[..], epoch])?;
         while over(count, bytes, young_count, young_bytes) {
             let Some(row) = rows.next()? else {
                 return Ok(None);
             };
             let victim: Vec<u8> = row.get(0)?;
             let held = u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0);
+            let is_young: bool = row.get(2)?;
             let Ok(victim) = <[u8; 32]>::try_from(victim.as_slice()) else {
                 continue;
             };
+            // A lapsed slot frees room under the caps, not in the young
+            // share: useless when only that share is full.
+            let caps_full = count > limits.max_slots || bytes > limits.max_slot_bytes_total;
+            if !is_young && !caps_full {
+                continue;
+            }
             count = count.saturating_sub(1);
             bytes = bytes.saturating_sub(held);
-            young_count = young_count.saturating_sub(1);
-            young_bytes = young_bytes.saturating_sub(held);
+            if is_young {
+                young_count = young_count.saturating_sub(1);
+                young_bytes = young_bytes.saturating_sub(held);
+            }
             evict.push(victim);
         }
         Ok(Some(evict))
@@ -1045,16 +1066,22 @@ fn young_cut(now: u64) -> i64 {
 }
 
 /// Writes what `upkeep` says of `slot` into its `slot_meta` row, created
-/// (young, at the first bucket) if missing; true if it was missing.
+/// (young, at the first bucket) if missing; true if it was missing. A row
+/// created takes the epoch of `now` as proven when `upkeep` names none: the
+/// server never creates a slot without checking its proof (`put_slot`), and
+/// a reservation is a creation that passed it.
 fn keep_state(conn: &Connection, slot: &[u8; 32], upkeep: &SlotUpkeep, now: u64) -> Result<bool> {
     let epoch = upkeep.proven_epoch.map(sql);
-    let created = conn
-        .prepare_cached(
+    let created =
+        conn.prepare_cached(
             "INSERT OR IGNORE INTO slot_meta(slot,created_at,proven_epoch,bucket,grown_at) \
              VALUES(?1,?2,?3,0,?2)",
         )?
-        .execute(params![&slot[..], sql(now), epoch.unwrap_or(0)])?
-        > 0;
+        .execute(params![
+            &slot[..],
+            sql(now),
+            epoch.unwrap_or_else(|| sql(proof_epoch(now)))
+        ])? > 0;
     if created {
         return Ok(true);
     }
@@ -1765,6 +1792,29 @@ mod tests {
 
     /// When everything held is established.
     const T1: u64 = T0 + SLOT_YOUNG_SECS;
+
+    /// An established slot that stopped paying its upkeep (its proof more
+    /// than one epoch old) is evicted once the caps are reached; one whose
+    /// proof is current never is.
+    #[test]
+    fn lapsed_established_slots_are_evicted() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let caps = SlotLimits {
+            max_slots: 1,
+            max_slot_bytes_total: 10,
+            young_percent: 100,
+            ..SlotLimits::default()
+        };
+        put(&mut s, 1, 0, 1, b"x", T0);
+        let established = T0 + SLOT_YOUNG_SECS;
+        assert_eq!(room(&s, &[9; 32], (1, 0, 1), &caps, established), None);
+        // Two epochs later without a new proof: lapsed, its place is taken.
+        let lapsed = T0 + (2 << barking_proto::slot::SLOT_EPOCH_SHIFT) + 1;
+        assert_eq!(
+            room(&s, &[9; 32], (1, 0, 1), &caps, lapsed),
+            Some(vec![SLOT])
+        );
+    }
 
     #[test]
     fn slot_room_respects_caps() {
