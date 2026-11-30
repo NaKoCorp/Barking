@@ -74,6 +74,12 @@ pub const RESCUE_INTERVAL_SECS: u64 = 7 * 86_400;
 /// one is never carried, so that a copy never brings back long-dead texts.
 pub const RESCUE_MAX_AGE_SECS: u64 =
     crate::packet::DEFAULT_TTL_SECS + crate::packet::ACK_GRACE_SECS;
+/// Oldest a message may be (from its `sent_at`) to make a rescue copy due
+/// (ruling R60): the first copy at `RESCUE_AFTER_SECS`, the second a
+/// `RESCUE_INTERVAL_SECS` later, with margin. The second copy of a lost
+/// message is past `RESCUE_MAX_AGE_SECS`, so it carries my card alone; a
+/// message months old triggers nothing.
+pub const RESCUE_TRIGGER_MAX_AGE_SECS: u64 = 17 * 86_400;
 
 /// Set once `announce_rescue_keys` has run with the root.
 pub(super) const META_RESCUE_ANNOUNCED: &str = "rescue_keys_announced";
@@ -249,7 +255,8 @@ fn random_message_id(rng: &mut impl CryptoRng) -> MessageId {
 /// hold its rescue certificate, the last copy (from any of my devices) is
 /// at least `RESCUE_INTERVAL_SECS` old, and fewer than
 /// `MAX_UNANSWERED_RESCUES` went unanswered. A blocked contact never gets
-/// one. Only a message sent within `RESCUE_MAX_AGE_SECS` counts (R58).
+/// one. Only a message sent within `RESCUE_TRIGGER_MAX_AGE_SECS` counts
+/// (R60); what the copy carries is bounded apart (`rescuable`, R58).
 pub(super) fn rescue_due(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Option<u8>> {
     let unanswered = match q.rescue_send(fp)? {
         None => 0,
@@ -283,7 +290,7 @@ pub(super) fn rescue_due(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<
                 Direction::Out as i64,
                 MessageStatus::Received as i64,
                 to_i64(deposited_by),
-                to_i64(now.saturating_sub(RESCUE_MAX_AGE_SECS))
+                to_i64(now.saturating_sub(RESCUE_TRIGGER_MAX_AGE_SECS))
             ],
             |r| r.get(0),
         )

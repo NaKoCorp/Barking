@@ -13804,15 +13804,9 @@ fn one_rescue_per_7_days_across_my_devices() {
     assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((at, 1)));
     assert_eq!(tablet.send_rescues(at + 60, &mut rng).unwrap(), 0);
     assert!(queued_rescues(&tablet).is_empty());
-    // A week later, the tablet's turn counts the copy A sent (for a newer
-    // message: the first are past the ack window by then, R58).
+    // A week later, the tablet's turn counts the copy A sent (card only:
+    // the message is past the ack window by then, R58, R60).
     let next = at + RESCUE_INTERVAL_SECS;
-    let sent = tablet
-        .send_text(&bob, "again", next - RESCUE_AFTER_SECS, &mut rng)
-        .unwrap();
-    tablet
-        .record_deposit(sent[0].id, NODE, next - RESCUE_AFTER_SECS)
-        .unwrap();
     assert_eq!(tablet.send_rescues(next, &mut rng).unwrap(), 1);
     assert_eq!(tablet.store.rescue_send(bob).unwrap(), Some((next, 2)));
     // An older copy arriving late changes nothing.
@@ -13829,12 +13823,11 @@ fn rescue_stops_after_two_unanswered_and_resumes_after_ack() {
     let t2 = t1 + RESCUE_INTERVAL_SECS;
     let t3 = t2 + RESCUE_INTERVAL_SECS;
     assert_eq!(p.a.send_rescues(t1, &mut p.rng).unwrap(), 1);
-    // Each later copy has a message of its week to carry: one past the
-    // 8-day ack window is never rescued (R58).
-    deposited_text(&mut p, "lost 2", t2 - RESCUE_AFTER_SECS);
+    // The second copy, for the same lost message, is card only (R60).
     assert_eq!(p.a.send_rescues(t2, &mut p.rng).unwrap(), 1);
+    assert!(last_rescue_messages(&p.a, &p.b).is_empty());
+    // A newer message lost too; two copies unanswered: no third.
     deposited_text(&mut p, "lost 3", t3 - RESCUE_AFTER_SECS);
-    // Two copies unanswered: no third.
     assert_eq!(p.a.send_rescues(t3, &mut p.rng).unwrap(), 0);
     assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((t2, 2)));
     // Bob acknowledges another message: the count goes back to 0, and the
@@ -14243,23 +14236,64 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
 
 /// R58: only messages sent within the 8-day ack window are rescued; an
 /// older unacked one never makes a copy due and is never carried.
+/// R58, R60: a copy carries only messages sent within the 8-day ack
+/// window; one older still makes a copy due (up to 17 days), card only.
 #[test]
-fn rescue_skips_messages_older_than_the_ack_window() {
+fn rescue_carries_only_messages_within_the_ack_window() {
     let mut w = rescue_world();
     let bob = w.b.fingerprint();
-    // A text from 9 days before, deposited then, never acked.
+    // A text from 9 days before, deposited then, never acked: a copy is
+    // due, with the card alone.
     let old = w.a.send_text(&bob, "old", NOW, &mut w.rng).unwrap();
     w.a.record_deposit(old[0].id, NODE, NOW).unwrap();
     let late = NOW + 9 * 86_400;
-    assert_eq!(w.a.send_rescues(late, &mut w.rng).unwrap(), 0);
-    assert_ne!(status_of(&w.a, &bob, "old"), MessageStatus::Rescued);
-    // A recent one makes a copy due: it carries that one alone.
     let sent_at = late - RESCUE_AFTER_SECS - 1;
     let new = w.a.send_text(&bob, "new", sent_at, &mut w.rng).unwrap();
     w.a.record_deposit(new[0].id, NODE, sent_at).unwrap();
     assert_eq!(w.a.send_rescues(late, &mut w.rng).unwrap(), 1);
+    let carried: Vec<MessageId> = last_rescue_messages(&w.a, &w.b)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(carried, [message_id_of(&w.a, &bob, "new")]);
     assert_eq!(status_of(&w.a, &bob, "new"), MessageStatus::Rescued);
     assert_ne!(status_of(&w.a, &bob, "old"), MessageStatus::Rescued);
+}
+
+/// R60: one lost message and nothing newer: the first copy carries it,
+/// the second (a week later, past the 8-day window) is card only, and the
+/// cap of 2 unanswered copies stops a third.
+#[test]
+fn one_lost_message_gets_two_copies_the_second_card_only() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let lost = w.a.send_text(&bob, "lost", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(lost[0].id, NODE, NOW).unwrap();
+    let t1 = NOW + RESCUE_AFTER_SECS;
+    let t2 = t1 + RESCUE_INTERVAL_SECS;
+    let t3 = t2 + RESCUE_INTERVAL_SECS;
+    assert_eq!(w.a.send_rescues(t1, &mut w.rng).unwrap(), 1);
+    let first: Vec<MessageId> = last_rescue_messages(&w.a, &w.b)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(first, [message_id_of(&w.a, &bob, "lost")]);
+    assert_eq!(w.a.send_rescues(t2, &mut w.rng).unwrap(), 1);
+    assert!(last_rescue_messages(&w.a, &w.b).is_empty(), "card only");
+    assert_eq!(w.a.store.rescue_send(bob).unwrap(), Some((t2, 2)));
+    assert_eq!(w.a.send_rescues(t3, &mut w.rng).unwrap(), 0);
+}
+
+/// R60: a message unacked for 20 days triggers nothing: the rescue path
+/// recovers recent losses, not long-dead ones.
+#[test]
+fn twenty_day_old_message_triggers_no_rescue() {
+    let mut w = rescue_world();
+    let bob = w.b.fingerprint();
+    let old = w.a.send_text(&bob, "old", NOW, &mut w.rng).unwrap();
+    w.a.record_deposit(old[0].id, NODE, NOW).unwrap();
+    assert_eq!(w.a.send_rescues(NOW + 20 * 86_400, &mut w.rng).unwrap(), 0);
+    assert!(queued_rescues(&w.a).is_empty());
 }
 
 #[test]
