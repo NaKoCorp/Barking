@@ -58,7 +58,7 @@ struct SettingsView: View {
                                 icon: "archivebox") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.backup")
-                    NavigationLink { SecuritySettingsView() } label: {
+                    NavigationLink { SecuritySettingsView(core: core) } label: {
                         FormRow("Security", subtitle: "Lock, wipe, rescue key", icon: "lock") { RowGlyph() }
                     }
                     NavigationLink { BlockedContactsView(core: core) } label: {

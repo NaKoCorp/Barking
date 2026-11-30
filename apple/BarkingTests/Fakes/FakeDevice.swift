@@ -754,6 +754,55 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     func deviceChanges(since: UInt64) throws -> [DeviceChange] { deviceChangeList.filter { $0.at >= since } }
 
+    // MARK: Root protection
+
+    /// Where the root stands, as the core's `root_state`; `protectRoot`,
+    /// `unlockRoot`, `resealRoot` and `lockRoot` move it as the core does.
+    var root: RootState = .unprotected
+    /// The protection key the seed is sealed to; nil: not protected.
+    var rootKey: Data?
+    /// The phrase `resealRoot` accepts.
+    var rootPhrase = "right phrase"
+    /// Thrown by `protectRoot` when set.
+    var protectRootError: Error?
+    private var _rootCalls: [String] = []
+    /// `protect`, `unlock`, `lock`, `reseal`, in order.
+    var rootCalls: [String] { lock.withLock { _rootCalls } }
+    func protectRoot(key: Data) throws -> RootState {
+        try lock.withLock {
+            _rootCalls.append("protect")
+            if let protectRootError { throw protectRootError }
+            rootKey = key
+            if root == .unprotected { root = .unlocked }
+            return root
+        }
+    }
+    func unlockRoot(key: Data) throws -> RootState {
+        try lock.withLock {
+            _rootCalls.append("unlock")
+            guard key == rootKey else { throw BarkingError.Internal(detail: "crypto") }
+            if root == .locked { root = .unlocked }
+            return root
+        }
+    }
+    func lockRoot() {
+        lock.withLock {
+            _rootCalls.append("lock")
+            if root == .unlocked { root = .locked }
+        }
+    }
+    func rootState() throws -> RootState { lock.withLock { root } }
+    func rootProtected() throws -> Bool { lock.withLock { rootKey != nil } }
+    func resealRoot(phrase: String, key: Data) throws -> RootState {
+        try lock.withLock {
+            _rootCalls.append("reseal")
+            guard phrase == rootPhrase else { throw BarkingError.InvalidInput(detail: "phrase") }
+            rootKey = key
+            root = .unlocked
+            return root
+        }
+    }
+
     // MARK: GIFs
 
     var gifProviderInfo = GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1,

@@ -296,11 +296,6 @@ struct PhraseConfirmView: View {
 struct RecoverView: View {
     @Bindable var model: OnboardingModel
     let onRecovered: (CoreService) -> Void
-    @FocusState private var focused: Int?
-    @State private var pasted: RecoverPaste.Outcome?
-    @Environment(\.dynamicTypeSize) private var size
-    @Environment(\.scenePhase) private var phase
-    @Environment(\.isSceneCaptured) private var captured
 
     /// Why Recover is greyed out (U-3). "7 words left to fill in." is a
     /// plural ("1 word", « Encore 1 mot ») from the stringsdict.
@@ -315,6 +310,39 @@ struct RecoverView: View {
     var body: some View {
         Group {
             Banner(kind: .info, title: "Your message history doesn’t come back. Your contacts do if you had turned on their backup.")
+            PhraseEntry(model: model)
+            BarkingTextField("This device's name", text: $model.deviceName,
+                             footer: "Shown on your other devices, and to your contacts in your card.",
+                             identifier: "recover.deviceName")
+            if let e = model.errorText {
+                Text(LocalizedStringKey(e)).font(.bBodySmall).foregroundStyle(Color.danger)
+            }
+        }
+        .barkingScreen()
+        .ctaBar {
+            PrimaryButton("Recover (\(model.filledRecoveryWords)/24)", enabled: model.canRecover,
+                          isLoading: model.busy, reason: Self.reason(for: model.recoverBlocker)) {
+                Task { if let core = await model.recover() { onRecovered(core) } }
+            }
+        }
+        .navigationTitle(Text("Recover with 24 words"))
+    }
+}
+
+/// The 24 words typed or pasted (recovery, and sealing the root again,
+/// security review M4): "Paste the 24 words", the grid of tiles hidden
+/// like the phrase while the app is not in front or the screen is
+/// captured, and BIP-39 suggestions above the keyboard.
+struct PhraseEntry: View {
+    @Bindable var model: OnboardingModel
+    @FocusState private var focused: Int?
+    @State private var pasted: RecoverPaste.Outcome?
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isSceneCaptured) private var captured
+
+    var body: some View {
+        Group {
             VStack(alignment: .leading, spacing: Space.s2) {
                 SecondaryButton("Paste the 24 words") { pasted = RecoverPaste.take(from: UIPasteboard.general, into: model) }
                 if let pasted { pasteLine(pasted) }
@@ -330,26 +358,11 @@ struct RecoverView: View {
                     ForEach(0..<24, id: \.self) { i in tile(i) }
                 }
             }
-            BarkingTextField("This device's name", text: $model.deviceName,
-                             footer: "Shown on your other devices, and to your contacts in your card.",
-                             identifier: "recover.deviceName")
-            if let e = model.errorText {
-                Text(LocalizedStringKey(e)).font(.bBodySmall).foregroundStyle(Color.danger)
-            }
-        }
-        .barkingScreen()
-        .ctaBar {
-            PrimaryButton("Recover (\(model.filledRecoveryWords)/24)", enabled: model.canRecover,
-                          isLoading: model.busy, reason: Self.reason(for: model.recoverBlocker)) {
-                Task { if let core = await model.recover() { onRecovered(core) } }
-            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) { suggestions }
         }
-        .navigationTitle(Text("Recover with 24 words"))
     }
-
     /// What the paste did, under its button, and whether the clipboard
     /// was cleared.
     private func pasteLine(_ outcome: RecoverPaste.Outcome) -> some View {

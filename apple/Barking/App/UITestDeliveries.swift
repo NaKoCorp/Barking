@@ -866,6 +866,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let at = UInt64(Date().timeIntervalSince1970) - 2 * 86_400
         return try contacts().map { DeviceChange(contact: $0.fingerprint, at: at) }
     }
+    func protectRoot(key: Data) throws -> RootState { try device.protectRoot(key: key) }
+    func unlockRoot(key: Data) throws -> RootState { try device.unlockRoot(key: key) }
+    func lockRoot() { device.lockRoot() }
+    func rootState() throws -> RootState { try device.rootState() }
+    func rootProtected() throws -> Bool { try device.rootProtected() }
+    func resealRoot(phrase: String, key: Data) throws -> RootState { try device.resealRoot(phrase: phrase, key: key) }
     func noteWake(atSecs: UInt64) throws { try device.noteWake(atSecs: atSecs) }
     func wakeStatus() throws -> WakeStatus { try device.wakeStatus() }
     /// `-BarkingUITestLinkedDevices n`: n other devices follow the real list.

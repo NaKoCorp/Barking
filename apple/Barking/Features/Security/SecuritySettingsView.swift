@@ -4,7 +4,9 @@ import SwiftUI
 /// Settings › Security: the app lock, the rescue key and the emergency
 /// erase (spec §6, invitations spec §11.6).
 struct SecuritySettingsView: View {
+    let core: CoreService
     @Environment(LockController.self) private var lock
+    @Environment(RootController.self) private var root
     @State private var refused = false
     /// Bumped after a refused change so the switch is drawn again from the
     /// controller's value (it stays where it was).
@@ -17,6 +19,18 @@ struct SecuritySettingsView: View {
         case 60: "1 min"
         case 300: "5 min"
         default: "1 h"
+        }
+    }
+
+    /// The rescue key's line: protected, locked, or why it is not.
+    static func rootLine(_ status: RootController.Status, canProtect: Bool) -> LocalizedStringKey? {
+        switch status {
+        case .unknown: nil
+        case .unlocked: "Protected by Face ID"
+        case .locked: "Locked"
+        case .keyMissing: "Locked: its key is gone"
+        case .unprotected: canProtect ? "Not protected" : "Not protected: no passcode on the iPhone"
+        case .notHeld: "Kept on your admin device"
         }
     }
 
@@ -83,16 +97,28 @@ struct SecuritySettingsView: View {
                     .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // The rescue key (spec §11.6): always on, nothing to set.
+            // The rescue key (spec §11.6) and the identity, behind Face ID
+            // or the passcode on this iPhone (security review M4).
             VStack(alignment: .leading, spacing: Space.s2) {
                 FormCard {
-                    FormRow("Rescue key · on", icon: "lifepreserver")
+                    FormRow("Rescue key and identity", subtitle: Self.rootLine(root.status, canProtect: root.canProtect),
+                            icon: "lifepreserver") { EmptyView() }
                         .accessibilityIdentifier("security.rescueKey")
+                    if root.status == .keyMissing {
+                        NavigationLink { ResealRootView(core: core) } label: {
+                            FormRow("Lock again with your 24 words", icon: "key") { RowGlyph() }
+                        }
+                        .accessibilityIdentifier("security.resealRow")
+                    }
                 }
+                Text("The rescue key and your identity are locked behind Face ID (or the passcode) on this iPhone. Without a passcode, they are only protected like the device’s data.")
+                    .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("If you change phones without a backup, your contacts can still reach you: their messages arrive as rescue copies. Whoever has your phrase can read these copies.")
                     .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .task { await root.refresh(core) }
             // On no card, 32 pt below the lock (U-2).
             DangerZone("Erase Barking") {
                 Text("Everything on this iPhone will be erased. Your contacts will not be told. To get your identity back, you will need the 24-word phrase.")

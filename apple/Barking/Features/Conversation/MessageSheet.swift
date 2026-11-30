@@ -465,6 +465,12 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func inviteStatus(contact: String) throws -> InviteStatus { throw Never() }
     func setInviteNotifications(on: Bool) throws { throw Never() }
     func deviceChanges(since: UInt64) throws -> [DeviceChange] { throw Never() }
+    func protectRoot(key: Data) throws -> RootState { throw Never() }
+    func unlockRoot(key: Data) throws -> RootState { throw Never() }
+    func lockRoot() {}
+    func rootState() throws -> RootState { RootState.none }
+    func rootProtected() throws -> Bool { false }
+    func resealRoot(phrase: String, key: Data) throws -> RootState { throw Never() }
     func configureGifs(klipyKey: String?) {}
     func gifProvider() -> GifProviderInfo {
         GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1, privacyUrl: "https://klipy.com/support/privacy-policy")

@@ -159,6 +159,12 @@ final class OnboardingModel {
         return left > 0 ? .missing(left) : nil
     }
 
+    /// The 24 words as one phrase, trimmed and lowercased.
+    var recoveryPhrase: String { recoveryWords.map(normalized).joined(separator: " ") }
+
+    /// Forgets the typed words (they are the phrase).
+    func clearRecoveryWords() { recoveryWords = Array(repeating: "", count: recoveryWords.count) }
+
     var canRecover: Bool {
         recoveryWords.allSatisfy { !normalized($0).isEmpty } && invalidRecoveryIndexes.isEmpty
     }
@@ -282,7 +288,7 @@ final class OnboardingModel {
         guard !busy else { return nil }
         busy = true
         defer { busy = false }
-        let phrase = recoveryWords.map(normalized).joined(separator: " ")
+        let phrase = recoveryPhrase
         let name = deviceName.trimmingCharacters(in: .whitespaces)
         do {
             let device = try await DeviceCall.run("recover") {

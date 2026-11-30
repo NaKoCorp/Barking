@@ -120,6 +120,14 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func setInviteNotifications(on: Bool) throws
     func deviceChanges(since: UInt64) throws -> [DeviceChange]
 
+    // Root protection (security review M4)
+    func protectRoot(key: Data) throws -> RootState
+    func unlockRoot(key: Data) throws -> RootState
+    func lockRoot()
+    func rootState() throws -> RootState
+    func rootProtected() throws -> Bool
+    func resealRoot(phrase: String, key: Data) throws -> RootState
+
     // GIFs (spec GIF §6.6)
     /// The provider keys the app was built with (memory only); nil: none.
     func configureGifs(klipyKey: String?)

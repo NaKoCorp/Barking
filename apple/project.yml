@@ -89,6 +89,10 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         BarkingAppGroup: $(BARKING_APP_GROUP)
         BarkingKeychainGroup: $(BARKING_KEYCHAIN_GROUP)
+        # The root's protection key (security review M4): the app's own
+        # keychain group (its application identifier), which the extension
+        # does not share.
+        BarkingRootKeychainGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
         # Wake-up relay (empty: push off); set in Local.xcconfig.
         BarkingRelayHost: $(BARKING_RELAY_HOST)
         BarkingRelayPort: $(BARKING_RELAY_PORT)

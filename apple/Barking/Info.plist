@@ -16,6 +16,8 @@
 	<string>$(BARKING_KEYCHAIN_GROUP)</string>
 	<key>BarkingKlipyKey</key>
 	<string>$(BARKING_KLIPY_KEY)</string>
+	<key>BarkingRootKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>BarkingRelayHost</key>
 	<string>$(BARKING_RELAY_HOST)</string>
 	<key>BarkingRelayId</key>

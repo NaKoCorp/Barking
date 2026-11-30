@@ -39,7 +39,8 @@ struct BackupView: View {
                 Task { await model.confirmErase() }
             }
         } message: {
-            Text("The nodes holding it erase it. Your contacts stay on this phone.")
+            // F6: a node down during the erase keeps its copy until it expires.
+            Text(verbatim: "\(String(localized: "The nodes holding it erase it. Your contacts stay on this phone."))\n\(String(localized: "A node that cannot be reached may keep the encrypted copy up to 92 days."))")
         }
         .confirmationDialog("Go on without your backup?", isPresented: Binding(
             get: { model.confirmingAbandon }, set: { model.confirmingAbandon = $0 }),
@@ -83,6 +84,8 @@ struct BackupView: View {
                     .padding(.leading, Space.s2)
                     .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 2) }
                 note("Kept 90 days after the last write.")
+                // Writes need the root, open only while the app is in front.
+                note("Backups are written while the app is open on the iPhone that holds your phrase.")
             }
             Banner(kind: .warning, title: "Whoever has your phrase can read your contact list.")
             PrimaryButton("Turn on backup", isLoading: model.busy, identifier: "backup.enable") {
