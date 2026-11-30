@@ -404,6 +404,7 @@ dependencies = [
 name = "barking-proto"
 version = "0.9.0"
 dependencies = [
+ "argon2",
  "barking-packet",
  "blake3",
  "chacha20poly1305",

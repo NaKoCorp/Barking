@@ -669,6 +669,7 @@ async fn write_node<D: Slotter>(dialer: &D, conn: &mut D::Conn, write: &SlotWrit
             data: data.clone(),
             sig: *sig,
             pow: 0,
+            slot_proof: None,
         };
         match dialer.put_slot(conn, req).await {
             Ok(answer) if put_answer_goes_on(&answer) => {}

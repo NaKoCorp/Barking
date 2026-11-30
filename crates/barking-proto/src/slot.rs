@@ -6,7 +6,24 @@
 //! The labels and layouts here are shared with `barking-core`, which signs
 //! the same bytes without depending on this crate: see the pinned vector in
 //! the tests.
+//!
+//! **Slot proof** (security review E1). Beside the cheap BLAKE3 proof of
+//! work of each request, a node requires a memory-hard proof of the owner's
+//! slot for each epoch of its writes (`proof_epoch`: `seq >> 21`, about 24
+//! days of the Unix-time seqs the core writes): a nonce whose
+//! `Argon2id(m = ProofParams::mem_kib, t = 1, p = 1, password = nonce_le,
+//! salt = proof_salt(slot, owner, epoch))` has `ProofParams::bits` leading
+//! zero bits. A node checks it with one evaluation, on the first part of a
+//! creation and on the first write of a slot it holds in a newer epoch. The
+//! proof is bound to the slot, its owner and the epoch, not to a node: the
+//! client solves it once per epoch, for every node of the write
+//! (`solve_proof`). With `ProofParams::SLOT` (16 MiB, 7 bits), one
+//! evaluation takes about 4.5 ms on an Apple M4 core, so a solve takes 128
+//! evaluations on average, about 0.6 s there and 1 to 2 s on a phone.
 
+use std::time::Instant;
+
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +46,150 @@ pub const SLOT_POW_CONTEXT: &str = "barking/v1/slot-pow";
 pub const MAX_SLOT_PART: usize = 48 * 1024;
 /// Most bytes a slot holds (the largest backup tier).
 pub const MAX_SLOT_BYTES: usize = 1024 * 1024;
+/// The sizes a slot's seq may hold, smallest first: the core's backup
+/// buckets (`barking_core::core::BACKUP_BUCKETS`). A node lets a new slot
+/// hold the first one only, and a slot grow one bucket a day.
+pub const SLOT_BUCKETS: [u32; 4] = [16 << 10, 64 << 10, 256 << 10, 1 << 20];
+
+/// Salt context of the slot proof.
+pub const SLOT_PROOF_CONTEXT: &[u8] = b"barking/v1/slot-proof";
+/// A slot proof holds for the seqs of one epoch: `seq >> SLOT_EPOCH_SHIFT`.
+pub const SLOT_EPOCH_SHIFT: u32 = 21;
+/// Most leading zero bits a slot proof may be asked: no solve beyond.
+pub const MAX_PROOF_BITS: u8 = 16;
+
+/// Cost of the slot proof: Argon2id over `mem_kib` KiB, one pass, one
+/// lane, and `bits` leading zero bits of its 32-byte output (`2^bits`
+/// evaluations to solve on average, one to check). Node and client must
+/// agree: `SLOT` on the network, `LIGHT` between test nodes and clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofParams {
+    pub mem_kib: u32,
+    pub bits: u8,
+}
+
+impl ProofParams {
+    /// The network's: 16 MiB, 7 bits.
+    pub const SLOT: ProofParams = ProofParams {
+        mem_kib: 16 * 1024,
+        bits: 7,
+    };
+    /// Tests only: 8 KiB, 2 bits.
+    pub const LIGHT: ProofParams = ProofParams {
+        mem_kib: 8,
+        bits: 2,
+    };
+}
+
+impl Default for ProofParams {
+    fn default() -> Self {
+        ProofParams::SLOT
+    }
+}
+
+/// The epoch of a slot write's `seq`: the proof it needs is that epoch's.
+pub fn proof_epoch(seq: u64) -> u64 {
+    seq >> SLOT_EPOCH_SHIFT
+}
+
+/// Salt of the slot proof: `BLAKE3(SLOT_PROOF_CONTEXT || slot || owner ||
+/// epoch_le)`.
+pub fn proof_salt(slot: &[u8; 32], owner: &[u8; 32], epoch: u64) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(SLOT_PROOF_CONTEXT);
+    h.update(slot);
+    h.update(owner);
+    h.update(&epoch.to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// Evaluates the slot proof of one slot, owner and epoch, nonce after
+/// nonce, in one working memory.
+pub struct SlotProver {
+    argon: Argon2<'static>,
+    memory: Vec<Block>,
+    salt: [u8; 32],
+    bits: u8,
+}
+
+impl SlotProver {
+    /// `None` if `params` are not valid Argon2 parameters (below 8 KiB)
+    /// or ask more than `MAX_PROOF_BITS`.
+    pub fn new(
+        params: ProofParams,
+        slot: &[u8; 32],
+        owner: &[u8; 32],
+        epoch: u64,
+    ) -> Option<SlotProver> {
+        if params.bits > MAX_PROOF_BITS {
+            return None;
+        }
+        let argon_params = Params::new(params.mem_kib, 1, 1, Some(32)).ok()?;
+        let blocks = argon_params.block_count();
+        Some(SlotProver {
+            argon: Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params),
+            memory: vec![Block::default(); blocks],
+            salt: proof_salt(slot, owner, epoch),
+            bits: params.bits,
+        })
+    }
+
+    /// The 32-byte Argon2id output for `nonce` (one evaluation).
+    pub fn output(&mut self, nonce: u64) -> [u8; 32] {
+        let mut out = [0; 32];
+        // Cannot fail: the parameters were checked by `new`, the salt is
+        // 32 bytes, the output 32 and the memory sized for them.
+        let _ = self.argon.hash_password_into_with_memory(
+            &nonce.to_le_bytes(),
+            &self.salt,
+            &mut out,
+            &mut self.memory,
+        );
+        out
+    }
+
+    /// True if `nonce` solves the proof (one evaluation).
+    pub fn passes(&mut self, nonce: u64) -> bool {
+        pow::leading_zero_bits(&self.output(nonce)) >= u32::from(self.bits)
+    }
+}
+
+/// True if `nonce` is the slot proof of `slot`, `owner` and `epoch` at
+/// `params`: one Argon2id evaluation (a node runs it off its async loop).
+pub fn check_proof(
+    params: ProofParams,
+    slot: &[u8; 32],
+    owner: &[u8; 32],
+    epoch: u64,
+    nonce: u64,
+) -> bool {
+    SlotProver::new(params, slot, owner, epoch).is_some_and(|mut p| p.passes(nonce))
+}
+
+/// Searches a slot proof from nonce `start` on (a random one, so that a
+/// search cut short is not run again over the same nonces), until
+/// `deadline`; `None` past it or for invalid `params`. Pure computation,
+/// about `2^bits` evaluations: run it outside an async loop.
+pub fn solve_proof(
+    params: ProofParams,
+    slot: &[u8; 32],
+    owner: &[u8; 32],
+    epoch: u64,
+    start: u64,
+    deadline: Option<Instant>,
+) -> Option<u64> {
+    let mut prover = SlotProver::new(params, slot, owner, epoch)?;
+    let mut nonce = start;
+    loop {
+        if prover.passes(nonce) {
+            return Some(nonce);
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return None;
+        }
+        nonce = nonce.wrapping_add(1);
+    }
+}
 
 /// Identifier of the slot of `owner`: `BLAKE3(BACKUP_SLOT || owner)`.
 pub fn slot_of(owner: &[u8; 32]) -> [u8; 32] {
@@ -91,7 +252,9 @@ pub fn solve_pow(slot: &[u8; 32], signed: &[u8], bits: u8) -> Option<u64> {
 }
 
 /// The fields of `Request::PutSlot`. `pow` is the proof of work the caller
-/// computed for the node: `solve_pow` over `put_signed_bytes`.
+/// computed for the node: `solve_pow` over `put_signed_bytes`. `slot_proof`
+/// is the slot proof of `proof_epoch(seq)` (`solve_proof`), which a node
+/// asks for with `SlotProofRequired`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutSlot {
     pub slot: [u8; 32],
@@ -103,6 +266,7 @@ pub struct PutSlot {
     #[serde(with = "crate::push::signature_bytes")]
     pub sig: [u8; 64],
     pub pow: u64,
+    pub slot_proof: Option<u64>,
 }
 
 impl From<PutSlot> for Request {
@@ -116,8 +280,18 @@ impl From<PutSlot> for Request {
             data: p.data,
             sig: p.sig,
             pow: p.pow,
+            slot_proof: p.slot_proof,
         }
     }
+}
+
+/// Index in `SLOT_BUCKETS` of the smallest bucket that holds `bytes`;
+/// `SLOT_BUCKETS.len()` beyond the largest.
+pub fn bucket_index(bytes: u64) -> usize {
+    SLOT_BUCKETS
+        .iter()
+        .position(|b| u64::from(*b) >= bytes)
+        .unwrap_or(SLOT_BUCKETS.len())
 }
 
 /// One part of a slot, as a node returns it (`Response::Slot`).
@@ -229,6 +403,7 @@ mod tests {
             data,
             sig,
             pow: 0,
+            slot_proof: None,
         }
     }
 
@@ -462,6 +637,107 @@ mod tests {
             hex(&delete_signed_bytes(&slot, 0x0102_0304_0506_0708)),
             "6261726b696e672f76312f736c6f742d64656c65746579abbc06b30ef038a67fd6486902796e1bf7bb7c74cb3948362065d06360e6ed0807060504030201"
         );
+    }
+
+    /// The slot proof, pinned: salt = BLAKE3("barking/v1/slot-proof" ||
+    /// slot || owner || epoch_le), then Argon2id v1.3 (16 MiB, t = 1,
+    /// p = 1, 32 bytes) of the nonce's 8 little-endian bytes under it, and
+    /// the network's 7 bits. The real parameters, a dozen evaluations.
+    #[test]
+    fn slot_proof_vector() {
+        let owner: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let slot = slot_of(&owner);
+        let epoch = proof_epoch(0x0102_0304_0506_0708);
+        assert_eq!(epoch, 0x0102_0304_0506_0708 >> 21);
+        let mut salt_input = SLOT_PROOF_CONTEXT.to_vec();
+        salt_input.extend_from_slice(&slot);
+        salt_input.extend_from_slice(&owner);
+        salt_input.extend_from_slice(&epoch.to_le_bytes());
+        let salt = proof_salt(&slot, &owner, epoch);
+        assert_eq!(salt, *blake3::hash(&salt_input).as_bytes());
+        assert_eq!(
+            hex(&salt),
+            "4f846b4ada31edb07302981c85b57f98aa71646830b1d93d849bd6bcd99dc02f"
+        );
+        let mut prover = SlotProver::new(ProofParams::SLOT, &slot, &owner, epoch).unwrap();
+        assert_eq!(
+            hex(&prover.output(42)),
+            "d637f42681963fafd268adbcecf7ac63ddbe8c6966efa55aed9420b2172632c1"
+        );
+        // 98 is the first nonce from 0 with 7 leading zero bits.
+        assert_eq!(
+            hex(&prover.output(98)),
+            "01d19b83b8622700ae4841b8605f9614bbecb322d6c7ac846fd9564e9c068a4a"
+        );
+        assert!(!check_proof(ProofParams::SLOT, &slot, &owner, epoch, 42));
+        assert!(check_proof(ProofParams::SLOT, &slot, &owner, epoch, 98));
+        assert_eq!(
+            solve_proof(ProofParams::SLOT, &slot, &owner, epoch, 90, None),
+            Some(98)
+        );
+    }
+
+    /// A solved proof checks once, for its slot, owner and epoch only.
+    #[test]
+    fn slot_proof_solves_and_checks() {
+        let params = ProofParams {
+            mem_kib: 8,
+            bits: 6,
+        };
+        let owner = [3; 32];
+        let slot = slot_of(&owner);
+        let nonce = solve_proof(params, &slot, &owner, 5, 1_000, None).unwrap();
+        assert!(nonce >= 1_000);
+        assert!(check_proof(params, &slot, &owner, 5, nonce));
+        // Another epoch, owner or slot: a fresh draw at 6 bits each, so
+        // these fixed inputs fail (deterministic).
+        let others = [
+            check_proof(params, &slot, &owner, 6, nonce),
+            check_proof(params, &slot, &[4; 32], 5, nonce),
+            check_proof(params, &slot_of(&[4; 32]), &owner, 5, nonce),
+        ];
+        assert_eq!(others, [false; 3]);
+        // Invalid parameters: nothing solves, nothing checks.
+        let tiny = ProofParams {
+            mem_kib: 4,
+            bits: 1,
+        };
+        assert_eq!(solve_proof(tiny, &slot, &owner, 5, 0, None), None);
+        assert!(!check_proof(tiny, &slot, &owner, 5, nonce));
+        let steep = ProofParams {
+            mem_kib: 8,
+            bits: MAX_PROOF_BITS + 1,
+        };
+        assert_eq!(solve_proof(steep, &slot, &owner, 5, 0, None), None);
+    }
+
+    /// A search past its deadline gives up instead of running on.
+    #[test]
+    fn slot_proof_search_stops_at_its_deadline() {
+        let steep = ProofParams {
+            mem_kib: 8,
+            bits: MAX_PROOF_BITS,
+        };
+        let owner = [3; 32];
+        let past = Instant::now();
+        assert_eq!(
+            solve_proof(steep, &slot_of(&owner), &owner, 5, 0, Some(past)),
+            None
+        );
+    }
+
+    #[test]
+    fn epochs_and_buckets() {
+        // About 24 days of Unix-time seqs per epoch.
+        assert_eq!(1u64 << SLOT_EPOCH_SHIFT, 2_097_152);
+        assert_eq!(proof_epoch((7 << 21) - 1), 6);
+        assert_eq!(proof_epoch(7 << 21), 7);
+        assert_eq!(bucket_index(0), 0);
+        assert_eq!(bucket_index(16 << 10), 0);
+        assert_eq!(bucket_index((16 << 10) + 1), 1);
+        assert_eq!(bucket_index(1 << 20), 3);
+        assert_eq!(bucket_index((1 << 20) + 1), 4);
+        assert_eq!(ProofParams::default(), ProofParams::SLOT);
     }
 
     fn hex(b: &[u8]) -> String {

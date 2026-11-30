@@ -318,7 +318,7 @@ impl ReplicationStats {
 }
 
 /// Error reasons, in the order of `reason_index`.
-const REASONS: [ErrorReason; 15] = [
+const REASONS: [ErrorReason; 17] = [
     ErrorReason::VersionTooOld,
     ErrorReason::Malformed,
     ErrorReason::Expired,
@@ -334,6 +334,8 @@ const REASONS: [ErrorReason; 15] = [
     ErrorReason::NotResponsible,
     ErrorReason::StaleSeq,
     ErrorReason::NotFound,
+    ErrorReason::SlotProofRequired,
+    ErrorReason::SlotTooLarge,
 ];
 
 fn reason_index(r: ErrorReason) -> usize {
@@ -354,6 +356,8 @@ fn reason_index(r: ErrorReason) -> usize {
         ErrorReason::NotResponsible => 12,
         ErrorReason::StaleSeq => 13,
         ErrorReason::NotFound => 14,
+        ErrorReason::SlotProofRequired => 15,
+        ErrorReason::SlotTooLarge => 16,
     }
 }
 
@@ -1751,6 +1755,7 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             data,
             sig,
             pow,
+            slot_proof,
         } => {
             let req = PutSlot {
                 slot,
@@ -1761,6 +1766,7 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
                 data,
                 sig,
                 pow,
+                slot_proof,
             };
             // Age, shape, proof at the base difficulty and signature are
             // checked before taking a slot in the database queue; whether
@@ -2012,6 +2018,7 @@ mod tests {
             data: b"x".to_vec(),
             sig: [2; 64],
             pow: slot::solve_pow(&slot, &signed, bits).unwrap(),
+            slot_proof: None,
         };
         (req, slot::pow_content(&signed))
     }

@@ -115,6 +115,10 @@ pub enum Request {
         #[serde(with = "crate::push::signature_bytes")]
         sig: [u8; 64],
         pow: u64,
+        /// The slot proof (`slot::check_proof`) for the epoch of `seq`,
+        /// which the node requires of a creation and of the first write of
+        /// a new epoch (`ErrorReason::SlotProofRequired`).
+        slot_proof: Option<u64>,
     },
     /// Reads part `part` of a slot (protocol 6).
     GetSlot {
@@ -325,6 +329,12 @@ pub enum ErrorReason {
     StaleSeq,
     /// No such slot (protocol 6).
     NotFound,
+    /// A slot write needs a valid slot proof for the epoch of its `seq`
+    /// (protocol 6): a creation, or the first write of a new epoch.
+    SlotProofRequired,
+    /// A slot write larger than the slot may hold yet (protocol 6): a new
+    /// slot holds the smallest bucket, and grows one bucket a day.
+    SlotTooLarge,
 }
 
 impl ErrorReason {
@@ -348,6 +358,8 @@ impl ErrorReason {
             ErrorReason::NotResponsible => "this node is not responsible for this mailbox",
             ErrorReason::StaleSeq => "the node holds a newer version of this slot",
             ErrorReason::NotFound => "the node holds no such slot",
+            ErrorReason::SlotProofRequired => "the slot write needs a valid slot proof",
+            ErrorReason::SlotTooLarge => "the slot cannot grow that much yet",
         }
     }
 }
@@ -471,6 +483,10 @@ mod tests {
             ErrorReason::TooManyMailboxes,
             ErrorReason::Unsupported,
             ErrorReason::NotResponsible,
+            ErrorReason::StaleSeq,
+            ErrorReason::NotFound,
+            ErrorReason::SlotProofRequired,
+            ErrorReason::SlotTooLarge,
         ] {
             rt(Response::Error(r));
             assert!(!r.describe().is_empty());
@@ -567,6 +583,11 @@ mod tests {
             reason(ErrorReason::NotResponsible),
             reason(ErrorReason::Unsupported) + 1
         );
+        // Protocol 6: appended after `NotResponsible`, in this order.
+        assert_eq!(reason(ErrorReason::StaleSeq), 13);
+        assert_eq!(reason(ErrorReason::NotFound), 14);
+        assert_eq!(reason(ErrorReason::SlotProofRequired), 15);
+        assert_eq!(reason(ErrorReason::SlotTooLarge), 16);
     }
 
     #[test]

@@ -38,6 +38,7 @@ async fn node_purge_loop_drops_expired_slots() {
         data,
         sig,
         pow: 0,
+        slot_proof: None,
     })
     .await
     .unwrap();

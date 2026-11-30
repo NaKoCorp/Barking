@@ -426,6 +426,7 @@ impl Client {
             stop: FetchStop::Complete,
             pow_budget: None,
             pow_spent: 0,
+            slot_pow: None,
             fetch_deadline: FETCH_DEADLINE,
             learn: PageLearn::default(),
             rtt: Mutex::new(VecDeque::from([rtt])),
@@ -567,6 +568,10 @@ pub struct Session {
     learn: PageLearn,
     /// Round trip times of the last `MAX_RTT_SAMPLES` timed requests, oldest first.
     rtt: Mutex<VecDeque<Duration>>,
+    /// The last slot write's proof of work: its content, bits and nonce
+    /// (`put_slot_proved`), so that sending it again with a slot proof
+    /// does not climb the difficulty a second time.
+    slot_pow: Option<([u8; 32], u8, u64)>,
 }
 
 /// True for the requests whose round trip time says something about the
@@ -910,14 +915,22 @@ impl Session {
     /// `slot::put_signed_bytes` at the session's base difficulty and, on
     /// `PowTooWeak` (the node adds a surcharge as its slots fill up),
     /// retries with 2 more bits up to `MAX_POW_BITS`, as `deposit` does.
-    /// Counts against the work budget.
+    /// Counts against the work budget. The same bytes sent again on this
+    /// session (with the slot proof the node asked for, `SlotProofRequired`)
+    /// reuse the last nonce and its difficulty. `req.slot_proof` is sent
+    /// as given.
     pub async fn put_slot_proved(&mut self, mut req: PutSlot) -> Result<()> {
         let signed = slot::put_signed_bytes(&req.slot, req.seq, req.part, req.parts, &req.data);
         let content = slot::pow_content(&signed);
         let mailbox = slot::pow_mailbox(&req.slot);
-        let mut bits = self.pow_bits;
+        let mut cached = self.slot_pow.filter(|(c, ..)| *c == content);
+        let mut bits = cached.map_or(self.pow_bits, |(_, b, _)| b);
         loop {
-            req.pow = self.prove(content, mailbox, bits).await?;
+            req.pow = match cached.take() {
+                Some((_, _, nonce)) => nonce,
+                None => self.prove(content, mailbox, bits).await?,
+            };
+            self.slot_pow = Some((content, bits, req.pow));
             match self.put_slot(req.clone()).await {
                 Err(ClientError::Refused(ErrorReason::PowTooWeak)) if bits < pow::MAX_POW_BITS => {
                     bits = retry_bits(bits);

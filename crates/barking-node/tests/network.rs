@@ -1874,6 +1874,7 @@ fn slot_put(
         sig: key.sign(&signed).to_bytes(),
         pow: slot::solve_pow(&s, &signed, bits).unwrap(),
         data,
+        slot_proof: None,
     }
 }
 
