@@ -845,17 +845,19 @@ fn add_seeds(d: &Device, seeds: &[(String, String)]) {
 /// Every test node listens on 127.0.0.1, one /24: the responsibles of a
 /// slot are capped at 2 per address block (`MAX_PER_PREFIX`), so a write
 /// reaches 2 nodes here (`Partial`), and a restore reads 2 (too few
-/// `NotFound` answers for `NoBackup`). The 5 nodes, the 10 read and
+/// `NotFound` answers for `NoBackup`). A restore concludes only from a
+/// complete view or 3 nodes agreeing (security review M2, M3), so here it
+/// stays `Unreachable` and pending: the 5 nodes, the 10 read, `Found` and
 /// `NoBackup` are covered with nodes in distinct blocks in
 /// `barking_net::slots`.
 const LOCAL_RESPONSIBLES: usize = 2;
 
 /// The contacts backup is written to the slot's responsibles as soon as
-/// it is turned on (spec §8.4), then read back by a device recovered from
-/// the phrase whose view is still cold (spec §8.5): the contacts return,
-/// the backup is on again, and a second restore reads nothing.
+/// it is turned on (spec §8.4), then read by a device recovered from the
+/// phrase (spec §8.5). On this one-block network the read is never
+/// conclusive (`LOCAL_RESPONSIBLES`): the restore waits and writes nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn backup_is_written_then_restored_on_a_recovered_device() {
+async fn backup_is_written_and_a_partial_view_does_not_restore() {
     let _clock = NODE_CLOCK.read().await;
     let nodes = network(0..5, |_| u64::MAX).await;
     let seeds = seeds_of(&nodes);
@@ -894,29 +896,20 @@ async fn backup_is_written_then_restored_on_a_recovered_device() {
             recover_device(config(&dr, 3), created.recovery_phrase, "new-phone".into()).unwrap();
         assert!(restored.backup_status().unwrap().restore_pending);
         add_seeds(&restored, &seeds);
+        // Two holders, a view of one address block: never enough to rule
+        // out a newer copy elsewhere (M2), so the restore waits, writes
+        // nothing and stays pending for a later try.
         assert_eq!(
             restored.restore_contacts(60_000).unwrap(),
-            RestoreSummary::Found { contacts: 1 }
+            RestoreSummary::Unreachable
         );
-        let contacts = restored.contacts().unwrap();
-        assert_eq!(contacts.len(), 1);
-        assert_eq!(contacts[0].alias.as_deref(), Some("bob"));
-        assert_eq!(contacts[0].fingerprint, bob.fingerprint().unwrap());
+        assert!(restored.contacts().unwrap().is_empty());
         let after = restored.backup_status().unwrap();
-        assert!(!after.restore_pending && after.enabled, "{after:?}");
-        // Replayed: nothing pending any more, nothing read.
-        assert!(matches!(
-            restored.restore_contacts(10_000),
-            Err(BarkingError::NotFound)
-        ));
-        // The restored device writes the backup again from its own sync.
+        assert!(after.restore_pending && !after.enabled, "{after:?}");
+        // Pending: its own sync never writes over the backup it could not read.
         assert!(restored.sync(60_000).unwrap().network_up);
-        let rewritten = restored.backup_status().unwrap();
-        assert_eq!(rewritten.nodes.len(), LOCAL_RESPONSIBLES, "{rewritten:?}");
-        assert!(
-            rewritten.last_written > status.last_written,
-            "{rewritten:?}"
-        );
+        assert_eq!(restored.backup_status().unwrap().last_written, None);
+        let _ = bob;
     })
     .await
     .unwrap();
@@ -958,12 +951,14 @@ async fn erased_backup_is_gone_from_its_nodes() {
         let restored =
             recover_device(config(&dr, 5), created.recovery_phrase, "e2".into()).unwrap();
         add_seeds(&restored, &seeds);
+        // Two tombstones on a view of one address block: an erase is
+        // concluded only from a complete view (M3), so the restore waits.
         assert_eq!(
             restored.restore_contacts(60_000).unwrap(),
-            RestoreSummary::NoBackup
+            RestoreSummary::Unreachable
         );
         let after = restored.backup_status().unwrap();
-        assert!(!after.restore_pending && !after.enabled, "{after:?}");
+        assert!(after.restore_pending && !after.enabled, "{after:?}");
         assert!(restored.contacts().unwrap().is_empty());
     })
     .await
