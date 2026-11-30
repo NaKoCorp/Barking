@@ -62,7 +62,9 @@ use crate::envelope::Body;
 use crate::handshake::{PrekeyBundle, PrekeySecrets};
 use crate::identity::device_list::MAX_DEVICES;
 use crate::identity::root::{Fingerprint, RootIdentity, RootPublic};
-use crate::identity::{DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic};
+use crate::identity::{
+    DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, RescueCert,
+};
 use crate::packet::Packet;
 use crate::store::MessageId;
 use crate::store::{Queries, Store};
@@ -278,6 +280,12 @@ pub struct ContactSnapshot {
     /// limit was lowered is not copied.
     pub avatar: Option<ContactAvatar>,
     pub avatar_at: u64,
+    /// The contact's rescue certificate, if I hold one: public, so it does
+    /// go to the new device (my own rescue keys never do). Added last.
+    /// Postcard has no field defaults: an older bundle would not decode, which
+    /// is safe only because of the hard protocol cut (this version never reads
+    /// a bundle written by an earlier one), so no `#[serde(default)]` here.
+    pub rescue_cert: Option<RescueCert>,
 }
 
 /// Plaintext of the link bundle.
@@ -467,7 +475,7 @@ impl Core {
     /// replaces the previous offer. Admin only.
     pub fn link_offer(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<LinkOffer> {
         self.ensure_active()?;
-        let root = self.root.as_ref().ok_or(CoreError::NotAdmin)?.public();
+        let root = self.admin_root()?.public();
         super::admin::ensure_none_pending(&self.store, now)?;
         let mut stored = StoredOffer {
             secret: [0u8; 32],
@@ -531,7 +539,7 @@ impl Core {
             pending_devices(offer.root),
             Vec::new(),
             true,
-        );
+        )?;
         Ok((core, req))
     }
 
@@ -562,6 +570,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<LinkOutcome> {
         self.ensure_active()?;
+        self.admin_root()?;
         let root = self.root.as_ref().ok_or(CoreError::NotAdmin)?;
         super::admin::ensure_none_pending(&self.store, now)?;
         let root_pub = root.public();
@@ -653,6 +662,7 @@ impl Core {
                     added_at: now,
                     avatar,
                     avatar_at,
+                    rescue_cert: self.store.contact_rescue(row.fp)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -857,8 +867,18 @@ impl Core {
                 if snap.avatar.as_ref().is_some_and(|a| a.check().is_err()) {
                     return Err(BAD_CONTACT);
                 }
+                // A certificate the contact's root does not attest is as
+                // forged as a card that does not verify.
+                if let Some(cert) = &snap.rescue_cert
+                    && cert.verify(&card.devices.root).is_err()
+                {
+                    return Err(BAD_CONTACT);
+                }
                 let bytes = card.encode();
                 tx.upsert_contact(fp, &bytes, alias, snap.verified)?;
+                if let Some(cert) = &snap.rescue_cert {
+                    tx.put_contact_rescue(fp, cert, now)?;
+                }
                 if snap.avatar.is_some() || snap.avatar_at != 0 {
                     tx.put_contact_avatar(
                         fp,
@@ -1083,6 +1103,7 @@ mod tests {
             added_at: NOW,
             avatar: None,
             avatar_at: 0,
+            rescue_cert: None,
         });
         let forged = forged_bundle(
             &offer,

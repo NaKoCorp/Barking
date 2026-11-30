@@ -85,16 +85,30 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    /// A tap on a notification: the failure notice names its contact and
-    /// message; a new-message one only has its thread (the contact).
+    /// A tap on a notification: an invitation names its requester; the
+    /// failure notice names its contact and message; a new-message one only
+    /// has its thread (the contact).
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        guard let target = Self.target(of: response.notification.request.content) else { return }
+        let content = response.notification.request.content
+        if let fp = Self.request(of: content) {
+            await MainActor.run {
+                _ = AppRouter.current?.open(notification: [NotificationContent.fingerprintKey: fp])
+            }
+            return
+        }
+        guard let target = Self.target(of: content) else { return }
         await MainActor.run {
             var info: [AnyHashable: Any] = [FailureNotifier.contactKey: target.contact]
             if let id = target.messageId { info[FailureNotifier.messageIdKey] = id }
             AppRouter.current?.open(notification: info)
         }
+    }
+
+    /// The requester a tapped invitation names (`fp`), whose page it opens.
+    nonisolated static func request(of content: UNNotificationContent) -> String? {
+        guard let fp = content.userInfo[NotificationContent.fingerprintKey] as? String, !fp.isEmpty else { return nil }
+        return fp
     }
 
     /// Where a tapped notification leads: its `contact` (else its thread,

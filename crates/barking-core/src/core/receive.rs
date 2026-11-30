@@ -10,7 +10,7 @@ use super::route::{self, RouteStep};
 use super::{
     Core, MAX_AGE_SECS, MAX_FUTURE_SECS, META_PREKEYS, OwnDevices, ReceiveOutcome,
     SEEN_RETENTION_SECS, admin, contacts, de_state, ephemeral, load_card, log, reactions, remove,
-    removed, requests, ser_state, session_ad, session_id, sync,
+    removed, requests, rescue, ser_state, session_ad, session_id, sync,
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
@@ -18,7 +18,9 @@ use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
 use crate::gif::{GIF_PREVIEW, GifRef};
 use crate::handshake::PrekeySecrets;
 use crate::handshake::pqxdh::{self, InitialMessage};
-use crate::identity::{DeviceKeys, DeviceList, DevicePublic, Fingerprint, RootIdentity};
+use crate::identity::{
+    DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
+};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
 use crate::packet::{ACK_GRACE_SECS, Kind, Packet, PacketId, ack};
 use crate::ratchet::{RatchetMessage, RatchetState};
@@ -110,21 +112,18 @@ impl Core {
             Kind::Ack => self.receive_ack(&packet, now, rng),
             Kind::Message => {
                 let outcome = self.receive_message(&packet, transport, now, rng)?;
-                match outcome {
+                if moves_root(&outcome) {
                     // A list may also remove this device: its root goes.
-                    ReceiveOutcome::Synced {
-                        kind: SyncKind::Devices,
-                        ..
-                    } => {
+                    if matches!(
+                        outcome,
+                        ReceiveOutcome::Synced {
+                            kind: SyncKind::Devices,
+                            ..
+                        }
+                    ) {
                         self.reload_own_devices()?;
-                        self.reload_root()?;
                     }
-                    ReceiveOutcome::Synced {
-                        kind: SyncKind::Admin,
-                        ..
-                    }
-                    | ReceiveOutcome::Removed => self.reload_root()?,
-                    _ => {}
+                    self.reload_root()?;
                 }
                 // A contact added by another of my devices (`SyncContact`), or
                 // a known contact's card updated by its invite (spec §7.7):
@@ -200,6 +199,7 @@ impl Core {
             // The ack of one of my devices (`SyncSent` copy, `own`
             // delivery) does not make the message `Received`: only that of a
             // contact's device counts.
+            delivery::note_contact_ack(tx, acked)?;
             let change = match tx.mark_delivered_by_packet(acked, now)? {
                 Some(message_id) => {
                     delivery::recompute_message_status(tx, message_id)?;
@@ -251,6 +251,7 @@ impl Core {
             device,
             prekeys,
             root,
+            rescue,
             log_limiter,
             ..
         } = self;
@@ -270,7 +271,18 @@ impl Core {
                         .any(|d| session_mailbox(&s.mailbox_secret, &my_id, *d) == packet.mailbox)
                 })
                 .collect();
-            if !to_intro && matching.is_empty() {
+            // My rescue device's introduction mailbox (spec §7.6), where the
+            // root is: checked only for a packet in none of my other mailboxes.
+            let rescue = if to_intro || !matching.is_empty() {
+                None
+            } else {
+                rescue.as_ref().filter(|keys| {
+                    let public = keys.device.public();
+                    days.iter()
+                        .any(|d| intro_mailbox(&public, *d) == packet.mailbox)
+                })
+            };
+            if !to_intro && matching.is_empty() && rescue.is_none() {
                 return Ok((ReceiveOutcome::NotForUs, None));
             }
             let rx = Rx {
@@ -279,6 +291,7 @@ impl Core {
                 prekeys,
                 root: root.as_ref(),
                 my_fp: &my_fp,
+                rescue,
             };
             rx_packet(
                 tx,
@@ -306,6 +319,22 @@ pub(super) struct Rx<'a> {
     pub prekeys: &'a PrekeySecrets,
     pub root: Option<&'a RootIdentity>,
     pub my_fp: &'a Fingerprint,
+    /// My rescue keys, when the packet is in my rescue device's
+    /// introduction mailbox.
+    pub rescue: Option<&'a RescueKeys>,
+}
+
+/// Whether `outcome` may have moved the root (and so the rescue keys
+/// derived from it) to or from this device: a device list or admin sync,
+/// or this device removed. The caller then reloads them (`reload_root`).
+pub(super) fn moves_root(outcome: &ReceiveOutcome) -> bool {
+    matches!(
+        outcome,
+        ReceiveOutcome::Synced {
+            kind: SyncKind::Devices | SyncKind::Admin,
+            ..
+        } | ReceiveOutcome::Removed
+    )
 }
 
 /// A packet for me (`to_intro`: it is in my introduction mailbox;
@@ -316,6 +345,10 @@ pub(super) struct Rx<'a> {
 /// `to_intro` and no session, past the mailbox match: its sender is a
 /// contact by now, and a device no contact lists is quarantined rather than
 /// held again.
+///
+/// A packet in my rescue device's introduction mailbox (`me.rescue`) is
+/// opened with the rescue keys instead (`rescue::rx_rescue`): no session is
+/// written, nothing is acked.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rx_packet(
     tx: &impl Queries,
@@ -334,6 +367,7 @@ pub(super) fn rx_packet(
         prekeys,
         root,
         my_fp,
+        rescue,
     } = me;
     let now = clock.write;
     let public = device.public();
@@ -352,6 +386,9 @@ pub(super) fn rx_packet(
             },
         )?;
         return Ok((repeat_outcome(tx, packet.id)?, None));
+    }
+    if let Some(keys) = rescue {
+        return rescue::rx_rescue(tx, limiter, device, keys, packet, now, rng);
     }
     let opened = match parse_wire(&packet.payload) {
         Err(_) => Err(R_UNREADABLE),
@@ -383,18 +420,37 @@ pub(super) fn rx_packet(
     };
     match opened {
         Err(reason) => quarantine(tx, limiter, packet, now, reason),
-        Ok(o) => accept(
-            tx,
-            limiter,
-            packet,
-            o,
-            device,
-            root.map(|r| (r, prekeys)),
-            my_fp,
-            transport,
-            clock,
-            rng,
-        ),
+        Ok(o) => {
+            let from = o.row.contact_fp;
+            let out = accept(
+                tx,
+                limiter,
+                packet,
+                o,
+                device,
+                root.map(|r| (r, prekeys)),
+                my_fp,
+                transport,
+                clock,
+                rng,
+            )?;
+            // The first authenticated packet of a contact (spec §7.2): it
+            // gets my rescue certificate, once. Not for my own devices, nor
+            // for a packet that was refused or already seen.
+            let accepted = !matches!(
+                out.0,
+                ReceiveOutcome::Quarantined { .. }
+                    | ReceiveOutcome::Duplicate
+                    | ReceiveOutcome::DuplicateMessage
+                    | ReceiveOutcome::Partial
+                    | ReceiveOutcome::NotForUs
+                    | ReceiveOutcome::Expired
+            );
+            if accepted && from != *my_fp {
+                rescue::send_rescue_key_once(tx, device, from, now, rng)?;
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -861,8 +917,11 @@ struct Ext<'a> {
 /// be in my current list. A `Reply`, a `Message` or a `Gif` is recorded like
 /// a text, a `Reaction` applied as the contact's (`accept_reaction`);
 /// `SyncReply`, `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`,
-/// `SyncInvite`, `SyncRefused`, `SyncGif` and `SyncGifSettings` go through
-/// the sync path (`accept_sync`).
+/// `SyncInvite`, `SyncRefused`, `SyncGif`, `SyncGifSettings`,
+/// `SyncRescue` and `SyncBackup` go through the sync path (`accept_sync`).
+/// A contact's `RescueKey` is stored if its root attests it
+/// (`rescue::on_rescue_key`) and acked; from one of my devices it is
+/// `R_UNEXPECTED`.
 /// An unknown kind is acknowledged like a message (the sender stops
 /// resending it) and, per its `unknown` policy, ignored or shown as a
 /// placeholder asking for an update (never for my own devices: they would
@@ -984,6 +1043,17 @@ fn accept_ext(
             }
             return accept_answer(q, limiter, packet, o, env, &replayed, transport, now, rng);
         }
+        // A contact's rescue certificate (spec §7.2): kept if its root
+        // attests it, refused (and logged) otherwise. Authenticated either
+        // way: acked like any content from a contact. From one of my
+        // devices it falls to `R_UNEXPECTED`: rescue keys never travel there.
+        (ExtContent::RescueKey { cert }, false) => {
+            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
+                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            }
+            rescue::on_rescue_key(q, o.row.contact_fp, cert, now)?;
+            return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
+        }
         (
             ExtContent::SyncReply { .. }
             | ExtContent::SyncMessage { .. }
@@ -993,7 +1063,9 @@ fn accept_ext(
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncGif { .. }
-            | ExtContent::SyncGifSettings { .. },
+            | ExtContent::SyncGifSettings { .. }
+            | ExtContent::SyncRescue { .. }
+            | ExtContent::SyncBackup(_),
             true,
         ) => {
             return accept_sync(q, limiter, packet, o, env, device, admin, my_fp, now, rng);
@@ -1007,7 +1079,9 @@ fn accept_ext(
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncGif { .. }
-            | ExtContent::SyncGifSettings { .. },
+            | ExtContent::SyncGifSettings { .. }
+            | ExtContent::SyncRescue { .. }
+            | ExtContent::SyncBackup(_),
             false,
         ) => sync::R_NOT_MINE,
         _ => R_UNEXPECTED,

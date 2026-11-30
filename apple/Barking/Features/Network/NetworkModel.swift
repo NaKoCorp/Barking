@@ -364,6 +364,8 @@ final class DevicesModel {
         transferFailed = false
         do {
             try await core.transferAdmin(to: device.id)
+        } catch BarkingError.RootLocked {
+            // Face ID for the identity cancelled: nothing shown.
         } catch {
             transferFailed = true
         }
@@ -375,6 +377,7 @@ final class DevicesModel {
         removeFailed = false
         do {
             try await core.removeDevice(device.id)
+        } catch BarkingError.RootLocked {
         } catch {
             removeFailed = true
         }
@@ -408,6 +411,7 @@ final class DevicesModel {
         do {
             try await core.transferAndLeave(to: device.id)
             departure = .handingOver(name: device.name)
+        } catch BarkingError.RootLocked {
         } catch {
             transferFailed = true
         }

@@ -50,13 +50,52 @@ final class ContactModel {
     /// A day between two invitations, as the core counts it.
     static let inviteInterval: UInt64 = 86_400
 
+    /// The page's title: the contact's name (invitations/rescue §11.1);
+    /// "Safety code" until it is read, since an empty title leaves iOS 26
+    /// without a bar.
+    func title(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        name.isEmpty ? String(localized: "Safety code", bundle: bundle, locale: locale) : name
+    }
+
+    /// Whole hours from `now` to `date`, rounded up and never under 1.
+    nonisolated static func hours(until date: Date, now: Date) -> Int {
+        max(1, Int((date.timeIntervalSince(now) / 3600).rounded(.up)))
+    }
+
+    /// "Resend possible in 6 h": the contact page and the conversation
+    /// banner say the wait in the same words.
+    nonisolated static func resendWait(hours: Int, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        let countdown = String(localized: "\(hours) h", bundle: bundle, locale: locale)
+        return String(localized: "Resend possible in \(countdown)", bundle: bundle, locale: locale)
+    }
+
+    /// The line after an add whose invitation came too soon: when the
+    /// resend opens, from the core's `retryAt` (or the later date the
+    /// invitation read back gives); nil once that time has passed.
+    func tooSoonText(retryAt: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        let at = max(Self.date(retryAt), self.retryAt ?? .distantPast)
+        guard at > now() else { return nil }
+        return Self.resendWait(hours: Self.hours(until: at, now: now()), bundle: bundle, locale: locale)
+    }
+
+    /// After an add whose invitation failed or could not fit, the page has
+    /// one action, the banner's "Show my code": the section's send button
+    /// waits until an invitation is recorded (a later visit, or one sent
+    /// from another device).
+    func offersInviteButton(after result: AddContactModel.InviteResult?) -> Bool {
+        switch result {
+        case .failed, .tooLarge: invite != .none
+        case .sent, .tooSoon, nil: true
+        }
+    }
+
     var resendAllowed: Bool { retryAt.map { $0 <= now() } ?? true }
 
     /// The whole hours until a resend, rounded up and never under 1; nil
     /// once it is allowed.
     var hoursUntilRetry: Int? {
         guard let retryAt, !resendAllowed else { return nil }
-        return max(1, Int((retryAt.timeIntervalSince(now()) / 3600).rounded(.up)))
+        return Self.hours(until: retryAt, now: now())
     }
 
     /// The section is always there: an invitation can always be sent

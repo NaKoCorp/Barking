@@ -233,6 +233,35 @@ final class NotificationContentTests: XCTestCase {
         XCTAssertEqual([c.title, c.body, c.threadIdentifier], ["Alice", "salut", "FP1"])
     }
 
+    /// One invitation shown with its name: the notification carries the
+    /// requester's fingerprint (`userInfo["fp"]`), so a tap opens its page.
+    /// Never while the name must not show (locked, generic: like the thread,
+    /// it designates the person), nor for several, nor when a message wins.
+    func testInvitationNotificationCarriesFingerprint() {
+        let one = invitations([NewRequest(contact: "FPR", name: "Alice", resent: false)])
+        for preview in [PushPreview.nameAndText, .nameOnly] {
+            let c = original()
+            _ = NotificationContent.apply(one, to: c, preview: preview, locked: false, locale: en)
+            XCTAssertEqual(c.userInfo[NotificationContent.fingerprintKey] as? String, "FPR", "\(preview)")
+        }
+        XCTAssertEqual(NotificationContent.fingerprintKey, "fp")
+        for (preview, locked) in [(PushPreview.nameAndText, true), (.generic, false)] {
+            let c = original()
+            _ = NotificationContent.apply(one, to: c, preview: preview, locked: locked, locale: en)
+            XCTAssertNil(c.userInfo[NotificationContent.fingerprintKey], "\(preview) locked \(locked)")
+        }
+        let several = original()
+        _ = NotificationContent.apply(invitations([NewRequest(contact: "FP1", name: "Alice", resent: false),
+                                                   NewRequest(contact: "FP2", name: "Bob", resent: false)]),
+                                      to: several, preview: .nameAndText, locked: false, locale: en)
+        XCTAssertNil(several.userInfo[NotificationContent.fingerprintKey])
+        let message = original()
+        _ = NotificationContent.apply(invitations([NewRequest(contact: "FPR", name: "Bob", resent: false)],
+                                                  messages: [msg("FP1", "Alice", "salut")]),
+                                      to: message, preview: .nameAndText, locked: false, locale: en)
+        XCTAssertNil(message.userInfo[NotificationContent.fingerprintKey])
+    }
+
     /// A wake that only moved a request it must not notify (setting off, or
     /// notified within 24 h): suppressed, never the generic "New message".
     func testRequestNotNotifiedSuppresses() {

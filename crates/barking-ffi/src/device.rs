@@ -7,18 +7,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
-use barking_core::core::GifUse;
+use barking_core::core::{GifUse, InviteOutcome};
 use barking_core::gif::GIF_PREVIEW;
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
 use barking_net::geo::IpDb;
 use barking_net::gif::{GifKeys, HttpsTransport};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::delivery::{Delivery, DeliveryState, delivery_of, state_of};
 use crate::gif::GifInfo;
 use crate::lock::DbLock;
 use crate::reactions::{Quote, ReactionChip, chips_of, quote_of};
+use crate::requests::{InviteLine, invite_line};
 use crate::{BarkingError, guard};
 
 /// Where the database lives and how to open it.
@@ -66,18 +67,33 @@ pub struct Contact {
     /// `blocked_contacts`.
     #[uniffi(default = false)]
     pub blocked: bool,
+    /// The line under the name (spec §11.1): the invitation I sent, with
+    /// "Accepted" shown for 7 days only.
+    pub invite_line: InviteLine,
+    /// I added this contact myself and my invitation never went (it failed
+    /// or was not sent), and nothing came from them since (ruling R55):
+    /// the conversation says they haven't received it. Never for a contact
+    /// whose invitation I accepted, nor an established one.
+    #[uniffi(default = false)]
+    pub invitation_missing: bool,
 }
 
-impl From<barking_core::ContactSummary> for Contact {
-    fn from(c: barking_core::ContactSummary) -> Self {
-        Contact {
-            fingerprint: c.fingerprint.to_string(),
-            alias: c.alias,
-            display_name: c.display_name,
-            verified: c.verified,
-            blocked: c.blocked,
-        }
-    }
+/// The contact `c` as the lists show it at `now`.
+pub(crate) fn contact_of(
+    core: &Core,
+    c: barking_core::ContactSummary,
+    now: u64,
+) -> Result<Contact, BarkingError> {
+    let state = core.invite_state(&c.fingerprint, now)?;
+    Ok(Contact {
+        fingerprint: c.fingerprint.to_string(),
+        alias: c.alias,
+        display_name: c.display_name,
+        verified: c.verified,
+        blocked: c.blocked,
+        invite_line: invite_line(state, now),
+        invitation_missing: core.invite_outcome(&c.fingerprint)? == InviteOutcome::NotSent,
+    })
 }
 
 #[derive(Debug, uniffi::Record)]
@@ -147,6 +163,44 @@ pub struct Device {
     /// call ended. Counted with the next use (`gif::DeviceGate`): what,
     /// when, and the UTC offset given with the call.
     pub(crate) gif_uncounted: Mutex<Vec<(GifUse, u64, i32)>>,
+    /// The protection key of the root seed (`unlock_root`), in memory only,
+    /// while the app is in the foreground: each opening of the core unlocks
+    /// the root with it. Never set in the notification extension.
+    root_key: Mutex<Option<Zeroizing<[u8; 32]>>>,
+}
+
+/// Where the root of this device stands (security review M4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RootState {
+    /// This device does not hold the root (a linked device).
+    None,
+    /// Held without protection: `protect_root` was never called, or the
+    /// phone has no passcode.
+    Unprotected,
+    /// Sealed, not unlocked in this process.
+    Locked,
+    /// Sealed, unlocked until `lock_root`.
+    Unlocked,
+}
+
+impl From<barking_core::core::RootState> for RootState {
+    fn from(s: barking_core::core::RootState) -> Self {
+        use barking_core::core::RootState as S;
+        match s {
+            S::None => RootState::None,
+            S::Unprotected => RootState::Unprotected,
+            S::Locked => RootState::Locked,
+            S::Unlocked => RootState::Unlocked,
+        }
+    }
+}
+
+/// A protection key handed by the app: exactly 32 bytes, the copy zeroized.
+fn protection_key(mut k: Vec<u8>) -> Result<Zeroizing<[u8; 32]>, BarkingError> {
+    let key: Result<[u8; 32], _> = k.as_slice().try_into();
+    k.zeroize();
+    key.map(Zeroizing::new)
+        .map_err(|_| BarkingError::invalid("protection key must be 32 bytes"))
 }
 
 /// Where the IP base is and, once opened, the base. An open that failed is
@@ -202,6 +256,7 @@ impl Device {
             gif_keys: Mutex::default(),
             gif_transport: Mutex::default(),
             gif_uncounted: Mutex::default(),
+            root_key: Mutex::default(),
         })
     }
 
@@ -344,10 +399,106 @@ impl Device {
         f: impl FnOnce(&mut Core) -> Result<T, BarkingError>,
     ) -> Result<T, BarkingError> {
         let mut core = Core::open(&PathBuf::from(&self.config.db_path), &self.key, now())?;
+        self.unlock_with_key(&mut core)?;
         let out = f(&mut core);
         drop(core);
         drop(lock);
         out
+    }
+}
+
+impl Device {
+    /// Unlocks the root of `core` with the protection key kept in memory,
+    /// if any. A key that no longer opens it (the seed went to another
+    /// device, or was sealed again) is forgotten.
+    fn unlock_with_key(&self, core: &mut Core) -> Result<(), BarkingError> {
+        let mut slot = self.root_key.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(k) = slot.as_ref() else {
+            return Ok(());
+        };
+        match core.unlock_root(k, now(), &mut rand::rng()) {
+            Ok(()) | Err(CoreError::NotAdmin) => Ok(()),
+            Err(CoreError::Crypto) => {
+                *slot = None;
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[uniffi::export]
+impl Device {
+    /// Sets this device's protection key `key` (32 random bytes the app
+    /// keeps in the keychain behind the user's presence) and seals the root
+    /// seed with it (security review M4). To be called on every device,
+    /// admin or not, once the app has created the key; the key stays in
+    /// memory, the root unlocked, until `lock_root`. A device already
+    /// protected by another key: `Internal` unless `key` opens its seed.
+    pub fn protect_root(&self, key: Vec<u8>) -> Result<RootState, BarkingError> {
+        guard(move || {
+            let k = protection_key(key)?;
+            let state = self.with_core(|core| {
+                core.protect_root(&k)?;
+                Ok(core.root_state()?.into())
+            })?;
+            *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
+            Ok(state)
+        })
+    }
+
+    /// Unlocks the root with the protection key read after Face ID (or the
+    /// passcode): kept in memory until `lock_root`, so that the operations
+    /// that need the root (backup, rescue mailbox, linking) run. `Internal`
+    /// if `key` does not open the seed.
+    pub fn unlock_root(&self, key: Vec<u8>) -> Result<RootState, BarkingError> {
+        guard(move || {
+            let k = protection_key(key)?;
+            let state = self.with_core(|core| {
+                match core.unlock_root(&k, now(), &mut rand::rng()) {
+                    Ok(()) | Err(CoreError::NotAdmin) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                Ok(core.root_state()?.into())
+            })?;
+            *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
+            Ok(state)
+        })
+    }
+
+    /// Seals the root again from the recovery `phrase` to the new
+    /// protection `key`, when the old key is gone (the passcode was
+    /// removed, which deletes it): `InvalidPhrase` for another identity's
+    /// phrase. The root is unlocked, the key kept in memory.
+    pub fn reseal_root(&self, phrase: String, key: Vec<u8>) -> Result<RootState, BarkingError> {
+        guard(move || {
+            let k = protection_key(key)?;
+            let mut phrase = Zeroizing::new(phrase);
+            let state = self.with_core(|core| {
+                core.reseal_root(phrase.as_str(), &k, now(), &mut rand::rng())?;
+                Ok(core.root_state()?.into())
+            });
+            phrase.zeroize();
+            let state = state?;
+            *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
+            Ok(state)
+        })
+    }
+
+    /// Forgets the protection key (the app going to the background): the
+    /// root is locked again at the next opening of the core.
+    pub fn lock_root(&self) {
+        *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Where the root of this device stands.
+    pub fn root_state(&self) -> Result<RootState, BarkingError> {
+        guard(|| self.with_core(|core| Ok(core.root_state()?.into())))
+    }
+
+    /// Whether this device has a protection key already (`protect_root`).
+    pub fn root_protected(&self) -> Result<bool, BarkingError> {
+        guard(|| self.with_core(|core| Ok(core.root_protected()?)))
     }
 }
 
@@ -420,12 +571,12 @@ impl Device {
     pub fn contacts(&self) -> Result<Vec<Contact>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
-                Ok(core
-                    .contacts()?
+                let t = now();
+                core.contacts()?
                     .into_iter()
                     .filter(|c| !c.blocked)
-                    .map(Contact::from)
-                    .collect())
+                    .map(|c| contact_of(core, c, t))
+                    .collect()
             })
         })
     }
@@ -434,12 +585,12 @@ impl Device {
     pub fn blocked_contacts(&self) -> Result<Vec<Contact>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
-                Ok(core
-                    .contacts()?
+                let t = now();
+                core.contacts()?
                     .into_iter()
                     .filter(|c| c.blocked)
-                    .map(Contact::from)
-                    .collect())
+                    .map(|c| contact_of(core, c, t))
+                    .collect()
             })
         })
     }

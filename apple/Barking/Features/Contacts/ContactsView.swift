@@ -1,9 +1,18 @@
 import BarkingKit
 import SwiftUI
 
+/// Where the contacts stack goes: a contact's page, the Invitations
+/// screen, or a request's page.
+enum ContactsRoute: Hashable {
+    case contact(String)
+    case invitations
+    case request(String)
+}
+
 /// The Contacts tab: every contact, its page, and adding or deleting one.
 /// A contact's page offers "Send a message", which opens its conversation
-/// under Chats.
+/// under Chats. The Invitations entry leads to every request, hidden or
+/// not (invitations/rescue §11.2); accepting one opens its conversation.
 struct ContactsView: View {
     let core: CoreService
     @Environment(AppRouter.self) private var router
@@ -13,7 +22,10 @@ struct ContactsView: View {
     /// the sheet closes.
     @State private var addedContact: String?
     @State private var confirmDelete: ContactRow?
-    @State private var path: [String] = []
+    @State private var path: [ContactsRoute] = []
+    /// One clock for every invitation line ("2 h ago", "Accepted" for 7
+    /// days), moved each minute while the list is shown.
+    @State private var now = Date()
 
     init(core: CoreService) {
         self.core = core
@@ -24,14 +36,19 @@ struct ContactsView: View {
         @Bindable var model = model
         NavigationStack(path: $path) {
             List {
-                if model.loaded, model.rows.isEmpty {
+                if model.showsInvitations {
+                    InvitationsEntry(count: model.invitationCount, unseen: model.invitationUnseen,
+                                     route: ContactsRoute.invitations, identifier: "contacts.invitations")
+                        .listRowSeparator(.hidden).listRowBackground(Color.surface)
+                }
+                if model.showsEmptyState {
                     ListEmptyState(title: "No contacts yet",
                                    message: "Add someone from their code, or show them yours.",
                                    action: "Add a contact") { adding = true }
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 ForEach(model.visibleRows) { row in
-                    NavigationLink(value: row.fingerprint) { ContactRowView(row: row) }
+                    NavigationLink(value: ContactsRoute.contact(row.fingerprint)) { ContactRowView(row: row, now: now) }
                         .listRowBackground(Color.surface)
                         .listRowSeparator(.hidden)
                         .swipeActions {
@@ -54,9 +71,16 @@ struct ContactsView: View {
             }
             .navigationTitle(Text("Contacts"))
             .toolbarVisibility(.hidden, for: .navigationBar)
-            .navigationDestination(for: String.self) { fingerprint in
-                SafetyCodeView(core: core, contact: fingerprint) {
-                    router.openConversation(with: fingerprint)
+            .navigationDestination(for: ContactsRoute.self) { route in
+                switch route {
+                case .contact(let fingerprint):
+                    SafetyCodeView(core: core, contact: fingerprint) {
+                        router.openConversation(with: fingerprint)
+                    }
+                case .invitations:
+                    InvitationsView(core: core) { ContactsRoute.request($0) }
+                case .request(let fp):
+                    RequestView(core: core, fingerprint: fp) { openAccepted($0) }
                 }
             }
             .sheet(isPresented: $adding, onDismiss: openAdded) {
@@ -74,13 +98,28 @@ struct ContactsView: View {
             }
         }
         .task {
-            await model.reload()
-            for await change in await core.changes where ContactsModel.reloads(on: change) {
-                await model.reload()
-                // A contact deleted from its page: the page is gone with it.
-                if let open = path.last, !model.rows.contains(where: { $0.fingerprint == open }) { path = [] }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                now = Date()
             }
         }
+        .task {
+            await model.reload()
+            for await change in await core.changes where model.reloads(on: change) {
+                await model.reload()
+                // A contact deleted from its page: the page is gone with it.
+                if case .contact(let open) = path.last, !model.rows.contains(where: { $0.fingerprint == open }) {
+                    path = []
+                }
+            }
+        }
+    }
+
+    /// An accepted request: its page leaves this stack (a resolved page
+    /// never reloads), and the new contact's conversation opens under Chats.
+    private func openAccepted(_ contact: String) {
+        if case .request = path.last { path.removeLast() }
+        router.openConversation(with: contact)
     }
 
     /// After the add sheet: the new contact's conversation, under Chats.
@@ -91,9 +130,14 @@ struct ContactsView: View {
     }
 }
 
-/// One contact: its avatar, its name and whether its code was compared.
+/// One contact: its avatar, its name, whether its code was compared, and
+/// the invitation I sent (also in "New message": a contact who has not
+/// accepted is worth knowing before writing). `now` comes from the list's
+/// one clock, so "2 h ago" keeps up and "Accepted" goes after 7 days.
 struct ContactRowView: View {
     let row: ContactRow
+    var now = Date()
+    @Environment(\.locale) private var locale
 
     var body: some View {
         HStack(spacing: 12) {
@@ -102,6 +146,10 @@ struct ContactRowView: View {
                 Text(row.name).font(BarkingFont.sans(.headline, size: 16, weight: .semibold))
                     .foregroundStyle(Color.fg).lineLimit(1)
                 TrustLine(trust: Trust(verified: row.verified))
+                if let line = row.inviteText(now: now, bundle: .strings(for: locale), locale: locale) {
+                    Text(verbatim: line).font(.bMeta).foregroundStyle(Color.fgSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
         }

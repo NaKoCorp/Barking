@@ -282,7 +282,7 @@ final class TransparencyModelTests: XCTestCase {
 
     func testContactDevicesLoad() async {
         let d = FakeDevice()
-        d.contactList = [Contact(fingerprint: "zab2", alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: "zab2", alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         d.contactDeviceList = ["zab2": [MyDeviceInfo(id: "aa", name: "Maya's iPhone", issuedAt: noon,
                                                      thisDevice: false, admin: false)]]
         let m = ContactModel(contact: "zab2", core: CoreService(device: d, runner: DirectRunner()))
@@ -353,6 +353,21 @@ final class TransparencyModelTests: XCTestCase {
                     "log.remove_requested"] {
             XCTAssertEqual(LogGlyph.of(key: key), .devices, key)
         }
+    }
+
+    /// Rescue copies and the backup (spec §11.6): which way each went, and
+    /// the journal titles the spec gives.
+    func testRescueAndBackupJournal() throws {
+        XCTAssertEqual(LogGlyph.of(key: "log.rescue_sent"), .sent)
+        XCTAssertEqual(LogGlyph.of(key: "log.rescue_received"), .received)
+        XCTAssertEqual(LogGlyph.of(key: "log.rescue_key_refused"), .warning)
+        XCTAssertEqual(LogGlyph.of(key: "log.backup_written"), .sent)
+        XCTAssertEqual(LogGlyph.of(key: "log.backup_deleted"), .sent)
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "Log", ofType: "strings", inDirectory: nil,
+                                                  forLocalization: "fr"))
+        let log = try XCTUnwrap(NSDictionary(contentsOfFile: path))
+        XCTAssertEqual(log["log.title.rescue_sent"] as? String, "Copie de secours envoyée à %1$@")
+        XCTAssertEqual(log["log.title.rescue_received"] as? String, "Copie de secours reçue")
     }
 
     /// Review B4 #6: the disclosure shows only when two lines cut the text.

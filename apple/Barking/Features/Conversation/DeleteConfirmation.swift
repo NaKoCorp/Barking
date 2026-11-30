@@ -38,7 +38,8 @@ enum DeleteConfirmation: Equatable {
         } else {
             switch d.state {
             case .pending: self = .pending
-            case .onNetwork: self = .onNetwork
+            // A rescued message left too: it is never said not to arrive.
+            case .onNetwork, .rescued: self = .onNetwork
             case .received: self = .received
             case .notDelivered: self = .notDelivered
             }

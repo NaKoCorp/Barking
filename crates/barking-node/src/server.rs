@@ -50,6 +50,34 @@
 //!   After `MAX_CONSECUTIVE_REFUSALS` (20) consecutive throughput refusals,
 //!   the connection is closed.
 //! - **Purge** of expired items at startup then every 60 s.
+//! - **Slots** (protocol 6): `PutSlot` and `DeleteSlot` carry a proof of
+//!   work over the signed bytes (`slot::check_pow`) and the owner's
+//!   signature. The proof at the base difficulty and the signature are
+//!   checked before the database queue; a `PutSlot` whose `seq` is older
+//!   than `SLOT_SEQ_MAX_AGE_SECS` is `StaleSeq`, and one more than
+//!   `SLOT_SEQ_MAX_LEAD_SECS` ahead `TooFarInFuture`. In the queue
+//!   (`put_slot`), cheapest first: a write to a slot held needs a newer
+//!   `seq` (`StaleSeq`). Creating a slot needs the node within the slot's
+//!   responsibility window when it runs a hash table (`NotResponsible`).
+//!   A slot holds the smallest of `SLOT_BUCKETS` when created, and grows
+//!   one bucket per `SLOT_GROWTH_SECS` (`SlotTooLarge`; shrinking is free).
+//!   Room under `ServerConfig::slot_limits` evicts young slots, or is
+//!   `NodeFull` (see `store`). A creation's proof of work is at
+//!   `SlotLimits::create_pow_bits` (the fill surcharge of a deposit plus
+//!   `SLOT_CREATE_SURCHARGE`), and it needs a creation token of the
+//!   caller's address group (`GroupTokens`, `RateLimited`; checked here,
+//!   taken once the write is accepted). Last, a creation and the first
+//!   write of a slot held in a newer epoch need the slot proof
+//!   (`slot::check_proof`, `ServerConfig::slot_proof`): `SlotProofRequired`
+//!   without one; one sent takes a check token of the caller's group
+//!   (`SlotLimits::proof_checks_per_hour`, `RateLimited`) and is checked
+//!   outside the queue and the async loop, at most `PROOF_CHECKS` at a time
+//!   (`SlotProofRequired` if wrong), and the write goes through the queue
+//!   again. A creation that passed all of it but is too large holds the
+//!   slot without data (a reservation, `SlotTooLarge`), so that it can grow
+//!   from there. A deletion pays the fill surcharge (`SlotLimits::pow_bits`).
+//!   Slots are not replicated between nodes: the client writes to each
+//!   responsible node.
 //! - **Hash table** (`[dht]`, spec §3.3, §4): the identifier of a caller
 //!   presenting a node certificate is read once per connection and passed to
 //!   the table requests (`dht`). Without `[dht]`, they receive `Unsupported`
@@ -70,8 +98,10 @@ use barking_packet::Tier;
 use barking_proto::client::MIN_PROTOCOL_VERSION;
 use barking_proto::frame::{self, FrameError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
 use barking_proto::push::RelayRef;
+use barking_proto::slot::ProofParams;
 use barking_proto::{
-    ErrorReason, Limits, MAX_HOLDINGS_PER_PAGE, NodeId, PROTOCOL_VERSION, Request, Response, tls,
+    ErrorReason, Limits, MAX_HOLDINGS_PER_PAGE, MAX_SLOT_PART, NodeId, PROTOCOL_VERSION, PutSlot,
+    Request, Response, pow, slot, tls,
 };
 use ed25519_dalek::SigningKey;
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
@@ -83,10 +113,13 @@ use crate::config::DhtConfig;
 use crate::dht::replicate::{self, PassReport};
 use crate::dht::{Dht, maintain};
 use crate::info::{InfoState, info_loop};
-use crate::limits::{ConnectionSlot, GroupDbJob, LimitConfig, Limiter};
+use crate::limits::{ConnectionSlot, GroupDbJob, GroupTokens, LimitConfig, Limiter, SlotLimits};
 use crate::origin::{HickoryLookup, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
-use crate::store::{NodeStore, PURGE_BATCH, READERS};
+use crate::store::{
+    MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS, SLOT_SEQ_MAX_AGE_SECS,
+    SLOT_SEQ_MAX_LEAD_SECS, SlotReadRow, SlotUpkeep,
+};
 use crate::wake::sender::{QuicWakeTransport, WakeSender};
 use crate::wake::{self, WakeConfig};
 use crate::writer::{MAX_BATCH, Writer};
@@ -106,9 +139,11 @@ const SEND_WINDOW: u64 = 2 * MAX_RESPONSE_BYTES as u64;
 const PAGE_OVERHEAD: usize = 8 * 1024;
 /// Maximum write deadline of a response.
 pub const MAX_WRITE_DEADLINE: Duration = Duration::from_secs(60);
-/// Response reservation of a request other than `Fetch`, `FindNode` and
-/// `FindValue`.
+/// Response reservation of a request other than `Fetch`, `FindNode`,
+/// `FindValue` and `GetSlot`.
 const SMALL_RESPONSE_BYTES: usize = 4 * 1024;
+/// Reservation of a `Slot` response: one part and the encoding margin.
+const SLOT_RESPONSE_BYTES: usize = MAX_SLOT_PART + 1024;
 /// Reservation of a `Nodes` response (20 records of under 200 bytes).
 const NODES_RESPONSE_BYTES: usize = 8 * 1024;
 /// Reservation of a `Holdings` page: 1,024 fingerprints and the encoding
@@ -137,6 +172,11 @@ pub struct ServerConfig {
     /// Identity key of the node.
     pub key: SigningKey,
     pub limits: LimitConfig,
+    /// Caps on the durable slots held (protocol 6).
+    pub slot_limits: SlotLimits,
+    /// Cost of the slot proof the node requires (`ProofParams::SLOT`;
+    /// test networks `LIGHT`, with clients that agree).
+    pub slot_proof: ProofParams,
     pub hello_timeout: Duration,
     pub idle_timeout: Duration,
     pub request_timeout: Duration,
@@ -296,7 +336,7 @@ impl ReplicationStats {
 }
 
 /// Error reasons, in the order of `reason_index`.
-const REASONS: [ErrorReason; 13] = [
+const REASONS: [ErrorReason; 17] = [
     ErrorReason::VersionTooOld,
     ErrorReason::Malformed,
     ErrorReason::Expired,
@@ -310,6 +350,10 @@ const REASONS: [ErrorReason; 13] = [
     ErrorReason::TooManyMailboxes,
     ErrorReason::Unsupported,
     ErrorReason::NotResponsible,
+    ErrorReason::StaleSeq,
+    ErrorReason::NotFound,
+    ErrorReason::SlotProofRequired,
+    ErrorReason::SlotTooLarge,
 ];
 
 fn reason_index(r: ErrorReason) -> usize {
@@ -328,6 +372,10 @@ fn reason_index(r: ErrorReason) -> usize {
         ErrorReason::TooManyMailboxes => 10,
         ErrorReason::Unsupported => 11,
         ErrorReason::NotResponsible => 12,
+        ErrorReason::StaleSeq => 13,
+        ErrorReason::NotFound => 14,
+        ErrorReason::SlotProofRequired => 15,
+        ErrorReason::SlotTooLarge => 16,
     }
 }
 
@@ -577,6 +625,8 @@ impl ServerConfig {
             sockets,
             key,
             limits: LimitConfig::default(),
+            slot_limits: SlotLimits::default(),
+            slot_proof: ProofParams::SLOT,
             hello_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(10),
@@ -619,6 +669,16 @@ pub(crate) struct Shared {
     /// Reader tried first by the next read.
     next_reader: AtomicUsize,
     pub(crate) policy: Policy,
+    slot_limits: SlotLimits,
+    /// Slot creations left per address group (`SlotLimits::creations_per_day`).
+    slot_creations: Arc<GroupTokens>,
+    /// Slot proof checks left per address group
+    /// (`SlotLimits::proof_checks_per_hour`).
+    proof_checks: GroupTokens,
+    /// Slot proofs checked at a time (`PROOF_CHECKS`): each holds
+    /// `ProofParams::mem_kib` of memory.
+    proof_gate: Semaphore,
+    slot_proof: ProofParams,
     node_id: NodeId,
     version: u16,
     min_version: u16,
@@ -959,6 +1019,11 @@ pub async fn run(
         readers,
         next_reader: AtomicUsize::new(0),
         policy,
+        slot_limits: config.slot_limits,
+        slot_creations: Arc::new(GroupTokens::per_day(config.slot_limits.creations_per_day)),
+        proof_checks: GroupTokens::per_hour(config.slot_limits.proof_checks_per_hour),
+        proof_gate: Semaphore::new(PROOF_CHECKS),
+        slot_proof: config.slot_proof,
         node_id: NodeId::from_public_key(&config.key.verifying_key()),
         version: config.version,
         min_version: config.min_version,
@@ -1539,6 +1604,7 @@ async fn serve_stream(
         // Without a table, these requests receive `Unsupported`: small reservation.
         Ok(Request::FindNode { .. }) if shared.dht.is_some() => NODES_RESPONSE_BYTES,
         Ok(Request::FindValue { .. }) if shared.dht.is_some() => HOLDINGS_RESPONSE_BYTES,
+        Ok(Request::GetSlot { .. }) => SLOT_RESPONSE_BYTES,
         _ => SMALL_RESPONSE_BYTES,
     };
     let (bytes, held) = match Reservation::try_new(&shared, &state, reserve) {
@@ -1709,6 +1775,96 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
             Stored::Busy => Stored::Busy,
             Stored::Failed => Stored::Failed,
         },
+        Request::PutSlot {
+            slot,
+            owner,
+            seq,
+            part,
+            parts,
+            data,
+            sig,
+            pow,
+            slot_proof,
+        } => {
+            let req = PutSlot {
+                slot,
+                owner,
+                seq,
+                part,
+                parts,
+                data,
+                sig,
+                pow,
+                slot_proof,
+            };
+            // Age, shape, proof at the base difficulty and signature are
+            // checked before taking a slot in the database queue; whether
+            // it is a creation, and what a creation requires, in it.
+            let base = shared.policy.pow_bits;
+            let content = match check_slot_put(&req, base, unix_now()) {
+                Ok(c) => c,
+                Err(r) => return Stored::Done(Response::Error(r)),
+            };
+            let ctx = SlotPutContext {
+                base,
+                limits: shared.slot_limits,
+                in_range: shared
+                    .dht
+                    .as_ref()
+                    .is_none_or(|d| d.slot_in_range(&req.slot)),
+                creations: Arc::clone(&shared.slot_creations),
+                ip: state.remote.ip(),
+                proved: None,
+            };
+            put_slot_checked(shared, group, ctx, req, content).await
+        }
+        Request::GetSlot { slot, part } => match shared
+            .with_reader(Some(group), move |s| s.slot_read(&slot, part))
+            .await
+        {
+            Stored::Done(Some(SlotReadRow::Part((seq, parts, data, stored_at), sig))) => {
+                Stored::Done(Response::Slot {
+                    seq,
+                    part,
+                    parts,
+                    data,
+                    stored_at,
+                    sig,
+                })
+            }
+            // The tombstone: the reader learns the slot was erased (R57).
+            Stored::Done(Some(SlotReadRow::Deleted(seq, sig))) => {
+                Stored::Done(Response::SlotDeleted { seq, sig })
+            }
+            Stored::Done(None) => Stored::Done(Response::Error(ErrorReason::NotFound)),
+            Stored::Busy => Stored::Busy,
+            Stored::Failed => Stored::Failed,
+        },
+        Request::DeleteSlot {
+            slot,
+            owner,
+            seq,
+            sig,
+            pow,
+        } => {
+            let base = shared.policy.pow_bits;
+            let content = match check_slot_delete(&slot, &owner, seq, &sig, pow, base) {
+                Ok(c) => c,
+                Err(r) => return Stored::Done(Response::Error(r)),
+            };
+            let limits = shared.slot_limits;
+            match shared
+                .with_store(false, Some(group), move |s, _| {
+                    let proof = (base, &content, pow);
+                    delete_slot(s, &limits, proof, (&slot, &owner, seq, &sig), unix_now())
+                })
+                .await
+            {
+                Stored::Done(r) => Stored::Done(to_resp(r.map(|()| Response::Ok))),
+                Stored::Busy => Stored::Busy,
+                Stored::Failed => Stored::Failed,
+            }
+        }
         // A node is not a relay.
         Request::Wake { .. } => Stored::Done(Response::Error(ErrorReason::Unsupported)),
         // From memory, through the same limiters as any request; not logged.
@@ -1726,9 +1882,653 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
     }
 }
 
+/// Slot proofs checked at once at most (`Shared::proof_gate`).
+const PROOF_CHECKS: usize = 2;
+
+/// Runs a checked slot write through the database queue (`put_slot`). When
+/// it asks for the slot proof the write carries, takes a check token of the
+/// caller's group (`RateLimited` without one), checks the proof outside the
+/// queue (`slot_proof_valid`; `SlotProofRequired` if wrong), and runs the
+/// write again with the epoch proved.
+async fn put_slot_checked(
+    shared: &Arc<Shared>,
+    group: &ConnectionSlot,
+    mut ctx: SlotPutContext,
+    req: PutSlot,
+    content: [u8; 32],
+) -> Stored<Response> {
+    let req = Arc::new(req);
+    loop {
+        let (ctx_job, req_job) = (ctx.clone(), Arc::clone(&req));
+        let step = shared
+            .with_store(false, Some(group), move |s, _| {
+                put_slot(s, &ctx_job, &req_job, &content, unix_now())
+            })
+            .await;
+        let epoch = match step {
+            Stored::Done(SlotStep::Done(r)) => {
+                return Stored::Done(match r {
+                    Ok(()) => Response::Ok,
+                    Err(e) => Response::Error(e),
+                });
+            }
+            Stored::Done(SlotStep::Prove(epoch)) if ctx.proved.is_none() => epoch,
+            // Proved for another epoch meanwhile: the request is odd.
+            Stored::Done(SlotStep::Prove(_)) => {
+                return Stored::Done(Response::Error(ErrorReason::SlotProofRequired));
+            }
+            Stored::Busy => return Stored::Busy,
+            Stored::Failed => return Stored::Failed,
+        };
+        if !shared.proof_checks.try_take(ctx.ip, Instant::now()) {
+            return Stored::Done(Response::Error(ErrorReason::RateLimited));
+        }
+        if !slot_proof_valid(shared, &req, epoch).await {
+            return Stored::Done(Response::Error(ErrorReason::SlotProofRequired));
+        }
+        ctx.proved = Some(epoch);
+    }
+}
+
+/// True if `req` carries the slot proof of `epoch` at the node's cost: one
+/// Argon2id evaluation, outside the async loop, at most `PROOF_CHECKS` at a
+/// time.
+async fn slot_proof_valid(shared: &Arc<Shared>, req: &PutSlot, epoch: u64) -> bool {
+    let Some(nonce) = req.slot_proof else {
+        return false;
+    };
+    let Ok(_permit) = shared.proof_gate.acquire().await else {
+        return false;
+    };
+    let (params, slot_id, owner) = (shared.slot_proof, req.slot, req.owner);
+    tokio::task::spawn_blocking(move || slot::check_proof(params, &slot_id, &owner, epoch, nonce))
+        .await
+        .unwrap_or(false)
+}
+
+/// Checks a slot write without the database: `seq` within `MAX_SLOT_SEQ`,
+/// no older than `SLOT_SEQ_MAX_AGE_SECS` before `now` (`StaleSeq`: a write
+/// kept past its deletion's tombstone cannot come back) and no more than
+/// `SLOT_SEQ_MAX_LEAD_SECS` after it (`TooFarInFuture`: the epoch of its
+/// slot proof follows the node's clock), the proof of work at the node's
+/// base difficulty over the signed bytes, then shape and owner signature
+/// (`slot::check_put`). Returns the proof's content, for the check at the
+/// full difficulty (`slot_proof_ok`).
+fn check_slot_put(
+    req: &PutSlot,
+    bits: u8,
+    now: u64,
+) -> core::result::Result<[u8; 32], ErrorReason> {
+    if req.seq > MAX_SLOT_SEQ {
+        return Err(ErrorReason::Malformed);
+    }
+    if req.seq < now.saturating_sub(SLOT_SEQ_MAX_AGE_SECS) {
+        return Err(ErrorReason::StaleSeq);
+    }
+    if req.seq > now.saturating_add(SLOT_SEQ_MAX_LEAD_SECS) {
+        return Err(ErrorReason::TooFarInFuture);
+    }
+    let content = slot::pow_content(&slot::put_signed_bytes(
+        &req.slot, req.seq, req.part, req.parts, &req.data,
+    ));
+    if !pow::check(&content, &slot::pow_mailbox(&req.slot), req.pow, bits) {
+        return Err(ErrorReason::PowTooWeak);
+    }
+    slot::check_put(req)?;
+    Ok(content)
+}
+
+/// Checks a slot deletion without the database, like `check_slot_put`.
+fn check_slot_delete(
+    slot: &[u8; 32],
+    owner: &[u8; 32],
+    seq: u64,
+    sig: &[u8; 64],
+    pow: u64,
+    bits: u8,
+) -> core::result::Result<[u8; 32], ErrorReason> {
+    if seq > MAX_SLOT_SEQ {
+        return Err(ErrorReason::Malformed);
+    }
+    let content = slot::pow_content(&slot::delete_signed_bytes(slot, seq));
+    if !pow::check(&content, &slot::pow_mailbox(slot), pow, bits) {
+        return Err(ErrorReason::PowTooWeak);
+    }
+    slot::check_delete(slot, owner, seq, sig)?;
+    Ok(content)
+}
+
+/// True if `nonce` meets the difficulty `bits` over the slot's proof.
+fn slot_proof_ok(slot_id: &[u8; 32], content: &[u8; 32], nonce: u64, bits: u8) -> bool {
+    pow::check(content, &slot::pow_mailbox(slot_id), nonce, bits)
+}
+
+/// What a slot write requires beyond the write itself.
+#[derive(Clone)]
+struct SlotPutContext {
+    /// The node's base difficulty.
+    base: u8,
+    limits: SlotLimits,
+    /// The node is within the slot's responsibility window
+    /// (`Dht::slot_in_range`; always without `[dht]`).
+    in_range: bool,
+    /// Creation tokens per address group.
+    creations: Arc<GroupTokens>,
+    /// The caller's address (in memory only, never logged).
+    ip: IpAddr,
+    /// The epoch whose slot proof the write carries, checked
+    /// (`put_slot_checked`).
+    proved: Option<u64>,
+}
+
+/// Where `put_slot` left a slot write.
+#[derive(Debug, PartialEq, Eq)]
+enum SlotStep {
+    /// Answered.
+    Done(core::result::Result<(), ErrorReason>),
+    /// Everything else passed: the slot proof the write carries for this
+    /// epoch is to be checked, then the write run again.
+    Prove(u64),
+}
+
+/// Bytes the seq of a slot write holds with this part: the other parts
+/// held of it plus this one.
+fn seq_size(held: u64, req: &PutSlot) -> u64 {
+    held.saturating_add(req.data.len() as u64)
+}
+
+/// Stores a checked slot write, in this order: `StaleSeq` if `seq` is not
+/// newer than the stored one. A write to a slot held is an update; any
+/// other, or one over a tombstone, a creation, `NotResponsible` outside
+/// the slot's window. Then the
+/// size: an update beyond the bucket the slot may hold
+/// (`SlotState::allowed_bucket`) is `SlotTooLarge`, a creation beyond the
+/// smallest bucket goes on as a reservation. Then room, evicting young
+/// slots (`NodeStore::slot_room`; `NodeFull`), the proof of work (the base
+/// for an update, `SlotLimits::create_pow_bits` for a creation;
+/// `PowTooWeak`), a creation token left in the caller's group
+/// (`RateLimited`), and the slot proof for a creation or the first write of
+/// a newer epoch than the slot's (`SlotProofRequired` without one, `Prove`
+/// to check the one sent). Only then is a creation token taken, and the
+/// write stored with its evictions and its proved epoch (its seq, once
+/// complete, grows the slot); a reservation is stored without data and
+/// answered `SlotTooLarge`.
+fn put_slot(
+    s: &mut NodeStore,
+    ctx: &SlotPutContext,
+    req: &PutSlot,
+    content: &[u8; 32],
+    now: u64,
+) -> Result<SlotStep> {
+    let refuse = |r| Ok(SlotStep::Done(Err(r)));
+    if s.slot_seq(&req.slot)?.is_some_and(|q| req.seq <= q) {
+        return refuse(ErrorReason::StaleSeq);
+    }
+    let state = s.slot_state(&req.slot)?;
+    // A write over a tombstone pays as a creation: otherwise a slot created
+    // then deleted would come back a week later established, past every
+    // draw, at the base difficulty and without a token.
+    let creation = state.is_none_or(|st| st.tombstone);
+    if creation && !ctx.in_range {
+        return refuse(ErrorReason::NotResponsible);
+    }
+    let held = s.slot_seq_bytes(&req.slot, req.seq, req.part)?;
+    let needed = slot::bucket_index(seq_size(held, req));
+    // A tombstone's bucket restarted at its deletion (`delete_slot`).
+    let allowed = state.map_or(0, |st| st.allowed_bucket(now));
+    let fits = needed <= allowed;
+    if !fits && !creation {
+        return refuse(ErrorReason::SlotTooLarge);
+    }
+    let len = if fits { req.data.len() } else { 0 };
+    let limits = &ctx.limits;
+    let Some(evict) = s.slot_room(
+        &req.slot,
+        req.seq,
+        req.part,
+        len,
+        state.as_ref(),
+        limits,
+        now,
+    )?
+    else {
+        return refuse(ErrorReason::NodeFull);
+    };
+    let bits = if creation {
+        limits.create_pow_bits(ctx.base, s.slot_count()?, s.slot_bytes()?)
+    } else {
+        ctx.base
+    };
+    if !slot_proof_ok(&req.slot, content, req.pow, bits) {
+        return refuse(ErrorReason::PowTooWeak);
+    }
+    if creation && !ctx.creations.available(ctx.ip, Instant::now()) {
+        return refuse(ErrorReason::RateLimited);
+    }
+    let epoch = slot::proof_epoch(req.seq);
+    let needs_proof = creation || state.is_some_and(|st| st.proven_epoch < epoch);
+    if needs_proof && ctx.proved != Some(epoch) {
+        return Ok(match req.slot_proof {
+            Some(_) => SlotStep::Prove(epoch),
+            None => SlotStep::Done(Err(ErrorReason::SlotProofRequired)),
+        });
+    }
+    if creation && !ctx.creations.try_take(ctx.ip, Instant::now()) {
+        return refuse(ErrorReason::RateLimited);
+    }
+    let upkeep = SlotUpkeep {
+        evict,
+        proven_epoch: needs_proof.then_some(epoch),
+    };
+    if !fits {
+        s.reserve_slot(&req.slot, &upkeep, now)?;
+        return refuse(ErrorReason::SlotTooLarge);
+    }
+    let outcome = s.put_slot_part(
+        &req.slot, &req.owner, req.seq, req.part, req.parts, &req.data, &req.sig, now, &upkeep,
+    )?;
+    Ok(SlotStep::Done(match outcome {
+        PutOutcome::Stale => Err(ErrorReason::StaleSeq),
+        PutOutcome::Pending | PutOutcome::Complete => Ok(()),
+    }))
+}
+
+/// Applies a checked slot deletion: `StaleSeq` if `seq` is older than the
+/// stored one, `PowTooWeak` below the fill surcharge (`proof` = base bits,
+/// content, nonce), `NotFound` if the slot has no row, complete or
+/// tombstone (its pending parts at or below `seq` are dropped, and no
+/// tombstone is planted: `NodeStore::delete_slot`).
+fn delete_slot(
+    s: &mut NodeStore,
+    limits: &SlotLimits,
+    proof: (u8, &[u8; 32], u64),
+    deletion: (&[u8; 32], &[u8; 32], u64, &[u8; 64]),
+    now: u64,
+) -> Result<core::result::Result<(), ErrorReason>> {
+    let (slot, owner, seq, sig) = deletion;
+    if s.slot_seq(slot)?.is_some_and(|q| seq < q) {
+        return Ok(Err(ErrorReason::StaleSeq));
+    }
+    let (base, content, nonce) = proof;
+    let bits = limits.pow_bits(base, s.slot_count()?, s.slot_bytes()?);
+    if !slot_proof_ok(slot, content, nonce, bits) {
+        return Ok(Err(ErrorReason::PowTooWeak));
+    }
+    Ok(if s.delete_slot(slot, owner, seq, sig, now)? {
+        Ok(())
+    } else {
+        Err(ErrorReason::NotFound)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::store::{SLOT_GROWTH_SECS, SLOT_YOUNG_SECS};
+
+    const NOW: u64 = 1_900_000_000;
+    const BASE: u8 = 4;
+    /// A creation's difficulty on a node far from its caps.
+    const CREATE: u8 = BASE + crate::limits::SLOT_CREATE_SURCHARGE;
+
+    /// A write of part `part` of `parts` of `seq` to `slot`, `len` bytes,
+    /// its proof's content and a nonce meeting `bits`, carrying a slot
+    /// proof (`put_slot` only asks for it to be checked).
+    fn slot_write_of(
+        slot: [u8; 32],
+        seq: u64,
+        (part, parts, len): (u16, u16, usize),
+        bits: u8,
+    ) -> (PutSlot, [u8; 32]) {
+        let data = vec![b'x'; len];
+        let signed = slot::put_signed_bytes(&slot, seq, part, parts, &data);
+        let req = PutSlot {
+            slot,
+            owner: [1; 32],
+            seq,
+            part,
+            parts,
+            data,
+            sig: [2; 64],
+            pow: slot::solve_pow(&slot, &signed, bits).unwrap(),
+            slot_proof: Some(0),
+        };
+        (req, slot::pow_content(&signed))
+    }
+
+    /// A one-byte write of part 0 of 1 (the signature is checked before
+    /// `put_slot`).
+    fn slot_write(slot: [u8; 32], seq: u64, bits: u8) -> (PutSlot, [u8; 32]) {
+        slot_write_of(slot, seq, (0, 1, 1), bits)
+    }
+
+    fn context(limits: SlotLimits, creations: u32) -> SlotPutContext {
+        SlotPutContext {
+            base: BASE,
+            limits,
+            in_range: true,
+            creations: Arc::new(GroupTokens::per_day(creations)),
+            ip: "192.0.2.1".parse().unwrap(),
+            proved: None,
+        }
+    }
+
+    /// `put_slot` as `put_slot_checked` runs it, the slot proof taken as
+    /// valid: once more with the epoch proved when it asks.
+    fn put_proved(
+        s: &mut NodeStore,
+        ctx: &SlotPutContext,
+        (req, content): &(PutSlot, [u8; 32]),
+        now: u64,
+    ) -> core::result::Result<(), ErrorReason> {
+        match put_slot(s, ctx, req, content, now).unwrap() {
+            SlotStep::Done(r) => r,
+            SlotStep::Prove(epoch) => {
+                let proved = SlotPutContext {
+                    proved: Some(epoch),
+                    ..ctx.clone()
+                };
+                match put_slot(s, &proved, req, content, now).unwrap() {
+                    SlotStep::Done(r) => r,
+                    SlotStep::Prove(_) => panic!("asked twice"),
+                }
+            }
+        }
+    }
+
+    /// E1 (a): with a hash table, a node out of the slot's window refuses
+    /// to create it, but a slot it holds still takes its owner's updates
+    /// and deletion.
+    #[test]
+    fn slot_creation_needs_the_slot_in_range() {
+        let mut ctx = context(SlotLimits::default(), 8);
+        ctx.in_range = false;
+        let now = NOW;
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let w = slot_write([7; 32], now, CREATE);
+        assert_eq!(
+            put_proved(&mut s, &ctx, &w, now),
+            Err(ErrorReason::NotResponsible)
+        );
+        assert!(!s.slot_held(&[7; 32]).unwrap());
+        // Created while in range; updated at the base once out of it.
+        ctx.in_range = true;
+        assert_eq!(put_proved(&mut s, &ctx, &w, now), Ok(()));
+        ctx.in_range = false;
+        let w = slot_write([7; 32], now + 1, BASE);
+        assert_eq!(put_proved(&mut s, &ctx, &w, now), Ok(()));
+        assert_eq!(s.slot_seq(&[7; 32]).unwrap(), Some(now + 1));
+        // Its deletion too: `DeleteSlot` has no range check, so an erase
+        // reaches every node of the last write.
+        let del = slot::pow_content(&slot::delete_signed_bytes(&[7; 32], now + 1));
+        let nonce = slot::solve_pow(
+            &[7; 32],
+            &slot::delete_signed_bytes(&[7; 32], now + 1),
+            BASE,
+        )
+        .unwrap();
+        assert_eq!(
+            delete_slot(
+                &mut s,
+                &ctx.limits,
+                (BASE, &del, nonce),
+                (&[7; 32], &[1; 32], now + 1, &[2; 64]),
+                now
+            )
+            .unwrap(),
+            Ok(())
+        );
+        assert!(matches!(
+            s.slot_read(&[7; 32], 0).unwrap(),
+            Some(SlotReadRow::Deleted(q, _)) if q == now + 1
+        ));
+    }
+
+    /// E1, measure 1: the slot proof is asked of a creation and of the
+    /// first write of a newer epoch, not of the other writes of an epoch
+    /// proved; a refusal for a missing proof takes no creation token, and
+    /// the cheaper refusals come first.
+    #[test]
+    fn slot_proof_is_asked_of_creations_and_new_epochs() {
+        let ctx = context(SlotLimits::default(), 1);
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let epoch = slot::proof_epoch(NOW);
+        let (mut bare, content) = slot_write([7; 32], NOW, CREATE);
+        bare.slot_proof = None;
+        assert_eq!(
+            put_slot(&mut s, &ctx, &bare, &content, NOW).unwrap(),
+            SlotStep::Done(Err(ErrorReason::SlotProofRequired))
+        );
+        assert!(!s.slot_held(&[7; 32]).unwrap());
+        // With a proof: checked last, then stored with its epoch, and the
+        // only creation token is still there for it.
+        let w = slot_write([7; 32], NOW, CREATE);
+        assert_eq!(
+            put_slot(&mut s, &ctx, &w.0, &w.1, NOW).unwrap(),
+            SlotStep::Prove(epoch)
+        );
+        assert!(!s.slot_held(&[7; 32]).unwrap());
+        assert_eq!(put_proved(&mut s, &ctx, &w, NOW), Ok(()));
+        assert_eq!(s.slot_state(&[7; 32]).unwrap().unwrap().proven_epoch, epoch);
+        // The same epoch: no proof.
+        let (mut same, content) = slot_write([7; 32], NOW + 1, BASE);
+        same.slot_proof = None;
+        assert_eq!(
+            put_slot(&mut s, &ctx, &same, &content, NOW).unwrap(),
+            SlotStep::Done(Ok(()))
+        );
+        // The next epoch: the proof again, once.
+        let next = (epoch + 1) << slot::SLOT_EPOCH_SHIFT;
+        let (mut bare, content) = slot_write([7; 32], next, BASE);
+        bare.slot_proof = None;
+        assert_eq!(
+            put_slot(&mut s, &ctx, &bare, &content, next).unwrap(),
+            SlotStep::Done(Err(ErrorReason::SlotProofRequired))
+        );
+        let w = slot_write([7; 32], next, BASE);
+        assert_eq!(
+            put_slot(&mut s, &ctx, &w.0, &w.1, next).unwrap(),
+            SlotStep::Prove(epoch + 1)
+        );
+        // A proof of another epoch does not do.
+        let other = SlotPutContext {
+            proved: Some(epoch),
+            ..ctx.clone()
+        };
+        assert_eq!(
+            put_slot(&mut s, &other, &w.0, &w.1, next).unwrap(),
+            SlotStep::Prove(epoch + 1)
+        );
+        assert_eq!(put_proved(&mut s, &ctx, &w, next), Ok(()));
+        let (mut after, content) = slot_write([7; 32], next + 1, BASE);
+        after.slot_proof = None;
+        assert_eq!(
+            put_slot(&mut s, &ctx, &after, &content, next).unwrap(),
+            SlotStep::Done(Ok(()))
+        );
+        // The group spent its creation: refused before any proof is asked.
+        let (mut bare, content) = slot_write([8; 32], next, CREATE);
+        bare.slot_proof = None;
+        assert_eq!(
+            put_slot(&mut s, &ctx, &bare, &content, next).unwrap(),
+            SlotStep::Done(Err(ErrorReason::RateLimited))
+        );
+        // A creation's proof of work too short: refused before as well.
+        let (mut weak, content) = slot_write([8; 32], next, BASE);
+        weak.pow = (0..)
+            .find(|n| {
+                slot::check_pow(
+                    &weak.slot,
+                    &slot::put_signed_bytes(&weak.slot, next, 0, 1, &weak.data),
+                    *n,
+                    BASE,
+                ) && !slot_proof_ok(&weak.slot, &content, *n, CREATE)
+            })
+            .unwrap();
+        assert_eq!(
+            put_slot(&mut s, &ctx, &weak, &content, next).unwrap(),
+            SlotStep::Done(Err(ErrorReason::PowTooWeak))
+        );
+    }
+
+    /// E1: a write over a tombstone pays as a creation (creation proof of
+    /// work, token, slot proof) and starts the slot anew, young: deleting
+    /// a slot cannot park it out of the draws until it is established.
+    #[test]
+    fn a_write_over_a_tombstone_is_a_creation() {
+        let ctx = context(SlotLimits::default(), 1);
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let slot = [7u8; 32];
+        assert_eq!(
+            put_proved(&mut s, &ctx, &slot_write(slot, NOW, CREATE), NOW),
+            Ok(())
+        );
+        let del = slot::delete_signed_bytes(&slot, NOW);
+        let nonce = slot::solve_pow(&slot, &del, BASE).unwrap();
+        let limits = SlotLimits::default();
+        let content = slot::pow_content(&del);
+        let deletion = (&slot, &[1; 32], NOW, &[2; 64]);
+        assert_eq!(
+            delete_slot(&mut s, &limits, (BASE, &content, nonce), deletion, NOW).unwrap(),
+            Ok(())
+        );
+        assert_eq!(s.slot_count().unwrap(), 0);
+        // A week on, in the same epoch: the base difficulty is not enough.
+        let t = NOW + SLOT_YOUNG_SECS;
+        let cheap = slot_write(slot, NOW + 1, BASE);
+        let weak = !slot_proof_ok(&slot, &cheap.1, cheap.0.pow, CREATE);
+        if weak {
+            assert_eq!(
+                put_proved(&mut s, &ctx, &cheap, t),
+                Err(ErrorReason::PowTooWeak)
+            );
+        }
+        // The group's only token went to the first creation.
+        let w = slot_write(slot, NOW + 1, CREATE);
+        assert_eq!(
+            put_proved(&mut s, &ctx, &w, t),
+            Err(ErrorReason::RateLimited)
+        );
+        // With a token: the slot proof is asked again, though proved.
+        let ctx = context(SlotLimits::default(), 1);
+        assert_eq!(
+            put_slot(&mut s, &ctx, &w.0, &w.1, t).unwrap(),
+            SlotStep::Prove(slot::proof_epoch(NOW + 1))
+        );
+        assert_eq!(put_proved(&mut s, &ctx, &w, t), Ok(()));
+        let st = s.slot_state(&slot).unwrap().unwrap();
+        assert!(st.young(t) && !st.tombstone);
+        assert_eq!((st.created_at, st.bucket), (t, 0));
+        assert_eq!(s.young_slots(t).unwrap(), (1, 1));
+        assert_eq!(s.slot_count().unwrap(), 1);
+    }
+
+    /// E1, measure 3: a new slot holds the smallest bucket; a creation
+    /// beyond it holds the slot without data; a slot grows one bucket per
+    /// day (days unused add up), and shrinks freely. A part of the core's
+    /// writes is 48 KiB, beyond the smallest bucket: a larger first write
+    /// is refused at its first part.
+    #[test]
+    fn slots_grow_one_bucket_a_day() {
+        const PART: usize = MAX_SLOT_PART;
+        let ctx = context(SlotLimits::default(), 8);
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let slot = [7u8; 32];
+        let day = SLOT_GROWTH_SECS;
+        // A 64 KiB first write (two parts): refused from its first part,
+        // the slot held without data.
+        let w = slot_write_of(slot, NOW, (0, 2, PART), CREATE);
+        assert_eq!(
+            put_proved(&mut s, &ctx, &w, NOW),
+            Err(ErrorReason::SlotTooLarge)
+        );
+        assert!(s.slot_held(&slot).unwrap());
+        assert_eq!(s.slot_read(&slot, 0).unwrap(), None);
+        assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (1, 0));
+        // The same day: refused again, without asking the proof again (the
+        // epoch is proved) nor a creation token; 16 KiB fits.
+        let (mut again, content) = slot_write_of(slot, NOW + 1, (0, 2, PART), BASE);
+        again.slot_proof = None;
+        assert_eq!(
+            put_slot(&mut s, &ctx, &again, &content, NOW + 60).unwrap(),
+            SlotStep::Done(Err(ErrorReason::SlotTooLarge))
+        );
+        let small = slot_write_of(slot, NOW + 2, (0, 1, 16 << 10), BASE);
+        assert_eq!(put_proved(&mut s, &ctx, &small, NOW + 60), Ok(()));
+        // A day on: 64 KiB, part by part.
+        let t = NOW + day;
+        for part in 0..2 {
+            let len = if part == 0 { PART } else { (64 << 10) - PART };
+            let w = slot_write_of(slot, NOW + 3, (part, 2, len), BASE);
+            assert_eq!(put_proved(&mut s, &ctx, &w, t), Ok(()), "part {part}");
+        }
+        assert_eq!(s.slot_state(&slot).unwrap().unwrap().bucket, 1);
+        // 256 KiB the same day: refused at the part that passes 64 KiB;
+        // a shrink back to 16 KiB is free.
+        let big = slot_write_of(slot, NOW + 4, (0, 6, PART), BASE);
+        assert_eq!(put_proved(&mut s, &ctx, &big, t), Ok(()));
+        let big = slot_write_of(slot, NOW + 4, (1, 6, PART), BASE);
+        assert_eq!(
+            put_proved(&mut s, &ctx, &big, t),
+            Err(ErrorReason::SlotTooLarge)
+        );
+        let small = slot_write_of(slot, NOW + 5, (0, 1, 100), BASE);
+        assert_eq!(put_proved(&mut s, &ctx, &small, t + 1), Ok(()));
+        assert_eq!(s.slot_state(&slot).unwrap().unwrap().bucket, 1);
+        // Two days on, two steps: 1 MiB at once.
+        let t = t + 2 * day;
+        for part in 0..22u16 {
+            let len = if part < 21 {
+                PART
+            } else {
+                (1 << 20) - 21 * PART
+            };
+            let huge = slot_write_of(slot, NOW + 6, (part, 22, len), BASE);
+            assert_eq!(put_proved(&mut s, &ctx, &huge, t), Ok(()), "part {part}");
+        }
+        assert_eq!(s.slot_seq(&slot).unwrap(), Some(NOW + 6));
+        assert_eq!(s.slot_state(&slot).unwrap().unwrap().bucket, 3);
+    }
+
+    /// E1, measure 2: a creation evicts a young slot rather than being
+    /// refused, never an established one; with only established slots
+    /// held at the caps, a creation is `NodeFull`.
+    #[test]
+    fn creations_evict_young_slots_until_the_established_fill_the_caps() {
+        let limits = SlotLimits {
+            max_slots: 3,
+            young_percent: 34,
+            ..SlotLimits::default()
+        };
+        assert_eq!(limits.young_max_slots(), 1);
+        let ctx = context(limits, 100);
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let create = |s: &mut NodeStore, n: u8, now: u64| {
+            put_proved(s, &ctx, &slot_write([n; 32], now, CREATE + 1), now)
+        };
+        let week = SLOT_YOUNG_SECS;
+        assert_eq!(create(&mut s, 1, NOW), Ok(()));
+        // A week on, 1 is established; 2 is young, 3 evicts it.
+        assert_eq!(create(&mut s, 2, NOW + week), Ok(()));
+        assert_eq!(create(&mut s, 3, NOW + week), Ok(()));
+        assert!(!s.slot_held(&[2; 32]).unwrap());
+        assert!(s.slot_held(&[1; 32]).unwrap());
+        // Another week: 1 and 3 established, 4 fits, 5 evicts 4.
+        let t = NOW + 2 * week;
+        assert_eq!(create(&mut s, 4, t), Ok(()));
+        assert_eq!(create(&mut s, 5, t), Ok(()));
+        assert!(!s.slot_held(&[4; 32]).unwrap());
+        assert_eq!(s.slot_count().unwrap(), 3);
+        // A week later, all three established: a creation is refused, and
+        // they are still refreshed.
+        let t = NOW + 3 * week;
+        assert_eq!(create(&mut s, 6, t), Err(ErrorReason::NodeFull));
+        for n in [1, 3, 5] {
+            let w = slot_write([n; 32], t, BASE);
+            assert_eq!(put_proved(&mut s, &ctx, &w, t), Ok(()), "slot {n}");
+        }
+    }
 
     #[test]
     fn wake_loop_retries_busy_quickly_and_backs_off_on_failure() {

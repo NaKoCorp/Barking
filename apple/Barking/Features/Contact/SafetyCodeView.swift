@@ -81,9 +81,10 @@ struct SafetyCodeView: View {
             }
         }
         .barkingScreen()
-        // Kept: with an empty title iOS 26 draws no bar behind the back button,
-        // and the scrolled content runs under the status bar unblurred.
-        .navigationTitle(Text("Safety code"))
+        // The contact's name (§11.1), never empty: with an empty title iOS 26
+        // draws no bar behind the back button, and the scrolled content runs
+        // under the status bar unblurred.
+        .navigationTitle(Text(verbatim: model.title(bundle: .strings(for: locale), locale: locale)))
         .toolbarTitleDisplayMode(.inline)
         // Pushed from the conversation, which hides the tab bar (U-26).
         .toolbar(.hidden, for: .tabBar)
@@ -149,14 +150,16 @@ struct SafetyCodeView: View {
                    message: "Show them your code instead.",
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                 .accessibilityIdentifier("contact.inviteTooLarge")
-        case .tooSoon:
-            Text("Invitation already sent less than 24 h ago. You can resend it from their page.")
-                .font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("contact.inviteTooSoon")
+        case .tooSoon(let at):
+            if let text = model.tooSoonText(retryAt: at, bundle: .strings(for: locale), locale: locale) {
+                Text(verbatim: text)
+                    .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("contact.inviteTooSoon")
+            }
         case .failed:
-            // No invitation is recorded, so the page offers no resend: the
-            // code is the way left.
+            // No invitation is recorded, so the page offers no resend
+            // (`offersInviteButton`): the code is the way left.
             Banner(kind: .info, title: "The invitation was not sent",
                    message: "Show them your code instead.",
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
@@ -313,7 +316,7 @@ extension SafetyCodeView {
                         .font(.bBodySmall).foregroundStyle(Color.fgMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                resendButton
+                if model.offersInviteButton(after: inviteResult) { resendButton }
                 if model.resendTooLarge {
                     Banner(kind: .info, title: "Your card is too large for an invitation",
                            message: "Show them your code instead.",

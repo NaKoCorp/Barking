@@ -51,10 +51,11 @@ use crate::msg::{
     ACK_CURSOR_BASE, ErrorReason, Limits, MAX_PAGE_ITEMS, NodeInfoReport, Request, Response,
 };
 use crate::push::{OwnerProof, Subscription, subscription_hash};
+use crate::slot::{self, PutSlot, SlotPart, SlotRead, part_fits};
 use crate::{NodeId, PROTOCOL_VERSION, max_expiry_secs, pow, tls};
 
 /// Oldest protocol version this client can speak.
-pub const MIN_PROTOCOL_VERSION: u16 = 2;
+pub const MIN_PROTOCOL_VERSION: u16 = 6;
 /// Round trip samples a session keeps (the most recent).
 pub const MAX_RTT_SAMPLES: usize = 8;
 /// Maximum number of items accepted per `fetch` call.
@@ -425,6 +426,7 @@ impl Client {
             stop: FetchStop::Complete,
             pow_budget: None,
             pow_spent: 0,
+            slot_pow: None,
             fetch_deadline: FETCH_DEADLINE,
             learn: PageLearn::default(),
             rtt: Mutex::new(VecDeque::from([rtt])),
@@ -566,6 +568,10 @@ pub struct Session {
     learn: PageLearn,
     /// Round trip times of the last `MAX_RTT_SAMPLES` timed requests, oldest first.
     rtt: Mutex<VecDeque<Duration>>,
+    /// The last slot write's proof of work: its content, bits and nonce
+    /// (`put_slot_proved`), so that sending it again with a slot proof
+    /// does not climb the difficulty a second time.
+    slot_pow: Option<([u8; 32], u8, u64)>,
 }
 
 /// True for the requests whose round trip time says something about the
@@ -832,6 +838,128 @@ impl Session {
             Response::Ok => Ok(()),
             Response::Error(r) => Err(ClientError::Refused(r)),
             _ => Err(ClientError::Protocol("unexpected response to Wake")),
+        }
+    }
+
+    /// Writes one part of a slot with the proof the caller computed in
+    /// `req.pow` (`slot::solve_pow`). The node requires its base difficulty
+    /// plus a surcharge as its slots fill up, answering `PowTooWeak` below
+    /// it: `put_slot_proved` computes the proof and learns that difficulty.
+    pub async fn put_slot(&self, req: PutSlot) -> Result<()> {
+        match self.request(&req.into()).await? {
+            Response::Ok => Ok(()),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to PutSlot")),
+        }
+    }
+
+    /// Reads one part of a slot: the part, the deletion the node keeps
+    /// (its tombstone), or `NotFound`. Signatures are not checked here: the
+    /// caller knows the owner (`slot::part_signed`, `slot::deletion_signed`).
+    pub async fn get_slot(&self, slot: [u8; 32], part: u16) -> Result<SlotRead> {
+        match self.request(&Request::GetSlot { slot, part }).await? {
+            Response::Slot {
+                seq,
+                part: got,
+                parts,
+                data,
+                stored_at,
+                sig,
+            } => {
+                if got != part || !part_fits(got, parts, data.len()) {
+                    return Err(ClientError::Protocol("slot part out of range"));
+                }
+                Ok(SlotRead::Part(SlotPart {
+                    seq,
+                    part: got,
+                    parts,
+                    data,
+                    stored_at,
+                    sig,
+                }))
+            }
+            Response::SlotDeleted { seq, sig } => Ok(SlotRead::Deleted { seq, sig }),
+            Response::Error(ErrorReason::NotFound) => Ok(SlotRead::NotFound),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to GetSlot")),
+        }
+    }
+
+    /// Deletes a slot. `sig` signs `slot::delete_signed_bytes(&slot, seq)`
+    /// and `pow` is `slot::solve_pow` over those same bytes, at the
+    /// difficulty the node requires (see `put_slot`; `delete_slot_proved`
+    /// computes it).
+    pub async fn delete_slot(
+        &self,
+        slot: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        sig: [u8; 64],
+        pow: u64,
+    ) -> Result<()> {
+        let req = Request::DeleteSlot {
+            slot,
+            owner,
+            seq,
+            sig,
+            pow,
+        };
+        match self.request(&req).await? {
+            Response::Ok => Ok(()),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to DeleteSlot")),
+        }
+    }
+
+    /// `put_slot`, proof of work included: computes `req.pow` over
+    /// `slot::put_signed_bytes` at the session's base difficulty and, on
+    /// `PowTooWeak` (the node adds a surcharge as its slots fill up),
+    /// retries with 2 more bits up to `MAX_POW_BITS`, as `deposit` does.
+    /// Counts against the work budget. The same bytes sent again on this
+    /// session (with the slot proof the node asked for, `SlotProofRequired`)
+    /// reuse the last nonce and its difficulty. `req.slot_proof` is sent
+    /// as given.
+    pub async fn put_slot_proved(&mut self, mut req: PutSlot) -> Result<()> {
+        let signed = slot::put_signed_bytes(&req.slot, req.seq, req.part, req.parts, &req.data);
+        let content = slot::pow_content(&signed);
+        let mailbox = slot::pow_mailbox(&req.slot);
+        let mut cached = self.slot_pow.filter(|(c, ..)| *c == content);
+        let mut bits = cached.map_or(self.pow_bits, |(_, b, _)| b);
+        loop {
+            req.pow = match cached.take() {
+                Some((_, _, nonce)) => nonce,
+                None => self.prove(content, mailbox, bits).await?,
+            };
+            self.slot_pow = Some((content, bits, req.pow));
+            match self.put_slot(req.clone()).await {
+                Err(ClientError::Refused(ErrorReason::PowTooWeak)) if bits < pow::MAX_POW_BITS => {
+                    bits = retry_bits(bits);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// `delete_slot`, proof of work included, like `put_slot_proved`.
+    pub async fn delete_slot_proved(
+        &mut self,
+        slot_id: [u8; 32],
+        owner: [u8; 32],
+        seq: u64,
+        sig: [u8; 64],
+    ) -> Result<()> {
+        let signed = slot::delete_signed_bytes(&slot_id, seq);
+        let content = slot::pow_content(&signed);
+        let mailbox = slot::pow_mailbox(&slot_id);
+        let mut bits = self.pow_bits;
+        loop {
+            let nonce = self.prove(content, mailbox, bits).await?;
+            match self.delete_slot(slot_id, owner, seq, sig, nonce).await {
+                Err(ClientError::Refused(ErrorReason::PowTooWeak)) if bits < pow::MAX_POW_BITS => {
+                    bits = retry_bits(bits);
+                }
+                other => return other,
+            }
         }
     }
 

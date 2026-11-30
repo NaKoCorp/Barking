@@ -102,6 +102,10 @@ fn build_subject_at(now: u64, second: bool, ack_at: u64) -> Subject {
         bob.receive(&p.encode(), "test", now, &mut rng).unwrap();
         hello.push(p.encode());
     }
+    // Alice's first packet got her my rescue certificate (spec §7.2); it
+    // reached her and her receipt came back, so only my receipt for "hello"
+    // waits, then the reply.
+    hand_over_certificate(&mut bob, &mut alice, now, &mut rng);
     let mut ack = None;
     for p in bob.send_text(&fa, "hi", now, &mut rng).unwrap() {
         if let ReceiveOutcome::Message { ack: a, .. } = alice
@@ -115,4 +119,36 @@ fn build_subject_at(now: u64, second: bool, ack_at: u64) -> Subject {
         bob.send_text(&fa, "again", now + 86_400, &mut rng).unwrap();
     }
     (dir, bob, ack.unwrap(), hello)
+}
+
+/// Hands `from`'s queued rescue certificate (its only queued message) to
+/// `to`, and `to`'s receipt for it back to `from`: afterwards `from` has no
+/// message left in its send queue.
+pub(crate) fn hand_over_certificate(
+    from: &mut barking_core::Core,
+    to: &mut barking_core::Core,
+    now: u64,
+    rng: &mut impl rand::CryptoRng,
+) {
+    use barking_packet::{Kind, Packet};
+    use std::collections::HashSet;
+
+    let messages = |c: &mut barking_core::Core, kind: Kind| -> Vec<Vec<u8>> {
+        c.pending_outbox(now)
+            .unwrap()
+            .into_iter()
+            .filter(|b| Packet::decode(b).is_ok_and(|p| p.kind == kind))
+            .collect()
+    };
+    let certs = messages(from, Kind::Message);
+    assert_eq!(certs.len(), 1, "one rescue certificate queued");
+    let acks_before: HashSet<Vec<u8>> = messages(to, Kind::Ack).into_iter().collect();
+    to.receive(&certs[0], "test", now, rng).unwrap();
+    let receipts: Vec<Vec<u8>> = messages(to, Kind::Ack)
+        .into_iter()
+        .filter(|b| !acks_before.contains(b))
+        .collect();
+    assert_eq!(receipts.len(), 1, "one receipt for the certificate");
+    from.receive(&receipts[0], "test", now, rng).unwrap();
+    assert!(messages(from, Kind::Message).is_empty());
 }

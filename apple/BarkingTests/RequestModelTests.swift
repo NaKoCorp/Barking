@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Barking
 @testable import BarkingKit
@@ -209,5 +210,36 @@ final class RequestModelTests: XCTestCase {
         XCTAssertNil(m.error)
         XCTAssertFalse(m.vanished, "the second tap never reached the core (it would have found nothing)")
         XCTAssertFalse(m.isAccepting)
+    }
+
+    // MARK: Confirmations (§11.2)
+
+    /// Refuse and Block ask with a visible title naming the person and a
+    /// message saying what follows, in both languages.
+    func testRefuseConfirmationHasVisibleTitleAndMessage() throws {
+        XCTAssertEqual(RequestConfirmation.titleVisibility, .visible)
+        func lang(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
+            return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))
+        }
+        let en = try lang("en")
+        XCTAssertEqual(RequestConfirmation.refuse.title(name: "“Léa”", bundle: en.bundle, locale: en.locale),
+                       "Decline “Léa”’s invitation?")
+        XCTAssertEqual(RequestConfirmation.refuse.message(bundle: en.bundle, locale: en.locale),
+                       "They aren’t told. If they invite you again, the invitation will come back here.")
+        XCTAssertEqual(RequestConfirmation.block.title(name: "“Léa”", bundle: en.bundle, locale: en.locale),
+                       "Block “Léa”?")
+        XCTAssertEqual(RequestConfirmation.block.message(bundle: en.bundle, locale: en.locale),
+                       "No more invitations or messages from them. They aren’t told. You can unblock them in Settings.")
+        let fr = try lang("fr")
+        XCTAssertEqual(RequestConfirmation.refuse.title(name: "« Léa »", bundle: fr.bundle, locale: fr.locale),
+                       "Refuser l’invitation de « Léa »\u{202F}?")
+        XCTAssertEqual(RequestConfirmation.refuse.message(bundle: fr.bundle, locale: fr.locale),
+                       "Cette personne n’est pas prévenue. Si elle t’invite à nouveau, l’invitation reviendra ici.")
+        XCTAssertEqual(RequestConfirmation.block.title(name: "« Léa »", bundle: fr.bundle, locale: fr.locale),
+                       "Bloquer « Léa »\u{202F}?")
+        XCTAssertEqual(RequestConfirmation.block.message(bundle: fr.bundle, locale: fr.locale),
+                       "Plus aucune invitation ni aucun message de sa part. Cette personne n’est pas prévenue. "
+                           + "Tu pourras la débloquer dans Réglages.")
     }
 }

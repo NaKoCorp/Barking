@@ -37,7 +37,7 @@ struct RequestView: View {
             if let request = model.request { historySection(request) }
             actions
             DangerZone {
-                DangerButton("Refuse", hint: "Nothing is sent. A new invitation brings it back.",
+                DangerButton("Decline", hint: "Nothing is sent. A new invitation brings it back.",
                              identifier: "request.refuse", enabled: !model.isWorking) {
                     confirmRefuse = true
                 }
@@ -60,14 +60,28 @@ struct RequestView: View {
             for await change in changes { await model.handle(change) }
         }
         .onChange(of: model.vanished) { _, gone in if gone { dismiss() } }
-        .confirmationDialog(Text("Refuse"), isPresented: $confirmRefuse, titleVisibility: .hidden) {
-            Button("Refuse", role: .destructive) { Task { finish(await model.refuse()) } }
+        .confirmationDialog(Text(verbatim: confirmation(.refuse).title), isPresented: $confirmRefuse,
+                            titleVisibility: RequestConfirmation.titleVisibility) {
+            Button("Decline", role: .destructive) { Task { finish(await model.refuse()) } }
                 .accessibilityIdentifier("request.refuse.confirm")
+        } message: {
+            Text(verbatim: confirmation(.refuse).message)
         }
-        .confirmationDialog(Text("Block"), isPresented: $confirmBlock, titleVisibility: .hidden) {
+        .confirmationDialog(Text(verbatim: confirmation(.block).title), isPresented: $confirmBlock,
+                            titleVisibility: RequestConfirmation.titleVisibility) {
             Button("Block", role: .destructive) { Task { finish(await model.block()) } }
                 .accessibilityIdentifier("request.block.confirm")
+        } message: {
+            Text(verbatim: confirmation(.block).message)
         }
+    }
+
+    /// The dialog's words in the app's language, naming the person as the
+    /// header does (their declared name, quoted).
+    private func confirmation(_ kind: RequestConfirmation) -> (title: String, message: String) {
+        let strings = Bundle.strings(for: locale)
+        return (kind.title(name: quoted, bundle: strings, locale: locale),
+                kind.message(bundle: strings, locale: locale))
     }
 
     /// The avatar, the declared name in quotes, and what that name is worth.
@@ -100,8 +114,8 @@ struct RequestView: View {
                     id: \.self) { line in
                 Text(verbatim: line).font(.bBody).foregroundStyle(Color.fg)
             }
-            if request.pendingMessages > 0 {
-                Text("\(Int(request.pendingMessages)) messages waiting. You can read them once you accept.")
+            if RequestHistory.waitingCount(request) > 0 {
+                Text("\(RequestHistory.waitingCount(request)) messages waiting. You can read them once you accept.")
                     .font(.bBody).foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -143,6 +157,34 @@ struct RequestView: View {
             dismiss()
         } else if model.error != nil {
             Haptic.error.play()
+        }
+    }
+}
+
+/// What Refuse and Block ask before they act (invitations/rescue §11.2): a
+/// visible title naming the person, then what follows for them.
+enum RequestConfirmation {
+    case refuse, block
+
+    /// Always shown: the title says whom the answer is for.
+    static let titleVisibility: Visibility = .visible
+
+    /// "Decline “Léa”’s invitation?", "Block “Léa”?". `name` is quoted already.
+    func title(name: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        switch self {
+        case .refuse: String(localized: "Decline \(name)’s invitation?", bundle: bundle, locale: locale)
+        case .block: String(localized: "Block \(name)?", bundle: bundle, locale: locale)
+        }
+    }
+
+    func message(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        switch self {
+        case .refuse:
+            String(localized: "They aren’t told. If they invite you again, the invitation will come back here.",
+                   bundle: bundle, locale: locale)
+        case .block:
+            String(localized: "No more invitations or messages from them. They aren’t told. You can unblock them in Settings.",
+                   bundle: bundle, locale: locale)
         }
     }
 }

@@ -10,3 +10,6 @@
 "Hidden (invitations)" = "Hidden";
 /* Subtitle of the GIFs row in Settings: GIFs are turned off. */
 "Off (GIFs)" = "Off";
+
+/* Settings › Contacts backup */
+"Off (backup)" = "Off";

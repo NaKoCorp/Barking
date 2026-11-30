@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class ContactModelTests: XCTestCase {
     func make(_ d: FakeDevice) -> ContactModel {
-        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         return ContactModel(contact: "zab2-2ccf-kzfa-fsms-5gfi", core: CoreService(device: d, runner: DirectRunner()))
     }
 
@@ -82,7 +82,7 @@ final class ContactModelTests: XCTestCase {
         let d = FakeDevice()
         d.networkDelay = 0.8
         let core = CoreService(device: d, runner: DirectRunner())
-        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: "zab2-2ccf-kzfa-fsms-5gfi", alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         let m = ContactModel(contact: "zab2-2ccf-kzfa-fsms-5gfi", core: core, slowAfter: .milliseconds(100))
         await m.load()
         let sync = Task { await core.sync(reason: .pull) }
@@ -133,7 +133,7 @@ final class ContactModelTests: XCTestCase {
 
     func makeInvite(_ d: FakeDevice, _ status: InviteStatus) -> ContactModel {
         let fp = "zab2-2ccf-kzfa-fsms-5gfi"
-        d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: fp, alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
         d.inviteStatusByContact[fp] = status
         let clock = now
         return ContactModel(contact: fp, core: CoreService(device: d, runner: DirectRunner()), now: { clock })
@@ -160,7 +160,7 @@ final class ContactModelTests: XCTestCase {
         let m = makeInvite(d, .sent(at: at))
         await m.load()
         d.inviteStatusByContact[m.contact] = .accepted(at: nowSecs - 60)
-        d.contactList = [Contact(fingerprint: m.contact, alias: "Mai", displayName: "Maya", verified: false)]
+        d.contactList = [Contact(fingerprint: m.contact, alias: "Mai", displayName: "Maya", verified: false, inviteLine: .none)]
         await m.handle(.devices)
         XCTAssertEqual(m.invite, .sent(at: at))
         await m.handle(.contacts)
@@ -293,5 +293,66 @@ final class ContactModelTests: XCTestCase {
         await m.resend()
         XCTAssertEqual(m.retryAt, now.addingTimeInterval(86_400))
         XCTAssertEqual(m.hoursUntilRetry, 24)
+    }
+
+    // MARK: Invitations/rescue §11.1
+
+    private func lang(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
+        return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))
+    }
+
+    /// The page is titled with the contact's name (its alias first); until
+    /// the contact is read, "Safety code" (an empty title leaves iOS 26
+    /// without a bar).
+    func testContactPageTitleIsContactName() async throws {
+        let en = try lang("en"), fr = try lang("fr")
+        let d = FakeDevice()
+        let m = make(d)
+        XCTAssertEqual(m.title(bundle: en.bundle, locale: en.locale), "Safety code")
+        XCTAssertEqual(m.title(bundle: fr.bundle, locale: fr.locale), "Code de sécurité")
+        await m.load()
+        XCTAssertEqual(m.title(bundle: en.bundle, locale: en.locale), "Maya")
+        d.contactList = [Contact(fingerprint: m.contact, alias: "Mai", displayName: "Maya", verified: false,
+                                 inviteLine: .none)]
+        await m.load()
+        XCTAssertEqual(m.title(bundle: fr.bundle, locale: fr.locale), "Mai")
+    }
+
+    /// The "too soon" line after an add says when the resend opens, with
+    /// the conversation banner's words, from the core's own date (R40):
+    /// also when no invitation reads back (the UI tour's fake), and the
+    /// later of the two dates when one does.
+    func testTooSoonNoticeSaysWhenResendOpens() async throws {
+        let en = try lang("en"), fr = try lang("fr")
+        let none = makeInvite(FakeDevice(), .none)
+        await none.load()
+        XCTAssertEqual(none.tooSoonText(retryAt: nowSecs + 5 * 3600 - 60, bundle: en.bundle, locale: en.locale),
+                       "Resend possible in 5 h")
+        XCTAssertEqual(none.tooSoonText(retryAt: nowSecs + 5 * 3600 - 60, bundle: fr.bundle, locale: fr.locale),
+                       "Renvoi possible dans 5\u{00A0}h")
+        let sent = makeInvite(FakeDevice(), .sent(at: nowSecs - 18 * 3600))
+        await sent.load()
+        XCTAssertEqual(sent.tooSoonText(retryAt: nowSecs + 3600, bundle: en.bundle, locale: en.locale),
+                       "Resend possible in 6 h")
+        // The date passed while the page stayed open: nothing more to say.
+        XCTAssertNil(none.tooSoonText(retryAt: nowSecs - 1, bundle: en.bundle, locale: en.locale))
+    }
+
+    /// After an add whose invitation failed (or could not fit), the page
+    /// offers one action: the banner's "Show my code". The section's send
+    /// button comes back once an invitation is recorded, and after any
+    /// other add.
+    func testFailedAddInviteLeavesOneAction() async {
+        let m = makeInvite(FakeDevice(), .none)
+        await m.load()
+        XCTAssertFalse(m.offersInviteButton(after: .failed))
+        XCTAssertFalse(m.offersInviteButton(after: .tooLarge))
+        XCTAssertTrue(m.offersInviteButton(after: .tooSoon(retryAt: nowSecs + 60)))
+        XCTAssertTrue(m.offersInviteButton(after: .sent))
+        XCTAssertTrue(m.offersInviteButton(after: nil))
+        let sent = makeInvite(FakeDevice(), .sent(at: nowSecs - 60))
+        await sent.load()
+        XCTAssertTrue(sent.offersInviteButton(after: .failed), "an invitation is recorded: its resend shows")
     }
 }

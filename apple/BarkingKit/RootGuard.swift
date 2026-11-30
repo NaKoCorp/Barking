@@ -1,0 +1,133 @@
+import Foundation
+
+/// An operation that needs the root, run again once after the root is
+/// unlocked when it found it locked (`BarkingError.RootLocked`). A refused
+/// unlock (cancelled, the app not in front) throws `RootLocked` as it came.
+public enum RootRetry {
+    /// Runs on the caller's actor (`isolation`): the closures never leave it.
+    public static func run<T>(isolation: isolated (any Actor)? = #isolation, unlock: () async -> Bool,
+                              _ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch BarkingError.RootLocked {
+            guard await unlock() else { throw BarkingError.RootLocked }
+            return try await operation()
+        }
+    }
+}
+
+/// The app's side of the root's protection (security review M4): creates
+/// the protection key and seals the seed with it, opens the root with it
+/// after Face ID or the passcode, and seals it again from the phrase when
+/// the key is gone. Never used by the notification extension.
+public actor RootGuard {
+    /// What an unlock came to.
+    public enum Unlock: Equatable, Sendable {
+        case unlocked
+        /// Not locked: nothing to open (no root here, or held unprotected).
+        case notNeeded
+        /// The owner cancelled or failed: the root stays locked, nothing shown.
+        case cancelled
+        /// The key is gone, or no longer opens the seed: only the phrase can
+        /// seal it again (`reseal`).
+        case keyMissing
+        case failed
+    }
+
+    /// The core's `Crypto` as the FFI words it (`Internal`): the key does
+    /// not open the seed. Any other `Internal` may pass and never offers a reseal.
+    static let wrongKey = "cryptographic error"
+
+    private let keys: any RootKeyStoring
+    /// The unlock in flight: concurrent callers share it (one prompt).
+    private var unlocking: Task<Unlock, Never>?
+
+    public init(keys: any RootKeyStoring) { self.keys = keys }
+
+    /// The phone has a passcode: the root can be protected.
+    public nonisolated var canProtect: Bool { keys.canProtect }
+
+    /// Without a protection key yet and with a passcode on the phone: a new
+    /// key, stored first, then the seed sealed to it (a key that was never
+    /// saved never seals anything). On every device, linked ones too: a seed
+    /// received later is sealed at once. Returns the state after.
+    @discardableResult
+    public func provision(_ core: CoreService) async -> RootState? {
+        guard let protected = try? await core.rootProtected() else { return nil }
+        guard !protected, keys.canProtect else { return try? await core.rootState() }
+        // A key left by an earlier identity seals nothing: replaced.
+        guard var key = try? keys.create() else { return try? await core.rootState() }
+        defer { key.wipe() }
+        do {
+            return try await core.protectRoot(key)
+        } catch {
+            // Nothing was sealed: the next launch starts again.
+            try? keys.delete()
+            return try? await core.rootState()
+        }
+    }
+
+    /// Opens a locked root: the key after Face ID or the passcode (`reason`),
+    /// then the core keeps it in memory until `lock`.
+    public func unlock(_ core: CoreService, reason: String) async -> Unlock {
+        if let unlocking { return await unlocking.value }
+        let task = Task { await self.runUnlock(core, reason: reason) }
+        unlocking = task
+        let outcome = await task.value
+        unlocking = nil
+        return outcome
+    }
+
+    private func runUnlock(_ core: CoreService, reason: String) async -> Unlock {
+        guard let state = try? await core.rootState() else { return .failed }
+        guard state == RootState.locked else { return .notNeeded }
+        let keys = self.keys
+        // The read blocks while the prompt is up: off the actor.
+        let read = await Task.detached { () -> Result<Data?, any Error> in
+            Result { try keys.read(reason: reason) }
+        }.value
+        switch read {
+        case .failure(let error):
+            return error is RootKey.Cancelled ? .cancelled : .failed
+        case .success(nil):
+            return .keyMissing
+        case .success(var key?):
+            defer { key.wipe() }
+            do {
+                _ = try await core.unlockRoot(key)
+                return .unlocked
+            } catch BarkingError.Internal(let detail) where detail == Self.wrongKey {
+                // The stored key does not open the seed: as good as gone.
+                return .keyMissing
+            } catch {
+                return .failed
+            }
+        }
+    }
+
+    /// The root is sealed and its key gone (`keyMissing`, or no key stored).
+    public func keyMissing(_ core: CoreService) async -> Bool {
+        guard (try? await core.rootState()) == RootState.locked else { return false }
+        return (try? keys.exists()) == false
+    }
+
+    /// Seals the root again from the 24-word `phrase` to a new key, when the
+    /// old one is gone. `InvalidInput` for another identity's phrase; the new
+    /// key is then deleted.
+    @discardableResult
+    public func reseal(_ core: CoreService, phrase: String) async throws -> RootState {
+        var key = try keys.create()
+        defer { key.wipe() }
+        do {
+            return try await core.resealRoot(phrase: phrase, key: key)
+        } catch {
+            try? keys.delete()
+            throw error
+        }
+    }
+
+    /// The app leaves the screen: the core forgets the key.
+    public func lock(_ core: CoreService) async {
+        await core.lockRoot()
+    }
+}

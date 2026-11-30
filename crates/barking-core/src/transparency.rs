@@ -202,7 +202,43 @@ pub enum TransparencyEvent {
         enabled: bool,
         remote: bool,
     },
+    /// A rescue certificate received from `from` was not attested by the root
+    /// of the card I hold for it: not kept. No content. Added last.
+    RescueKeyRefused {
+        from: Fingerprint,
+    },
+    /// A rescue copy went to the rescue device of `to`, a contact that has
+    /// not acknowledged my messages for two days: my card and `messages` of
+    /// those messages. No content. Added last.
+    RescueSent {
+        to: Fingerprint,
+        messages: u8,
+    },
+    /// A rescue copy from `from` was taken in: its messages recorded in the
+    /// conversation (`outcome` = [`RESCUE_RECORDED`], `from` is a contact),
+    /// or held with its request (`outcome` = [`RESCUE_HELD`]). A copy
+    /// dropped is never logged. No content. Added last.
+    RescueReceived {
+        from: Fingerprint,
+        outcome: u8,
+    },
+    /// My contacts backup was stored on `nodes` nodes, as an encrypted
+    /// block of `size_bucket` bytes. No content. Added last.
+    BackupWritten {
+        size_bucket: u32,
+        nodes: u8,
+    },
+    /// My contacts backup was turned off and its deletion asked of the
+    /// nodes. Added last.
+    BackupDeleted,
 }
+
+/// `RescueReceived::outcome`: the messages of a contact's rescue copy were
+/// recorded in the conversation.
+pub const RESCUE_RECORDED: u8 = 0;
+/// `RescueReceived::outcome`: the rescue copy of someone who is not a
+/// contact went to its request, its messages held unread.
+pub const RESCUE_HELD: u8 = 1;
 
 /// How a pending contact request was closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -601,6 +637,39 @@ impl TransparencyEvent {
                     format!("GIFs from {name} turned off {from}. {name} is no longer contacted.")
                 }
             }
+            Self::RescueKeyRefused { from } => format!(
+                "A rescue key from {from} was refused: the root of its contact card did not \
+                 sign it. It was not kept."
+            ),
+            Self::RescueSent { to, messages } => format!(
+                "A rescue copy was sent to {to}, who has not acknowledged your messages for two \
+                 days: your contact card and {messages} of those messages, encrypted for the \
+                 rescue key of its contact card. Relays see a first message, like an invitation."
+            ),
+            Self::RescueReceived { from, outcome } => {
+                if *outcome == RESCUE_HELD {
+                    format!(
+                        "A rescue copy from {from}, who is not a contact, joined its invitation: \
+                         its messages are kept unread until you accept it. Only this device's \
+                         rescue key could open it."
+                    )
+                } else {
+                    format!(
+                        "A rescue copy from {from} was opened with this device's rescue key: the \
+                         messages you had not received are in the conversation, and {from} was \
+                         told they arrived."
+                    )
+                }
+            }
+            Self::BackupWritten { size_bucket, nodes } => format!(
+                "Your contacts backup was stored: a block of {} KiB, encrypted with a key \
+                 only your recovery phrase gives. Nodes that confirmed it: {nodes}. Nodes see \
+                 its size, the key that signs it, and when it is written; not your contacts.",
+                size_bucket / 1024
+            ),
+            Self::BackupDeleted => "Your contacts backup was erased: it is turned off, and the \
+                nodes were asked to delete it."
+                .to_owned(),
         }
     }
 }
@@ -824,6 +893,24 @@ mod tests {
                 enabled: false,
                 remote: true,
             },
+            TransparencyEvent::RescueKeyRefused { from: fp(17) },
+            TransparencyEvent::RescueSent {
+                to: fp(18),
+                messages: 2,
+            },
+            TransparencyEvent::RescueReceived {
+                from: fp(19),
+                outcome: RESCUE_RECORDED,
+            },
+            TransparencyEvent::RescueReceived {
+                from: fp(20),
+                outcome: RESCUE_HELD,
+            },
+            TransparencyEvent::BackupWritten {
+                size_bucket: 65_536,
+                nodes: 5,
+            },
+            TransparencyEvent::BackupDeleted,
         ]
     }
 

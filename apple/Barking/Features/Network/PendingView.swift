@@ -282,7 +282,7 @@ struct PendingContent: View {
         switch notice {
         case .deleted(let message): Banner(kind: .info, verbatim: message.string(bundle: .strings(for: locale), locale: locale))
         case .deleteFailed, .noReachableDevice, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved:
+             .contactRemoved, .inviteFailed, .inviteTooLarge:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }

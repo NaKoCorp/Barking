@@ -15,7 +15,7 @@ use crate::contact::ContactCard;
 use crate::emoji;
 use crate::envelope::{Body, MAX_TEXT_LEN};
 use crate::gif::{GifProviderId, GifRef, GifSettings, MAX_GIF_ID_LEN};
-use crate::identity::Fingerprint;
+use crate::identity::{Fingerprint, RescueCert};
 use crate::store::MessageId;
 use crate::{CoreError, Result};
 
@@ -49,6 +49,19 @@ pub const KIND_GIF: u16 = 13;
 pub const KIND_SYNC_GIF: u16 = 14;
 /// Kind number of [`ExtContent::SyncGifSettings`].
 pub const KIND_SYNC_GIF_SETTINGS: u16 = 15;
+/// Kind number of [`ExtContent::RescueKey`].
+pub const KIND_RESCUE_KEY: u16 = 16;
+/// Kind number of [`ExtContent::Rescue`].
+pub const KIND_RESCUE: u16 = 17;
+/// Kind number of [`ExtContent::SyncRescue`].
+pub const KIND_SYNC_RESCUE: u16 = 18;
+/// Kind number of [`ExtContent::SyncBackup`].
+pub const KIND_SYNC_BACKUP: u16 = 19;
+
+/// Most messages a [`ExtContent::Rescue`] carries.
+pub const MAX_RESCUED: usize = 4;
+/// Most rescues sent to a contact without an answer before I stop.
+pub const MAX_UNANSWERED_RESCUES: u8 = 2;
 
 /// Shortest ephemeral delay: one minute.
 pub const MIN_TTL_SECS: u32 = 60;
@@ -156,6 +169,8 @@ pub struct SeenEntry {
 /// A kind never gains fields: its `data` is parsed with no trailing byte
 /// allowed (`parse`), so an older reader would refuse the longer form. New
 /// fields need a new kind.
+// `RescueKey` holds its certificate inline, as the plan specifies.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq)]
 pub enum ExtContent {
     /// Text answering `reply_to` (kind 1).
@@ -227,6 +242,84 @@ pub enum ExtContent {
     },
     /// My GIF settings as of `at`, copied to my other devices (kind 15).
     SyncGifSettings { settings: GifSettings, at: u64 },
+    /// My rescue certificate, handed to a contact (kind 16).
+    RescueKey { cert: RescueCert },
+    /// A rescue packet: my card and 0 to [`MAX_RESCUED`] messages the
+    /// recipient may not have received (kind 17).
+    Rescue {
+        card: Box<ContactCard>,
+        messages: Vec<RescuedMessage>,
+    },
+    /// A rescue I sent to `to` at `at`, with `unanswered` rescues sent since
+    /// their last answer, copied to my other devices (kind 18).
+    SyncRescue {
+        to: Fingerprint,
+        at: u64,
+        unanswered: u8,
+    },
+    /// The state of my contacts backup, copied to my other devices
+    /// (kind 19).
+    SyncBackup(BackupSync),
+}
+
+/// Body of a [`RescuedMessage`]: only plain text or a reply, never
+/// ephemeral.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum RescuedBody {
+    /// A text message.
+    Text(String),
+    /// A text message answering `reply_to`.
+    Reply { text: String, reply_to: MessageRef },
+}
+
+/// A message copied into a rescue packet.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RescuedMessage {
+    /// Envelope identifier of the original message.
+    pub id: MessageId,
+    /// When it was sent, in seconds since the epoch.
+    pub sent_at: u64,
+    /// What it said.
+    pub body: RescuedBody,
+}
+
+/// State of the contacts backup, as of `at`, copied to my other devices.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BackupSync {
+    /// The backup is on.
+    pub enabled: bool,
+    /// When this state was written.
+    pub at: u64,
+    /// When the backup block was last stored on a node.
+    pub last_written: Option<u64>,
+    /// Nodes holding the block.
+    pub nodes: Vec<String>,
+    /// Size tier of the last block, in bytes.
+    pub size_bucket: u32,
+    /// Code of the last failure, if any.
+    pub last_error: Option<u8>,
+    /// The seq of the last write or deletion of the slot: a device that
+    /// becomes admin continues above it.
+    pub seq: u64,
+    /// Root signature (label `BACKUP_SYNC`) over `signed_bytes`: only a
+    /// device that holds the root can change the backup state, so a linked
+    /// device cannot turn the backup on or off for the account.
+    pub sig: [u8; 64],
+}
+
+impl BackupSync {
+    /// What the root signs: every field but `sig`, postcard-encoded.
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        encode(&(
+            self.enabled,
+            self.at,
+            self.last_written,
+            &self.nodes,
+            self.size_bucket,
+            self.last_error,
+            self.seq,
+        ))
+    }
 }
 
 impl fmt::Debug for ExtContent {
@@ -261,6 +354,14 @@ impl fmt::Debug for ExtContent {
             }
             ExtContent::SyncGifSettings { settings, .. } => {
                 write!(f, "SyncGifSettings(<{} providers>)", settings.enabled.len())
+            }
+            ExtContent::RescueKey { .. } => write!(f, "RescueKey"),
+            ExtContent::Rescue { messages, .. } => {
+                write!(f, "Rescue(<{} messages>)", messages.len())
+            }
+            ExtContent::SyncRescue { .. } => write!(f, "SyncRescue"),
+            ExtContent::SyncBackup(sync) => {
+                write!(f, "SyncBackup(<{} nodes>)", sync.nodes.len())
             }
         }
     }
@@ -423,6 +524,39 @@ impl ExtContent {
                 UnknownPolicy::Ignore,
                 encode(&(settings, at)),
             ),
+            ExtContent::RescueKey { cert } => {
+                (KIND_RESCUE_KEY, UnknownPolicy::Ignore, encode(cert))
+            }
+            ExtContent::Rescue { card, messages } => (
+                KIND_RESCUE,
+                UnknownPolicy::Ignore,
+                encode(&(
+                    card,
+                    messages
+                        .iter()
+                        .map(|m| (m.id.0, m.sent_at, &m.body))
+                        .collect::<Vec<_>>(),
+                )),
+            ),
+            ExtContent::SyncRescue { to, at, unanswered } => (
+                KIND_SYNC_RESCUE,
+                UnknownPolicy::Ignore,
+                encode(&(to, at, unanswered)),
+            ),
+            ExtContent::SyncBackup(sync) => (
+                KIND_SYNC_BACKUP,
+                UnknownPolicy::Ignore,
+                encode(&(
+                    sync.enabled,
+                    sync.at,
+                    sync.last_written,
+                    &sync.nodes,
+                    sync.size_bucket,
+                    sync.last_error,
+                    sync.seq,
+                    sync.sig.as_slice(),
+                )),
+            ),
         };
         Body::Ext {
             kind,
@@ -540,6 +674,50 @@ impl ExtContent {
                 let (settings, at) = parse(data)?;
                 ExtContent::SyncGifSettings { settings, at }
             }
+            KIND_RESCUE_KEY => ExtContent::RescueKey { cert: parse(data)? },
+            KIND_RESCUE => {
+                let (card, messages): (_, Vec<([u8; 16], u64, RescuedBody)>) = parse(data)?;
+                ExtContent::Rescue {
+                    card,
+                    messages: messages
+                        .into_iter()
+                        .map(|(id, sent_at, body)| RescuedMessage {
+                            id: MessageId(id),
+                            sent_at,
+                            body,
+                        })
+                        .collect(),
+                }
+            }
+            KIND_SYNC_RESCUE => {
+                let (to, at, unanswered) = parse(data)?;
+                ExtContent::SyncRescue { to, at, unanswered }
+            }
+            KIND_SYNC_BACKUP => {
+                let (enabled, at, last_written, nodes, size_bucket, last_error, seq, sig): (
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    Vec<u8>,
+                ) = parse(data)?;
+                let sig: [u8; 64] = sig
+                    .try_into()
+                    .map_err(|_| CoreError::Malformed("backup sync signature"))?;
+                ExtContent::SyncBackup(BackupSync {
+                    enabled,
+                    at,
+                    last_written,
+                    nodes,
+                    size_bucket,
+                    last_error,
+                    seq,
+                    sig,
+                })
+            }
             _ => return Ok(None),
         };
         content.validate()?;
@@ -598,9 +776,31 @@ impl ExtContent {
                     Ok(())
                 }
             }
+            ExtContent::Rescue { messages, .. } => {
+                if messages.len() > MAX_RESCUED {
+                    return Err(CoreError::Malformed("number of rescued messages"));
+                }
+                for m in messages {
+                    match &m.body {
+                        RescuedBody::Text(text) | RescuedBody::Reply { text, .. } => {
+                            check_text(text)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ExtContent::SyncRescue { unanswered, .. } => {
+                if *unanswered <= MAX_UNANSWERED_RESCUES {
+                    Ok(())
+                } else {
+                    Err(CoreError::Malformed("number of unanswered rescues"))
+                }
+            }
             ExtContent::ContactRequest { .. }
             | ExtContent::SyncInvite { .. }
-            | ExtContent::SyncRefused { .. } => Ok(()),
+            | ExtContent::SyncRefused { .. }
+            | ExtContent::RescueKey { .. }
+            | ExtContent::SyncBackup(_) => Ok(()),
         }
     }
 }
@@ -1056,5 +1256,187 @@ mod tests {
             ttl_secs: None,
         };
         assert!(!format!("{c:?}").contains("secret"));
+    }
+
+    fn rescue_cert() -> RescueCert {
+        use crate::identity::{RescueKeys, RootIdentity};
+        RescueKeys::from_seed(&[7; 32])
+            .unwrap()
+            .cert(&RootIdentity::from_seed(&[3; 32]))
+    }
+
+    fn rescued(n: usize, text: String) -> Vec<RescuedMessage> {
+        (0..n)
+            .map(|i| RescuedMessage {
+                id: MessageId([u8::try_from(i).unwrap(); 16]),
+                sent_at: 1_700_000_000 + i as u64,
+                body: if i % 2 == 0 {
+                    RescuedBody::Text(text.clone())
+                } else {
+                    RescuedBody::Reply {
+                        text: text.clone(),
+                        reply_to: MessageRef {
+                            id: [9; 16],
+                            by_sender: true,
+                        },
+                    }
+                },
+            })
+            .collect()
+    }
+
+    fn rescue_body(n: usize, text: String) -> (u16, Vec<u8>) {
+        let c = ExtContent::Rescue {
+            card: Box::new(card()),
+            messages: rescued(n, text),
+        };
+        let Body::Ext { kind, data, .. } = c.to_body() else {
+            panic!()
+        };
+        (kind, data)
+    }
+
+    #[test]
+    fn rescue_payload_round_trips() {
+        let c = ExtContent::Rescue {
+            card: Box::new(card()),
+            messages: rescued(MAX_RESCUED, "hello".into()),
+        };
+        let Body::Ext {
+            kind,
+            unknown,
+            data,
+        } = c.to_body()
+        else {
+            panic!()
+        };
+        assert_eq!((kind, unknown), (KIND_RESCUE, UnknownPolicy::Ignore));
+        assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c));
+        assert_eq!(
+            format!(
+                "{:?}",
+                ExtContent::decode(kind, &rescue_body(2, "secret".into()).1)
+                    .unwrap()
+                    .unwrap()
+            ),
+            "Rescue(<2 messages>)"
+        );
+    }
+
+    #[test]
+    fn rescue_payload_with_five_messages_is_refused() {
+        let (kind, data) = rescue_body(MAX_RESCUED + 1, "hello".into());
+        assert!(matches!(
+            ExtContent::decode(kind, &data),
+            Err(CoreError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn rescue_text_too_long_is_refused() {
+        let (kind, data) = rescue_body(1, "a".repeat(MAX_TEXT_LEN + 1));
+        assert!(matches!(
+            ExtContent::decode(kind, &data),
+            Err(CoreError::TooLarge)
+        ));
+        let (kind, data) = rescue_body(2, "a".repeat(MAX_TEXT_LEN));
+        assert!(ExtContent::decode(kind, &data).unwrap().is_some());
+    }
+
+    #[test]
+    fn unknown_policy_of_new_kinds_is_ignore() {
+        let contents = [
+            (
+                ExtContent::RescueKey {
+                    cert: rescue_cert(),
+                },
+                KIND_RESCUE_KEY,
+            ),
+            (
+                ExtContent::Rescue {
+                    card: Box::new(card()),
+                    messages: Vec::new(),
+                },
+                KIND_RESCUE,
+            ),
+            (
+                ExtContent::SyncRescue {
+                    to: Fingerprint([3; 32]),
+                    at: 1_700_000_000,
+                    unanswered: MAX_UNANSWERED_RESCUES,
+                },
+                KIND_SYNC_RESCUE,
+            ),
+            (
+                ExtContent::SyncBackup(BackupSync {
+                    enabled: true,
+                    at: 1,
+                    last_written: None,
+                    nodes: Vec::new(),
+                    size_bucket: 0,
+                    last_error: None,
+                    seq: 0,
+                    sig: [7; 64],
+                }),
+                KIND_SYNC_BACKUP,
+            ),
+        ];
+        for (c, want) in contents {
+            let Body::Ext {
+                kind,
+                unknown,
+                data,
+            } = c.to_body()
+            else {
+                panic!()
+            };
+            assert_eq!((kind, unknown), (want, UnknownPolicy::Ignore));
+            assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c));
+        }
+        assert_eq!(
+            [
+                KIND_RESCUE_KEY,
+                KIND_RESCUE,
+                KIND_SYNC_RESCUE,
+                KIND_SYNC_BACKUP
+            ],
+            [16, 17, 18, 19]
+        );
+    }
+
+    #[test]
+    fn sync_rescue_with_too_many_unanswered_is_refused() {
+        let c = ExtContent::SyncRescue {
+            to: Fingerprint([3; 32]),
+            at: 1,
+            unanswered: MAX_UNANSWERED_RESCUES + 1,
+        };
+        let Body::Ext { kind, data, .. } = c.to_body() else {
+            panic!()
+        };
+        assert!(matches!(
+            ExtContent::decode(kind, &data),
+            Err(CoreError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn sync_backup_round_trips() {
+        let c = ExtContent::SyncBackup(BackupSync {
+            enabled: true,
+            at: 1_700_000_000,
+            last_written: Some(1_699_999_000),
+            nodes: vec!["a.example".into(), "b.example".into()],
+            size_bucket: 65_536,
+            last_error: Some(2),
+            seq: 1_700_000_001,
+            sig: [9; 64],
+        });
+        let Body::Ext { kind, data, .. } = c.to_body() else {
+            panic!()
+        };
+        assert_eq!(kind, KIND_SYNC_BACKUP);
+        assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c.clone()));
+        assert_eq!(format!("{c:?}"), "SyncBackup(<2 nodes>)");
     }
 }

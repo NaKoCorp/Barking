@@ -15,12 +15,13 @@ use std::fmt;
 use std::path::Path;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::content::MessageRef;
 use crate::gif::GifRef;
+use crate::identity::RescueCert;
 use crate::identity::device::DeviceId;
 use crate::identity::root::Fingerprint;
 use crate::packet::{Kind, Packet, PacketId};
@@ -44,6 +45,11 @@ pub enum MessageStatus {
     /// Delivery: its acknowledgement is verified. Message: at least one
     /// delivery received. Also the state of every received message.
     Received = 3,
+    /// Message: no delivery received and a rescue packet carrying it is
+    /// pending or on the network. Never the state of a delivery or of a
+    /// rescue packet (those are `Pending`, `OnNetwork`, `Received` or
+    /// `NotDelivered`).
+    Rescued = 4,
     /// Delivery: expired without a deposit, or deposited then expired
     /// without an acknowledgement (confirmed). Message: all deliveries so.
     NotDelivered = 5,
@@ -55,6 +61,7 @@ impl MessageStatus {
             0 => Ok(Self::Pending),
             1 => Ok(Self::OnNetwork),
             3 => Ok(Self::Received),
+            4 => Ok(Self::Rescued),
             5 => Ok(Self::NotDelivered),
             _ => Err(CoreError::Store("unknown status".into())),
         }
@@ -137,7 +144,7 @@ impl BlockState {
 /// my devices). The order is `(at, removed, writer)`: at equal date, a
 /// deletion wins, then the device with the greatest identifier, so
 /// that all my devices decide the same way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactClock {
     pub at: u64,
     pub removed: bool,
@@ -445,6 +452,10 @@ pub struct DeliverySummary {
     /// (past the nodes' ack grace, or a migrated delivery without a queue
     /// row): the relays can no longer confirm it.
     pub awaiting_verdict: bool,
+    /// When a rescue copy last carried the message (`messages.rescue_sent_at`),
+    /// so a bubble can say when it left; `None` if none ever did, and for a
+    /// reaction's send.
+    pub rescue_sent_at: Option<u64>,
 }
 
 /// One delivery of a sent message (`Queries::message_delivery`).
@@ -501,6 +512,12 @@ pub struct MessageDeliveryDetail {
     /// message is known (a retry drops the failed delivery and its steps).
     pub relays: Vec<RelayHop>,
     pub own_copies: OwnCopies,
+    /// When a rescue packet last carried the message (spec §10); `None`
+    /// if none ever did. The rescue packet is no delivery: it is neither in
+    /// `deliveries` nor in `relays`.
+    pub rescue_sent_at: Option<u64>,
+    /// Status of the latest rescue packet carrying the message.
+    pub rescue_state: Option<MessageStatus>,
 }
 
 /// Delivery detail of my current reaction send toward the contact on a
@@ -716,6 +733,18 @@ pub(crate) fn to_u64(v: i64) -> u64 {
     u64::try_from(v).unwrap_or(0)
 }
 
+/// A rescued message held for a contact (`Queries::held_for`): the raw
+/// bytes of the message body, kept until the contact is added back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldRow {
+    /// Logical identifier of the message.
+    pub id: MessageId,
+    /// Sending date claimed by the sender.
+    pub sent_at: u64,
+    /// The message, as handed to `hold_rescued`.
+    pub body: Vec<u8>,
+}
+
 /// A stored route step, joined to its packet's delivery (see
 /// `Queries::route_of_message`). `step`: `RouteStep` as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -789,6 +818,15 @@ impl Store {
     pub(crate) fn open_unencrypted(path: &Path) -> Result<Store> {
         let conn = Connection::open(path).map_err(map_err)?;
         Self::keyed(conn)
+    }
+
+    /// Flushes and empties the write-ahead log, if the database uses one,
+    /// so that a page overwritten since (`secure_delete`) leaves no copy
+    /// there. Nothing to do in the default rollback journal mode.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(map_err)
     }
 
     /// Opened by `open_read`: every write fails.
@@ -998,6 +1036,9 @@ impl Store {
         }
         if stored.is_none_or(|v| v < 9) {
             schema::migrate_v8_to_v9(&self.conn).map_err(map_err)?;
+        }
+        if stored.is_none_or(|v| v < 10) {
+            schema::migrate_v9_to_v10(&self.conn).map_err(map_err)?;
         }
         Ok(())
     }
@@ -1839,6 +1880,264 @@ pub trait Queries {
         Ok(())
     }
 
+    /// Stores the rescue certificate of the contact `fp`, replacing any
+    /// older one.
+    fn put_contact_rescue(&self, fp: Fingerprint, cert: &RescueCert, at: u64) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT INTO contact_rescue(fp, cert, at) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(fp) DO UPDATE SET cert = excluded.cert, at = excluded.at",
+                params![fp.0.as_slice(), ser(cert)?, to_i64(at)],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// The rescue certificate of the contact `fp`, if known.
+    fn contact_rescue(&self, fp: Fingerprint) -> Result<Option<RescueCert>> {
+        let raw: Option<Vec<u8>> = self
+            .conn()
+            .query_row(
+                "SELECT cert FROM contact_rescue WHERE fp = ?1",
+                params![fp.0.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_err)?;
+        raw.map(|b| {
+            postcard::from_bytes(&b).map_err(|_| CoreError::Store("corrupted rescue cert".into()))
+        })
+        .transpose()
+    }
+
+    /// Date of the last rescue sent to `fp` and the count of rescues sent
+    /// since the contact last answered.
+    fn rescue_send(&self, fp: Fingerprint) -> Result<Option<(u64, u8)>> {
+        let row: Option<(i64, i64)> = self
+            .conn()
+            .query_row(
+                "SELECT at, unanswered FROM rescue_sends WHERE fp = ?1",
+                params![fp.0.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(map_err)?;
+        Ok(row.map(|(at, n)| (to_u64(at), u8::try_from(n).unwrap_or(u8::MAX))))
+    }
+
+    /// Records the last rescue sent to `fp` and its unanswered count.
+    fn put_rescue_send(&self, fp: Fingerprint, at: u64, unanswered: u8) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT INTO rescue_sends(fp, at, unanswered) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(fp) DO UPDATE SET at = excluded.at, \
+                 unanswered = excluded.unanswered",
+                params![fp.0.as_slice(), to_i64(at), i64::from(unanswered)],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Records a rescue packet to `fp` and the messages it carries. Its
+    /// status starts at `Pending`.
+    fn insert_rescue_packet(
+        &self,
+        packet_id: PacketId,
+        fp: Fingerprint,
+        sent_at: u64,
+        messages: &[MessageId],
+    ) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT INTO rescue_packets(packet_id, fp, sent_at, status) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    packet_id.0.as_slice(),
+                    fp.0.as_slice(),
+                    to_i64(sent_at),
+                    MessageStatus::Pending as i64
+                ],
+            )
+            .map_err(map_err)?;
+        for m in messages {
+            self.conn()
+                .execute(
+                    "INSERT OR IGNORE INTO rescue_packet_messages(packet_id, message_id) \
+                     VALUES (?1, ?2)",
+                    params![packet_id.0.as_slice(), m.0.as_slice()],
+                )
+                .map_err(map_err)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the status of a rescue packet.
+    fn set_rescue_packet_status(&self, packet_id: PacketId, status: MessageStatus) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE rescue_packets SET status = ?2 WHERE packet_id = ?1",
+                params![packet_id.0.as_slice(), status as i64],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// When `message_id` was last carried by a rescue packet
+    /// (`messages.rescue_sent_at`), and the status of the latest rescue
+    /// packet that carries it: `(None, None)` for a message never rescued.
+    fn rescue_info(&self, message_id: MessageId) -> Result<(Option<u64>, Option<MessageStatus>)> {
+        let sent_at: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT rescue_sent_at FROM messages WHERE message_id = ?1",
+                params![message_id.0.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_err)?
+            .flatten();
+        let status: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT p.status FROM rescue_packets p \
+                 JOIN rescue_packet_messages m ON m.packet_id = p.packet_id \
+                 WHERE m.message_id = ?1 ORDER BY p.sent_at DESC, p.rowid DESC LIMIT 1",
+                params![message_id.0.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_err)?;
+        Ok((
+            sent_at.map(to_u64),
+            status.map(MessageStatus::from_i64).transpose()?,
+        ))
+    }
+
+    /// The status of each rescue packet that carries `message_id`.
+    fn rescue_packets_for_message(&self, message_id: MessageId) -> Result<Vec<MessageStatus>> {
+        let mut stmt = self
+            .conn()
+            .prepare(
+                "SELECT p.status FROM rescue_packets p \
+                 JOIN rescue_packet_messages m ON m.packet_id = p.packet_id \
+                 WHERE m.message_id = ?1 ORDER BY p.sent_at, p.rowid",
+            )
+            .map_err(map_err)?;
+        let raw = stmt
+            .query_map(params![message_id.0.as_slice()], |r| r.get::<_, i64>(0))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_err)?;
+        raw.into_iter().map(MessageStatus::from_i64).collect()
+    }
+
+    /// Holds a rescued message from `fp` until the contact is added back.
+    /// A message already held is kept as is.
+    fn hold_rescued(
+        &self,
+        fp: Fingerprint,
+        id: MessageId,
+        sent_at: u64,
+        body: &[u8],
+        received_at: u64,
+    ) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT OR IGNORE INTO rescue_held(message_id, fp, sent_at, body, received_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id.0.as_slice(),
+                    fp.0.as_slice(),
+                    to_i64(sent_at),
+                    body,
+                    to_i64(received_at)
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// The messages held for `fp`, oldest `sent_at` first.
+    fn held_for(&self, fp: Fingerprint) -> Result<Vec<HeldRow>> {
+        let mut stmt = self
+            .conn()
+            .prepare(
+                "SELECT message_id, sent_at, body FROM rescue_held WHERE fp = ?1 \
+                 ORDER BY sent_at, rowid",
+            )
+            .map_err(map_err)?;
+        let raw = stmt
+            .query_map(params![fp.0.as_slice()], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_err)?;
+        raw.into_iter()
+            .map(|(id, at, body)| {
+                Ok(HeldRow {
+                    id: MessageId(
+                        id.try_into()
+                            .map_err(|_| CoreError::Store("corrupted held id".into()))?,
+                    ),
+                    sent_at: to_u64(at),
+                    body,
+                })
+            })
+            .collect()
+    }
+
+    /// Drops every message held for `fp`.
+    fn drop_held(&self, fp: Fingerprint) -> Result<()> {
+        self.conn()
+            .execute(
+                "DELETE FROM rescue_held WHERE fp = ?1",
+                params![fp.0.as_slice()],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Marks the contact `fp` as having acknowledged one of my messages.
+    fn set_ever_acked(&self, fp: Fingerprint) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE contacts SET ever_acked = 1 WHERE fp = ?1",
+                params![fp.0.as_slice()],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// `true` if the contact `fp` ever acknowledged one of my messages.
+    fn ever_acked(&self, fp: Fingerprint) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT ever_acked FROM contacts WHERE fp = ?1",
+                params![fp.0.as_slice()],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+            .map_err(map_err)?
+            .unwrap_or(false))
+    }
+
+    /// Records when `message_id` was last covered by a rescue packet.
+    fn set_rescue_sent_at(&self, message_id: MessageId, at: u64) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE messages SET rescue_sent_at = ?2 WHERE message_id = ?1",
+                params![message_id.0.as_slice(), to_i64(at)],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
     /// `true` if the delivery carrying `packet_id` has already received its acknowledgement.
     fn delivery_acked(&self, packet_id: PacketId) -> Result<bool> {
         let n: i64 = self
@@ -2539,8 +2838,8 @@ pub trait Queries {
     }
 
     /// Sent messages to `contact` with a delivery to the contact, per
-    /// state: `[pending, on_network, received, not_delivered]`.
-    fn delivery_counts(&self, contact_fp: Fingerprint, now: u64) -> Result<[u32; 4]> {
+    /// state: `[pending, on_network, received, not_delivered, rescued]`.
+    fn delivery_counts(&self, contact_fp: Fingerprint, now: u64) -> Result<[u32; 5]> {
         let mut stmt = self
             .conn()
             .prepare(&format!(
@@ -2559,13 +2858,14 @@ pub trait Queries {
             .map_err(map_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_err)?;
-        let mut counts = [0u32; 4];
+        let mut counts = [0u32; 5];
         for (status, n) in rows {
             let slot = match MessageStatus::from_i64(status)? {
                 MessageStatus::Pending => 0,
                 MessageStatus::OnNetwork => 1,
                 MessageStatus::Received => 2,
                 MessageStatus::NotDelivered => 3,
+                MessageStatus::Rescued => 4,
             };
             counts[slot] = u32::try_from(n).unwrap_or(u32::MAX);
         }
@@ -2621,6 +2921,7 @@ pub trait Queries {
         };
         let (deliveries, relays, own_copies) =
             deliveries_and_relays(self.conn(), message.message_id)?;
+        let (rescue_sent_at, rescue_state) = self.rescue_info(message.message_id)?;
         Ok(Some(MessageDeliveryDetail {
             row_id,
             contact: message.contact_fp,
@@ -2628,6 +2929,8 @@ pub trait Queries {
             deliveries,
             relays,
             own_copies,
+            rescue_sent_at,
+            rescue_state,
         }))
     }
 
@@ -2670,7 +2973,8 @@ pub trait Queries {
                 |r| summary_agg(r, 0),
             )
             .map_err(map_err)?;
-        let Some(summary) = summary_from_agg(state, agg) else {
+        // A reaction's send: rescue copies never carry reactions.
+        let Some(summary) = summary_from_agg(state, agg, None) else {
             return Ok(None);
         };
         let (deliveries, relays, own_copies) = deliveries_and_relays(self.conn(), tie)?;
@@ -2990,7 +3294,9 @@ fn deliveries_and_relays(
             own_copies.total += 1;
             match state {
                 MessageStatus::Pending => own_copies.waiting += 1,
-                MessageStatus::OnNetwork | MessageStatus::Received => own_copies.left += 1,
+                MessageStatus::OnNetwork | MessageStatus::Rescued | MessageStatus::Received => {
+                    own_copies.left += 1;
+                }
                 MessageStatus::NotDelivered => {}
             }
         }
@@ -3048,6 +3354,9 @@ const SUMMARY_AGG_SQL: &str = "count(d.packet_id), coalesce(sum(d.status = 3), 0
      coalesce(sum(d.status = 0 AND o.deposit_tried_at IS NOT NULL), 0), \
      coalesce(sum(d.status = 1 AND o.packet_id IS NOT NULL), 0)";
 
+/// Number of columns in `SUMMARY_AGG_SQL`.
+const SUMMARY_AGG_COLUMNS: usize = 10;
+
 /// The values of `SUMMARY_AGG_SQL`, in its order.
 type SummaryAgg = (
     i64,
@@ -3080,8 +3389,12 @@ fn summary_agg(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<SummaryAgg>
 
 /// The summary of a send in `state` from its aggregate; `None` without
 /// any delivery to the contact. The latest expiry counts only once the
-/// send is `NotDelivered`.
-fn summary_from_agg(state: MessageStatus, agg: SummaryAgg) -> Option<DeliverySummary> {
+/// send is `NotDelivered`. `rescue_sent_at` is the message's column.
+fn summary_from_agg(
+    state: MessageStatus,
+    agg: SummaryAgg,
+    rescue_sent_at: Option<i64>,
+) -> Option<DeliverySummary> {
     let (devices, received, left, pending, sealed, deposited, acked, expired, tried, awaiting) =
         agg;
     let count = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
@@ -3099,6 +3412,7 @@ fn summary_from_agg(state: MessageStatus, agg: SummaryAgg) -> Option<DeliverySum
         devices_tried: count(tried),
         devices_pending: count(pending),
         awaiting_verdict: awaiting > 0,
+        rescue_sent_at: rescue_sent_at.map(to_u64),
     })
 }
 
@@ -3131,7 +3445,7 @@ fn summaries(
     let sql = format!(
         "SELECT m.id, m.contact_fp, m.direction, m.body, m.status, m.at, m.message_id, \
          m.wire_id, m.reply_to, m.reply_ref, m.placeholder, m.ttl_secs, m.seen_at, m.expire_at, m.gif, \
-         {SUMMARY_AGG_SQL} \
+         {SUMMARY_AGG_SQL}, m.rescue_sent_at \
          FROM messages m \
          LEFT JOIN deliveries d ON d.message_id = m.message_id AND d.own = 0 AND m.direction = 0 \
          LEFT JOIN outbox o ON o.packet_id = d.packet_id \
@@ -3140,15 +3454,19 @@ fn summaries(
     let mut stmt = conn.prepare_cached(&sql).map_err(map_err)?;
     let raws = stmt
         .query_map(all.as_slice(), |r| {
-            Ok((message_raw(r)?, summary_agg(r, MESSAGE_COLUMNS)?))
+            Ok((
+                message_raw(r)?,
+                summary_agg(r, MESSAGE_COLUMNS)?,
+                r.get::<_, Option<i64>>(MESSAGE_COLUMNS + SUMMARY_AGG_COLUMNS)?,
+            ))
         })
         .map_err(map_err)?
-        .collect::<rusqlite::Result<Vec<(MessageRaw, SummaryAgg)>>>()
+        .collect::<rusqlite::Result<Vec<(MessageRaw, SummaryAgg, Option<i64>)>>>()
         .map_err(map_err)?;
     raws.into_iter()
-        .map(|(raw, agg)| {
+        .map(|(raw, agg, rescue_sent_at)| {
             let message = message_from_raw(raw)?;
-            let summary = summary_from_agg(message.status, agg);
+            let summary = summary_from_agg(message.status, agg, rescue_sent_at);
             Ok((message, summary))
         })
         .collect()

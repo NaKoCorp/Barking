@@ -11,9 +11,11 @@
 //! reassembly of frames), `link.rs` (linking a new device),
 //! `history.rs` (history archive transferred at link time), `requests.rs`
 //! (storage of contact requests), `sync.rs`
-//! (synchronization between my devices).
+//! (synchronization between my devices), `backup.rs` (contacts backup on
+//! the nodes, and its restore).
 
 mod admin;
+mod backup;
 mod contacts;
 pub(crate) mod delivery;
 pub(crate) mod ephemeral;
@@ -27,6 +29,8 @@ mod receive;
 mod remove;
 mod removed;
 mod requests;
+mod rescue;
+mod root_lock;
 mod route;
 mod send;
 mod sync;
@@ -46,7 +50,7 @@ use crate::handshake::pqxdh::InitialMessage;
 use crate::handshake::{PrekeyBundle, PrekeySecrets};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint, RecoveryPhrase,
-    RootIdentity, safety_number,
+    RescueKeys, RootIdentity, safety_number,
 };
 use crate::mailbox::{MailboxId, day_of, intro_mailbox, session_mailbox};
 use crate::packet::{DEFAULT_TTL_SECS, Kind, Packet, PacketId};
@@ -57,6 +61,12 @@ use crate::{CoreError, Result};
 
 pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_LEN};
 pub use crate::transparency::{RequestResolution, SyncKind};
+pub use backup::{
+    BACKUP_BUCKETS, BACKUP_MIN_INTERVAL_SECS, BACKUP_NODES, BACKUP_REFRESH_SECS, BackedContact,
+    BackupError, BackupKeys, BackupStatus, ContactsBackup, EraseProgress, NO_READABLE_BACKUP,
+    RESTORE_INVITE_MAX_SPACING_SECS, RESTORE_INVITE_SPACING_SECS, RESTORE_INVITES_PER_CALL,
+    RestoreLookup, RestoreOutcome, SEQ_CLOCK_STEP_SECS, SlotCandidate, SlotDelete, SlotWrite,
+};
 pub use contacts::{ContactSummary, parse_fingerprint};
 pub use delivery::{AwaitingVerdict, DeleteOutcome, MAX_NOTED_CHANGES};
 pub use frames::{FRAME_REJECT_LOG_INTERVAL_SECS, FRAME_TTL_SECS, MAX_PENDING_FRAMES};
@@ -75,7 +85,8 @@ pub use receive::{
 };
 pub use remove::LeaveState;
 pub use removed::Removed;
-pub use requests::{Accepted, ContactRequest, InviteState};
+pub use requests::{Accepted, ContactRequest, InviteOutcome, InviteState};
+pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
 pub use route::{RouteEntry, RouteStep};
 
 use log_limit::LogLimiter;
@@ -230,6 +241,18 @@ pub enum ReceiveOutcome {
         resent: bool,
         notify: bool,
     },
+    /// A rescue copy from the contact `from`, opened with my rescue keys
+    /// (spec §7.6): `messages` of the messages it carried were new here and
+    /// are now in the conversation, with their original dates. Nothing is
+    /// acked; `REQUEST_ACCEPTED` is queued for the contact. `text`: the
+    /// newest of those messages (empty when none was new), for a
+    /// notification.
+    Rescued {
+        from: Fingerprint,
+        alias: Option<String>,
+        messages: u32,
+        text: String,
+    },
 }
 
 impl fmt::Debug for ReceiveOutcome {
@@ -301,6 +324,18 @@ impl fmt::Debug for ReceiveOutcome {
                 .field("resent", resent)
                 .field("notify", notify)
                 .finish(),
+            Self::Rescued {
+                from,
+                alias,
+                messages,
+                text,
+            } => f
+                .debug_struct("Rescued")
+                .field("from", from)
+                .field("alias", alias)
+                .field("messages", messages)
+                .field("text", &format_args!("<{} bytes>", text.len()))
+                .finish(),
         }
     }
 }
@@ -313,11 +348,29 @@ pub struct IntroOwnerSignature {
     pub signature: [u8; 64],
 }
 
+/// Where the root of this device stands (security review M4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootState {
+    /// This device does not hold the root (a linked device).
+    None,
+    /// Held in clear: no protection key yet (`Core::protect_root`), or a
+    /// phone without passcode.
+    Unprotected,
+    /// Sealed to the protection key, not unlocked: the app asks for Face ID
+    /// (or the passcode) and calls `Core::unlock_root`.
+    Locked,
+    /// Sealed, and unlocked until `Core::lock_root`.
+    Unlocked,
+}
+
 /// Messaging core for one device.
 pub struct Core {
     store: Store,
     /// Absent on a non-admin device.
     root: Option<RootIdentity>,
+    /// The rescue keys derived from `root` (spec §7.1), derived once with it
+    /// (`assemble`, `reload_root`): absent with it.
+    rescue: Option<RescueKeys>,
     device: DeviceKeys,
     prekeys: PrekeySecrets,
     /// My signed device list (the most recent one I know).
@@ -377,14 +430,17 @@ impl Core {
         let store = Store::open(path, db_key)?;
         ensure_empty(&store)?;
         let (root, phrase) = RootIdentity::generate(rng);
-        let core = Self::init(store, root, device_name, now, rng)?;
+        let core = Self::init(store, root, device_name, false, now, rng)?;
         Ok((core, phrase))
     }
 
     /// New device for an existing identity, from its phrase.
-    /// Contacts are not restored (v0). The device list is
-    /// signed with version `max(1, now)`: it replaces, on contacts,
-    /// the list of the lost device (signed earlier).
+    /// Contacts come back only from the contacts backup
+    /// (`finish_restore`): until then the backup is neither written nor
+    /// turned on (`RestorePending`), so that a restore that could not reach
+    /// the nodes never replaces the good backup with an empty list. The
+    /// device list is signed with version `max(1, now)`: it replaces, on
+    /// contacts, the list of the lost device (signed earlier).
     pub fn recover(
         path: &Path,
         db_key: &[u8; 32],
@@ -396,13 +452,17 @@ impl Core {
         let root = RootIdentity::from_phrase(phrase)?;
         let store = Store::open(path, db_key)?;
         ensure_empty(&store)?;
-        Self::init(store, root, device_name, now, rng)
+        Self::init(store, root, device_name, true, now, rng)
     }
 
+    /// Writes a new identity in the empty `store`. `restoring`: recovered
+    /// from the phrase, so the contacts backup waits for `finish_restore`
+    /// (set in the same transaction as the keys).
     fn init(
         mut store: Store,
         root: RootIdentity,
         device_name: &str,
+        restoring: bool,
         now: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<Core> {
@@ -415,15 +475,22 @@ impl Core {
         let devices = DeviceList::sign(&root, now.max(1), vec![cert])?;
         let linked_bundles: Vec<PrekeyBundle> = Vec::new();
         store.transaction(|tx| {
-            tx.put_meta(META_ROOT, &*root.to_seed())?;
+            root_lock::store_seed(tx, &root.to_seed())?;
             let dev = Zeroizing::new(device.to_bytes().to_vec());
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &device_name)?;
             tx.put_meta(META_PREKEYS, &prekeys)?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
+            if restoring {
+                tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
+            }
+            // The announcement is for contacts made before this version; a
+            // new or recovered identity has none (its restored contacts get
+            // my certificate with their restore invitation), R53.
+            tx.put_meta(rescue::META_RESCUE_ANNOUNCED, &true)?;
             tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
         })?;
-        Ok(Core::assemble(
+        Core::assemble(
             store,
             Some(root),
             device,
@@ -431,7 +498,7 @@ impl Core {
             devices,
             linked_bundles,
             false,
-        ))
+        )
     }
 
     fn assemble(
@@ -442,10 +509,13 @@ impl Core {
         devices: DeviceList,
         linked_bundles: Vec<PrekeyBundle>,
         pending: bool,
-    ) -> Core {
-        Core {
+    ) -> Result<Core> {
+        let rescue = rescue_keys_of(root.as_ref())?;
+        rescue::cache_cert(&store, root.as_ref(), rescue.as_ref())?;
+        Ok(Core {
             store,
             root,
+            rescue,
             device,
             prekeys,
             devices,
@@ -455,7 +525,7 @@ impl Core {
             log_limiter: LogLimiter::default(),
             failed_notices: delivery::ChangeList::default(),
             delivery_changes: delivery::ChangeList::default(),
-        }
+        })
     }
 
     /// Reopens an existing database. Wrong key: `StoreLocked`. Skipped keys
@@ -500,9 +570,8 @@ impl Core {
         }
         dev_bytes.copy_from_slice(&dev);
         let device = DeviceKeys::from_bytes(&dev_bytes);
-        let root = store
-            .get_meta::<[u8; 32]>(META_ROOT)?
-            .map(|seed| RootIdentity::from_seed(&Zeroizing::new(seed)));
+        // A sealed seed stays sealed until `unlock_root`.
+        let root = root_lock::clear_seed(&store)?.map(|seed| RootIdentity::from_seed(&seed));
         let prekeys = store
             .get_meta::<PrekeySecrets>(META_PREKEYS)?
             .ok_or_else(|| CoreError::Store("key packets missing".into()))?;
@@ -517,7 +586,7 @@ impl Core {
         let linked_bundles = store
             .get_meta::<Vec<PrekeyBundle>>(META_LINKED_BUNDLES)?
             .unwrap_or_default();
-        Ok(Core::assemble(
+        Core::assemble(
             store,
             root,
             device,
@@ -525,7 +594,7 @@ impl Core {
             devices,
             linked_bundles,
             pending_root.is_some(),
-        ))
+        )
     }
 
     /// Rereads my device list and the key packets of my other
@@ -566,8 +635,8 @@ impl Core {
                     name: c.name.clone(),
                     issued_at: c.issued_at,
                     this_device,
-                    admin: (this_device && self.root.is_some())
-                        || (self.root.is_none() && holder == Some(id)),
+                    admin: (this_device && self.holds_root())
+                        || (!self.holds_root() && holder == Some(id)),
                 }
             })
             .collect()
@@ -589,7 +658,7 @@ impl Core {
     /// under `display_name`, with this device's key packet, those of my
     /// linked devices and my node hints. Writes nothing.
     pub(super) fn sign_card(&self, display_name: &str) -> Result<ContactCard> {
-        let root = self.root.as_ref().ok_or(CoreError::NotAdmin)?;
+        let root = self.admin_root()?;
         let mut bundles = vec![self.prekeys.bundle(&self.device, false)];
         bundles.extend(
             self.linked_bundles
@@ -647,8 +716,9 @@ impl Core {
         self.store.put_meta(META_DISPLAY_NAME, &name)
     }
 
-    /// Mailboxes to poll: this device's introduction mailbox
-    /// and those of each session (from `MAX_POLL_BACK_DAYS` back to the next
+    /// Mailboxes to poll: this device's introduction mailbox (and that of
+    /// my rescue device, on the device that holds the root) and those of
+    /// each session (from `MAX_POLL_BACK_DAYS` back to the next
     /// day, 10 days), plus the mailbox of each of my messages awaiting an
     /// ack, where the ack will arrive.
     /// Union of the two groups of `watched_mailbox_groups`, introduction
@@ -686,8 +756,16 @@ impl Core {
                 v.push(m);
             }
         };
+        let rescue = self.rescue_device();
         for &d in &days {
             push(&mut g.intro, intro_mailbox(&me, d));
+        }
+        // The rescue device's introduction mailbox (spec §7.3), watched only
+        // where the root is: no other device can open what lands there.
+        if let Some(rescue) = &rescue {
+            for &d in &days {
+                push(&mut g.intro, intro_mailbox(rescue, d));
+            }
         }
         let sessions = self.store.all_sessions()?;
         // A blocked contact's mailboxes are not watched: nothing fetched,
@@ -734,11 +812,11 @@ impl Core {
         Ok(g)
     }
 
-    /// My own mailboxes (introduction and one per session, me as recipient)
-    /// for each of `days`, as `(mailbox, day)` in the order of `days`, without
-    /// duplicates. Unlike `watched_mailbox_groups` it leaves out the
-    /// mailboxes where I await an ack. Empty while awaiting the link. A
-    /// storage read error is returned.
+    /// My own mailboxes (introduction, that of my rescue device where the
+    /// root is, and one per session, me as recipient) for each of `days`, as
+    /// `(mailbox, day)` in the order of `days`, without duplicates. Unlike
+    /// `watched_mailbox_groups` it leaves out the mailboxes where I await an
+    /// ack. Empty while awaiting the link. A storage read error is returned.
     pub fn own_mailboxes(&self, days: &[u32]) -> Result<Vec<(MailboxId, u32)>> {
         if self.pending {
             return Ok(Vec::new());
@@ -752,6 +830,7 @@ impl Core {
             .into_iter()
             .filter(|s| !blocked.contains(&s.contact_fp))
             .collect();
+        let rescue = self.rescue_device();
         let mut out: Vec<(MailboxId, u32)> = Vec::new();
         let mut push = |m: MailboxId, d: u32| {
             if !out.iter().any(|(x, _)| *x == m) {
@@ -760,6 +839,9 @@ impl Core {
         };
         for &d in days {
             push(intro_mailbox(&me, d), d);
+            if let Some(rescue) = &rescue {
+                push(intro_mailbox(rescue, d), d);
+            }
             for s in &sessions {
                 push(session_mailbox(&s.mailbox_secret, &my_id, d), d);
             }
@@ -788,29 +870,208 @@ impl Core {
         Ok(out)
     }
 
-    /// My introduction mailboxes for each of `days`, in that order: the
-    /// part of `own_mailboxes` anyone can write to. Empty while awaiting
-    /// the link.
+    /// My introduction mailboxes for each of `days`, in that order (this
+    /// device's, then that of my rescue device where the root is): the part
+    /// of `own_mailboxes` anyone holding the right public key can write to.
+    /// Empty while awaiting the link.
     pub fn own_intro_mailboxes(&self, days: &[u32]) -> Vec<MailboxId> {
         if self.pending {
             return Vec::new();
         }
         let me = self.device.public();
+        let rescue = self.rescue_device();
         let mut out: Vec<MailboxId> = Vec::new();
         for &d in days {
-            let m = intro_mailbox(&me, d);
-            if !out.contains(&m) {
-                out.push(m);
+            let mut push = |m: MailboxId| {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            };
+            push(intro_mailbox(&me, d));
+            if let Some(rescue) = &rescue {
+                push(intro_mailbox(rescue, d));
             }
         }
         out
     }
 
+    /// The public keys of my rescue device (spec §7.1), on the device that
+    /// holds the root only; `None` elsewhere.
+    fn rescue_device(&self) -> Option<DevicePublic> {
+        self.rescue.as_ref().map(|keys| keys.device.public())
+    }
+
+    /// Whether this device holds the root, unlocked or not.
+    pub fn holds_root(&self) -> bool {
+        self.root.is_some() || root_lock::holds_seed(&self.store).unwrap_or(false)
+    }
+
+    /// The root, for an operation that needs it: `RootLocked` while it is
+    /// sealed and not unlocked, `NotAdmin` on a device that does not hold it.
+    pub(super) fn admin_root(&self) -> Result<&RootIdentity> {
+        match &self.root {
+            Some(root) => Ok(root),
+            None if root_lock::holds_seed(&self.store)? => Err(CoreError::RootLocked),
+            None => Err(CoreError::NotAdmin),
+        }
+    }
+
+    /// The error of an operation that needs the root, without it.
+    pub(super) fn no_root(&self) -> CoreError {
+        match root_lock::holds_seed(&self.store) {
+            Ok(true) => CoreError::RootLocked,
+            _ => CoreError::NotAdmin,
+        }
+    }
+
+    /// Where the root of this device stands (security review M4).
+    pub fn root_state(&self) -> Result<RootState> {
+        Ok(if !root_lock::holds_seed(&self.store)? {
+            RootState::None
+        } else if !root_lock::is_sealed(&self.store)? {
+            RootState::Unprotected
+        } else if self.root.is_some() {
+            RootState::Unlocked
+        } else {
+            RootState::Locked
+        })
+    }
+
+    /// Whether this device has a protection key (`protect_root`).
+    pub fn root_protected(&self) -> Result<bool> {
+        root_lock::is_protected(&self.store)
+    }
+
+    /// Sets this device's protection key `k` (32 random bytes the platform
+    /// keeps behind the user's presence) and seals the root seed held in
+    /// clear, if any; a seed received later is sealed to it at once. To be
+    /// called on every device, admin or not, as soon as the platform has the
+    /// key. The root stays usable until `lock_root`. A device already
+    /// protected: `Crypto` unless `k` opens its sealed seed (a key replaced
+    /// by the platform). The freed pages are overwritten (`secure_delete`)
+    /// and the write-ahead log truncated, so the clear seed is gone from disk.
+    pub fn protect_root(&mut self, k: &[u8; 32]) -> Result<()> {
+        self.store.transaction(|tx| root_lock::protect(tx, k))?;
+        self.store.checkpoint_truncate()
+    }
+
+    /// Opens the sealed root with the protection key `k`, read by the app
+    /// after Face ID or the device passcode: the root and the rescue and
+    /// backup keys are usable until `lock_root`. The removal requests
+    /// received meanwhile are carried out. `Crypto` if `k` is not this
+    /// device's key; `NotAdmin` on a device that does not hold the root.
+    pub fn unlock_root(&mut self, k: &[u8; 32], now: u64, rng: &mut impl CryptoRng) -> Result<()> {
+        let seed = root_lock::open_seed(&self.store, k)?.ok_or(CoreError::NotAdmin)?;
+        let root = RootIdentity::from_seed(&seed);
+        if self.devices.root != root.public() {
+            return Err(CoreError::Crypto);
+        }
+        self.rescue = rescue_keys_of(Some(&root))?;
+        self.root = Some(root);
+        let Core {
+            store,
+            root,
+            rescue,
+            device,
+            prekeys,
+            ..
+        } = self;
+        store.transaction(|tx| {
+            rescue::cache_cert(tx, root.as_ref(), rescue.as_ref())?;
+            let waiting = tx
+                .get_meta::<Vec<DeviceId>>(remove::META_DEFERRED_REMOVALS)?
+                .unwrap_or_default();
+            tx.delete_meta(remove::META_DEFERRED_REMOVALS)?;
+            let admin = root.as_ref().map(|r| (r, &*prekeys));
+            for sender in waiting {
+                remove::on_remove_me(tx, device, admin, sender, None, now, rng)?;
+            }
+            Ok(())
+        })?;
+        self.reload_own_devices()
+    }
+
+    /// Seals the root again from the recovery `phrase`, to the new
+    /// protection key `k`: for a device whose protection key is gone (the
+    /// platform deletes it with the passcode), which still holds the root
+    /// sealed but can no longer open it. The phrase must derive the root of
+    /// my device list (`InvalidPhrase` otherwise). The root is unlocked.
+    pub fn reseal_root(
+        &mut self,
+        phrase: &str,
+        k: &[u8; 32],
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<()> {
+        let root = RootIdentity::from_phrase(phrase)?;
+        if root.public() != self.devices.root {
+            return Err(CoreError::InvalidPhrase);
+        }
+        if !root_lock::holds_seed(&self.store)? {
+            return Err(CoreError::NotAdmin);
+        }
+        let seed = root.to_seed();
+        self.store.transaction(|tx| {
+            tx.put_meta(
+                root_lock::META_ROOT_SEAL_PUB,
+                &root_lock::protection_public(k),
+            )?;
+            root_lock::store_seed(tx, &seed)
+        })?;
+        self.store.checkpoint_truncate()?;
+        self.unlock_root(k, now, rng)
+    }
+
+    /// Forgets the unlocked root (the app going to the background): what
+    /// needs it waits for the next `unlock_root`. A root held in clear (no
+    /// protection key) stays.
+    pub fn lock_root(&mut self) -> Result<()> {
+        if root_lock::is_sealed(&self.store)? {
+            self.root = None;
+            self.rescue = None;
+        }
+        Ok(())
+    }
+
+    /// My rescue device's introduction mailboxes over the poll window
+    /// (`MAX_POLL_BACK_DAYS` back to the next day), as `(mailbox, day)`,
+    /// oldest day first: the part of `watched_mailbox_groups`' introductions
+    /// that only the root device watches. Empty elsewhere, and while
+    /// awaiting the link.
+    pub fn watched_rescue_mailboxes(&self, now: u64) -> Vec<(MailboxId, u32)> {
+        let Some(rescue) = self.rescue_device().filter(|_| !self.pending) else {
+            return Vec::new();
+        };
+        self.watched_days(now)
+            .into_iter()
+            .map(|d| (intro_mailbox(&rescue, d), d))
+            .collect()
+    }
+
+    /// The part of `own_mailboxes` a push wake subscription may name: all
+    /// of it but my rescue device's introduction mailboxes. Those are only
+    /// polled (R52): a subscription would show a node the rescue device's
+    /// keys, which a phrase restore keeps, so the node could link the old
+    /// and the restored device and compute the rescue mailbox of every
+    /// future day. Rescue copies leave 48 h late by construction, so the
+    /// next full sync is soon enough. A storage read error is returned.
+    pub fn own_wake_mailboxes(&self, days: &[u32]) -> Result<Vec<(MailboxId, u32)>> {
+        let own = self.own_mailboxes(days)?;
+        let Some(rescue) = self.rescue_device() else {
+            return Ok(own);
+        };
+        Ok(own
+            .into_iter()
+            .filter(|(m, d)| *m != intro_mailbox(&rescue, *d))
+            .collect())
+    }
+
     /// Signs the owner message of a push subscription (`subscription_hash`,
     /// see `barking_packet::owner_message`) to prove this device owns
     /// `mailbox`, its introduction mailbox for `day`. The message is derived
-    /// here, so the device key never signs caller-chosen bytes. `None` while
-    /// awaiting the link, or for any other mailbox.
+    /// here, so no key ever signs caller-chosen bytes. `None` while awaiting
+    /// the link, or for any other mailbox: my rescue device's mailbox
+    /// included, which gets no wake subscription (`own_wake_mailboxes`).
     pub fn sign_intro_ownership(
         &self,
         mailbox: &MailboxId,
@@ -824,12 +1085,11 @@ impl Core {
         if *mailbox != intro_mailbox(&me, day) {
             return None;
         }
+        let message = barking_packet::owner_message(subscription_hash, day);
         Some(IntroOwnerSignature {
             sig: me.sig,
             dh: me.dh,
-            signature: self
-                .device
-                .sign_raw(&barking_packet::owner_message(subscription_hash, day)),
+            signature: self.device.sign_raw(&message),
         })
     }
 
@@ -945,12 +1205,19 @@ impl Core {
         };
         let (dropped, failed) = self.store.transaction(|tx| {
             if delivery::on_network(tx, packet.id)? {
-                return Ok((false, delivery::Failed::default()));
+                return Ok((false, Vec::new()));
             }
-            let failed = delivery::fail(tx, packet.id, MessageStatus::Pending, now)?;
+            let mut failed = vec![delivery::fail(tx, packet.id, MessageStatus::Pending, now)?];
+            failed.extend(delivery::fail_rescue(
+                tx,
+                packet.id,
+                MessageStatus::Pending,
+            )?);
             Ok((tx.outbox_remove(packet.id)?, failed))
         })?;
-        self.settle(failed);
+        for f in failed {
+            self.settle(f);
+        }
         Ok(dropped)
     }
 
@@ -1003,6 +1270,12 @@ impl Core {
     pub fn messages_with(&self, contact: &Fingerprint, now: u64) -> Result<Vec<MessageRow>> {
         self.store.messages_with(*contact, now)
     }
+}
+
+/// The rescue keys of the root `root` (spec §7.1), if there is one.
+fn rescue_keys_of(root: Option<&RootIdentity>) -> Result<Option<RescueKeys>> {
+    root.map(|r| RescueKeys::from_seed(&r.to_seed()))
+        .transpose()
 }
 
 /// Purges too-old skipped keys from all sessions, even

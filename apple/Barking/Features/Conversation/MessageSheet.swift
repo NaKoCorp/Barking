@@ -152,11 +152,18 @@ struct MessageSheetBody: View {
         QuoteCard(text: model.quote)
         ephemeral
         if let state = model.delivery?.state {
-            DeliveryLegend(current: state).padding(.top, Space.s4)
+            DeliveryLegend(current: state, awaitingAcceptance: model.awaitingAcceptance).padding(.top, Space.s4)
         }
         section("Delivery")
         DeliveryTimeline(steps: model.steps)
             .accessibilityIdentifier("sheet.timeline")
+        // Rescued: why, and when the rescue copy left; a plain line, not a banner.
+        if let rescue = model.rescueVerdict(bundle: .strings(for: locale), locale: locale) {
+            Text(verbatim: rescue).font(.bBodySmall).foregroundStyle(Color.fgSoft)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Space.s2)
+                .accessibilityIdentifier("sheet.rescueVerdict")
+        }
         // Asked again each minute: a sheet left open past the expiry says so.
         TimelineView(.periodic(from: .now, by: 60)) { context in
             if let verdict = model.verdict(at: context.date) {
@@ -304,7 +311,7 @@ enum MessageSheetSamples {
     static let relay = RelayHop(node: "K7QX2M4A", at: t0 + 34, size: 1100)
     static let copies = OwnCopies(total: 1, left: 1, waiting: 0)
 
-    /// The five cases the renders show: the four states and a mixed 1 of 2.
+    /// The cases the previews show: the five states and a mixed 1 of 2.
     static var cases: [(name: String, sheet: MessageDelivery)] {
         [
             ("pending", MessageDelivery(messageId: 1, delivery: delivery(.pending, pending: 1), devices: [], relays: [],
@@ -319,6 +326,9 @@ enum MessageSheetSamples {
                           DeviceDelivery(device: "d4e5f6", name: "iPad", state: .onNetwork, sealedAt: t0,
                                          depositedAt: t0 + 36, node: "K7QX2M4A", receivedAt: nil, expiredAt: nil)],
                 relays: [relay], ownCopies: copies)),
+            ("rescued", MessageDelivery(messageId: 1, delivery: delivery(.rescued, deposited: t0 + 34, left: 1),
+                                        devices: [], relays: [relay], ownCopies: copies,
+                                        rescueSentAt: UInt64(t0 + 48 * 3_600), rescueState: .onNetwork)),
             ("notdelivered", MessageDelivery(messageId: 1, delivery: delivery(.notDelivered, expired: t0 + messageLifetimeSecs()),
                                              devices: [], relays: [], ownCopies: OwnCopies(total: 0, left: 0, waiting: 0))),
             ("mixed", MessageDelivery(
@@ -392,6 +402,11 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func contactDevices(contact: String) throws -> [MyDeviceInfo] { throw Never() }
     func sync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
+    func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary { throw Never() }
+    func abandonRestore() throws { throw Never() }
+    func backupStatus() throws -> BackupStatus { throw Never() }
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus { throw Never() }
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary { throw Never() }
     func nodes() throws -> [NodeInfo] { throw Never() }
     func addNode(id: String, addr: String) throws { throw Never() }
     func nodeDetail(id: String) throws -> NodeDetail { throw Never() }
@@ -450,6 +465,12 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func inviteStatus(contact: String) throws -> InviteStatus { throw Never() }
     func setInviteNotifications(on: Bool) throws { throw Never() }
     func deviceChanges(since: UInt64) throws -> [DeviceChange] { throw Never() }
+    func protectRoot(key: Data) throws -> RootState { throw Never() }
+    func unlockRoot(key: Data) throws -> RootState { throw Never() }
+    func lockRoot() {}
+    func rootState() throws -> RootState { RootState.none }
+    func rootProtected() throws -> Bool { false }
+    func resealRoot(phrase: String, key: Data) throws -> RootState { throw Never() }
     func configureGifs(klipyKey: String?) {}
     func gifProvider() -> GifProviderInfo {
         GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1, privacyUrl: "https://klipy.com/support/privacy-policy")

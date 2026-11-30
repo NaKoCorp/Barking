@@ -1549,7 +1549,7 @@ fn migration_adds_gif_column() {
         store.get_meta::<u32>("schema_version").unwrap(),
         Some(schema::SCHEMA_VERSION)
     );
-    assert_eq!(schema::SCHEMA_VERSION, 9);
+    assert_eq!(schema::SCHEMA_VERSION, 10);
     assert!(has_column(store.conn(), "messages", "gif"));
     let rows = store.messages_with(fp, 100).unwrap();
     assert_eq!(rows.len(), 1);
@@ -1947,4 +1947,166 @@ fn contact_avatar_rows_replace_list_and_delete() {
     store.delete_contact(b).unwrap();
     assert!(store.contact_avatars().unwrap().is_empty());
     assert_eq!(store.contact_avatar(b).unwrap(), None);
+}
+
+const V10_TABLES: [&str; 6] = [
+    "contact_rescue",
+    "rescue_sends",
+    "rescue_packets",
+    "rescue_packet_messages",
+    "rescue_held",
+    "restore_invites",
+];
+
+fn table_exists(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Turns a fresh database back into a v9 one.
+fn downgrade_to_v9(store: &Store) {
+    let conn = store.conn();
+    for t in V10_TABLES {
+        conn.execute_batch(&format!("DROP TABLE {t};")).unwrap();
+    }
+    conn.execute_batch(
+        "ALTER TABLE messages DROP COLUMN rescue_sent_at;\
+         ALTER TABLE contacts DROP COLUMN ever_acked;\
+         ALTER TABLE contact_requests DROP COLUMN via_rescue;",
+    )
+    .unwrap();
+    store.put_meta("schema_version", &9u32).unwrap();
+}
+
+#[test]
+fn fresh_database_is_v10() {
+    let (_d, _p, store) = open_tmp();
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(10));
+    assert_eq!(schema::SCHEMA_VERSION, 10);
+    for t in V10_TABLES {
+        assert!(table_exists(store.conn(), t), "{t}");
+    }
+}
+
+#[test]
+fn migrate_v9_to_v10_adds_tables_and_columns() {
+    let (_d, path, store) = open_tmp();
+    let fp = Fingerprint([4; 32]);
+    store.upsert_contact(fp, b"card", "a", true).unwrap();
+    downgrade_to_v9(&store);
+    drop(store);
+    assert_eq!(
+        Store::open_read(&path, &KEY).err().unwrap(),
+        CoreError::Store("database schema not current".into())
+    );
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(10));
+    for t in V10_TABLES {
+        assert!(table_exists(store.conn(), t), "{t}");
+    }
+    assert!(has_column(store.conn(), "messages", "rescue_sent_at"));
+    assert!(has_column(store.conn(), "contacts", "ever_acked"));
+    assert!(has_column(store.conn(), "contact_requests", "via_rescue"));
+    assert!(!store.ever_acked(fp).unwrap());
+}
+
+#[test]
+fn migrate_v9_to_v10_is_idempotent() {
+    let (_d, path, store) = open_tmp();
+    downgrade_to_v9(&store);
+    drop(store);
+    let store = Store::open(&path, &KEY).unwrap();
+    schema::migrate_v9_to_v10(store.conn()).unwrap();
+    schema::migrate_v9_to_v10(store.conn()).unwrap();
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(10));
+}
+
+#[test]
+fn migrate_v9_to_v10_backfills_ever_acked() {
+    let (_d, path, store) = open_tmp();
+    let acked = Fingerprint([1; 32]);
+    let silent = Fingerprint([2; 32]);
+    let own_only = Fingerprint([3; 32]);
+    for fp in [acked, silent, own_only] {
+        store.upsert_contact(fp, b"card", "c", true).unwrap();
+    }
+    // (contact, message, packet, own, status)
+    for (fp, mid, pid, own, status) in [
+        (acked, 1u8, 11u8, false, MessageStatus::Received),
+        (silent, 2, 12, false, MessageStatus::OnNetwork),
+        (own_only, 3, 13, true, MessageStatus::Received),
+    ] {
+        store
+            .insert_message(
+                fp,
+                Direction::Out,
+                "x",
+                MessageStatus::Pending,
+                100,
+                MessageId([mid; 16]),
+            )
+            .unwrap();
+        store
+            .add_delivery(
+                MessageId([mid; 16]),
+                PacketId([pid; 16]),
+                crate::identity::device::DeviceId([9; 16]),
+                own,
+                100,
+                0,
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE deliveries SET status = ?2 WHERE packet_id = ?1",
+                params![[pid; 16].as_slice(), status as i64],
+            )
+            .unwrap();
+    }
+    downgrade_to_v9(&store);
+    drop(store);
+    let store = Store::open(&path, &KEY).unwrap();
+    assert!(store.ever_acked(acked).unwrap());
+    assert!(!store.ever_acked(silent).unwrap());
+    assert!(!store.ever_acked(own_only).unwrap());
+}
+
+#[test]
+fn held_messages_round_trip() {
+    let (_d, _p, store) = open_tmp();
+    let fp = Fingerprint([5; 32]);
+    let other = Fingerprint([6; 32]);
+    store
+        .hold_rescued(fp, MessageId([2; 16]), 200, b"second", 300)
+        .unwrap();
+    store
+        .hold_rescued(fp, MessageId([1; 16]), 100, b"first", 300)
+        .unwrap();
+    store
+        .hold_rescued(other, MessageId([3; 16]), 50, b"other", 300)
+        .unwrap();
+    let held = store.held_for(fp).unwrap();
+    assert_eq!(
+        held,
+        vec![
+            HeldRow {
+                id: MessageId([1; 16]),
+                sent_at: 100,
+                body: b"first".to_vec()
+            },
+            HeldRow {
+                id: MessageId([2; 16]),
+                sent_at: 200,
+                body: b"second".to_vec()
+            },
+        ]
+    );
+    store.drop_held(fp).unwrap();
+    assert!(store.held_for(fp).unwrap().is_empty());
+    assert_eq!(store.held_for(other).unwrap().len(), 1);
 }

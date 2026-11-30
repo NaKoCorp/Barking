@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use rand_core::CryptoRng;
 
 use super::send::SealTime;
-use super::{Core, OwnDevices, load_card, log, requests, sync};
+use super::{Core, OwnDevices, backup, load_card, log, requests, send, sync};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::envelope::{MAX_TEXT_LEN, SyncOp};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
@@ -51,6 +51,13 @@ impl Core {
     /// closed in that transaction, then its held packets replayed, without
     /// `REQUEST_ACCEPTED` (my first message will say it). So are the packets
     /// of the card's devices in the queue of unknown senders (spec §7.3).
+    /// The rescued messages held for it go to the conversation as received
+    /// (`rescue::record_held`, spec §7.7). A request that came through a
+    /// rescue copy also gets my current card in new sessions, as when it
+    /// is accepted (ruling R14): the contact knew a former device of mine
+    /// and reads it as my card update. That invitation keeps neither date
+    /// nor state (`invite_state` is unchanged, no 24-hour cap), and is left
+    /// out if my card does not fit in a packet.
     pub fn add_contact(
         &mut self,
         card: &ContactCard,
@@ -62,9 +69,11 @@ impl Core {
         if self.store.block_state(card.fingerprint())?.blocked {
             return Err(CoreError::ContactBlocked);
         }
+        let via_rescue = requests::request_via_rescue(&self.store, card.fingerprint())?;
         let Core { store, device, .. } = self;
         let fp = store.transaction(|tx| {
             let me = device.public().id();
+            let known = tx.get_contact(card.fingerprint())?.is_some();
             let (fp, replaced) = add_in(tx, device, card, alias, now, rng)?;
             // The new state goes out before the deletion of the replaced contact:
             // received in that order, the alias moves from one fingerprint to the other
@@ -77,12 +86,27 @@ impl Core {
                 let time = sync::touch(tx, old, now, true, me)?;
                 sync::send_op(tx, device, SyncOp::Remove(old), time, rng)?;
             }
-            requests::resolve_request(tx, fp, RequestResolution::AddedDirectly, now)?;
+            let invited_me =
+                requests::resolve_request(tx, fp, RequestResolution::AddedDirectly, now)?;
+            // A new contact I add myself, who did not invite me: my
+            // invitation is still to go (R55).
+            if !known && !invited_me && !via_rescue {
+                requests::record_invite_needed(tx, fp)?;
+            }
             requests::attach_queued_to_contact(tx, fp)?;
             Ok(fp)
         })?;
         // Committed: a failed replay is logged, and retried by the next receive.
         requests::replay_committed(self, fp, now, rng);
+        // Best effort, like the replay: the contact is added and committed,
+        // so a store error here must not report the add as failed. The
+        // user's own invitation, or my next message, still tells it.
+        if via_rescue && let Ok(Some(body)) = self.acceptance_invite() {
+            let Core { store, device, .. } = self;
+            let _ = store.transaction(|tx| {
+                requests::send_acceptance_invite(tx, device, fp, &body, now, rng).map(drop)
+            });
+        }
         Ok(fp)
     }
 
@@ -273,7 +297,7 @@ impl Core {
         self.ensure_active()?;
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
-            set_alias_in(tx, *contact, alias)?;
+            set_alias_in(tx, *contact, alias, now)?;
             let time = sync::touch(tx, *contact, now, false, device.public().id())?;
             sync::send_state(tx, device, *contact, time, rng)
         })
@@ -469,6 +493,7 @@ pub(super) fn add_in(
         verified = false;
     }
     q.upsert_contact(fp, &c.bytes, &stored_alias, verified)?;
+    backup::mark_dirty(q, now)?;
     Ok((fp, replaced))
 }
 
@@ -486,7 +511,8 @@ pub(super) fn add_in(
 ///
 /// A pending request of the same fingerprint is closed (spec §7.6), and the
 /// card's devices' packets in the queue of unknown senders join its held
-/// ones: the receive replays them once committed.
+/// ones: the receive replays them once committed. The rescued messages held
+/// for it go to the conversation as received (`rescue::record_held`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn upsert_in(
     q: &impl Queries,
@@ -552,6 +578,7 @@ pub(super) fn upsert_in(
         None => verified,
     };
     q.upsert_contact(fp, &bytes, alias, verified)?;
+    backup::mark_dirty(q, now)?;
     requests::resolve_request(q, fp, RequestResolution::AddedDirectly, now)?;
     requests::attach_queued_to_contact(q, fp)?;
     Ok(())
@@ -627,8 +654,13 @@ pub(super) fn verify_card_update(
 /// the card is replaced (alias and verified status kept: same root) and
 /// the sessions of removed devices are deleted, including that of
 /// the device that sent it if it is one of them. Returns the added devices
-/// and the number of removed devices. To be called in the receive
-/// transaction, after the session is written. No error due to the content.
+/// and the number of removed devices. My messages the contact never
+/// received go again to the added devices (`send::resend_unreceived`, spec
+/// §9: whichever path brought the card, the contact may have changed
+/// devices). To be called in the receive transaction. The sender's session
+/// may not be written yet (an invite held by `on_contact_device`): sealing
+/// for an added device then opens a session of mine with it. No error due
+/// to the content.
 pub(super) fn apply_card_update(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -644,6 +676,11 @@ pub(super) fn apply_card_update(
         q.delete_sessions_for_device(c.fp, *id)?;
     }
     q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified)?;
+    // Not a backup change: a contact free to send card updates could
+    // otherwise trigger my backup writes at will and match their timing to
+    // my slot. The new card goes with the next write (one of my own
+    // changes, or the refresh within `BACKUP_REFRESH_SECS`).
+    send::resend_unreceived(q, device, c.fp, &verified.added, now, rng)?;
     let removed = u32::try_from(c.revoked.len()).unwrap_or(u32::MAX);
     Ok((verified.added, removed))
 }
@@ -661,8 +698,10 @@ pub(super) fn remove_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<(
 /// hold (a deposit was tried), stay queued for their verdict or redeposit.
 /// The changes are noted for `take_delivery_changes`.
 pub(super) fn delete_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
+    q.delete_meta(&requests::invite_outcome_key(fp))?;
     super::delivery::fail_stranded(q, fp, now)?;
-    q.delete_contact(fp)
+    q.delete_contact(fp)?;
+    backup::mark_dirty(q, now)
 }
 
 /// Marks a known contact of `q` as verified.
@@ -671,7 +710,8 @@ pub(super) fn delete_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<(
 fn set_verified_in(q: &impl Queries, fp: Fingerprint, verified: bool, now: u64) -> Result<()> {
     q.get_contact(fp)?.ok_or(CoreError::UnknownContact)?;
     let at = now.max(q.verified_at(fp)?.saturating_add(1));
-    q.set_verified(fp, verified, at)
+    q.set_verified(fp, verified, at)?;
+    backup::mark_dirty(q, now)
 }
 
 /// Local block change of `fp`, queued for my other devices. Its date
@@ -706,13 +746,9 @@ pub(super) fn set_block_sealed(
     };
     let state = BlockState { blocked, at, since };
     q.set_block_state(fp, &state)?;
+    backup::mark_dirty(q, now)?;
     if blocked {
-        q.delete_draft(fp)?;
-        q.delete_reactions_with(fp)?;
-        q.drop_reaction_packets_with(fp)?;
-        q.delete_pending_seen_with(fp)?;
-        // As `merge_block`: a block closes the pending request of `fp`.
-        requests::close_request(q, fp, RequestResolution::Blocked, now)?;
+        on_blocked(q, fp, now)?;
     }
     sync::seal_block(q, device, fp, &state, SealTime::at(now), rng)
 }
@@ -729,14 +765,24 @@ pub(super) fn merge_block(
     let known = q.block_state(fp)?;
     if (state.at, state.blocked) > (known.at, known.blocked) {
         q.set_block_state(fp, state)?;
+        backup::mark_dirty(q, now)?;
         if state.blocked {
-            q.delete_draft(fp)?;
-            q.delete_reactions_with(fp)?;
-            q.drop_reaction_packets_with(fp)?;
-            q.delete_pending_seen_with(fp)?;
-            requests::close_request(q, fp, RequestResolution::Blocked, now)?;
+            on_blocked(q, fp, now)?;
         }
     }
+    Ok(())
+}
+
+/// What a block of `fp` erases, whichever path set it (local, synced,
+/// restored): its draft, the reactions with it and their packets, the
+/// ephemeral `seen` copies waiting, and its pending request with every
+/// packet and rescued message held for it.
+pub(super) fn on_blocked(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
+    q.delete_draft(fp)?;
+    q.delete_reactions_with(fp)?;
+    q.drop_reaction_packets_with(fp)?;
+    q.delete_pending_seen_with(fp)?;
+    requests::close_request(q, fp, RequestResolution::Blocked, now)?;
     Ok(())
 }
 
@@ -747,18 +793,20 @@ pub(super) fn merge_verified(
     fp: Fingerprint,
     verified: bool,
     at: u64,
+    now: u64,
 ) -> Result<()> {
     let Some(row) = q.get_contact(fp)? else {
         return Ok(());
     };
     let known = q.verified_at(fp)?;
     if at > known {
-        q.set_verified(fp, verified, at)
+        q.set_verified(fp, verified, at)?;
     } else if at == 0 && verified && !row.verified {
-        q.set_verified(fp, true, known)
+        q.set_verified(fp, true, known)?;
     } else {
-        Ok(())
+        return Ok(());
     }
+    backup::mark_dirty(q, now)
 }
 
 /// An avatar as stored: its kind and its bytes.
@@ -816,8 +864,14 @@ pub(super) fn merge_avatar(
     Ok(())
 }
 
-/// Changes the alias of a known contact of `q`; returns the stored alias.
-pub(super) fn set_alias_in(q: &impl Queries, fp: Fingerprint, alias: &str) -> Result<String> {
+/// Changes the alias of a known contact of `q` at `now`; returns the stored
+/// alias.
+pub(super) fn set_alias_in(
+    q: &impl Queries,
+    fp: Fingerprint,
+    alias: &str,
+    now: u64,
+) -> Result<String> {
     let row = q.get_contact(fp)?.ok_or(CoreError::UnknownContact)?;
     let alias = clean_alias(alias)?;
     if !alias.is_empty()
@@ -829,6 +883,7 @@ pub(super) fn set_alias_in(q: &impl Queries, fp: Fingerprint, alias: &str) -> Re
         ));
     }
     q.upsert_contact(row.fp, &row.card, alias, row.verified)?;
+    backup::mark_dirty(q, now)?;
     Ok(alias.to_owned())
 }
 

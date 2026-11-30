@@ -468,8 +468,9 @@ fn stale_initial_replayed_into_today_mailbox_quarantined() {
         other => panic!("Quarantined expected, got {other:?}"),
     }
     // The session that this old Initial would have opened is not created:
-    // only the 10 intro mailboxes of the window.
-    assert_eq!(b.core.watched_mailboxes(later).unwrap().len(), 10);
+    // only the intro mailboxes of the window: 10 of this device, 10 of the
+    // rescue device (Bob holds his root).
+    assert_eq!(b.core.watched_mailboxes(later).unwrap().len(), 20);
     assert!(b.core.messages_with(&a.fp(), NOW).unwrap().is_empty());
 }
 
@@ -823,8 +824,9 @@ fn open_wrong_key_and_double_create() {
 #[test]
 fn watched_mailboxes_cover_ten_days() {
     let (mut a, mut b, mut rng) = pair();
-    // Without a session: 10 intro mailboxes (8 days back to the next day).
-    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 10);
+    // Without a session: 10 intro mailboxes (8 days back to the next day),
+    // and as many of the rescue device (Bob holds his root).
+    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 20);
     let p = one(a.send(&b.fp(), "x", NOW, &mut rng));
     assert!(b.core.watched_mailboxes(NOW).unwrap().contains(&p.mailbox));
     assert!(
@@ -840,8 +842,9 @@ fn watched_mailboxes_cover_ten_days() {
             .contains(&p.mailbox)
     );
     expect_msg(b.recv(&p, NOW, &mut rng));
-    // With a session: 10 more mailboxes.
-    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 20);
+    // With a session: 10 more mailboxes, and the one where Bob awaits the ack
+    // of his rescue certificate for Alice.
+    assert_eq!(b.core.watched_mailboxes(NOW).unwrap().len(), 31);
 }
 
 #[test]
@@ -867,8 +870,9 @@ fn polling_window_capped_at_ten_days() {
     b.core.mark_polled(NOW).unwrap();
     let later = NOW + 20 * DAY;
     let watched = b.core.watched_mailboxes(later).unwrap();
-    // 8 days back, the same day and the next day.
-    assert_eq!(watched.len(), 10);
+    // 8 days back, the same day and the next day, for this device and for
+    // the rescue device (Bob holds his root).
+    assert_eq!(watched.len(), 20);
     let last = day_of(later) + 1;
     for d in last - 9..=last {
         assert!(watched.contains(&intro_mailbox(&bob_dev, d)), "day {d}");
@@ -1141,7 +1145,10 @@ fn emitted_ack_is_queued() {
     let (mut a, mut b, mut rng) = pair();
     let p = one(a.send(&b.fp(), "hi", NOW, &mut rng));
     let (_, _, _, ack) = expect_msg(b.recv(&p, NOW, &mut rng));
-    assert_eq!(b.core.pending_outbox(NOW).unwrap(), vec![ack.encode()]);
+    // The ack, and Bob's rescue certificate for his new contact.
+    let queued = b.core.pending_outbox(NOW).unwrap();
+    assert_eq!(queued.len(), 2);
+    assert!(queued.contains(&ack.encode()));
 }
 
 #[test]
@@ -1272,6 +1279,7 @@ fn ack_goes_to_the_original_mailbox_which_the_sender_watches_until_acked() {
             .unwrap()
             .contains(&ack_q.mailbox)
     );
+    let known = [p.id, q.id, ack.id, ack_q.id, ack_r.id];
     // Acks are still verified by identifier and secret.
     for (ack, at, id) in [(ack, late, p.id), (ack_q, late, q.id)] {
         match a.recv(&ack, at, &mut rng) {
@@ -1279,7 +1287,27 @@ fn ack_goes_to_the_original_mailbox_which_the_sender_watches_until_acked() {
             other => panic!("AckReceived expected, got {other:?}"),
         }
     }
-    // Ack received: A no longer watches the late message's mailbox.
+    // Alice's rescue certificate for Bob went out in the same mailbox: once
+    // Bob acked it too, A no longer watches the late message's mailbox.
+    let certs: Vec<Packet> = a
+        .core
+        .pending_outbox(late)
+        .unwrap()
+        .iter()
+        .map(|bytes| Packet::decode(bytes).unwrap())
+        .filter(|pkt| pkt.kind == Kind::Message && !known.contains(&pkt.id))
+        .collect();
+    assert_eq!(certs.len(), 1);
+    b.recv(&certs[0], late, &mut rng);
+    for bytes in b.core.pending_outbox(late).unwrap() {
+        let pkt = Packet::decode(&bytes).unwrap();
+        if pkt.kind == Kind::Ack && !known.contains(&pkt.id) {
+            assert!(matches!(
+                a.recv(&pkt, late, &mut rng),
+                ReceiveOutcome::AckReceived { .. }
+            ));
+        }
+    }
     assert!(!a.core.watched_mailboxes(late).unwrap().contains(&q.mailbox));
     assert!(matches!(
         b.recv(&ack_r, NOW + 2, &mut rng),
@@ -1299,7 +1327,8 @@ fn removed_or_replaced_contact_leaves_no_outbox_rows() {
         .add_contact(&carol.card("Carol"), Some("carol"), NOW, &mut rng)
         .unwrap();
     let c = one(a.send(&carol.fp(), "for Carol", NOW, &mut rng));
-    assert_eq!(a.core.pending_outbox(NOW).unwrap().len(), 3);
+    // "pending", the ack for Bob, Alice's rescue certificate for Bob, "for Carol".
+    assert_eq!(a.core.pending_outbox(NOW).unwrap().len(), 4);
     a.core.remove_contact(&b.fp(), NOW, &mut rng).unwrap();
     assert_eq!(a.core.pending_outbox(NOW).unwrap(), vec![c.encode()]);
 
@@ -1308,7 +1337,8 @@ fn removed_or_replaced_contact_leaves_no_outbox_rows() {
     one(a.send(&b.fp(), "pending", NOW, &mut rng));
     let q = one(b.send(&a.fp(), "from Bob", NOW, &mut rng));
     expect_msg(a.recv(&q, NOW, &mut rng));
-    assert_eq!(a.core.pending_outbox(NOW).unwrap().len(), 2);
+    // "pending", the ack for Bob, Alice's rescue certificate for Bob.
+    assert_eq!(a.core.pending_outbox(NOW).unwrap().len(), 3);
     let mallory = Party::new("tel-mallory", 4);
     a.core
         .add_contact(&mallory.card("Bob"), Some("bob"), NOW, &mut rng)

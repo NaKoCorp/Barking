@@ -14,6 +14,9 @@ import Foundation
 ///   message drops its forced state and shows the real one, and "Cancel
 ///   all" deletes the messages "Pending" shows (the forced ones really wait
 ///   on this iPhone too). Syncs report the network unreachable at once.
+/// - `-BarkingUITestRescued` (with the seed): the On the network message
+///   reads as Rescued instead, its rescue copy left on the network five
+///   minutes after it was sent (`messageDelivery` carries its time and state).
 /// - `-BarkingUITestFakeReceived`: one received message from Sam (its route
 ///   is given by `-BarkingUITestFakeRoute`).
 ///
@@ -66,6 +69,10 @@ import Foundation
 /// - `-BarkingUITestInviteStatus unanswered|accepted`: every contact's
 ///   invitation reads as unanswered (sent 8 days ago, so a resend is open)
 ///   or accepted an hour ago (`inviteStatus`).
+///
+/// - `-BarkingUITestInviteLine unanswered`: every contact's line in
+///   `contacts()` reads as unanswered, sent 8 days ago, so the
+///   conversation's Resend is open at once.
 ///
 /// - `-BarkingUITestLinkedDevices n`: n other linked devices after the real
 ///   ones in `myDevices` (the GIF warning counts them).
@@ -205,11 +212,14 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private let inviteFailure: BarkingError?
     /// `-BarkingUITestInviteStatus`: every contact's invitation state, nil for the core's.
     private let inviteStatusOverride: InviteStatus?
+    /// `-BarkingUITestInviteLine`: every contact's line in `contacts()`, nil for the core's.
+    private let inviteLineOverride: InviteLine?
 
-    init(device: any DeviceHandle, seed: Seed?, fakeReceived: Bool, reactionState: DeliveryState? = nil,
+    init(device: any DeviceHandle, seed: Seed?, rescued: Bool = false, fakeReceived: Bool,
+         reactionState: DeliveryState? = nil,
          ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
-         linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false) {
+         inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false) {
         self.device = device
         self.linkedDevices = linkedDevices
         self.gifResults = gifResults
@@ -218,6 +228,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         self.deviceChanged = deviceChanged
         self.inviteFailure = inviteFailure
         self.inviteStatusOverride = inviteStatus
+        self.inviteLineOverride = inviteLine
         self.fakeRequests = requests ? Self.requestFixture() : nil
         self.slowSync = slowSync
         self.fakeNodes = nodes
@@ -229,7 +240,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         var shownAt: [Int64: UInt64] = [:]
         if let seed {
             for (i, id) in seed.ids.prefix(Self.states.count).enumerated() {
-                forced[id] = Self.states[i]
+                forced[id] = rescued && Self.states[i] == .onNetwork ? .rescued : Self.states[i]
                 shownAt[id] = seed.base - Self.ages[i]
             }
         }
@@ -243,6 +254,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let seeded = arguments.firstIndex(of: "-BarkingUITestSeed").map {
             $0 + 1 < arguments.count && arguments[$0 + 1] == "deliveries"
         } ?? false
+        let rescued = arguments.contains("-BarkingUITestRescued")
         let fakeReceived = arguments.contains("-BarkingUITestFakeReceived")
         let reactionState = arguments.firstIndex(of: "-BarkingUITestReactionState").flatMap { i -> DeliveryState? in
             guard i + 1 < arguments.count else { return nil }
@@ -279,6 +291,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             default: nil
             }
         }
+        let inviteLine = arguments.firstIndex(of: "-BarkingUITestInviteLine").flatMap { i -> InviteLine? in
+            guard i + 1 < arguments.count, arguments[i + 1] == "unanswered" else { return nil }
+            return .unanswered(at: UInt64(Date().timeIntervalSince1970) - 8 * 86_400)
+        }
         let linkedDevices = arguments.firstIndex(of: "-BarkingUITestLinkedDevices").flatMap { i -> Int? in
             i + 1 < arguments.count ? Int(arguments[i + 1]) : nil
         } ?? 0
@@ -286,15 +302,16 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let fakeGifs = arguments.contains("-BarkingUITestFakeGifs")
         let gifUsage = arguments.contains("-BarkingUITestGifUsage")
         guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
-            || deviceChanged || inviteFailure != nil || inviteStatus != nil || linkedDevices > 0 || gifResults
-            || fakeGifs || gifUsage else {
+            || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
+            || gifResults || fakeGifs || gifUsage else {
             return device
         }
-        return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, fakeReceived: fakeReceived,
+        return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
+                                fakeReceived: fakeReceived,
                                 reactionState: reactionState, ephemeral: ephemeral, nodes: nodes, slowSync: slowSync,
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
-                                inviteStatus: inviteStatus, linkedDevices: linkedDevices, gifResults: gifResults,
-                                fakeGifs: fakeGifs, gifUsage: gifUsage)
+                                inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
+                                gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage)
     }
 
     // MARK: The relays (`-BarkingUITestNodes`)
@@ -381,8 +398,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         case .pending:
             Delivery(state: .pending, sealedAt: t, depositedAt: nil, receivedAt: nil, expiredAt: nil,
                      devices: 2, devicesReceived: 0, devicesLeft: 0, devicesPending: 2)
-        case .onNetwork:
-            Delivery(state: .onNetwork, sealedAt: t, depositedAt: t + 41, receivedAt: nil, expiredAt: nil,
+        case .onNetwork, .rescued:
+            Delivery(state: state, sealedAt: t, depositedAt: t + 41, receivedAt: nil, expiredAt: nil,
                      devices: 2, devicesReceived: 0, devicesLeft: 2, devicesPending: 0)
         case .received:
             Delivery(state: .received, sealedAt: t, depositedAt: t + 34, receivedAt: t + 185, expiredAt: nil,
@@ -400,7 +417,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             case .pending:
                 DeviceDelivery(device: d.0, name: d.1, state: .pending, sealedAt: t, depositedAt: nil, node: nil,
                                receivedAt: nil, expiredAt: nil)
-            case .onNetwork:
+            // The rescue copy is not a device: they stay on the network.
+            case .onNetwork, .rescued:
                 DeviceDelivery(device: d.0, name: d.1, state: .onNetwork, sealedAt: t, depositedAt: t + 41,
                                node: Self.relay, receivedAt: nil, expiredAt: nil)
             case .received:
@@ -415,7 +433,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
 
     private func relays(_ state: DeliveryState, at t: UInt64) -> [RelayHop] {
         switch state {
-        case .onNetwork: [RelayHop(node: Self.relay, at: t + 41, size: 1024)]
+        case .onNetwork, .rescued: [RelayHop(node: Self.relay, at: t + 41, size: 1024)]
         case .received: [RelayHop(node: Self.relay, at: t + 34, size: 1024)]
         case .pending, .notDelivered: []
         }
@@ -429,7 +447,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// Every sent message to `contact` as "Deliveries" shows it, newest first.
     private func rows(contact: String) throws -> [DeliveryRowInfo] {
         var all: [DeliveryRowInfo] = []
-        for s in [DeliveryState.notDelivered, .pending, .onNetwork, .received] {
+        for s in [DeliveryState.notDelivered, .pending, .onNetwork, .rescued, .received] {
             all += try device.deliveryPage(contact: contact, state: s, limit: 10_000, offset: 0)
         }
         return all.map { row in
@@ -539,9 +557,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func messageDelivery(messageId: Int64) throws -> MessageDelivery? {
         guard let real = try device.messageDelivery(messageId: messageId) else { return nil }
         guard let state = state(of: messageId), let t = at(messageId) else { return real }
+        let rescue: (at: UInt64?, state: DeliveryState?) = state == .rescued ? (UInt64(t + 300), .onNetwork) : (nil, nil)
         return MessageDelivery(messageId: messageId, delivery: delivery(state, at: t),
                                devices: deviceDeliveries(state, at: t), relays: relays(state, at: t),
-                               ownCopies: real.ownCopies)
+                               ownCopies: real.ownCopies, rescueSentAt: rescue.at, rescueState: rescue.state)
     }
 
     func deliveryCounts(contact: String) throws -> DeliveryCounts {
@@ -549,7 +568,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let rows = try rows(contact: contact)
         func n(_ s: DeliveryState) -> UInt32 { UInt32(rows.filter { $0.delivery.state == s }.count) }
         return DeliveryCounts(pending: n(.pending), onNetwork: n(.onNetwork), received: n(.received),
-                              notDelivered: n(.notDelivered))
+                              notDelivered: n(.notDelivered), rescued: n(.rescued))
     }
 
     func deliveryPage(contact: String, state: DeliveryState, limit: UInt32, offset: UInt32) throws -> [DeliveryRowInfo] {
@@ -636,7 +655,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func displayName() throws -> String { try device.displayName() }
     func setDisplayName(name: String) throws { try device.setDisplayName(name: name) }
     func contacts() throws -> [Contact] {
-        try device.contacts() + lock.withLock { fakeAccepted }
+        let all = try device.contacts() + lock.withLock { fakeAccepted }
+        guard let inviteLineOverride else { return all }
+        return all.map { var c = $0; c.inviteLine = inviteLineOverride; return c }
     }
     func messageRoute(messageId: Int64) throws -> [RouteStepInfo] { try device.messageRoute(messageId: messageId) }
     func sendText(contact: String, text: String, replyTo: Int64?, ttlSecs: UInt32?) throws {
@@ -695,7 +716,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     }
     func safetyNumber(contact: String) throws -> [String] { try device.safetyNumber(contact: contact) }
     func unreadCounts() throws -> [UnreadCount] { try device.unreadCounts() }
-    func chatSummaries() throws -> [ChatSummary] { try device.chatSummaries() }
+    /// The real summaries, then the faked accepted requests, as the core
+    /// lists a contact without a message.
+    func chatSummaries() throws -> [ChatSummary] {
+        try device.chatSummaries()
+            + lock.withLock { fakeAccepted }.map { ChatSummary(contact: $0, last: nil, unread: 0, route: nil) }
+    }
     func markRead(contact: String, upTo: Int64) throws { try device.markRead(contact: contact, upTo: upTo) }
     func keyChanges(since: UInt64) throws -> [KeyChange] { try device.keyChanges(since: since) }
     func transparencyLog(limit: UInt32, before: Int64?, securityOnly: Bool) throws -> [LogEntry] {
@@ -710,6 +736,20 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             return Self.offline
         }
         return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
+    }
+    func abandonRestore() throws { try device.abandonRestore() }
+    func backupStatus() throws -> BackupStatus { try device.backupStatus() }
+    /// Seeded, the network is off as for `sync`: nothing leaves.
+    func enableBackup(deadlineMs: UInt64) throws -> BackupStatus {
+        guard seed == nil else { throw BarkingError.Network(detail: "offline") }
+        return try device.enableBackup(deadlineMs: deadlineMs)
+    }
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary {
+        guard seed == nil else { throw BarkingError.Network(detail: "offline") }
+        return try device.eraseBackup(deadlineMs: deadlineMs)
+    }
+    func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
+        try device.restoreContacts(deadlineMs: deadlineMs)
     }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
         seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
@@ -771,7 +811,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         lock.withLock {
             fakeAccepted.append(Contact(fingerprint: fingerprint, alias: alias, displayName: request.displayName,
-                                        verified: false))
+                                        verified: false, inviteLine: .none))
         }
         return fingerprint
     }
@@ -826,6 +866,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let at = UInt64(Date().timeIntervalSince1970) - 2 * 86_400
         return try contacts().map { DeviceChange(contact: $0.fingerprint, at: at) }
     }
+    func protectRoot(key: Data) throws -> RootState { try device.protectRoot(key: key) }
+    func unlockRoot(key: Data) throws -> RootState { try device.unlockRoot(key: key) }
+    func lockRoot() { device.lockRoot() }
+    func rootState() throws -> RootState { try device.rootState() }
+    func rootProtected() throws -> Bool { try device.rootProtected() }
+    func resealRoot(phrase: String, key: Data) throws -> RootState { try device.resealRoot(phrase: phrase, key: key) }
     func noteWake(atSecs: UInt64) throws { try device.noteWake(atSecs: atSecs) }
     func wakeStatus() throws -> WakeStatus { try device.wakeStatus() }
     /// `-BarkingUITestLinkedDevices n`: n other devices follow the real list.

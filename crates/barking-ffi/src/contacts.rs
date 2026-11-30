@@ -83,8 +83,7 @@ pub fn inspect_card_text(text: String) -> Result<CardPreview, BarkingError> {
 #[uniffi::export]
 impl Device {
     /// My card in binary, signed with my display name (QR code).
-    /// Only the device holding the root can sign it (`Internal` otherwise,
-    /// from `CoreError::NotAdmin`).
+    /// Only the device holding the root can sign it (`NotAdmin` otherwise).
     pub fn contact_card_bytes(&self) -> Result<Vec<u8>, BarkingError> {
         guard(|| {
             self.with_core(|core| {

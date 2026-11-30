@@ -1,25 +1,28 @@
 import BarkingKit
 import SwiftUI
 
-// Delivery components (spec Lot M §6.1, §6.2, §7.1). The four states come
-// from the core (`BarkingKit.DeliveryState`); this file only says how they
-// look and how VoiceOver reads them.
+// Delivery components (spec Lot M §6.1, §6.2, §7.1; invitations/rescue
+// §10 for Rescued). The five states come from the core
+// (`BarkingKit.DeliveryState`); this file only says how they look and how
+// VoiceOver reads them.
 
 extension DeliveryState {
     /// The states in the order the legend and lists show them.
-    static let ordered: [DeliveryState] = [.pending, .onNetwork, .received, .notDelivered]
+    static let ordered: [DeliveryState] = [.pending, .onNetwork, .rescued, .received, .notDelivered]
 
     /// Compile-time guard: a new state breaks this switch, and so `ordered`.
     private var exhaustive: Void {
-        switch self { case .pending, .onNetwork, .received, .notDelivered: () }
+        switch self { case .pending, .onNetwork, .rescued, .received, .notDelivered: () }
     }
 
     /// SF symbol name (§6.2). Received is two `checkmark`s composed by
     /// `DoubleCheck`, so it follows size, weight and tint like a symbol.
+    /// Rescued is a life buoy, filled like the not-delivered triangle.
     var symbol: String {
         switch self {
         case .pending: "clock"
         case .onNetwork, .received: "checkmark"
+        case .rescued: "lifepreserver.fill"
         case .notDelivered: "exclamationmark.triangle.fill"
         }
     }
@@ -32,7 +35,7 @@ extension DeliveryState {
         switch self {
         case .pending, .onNetwork: "fgSoft"
         case .received: "accent"
-        case .notDelivered: "warnFg"
+        case .rescued, .notDelivered: "warnFg"
         }
     }
 
@@ -42,16 +45,29 @@ extension DeliveryState {
         switch self {
         case .pending: "Pending"
         case .onNetwork: "On the network"
+        case .rescued: "Rescue sent"
         case .received: "Received"
         case .notDelivered: "Not delivered"
         }
     }
 
-    /// The word in a given language (tests and VoiceOver phrases).
-    func wordString(bundle: Bundle = .main, locale: Locale = .current) -> String {
-        switch self {
+    /// The word, with "Awaiting acceptance" in place of "On the network"
+    /// while the contact has not accepted my invitation (spec §10). Only
+    /// On the network is replaced: Not delivered keeps its word.
+    func word(awaitingAcceptance: Bool) -> LocalizedStringKey {
+        self == .onNetwork && awaitingAcceptance ? "Awaiting acceptance" : word
+    }
+
+    /// The word in a given language (tests and VoiceOver phrases);
+    /// `awaitingAcceptance` as in `word(awaitingAcceptance:)`.
+    func wordString(awaitingAcceptance: Bool = false, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        if self == .onNetwork && awaitingAcceptance {
+            return String(localized: "Awaiting acceptance", bundle: bundle, locale: locale)
+        }
+        return switch self {
         case .pending: String(localized: "Pending", bundle: bundle, locale: locale)
         case .onNetwork: String(localized: "On the network", bundle: bundle, locale: locale)
+        case .rescued: String(localized: "Rescue sent", bundle: bundle, locale: locale)
         case .received: String(localized: "Received", bundle: bundle, locale: locale)
         case .notDelivered: String(localized: "Not delivered", bundle: bundle, locale: locale)
         }
@@ -64,7 +80,10 @@ extension DeliveryState {
 
     /// VoiceOver value (§7.1): "Pending since 14:02", "Received at 14:05, on
     /// 1 of 2 devices". `self` is the state to speak; `delivery` carries the times.
-    func spoken(_ delivery: Delivery, bundle: Bundle = .main, locale: Locale = .current,
+    /// Rescued needs `rescueSentAt` ("Rescue sent on Nov 27 at 14:02. Not
+    /// received yet."); without it, the word alone: a `Delivery` holds no
+    /// rescue time, and the contact packet's deposit is not the rescue's.
+    func spoken(_ delivery: Delivery, rescueSentAt: Date? = nil, bundle: Bundle = .main, locale: Locale = .current,
                 timeZone: TimeZone = .current) -> String {
         func time(_ seconds: UInt64) -> String {
             Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(
@@ -83,6 +102,10 @@ extension DeliveryState {
                               bundle: bundle, locale: locale)
             }
             return String(localized: "Received at \(at)", bundle: bundle, locale: locale)
+        case .rescued:
+            guard let rescueSentAt else { return wordString(bundle: bundle, locale: locale) }
+            let on = MessageSheetModel.dayAndTime(rescueSentAt, bundle: bundle, locale: locale, timeZone: timeZone)
+            return String(localized: "Rescue sent on \(on). Not received yet.", bundle: bundle, locale: locale)
         case .notDelivered:
             guard let expired = delivery.expiredAt else {
                 return String(localized: "Not delivered.", bundle: bundle, locale: locale)
@@ -185,12 +208,25 @@ struct BubbleMeta: View {
     let at: Date
     let alignment: HorizontalAlignment
     let retry: (() -> Void)?
+    /// The contact has not accepted my invitation: On the network reads
+    /// "Awaiting acceptance". Not delivered keeps its word and Retry.
+    let awaitingAcceptance: Bool
+    @Environment(\.locale) private var locale
 
-    init(state: DeliveryState?, at: Date, alignment: HorizontalAlignment, retry: (() -> Void)?) {
+    init(state: DeliveryState?, at: Date, alignment: HorizontalAlignment, retry: (() -> Void)?,
+         awaitingAcceptance: Bool = false) {
         self.state = state
         self.at = at
         self.alignment = alignment
         self.retry = retry
+        self.awaitingAcceptance = awaitingAcceptance
+    }
+
+    /// The word the Large Content Viewer shows: "Awaiting acceptance" for
+    /// On the network while the contact has not accepted my invitation
+    /// (spec §10); nil without a state.
+    func largeContentWord(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        state?.wordString(awaitingAcceptance: awaitingAcceptance, bundle: bundle, locale: locale)
     }
 
     var body: some View {
@@ -201,7 +237,9 @@ struct BubbleMeta: View {
             }
             .accessibilityHidden(true)
             .accessibilityShowsLargeContentViewer {
-                if let state { Label { Text(state.word) } icon: { state.symbolView(size: 24) } }
+                if let state, let word = largeContentWord(bundle: .strings(for: locale), locale: locale) {
+                    Label { Text(verbatim: word) } icon: { state.symbolView(size: 24) }
+                }
             }
             if state == .notDelivered, let retry {
                 TextLink("Retry", tint: .warnFg, action: retry).frame(minWidth: 44)
@@ -211,17 +249,27 @@ struct BubbleMeta: View {
     }
 }
 
-/// The states as compact chips; the current one highlighted
-/// (Tag .accent, or warnBg/warnFg for .notDelivered). "Not delivered" only when current.
+/// The states as compact chips; the current one highlighted (Tag .accent,
+/// or warnBg/warnFg for .rescued and .notDelivered). "Rescue sent" and "Not
+/// delivered" only when current. `awaitingAcceptance` renames On the network
+/// (`DeliveryState.word(awaitingAcceptance:)`).
 struct DeliveryLegend: View {
     let current: DeliveryState
+    let awaitingAcceptance: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(current: DeliveryState) { self.current = current }
+    init(current: DeliveryState, awaitingAcceptance: Bool = false) {
+        self.current = current
+        self.awaitingAcceptance = awaitingAcceptance
+    }
 
-    /// The chips to show: "Not delivered" only when it is the current state.
+    /// The highlighted chip takes the warn colours (never red).
+    static func isWarn(_ state: DeliveryState) -> Bool { state == .rescued || state == .notDelivered }
+
+    /// The chips to show: "Rescue sent" and "Not delivered" only when current.
     static func states(current: DeliveryState) -> [DeliveryState] {
-        [.pending, .onNetwork, .received] + (current == .notDelivered ? [.notDelivered] : [])
+        [.pending, .onNetwork] + (current == .rescued ? [.rescued] : []) + [.received]
+            + (current == .notDelivered ? [.notDelivered] : [])
     }
 
     var body: some View {
@@ -237,16 +285,16 @@ struct DeliveryLegend: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Current state: \(current.wordString())."))
+        .accessibilityLabel(Text("Current state: \(current.wordString(awaitingAcceptance: awaitingAcceptance))."))
     }
 
     private func chip(_ state: DeliveryState) -> some View {
         let on = state == current
-        let warn = on && state == .notDelivered
+        let warn = on && Self.isWarn(state)
         let shape = RoundedRectangle(cornerRadius: Radius.tag)
         return HStack(spacing: Space.s1) {
             DeliveryGlyph(state, relativeTo: .caption2)
-            Text(state.word).font(.bTag).lineLimit(2).multilineTextAlignment(.leading)
+            Text(state.word(awaitingAcceptance: awaitingAcceptance)).font(.bTag).lineLimit(2).multilineTextAlignment(.leading)
         }
         .foregroundStyle(on ? (warn ? Color.warnFg : Color.accent) : Color.fgMuted)
         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -464,6 +512,13 @@ private enum Sample {
         .init(id: "all", glyph: .received, title: Text(verbatim: "Received on all their devices"), at: nil,
               detail: nil, phase: .ahead),
     ]
+    static let rescued: [DeliveryTimeline.Step] = [
+        steps[0], steps[1],
+        .init(id: "rescue", glyph: .rescued, title: Text(verbatim: "Rescue copy dropped off"), at: time + 48 * 3_600,
+              detail: Text(verbatim: "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off."),
+              phase: .done, privacy: true),
+        .init(id: "received", glyph: .received, title: Text(verbatim: "Received"), at: nil, detail: nil, phase: .ahead),
+    ]
     static let stopped: [DeliveryTimeline.Step] = [
         steps[0],
         .init(id: "stop", glyph: .notDelivered, title: Text(verbatim: "Not delivered"), at: nil,
@@ -477,6 +532,7 @@ private enum Sample {
         HStack(spacing: 16) { ForEach(DeliveryState.ordered, id: \.self) { DeliveryGlyph($0) } }
         HStack(spacing: 16) { ForEach(DeliveryState.ordered, id: \.self) { DeliveryGlyph($0, relativeTo: .title) } }
         BubbleMeta(state: .received, at: Sample.time, alignment: .trailing, retry: nil)
+        BubbleMeta(state: .rescued, at: Sample.time, alignment: .trailing, retry: nil)
         BubbleMeta(state: nil, at: Sample.time, alignment: .leading, retry: nil)
         BubbleMeta(state: .notDelivered, at: Sample.time, alignment: .trailing, retry: {})
     }
@@ -485,6 +541,8 @@ private enum Sample {
 #Preview("Delivery legend") {
     PreviewMatrix {
         DeliveryLegend(current: .onNetwork)
+        DeliveryLegend(current: .onNetwork, awaitingAcceptance: true)
+        DeliveryLegend(current: .rescued)
         DeliveryLegend(current: .received)
         DeliveryLegend(current: .notDelivered)
     }
@@ -494,6 +552,7 @@ private enum Sample {
     PreviewMatrix {
         DeliveryTimeline(steps: Sample.steps)
         DeliveryTimeline(steps: Sample.stopped)
+        DeliveryTimeline(steps: Sample.rescued)
     }
 }
 

@@ -19,10 +19,14 @@ struct Banner: View {
     enum Kind { case info, warning, danger }
 
     /// A trailing action (UI review U-23): "Check now ›", 44 pt, with a hint
-    /// that says where it goes.
+    /// that says where it goes. Off (`enabled` false), it is disabled for
+    /// VoiceOver too, keeps its 44 pt target, and says why in words: its
+    /// hint shows in place of the label ("Resend possible in 6 h"), while
+    /// VoiceOver hears the label, dimmed, then the hint.
     struct Action {
         let label: LocalizedStringKey
         let hint: LocalizedStringKey
+        var enabled = true
         let perform: () -> Void
     }
 
@@ -94,14 +98,17 @@ struct Banner: View {
                 // where `accent` is not on every banner.
                 Button(action: action.perform) {
                     HStack(spacing: Space.s1) {
-                        Text(action.label)
-                        Text(verbatim: "›").accessibilityHidden(true)
+                        Text(action.enabled ? action.label : action.hint)
+                        if action.enabled { Text(verbatim: "›").accessibilityHidden(true) }
                     }
                     .font(BarkingFont.mono(.footnote, size: 13, weight: .semibold))
+                    .multilineTextAlignment(.trailing)
                     .frame(minHeight: 44)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .disabled(!action.enabled)
+                .accessibilityLabel(Text(action.label))
                 .accessibilityHint(Text(action.hint))
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
