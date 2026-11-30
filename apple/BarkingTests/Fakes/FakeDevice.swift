@@ -765,6 +765,8 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var rootPhrase = "right phrase"
     /// Thrown by `protectRoot` when set.
     var protectRootError: Error?
+    /// Thrown by `unlockRoot` when set, before the key is checked.
+    var unlockRootError: Error?
     private var _rootCalls: [String] = []
     /// `protect`, `unlock`, `lock`, `reseal`, in order.
     var rootCalls: [String] { lock.withLock { _rootCalls } }
@@ -780,7 +782,8 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func unlockRoot(key: Data) throws -> RootState {
         try lock.withLock {
             _rootCalls.append("unlock")
-            guard key == rootKey else { throw BarkingError.Internal(detail: "crypto") }
+            if let unlockRootError { throw unlockRootError }
+            guard key == rootKey else { throw BarkingError.Internal(detail: "cryptographic error") }
             if root == .locked { root = .unlocked }
             return root
         }

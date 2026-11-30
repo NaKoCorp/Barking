@@ -29,7 +29,9 @@ final class RootController {
     private let guardian: RootGuard
     /// Whether the app is in front and may ask Face ID (not under the
     /// lock cover: its own check comes first, and the root reuses it).
-    var mayPrompt: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
+    /// Inactive counts as in front: an owner check just before (a prompt
+    /// makes the scene inactive) must not refuse the root's unlock.
+    var mayPrompt: @MainActor () -> Bool = { UIApplication.shared.applicationState != .background }
     /// The app lock: never prompt while its cover is up.
     weak var lock: LockController?
     /// An unlock was tried since the app came back: a cancel does not

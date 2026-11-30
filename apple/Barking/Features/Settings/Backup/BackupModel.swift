@@ -117,6 +117,9 @@ final class BackupModel {
         do {
             status = try await core.enableBackup()
             failed = false
+        } catch BarkingError.RootLocked {
+            // Face ID for the identity cancelled: nothing shown, as a refused owner check.
+            failed = false
         } catch {
             failed = true
             await load()
@@ -170,6 +173,8 @@ final class BackupModel {
             failed = false
         } catch BarkingError.Network {
             failed = false
+        } catch BarkingError.RootLocked {
+            failed = false
         } catch {
             failed = true
         }
@@ -208,6 +213,8 @@ final class BackupModel {
             try await core.abandonRestore()
             failed = false
             restoreOutcome = nil
+        } catch BarkingError.RootLocked {
+            failed = false
         } catch {
             failed = true
         }

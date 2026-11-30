@@ -34,6 +34,10 @@ public actor RootGuard {
         case failed
     }
 
+    /// The core's `Crypto` as the FFI words it (`Internal`): the key does
+    /// not open the seed. Any other `Internal` may pass and never offers a reseal.
+    static let wrongKey = "cryptographic error"
+
     private let keys: any RootKeyStoring
     /// The unlock in flight: concurrent callers share it (one prompt).
     private var unlocking: Task<Unlock, Never>?
@@ -92,7 +96,7 @@ public actor RootGuard {
             do {
                 _ = try await core.unlockRoot(key)
                 return .unlocked
-            } catch BarkingError.Internal {
+            } catch BarkingError.Internal(let detail) where detail == Self.wrongKey {
                 // The stored key does not open the seed: as good as gone.
                 return .keyMissing
             } catch {

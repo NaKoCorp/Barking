@@ -255,6 +255,31 @@ final class RootProtectionTests: XCTestCase {
         XCTAssertTrue(missing)
     }
 
+    /// Another `Internal` (not the wrong key) never says the key is gone:
+    /// a good key is not offered for a reseal.
+    func testUnlockOtherInternalErrorIsAFailure() async {
+        let d = FakeDevice()
+        let key = Data(repeating: 1, count: 32)
+        d.rootKey = key
+        d.root = .locked
+        d.unlockRootError = BarkingError.Internal(detail: "something else")
+        let outcome = await RootGuard(keys: FakeRootKeys(stored: key)).unlock(core(d), reason: "r")
+        XCTAssertEqual(outcome, .failed)
+    }
+
+    /// Face ID for the identity cancelled while turning the backup on: no
+    /// failure banner, as with a refused owner check.
+    @MainActor
+    func testBackupCancelledUnlockShowsNothing() async {
+        let d = FakeDevice()
+        d.backupError = BarkingError.RootLocked
+        let model = BackupModel(core: core(d), owner: { true })
+        await model.load()
+        await model.enable()
+        XCTAssertFalse(model.failed)
+        XCTAssertEqual(model.phase, .off)
+    }
+
     /// Two operations find the root locked together: one prompt.
     func testConcurrentUnlocksShareOnePrompt() async {
         let d = FakeDevice()
