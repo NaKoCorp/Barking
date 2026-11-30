@@ -394,8 +394,7 @@ fn restore_verdict_drops_seqs_older_than_the_retention() {
         SLOT_RETENTION_SECS,
         barking_node::store::SLOT_RETENTION_SECS
     );
-    assert!(SEQ_MARGIN_SECS >= 2 * 86_400);
-    assert!(SEQ_MARGIN_SECS >= 65_536);
+    const { assert!(SEQ_MARGIN_SECS >= 2 * 86_400 && SEQ_MARGIN_SECS >= 65_536) };
 }
 
 /// R57, R59, M3: a signed deletion at or above every seq served is an
