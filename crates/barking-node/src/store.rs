@@ -582,7 +582,7 @@ impl NodeStore {
 
     /// Deletes the slot `slot` of `owner` up to `seq`, whose signature `sig`
     /// the caller checked: its parts at or below `seq` go, and a tombstone
-    /// keeps `seq` and `sig` for `SLOT_RETENTION_SECS` from `now`, so that
+    /// keeps `seq` and `sig` for `SLOT_SEQ_MAX_AGE_SECS` from `now`, so that
     /// an older signed write cannot be replayed into it and a reader learns
     /// the slot was erased (`slot_read`). `false` (no tombstone) if `seq`
     /// is older than the stored one or if the slot has no row (complete or
@@ -804,6 +804,10 @@ fn remove_parts(conn: &Connection, slot: &[u8; 32], above: i64, upto: i64) -> Re
 /// whether some may remain.
 fn purge_slots(conn: &Connection, now: u64, limit: usize) -> Result<(usize, bool)> {
     let slot_cut = sql(now.saturating_sub(SLOT_RETENTION_SECS));
+    // A tombstone outlives the oldest seq a write may still carry
+    // (`SLOT_SEQ_MAX_AGE_SECS`): no signed write it covers can be planted
+    // again once it is gone.
+    let tomb_cut = sql(now.saturating_sub(SLOT_SEQ_MAX_AGE_SECS));
     let pending_cut = sql(now.saturating_sub(SLOT_PENDING_SECS));
     let part_budget = slot_parts_per_batch(limit);
     let sql_n = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
@@ -835,11 +839,12 @@ fn purge_slots(conn: &Connection, now: u64, limit: usize) -> Result<(usize, bool
     let expired_slots: Vec<Vec<u8>> = conn
         .prepare_cached(
             "DELETE FROM slots WHERE slot IN (SELECT s.slot FROM slots s \
-             WHERE s.stored_at <= ?1 AND NOT EXISTS (SELECT 1 FROM slot_parts p \
+             WHERE s.stored_at <= CASE WHEN s.parts = 0 THEN ?3 ELSE ?1 END \
+             AND NOT EXISTS (SELECT 1 FROM slot_parts p \
              WHERE p.slot=s.slot AND p.seq<=s.seq) ORDER BY s.stored_at LIMIT ?2) \
              RETURNING slot",
         )?
-        .query_map(params![slot_cut, sql_n(limit)], |r| r.get(0))?
+        .query_map(params![slot_cut, sql_n(limit), tomb_cut], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let slots_done = expired_slots.len();
     more |= slots_done >= limit;
@@ -1155,12 +1160,14 @@ mod tests {
         assert!(!s.delete_slot(&SLOT, &OWNER, 4, &SIG, T0 + 20).unwrap());
         s.purge_expired(T0 + 10 + SLOT_RETENTION_SECS - 1).unwrap();
         assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(5));
-        // A newer deletion moves the tombstone and restarts its 90 days.
+        // A newer deletion moves the tombstone and restarts its life, which
+        // outlasts the oldest seq a write may carry (92 days).
         assert!(s.delete_slot(&SLOT, &OWNER, 6, &SIG, T0 + 30).unwrap());
         assert_eq!(part_rows(&s), 0);
-        s.purge_expired(T0 + 30 + SLOT_RETENTION_SECS - 1).unwrap();
+        s.purge_expired(T0 + 30 + SLOT_SEQ_MAX_AGE_SECS - 1)
+            .unwrap();
         assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(6));
-        s.purge_expired(T0 + 30 + SLOT_RETENTION_SECS).unwrap();
+        s.purge_expired(T0 + 30 + SLOT_SEQ_MAX_AGE_SECS).unwrap();
         assert_eq!(s.slot_seq(&SLOT).unwrap(), None);
         assert_eq!(s.slot_count().unwrap(), 0);
     }
@@ -1289,7 +1296,7 @@ mod tests {
         s.purge_expired(T0 + SLOT_PENDING_SECS).unwrap();
         assert_counters(&s);
         assert_eq!(s.slot_count().unwrap(), 2);
-        s.purge_expired(T0 + SLOT_RETENTION_SECS).unwrap();
+        s.purge_expired(T0 + SLOT_SEQ_MAX_AGE_SECS).unwrap();
         assert_counters(&s);
         assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (0, 0));
     }
