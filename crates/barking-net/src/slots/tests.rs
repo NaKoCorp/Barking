@@ -398,10 +398,10 @@ fn restore_verdict_drops_seqs_older_than_the_retention() {
     assert!(SEQ_MARGIN_SECS >= 65_536);
 }
 
-/// R57, R59: a signed deletion at or above every seq served is an erase:
-/// no backup, even with nodes holding the older backup, but not while a
-/// close node failed. A newer write (turned on again after the erase) is
-/// found.
+/// R57, R59, M3: a signed deletion at or above every seq served is an
+/// erase: no backup, even with nodes holding the older backup, but only
+/// with the 5 closest all answering, 3 of them holding nothing or the
+/// tombstone. A newer write (turned on again after the erase) is found.
 #[test]
 fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
     let candidate = |seq| {
@@ -425,12 +425,34 @@ fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
     // R59: a close node failed: it may hold a newer write the deletion
     // does not cover, so never no backup.
     assert_eq!(judge(vec![Failed, Deleted(9)]), SlotLookup::Unreachable);
-    // A small network where every node read answered: the erase stands.
-    assert_eq!(judge(vec![Deleted(9), Deleted(9)]), SlotLookup::NoBackup);
+    // M3: a small or eclipsed view, every node read answering: a stale or
+    // replayed tombstone there is no erase (this was no backup before).
+    assert_eq!(judge(vec![Deleted(9), Deleted(9)]), SlotLookup::Unreachable);
     assert_eq!(
         judge(vec![Deleted(9), Served(9), NotFound]),
+        SlotLookup::Unreachable
+    );
+    assert_eq!(
+        judge(vec![Deleted(9), Served(9), NotFound, NotFound, NotFound]),
         SlotLookup::NoBackup
     );
+    // M3: every close node answered, but only 2 of them hold nothing or
+    // the tombstone (3 still serve the older backup): unreachable.
+    assert_eq!(
+        judge(vec![
+            Deleted(9),
+            candidate(5),
+            Deleted(9),
+            candidate(5),
+            candidate(5)
+        ]),
+        SlotLookup::Unreachable
+    );
+    // The tombstones on farther nodes, the 5 closest holding nothing (newer
+    // nodes joined them): the erase stands.
+    let mut moved = vec![NotFound; 5];
+    moved.extend([Deleted(9), Deleted(9), candidate(5)]);
+    assert_eq!(judge(moved), SlotLookup::NoBackup);
     // Written again after the erase: only the newer candidates count,
     // and only as M2 allows (a close node failed: 3 must agree).
     assert_eq!(
@@ -975,6 +997,52 @@ async fn restore_from_a_cold_view_finds_the_written_nodes() {
     );
     let saved = NetState::load(&mut cold, NOW, true).unwrap();
     assert!(saved.view.len() >= RESTORE_NODES);
+}
+
+/// M3: the backup erased at `SEQ + 23`, then written again at `SEQ + 43`;
+/// a restored device whose view holds only 2 nodes, each replaying the old
+/// signed tombstone, reads no erase: unreachable, so the next enable never
+/// overwrites the newer backup. Its full view finds it.
+#[tokio::test]
+async fn restore_with_a_replayed_tombstone_on_a_small_view_is_unreachable() {
+    let net = SlotNet::new();
+    let (_dir, mut full) = core_with_view(&net);
+    let r = responsibles_of(&mut full, &slot());
+    let far: Vec<NodeId> = net
+        .records
+        .keys()
+        .filter(|id| !r.contains(id))
+        .copied()
+        .take(2)
+        .collect();
+    {
+        let mut all = net.held.lock().unwrap();
+        for id in &r {
+            all.insert(*id, Held::whole(SEQ + 43, &[b"newer"]));
+        }
+        for id in &far {
+            all.insert(
+                *id,
+                Held {
+                    deleted: Some((SEQ + 23, deletion(SEQ + 23).sig)),
+                    ..Held::default()
+                },
+            );
+        }
+    }
+    // A view of the 2 replaying nodes only, no lookup reaching the others.
+    let mut small_net = SlotNet::new();
+    small_net.records.retain(|id, _| far.contains(id));
+    *small_net.held.lock().unwrap() = net.held.lock().unwrap().clone();
+    let (_dir2, mut small) = core_with_view(&small_net);
+    assert_eq!(
+        read_slot(&mut small, &small_net, owner(), opts()).await,
+        SlotLookup::Unreachable
+    );
+    assert!(matches!(
+        read_slot(&mut full, &net, owner(), opts()).await,
+        SlotLookup::Found(c) if c.iter().all(|c| c.seq == SEQ + 43)
+    ));
 }
 
 /// M2 against the network: the 4 holders of the newest seq are down, one
