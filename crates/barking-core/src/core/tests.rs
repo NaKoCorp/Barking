@@ -16926,3 +16926,31 @@ fn remove_me_waits_for_the_unlock() {
     a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
     assert_eq!(a.my_devices().len(), 1);
 }
+
+/// The protection key gone (the passcode removed), the phrase seals the
+/// root again to a new key; another phrase is refused.
+#[test]
+fn lost_protection_key_is_replaced_with_the_phrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(6);
+    let path = dir.path().join("db");
+    let (mut a, phrase) = Core::create(&path, &[3; 32], "a", NOW, &mut rng).unwrap();
+    a.protect_root(&PROTECT).unwrap();
+    a.lock_root().unwrap();
+    let wrong = Core::create(&dir.path().join("w"), &[4; 32], "w", NOW, &mut rng)
+        .unwrap()
+        .1;
+    assert_eq!(
+        a.reseal_root(wrong.as_str(), &[5; 32], NOW, &mut rng),
+        Err(CoreError::InvalidPhrase)
+    );
+    a.reseal_root(phrase.as_str(), &[5; 32], NOW, &mut rng)
+        .unwrap();
+    assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
+    a.lock_root().unwrap();
+    assert_eq!(
+        a.unlock_root(&PROTECT, NOW, &mut rng),
+        Err(CoreError::Crypto)
+    );
+    a.unlock_root(&[5; 32], NOW, &mut rng).unwrap();
+}

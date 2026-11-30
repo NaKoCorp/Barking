@@ -991,6 +991,37 @@ impl Core {
         self.reload_own_devices()
     }
 
+    /// Seals the root again from the recovery `phrase`, to the new
+    /// protection key `k`: for a device whose protection key is gone (the
+    /// platform deletes it with the passcode), which still holds the root
+    /// sealed but can no longer open it. The phrase must derive the root of
+    /// my device list (`InvalidPhrase` otherwise). The root is unlocked.
+    pub fn reseal_root(
+        &mut self,
+        phrase: &str,
+        k: &[u8; 32],
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<()> {
+        let root = RootIdentity::from_phrase(phrase)?;
+        if root.public() != self.devices.root {
+            return Err(CoreError::InvalidPhrase);
+        }
+        if !root_lock::holds_seed(&self.store)? {
+            return Err(CoreError::NotAdmin);
+        }
+        let seed = root.to_seed();
+        self.store.transaction(|tx| {
+            tx.put_meta(
+                root_lock::META_ROOT_SEAL_PUB,
+                &root_lock::protection_public(k),
+            )?;
+            root_lock::store_seed(tx, &seed)
+        })?;
+        self.store.checkpoint_truncate()?;
+        self.unlock_root(k, now, rng)
+    }
+
     /// Forgets the unlocked root (the app going to the background): what
     /// needs it waits for the next `unlock_root`. A root held in clear (no
     /// protection key) stays.

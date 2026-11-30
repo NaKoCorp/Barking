@@ -466,6 +466,25 @@ impl Device {
         })
     }
 
+    /// Seals the root again from the recovery `phrase` to the new
+    /// protection `key`, when the old key is gone (the passcode was
+    /// removed, which deletes it): `InvalidPhrase` for another identity's
+    /// phrase. The root is unlocked, the key kept in memory.
+    pub fn reseal_root(&self, phrase: String, key: Vec<u8>) -> Result<RootState, BarkingError> {
+        guard(move || {
+            let k = protection_key(key)?;
+            let mut phrase = Zeroizing::new(phrase);
+            let state = self.with_core(|core| {
+                core.reseal_root(phrase.as_str(), &k, now(), &mut rand::rng())?;
+                Ok(core.root_state()?.into())
+            });
+            phrase.zeroize();
+            let state = state?;
+            *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
+            Ok(state)
+        })
+    }
+
     /// Forgets the protection key (the app going to the background): the
     /// root is locked again at the next opening of the core.
     pub fn lock_root(&self) {
