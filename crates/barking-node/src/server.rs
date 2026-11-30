@@ -2039,7 +2039,8 @@ fn seq_size(held: u64, req: &PutSlot) -> u64 {
 
 /// Stores a checked slot write, in this order: `StaleSeq` if `seq` is not
 /// newer than the stored one. A write to a slot held is an update; any
-/// other a creation, `NotResponsible` outside the slot's window. Then the
+/// other, or one over a tombstone, a creation, `NotResponsible` outside
+/// the slot's window. Then the
 /// size: an update beyond the bucket the slot may hold
 /// (`SlotState::allowed_bucket`) is `SlotTooLarge`, a creation beyond the
 /// smallest bucket goes on as a reservation. Then room, evicting young
@@ -2064,12 +2065,16 @@ fn put_slot(
         return refuse(ErrorReason::StaleSeq);
     }
     let state = s.slot_state(&req.slot)?;
-    let creation = state.is_none();
+    // A write over a tombstone pays as a creation: otherwise a slot created
+    // then deleted would come back a week later established, past every
+    // draw, at the base difficulty and without a token.
+    let creation = state.is_none_or(|st| st.tombstone);
     if creation && !ctx.in_range {
         return refuse(ErrorReason::NotResponsible);
     }
     let held = s.slot_seq_bytes(&req.slot, req.seq, req.part)?;
     let needed = slot::bucket_index(seq_size(held, req));
+    // A tombstone's bucket restarted at its deletion (`delete_slot`).
     let allowed = state.map_or(0, |st| st.allowed_bucket(now));
     let fits = needed <= allowed;
     if !fits && !creation {
@@ -2101,7 +2106,7 @@ fn put_slot(
         return refuse(ErrorReason::RateLimited);
     }
     let epoch = slot::proof_epoch(req.seq);
-    let needs_proof = state.is_none_or(|st| st.proven_epoch < epoch);
+    let needs_proof = creation || state.is_some_and(|st| st.proven_epoch < epoch);
     if needs_proof && ctx.proved != Some(epoch) {
         return Ok(match req.slot_proof {
             Some(_) => SlotStep::Prove(epoch),
@@ -2365,6 +2370,58 @@ mod tests {
             put_slot(&mut s, &ctx, &weak, &content, next).unwrap(),
             SlotStep::Done(Err(ErrorReason::PowTooWeak))
         );
+    }
+
+    /// E1: a write over a tombstone pays as a creation (creation proof of
+    /// work, token, slot proof) and starts the slot anew, young: deleting
+    /// a slot cannot park it out of the draws until it is established.
+    #[test]
+    fn a_write_over_a_tombstone_is_a_creation() {
+        let ctx = context(SlotLimits::default(), 1);
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let slot = [7u8; 32];
+        assert_eq!(
+            put_proved(&mut s, &ctx, &slot_write(slot, NOW, CREATE), NOW),
+            Ok(())
+        );
+        let del = slot::delete_signed_bytes(&slot, NOW);
+        let nonce = slot::solve_pow(&slot, &del, BASE).unwrap();
+        let limits = SlotLimits::default();
+        let content = slot::pow_content(&del);
+        let deletion = (&slot, &[1; 32], NOW, &[2; 64]);
+        assert_eq!(
+            delete_slot(&mut s, &limits, (BASE, &content, nonce), deletion, NOW).unwrap(),
+            Ok(())
+        );
+        assert_eq!(s.slot_count().unwrap(), 0);
+        // A week on, in the same epoch: the base difficulty is not enough.
+        let t = NOW + SLOT_YOUNG_SECS;
+        let cheap = slot_write(slot, NOW + 1, BASE);
+        let weak = !slot_proof_ok(&slot, &cheap.1, cheap.0.pow, CREATE);
+        if weak {
+            assert_eq!(
+                put_proved(&mut s, &ctx, &cheap, t),
+                Err(ErrorReason::PowTooWeak)
+            );
+        }
+        // The group's only token went to the first creation.
+        let w = slot_write(slot, NOW + 1, CREATE);
+        assert_eq!(
+            put_proved(&mut s, &ctx, &w, t),
+            Err(ErrorReason::RateLimited)
+        );
+        // With a token: the slot proof is asked again, though proved.
+        let ctx = context(SlotLimits::default(), 1);
+        assert_eq!(
+            put_slot(&mut s, &ctx, &w.0, &w.1, t).unwrap(),
+            SlotStep::Prove(slot::proof_epoch(NOW + 1))
+        );
+        assert_eq!(put_proved(&mut s, &ctx, &w, t), Ok(()));
+        let st = s.slot_state(&slot).unwrap().unwrap();
+        assert!(st.young(t) && !st.tombstone);
+        assert_eq!((st.created_at, st.bucket), (t, 0));
+        assert_eq!(s.young_slots(t).unwrap(), (1, 1));
+        assert_eq!(s.slot_count().unwrap(), 1);
     }
 
     /// E1, measure 3: a new slot holds the smallest bucket; a creation

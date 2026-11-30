@@ -574,7 +574,8 @@ impl NodeStore {
         let freed = u64::try_from(replaced.saturating_add(older)).unwrap_or(0);
         let len = len as u64;
         let adds = u64::from(state.is_none_or(|st| st.tombstone));
-        let young = state.is_none_or(|st| st.young(now) && !st.tombstone);
+        // A write over a tombstone is a creation: young.
+        let young = state.is_none_or(|st| st.tombstone || st.young(now));
         let mut count = self.slot_count()?.saturating_add(adds);
         let mut bytes = self.slot_bytes()?.saturating_sub(freed).saturating_add(len);
         let (mut young_count, mut young_bytes) = if young {
@@ -646,7 +647,8 @@ impl NodeStore {
     /// Unless `Stale`, `upkeep` applies in the same savepoint, its
     /// evictions first, and a slot not held gains its `slot_meta` row. A
     /// complete seq in a larger bucket than the slot's grows it, from
-    /// `now` (`SlotState::bucket`).
+    /// `now` (`SlotState::bucket`). A seq completed over a tombstone starts
+    /// the slot anew: created at `now`, young, at the smallest bucket.
     #[allow(clippy::too_many_arguments)]
     pub fn put_slot_part(
         &mut self,
@@ -711,6 +713,14 @@ impl NodeStore {
                  VALUES(?1,?2,?3,?4,?5)",
             )?
             .execute(params![&slot[..], &owner[..], sql(seq), parts, sql(now)])?;
+            if over_tombstone {
+                // Written over its tombstone, the slot starts anew: young,
+                // at the smallest bucket.
+                tx.prepare_cached(
+                    "UPDATE slot_meta SET created_at=?2, bucket=0, grown_at=?2 WHERE slot=?1",
+                )?
+                .execute(params![&slot[..], sql(now)])?;
+            }
             let total: i64 = tx
                 .prepare_cached(
                     "SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts WHERE slot=?1 AND seq=?2",
@@ -858,9 +868,12 @@ impl NodeStore {
         )?
         .execute(params![&slot[..], &owner[..], sql(seq), sql(now), &sig[..]])?;
         add_meta(&tx, "slot_bytes", -freed)?;
-        // A complete slot becomes a tombstone: it gives its place back.
+        // A complete slot becomes a tombstone: it gives its place back,
+        // and a write over it grows again from the smallest bucket.
         if !tombstone {
             add_meta(&tx, "slot_count", -1)?;
+            tx.prepare_cached("UPDATE slot_meta SET bucket=0, grown_at=?2 WHERE slot=?1")?
+                .execute(params![&slot[..], sql(now)])?;
         }
         tx.commit()?;
         Ok(true)
@@ -1801,11 +1814,16 @@ mod tests {
         // A tombstone takes no place.
         assert!(s.delete_slot(&SLOT, &OWNER, 1, &SIG, T1).unwrap());
         assert!(fits(&s, &other(3), (1, 0, 1), &caps, later));
-        // A write over it takes one again: two of two.
+        // A write over it takes one again, two of two, and starts the slot
+        // anew: young, it is the one a creation draws.
         assert!(fits(&s, &SLOT, (2, 0, 1), &caps, later));
         assert_eq!(put(&mut s, 2, 0, 1, b"x", later), PutOutcome::Complete);
         assert_eq!(s.slot_count().unwrap(), 2);
-        assert_eq!(room(&s, &other(3), (1, 0, 1), &caps, later), None);
+        assert_eq!(s.slot_state(&SLOT).unwrap().unwrap().created_at, later);
+        assert_eq!(
+            room(&s, &other(3), (1, 0, 1), &caps, later),
+            Some(vec![SLOT])
+        );
     }
 
     /// E1 (d): at both caps, a slot held can still be refreshed, part by

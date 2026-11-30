@@ -2037,9 +2037,9 @@ async fn deleted_slot_refuses_replayed_put() {
         s.get_slot(slot, 0).await.unwrap(),
         barking_proto::SlotRead::Deleted { seq: q, .. } if q == seq(5)
     ));
-    // The owner can write again with a newer seq, at the base difficulty:
-    // the tombstone keeps the slot held.
-    s.put_slot(slot_put(&key, seq(6), 0, 1, vec![1; 3], TEST_BITS))
+    // The owner can write again with a newer seq, as a creation (E1: a
+    // deletion does not take a slot out of the young slots' draws).
+    s.put_slot(slot_put(&key, seq(6), 0, 1, vec![1; 3], CREATE_BITS))
         .await
         .unwrap();
     assert_eq!(
