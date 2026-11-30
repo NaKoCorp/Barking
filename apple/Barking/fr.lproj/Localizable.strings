@@ -853,7 +853,7 @@
 "Turn off and erase from the network" = "Désactiver et effacer du réseau";
 "Erase your backup from the network?" = "Effacer ta sauvegarde du réseau ?";
 "The nodes holding it erase it. Your contacts stay on this phone." = "Les nœuds qui la gardent l’effacent. Tes contacts restent sur ce téléphone.";
-"A node that cannot be reached may keep the encrypted copy up to 92 days." = "Un nœud injoignable peut garder la copie chiffrée jusqu’à 92 jours.";
+"A node that cannot be reached may keep the encrypted copy up to 90 days." = "Un nœud injoignable peut garder la copie chiffrée jusqu’à 90 jours.";
 "Backup is managed from the device that holds your phrase" = "La sauvegarde se gère depuis l’appareil qui détient ta phrase";
 "Go on without your backup" = "Continuer sans ta sauvegarde";
 "Go on without your backup?" = "Continuer sans ta sauvegarde ?";

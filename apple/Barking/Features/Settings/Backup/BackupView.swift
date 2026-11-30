@@ -40,7 +40,7 @@ struct BackupView: View {
             }
         } message: {
             // F6: a node down during the erase keeps its copy until it expires.
-            Text(verbatim: "\(String(localized: "The nodes holding it erase it. Your contacts stay on this phone."))\n\(String(localized: "A node that cannot be reached may keep the encrypted copy up to 92 days."))")
+            Text(verbatim: "\(String(localized: "The nodes holding it erase it. Your contacts stay on this phone."))\n\(String(localized: "A node that cannot be reached may keep the encrypted copy up to 90 days."))")
         }
         .confirmationDialog("Go on without your backup?", isPresented: Binding(
             get: { model.confirmingAbandon }, set: { model.confirmingAbandon = $0 }),
