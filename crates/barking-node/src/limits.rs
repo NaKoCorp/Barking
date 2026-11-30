@@ -84,7 +84,8 @@ pub struct SlotLimits {
 }
 
 impl SlotLimits {
-    /// Proof-of-work difficulty required of a slot deletion:
+    /// Proof-of-work difficulty required of a slot deletion, and the base
+    /// of a creation's (`create_pow_bits`):
     /// `min(MAX_POW_BITS, base + fill)`, where `fill` is the fill surcharge
     /// of deposits (`rules::fill_surcharge`: +1 per doubling beyond an
     /// eighth of a cap) taken on the fuller of the two caps, `count` slots

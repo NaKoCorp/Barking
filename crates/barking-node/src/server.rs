@@ -55,7 +55,8 @@
 //!   signature. The proof at the base difficulty and the signature are
 //!   checked before the database queue, and a `PutSlot` whose `seq` is
 //!   older than `SLOT_SEQ_MAX_AGE_SECS` is `StaleSeq`. In the queue, a
-//!   write to a slot held needs nothing more. Creating a slot needs the
+//!   write to a slot held needs a newer `seq` (`StaleSeq`) and room for
+//!   its growth (`NodeStore::slot_has_room`). Creating a slot needs the
 //!   node within the slot's responsibility window when it runs a hash table
 //!   (`NotResponsible`), room under `ServerConfig::slot_limits`
 //!   (`NodeFull`), a proof at `SlotLimits::create_pow_bits` (the fill

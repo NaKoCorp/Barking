@@ -381,11 +381,15 @@ impl NodeStore {
     }
 
     /// True if writing `len` bytes as part `part` of `seq` of `slot` stays
-    /// within `limits`: the byte total once `seq` replaces the older seqs
-    /// of the slot (a part sent again counts its new size only, the parts
-    /// of older seqs count as freed: a slot held can always be refreshed
-    /// to a size that fits) and, for a slot not held yet, the number of
-    /// slots. Reads the `meta` counters and indexed rows only.
+    /// within `limits`. A slot held may always write a `seq` no larger
+    /// than its older seqs, whatever the total: its refresh cannot be
+    /// blocked by others' pending parts. Beyond that, the byte total once
+    /// `seq` replaces the older seqs (a part sent again counts its new size
+    /// only) must fit and, for a slot not held yet, the number of slots.
+    /// While a refresh is pending, its old and new seqs are both held: the
+    /// disk use may reach about twice `max_slot_bytes_total`, for
+    /// `SLOT_PENDING_SECS` without a new part. Reads the `meta` counters
+    /// and indexed rows only.
     pub fn slot_has_room(
         &self,
         slot: &[u8; 32],
@@ -394,17 +398,25 @@ impl NodeStore {
         len: usize,
         limits: &SlotLimits,
     ) -> Result<bool> {
-        let (replaced, older): (i64, i64) = self
+        let (replaced, older, this_seq): (i64, i64, i64) = self
             .conn
             .prepare_cached(
                 "SELECT COALESCE((SELECT length(data) FROM slot_parts \
                  WHERE slot=?1 AND seq=?2 AND part=?3), 0), \
                  (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts \
-                 WHERE slot=?1 AND seq<?2)",
+                 WHERE slot=?1 AND seq<?2), \
+                 (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts \
+                 WHERE slot=?1 AND seq=?2)",
             )?
             .query_row(params![&slot[..], sql(seq), part], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?;
+        // A seq no larger than the one it replaces always fits, whatever
+        // other slots hold (their pending parts included).
+        let new = i64::try_from(len).unwrap_or(i64::MAX);
+        if older > 0 && this_seq.saturating_sub(replaced).saturating_add(new) <= older {
+            return Ok(true);
+        }
         let freed = u64::try_from(replaced.saturating_add(older)).unwrap_or(0);
         let bytes = self
             .slot_bytes()?
@@ -1400,6 +1412,17 @@ mod tests {
         assert!(!s.slot_has_room(&SLOT, 2, 1, 3, &caps).unwrap());
         assert_eq!(put(&mut s, 2, 1, 2, b"DE", T0), PutOutcome::Complete);
         assert_eq!(s.slot_bytes().unwrap(), 10);
+        // Another holder's refresh left pending (over the cap) cannot block
+        // this one: a seq no larger than the one it replaces always fits.
+        s.put_slot_part(&[1; 32], &OWNER, 2, 0, 2, b"zzz", &SIG, T0)
+            .unwrap();
+        assert_eq!(s.slot_bytes().unwrap(), 13);
+        assert!(s.slot_has_room(&SLOT, 3, 0, 3, &caps).unwrap());
+        put(&mut s, 3, 0, 2, b"abc", T0);
+        assert!(s.slot_has_room(&SLOT, 3, 1, 2, &caps).unwrap());
+        // Growth beyond it still meets the cap.
+        assert!(!s.slot_has_room(&SLOT, 3, 1, 3, &caps).unwrap());
+        assert_eq!(put(&mut s, 3, 1, 2, b"de", T0), PutOutcome::Complete);
     }
 
     #[test]
