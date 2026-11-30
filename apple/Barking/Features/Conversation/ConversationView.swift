@@ -33,9 +33,11 @@ struct ConversationView: View {
     @State private var verifying = false
     /// My code, from the "card too large" notice.
     @State private var showsMyCode = false
-    /// The screen's height under the bar: the banners take half of it at
-    /// most (0 until measured).
+    /// The screen's height under the bar, keyboard or not: the banners take
+    /// half of it at most (0 until measured).
     @State private var contentHeight: CGFloat = 0
+    /// The banners' height at their ideal size (`bannerArea`).
+    @State private var bannersHeight: CGFloat = 0
 
     /// A message to bring into view once the conversation is loaded.
     let focus: Int64?
@@ -103,7 +105,13 @@ struct ConversationView: View {
             }
             ComposerView(model: model) { openGifs() }
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
+        // Measured under the keyboard too: its height must not change the
+        // banners' share.
+        .background {
+            Color.clear
+                .ignoresSafeArea(.keyboard)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
+        }
         .background(Color.surface)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -112,14 +120,32 @@ struct ConversationView: View {
     /// the screen (two or three stacked at accessibility sizes), they
     /// scroll in that half rather than cut their words, and every action
     /// stays within reach (invitations/rescue §11.1, AX5).
+    ///
+    /// The banners' own height is measured (a hidden copy at their ideal
+    /// height) rather than left to `ViewThatFits`: on iOS 26 that one took
+    /// the whole half it was offered, the banner centred in empty space. The
+    /// half is of the screen without the keyboard (`contentHeight`), so a
+    /// keyboard does not resize the banners too: the messages resize once
+    /// and keep their last line in view.
     private var bannerArea: some View {
-        ViewThatFits(in: .vertical) {
-            banners
-            ScrollView { banners.padding(.bottom, 8) }
-                .scrollBounceBehavior(.basedOnSize)
-                .accessibilityIdentifier("conversation.banners")
+        let cap = contentHeight > 0 ? contentHeight / 2 : .infinity
+        return Group {
+            if bannersHeight <= cap {
+                banners
+            } else {
+                ScrollView { banners.padding(.bottom, 8) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: cap)
+                    .accessibilityIdentifier("conversation.banners")
+            }
         }
-        .frame(maxHeight: contentHeight > 0 ? contentHeight / 2 : .infinity)
+        .background(alignment: .top) {
+            banners
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .accessibilityHidden(true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { bannersHeight = $0 }
+        }
     }
 
     /// Key changed or not verified, then the invitation, then a notice.
