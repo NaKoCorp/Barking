@@ -22,7 +22,11 @@
 //! newer one. A deletion counts on a node that took it or holds nothing
 //! (`NotFound`). A restore keeps, per node, the parts `0..parts` of one seq,
 //! each checked against the owner's signature (a node serving anything
-//! else counts as failed, Minor 6). A signed deletion above every seq
+//! else counts as failed, Minor 6); a seq older than the nodes' retention
+//! counts as nothing held (F4). It finds the highest seq served whole only
+//! when all of the `RESPONSIBLES` closest answered or `MIN_FOUND_AGREE`
+//! nodes served it, never a higher one served in part (M2: no rollback to
+//! an older seq one node kept). A signed deletion above every seq
 //! served, with none of the closest nodes failing, means the backup was
 //! erased (rulings R57, R59). Otherwise it finds no
 //! backup only when all of the `RESPONSIBLES` closest answered, at least
@@ -63,6 +67,17 @@ pub const RESTORE_NODES: usize = 10;
 /// closest nodes, all of which answered, with no node serving anything,
 /// to conclude there is no backup.
 pub const MIN_NOT_FOUND: usize = 3;
+/// Nodes that must serve the highest seq whole for a restore to take it
+/// while some of the `RESPONSIBLES` closest did not answer (M2): one node
+/// alone may be keeping an older signed seq.
+pub const MIN_FOUND_AGREE: usize = 3;
+/// How long a node keeps a slot after its last write or its deletion
+/// (`barking_node::store::SLOT_RETENTION_SECS`, pinned by a test).
+pub const SLOT_RETENTION_SECS: u64 = 90 * 86_400;
+/// Margin past `SLOT_RETENTION_SECS` before a seq counts as too old to be
+/// served (F4): seqs are dates, possibly rounded down by the core, and
+/// clocks drift.
+pub const SEQ_MARGIN_SECS: u64 = 2 * 86_400;
 /// Longest wait for a connection to close once its work is over.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
@@ -167,13 +182,16 @@ impl Default for SlotOptions {
 /// What the nodes hold of a slot, for a restore.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SlotLookup {
-    /// Whole slots served, one candidate per node.
+    /// Whole slots served, one candidate per node, all of the highest seq
+    /// served whole; trusted because every one of the `RESPONSIBLES`
+    /// closest answered, or `MIN_FOUND_AGREE` nodes served it (M2).
     Found(Vec<SlotCandidate>),
     /// Every one of the `RESPONSIBLES` closest answered, at least
     /// `MIN_NOT_FOUND` of them hold no such slot, and none served any part
     /// of it; or the owner's deletion is above everything served (erased).
     NoBackup,
-    /// Neither: too few nodes answered.
+    /// Neither: too few nodes answered, or what they served cannot be
+    /// trusted to be the newest (the user retries).
     Unreachable,
 }
 
@@ -297,7 +315,7 @@ where
         answer
     }))
     .await;
-    verdict(answers)
+    verdict(answers, clock(opts.now))
 }
 
 /// Runs `futures` together and returns their outputs in their order: the
@@ -583,29 +601,56 @@ fn node_answer(read: Result<&[SlotPart], &[SlotPart]>) -> NodeAnswer {
     }
 }
 
-/// The restore's verdict from every node's answer, in ranking order.
+/// A node's answer, with a seq older than `oldest` taken as nothing held
+/// (F4): nodes keep a slot `SLOT_RETENTION_SECS` past its last write, and
+/// a backup turned on is written again every `BACKUP_REFRESH_SECS`, so such
+/// a seq is only ever served by a node that kept, or was handed again, a
+/// backup since erased or replaced.
+fn recent(answer: NodeAnswer, oldest: u64) -> NodeAnswer {
+    match answer {
+        NodeAnswer::Candidate(c) if c.seq < oldest => NodeAnswer::NotFound,
+        NodeAnswer::Served(seq) | NodeAnswer::Deleted(seq) if seq < oldest => NodeAnswer::NotFound,
+        other => other,
+    }
+}
+
+/// The restore's verdict from every node's answer, in ranking order, at
+/// `now`.
 ///
-/// A deletion signed by the owner (a tombstone) at or above every seq any
-/// node served is an erase: no backup (ruling R57), even with nodes that
-/// still hold the older backup, as long as none of the `RESPONSIBLES`
-/// closest failed: one that did may hold a newer write the deletion does
-/// not cover, so that is unreachable (ruling R59; fewer nodes read is no
-/// failure). A candidate above it (the backup turned on again since) is
-/// found; a newer seq served only in part is unreachable.
+/// A seq older than `now - SLOT_RETENTION_SECS - SEQ_MARGIN_SECS` counts as
+/// nothing held (`recent`, F4).
 ///
-/// Otherwise nodes do not copy slots to each other, so only the
-/// `RESPONSIBLES` closest ever held it: no backup takes every one of them
-/// answering (none failed, timed out or forged, and at least that many
-/// read), at least `MIN_NOT_FOUND` of them `NotFound`, and no node serving
-/// anything (rulings R32, R56); any node's candidate counts (a writer
-/// whose view ranked a farther node closer); anything else is unreachable.
-fn verdict(answers: Vec<NodeAnswer>) -> SlotLookup {
+/// **Found** (M2). Only the candidates of the highest seq served whole are
+/// kept, and they count only if every one of the `RESPONSIBLES` closest
+/// answered (none failed, timed out or forged, and at least that many
+/// read) or at least `MIN_FOUND_AGREE` nodes served that seq whole: one
+/// node keeping an older signed seq, while the holders of the newer one
+/// are cut off, would otherwise get it restored, and the next write would
+/// overwrite the newer one everywhere. A higher seq served in part only (a
+/// holder cut mid-read) is unreachable too. Anything short of that is
+/// unreachable: the user retries.
+///
+/// **Erased.** A deletion signed by the owner (a tombstone) at or above
+/// every seq any node served is an erase: no backup (ruling R57), even
+/// with nodes that still hold the older backup, as long as none of the
+/// `RESPONSIBLES` closest failed: one that did may hold a newer write the
+/// deletion does not cover, so that is unreachable (ruling R59; fewer nodes
+/// read is no failure). A candidate above it (the backup turned on again
+/// since) is found under the rule above; a newer seq served only in part is
+/// unreachable.
+///
+/// **No backup.** Otherwise nodes do not copy slots to each other, so only
+/// the `RESPONSIBLES` closest ever held it: no backup takes every one of
+/// them answering, at least `MIN_NOT_FOUND` of them `NotFound`, and no
+/// node serving anything (rulings R32, R56); anything else is unreachable.
+fn verdict(answers: Vec<NodeAnswer>, now: u64) -> SlotLookup {
+    let oldest = now.saturating_sub(SLOT_RETENTION_SECS.saturating_add(SEQ_MARGIN_SECS));
     let mut candidates = Vec::new();
     let (mut not_found, mut close_failed, mut served) = (0usize, 0usize, None::<u64>);
     let mut deleted = None::<u64>;
     let close = answers.len().min(RESPONSIBLES);
     for (rank, answer) in answers.into_iter().enumerate() {
-        match answer {
+        match recent(answer, oldest) {
             NodeAnswer::Candidate(c) => candidates.push(c),
             NodeAnswer::Served(seq) => served = served.max(Some(seq)),
             NodeAnswer::Deleted(seq) => deleted = deleted.max(Some(seq)),
@@ -614,10 +659,11 @@ fn verdict(answers: Vec<NodeAnswer>) -> SlotLookup {
             NodeAnswer::NotFound | NodeAnswer::Failed => {}
         }
     }
+    let all_close_answered = close == RESPONSIBLES && close_failed == 0;
     if let Some(erased) = deleted {
         candidates.retain(|c| c.seq > erased);
         return if !candidates.is_empty() {
-            SlotLookup::Found(candidates)
+            found(candidates, served, all_close_answered)
         } else if served.is_some_and(|seq| seq > erased) || close_failed > 0 {
             // A close node that failed may hold a newer write than the
             // deletion (a stale or replayed tombstone, ruling R59).
@@ -626,11 +672,33 @@ fn verdict(answers: Vec<NodeAnswer>) -> SlotLookup {
             SlotLookup::NoBackup
         };
     }
-    let all_close_answered = close == RESPONSIBLES && close_failed == 0;
     if !candidates.is_empty() {
-        SlotLookup::Found(candidates)
+        found(candidates, served, all_close_answered)
     } else if all_close_answered && not_found >= MIN_NOT_FOUND && served.is_none() {
         SlotLookup::NoBackup
+    } else {
+        SlotLookup::Unreachable
+    }
+}
+
+/// `Found` with the candidates of the highest seq among `candidates` (not
+/// empty), if the restore may trust it (M2, see `verdict`): no higher seq
+/// `served` in part, and every close node answered (`all_close_answered`)
+/// or at least `MIN_FOUND_AGREE` nodes served that seq whole. Otherwise
+/// unreachable. Lower seqs are left out: the core would open one should
+/// the highest fail to, which is the rollback this rule prevents.
+fn found(
+    mut candidates: Vec<SlotCandidate>,
+    served: Option<u64>,
+    all_close_answered: bool,
+) -> SlotLookup {
+    let top = candidates.iter().map(|c| c.seq).max().unwrap_or(0);
+    if served.is_some_and(|seq| seq > top) {
+        return SlotLookup::Unreachable;
+    }
+    candidates.retain(|c| c.seq == top);
+    if all_close_answered || candidates.len() >= MIN_FOUND_AGREE {
+        SlotLookup::Found(candidates)
     } else {
         SlotLookup::Unreachable
     }
