@@ -890,13 +890,18 @@ where
         }
         let polled_sessions = self.fetch_stage(&sessions, FetchKind::Sessions).await;
         // Introductions the deadline left no time for are not fetched.
+        // `intro_partial` only for a stage that ran, as before M5.
         let mut polled_intro = intro.is_empty();
         if !intro.is_empty() && !self.over() {
             polled_intro = self.fetch_stage(&intro, FetchKind::Intro).await;
+            self.report.intro_partial = !polled_intro;
         }
-        let polled_rescue = self.rescue_stage(&rescue).await;
+        let mut polled_rescue = rescue.is_empty();
+        if !rescue.is_empty() && !self.over() {
+            polled_rescue = self.rescue_stage(&rescue).await;
+            self.report.intro_partial |= !polled_rescue;
+        }
         polled_intro &= polled_rescue;
-        self.report.intro_partial = !polled_intro;
         self.verdict_stage().await;
         self.report.fetched_all =
             polled_sessions && polled_intro && self.report.receive_errors == 0;

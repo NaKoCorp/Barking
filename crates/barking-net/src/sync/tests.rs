@@ -94,6 +94,8 @@ struct Net {
     max_expiry: Option<u64>,
     /// Fetches from these nodes time out (on any session).
     fail_fetch: HashSet<NodeId>,
+    /// Fetches naming one of these mailboxes time out.
+    fail_fetch_mailboxes: HashSet<MailboxId>,
     /// Connections to these nodes are refused (the node answers).
     refuse_connect: HashSet<NodeId>,
     /// The dialer finds no address for these nodes.
@@ -316,7 +318,11 @@ impl Fetcher for Net {
         if self.dead(session) {
             return Err(DialError::Unreachable);
         }
-        if self.fail_fetch.contains(conn) {
+        if self.fail_fetch.contains(conn)
+            || mailboxes
+                .iter()
+                .any(|m| self.fail_fetch_mailboxes.contains(m))
+        {
             return Err(DialError::Timeout);
         }
         if self.die_after_fetch.contains(conn) {
@@ -5066,6 +5072,36 @@ async fn a_failed_rescue_fetch_leaves_the_intro_partial() {
     let report = sync(&mut core, &net, opts()).await;
     assert!(report.intro_partial);
     assert!(report.polled_all_sessions);
+}
+
+/// M5: a rescue fetch that fails on its own session (a node refusing a
+/// second session from one address, say) leaves the node in the sync: the
+/// session kept with it carries my later requests.
+#[tokio::test(start_paused = true)]
+async fn a_failed_rescue_session_keeps_the_node_in_the_sync() {
+    let (_dir, mut core, mut net, best) = setup_one_responsible();
+    let rescue = rescue_of(&core);
+    // Every fetch naming a rescue mailbox times out; the rescue stage runs
+    // first, the node's session kept from the sessions and deposits.
+    net.fail_fetch_mailboxes = rescue.clone();
+    RESCUE_AT.with(|c| c.set(Some(0)));
+    let report = sync(&mut core, &net, opts()).await;
+    RESCUE_AT.with(|c| c.set(Some(1)));
+    assert!(report.intro_partial);
+    let calls = net.calls();
+    let is_rescue = |mbs: &Vec<MailboxId>| mbs.iter().all(|m| rescue.contains(m));
+    let failed_at = positions_of(
+        &calls,
+        |c| matches!(c, Call::Fetch(n, mbs, _) if *n == best && is_rescue(mbs)),
+    );
+    assert!(!failed_at.is_empty(), "{calls:?}");
+    // My own introductions still go to the best node, after it.
+    assert!(
+        calls[failed_at[0]..]
+            .iter()
+            .any(|c| matches!(c, Call::Fetch(n, mbs, _) if *n == best && !is_rescue(mbs))),
+        "{calls:?}"
+    );
 }
 
 /// M5: a quick sync too fetches my rescue device's mailboxes apart, on

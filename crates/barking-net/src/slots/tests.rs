@@ -1101,6 +1101,32 @@ async fn cover_read_follows_a_write_at_most_daily() {
     assert_eq!(cover_read(&mut core, &net, opts_at(third)).await, None);
 }
 
+/// Writes more frequent than the cover read's delay never keep pushing it
+/// back: a later write puts it off by `COVER_AFTER_WRITE_SECS` at most,
+/// and the read then checks the later seq.
+#[tokio::test]
+async fn frequent_writes_never_starve_the_cover_read() {
+    let net = SlotNet::new();
+    let (_dir, mut core, w) = admin_with_backup(&net);
+    write_slot(&mut core, &net, &w, opts()).await;
+    let planned = load_cover(&core).unwrap();
+    assert_eq!(planned.seq, w.seq);
+    assert!(planned.next >= NOW + COVER_AFTER_WRITE_SECS && planned.next < NOW + COVER_EVERY_SECS);
+    // Each write just before the read is due.
+    let mut due = planned.next;
+    let mut seq = w.seq;
+    for _ in 0..5 {
+        let at = due - 1;
+        seq += 10;
+        cover_after_write(&mut core, seq, at);
+        let next = load_cover(&core).unwrap();
+        assert_eq!(next.seq, seq);
+        assert!(next.next <= at + COVER_AFTER_WRITE_SECS, "{next:?}");
+        due = next.next;
+    }
+    assert!(due <= planned.next + 5 * COVER_AFTER_WRITE_SECS);
+}
+
 /// A cover read finding a seq newer than my last write (another holder of
 /// the root wrote since, or a node serves something else) is a mismatch;
 /// one that finds part of the nodes holding it is verified for those.

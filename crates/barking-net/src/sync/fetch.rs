@@ -396,8 +396,8 @@ where
     /// One fetch of my rescue device's mailboxes `group` from `node` (M5),
     /// on a session of its own: the session kept with `node`, if any, is
     /// set aside, a new one dialled for this fetch, then closed, never
-    /// kept for another request, and the kept one given back (unless the
-    /// node failed). As `fetch_group` otherwise.
+    /// kept for another request, and the kept one given back. As
+    /// `fetch_group` otherwise.
     async fn fetch_group_apart(
         &mut self,
         node: NodeId,
@@ -405,6 +405,7 @@ where
         max_bytes: usize,
         slice_end: Instant,
     ) -> (GroupEnd, usize, bool) {
+        let was_failed = self.failed.contains(&node);
         let kept = self
             .conns
             .remove(&node)
@@ -416,14 +417,17 @@ where
             self.unused.remove(&node);
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.dialer.close(conn)).await;
         }
+        // The kept session is given back even if this one failed: a node
+        // may refuse a second session from one address, or this dial time
+        // out, while the kept one still works (a dead one is dialled again
+        // by its next request). The node is then not left out of the sync.
         if let Some((conn, unused)) = kept {
-            if self.failed.contains(&node) {
-                let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.dialer.close(conn)).await;
-            } else {
-                self.conns.insert(node, conn);
-                if unused {
-                    self.unused.insert(node);
-                }
+            if !was_failed {
+                self.failed.remove(&node);
+            }
+            self.conns.insert(node, conn);
+            if unused {
+                self.unused.insert(node);
             }
         }
         out

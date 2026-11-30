@@ -1,7 +1,8 @@
 //! Durable slots on the nodes (protocol 6): the write, deletion and read of
 //! the contacts backup (spec §8.3 to §8.5), outside the sync's executor.
-//! Writes happen at most hourly and reads after a recovery only, so each
-//! call dials the nodes it needs, all at once, and closes them.
+//! Writes happen at most hourly, and reads after a recovery or, on the
+//! admin, as a daily cover read (`cover_read`), so each call dials the
+//! nodes it needs, all at once, and closes them.
 //!
 //! **Which nodes.** A slot's place among the nodes is `slot_mailbox`: the
 //! first 16 bytes of the slot, read as a mailbox (the bytes its proof of
@@ -423,13 +424,18 @@ fn jitter(span: u64) -> u64 {
 
 /// My write of `seq` is on the nodes at `now`: its cover read is due at a
 /// random date between `COVER_AFTER_WRITE_SECS` and `COVER_EVERY_SECS`
-/// from now, never within `COVER_EVERY_SECS` of the last one.
+/// from now, never within `COVER_EVERY_SECS` of the last one. A cover read
+/// already planned is put off no later than `COVER_AFTER_WRITE_SECS` from
+/// now: frequent writes never keep pushing it back.
 fn cover_after_write(core: &mut Core, seq: u64, now: u64) {
-    let last = load_cover(core).map_or(0, |c| c.last);
+    let prev = load_cover(core);
+    let last = prev.map_or(0, |c| c.last);
     let after = COVER_AFTER_WRITE_SECS + jitter(COVER_EVERY_SECS - COVER_AFTER_WRITE_SECS);
-    let next = now
-        .saturating_add(after)
-        .max(last.saturating_add(COVER_EVERY_SECS));
+    let mut next = now.saturating_add(after);
+    if let Some(p) = prev {
+        next = next.min(p.next.max(now.saturating_add(COVER_AFTER_WRITE_SECS)));
+    }
+    let next = next.max(last.saturating_add(COVER_EVERY_SECS));
     save_cover(core, Some(Cover { seq, last, next }));
 }
 
