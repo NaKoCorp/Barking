@@ -36,6 +36,8 @@ struct ConversationView: View {
     /// The screen's height under the bar, keyboard or not: the banners take
     /// half of it at most (0 until measured).
     @State private var contentHeight: CGFloat = 0
+    /// The width `contentHeight` was measured at.
+    @State private var contentWidth: CGFloat = 0
     /// The banners' height at their ideal size (`bannerArea`).
     @State private var bannersHeight: CGFloat = 0
 
@@ -112,12 +114,16 @@ struct ConversationView: View {
             }
             ComposerView(model: model) { openGifs() }
         }
-        // Measured under the keyboard too: its height must not change the
-        // banners' share.
-        .background {
-            Color.clear
-                .ignoresSafeArea(.keyboard)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
+        // The tallest seen at this width: a keyboard only takes height away,
+        // so it never moves the banners' share; a rotation (a new width)
+        // starts over.
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+            if size.width != contentWidth {
+                contentWidth = size.width
+                contentHeight = size.height
+            } else {
+                contentHeight = max(contentHeight, size.height)
+            }
         }
         .background(Color.surface)
         .navigationBarTitleDisplayMode(.inline)
@@ -221,6 +227,12 @@ struct ConversationView: View {
                 guard new.height < old.height, old.atBottom, scrollTarget == nil,
                       let last = model.items.last?.id else { return }
                 proxy.scrollTo(last, anchor: .bottom)
+                // Again once the keyboard's animation is over: a scroll
+                // asked during it may be dropped.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    guard scrollTarget == nil, model.items.last?.id == last else { return }
+                    proxy.scrollTo(last, anchor: .bottom)
+                }
             }
             // A message I send while reading higher up: brought into
             // view. At the bottom the anchor already shows it, and a
