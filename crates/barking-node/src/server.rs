@@ -53,10 +53,18 @@
 //! - **Slots** (protocol 6): `PutSlot` and `DeleteSlot` carry a proof of
 //!   work over the signed bytes (`slot::check_pow`) and the owner's
 //!   signature. The proof at the base difficulty and the signature are
-//!   checked before the database queue; in it, the proof must also meet the
-//!   fill surcharge of the slots held (`SlotLimits::pow_bits`, like a
-//!   deposit's). `ServerConfig::slot_limits` caps them (`NodeFull`). They are not
-//!   replicated between nodes: the client writes to each responsible node.
+//!   checked before the database queue, and a `PutSlot` whose `seq` is
+//!   older than `SLOT_SEQ_MAX_AGE_SECS` is `StaleSeq`. In the queue, a
+//!   write to a slot held needs a newer `seq` (`StaleSeq`) and room for
+//!   its growth (`NodeStore::slot_has_room`). Creating a slot needs the
+//!   node within the slot's responsibility window when it runs a hash table
+//!   (`NotResponsible`), room under `ServerConfig::slot_limits`
+//!   (`NodeFull`), a proof at `SlotLimits::create_pow_bits` (the fill
+//!   surcharge of a deposit plus `SLOT_CREATE_SURCHARGE`), and a creation
+//!   token of the caller's address group (`SlotCreations`, `RateLimited`).
+//!   A deletion pays the fill surcharge (`SlotLimits::pow_bits`). Slots are
+//!   not replicated between nodes: the client writes to each responsible
+//!   node.
 //! - **Hash table** (`[dht]`, spec §3.3, §4): the identifier of a caller
 //!   presenting a node certificate is read once per connection and passed to
 //!   the table requests (`dht`). Without `[dht]`, they receive `Unsupported`
@@ -91,10 +99,12 @@ use crate::config::DhtConfig;
 use crate::dht::replicate::{self, PassReport};
 use crate::dht::{Dht, maintain};
 use crate::info::{InfoState, info_loop};
-use crate::limits::{ConnectionSlot, GroupDbJob, LimitConfig, Limiter, SlotLimits};
+use crate::limits::{ConnectionSlot, GroupDbJob, LimitConfig, Limiter, SlotCreations, SlotLimits};
 use crate::origin::{HickoryLookup, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
-use crate::store::{MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS, SlotReadRow};
+use crate::store::{
+    MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS, SLOT_SEQ_MAX_AGE_SECS, SlotReadRow,
+};
 use crate::wake::sender::{QuicWakeTransport, WakeSender};
 use crate::wake::{self, WakeConfig};
 use crate::writer::{MAX_BATCH, Writer};
@@ -637,6 +647,8 @@ pub(crate) struct Shared {
     next_reader: AtomicUsize,
     pub(crate) policy: Policy,
     slot_limits: SlotLimits,
+    /// Slot creations left per address group (`SlotLimits::creations_per_day`).
+    slot_creations: Arc<SlotCreations>,
     node_id: NodeId,
     version: u16,
     min_version: u16,
@@ -978,6 +990,7 @@ pub async fn run(
         next_reader: AtomicUsize::new(0),
         policy,
         slot_limits: config.slot_limits,
+        slot_creations: Arc::new(SlotCreations::new(config.slot_limits.creations_per_day)),
         node_id: NodeId::from_public_key(&config.key.verifying_key()),
         version: config.version,
         min_version: config.min_version,
@@ -1749,18 +1762,27 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
                 sig,
                 pow,
             };
-            // Shape, proof at the base difficulty and signature are checked
-            // before taking a slot in the database queue; the fill surcharge
-            // in it.
+            // Age, shape, proof at the base difficulty and signature are
+            // checked before taking a slot in the database queue; whether
+            // it is a creation, and what a creation requires, in it.
             let base = shared.policy.pow_bits;
-            let content = match check_slot_put(&req, base) {
+            let content = match check_slot_put(&req, base, unix_now()) {
                 Ok(c) => c,
                 Err(r) => return Stored::Done(Response::Error(r)),
             };
-            let limits = shared.slot_limits;
+            let ctx = SlotPutContext {
+                base,
+                limits: shared.slot_limits,
+                in_range: shared
+                    .dht
+                    .as_ref()
+                    .is_none_or(|d| d.slot_in_range(&req.slot)),
+                creations: Arc::clone(&shared.slot_creations),
+                ip: state.remote.ip(),
+            };
             match shared
                 .with_store(false, Some(group), move |s, _| {
-                    put_slot(s, &limits, base, &req, &content, unix_now())
+                    put_slot(s, &ctx, &req, &content, unix_now())
                 })
                 .await
             {
@@ -1833,13 +1855,22 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
     }
 }
 
-/// Checks a slot write without the database: `seq` within `MAX_SLOT_SEQ`,
-/// the proof of work at the node's base difficulty over the signed bytes,
-/// then shape and owner signature (`slot::check_put`). Returns the proof's
-/// content, for the check at the full difficulty (`slot_proof_ok`).
-fn check_slot_put(req: &PutSlot, bits: u8) -> core::result::Result<[u8; 32], ErrorReason> {
+/// Checks a slot write without the database: `seq` within `MAX_SLOT_SEQ`
+/// and no older than `SLOT_SEQ_MAX_AGE_SECS` before `now` (`StaleSeq`:
+/// a write kept past its deletion's tombstone cannot come back), the proof
+/// of work at the node's base difficulty over the signed bytes, then shape
+/// and owner signature (`slot::check_put`). Returns the proof's content,
+/// for the check at the full difficulty (`slot_proof_ok`).
+fn check_slot_put(
+    req: &PutSlot,
+    bits: u8,
+    now: u64,
+) -> core::result::Result<[u8; 32], ErrorReason> {
     if req.seq > MAX_SLOT_SEQ {
         return Err(ErrorReason::Malformed);
+    }
+    if req.seq < now.saturating_sub(SLOT_SEQ_MAX_AGE_SECS) {
+        return Err(ErrorReason::StaleSeq);
     }
     let content = slot::pow_content(&slot::put_signed_bytes(
         &req.slot, req.seq, req.part, req.parts, &req.data,
@@ -1871,32 +1902,36 @@ fn check_slot_delete(
     Ok(content)
 }
 
-/// True if `nonce` meets the difficulty slots require now: the base plus
-/// the fill surcharge of the slots held (`SlotLimits::pow_bits`).
-fn slot_proof_ok(
-    s: &NodeStore,
-    limits: &SlotLimits,
-    base: u8,
-    slot_id: &[u8; 32],
-    content: &[u8; 32],
-    nonce: u64,
-) -> Result<bool> {
-    let bits = limits.pow_bits(base, s.slot_count()?, s.slot_bytes()?);
-    Ok(pow::check(
-        content,
-        &slot::pow_mailbox(slot_id),
-        nonce,
-        bits,
-    ))
+/// True if `nonce` meets the difficulty `bits` over the slot's proof.
+fn slot_proof_ok(slot_id: &[u8; 32], content: &[u8; 32], nonce: u64, bits: u8) -> bool {
+    pow::check(content, &slot::pow_mailbox(slot_id), nonce, bits)
 }
 
-/// Stores a checked slot write: `StaleSeq` if `seq` is not newer than the
-/// stored one, `PowTooWeak` below the fill surcharge, `NodeFull` beyond
-/// `limits`.
+/// What a slot write requires beyond the write itself.
+struct SlotPutContext {
+    /// The node's base difficulty.
+    base: u8,
+    limits: SlotLimits,
+    /// The node is within the slot's responsibility window
+    /// (`Dht::slot_in_range`; always without `[dht]`).
+    in_range: bool,
+    /// Creation tokens per address group.
+    creations: Arc<SlotCreations>,
+    /// The caller's address (in memory only, never logged).
+    ip: IpAddr,
+}
+
+/// Stores a checked slot write, in this order: `StaleSeq` if `seq` is not
+/// newer than the stored one. A write to a slot held (a row or a part)
+/// is an update: the base difficulty, room counted on its net growth.
+/// Otherwise it creates the slot: `NotResponsible` outside the slot's
+/// window, `NodeFull` beyond `limits`, `PowTooWeak` below
+/// `SlotLimits::create_pow_bits`, `RateLimited` once the caller's address
+/// group spent its creations, a token being taken only by a creation that
+/// passed every other check.
 fn put_slot(
     s: &mut NodeStore,
-    limits: &SlotLimits,
-    base: u8,
+    ctx: &SlotPutContext,
     req: &PutSlot,
     content: &[u8; 32],
     now: u64,
@@ -1904,11 +1939,24 @@ fn put_slot(
     if s.slot_seq(&req.slot)?.is_some_and(|q| req.seq <= q) {
         return Ok(Err(ErrorReason::StaleSeq));
     }
-    if !slot_proof_ok(s, limits, base, &req.slot, content, req.pow)? {
-        return Ok(Err(ErrorReason::PowTooWeak));
+    let held = s.slot_held(&req.slot)?;
+    if !held && !ctx.in_range {
+        return Ok(Err(ErrorReason::NotResponsible));
     }
+    let limits = &ctx.limits;
     if !s.slot_has_room(&req.slot, req.seq, req.part, req.data.len(), limits)? {
         return Ok(Err(ErrorReason::NodeFull));
+    }
+    let bits = if held {
+        ctx.base
+    } else {
+        limits.create_pow_bits(ctx.base, s.slot_count()?, s.slot_bytes()?)
+    };
+    if !slot_proof_ok(&req.slot, content, req.pow, bits) {
+        return Ok(Err(ErrorReason::PowTooWeak));
+    }
+    if !held && !ctx.creations.try_take(ctx.ip, Instant::now()) {
+        return Ok(Err(ErrorReason::RateLimited));
     }
     let outcome = s.put_slot_part(
         &req.slot, &req.owner, req.seq, req.part, req.parts, &req.data, &req.sig, now,
@@ -1921,7 +1969,9 @@ fn put_slot(
 
 /// Applies a checked slot deletion: `StaleSeq` if `seq` is older than the
 /// stored one, `PowTooWeak` below the fill surcharge (`proof` = base bits,
-/// content, nonce), `NotFound` if nothing is held at or below it.
+/// content, nonce), `NotFound` if the slot has no row, complete or
+/// tombstone (its pending parts at or below `seq` are dropped, and no
+/// tombstone is planted: `NodeStore::delete_slot`).
 fn delete_slot(
     s: &mut NodeStore,
     limits: &SlotLimits,
@@ -1934,7 +1984,8 @@ fn delete_slot(
         return Ok(Err(ErrorReason::StaleSeq));
     }
     let (base, content, nonce) = proof;
-    if !slot_proof_ok(s, limits, base, slot, content, nonce)? {
+    let bits = limits.pow_bits(base, s.slot_count()?, s.slot_bytes()?);
+    if !slot_proof_ok(slot, content, nonce, bits) {
         return Ok(Err(ErrorReason::PowTooWeak));
     }
     Ok(if s.delete_slot(slot, owner, seq, sig, now)? {
@@ -1947,6 +1998,90 @@ fn delete_slot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write of part 0 of 1 of `seq` to `slot`, its proof's content and
+    /// a nonce meeting `bits` (the signature is checked before `put_slot`).
+    fn slot_write(slot: [u8; 32], seq: u64, bits: u8) -> (PutSlot, [u8; 32]) {
+        let signed = slot::put_signed_bytes(&slot, seq, 0, 1, b"x");
+        let req = PutSlot {
+            slot,
+            owner: [1; 32],
+            seq,
+            part: 0,
+            parts: 1,
+            data: b"x".to_vec(),
+            sig: [2; 64],
+            pow: slot::solve_pow(&slot, &signed, bits).unwrap(),
+        };
+        (req, slot::pow_content(&signed))
+    }
+
+    /// E1 (a): with a hash table, a node out of the slot's window refuses
+    /// to create it, but a slot it holds still takes its owner's updates
+    /// and deletion.
+    #[test]
+    fn slot_creation_needs_the_slot_in_range() {
+        let base = 4;
+        let mut ctx = SlotPutContext {
+            base,
+            limits: SlotLimits::default(),
+            in_range: false,
+            creations: Arc::new(SlotCreations::new(8)),
+            ip: "192.0.2.1".parse().unwrap(),
+        };
+        let create = base + crate::limits::SLOT_CREATE_SURCHARGE;
+        let now = 1_900_000_000;
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let (req, content) = slot_write([7; 32], now, create);
+        assert_eq!(
+            put_slot(&mut s, &ctx, &req, &content, now).unwrap(),
+            Err(ErrorReason::NotResponsible)
+        );
+        assert!(!s.slot_held(&[7; 32]).unwrap());
+        // Created while in range; updated at the base once out of it.
+        ctx.in_range = true;
+        assert_eq!(put_slot(&mut s, &ctx, &req, &content, now).unwrap(), Ok(()));
+        ctx.in_range = false;
+        let (req, content) = slot_write([7; 32], now + 1, base);
+        assert_eq!(put_slot(&mut s, &ctx, &req, &content, now).unwrap(), Ok(()));
+        assert_eq!(s.slot_seq(&[7; 32]).unwrap(), Some(now + 1));
+        // Its deletion too: `DeleteSlot` has no range check, so an erase
+        // reaches every node of the last write.
+        let del = slot::pow_content(&slot::delete_signed_bytes(&[7; 32], now + 1));
+        let nonce = slot::solve_pow(
+            &[7; 32],
+            &slot::delete_signed_bytes(&[7; 32], now + 1),
+            base,
+        )
+        .unwrap();
+        assert_eq!(
+            delete_slot(
+                &mut s,
+                &ctx.limits,
+                (base, &del, nonce),
+                (&[7; 32], &[1; 32], now + 1, &[2; 64]),
+                now
+            )
+            .unwrap(),
+            Ok(())
+        );
+        assert!(matches!(
+            s.slot_read(&[7; 32], 0).unwrap(),
+            Some(SlotReadRow::Deleted(q, _)) if q == now + 1
+        ));
+    }
+
+    /// F4: a write whose seq is older than the retention plus its margin is
+    /// stale before anything else is checked.
+    #[test]
+    fn ancient_slot_seq_is_stale() {
+        let now = 1_900_000_000;
+        let (req, _) = slot_write([7; 32], now - SLOT_SEQ_MAX_AGE_SECS - 1, 0);
+        assert_eq!(check_slot_put(&req, 0, now), Err(ErrorReason::StaleSeq));
+        let (req, _) = slot_write([7; 32], now - SLOT_SEQ_MAX_AGE_SECS, 0);
+        // Not stale: the next check (the signature) refuses it.
+        assert_eq!(check_slot_put(&req, 0, now), Err(ErrorReason::Malformed));
+    }
 
     #[test]
     fn wake_loop_retries_busy_quickly_and_backs_off_on_failure() {

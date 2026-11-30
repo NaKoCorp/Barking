@@ -4,7 +4,8 @@
 //! Behind the non-default `test-harness` feature: production builds
 //! (`scripts/repro-build.sh`, `cargo build -p barking-node`) never compile
 //! it. Everything here relaxes the spec for a single shared address: private
-//! addresses allowed, diversity limits lifted, per-address caps raised,
+//! addresses allowed, diversity limits lifted, per-address caps (slot
+//! creations included) raised,
 //! cadences brought down to `TICK`, and the test-only hooks of
 //! `ServerConfig` (`test_swallow_deposits`, `test_response_delay`,
 //! `test_send_rate`, `test_purge_interval`), and a clock offset shared by
@@ -301,6 +302,8 @@ fn launch(
     cfg.dht_tick = Some(TICK);
     cfg.dht_diversity = spec.limits;
     cfg.limits.max_connections_per_ipv4_24 = 1_000;
+    // Every client of the tests creates its slots from 127.0.0.1.
+    cfg.slot_limits.creations_per_day = 1_000_000;
     if spec.shared_ip {
         cfg.limits.max_connections_per_ip = 1_000;
         cfg.limits.requests_per_sec = 10_000;
