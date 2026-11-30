@@ -137,6 +137,8 @@ struct Net {
     /// Round trip times a session to that node measured.
     rtt: HashMap<NodeId, Vec<Duration>>,
     calls: Mutex<Vec<Call>>,
+    /// Every request and closing, by connection number.
+    on_conn: Mutex<Vec<(usize, Call)>>,
 }
 
 /// A session of the test network: the node, and the connection's number.
@@ -154,6 +156,15 @@ impl Net {
 
     fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// Notes `c` as made on the connection numbered `n`.
+    fn log_on(&self, n: usize, c: Call) {
+        self.on_conn.lock().unwrap().push((n, c));
+    }
+
+    fn on_conn(&self) -> Vec<(usize, Call)> {
+        self.on_conn.lock().unwrap().clone()
     }
 
     fn up(&self, id: &NodeId) -> bool {
@@ -239,6 +250,7 @@ impl Connector for Net {
     async fn close(&self, conn: Conn) {
         tokio::time::sleep(self.close_delay).await;
         self.log(Call::Close(conn.id));
+        self.log_on(conn.n, Call::Close(conn.id));
     }
 
     fn remote_addr(&self, conn: &Conn) -> Option<SocketAddr> {
@@ -259,6 +271,7 @@ impl Connector for Net {
         relay: Option<NodeId>,
     ) -> Result<Option<NodeInfoReport>, DialError> {
         self.log(Call::Info(conn.id, relay));
+        self.log_on(conn.n, Call::Info(conn.id, relay));
         Ok(self.info.get(&conn.id).cloned())
     }
 }
@@ -291,6 +304,10 @@ impl Fetcher for Net {
             .collect();
         let conn = &session.id;
         self.log(Call::Fetch(*conn, mailboxes.to_vec(), positioned.clone()));
+        self.log_on(
+            session.n,
+            Call::Fetch(*conn, mailboxes.to_vec(), positioned.clone()),
+        );
         if self.dead(session) {
             return Err(DialError::Unreachable);
         }
@@ -385,6 +402,7 @@ impl Depositor for Net {
                 .filter(|c| matches!(c, Call::Deposit(..)))
                 .count();
             calls.push(Call::Deposit(*conn, content_hash(packet)));
+            self.log_on(session.n, Call::Deposit(*conn, content_hash(packet)));
             n
         };
         if self.dead(session) {
@@ -432,6 +450,7 @@ impl Subscriber for Net {
         pow_left: u64,
     ) -> SubscribeReply {
         self.log(Call::Subscribe(conn.id, sub.mailbox, sub.kind));
+        self.log_on(conn.n, Call::Subscribe(conn.id, sub.mailbox, sub.kind));
         if self.dead(conn) {
             return SubscribeReply {
                 outcome: Err(DialError::Unreachable),
@@ -469,6 +488,7 @@ impl Subscriber for Net {
         pow_left: u64,
     ) -> SubscribeReply {
         self.log(Call::SubscribeOwned(conn.id, sub.mailbox));
+        self.log_on(conn.n, Call::SubscribeOwned(conn.id, sub.mailbox));
         assert!(barking_proto::push::verify_owner(sub, owner), "bad proof");
         if self.dead(conn) {
             return SubscribeReply {
@@ -499,6 +519,7 @@ impl Subscriber for Net {
         _cancel_secret: [u8; 32],
     ) -> Result<(), DialError> {
         self.log(Call::Unsubscribe(conn.id, mailbox));
+        self.log_on(conn.n, Call::Unsubscribe(conn.id, mailbox));
         if self.dead(conn) {
             return Err(DialError::Unreachable);
         }
@@ -562,6 +583,39 @@ fn fetches_of(calls: &[Call], group: &[MailboxId]) -> Vec<(usize, NodeId, Vec<Ma
         .collect()
 }
 
+/// My rescue device's introduction mailboxes watched at `NOW`.
+fn rescue_of(core: &Core) -> HashSet<MailboxId> {
+    core.watched_rescue_mailboxes(NOW)
+        .into_iter()
+        .map(|(m, _)| m)
+        .collect()
+}
+
+/// This device's own introduction mailboxes watched at `NOW` (my rescue
+/// device's left out: fetched in a stage of their own, M5).
+fn own_intro(core: &Core) -> Vec<MailboxId> {
+    let rescue = rescue_of(core);
+    core.watched_mailbox_groups(NOW)
+        .unwrap()
+        .intro
+        .into_iter()
+        .filter(|m| !rescue.contains(m))
+        .collect()
+}
+
+/// The closings at the end of the sync: those of my rescue device's
+/// fetches (each closes its own session at once, M5) left out.
+fn end_closes(calls: &[Call], rescue: &HashSet<MailboxId>) -> Vec<usize> {
+    positions_of(calls, |c| matches!(c, Call::Close(..)))
+        .into_iter()
+        .filter(|&i| {
+            !(i > 0
+                && matches!(&calls[i - 1], Call::Fetch(_, mbs, _)
+                    if mbs.iter().all(|m| rescue.contains(m))))
+        })
+        .collect()
+}
+
 fn positions_of(calls: &[Call], pred: impl Fn(&Call) -> bool) -> Vec<usize> {
     calls
         .iter()
@@ -580,14 +634,18 @@ async fn sync_order_sessions_then_deposits_then_intro_then_maintenance() {
     let calls = net.calls();
 
     let sessions = fetches_of(&calls, &groups.sessions);
-    let intro = fetches_of(&calls, &groups.intro);
+    let intro = fetches_of(&calls, &own_intro(&core));
+    let rescue: Vec<MailboxId> = rescue_of(&core).into_iter().collect();
+    let rescued = fetches_of(&calls, &rescue);
     let deposits = positions_of(&calls, |c| matches!(c, Call::Deposit(..)));
     let finds = positions_of(&calls, |c| matches!(c, Call::Find(..)));
-    assert!(!sessions.is_empty() && !intro.is_empty());
+    assert!(!sessions.is_empty() && !intro.is_empty() && !rescued.is_empty());
     assert!(!deposits.is_empty() && !finds.is_empty());
     assert!(sessions.last().unwrap().0 < deposits[0]);
     assert!(deposits.last().unwrap() < &intro[0].0);
     assert!(intro.last().unwrap().0 < finds[0]);
+    // My rescue device's at a random point, before the maintenance.
+    assert!(rescued.last().unwrap().0 < finds[0]);
 
     // The receipt, one first copy, then two more copies.
     assert_eq!(report.acks_deposited, 1);
@@ -1447,7 +1505,7 @@ async fn listed_messages_resent_on_a_new_card_never_leave() {
         .accept_request(&fa, None, NOW - 100, &mut rng)
         .unwrap();
     let mut net = setup_with(&mut alice);
-    let intro = alice.watched_mailbox_groups(NOW).unwrap().intro;
+    let intro = own_intro(&alice);
     for b in b_new.pending_outbox(NOW - 100).unwrap() {
         let p = Packet::decode(&b).unwrap();
         assert!(intro.contains(&p.mailbox));
@@ -2594,7 +2652,7 @@ async fn push_stage_runs_after_maintenance_and_saves_state() {
     // After the lookups of the maintenance, before the closings.
     let finds = positions_of(&calls, |c| matches!(c, Call::Find(..)));
     let firsts = positions_of(&calls, |c| matches!(c, Call::Subscribe(..)));
-    let closes = positions_of(&calls, |c| matches!(c, Call::Close(..)));
+    let closes = end_closes(&calls, &rescue_of(&core));
     assert!(report.maintenance_done);
     assert!(finds.last().unwrap() < &firsts[0]);
     assert!(firsts.last().unwrap() < &closes[0]);
@@ -4833,4 +4891,139 @@ async fn rescue_mailbox_fallbacks_are_capped_and_rotate() {
         looked = now_looked;
     }
     assert_eq!(looked.len(), rescue.len());
+}
+
+/// A view of 3 nodes, so that each is a responsible of every mailbox, the
+/// first one scored best: every group goes to it first.
+fn setup_one_responsible() -> (TempDir, Core, Net, NodeId) {
+    let (dir, mut core) = subject(NOW);
+    let mut state = NetState::new(true);
+    let mut net = Net::default();
+    for n in 0..3 {
+        let r = record(n, NOW);
+        state.view.insert(r.clone(), NOW);
+        state.view.confirm(&id_of(n), NOW);
+        net.records.insert(id_of(n), r);
+    }
+    state.view.entries.get_mut(&id_of(0)).unwrap().score = Score::new(0.99);
+    state.save(&mut core).unwrap();
+    (dir, core, net, id_of(0))
+}
+
+/// M5: on the sessions of `net`, my rescue device's mailboxes are fetched
+/// in requests naming them alone, each on a session that carried nothing
+/// else (dialled for it, closed after it); the best node also served my
+/// other mailboxes, on sessions of their own. Returns the rescue fetches.
+fn assert_rescue_apart(net: &Net, rescue: &HashSet<MailboxId>, best: NodeId) -> usize {
+    let on_conn = net.on_conn();
+    let mut rescue_conns: HashSet<usize> = HashSet::new();
+    let mut rescue_fetches = 0;
+    let mut other_on_best = false;
+    for (n, c) in &on_conn {
+        if let Call::Fetch(node, mbs, _) = c {
+            let mine = mbs.iter().filter(|m| rescue.contains(m)).count();
+            assert!(mine == 0 || mine == mbs.len(), "mixed request: {c:?}");
+            if mine > 0 {
+                rescue_conns.insert(*n);
+                rescue_fetches += 1;
+            } else if *node == best {
+                other_on_best = true;
+            }
+        }
+    }
+    assert!(rescue_fetches > 0, "{on_conn:?}");
+    assert!(other_on_best, "the best node serves my other mailboxes too");
+    for n in &rescue_conns {
+        let on_it: Vec<&Call> = on_conn
+            .iter()
+            .filter(|(m, _)| m == n)
+            .map(|(_, c)| c)
+            .collect();
+        assert!(
+            on_it.iter().all(|c| match c {
+                Call::Fetch(_, mbs, _) => mbs.iter().all(|m| rescue.contains(m)),
+                Call::Close(_) => true,
+                _ => false,
+            }),
+            "session {n} carried something else: {on_it:?}"
+        );
+        assert!(
+            matches!(on_it.last(), Some(Call::Close(_))),
+            "session {n} closed after its fetch: {on_it:?}"
+        );
+    }
+    rescue_fetches
+}
+
+/// M5: a full sync fetches my rescue device's mailboxes in requests of
+/// their own, on sessions of their own, whether before or after my own
+/// introductions, even with one node best for every mailbox; they still
+/// count for `intro_partial` and keep their positions.
+#[tokio::test(start_paused = true)]
+async fn rescue_mailboxes_are_fetched_apart_on_sessions_of_their_own() {
+    for at in [0, 1] {
+        RESCUE_AT.with(|c| c.set(Some(at)));
+        let (_dir, mut core, mut net, best) = setup_one_responsible();
+        net.position = 7;
+        let rescue = rescue_of(&core);
+        assert!(!rescue.is_empty());
+        let report = sync(&mut core, &net, opts()).await;
+        assert!(!report.intro_partial, "at {at}");
+        assert_rescue_apart(&net, &rescue, best);
+        // Every rescue mailbox fetched, its position kept.
+        let state = load(&mut core);
+        let fetched: HashSet<MailboxId> = net
+            .calls()
+            .iter()
+            .filter_map(|c| match c {
+                Call::Fetch(_, mbs, _) => Some(mbs.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(rescue.iter().all(|m| fetched.contains(m)), "at {at}");
+        let positions = state.resume(&best, &rescue.iter().copied().collect::<Vec<_>>());
+        assert!(rescue.iter().all(|m| positions.seen.get(&m.0) == Some(&7)));
+        // A second sync resumes them: they were not dropped as unwatched.
+        net.calls.lock().unwrap().clear();
+        sync(&mut core, &net, opts()).await;
+        assert!(
+            net.calls()
+                .iter()
+                .any(|c| matches!(c, Call::Fetch(_, mbs, pos)
+                if mbs.iter().all(|m| rescue.contains(m)) && !pos.is_empty())),
+            "at {at}"
+        );
+    }
+    RESCUE_AT.with(|c| c.set(Some(1)));
+}
+
+/// M5: a rescue fetch failing keeps `intro_partial` up, and the session
+/// kept with the node for my other requests survives it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_rescue_fetch_leaves_the_intro_partial() {
+    let (_dir, mut core, mut net, _) = setup_one_responsible();
+    let rescue = rescue_of(&core);
+    for m in &rescue {
+        net.truncate_mailbox.insert(*m, FetchStop::Connection);
+    }
+    let report = sync(&mut core, &net, opts()).await;
+    assert!(report.intro_partial);
+    assert!(report.polled_all_sessions);
+}
+
+/// M5: a quick sync too fetches my rescue device's mailboxes apart, on
+/// sessions of their own, within the introductions' shared budget.
+#[tokio::test(start_paused = true)]
+async fn quick_sync_fetches_rescue_mailboxes_apart() {
+    let (_dir, mut core, net, best) = setup_one_responsible();
+    let today = barking_core::mailbox::day_of(NOW);
+    let rescue: HashSet<MailboxId> = rescue_of(&core)
+        .into_iter()
+        .filter(|m| core.own_intro_mailboxes(&[today - 1, today]).contains(m))
+        .collect();
+    assert_eq!(rescue.len(), 2);
+    let report = quick_sync(&mut core, &net, quick_opts()).await;
+    assert!(!report.intro_partial);
+    assert_rescue_apart(&net, &rescue, best);
 }

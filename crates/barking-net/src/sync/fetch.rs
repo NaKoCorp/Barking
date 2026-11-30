@@ -12,9 +12,9 @@ use tokio::time::Instant;
 use super::FetchStop;
 use super::io::{Depositor, FetchReply, Fetcher, LinkPage};
 use super::{
-    AUDIT_EVERY_SECS, CROSSCHECK_EVERY_SECS, INTRO_FETCH_BYTES, Mode, QUICK_INTRO_BYTES,
-    REREAD_BYTES, REREAD_TIME, Run, SESSION_FETCH_SLICE, UNAUDITED_SYNCS, dead_session,
-    intro_slice, receive_all,
+    AUDIT_EVERY_SECS, CLOSE_TIMEOUT, CROSSCHECK_EVERY_SECS, INTRO_FETCH_BYTES, Mode,
+    QUICK_INTRO_BYTES, REREAD_BYTES, REREAD_TIME, Run, SESSION_FETCH_SLICE, UNAUDITED_SYNCS,
+    dead_session, intro_slice, receive_all,
 };
 use crate::discover::{DialError, Dialer};
 use crate::plan::{detect_losses, found_messages};
@@ -37,6 +37,13 @@ pub(super) enum FetchKind {
     Sessions,
     /// Introduction mailboxes: their own byte budget and slice.
     Intro,
+    /// My rescue device's introduction mailboxes (M5): as `Intro`, sharing
+    /// its byte budget, but each request names them alone, on a session
+    /// dialled for it and closed after it (`fetch_group_apart`). They are
+    /// the same before and after a phrase restore: batched with this
+    /// device's own mailboxes, or sent on a session that carries them, they
+    /// would show a node that the old and the restored device are one.
+    Rescue,
     /// Mailboxes of packets awaiting a verdict (spec §15.5), read only
     /// for it: the introduction budget and slice, every node that accepted
     /// the packet first, then every responsible of the mailbox (the
@@ -105,12 +112,21 @@ where
         let mut all_processed = true;
         // Byte budget of the stage: introductions always have one; in a
         // quick sync every stage draws on `quick_bytes`, introductions on
-        // `QUICK_INTRO_BYTES` at most.
+        // `QUICK_INTRO_BYTES` at most. My own and my rescue device's
+        // introductions, fetched in stages of their own, share theirs.
         let capped = intro || self.mode == Mode::Quick;
+        let shared = matches!(kind, FetchKind::Intro | FetchKind::Rescue);
+        let intro_left = |cap: usize| {
+            if shared {
+                cap.saturating_sub(self.intro_spent)
+            } else {
+                cap
+            }
+        };
         let budget = match (self.mode, intro) {
-            (Mode::Full, true) => INTRO_FETCH_BYTES,
+            (Mode::Full, true) => intro_left(INTRO_FETCH_BYTES),
             (Mode::Full, false) => MAX_FETCH_BYTES,
-            (Mode::Quick, true) => QUICK_INTRO_BYTES.min(self.quick_bytes),
+            (Mode::Quick, true) => intro_left(QUICK_INTRO_BYTES).min(self.quick_bytes),
             (Mode::Quick, false) => self.quick_bytes,
         };
         let mut bytes_left = budget;
@@ -171,9 +187,13 @@ where
                     break 'rounds;
                 }
                 let max_bytes = if capped { bytes_left } else { MAX_FETCH_BYTES };
-                let (end, bytes, processed) = self
-                    .fetch_group(node, &group, kind, max_bytes, slice_end)
-                    .await;
+                let (end, bytes, processed) = if kind == FetchKind::Rescue {
+                    self.fetch_group_apart(node, &group, max_bytes, slice_end)
+                        .await
+                } else {
+                    self.fetch_group(node, &group, kind, max_bytes, slice_end)
+                        .await
+                };
                 bytes_left = bytes_left.saturating_sub(bytes);
                 all_processed &= processed;
                 match end {
@@ -234,10 +254,12 @@ where
                 }
             }
         }
+        let spent = budget.saturating_sub(bytes_left);
         if self.mode == Mode::Quick {
-            self.quick_bytes = self
-                .quick_bytes
-                .saturating_sub(budget.saturating_sub(bytes_left));
+            self.quick_bytes = self.quick_bytes.saturating_sub(spent);
+        }
+        if shared {
+            self.intro_spent = self.intro_spent.saturating_add(spent);
         }
         if !intro && self.mode == Mode::Full {
             self.crosschecks(&ranked, &served, slice_end).await;
@@ -369,6 +391,42 @@ where
         if page.confirmed {
             self.page_confirmed.insert(node);
         }
+    }
+
+    /// One fetch of my rescue device's mailboxes `group` from `node` (M5),
+    /// on a session of its own: the session kept with `node`, if any, is
+    /// set aside, a new one dialled for this fetch, then closed, never
+    /// kept for another request, and the kept one given back (unless the
+    /// node failed). As `fetch_group` otherwise.
+    async fn fetch_group_apart(
+        &mut self,
+        node: NodeId,
+        group: &[MailboxId],
+        max_bytes: usize,
+        slice_end: Instant,
+    ) -> (GroupEnd, usize, bool) {
+        let kept = self
+            .conns
+            .remove(&node)
+            .map(|c| (c, self.unused.remove(&node)));
+        let out = self
+            .fetch_group(node, group, FetchKind::Rescue, max_bytes, slice_end)
+            .await;
+        if let Some(conn) = self.conns.remove(&node) {
+            self.unused.remove(&node);
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.dialer.close(conn)).await;
+        }
+        if let Some((conn, unused)) = kept {
+            if self.failed.contains(&node) {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.dialer.close(conn)).await;
+            } else {
+                self.conns.insert(node, conn);
+                if unused {
+                    self.unused.insert(node);
+                }
+            }
+        }
+        out
     }
 
     /// One fetch of `group` from `node`. Returns how it ended, the bytes
