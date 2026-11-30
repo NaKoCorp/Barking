@@ -14,13 +14,18 @@
 //! - Per authenticated node identifier (`PeerLimiter`, spec §5.2): bucket
 //!   of 50 requests/s and 1 MiB/s, burst ×5, full at the start, and a share
 //!   of the database queue. Adds to that of the address group.
+//! - Per address group (/32 or /64), slot creations (`SlotCreations`):
+//!   `SlotLimits::creations_per_day`, full at the start. A group is kept
+//!   there, under a hash of its key salted per process, until its bucket
+//!   is full again (a day at most).
 //!
 //! Addresses live only in these tables, for the duration of the connections
-//! (and of the bucket's return to its starting level, a few seconds); they
-//! are neither written, nor logged, nor displayable (the keys do not
-//! implement `Debug`).
+//! (and of the bucket's return to its starting level, a few seconds; a day
+//! at most, hashed, after a slot creation); they are neither written, nor
+//! logged, nor displayable (the keys do not implement `Debug`).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -57,31 +62,54 @@ impl Default for LimitConfig {
     }
 }
 
+/// Bits a slot creation (a write to a slot not held yet) pays on top of
+/// `SlotLimits::pow_bits`: filling the caps with new slots costs far more
+/// than refreshing a slot held.
+pub const SLOT_CREATE_SURCHARGE: u8 = 6;
+
 /// Caps on the durable slots a node holds (protocol 6). A write beyond
 /// them is refused with `NodeFull`. Pending parts and deletion tombstones
-/// count toward them.
+/// count toward them. `max_slots` limits creations only, and a write to a
+/// slot held counts the bytes of the older seqs it replaces as freed
+/// (`NodeStore::slot_has_room`): a slot held can always be refreshed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotLimits {
     /// Most slots held, complete, pending or deleted.
     pub max_slots: u64,
     /// Most bytes of slot data held, pending parts included.
     pub max_slot_bytes_total: u64,
+    /// Slot creations allowed per address group (IPv4 /32, IPv6 /64) and
+    /// per day, as a burst (`SlotCreations`); beyond, `RateLimited`.
+    pub creations_per_day: u32,
 }
 
 impl SlotLimits {
-    /// Proof-of-work difficulty required of a slot write or deletion:
+    /// Proof-of-work difficulty required of a slot deletion:
     /// `min(MAX_POW_BITS, base + fill)`, where `fill` is the fill surcharge
     /// of deposits (`rules::fill_surcharge`: +1 per doubling beyond an
     /// eighth of a cap) taken on the fuller of the two caps, `count` slots
-    /// and `bytes` bytes held.
+    /// and `bytes` bytes held. A write to a slot held pays `base` only.
     pub fn pow_bits(&self, base: u8, count: u64, bytes: u64) -> u8 {
         let fill = crate::rules::fill_surcharge(count, self.max_slots).max(
             crate::rules::fill_surcharge(bytes, self.max_slot_bytes_total),
         );
-        let bits = u32::from(base).saturating_add(fill);
-        let max = barking_proto::pow::MAX_POW_BITS;
-        u8::try_from(bits.min(u32::from(max))).unwrap_or(max)
+        capped_bits(u32::from(base).saturating_add(fill))
     }
+
+    /// Proof-of-work difficulty required of a slot creation:
+    /// `min(MAX_POW_BITS, pow_bits + SLOT_CREATE_SURCHARGE)`.
+    pub fn create_pow_bits(&self, base: u8, count: u64, bytes: u64) -> u8 {
+        capped_bits(
+            u32::from(self.pow_bits(base, count, bytes))
+                .saturating_add(u32::from(SLOT_CREATE_SURCHARGE)),
+        )
+    }
+}
+
+/// `bits`, at most `MAX_POW_BITS`.
+fn capped_bits(bits: u32) -> u8 {
+    let max = barking_proto::pow::MAX_POW_BITS;
+    u8::try_from(bits.min(u32::from(max))).unwrap_or(max)
 }
 
 impl Default for SlotLimits {
@@ -89,7 +117,59 @@ impl Default for SlotLimits {
         SlotLimits {
             max_slots: 10_000,
             max_slot_bytes_total: 2 << 30,
+            creations_per_day: 8,
         }
+    }
+}
+
+/// Tracked groups beyond which the full creation buckets are forgotten.
+const CREATIONS_SWEEP_AT: usize = 1024;
+
+/// Slot creations per address group (IPv4 /32, IPv6 /64): a bucket of
+/// `SlotLimits::creations_per_day` tokens, full at the start, refilled
+/// over a day. Groups are keyed by a hash salted per process and forgotten
+/// once their bucket is full again. Only a creation the node accepts takes
+/// a token, so each tracked group cost a creation's proof of work.
+pub struct SlotCreations {
+    per_day: u32,
+    salt: RandomState,
+    buckets: Mutex<HashMap<u64, TokenBucket>>,
+}
+
+impl SlotCreations {
+    pub fn new(per_day: u32) -> SlotCreations {
+        SlotCreations {
+            per_day,
+            salt: RandomState::new(),
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Takes a creation token from the group of `ip`; false if it has none
+    /// left.
+    pub fn try_take(&self, ip: IpAddr, now: Instant) -> bool {
+        let cap = f64::from(self.per_day);
+        let key = self.salt.hash_one(keys(ip).0);
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        if buckets.len() >= CREATIONS_SWEEP_AT {
+            buckets.retain(|_, b| b.level(now) < cap);
+        }
+        let bucket = buckets
+            .entry(key)
+            .or_insert_with(|| TokenBucket::new(cap / 86_400.0, cap, cap, now));
+        if !bucket.available(1.0, now) {
+            return false;
+        }
+        bucket.charge(1.0, now);
+        true
+    }
+
+    /// Groups tracked.
+    pub fn tracked(&self) -> usize {
+        self.buckets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 }
 
@@ -652,6 +732,7 @@ mod tests {
         let caps = SlotLimits {
             max_slots: 80,
             max_slot_bytes_total: 800,
+            creations_per_day: 1,
         };
         // Up to an eighth of either cap: the base difficulty.
         assert_eq!(caps.pow_bits(10, 10, 100), 10);
@@ -662,6 +743,64 @@ mod tests {
         assert_eq!(caps.pow_bits(10, 80, 800), 13);
         // Never beyond the maximum a client accepts to solve.
         assert_eq!(caps.pow_bits(23, 80, 800), barking_proto::pow::MAX_POW_BITS);
+    }
+
+    #[test]
+    fn slot_creation_pays_six_more_bits() {
+        let caps = SlotLimits {
+            max_slots: 80,
+            max_slot_bytes_total: 800,
+            creations_per_day: 1,
+        };
+        assert_eq!(caps.create_pow_bits(10, 0, 0), 16);
+        // On top of the fill surcharge.
+        assert_eq!(caps.create_pow_bits(10, 80, 800), 19);
+        // Never beyond the maximum a client accepts to solve.
+        assert_eq!(
+            caps.create_pow_bits(20, 0, 0),
+            barking_proto::pow::MAX_POW_BITS
+        );
+    }
+
+    #[test]
+    fn slot_creations_are_limited_per_group() {
+        let c = SlotCreations::new(3);
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            assert!(c.try_take(ip("10.0.0.1"), t0));
+        }
+        assert!(!c.try_take(ip("10.0.0.1"), t0));
+        // IPv4 mapped in IPv6 is the same group as the IPv4.
+        assert!(!c.try_take(ip("::ffff:10.0.0.1"), t0));
+        // Another /32 has its own bucket; an IPv6 /64 is one group.
+        assert!(c.try_take(ip("10.0.0.2"), t0));
+        assert!(c.try_take(ip("2001:db8::1"), t0));
+        assert!(c.try_take(ip("2001:db8::2"), t0));
+        assert!(c.try_take(ip("2001:db8::3"), t0));
+        assert!(!c.try_take(ip("2001:db8::4"), t0));
+        assert!(c.try_take(ip("2001:db8:0:1::1"), t0));
+        // One token back after a third of a day.
+        let later = t0 + Duration::from_secs(86_400 / 3 + 1);
+        assert!(c.try_take(ip("10.0.0.1"), later));
+        assert!(!c.try_take(ip("10.0.0.1"), later));
+        // No creation at all at a zero rate.
+        assert!(!SlotCreations::new(0).try_take(ip("10.0.0.9"), t0));
+    }
+
+    #[test]
+    fn full_creation_buckets_are_forgotten() {
+        let c = SlotCreations::new(2);
+        let t0 = Instant::now();
+        for n in 0..CREATIONS_SWEEP_AT {
+            let a = u32::try_from(n).unwrap();
+            let addr = IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000 + a));
+            assert!(c.try_take(addr, t0));
+        }
+        assert_eq!(c.tracked(), CREATIONS_SWEEP_AT);
+        // A day later every bucket is full again: swept by the next take.
+        let day = t0 + Duration::from_secs(86_400);
+        assert!(c.try_take(ip("10.200.0.1"), day));
+        assert_eq!(c.tracked(), 1);
     }
 
     fn cfg() -> LimitConfig {

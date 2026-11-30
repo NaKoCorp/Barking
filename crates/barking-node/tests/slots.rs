@@ -21,13 +21,18 @@ async fn node_purge_loop_drops_expired_slots() {
     let owner = key.verifying_key().to_bytes();
     let id = slot::slot_of(&owner);
     let data = vec![3u8; 16];
+    // A Unix time, as clients write: nodes refuse a seq far in the past.
+    let seq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let sig = key
-        .sign(&slot::put_signed_bytes(&id, 1, 0, 1, &data))
+        .sign(&slot::put_signed_bytes(&id, seq, 0, 1, &data))
         .to_bytes();
     s.put_slot_proved(PutSlot {
         slot: id,
         owner,
-        seq: 1,
+        seq,
         part: 0,
         parts: 1,
         data,

@@ -35,6 +35,11 @@ pub const SLOT_RETENTION_SECS: u64 = 90 * 86_400;
 pub const SLOT_PENDING_SECS: u64 = 3_600;
 /// Largest slot `seq` a node stores (an SQLite integer); larger is `Malformed`.
 pub const MAX_SLOT_SEQ: u64 = i64::MAX as u64;
+/// Oldest slot write a node takes, as the age of its `seq` (a Unix time,
+/// possibly rounded down by the client): `SLOT_RETENTION_SECS` plus two
+/// days. An older one is `StaleSeq`, so that signed parts kept by anyone
+/// cannot bring a backup back once the tombstones of its deletion expired.
+pub const SLOT_SEQ_MAX_AGE_SECS: u64 = SLOT_RETENTION_SECS + 2 * 86_400;
 /// Rows deleted per table and per purge batch: one batch holds the writer
 /// briefly, deposits run between two batches.
 pub const PURGE_BATCH: usize = 2_000;
@@ -369,10 +374,18 @@ impl NodeStore {
         stored_slot_seq(&self.conn, slot)
     }
 
+    /// True if `slot` has a row (complete or tombstone) or a part: a write
+    /// to it is an update, not a creation.
+    pub fn slot_held(&self, slot: &[u8; 32]) -> Result<bool> {
+        slot_held(&self.conn, slot)
+    }
+
     /// True if writing `len` bytes as part `part` of `seq` of `slot` stays
-    /// within `limits`: the byte total (a part sent again counts its new
-    /// size only) and, for a slot not held yet, the number of slots. Reads
-    /// the `meta` counters and indexed rows only.
+    /// within `limits`: the byte total once `seq` replaces the older seqs
+    /// of the slot (a part sent again counts its new size only, the parts
+    /// of older seqs count as freed: a slot held can always be refreshed
+    /// to a size that fits) and, for a slot not held yet, the number of
+    /// slots. Reads the `meta` counters and indexed rows only.
     pub fn slot_has_room(
         &self,
         slot: &[u8; 32],
@@ -381,16 +394,21 @@ impl NodeStore {
         len: usize,
         limits: &SlotLimits,
     ) -> Result<bool> {
-        let replaced: i64 = self
+        let (replaced, older): (i64, i64) = self
             .conn
             .prepare_cached(
                 "SELECT COALESCE((SELECT length(data) FROM slot_parts \
-                 WHERE slot=?1 AND seq=?2 AND part=?3), 0)",
+                 WHERE slot=?1 AND seq=?2 AND part=?3), 0), \
+                 (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts \
+                 WHERE slot=?1 AND seq<?2)",
             )?
-            .query_row(params![&slot[..], sql(seq), part], |r| r.get(0))?;
+            .query_row(params![&slot[..], sql(seq), part], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let freed = u64::try_from(replaced.saturating_add(older)).unwrap_or(0);
         let bytes = self
             .slot_bytes()?
-            .saturating_sub(u64::try_from(replaced).unwrap_or(0))
+            .saturating_sub(freed)
             .saturating_add(len as u64);
         if bytes > limits.max_slot_bytes_total {
             return Ok(false);
@@ -554,10 +572,13 @@ impl NodeStore {
     /// the caller checked: its parts at or below `seq` go, and a tombstone
     /// keeps `seq` and `sig` for `SLOT_RETENTION_SECS` from `now`, so that
     /// an older signed write cannot be replayed into it and a reader learns
-    /// the slot was erased (`slot_read`). `false` (nothing changed) if `seq`
-    /// is older than the stored one or if nothing is held at or below it.
-    /// A deletion at the tombstone's own `seq` (a replay) is accepted
-    /// without extending the tombstone.
+    /// the slot was erased (`slot_read`). `false` (no tombstone) if `seq`
+    /// is older than the stored one or if the slot has no row (complete or
+    /// tombstone): pending parts at or below `seq` are then dropped, but no
+    /// tombstone is planted, so that an old part and an old deletion
+    /// replayed to a node that never held the slot cannot make it read as
+    /// erased. A deletion at the tombstone's own `seq` (a replay) is
+    /// accepted without extending the tombstone.
     pub fn delete_slot(
         &mut self,
         slot: &[u8; 32],
@@ -577,10 +598,15 @@ impl NodeStore {
         if tombstone && stored == Some(seq) {
             return Ok(true);
         }
-        let parts: bool = tx
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM slot_parts WHERE slot=?1 AND seq<=?2)")?
-            .query_row(params![&slot[..], sql(seq)], |r| r.get(0))?;
-        if stored.is_none() && !parts {
+        if stored.is_none() {
+            // Pending parts only, or nothing: no tombstone.
+            let was_held = slot_held(&tx, slot)?;
+            let freed = remove_parts(&tx, slot, -1, sql(seq))?;
+            add_meta(&tx, "slot_bytes", -freed)?;
+            if was_held && !slot_held(&tx, slot)? {
+                add_meta(&tx, "slot_count", -1)?;
+            }
+            tx.commit()?;
             return Ok(false);
         }
         let freed = remove_parts(&tx, slot, -1, sql(seq))?;
@@ -590,7 +616,7 @@ impl NodeStore {
         )?
         .execute(params![&slot[..], &owner[..], sql(seq), sql(now), &sig[..]])?;
         add_meta(&tx, "slot_bytes", -freed)?;
-        // The slot was held already: it had a row or a part.
+        // The slot was held already: it had a row.
         tx.commit()?;
         Ok(true)
     }
@@ -1156,6 +1182,7 @@ mod tests {
     #[test]
     fn delete_at_the_largest_seq_removes_its_parts() {
         let mut s = NodeStore::open_in_memory().unwrap();
+        put(&mut s, 1, 0, 1, b"c", T0);
         put(&mut s, MAX_SLOT_SEQ, 0, 2, b"p", T0);
         assert!(
             s.delete_slot(&SLOT, &OWNER, MAX_SLOT_SEQ, &SIG, T0)
@@ -1163,6 +1190,32 @@ mod tests {
         );
         assert_eq!(part_rows(&s), 0);
         assert_eq!(s.slot_bytes().unwrap(), 0);
+    }
+
+    /// M3: a node that never held a complete seq of the slot plants no
+    /// tombstone, so that an old part and an old deletion replayed to it
+    /// cannot make the slot read as erased.
+    #[test]
+    fn delete_of_pending_parts_plants_no_tombstone() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        put(&mut s, 3, 0, 2, b"old", T0);
+        assert_eq!(s.slot_count().unwrap(), 1);
+        assert!(!s.delete_slot(&SLOT, &OWNER, 4, &SIG, T0).unwrap());
+        // The pending parts at or below the deletion are gone, nothing
+        // else is recorded, and the counters follow.
+        assert_eq!(part_rows(&s), 0);
+        assert_eq!(s.slot_seq(&SLOT).unwrap(), None);
+        assert_eq!(s.slot_read(&SLOT, 0).unwrap(), None);
+        assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (0, 0));
+        // A newer pending seq survives an older deletion, still counted.
+        put(&mut s, 9, 0, 2, b"new", T0);
+        assert!(!s.delete_slot(&SLOT, &OWNER, 5, &SIG, T0).unwrap());
+        assert_eq!(part_rows(&s), 1);
+        assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (1, 3));
+        assert_counters(&s);
+        // The owner's write still completes afterwards.
+        assert_eq!(put(&mut s, 9, 1, 2, b"!", T0), PutOutcome::Complete);
+        assert_eq!(s.slot_seq(&SLOT).unwrap(), Some(9));
     }
 
     /// The counters, recomputed from the tables.
@@ -1209,20 +1262,21 @@ mod tests {
         assert_eq!(s.slot_count().unwrap(), 3);
         // Stale puts change nothing.
         step(&mut s, &a, 3, 0, 1, b"zz");
-        // Delete to a tombstone, delete of a pending-only slot, refused delete.
+        // Delete to a tombstone, delete of a pending-only slot (its parts
+        // go, without a tombstone), refused delete.
         assert!(s.delete_slot(&a, &OWNER, 3, &SIG, T0).unwrap());
         assert_counters(&s);
-        assert!(s.delete_slot(&c, &OWNER, 5, &SIG, T0).unwrap());
+        assert!(!s.delete_slot(&c, &OWNER, 5, &SIG, T0).unwrap());
         assert_counters(&s);
         assert!(!s.delete_slot(&[13; 32], &OWNER, 1, &SIG, T0).unwrap());
         assert_counters(&s);
-        assert_eq!(s.slot_count().unwrap(), 3);
+        assert_eq!(s.slot_count().unwrap(), 2);
         // A pending-only slot purged after an hour, then everything after 90 days.
         step(&mut s, &[14; 32], 1, 0, 2, b"zz");
-        assert_eq!(s.slot_count().unwrap(), 4);
+        assert_eq!(s.slot_count().unwrap(), 3);
         s.purge_expired(T0 + SLOT_PENDING_SECS).unwrap();
         assert_counters(&s);
-        assert_eq!(s.slot_count().unwrap(), 3);
+        assert_eq!(s.slot_count().unwrap(), 2);
         s.purge_expired(T0 + SLOT_RETENTION_SECS).unwrap();
         assert_counters(&s);
         assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (0, 0));
@@ -1299,6 +1353,7 @@ mod tests {
         let caps = SlotLimits {
             max_slots: 2,
             max_slot_bytes_total: 10,
+            creations_per_day: 1,
         };
         let other = |n: u8| [n; 32];
         assert!(s.slot_has_room(&SLOT, 1, 0, 6, &caps).unwrap());
@@ -1310,14 +1365,41 @@ mod tests {
         s.put_slot_part(&other(1), &OWNER, 1, 0, 2, b"ab", &SIG, T0)
             .unwrap();
         assert!(!s.slot_has_room(&other(2), 1, 0, 1, &caps).unwrap());
-        // A slot already held may still grow within the byte cap.
-        assert!(s.slot_has_room(&SLOT, 2, 0, 2, &caps).unwrap());
-        assert!(!s.slot_has_room(&SLOT, 2, 0, 3, &caps).unwrap());
+        // A newer seq of a slot held counts the seq it replaces as freed:
+        // 8 bytes held, 6 of them replaced, so 8 fit and 9 do not.
+        assert!(s.slot_has_room(&SLOT, 2, 0, 8, &caps).unwrap());
+        assert!(!s.slot_has_room(&SLOT, 2, 0, 9, &caps).unwrap());
         // Resending a part counts its new size only.
         assert!(s.slot_has_room(&other(1), 1, 0, 4, &caps).unwrap());
         // A tombstone counts as a slot.
         assert!(s.delete_slot(&SLOT, &OWNER, 1, &SIG, T0).unwrap());
         assert!(!s.slot_has_room(&other(3), 1, 0, 1, &caps).unwrap());
+    }
+
+    /// E1 (d): at both caps, a slot held can still be refreshed, part by
+    /// part, while a new slot cannot be created.
+    #[test]
+    fn held_slot_refreshes_at_the_caps() {
+        use crate::limits::SlotLimits;
+        let mut s = NodeStore::open_in_memory().unwrap();
+        let caps = SlotLimits {
+            max_slots: 2,
+            max_slot_bytes_total: 10,
+            creations_per_day: 1,
+        };
+        put(&mut s, 1, 0, 2, b"abc", T0);
+        put(&mut s, 1, 1, 2, b"de", T0);
+        s.put_slot_part(&[1; 32], &OWNER, 1, 0, 1, b"vwxyz", &SIG, T0)
+            .unwrap();
+        assert_eq!((s.slot_count().unwrap(), s.slot_bytes().unwrap()), (2, 10));
+        assert!(!s.slot_has_room(&[2; 32], 1, 0, 1, &caps).unwrap());
+        // The next seq of the same size, part by part.
+        assert!(s.slot_has_room(&SLOT, 2, 0, 3, &caps).unwrap());
+        put(&mut s, 2, 0, 2, b"ABC", T0);
+        assert!(s.slot_has_room(&SLOT, 2, 1, 2, &caps).unwrap());
+        assert!(!s.slot_has_room(&SLOT, 2, 1, 3, &caps).unwrap());
+        assert_eq!(put(&mut s, 2, 1, 2, b"DE", T0), PutOutcome::Complete);
+        assert_eq!(s.slot_bytes().unwrap(), 10);
     }
 
     #[test]
