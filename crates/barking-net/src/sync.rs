@@ -18,7 +18,14 @@
 //!    may be lost while the node stores the packet), and each accepted
 //!    deposit is recorded at once (`Core::record_deposit`).
 //! 4. **Introduction fetch**, within `INTRO_FETCH_BYTES` and
-//!    `INTRO_FETCH_SLICE`; a partial one blocks nothing. Then a second
+//!    `INTRO_FETCH_SLICE`; a partial one blocks nothing. My rescue device's
+//!    introduction mailboxes (on the device that holds the root) are
+//!    fetched apart (M5), at random before or after my own, sharing their
+//!    byte budget: never in a request with another mailbox, each on a
+//!    session dialled for it and closed after it (`FetchKind::Rescue`).
+//!    They are the same before and after a phrase restore, so a node
+//!    seeing them beside this device's own mailboxes, or on a session that
+//!    carries them, would link the old and the restored device. Then a second
 //!    deposit pass for receipts only (no proof of work), so that the
 //!    receipts of first contacts leave in the same sync. Then the mailboxes
 //!    of my deposited packets past their expiry, in a stage of their own,
@@ -56,6 +63,12 @@
 //!    on and the node holds one of this device's subscriptions (any other
 //!    node is asked about itself). Neither scores nor the log are touched.
 //! 8. `mark_polled` only if every session mailbox was fetched in full.
+//! 9. **Cover read** of my contacts backup's slot (`slots::cover_read`),
+//!    once the state is saved, when due (at most daily, on the device that
+//!    holds the root with the backup on), a node having answered and
+//!    `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
+//!    read of the slot is then no longer a signal. Its own dials, as a
+//!    restore's.
 //!
 //! **Latency.** The round trip times each session measured
 //! (`Connector::rtt_samples`) are recorded once per session at the end of
@@ -125,8 +138,8 @@
 //! my own session mailboxes of yesterday and today (`Core::own_mailboxes`)
 //! with the mailboxes where a message I sent awaits its ack
 //! (`Core::awaited_ack_mailboxes`, so that a receipt wake-up finds the ack)
-//! then my introduction mailboxes of those days, are fetched from their
-//! best responsible, the next one only when the best failed, refused or
+//! then my introduction mailboxes of those days (my rescue device's apart,
+//! as in a full sync), are fetched from their best responsible, the next one only when the best failed, refused or
 //! rate-limited (a truncated fetch is kept as it is), resumed from the
 //! positions of the network state; then the mailboxes of my deposited
 //! packets past their expiry, so that an expiry wake-up finds a late
@@ -167,6 +180,7 @@ use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
 };
 use crate::score::ScoreEvent;
+use crate::slots::{self, COVER_READ_MIN_TIME, COVER_READ_TIME, SlotOptions, Slotter};
 use crate::state::{CachedInfo, NetState};
 use crate::{BOOTSTRAP_VIEW, CandidateBudget};
 
@@ -449,7 +463,7 @@ pub struct SyncReport {
 /// Synchronizes with the network (see the module documentation).
 pub async fn sync<D>(core: &mut Core, dialer: &D, opts: SyncOptions) -> SyncReport
 where
-    D: Dialer + Depositor + Fetcher + Subscriber + Sync,
+    D: Dialer + Depositor + Fetcher + Subscriber + Slotter + Sync,
 {
     let now = clock(opts.now);
     let deadline = Instant::now() + opts.deadline;
@@ -465,7 +479,19 @@ where
     let mut run = Run::new(core, dialer, state, now, deadline, opts.pow_budget);
     run.report.state_reset = state_reset;
     run.run(&opts).await;
-    run.finish().await
+    let report = run.finish().await;
+    // Once the sync's state is saved: the slot call keeps its own.
+    let left = deadline.saturating_duration_since(Instant::now());
+    if report.network_up && left >= COVER_READ_MIN_TIME {
+        let slot_opts = SlotOptions {
+            deadline: left.min(COVER_READ_TIME),
+            allow_private: opts.allow_private,
+            builtin: opts.builtin.clone(),
+            now: opts.now,
+        };
+        let _ = slots::cover_read(core, dialer, slot_opts).await;
+    }
+    report
 }
 
 /// Quick sync for the notification extension (see the module
@@ -495,6 +521,26 @@ where
     run.finish().await
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where a full sync fetches my rescue device's mailboxes (see
+    /// `rescue_position`) in this thread's tests: `None`, at random; by
+    /// default after my own introductions, so that the order of every
+    /// other call stays the same from one run to the next.
+    pub(crate) static RESCUE_AT: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(Some(1)) };
+}
+
+/// Where a full sync fetches my rescue device's introduction mailboxes
+/// (M5), at random: 0 before my own introductions, 1 after them.
+fn rescue_position() -> u64 {
+    #[cfg(test)]
+    if let Some(at) = RESCUE_AT.with(std::cell::Cell::get) {
+        return at;
+    }
+    rand_core::Rng::next_u64(&mut rand::rng()) % 2
+}
+
 /// `now`, or the system clock.
 fn clock(now: Option<u64>) -> u64 {
     now.unwrap_or_else(|| {
@@ -516,6 +562,7 @@ impl<'a, D: Connector> Run<'a, D> {
         Run {
             mode: Mode::Full,
             quick_bytes: QUICK_FETCH_BYTES,
+            intro_spent: 0,
             core,
             dialer,
             state,
@@ -571,6 +618,9 @@ struct Run<'a, D: Connector> {
     mode: Mode,
     /// Quick sync: bytes left to fetch (`QUICK_FETCH_BYTES` at first).
     quick_bytes: usize,
+    /// Bytes the introduction and rescue stages fetched so far: they share
+    /// one budget (`INTRO_FETCH_BYTES`, `QUICK_INTRO_BYTES`).
+    intro_spent: usize,
     core: &'a mut Core,
     dialer: &'a D,
     state: NetState,
@@ -825,24 +875,33 @@ where
         };
         self.load_verdicts();
         // Introductions apart, with their own small budget, after the
-        // sessions: a flood there cannot take the sessions' bytes.
+        // sessions: a flood there cannot take the sessions' bytes. My rescue
+        // device's in a stage of their own, on sessions of their own (M5).
         let intro_set: HashSet<MailboxId> =
             self.core.own_intro_mailboxes(&days).into_iter().collect();
-        let (mut intro, mut sessions): (Vec<MailboxId>, Vec<MailboxId>) = own
+        let (intro, mut sessions): (Vec<MailboxId>, Vec<MailboxId>) = own
             .into_iter()
             .map(|(m, _)| m)
             .partition(|m| intro_set.contains(m));
-        for list in [&mut sessions, &mut intro] {
+        let (mut intro, mut rescue) = self.split_rescue(intro);
+        for list in [&mut sessions, &mut intro, &mut rescue] {
             list.sort_unstable_by_key(|m| m.0);
             list.dedup();
         }
         let polled_sessions = self.fetch_stage(&sessions, FetchKind::Sessions).await;
         // Introductions the deadline left no time for are not fetched.
+        // `intro_partial` only for a stage that ran, as before M5.
         let mut polled_intro = intro.is_empty();
         if !intro.is_empty() && !self.over() {
             polled_intro = self.fetch_stage(&intro, FetchKind::Intro).await;
             self.report.intro_partial = !polled_intro;
         }
+        let mut polled_rescue = rescue.is_empty();
+        if !rescue.is_empty() && !self.over() {
+            polled_rescue = self.rescue_stage(&rescue).await;
+            self.report.intro_partial |= !polled_rescue;
+        }
+        polled_intro &= polled_rescue;
         self.verdict_stage().await;
         self.report.fetched_all =
             polled_sessions && polled_intro && self.report.receive_errors == 0;
@@ -850,6 +909,33 @@ where
         if !self.over() {
             self.deposit_stage(true).await;
         }
+    }
+
+    /// `intro` split into my own introduction mailboxes and my rescue
+    /// device's (`Core::watched_rescue_mailboxes`, on the device that holds
+    /// the root; none elsewhere), in their order.
+    fn split_rescue(&self, intro: Vec<MailboxId>) -> (Vec<MailboxId>, Vec<MailboxId>) {
+        let rescue: HashSet<MailboxId> = self
+            .core
+            .watched_rescue_mailboxes(self.now)
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
+        intro.into_iter().partition(|m| !rescue.contains(m))
+    }
+
+    /// Fetches my rescue device's introduction mailboxes `rescue` in a
+    /// stage of their own (M5, `FetchKind::Rescue`): never in a request
+    /// with another mailbox, each on a session dialled for it. True if
+    /// every one was fetched in full (none: true); the deadline over: false.
+    async fn rescue_stage(&mut self, rescue: &[MailboxId]) -> bool {
+        if rescue.is_empty() {
+            return true;
+        }
+        if self.over() {
+            return false;
+        }
+        self.fetch_stage(rescue, FetchKind::Rescue).await
     }
 
     /// Reads the packets awaiting a verdict at the start of the sync
@@ -1675,6 +1761,11 @@ where
         let watched: HashSet<MailboxId> = sessions.iter().chain(&intro).copied().collect();
         self.state.retain_positions(&watched);
         self.load_verdicts();
+        // My rescue device's introductions apart, at a random point of the
+        // introductions (M5): before or after my own, after the sessions and
+        // the deposits they must never delay, before the receipts.
+        let (own_intro, rescue) = self.split_rescue(intro.clone());
+        let rescue_first = !rescue.is_empty() && rescue_position() == 0;
 
         let polled_sessions = self.fetch_stage(&sessions, FetchKind::Sessions).await;
         self.report.polled_all_sessions = polled_sessions;
@@ -1693,9 +1784,19 @@ where
         }
         self.deposit_stage(false).await;
 
+        let mut polled_rescue = true;
+        if rescue_first {
+            polled_rescue = self.rescue_stage(&rescue).await;
+        }
+        let mut polled_intro = true;
+        if !own_intro.is_empty() {
+            polled_intro = self.fetch_stage(&own_intro, FetchKind::Intro).await;
+        }
+        if !rescue_first {
+            polled_rescue = self.rescue_stage(&rescue).await;
+        }
         if !intro.is_empty() {
-            let polled_intro = self.fetch_stage(&intro, FetchKind::Intro).await;
-            self.report.intro_partial = !polled_intro;
+            self.report.intro_partial = !(polled_intro && polled_rescue);
             // Receipts of what the introductions brought.
             if !self.over() {
                 self.deposit_stage(true).await;

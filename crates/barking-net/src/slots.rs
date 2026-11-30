@@ -1,7 +1,8 @@
 //! Durable slots on the nodes (protocol 6): the write, deletion and read of
 //! the contacts backup (spec §8.3 to §8.5), outside the sync's executor.
-//! Writes happen at most hourly and reads after a recovery only, so each
-//! call dials the nodes it needs, all at once, and closes them.
+//! Writes happen at most hourly, and reads after a recovery or, on the
+//! admin, as a daily cover read (`cover_read`), so each call dials the
+//! nodes it needs, all at once, and closes them.
 //!
 //! **Which nodes.** A slot's place among the nodes is `slot_mailbox`: the
 //! first 16 bytes of the slot, read as a mailbox (the bytes its proof of
@@ -22,9 +23,14 @@
 //! newer one. A deletion counts on a node that took it or holds nothing
 //! (`NotFound`). A restore keeps, per node, the parts `0..parts` of one seq,
 //! each checked against the owner's signature (a node serving anything
-//! else counts as failed, Minor 6). A signed deletion above every seq
-//! served, with none of the closest nodes failing, means the backup was
-//! erased (rulings R57, R59). Otherwise it finds no
+//! else counts as failed, Minor 6); a seq older than the nodes' retention
+//! counts as nothing held (F4). It finds the highest seq served whole only
+//! when all of the `RESPONSIBLES` closest answered or `MIN_FOUND_AGREE`
+//! nodes served it, never a higher one served in part (M2: no rollback to
+//! an older seq one node kept). A signed deletion above every seq
+//! served, with all of the `RESPONSIBLES` closest answering, none failing,
+//! and `MIN_NOT_FOUND` of them holding nothing or the tombstone, means the
+//! backup was erased (rulings R57, R59, M3). Otherwise it finds no
 //! backup only when all of the `RESPONSIBLES` closest answered, at least
 //! `MIN_NOT_FOUND` of them `NotFound` (the farther ones never held it:
 //! nodes do not copy slots, ruling R32), and none of the nodes read served
@@ -63,8 +69,35 @@ pub const RESTORE_NODES: usize = 10;
 /// closest nodes, all of which answered, with no node serving anything,
 /// to conclude there is no backup.
 pub const MIN_NOT_FOUND: usize = 3;
+/// Nodes that must serve the highest seq whole for a restore to take it
+/// while some of the `RESPONSIBLES` closest did not answer (M2): one node
+/// alone may be keeping an older signed seq.
+pub const MIN_FOUND_AGREE: usize = 3;
+/// How long a node keeps a slot after its last write or its deletion
+/// (`barking_node::store::SLOT_RETENTION_SECS`, pinned by a test).
+pub const SLOT_RETENTION_SECS: u64 = 90 * 86_400;
+/// Margin past `SLOT_RETENTION_SECS` before a seq counts as too old to be
+/// served (F4): seqs are dates, possibly rounded down by the core, and
+/// clocks drift.
+pub const SEQ_MARGIN_SECS: u64 = 2 * 86_400;
 /// Longest wait for a connection to close once its work is over.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// Key of the cover reads' state (`cover_read`) in the core's database,
+/// beside the network state: the seq of my last write (0: unknown), the
+/// date of the last cover read and the date the next one is due, each a
+/// `u64`, little endian.
+pub const COVER_READ_KEY: &str = "net_slot_cover";
+/// Least time between two cover reads.
+pub const COVER_EVERY_SECS: u64 = 86_400;
+/// Random delay added to `COVER_EVERY_SECS` after a cover read.
+pub const COVER_JITTER_SECS: u64 = 6 * 3_600;
+/// Least delay between a write and its cover read: never on the heels of
+/// the write, whose own read back is on the writing session.
+pub const COVER_AFTER_WRITE_SECS: u64 = 3_600;
+/// Longest cover read within a sync.
+pub const COVER_READ_TIME: Duration = Duration::from_secs(20);
+/// Least time a sync must have left for a cover read.
+pub const COVER_READ_MIN_TIME: Duration = Duration::from_secs(10);
 
 /// Where a slot sits among the nodes: the first 16 bytes of the slot, as
 /// a mailbox (`barking_proto::slot::pow_mailbox`). Pinned by a test: any
@@ -167,13 +200,18 @@ impl Default for SlotOptions {
 /// What the nodes hold of a slot, for a restore.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SlotLookup {
-    /// Whole slots served, one candidate per node.
+    /// Whole slots served, one candidate per node, all of the highest seq
+    /// served whole; trusted because every one of the `RESPONSIBLES`
+    /// closest answered, or `MIN_FOUND_AGREE` nodes served it (M2).
     Found(Vec<SlotCandidate>),
     /// Every one of the `RESPONSIBLES` closest answered, at least
     /// `MIN_NOT_FOUND` of them hold no such slot, and none served any part
-    /// of it; or the owner's deletion is above everything served (erased).
+    /// of it; or the owner's deletion is above everything served (erased),
+    /// with every one of them answering and `MIN_NOT_FOUND` of them
+    /// holding nothing or that deletion (M3).
     NoBackup,
-    /// Neither: too few nodes answered.
+    /// Neither: too few nodes answered, or what they served cannot be
+    /// trusted to be the newest (the user retries).
     Unreachable,
 }
 
@@ -210,12 +248,16 @@ where
         ok
     }))
     .await;
-    nodes
+    let held: Vec<String> = nodes
         .iter()
         .zip(done)
         .filter(|(_, ok)| *ok)
         .map(|((id, _), _)| short_id(id))
-        .collect()
+        .collect();
+    if !held.is_empty() {
+        cover_after_write(core, write.seq, clock(opts.now));
+    }
+    held
 }
 
 /// Sends the deletion `del` to the slot's responsibles; returns the short
@@ -240,6 +282,8 @@ where
         deadline,
     )
     .await;
+    // Erased: nothing left to cover-read.
+    save_cover(core, None);
     let done = join_all(nodes.iter().map(|(id, addrs)| async move {
         let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
             return false;
@@ -272,11 +316,27 @@ pub async fn read_slot<D>(
 where
     D: Dialer + Slotter + Sync,
 {
+    let answers = read_answers(core, dialer, owner, &opts).await;
+    verdict(answers, clock(opts.now))
+}
+
+/// Every node's answer to a read of the slot of `owner`, in ranking order
+/// (`read_slot`; `cover_read` reads the same way, so that the two look
+/// alike to the nodes).
+async fn read_answers<D>(
+    core: &mut Core,
+    dialer: &D,
+    owner: [u8; 32],
+    opts: &SlotOptions,
+) -> Vec<NodeAnswer>
+where
+    D: Dialer + Slotter + Sync,
+{
     let slot = slot_of(&owner);
     let deadline = Instant::now() + opts.deadline;
-    let nodes = targets(core, dialer, &slot, RESTORE_NODES, true, &opts, deadline).await;
+    let nodes = targets(core, dialer, &slot, RESTORE_NODES, true, opts, deadline).await;
     // In ranking order: the verdict reads the first `RESPONSIBLES` apart.
-    let answers = join_all(nodes.iter().map(|(id, addrs)| async move {
+    join_all(nodes.iter().map(|(id, addrs)| async move {
         let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
             return NodeAnswer::Failed;
         };
@@ -296,8 +356,170 @@ where
         close(dialer, conn).await;
         answer
     }))
-    .await;
-    verdict(answers)
+    .await
+}
+
+/// What a cover read found (`cover_read`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoverCheck {
+    /// This many nodes served my last write whole, and none a newer seq.
+    Verified(usize),
+    /// No node served my last write whole, or one served a newer seq: the
+    /// nodes may have lost or rolled back the backup. Logged.
+    Mismatch,
+    /// No node answered.
+    Unreachable,
+    /// The seq of my last write is not known here (written before this
+    /// check existed): nothing to compare.
+    Unchecked,
+}
+
+/// The cover reads' state (`COVER_READ_KEY`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cover {
+    /// Seq of my last write; 0: unknown.
+    seq: u64,
+    /// Date of the last cover read; 0: none.
+    last: u64,
+    /// Date the next one is due.
+    next: u64,
+}
+
+/// The cover reads' state, if any (an unreadable one counts as none).
+fn load_cover(core: &Core) -> Option<Cover> {
+    let bytes = core.transport_state(COVER_READ_KEY).ok().flatten()?;
+    let word = |i: usize| -> Option<u64> {
+        let b: [u8; 8] = bytes.get(i * 8..i * 8 + 8)?.try_into().ok()?;
+        Some(u64::from_le_bytes(b))
+    };
+    Some(Cover {
+        seq: word(0)?,
+        last: word(1)?,
+        next: word(2)?,
+    })
+}
+
+/// Saves the cover reads' state; `None` clears it.
+fn save_cover(core: &mut Core, cover: Option<Cover>) {
+    let bytes: Vec<u8> = cover
+        .map(|c| {
+            [c.seq, c.last, c.next]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Err(e) = core.set_transport_state(COVER_READ_KEY, &bytes) {
+        tracing::warn!("cover read state not saved: {e}");
+    }
+}
+
+/// A random delay below `span` seconds.
+fn jitter(span: u64) -> u64 {
+    if span == 0 {
+        return 0;
+    }
+    rand_core::Rng::next_u64(&mut rand::rng()) % span
+}
+
+/// My write of `seq` is on the nodes at `now`: its cover read is due at a
+/// random date between `COVER_AFTER_WRITE_SECS` and `COVER_EVERY_SECS`
+/// from now, never within `COVER_EVERY_SECS` of the last one. A cover read
+/// already planned is put off no later than `COVER_AFTER_WRITE_SECS` from
+/// now: frequent writes never keep pushing it back.
+fn cover_after_write(core: &mut Core, seq: u64, now: u64) {
+    let prev = load_cover(core);
+    let last = prev.map_or(0, |c| c.last);
+    let after = COVER_AFTER_WRITE_SECS + jitter(COVER_EVERY_SECS - COVER_AFTER_WRITE_SECS);
+    let mut next = now.saturating_add(after);
+    if let Some(p) = prev {
+        next = next.min(p.next.max(now.saturating_add(COVER_AFTER_WRITE_SECS)));
+    }
+    let next = next.max(last.saturating_add(COVER_EVERY_SECS));
+    save_cover(core, Some(Cover { seq, last, next }));
+}
+
+/// A cover read of my backup's slot, on the device that holds the root
+/// with the backup on and no restore pending; `None` when not due (or not
+/// such a device). A restore reads the slot from its `RESTORE_NODES`
+/// closest nodes: alone, that read tells a node holding the slot that its
+/// owner is restoring now. The admin reads it the same way
+/// (`read_answers`: a lookup of the slot's key, then each node on a
+/// session of its own, every part checked against the owner's signature),
+/// once between `COVER_AFTER_WRITE_SECS` and a day after each write, and
+/// at most once every `COVER_EVERY_SECS` (plus up to `COVER_JITTER_SECS`),
+/// so that such a read is no longer a signal. The next date is saved
+/// before the read: a read that fails waits for it too. The read also
+/// checks that the nodes serve my last write (`CoverCheck`); a mismatch is
+/// only logged (no address, no slot).
+pub async fn cover_read<D>(core: &mut Core, dialer: &D, opts: SlotOptions) -> Option<CoverCheck>
+where
+    D: Dialer + Slotter + Sync,
+{
+    let now = clock(opts.now);
+    let owner = core.backup_owner()?;
+    let status = core.backup_status().ok()?;
+    if !status.enabled || !status.is_admin || status.restore_pending {
+        return None;
+    }
+    let Some(cover) = load_cover(core) else {
+        // On, but not written since this check exists: a first cover read
+        // within a day.
+        let next = now.saturating_add(jitter(COVER_EVERY_SECS));
+        save_cover(
+            core,
+            Some(Cover {
+                seq: 0,
+                last: 0,
+                next,
+            }),
+        );
+        return None;
+    };
+    if now < cover.next {
+        return None;
+    }
+    let next = now
+        .saturating_add(COVER_EVERY_SECS)
+        .saturating_add(jitter(COVER_JITTER_SECS));
+    save_cover(
+        core,
+        Some(Cover {
+            last: now,
+            next,
+            ..cover
+        }),
+    );
+    let answers = read_answers(core, dialer, owner, &opts).await;
+    let check = cover_check(&answers, cover.seq);
+    if check == CoverCheck::Mismatch {
+        tracing::warn!("contacts backup: the nodes do not serve its last write");
+    }
+    Some(check)
+}
+
+/// What `answers` say of my last write, of seq `written` (0: unknown).
+fn cover_check(answers: &[NodeAnswer], written: u64) -> CoverCheck {
+    if answers.iter().all(|a| *a == NodeAnswer::Failed) {
+        return CoverCheck::Unreachable;
+    }
+    if written == 0 {
+        return CoverCheck::Unchecked;
+    }
+    let newer = answers.iter().any(|a| match a {
+        NodeAnswer::Candidate(c) => c.seq > written,
+        NodeAnswer::Served(seq) | NodeAnswer::Deleted(seq) => *seq > written,
+        NodeAnswer::NotFound | NodeAnswer::Failed => false,
+    });
+    let holders = answers
+        .iter()
+        .filter(|a| matches!(a, NodeAnswer::Candidate(c) if c.seq == written))
+        .count();
+    if newer || holders == 0 {
+        CoverCheck::Mismatch
+    } else {
+        CoverCheck::Verified(holders)
+    }
 }
 
 /// Runs `futures` together and returns their outputs in their order: the
@@ -583,54 +805,119 @@ fn node_answer(read: Result<&[SlotPart], &[SlotPart]>) -> NodeAnswer {
     }
 }
 
-/// The restore's verdict from every node's answer, in ranking order.
+/// A node's answer, with a seq older than `oldest` taken as nothing held
+/// (F4): nodes keep a slot `SLOT_RETENTION_SECS` past its last write, and
+/// a backup turned on is written again every `BACKUP_REFRESH_SECS`, so such
+/// a seq is only ever served by a node that kept, or was handed again, a
+/// backup since erased or replaced.
+fn recent(answer: NodeAnswer, oldest: u64) -> NodeAnswer {
+    match answer {
+        NodeAnswer::Candidate(c) if c.seq < oldest => NodeAnswer::NotFound,
+        NodeAnswer::Served(seq) | NodeAnswer::Deleted(seq) if seq < oldest => NodeAnswer::NotFound,
+        other => other,
+    }
+}
+
+/// The restore's verdict from every node's answer, in ranking order, at
+/// `now`.
 ///
-/// A deletion signed by the owner (a tombstone) at or above every seq any
-/// node served is an erase: no backup (ruling R57), even with nodes that
-/// still hold the older backup, as long as none of the `RESPONSIBLES`
-/// closest failed: one that did may hold a newer write the deletion does
-/// not cover, so that is unreachable (ruling R59; fewer nodes read is no
-/// failure). A candidate above it (the backup turned on again since) is
-/// found; a newer seq served only in part is unreachable.
+/// A seq older than `now - SLOT_RETENTION_SECS - SEQ_MARGIN_SECS` counts as
+/// nothing held (`recent`, F4).
 ///
-/// Otherwise nodes do not copy slots to each other, so only the
-/// `RESPONSIBLES` closest ever held it: no backup takes every one of them
-/// answering (none failed, timed out or forged, and at least that many
-/// read), at least `MIN_NOT_FOUND` of them `NotFound`, and no node serving
-/// anything (rulings R32, R56); any node's candidate counts (a writer
-/// whose view ranked a farther node closer); anything else is unreachable.
-fn verdict(answers: Vec<NodeAnswer>) -> SlotLookup {
+/// **Found** (M2). Only the candidates of the highest seq served whole are
+/// kept, and they count only if every one of the `RESPONSIBLES` closest
+/// answered (none failed, timed out or forged, and at least that many
+/// read) or at least `MIN_FOUND_AGREE` nodes served that seq whole: one
+/// node keeping an older signed seq, while the holders of the newer one
+/// are cut off, would otherwise get it restored, and the next write would
+/// overwrite the newer one everywhere. A higher seq served in part only (a
+/// holder cut mid-read) is unreachable too. Anything short of that is
+/// unreachable: the user retries.
+///
+/// **Erased.** A deletion signed by the owner (a tombstone) at or above
+/// every seq any node served is an erase: no backup (ruling R57), even
+/// with nodes that still hold the older backup, as long as every one of
+/// the `RESPONSIBLES` closest answered, none failed, and at least
+/// `MIN_NOT_FOUND` of them hold nothing or that tombstone. A close node
+/// that failed, or one never read (a view of fewer nodes), may hold a
+/// newer write the deletion does not cover, so that is unreachable (ruling
+/// R59; M3 reverses its "fewer nodes read is no failure": one stale or
+/// replayed tombstone on a small or eclipsed view would otherwise erase the
+/// whole contact list at the next enable). The tombstones count with the
+/// `NotFound` answers rather than on their own: an erase that reached the
+/// holders while newer nodes joined the closest still concludes. A
+/// candidate above it (the backup turned on again since) is found under the
+/// rule above; a newer seq served only in part is unreachable.
+///
+/// **No backup.** Otherwise nodes do not copy slots to each other, so only
+/// the `RESPONSIBLES` closest ever held it: no backup takes every one of
+/// them answering, at least `MIN_NOT_FOUND` of them `NotFound`, and no
+/// node serving anything (rulings R32, R56); anything else is unreachable.
+fn verdict(answers: Vec<NodeAnswer>, now: u64) -> SlotLookup {
+    let oldest = now.saturating_sub(SLOT_RETENTION_SECS.saturating_add(SEQ_MARGIN_SECS));
     let mut candidates = Vec::new();
     let (mut not_found, mut close_failed, mut served) = (0usize, 0usize, None::<u64>);
-    let mut deleted = None::<u64>;
+    let (mut deleted, mut close_deleted) = (None::<u64>, 0usize);
     let close = answers.len().min(RESPONSIBLES);
     for (rank, answer) in answers.into_iter().enumerate() {
-        match answer {
+        match recent(answer, oldest) {
             NodeAnswer::Candidate(c) => candidates.push(c),
             NodeAnswer::Served(seq) => served = served.max(Some(seq)),
-            NodeAnswer::Deleted(seq) => deleted = deleted.max(Some(seq)),
+            NodeAnswer::Deleted(seq) => {
+                deleted = deleted.max(Some(seq));
+                if rank < RESPONSIBLES {
+                    close_deleted += 1;
+                }
+            }
             NodeAnswer::NotFound if rank < RESPONSIBLES => not_found += 1,
             NodeAnswer::Failed if rank < RESPONSIBLES => close_failed += 1,
             NodeAnswer::NotFound | NodeAnswer::Failed => {}
         }
     }
+    let all_close_answered = close == RESPONSIBLES && close_failed == 0;
     if let Some(erased) = deleted {
         candidates.retain(|c| c.seq > erased);
         return if !candidates.is_empty() {
-            SlotLookup::Found(candidates)
-        } else if served.is_some_and(|seq| seq > erased) || close_failed > 0 {
-            // A close node that failed may hold a newer write than the
-            // deletion (a stale or replayed tombstone, ruling R59).
-            SlotLookup::Unreachable
-        } else {
+            found(candidates, served, all_close_answered)
+        } else if all_close_answered
+            && !served.is_some_and(|seq| seq > erased)
+            && not_found + close_deleted >= MIN_NOT_FOUND
+        {
             SlotLookup::NoBackup
+        } else {
+            // A close node that failed, or one never read (a small or
+            // eclipsed view), may hold a newer write than the deletion (a
+            // stale or replayed tombstone, ruling R59, M3).
+            SlotLookup::Unreachable
         };
     }
-    let all_close_answered = close == RESPONSIBLES && close_failed == 0;
     if !candidates.is_empty() {
-        SlotLookup::Found(candidates)
+        found(candidates, served, all_close_answered)
     } else if all_close_answered && not_found >= MIN_NOT_FOUND && served.is_none() {
         SlotLookup::NoBackup
+    } else {
+        SlotLookup::Unreachable
+    }
+}
+
+/// `Found` with the candidates of the highest seq among `candidates` (not
+/// empty), if the restore may trust it (M2, see `verdict`): no higher seq
+/// `served` in part, and every close node answered (`all_close_answered`)
+/// or at least `MIN_FOUND_AGREE` nodes served that seq whole. Otherwise
+/// unreachable. Lower seqs are left out: the core would open one should
+/// the highest fail to, which is the rollback this rule prevents.
+fn found(
+    mut candidates: Vec<SlotCandidate>,
+    served: Option<u64>,
+    all_close_answered: bool,
+) -> SlotLookup {
+    let top = candidates.iter().map(|c| c.seq).max().unwrap_or(0);
+    if served.is_some_and(|seq| seq > top) {
+        return SlotLookup::Unreachable;
+    }
+    candidates.retain(|c| c.seq == top);
+    if all_close_answered || candidates.len() >= MIN_FOUND_AGREE {
+        SlotLookup::Found(candidates)
     } else {
         SlotLookup::Unreachable
     }
