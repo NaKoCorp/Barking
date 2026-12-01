@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.10.0](https://github.com/NaKoCorp/Barking/compare/v0.9.0...v0.10.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* rescue path, readable invitations and opt-in contacts backup ([#109](https://github.com/NaKoCorp/Barking/issues/109))
+
+### Features
+
+* rescue path, readable invitations and opt-in contacts backup ([#109](https://github.com/NaKoCorp/Barking/issues/109)) ([d9abb12](https://github.com/NaKoCorp/Barking/commit/d9abb12efff72c172ca59eed02a9d39efec65239))
+
+
+### Bug Fixes
+
+* **ios:** answer the verify tap at once and ignore repeat taps ([#102](https://github.com/NaKoCorp/Barking/issues/102)) ([7fc9fe0](https://github.com/NaKoCorp/Barking/commit/7fc9fe0008bd2cd5256326e3d7a57d13a6ea9246))
+* **ios:** keep the last message above the keyboard on iOS 26 ([#110](https://github.com/NaKoCorp/Barking/issues/110)) ([d70bf68](https://github.com/NaKoCorp/Barking/commit/d70bf68e40996882e5a318517dbec796a1dcf7d1))
+
 ## [0.9.0](https://github.com/NaKoCorp/Barking/compare/v0.8.0...v0.9.0) (2026-11-28)
 
 
