@@ -5,6 +5,7 @@ use rand_core::CryptoRng;
 use rusqlite::params;
 use zeroize::Zeroize;
 
+use super::media::MediaUse;
 use super::{
     Core, MAX_AGE_SECS, OwnDevices, de_init, de_state, delivery, ephemeral, load_card, log, route,
     ser_init, ser_state, session_ad, session_id, sync,
@@ -14,7 +15,7 @@ use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
 use crate::handshake::{PrekeyBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
-use crate::media::MediaRef;
+use crate::media::{MediaRef, MediaSource};
 use crate::packet::{Packet, PacketId, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
@@ -362,7 +363,7 @@ impl Core {
     /// not valid (provider 0, identifier empty, too long, not printable
     /// ASCII, or not `[A-Za-z0-9-]` for Klipy) gives `Malformed`, writing
     /// nothing. Counted as sent on the local day of `now`, the device being
-    /// `utc_offset_secs` ahead of UTC ([`super::gif::local_day`]).
+    /// `utc_offset_secs` ahead of UTC ([`super::media::local_day`]).
     #[allow(clippy::too_many_arguments)]
     pub fn send_media(
         &mut self,
@@ -458,8 +459,17 @@ impl Core {
             )?;
             let mut out: Vec<Packet> = sealed.into_iter().map(|(p, _)| p).collect();
             out.extend(mine);
-            if let Some((_, utc_offset_secs)) = media {
-                super::gif::record_use(tx, super::gif::GifUse::Sent, now, utc_offset_secs)?;
+            // Counted for the media's provider; a source this client does
+            // not know has no provider to count it under.
+            if let Some((
+                MediaRef {
+                    source: MediaSource::Provider { provider, .. },
+                    ..
+                },
+                utc_offset_secs,
+            )) = media
+            {
+                super::media::record_use(tx, *provider, MediaUse::Sent, now, utc_offset_secs)?;
             }
             if ttl_secs.is_some() {
                 let seen = SeenEntry {

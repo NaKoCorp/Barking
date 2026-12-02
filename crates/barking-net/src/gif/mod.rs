@@ -8,7 +8,7 @@ pub mod http;
 pub mod klipy;
 pub mod provider;
 
-pub use barking_core::core::GifUse;
+pub use barking_core::core::MediaUse;
 use barking_core::media::MediaProviderId;
 use url::Url;
 
@@ -148,7 +148,7 @@ pub trait GifGate {
     fn allowed(&self, provider: u8) -> bool;
     /// Counts one use, once its request was sent to the provider (see
     /// `sent_get`). A count that cannot be written never fails the call.
-    fn record(&self, use_: GifUse);
+    fn record(&self, use_: MediaUse);
 }
 
 /// `GET url` through `t`, counting `use_` for every request sent to the
@@ -161,7 +161,7 @@ async fn sent_get(
     g: &impl GifGate,
     t: &impl GifTransport,
     url: &Url,
-    use_: GifUse,
+    use_: MediaUse,
 ) -> Result<Vec<u8>, GifError> {
     if !http::transport_allows(url) {
         return Err(GifError::Malformed);
@@ -209,7 +209,7 @@ pub async fn search(
     let provider = provider_of(ACTIVE_GIF_PROVIDER);
     let key = gate(g, keys, ACTIVE_GIF_PROVIDER)?;
     let url = provider.search_url(&key, query, page);
-    let body = sent_get(g, t, &url, GifUse::Search).await?;
+    let body = sent_get(g, t, &url, MediaUse::Search).await?;
     provider.parse_page(&body)
 }
 
@@ -227,7 +227,7 @@ pub async fn trending(
     let provider = provider_of(ACTIVE_GIF_PROVIDER);
     let key = gate(g, keys, ACTIVE_GIF_PROVIDER)?;
     let url = provider.trending_url(&key, page);
-    let body = sent_get(g, t, &url, GifUse::Search).await?;
+    let body = sent_get(g, t, &url, MediaUse::Search).await?;
     provider.parse_page(&body)
 }
 
@@ -255,7 +255,7 @@ pub async fn data(
         return Err(GifError::NotFound);
     }
     let key = gate(g, keys, pid)?;
-    let body = sent_get(g, t, &p.resolve_url(&key, id), GifUse::Shown).await?;
+    let body = sent_get(g, t, &p.resolve_url(&key, id), MediaUse::Shown).await?;
     let item = p.parse_item(&body)?;
     if !p.same_item(id, &item.id) {
         return Err(GifError::Malformed);
@@ -300,7 +300,7 @@ pub async fn preview(
     if !g.allowed(ACTIVE_GIF_PROVIDER.as_u8()) {
         return Err(GifError::NotEnabled);
     }
-    let mp4 = sent_get(g, t, &url, GifUse::Preview).await;
+    let mp4 = sent_get(g, t, &url, MediaUse::Preview).await;
     mp4.map_err(|e| match e {
         GifError::NotConfigured => GifError::NotFound,
         e => e,
@@ -326,7 +326,7 @@ mod tests {
     struct FakeGate {
         allow: usize,
         checks: AtomicUsize,
-        uses: Mutex<Vec<GifUse>>,
+        uses: Mutex<Vec<MediaUse>>,
     }
 
     impl FakeGate {
@@ -346,7 +346,7 @@ mod tests {
             Self::new(0)
         }
 
-        fn uses(&self) -> Vec<GifUse> {
+        fn uses(&self) -> Vec<MediaUse> {
             self.uses.lock().unwrap().clone()
         }
 
@@ -361,7 +361,7 @@ mod tests {
             self.checks.fetch_add(1, Ordering::SeqCst) < self.allow
         }
 
-        fn record(&self, use_: GifUse) {
+        fn record(&self, use_: MediaUse) {
             self.uses.lock().unwrap().push(use_);
         }
     }
@@ -419,7 +419,7 @@ mod tests {
         );
         assert_eq!(t.calls(), 1);
         assert_eq!(g.checks(), 2);
-        assert_eq!(g.uses(), vec![GifUse::Shown]);
+        assert_eq!(g.uses(), vec![MediaUse::Shown]);
     }
 
     #[tokio::test]
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(urls[0].path(), "/api/v1/KEY/gifs/items");
         assert!(urls[1].host_str().unwrap().ends_with("klipy.com"));
         assert_ne!(urls[1].host_str(), Some("api.klipy.com"));
-        assert_eq!(g.uses(), vec![GifUse::Shown]);
+        assert_eq!(g.uses(), vec![MediaUse::Shown]);
     }
 
     /// A slug from a search (`name--suffix`) resolves to the bare name.
@@ -505,7 +505,7 @@ mod tests {
         );
         assert_eq!(t.calls(), 1);
         // The resolution went out: one call, counted.
-        assert_eq!(g.uses(), vec![GifUse::Shown]);
+        assert_eq!(g.uses(), vec![MediaUse::Shown]);
     }
 
     #[tokio::test]
@@ -530,7 +530,7 @@ mod tests {
             assert_eq!(t.calls(), 1);
         }
         // Every attempt sent a request: one GIF call each, whatever came back.
-        assert_eq!(g.uses(), vec![GifUse::Shown; 5]);
+        assert_eq!(g.uses(), vec![MediaUse::Shown; 5]);
     }
 
     #[tokio::test]
@@ -543,17 +543,17 @@ mod tests {
         ]);
         let page = search(&g, &keys(), &t, "hi", 1).await.unwrap();
         assert!(!page.results.is_empty());
-        assert_eq!(g.uses(), vec![GifUse::Search]);
+        assert_eq!(g.uses(), vec![MediaUse::Search]);
         // Trending is a call to the provider too, counted as a search; a
         // failed search went out as well, so it counts: Transparency shows
         // every request sent (spec GIF §6.7).
         trending(&g, &keys(), &t, 1).await.unwrap();
-        assert_eq!(g.uses(), vec![GifUse::Search, GifUse::Search]);
+        assert_eq!(g.uses(), vec![MediaUse::Search, MediaUse::Search]);
         assert_eq!(
             search(&g, &keys(), &t, "hi", 1).await.err(),
             Some(GifError::Unreachable)
         );
-        assert_eq!(g.uses(), vec![GifUse::Search; 3]);
+        assert_eq!(g.uses(), vec![MediaUse::Search; 3]);
     }
 
     const PREVIEW: &str = "https://static.klipy.com/ii/abc/preview.mp4";
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(preview(&g, &t, PREVIEW).await.unwrap(), b"MP4".to_vec());
         assert_eq!(t.urls()[0].as_str(), PREVIEW);
         assert_eq!(g.checks(), 1);
-        assert_eq!(g.uses(), vec![GifUse::Preview]);
+        assert_eq!(g.uses(), vec![MediaUse::Preview]);
     }
 
     /// GIFs turned off (by sync, in Settings) while the picker is open:
@@ -580,7 +580,7 @@ mod tests {
             Some(GifError::NotEnabled)
         );
         assert_eq!(t.calls(), 1);
-        assert_eq!(g.uses(), vec![GifUse::Preview]);
+        assert_eq!(g.uses(), vec![MediaUse::Preview]);
     }
 
     #[tokio::test]
@@ -620,7 +620,7 @@ mod tests {
             let t = FakeTransport::new([HttpReply::status(status)]);
             assert_eq!(preview(&g, &t, PREVIEW).await.err(), Some(want), "{status}");
         }
-        assert_eq!(g.uses(), vec![GifUse::Preview; 3]);
+        assert_eq!(g.uses(), vec![MediaUse::Preview; 3]);
     }
 
     /// A transport that fails every request with its error.
@@ -658,7 +658,7 @@ mod tests {
         let lost = Fails(GifError::Unreachable);
         search(&g, &keys(), &lost, "hi", 1).await.unwrap_err();
         preview(&g, &lost, PREVIEW).await.unwrap_err();
-        assert_eq!(g.uses(), vec![GifUse::Search, GifUse::Preview]);
+        assert_eq!(g.uses(), vec![MediaUse::Search, MediaUse::Preview]);
     }
 
     /// A URL the transport would refuse is refused before it: nothing is
@@ -673,7 +673,7 @@ mod tests {
         ] {
             let url = Url::parse(bad).unwrap();
             assert_eq!(
-                sent_get(&g, &t, &url, GifUse::Search).await.err(),
+                sent_get(&g, &t, &url, MediaUse::Search).await.err(),
                 Some(GifError::Malformed),
                 "{bad}"
             );
@@ -685,7 +685,7 @@ mod tests {
             Some(GifError::Malformed)
         );
         assert_eq!(t.calls(), 1);
-        assert_eq!(g.uses(), vec![GifUse::Search]);
+        assert_eq!(g.uses(), vec![MediaUse::Search]);
     }
 
     #[test]

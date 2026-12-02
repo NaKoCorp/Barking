@@ -12017,16 +12017,17 @@ fn gif_send_receive_round_trip() {
     assert!(got.wire_id.is_some());
     // Only the sender counts a send; receiving counts nothing.
     let day = |sent| {
-        [GifUsageDay {
+        [MediaUsageDay {
             day: (NOW / 86_400) as u32,
+            provider: 1,
             searches: 0,
             shown: 0,
             sent,
             previews: 0,
         }]
     };
-    assert_eq!(p.a.gif_usage(7).unwrap(), day(1));
-    assert!(p.b.gif_usage(7).unwrap().is_empty());
+    assert_eq!(p.a.media_usage(7).unwrap(), day(1));
+    assert!(p.b.media_usage(7).unwrap().is_empty());
     // A repeat adds nothing and shows as a stored message.
     assert!(matches!(
         deliver(&mut p.b, &out[0], &mut p.rng),
@@ -12373,75 +12374,75 @@ fn consent(device: DeviceId, at: u64) -> crate::media::MediaConsent {
 #[test]
 fn gif_disabled_by_default() {
     let (_d, a) = party("a", 1);
-    let s = a.gif_settings().unwrap();
+    let s = a.media_settings().unwrap();
     assert!(s.enabled.is_empty());
     assert!(!s.auto_load);
-    assert!(!a.gif_allowed(1).unwrap());
+    assert!(!a.media_allowed(1).unwrap());
 }
 
 #[test]
 fn enable_records_device_and_date() {
     let (_d, mut a) = party("a", 1);
     let mut rng = StdRng::seed_from_u64(1);
-    a.enable_gif_provider(1, 2, 1000, &mut rng).unwrap();
-    let s = a.gif_settings().unwrap();
+    a.enable_media_provider(1, 2, 1000, &mut rng).unwrap();
+    let s = a.media_settings().unwrap();
     assert_eq!(s.enabled.get(&1), Some(&consent(this_device(&a), 1000)));
-    assert!(a.gif_allowed(1).unwrap());
+    assert!(a.media_allowed(1).unwrap());
     // Provider 0 is refused, and so is a provider this client does not know.
     assert!(matches!(
-        a.enable_gif_provider(0, 1, 1001, &mut rng),
+        a.enable_media_provider(0, 1, 1001, &mut rng),
         Err(CoreError::Malformed(_))
     ));
     assert!(matches!(
-        a.enable_gif_provider(7, 1, 1001, &mut rng),
+        a.enable_media_provider(7, 1, 1001, &mut rng),
         Err(CoreError::Malformed(_))
     ));
-    a.disable_gif_provider(1, 1002, &mut rng).unwrap();
-    assert!(!a.gif_allowed(1).unwrap());
-    assert!(a.gif_settings().unwrap().enabled.is_empty());
+    a.disable_media_provider(1, 1002, &mut rng).unwrap();
+    assert!(!a.media_allowed(1).unwrap());
+    assert!(a.media_settings().unwrap().enabled.is_empty());
 }
 
 #[test]
 fn stale_warning_version_is_not_allowed() {
     let (_d, mut a) = party("a", 1);
     let mut rng = StdRng::seed_from_u64(1);
-    a.enable_gif_provider(1, 0, NOW, &mut rng).unwrap();
-    assert!(!a.gif_allowed(1).unwrap());
-    a.enable_gif_provider(
+    a.enable_media_provider(1, 0, NOW, &mut rng).unwrap();
+    assert!(!a.media_allowed(1).unwrap());
+    a.enable_media_provider(
         1,
         crate::media::MIN_MEDIA_WARNING_VERSION,
         NOW + 1,
         &mut rng,
     )
     .unwrap();
-    assert!(a.gif_allowed(1).unwrap());
+    assert!(a.media_allowed(1).unwrap());
 }
 
 #[test]
 fn gif_settings_sync_to_other_device() {
     let (_d, mut a, mut t, mut rng) = linked();
-    a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
-    a.set_gif_auto_load(true, NOW + 11, &mut rng).unwrap();
+    a.enable_media_provider(1, 2, NOW + 10, &mut rng).unwrap();
+    a.set_media_auto_load(true, NOW + 11, &mut rng).unwrap();
     deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
-    assert!(t.gif_allowed(1).unwrap());
-    let s = t.gif_settings().unwrap();
-    assert_eq!(s, a.gif_settings().unwrap());
+    assert!(t.media_allowed(1).unwrap());
+    let s = t.media_settings().unwrap();
+    assert_eq!(s, a.media_settings().unwrap());
     assert_eq!(s.enabled[&1].device, this_device(&a));
     assert!(s.auto_load);
     // And back: a change on T reaches A.
-    t.disable_gif_provider(1, NOW + 40, &mut rng).unwrap();
+    t.disable_media_provider(1, NOW + 40, &mut rng).unwrap();
     deliver_all_at(&mut t, &mut a, NOW + 50, &mut rng);
-    assert!(!a.gif_allowed(1).unwrap());
-    assert!(a.gif_settings().unwrap().auto_load, "kept when disabled");
+    assert!(!a.media_allowed(1).unwrap());
+    assert!(a.media_settings().unwrap().auto_load, "kept when disabled");
 }
 
 #[test]
 fn gif_settings_last_writer_wins() {
     for a_first in [true, false] {
         let (_d, mut a, mut t, mut rng) = linked();
-        a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
+        a.enable_media_provider(1, 2, NOW + 10, &mut rng).unwrap();
         // Disabling a provider T never had is still a change, dated later.
-        t.disable_gif_provider(1, NOW + 20, &mut rng).unwrap();
+        t.disable_media_provider(1, NOW + 20, &mut rng).unwrap();
         if a_first {
             deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
             deliver_all_at(&mut t, &mut a, NOW + 30, &mut rng);
@@ -12449,26 +12450,26 @@ fn gif_settings_last_writer_wins() {
             deliver_all_at(&mut t, &mut a, NOW + 30, &mut rng);
             deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
         }
-        assert!(!a.gif_allowed(1).unwrap(), "A, a_first {a_first}");
-        assert!(!t.gif_allowed(1).unwrap(), "T, a_first {a_first}");
-        assert_eq!(a.gif_settings().unwrap(), t.gif_settings().unwrap());
+        assert!(!a.media_allowed(1).unwrap(), "A, a_first {a_first}");
+        assert!(!t.media_allowed(1).unwrap(), "T, a_first {a_first}");
+        assert_eq!(a.media_settings().unwrap(), t.media_settings().unwrap());
     }
 }
 
 #[test]
 fn gif_settings_tie_breaks_on_device_id() {
     let (_d, mut a, mut t, mut rng) = linked();
-    a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
-    t.set_gif_auto_load(true, NOW + 10, &mut rng).unwrap();
+    a.enable_media_provider(1, 2, NOW + 10, &mut rng).unwrap();
+    t.set_media_auto_load(true, NOW + 10, &mut rng).unwrap();
     let winner = if this_device(&a) > this_device(&t) {
-        a.gif_settings().unwrap()
+        a.media_settings().unwrap()
     } else {
-        t.gif_settings().unwrap()
+        t.media_settings().unwrap()
     };
     deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
     deliver_all_at(&mut t, &mut a, NOW + 30, &mut rng);
-    assert_eq!(a.gif_settings().unwrap(), winner);
-    assert_eq!(t.gif_settings().unwrap(), winner);
+    assert_eq!(a.media_settings().unwrap(), winner);
+    assert_eq!(t.media_settings().unwrap(), winner);
 }
 
 /// `SyncMediaSettings` carrying `settings` dated `at`, sealed by `from` for
@@ -12507,10 +12508,10 @@ fn gif_settings_from_contact_rejected() {
     let r = p.a.receive(&pkt.encode(), "t", NOW, &mut p.rng).unwrap();
     assert_eq!(reason(r), NOT_MINE);
     assert_eq!(
-        p.a.gif_settings().unwrap(),
+        p.a.media_settings().unwrap(),
         crate::media::MediaSettings::default()
     );
-    assert!(!p.a.gif_allowed(1).unwrap());
+    assert!(!p.a.media_allowed(1).unwrap());
 }
 
 #[test]
@@ -12537,13 +12538,13 @@ fn gif_settings_unknown_provider_kept() {
             ..
         }
     ));
-    assert_eq!(a.gif_settings().unwrap(), settings);
-    assert!(a.gif_allowed(1).unwrap());
-    assert!(!a.gif_allowed(7).unwrap());
+    assert_eq!(a.media_settings().unwrap(), settings);
+    assert!(a.media_allowed(1).unwrap());
+    assert!(!a.media_allowed(7).unwrap());
     // The next change on A sends provider 7 on, untouched.
-    a.set_gif_auto_load(true, NOW + 6, &mut rng).unwrap();
+    a.set_media_auto_load(true, NOW + 6, &mut rng).unwrap();
     deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
-    let got = t.gif_settings().unwrap();
+    let got = t.media_settings().unwrap();
     assert_eq!(got.enabled, settings.enabled);
     assert!(got.auto_load);
 }
@@ -12553,16 +12554,16 @@ fn newly_linked_device_gets_gif_settings() {
     let dir = tempfile::tempdir().unwrap();
     let mut rng = StdRng::seed_from_u64(77);
     let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
-    a.enable_gif_provider(1, 2, NOW, &mut rng).unwrap();
+    a.enable_media_provider(1, 2, NOW, &mut rng).unwrap();
     let offer = a.link_offer(NOW, &mut rng).unwrap();
     let (mut c, req) =
         Core::begin_link(&dir.path().join("c"), &[2; 32], &offer, "c", NOW, &mut rng).unwrap();
     let out = a.link_device(&req, false, NOW, &mut rng).unwrap();
     c.finish_link(&out.bundle, None, NOW).unwrap();
-    assert!(!c.gif_allowed(1).unwrap());
+    assert!(!c.media_allowed(1).unwrap());
     deliver_all_at(&mut a, &mut c, NOW + 1, &mut rng);
-    assert!(c.gif_allowed(1).unwrap());
-    assert_eq!(c.gif_settings().unwrap(), a.gif_settings().unwrap());
+    assert!(c.media_allowed(1).unwrap());
+    assert_eq!(c.media_settings().unwrap(), a.media_settings().unwrap());
 }
 
 #[test]
@@ -12573,7 +12574,7 @@ fn gif_consent_is_logged() {
         enabled,
         remote,
     };
-    a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
+    a.enable_media_provider(1, 2, NOW + 10, &mut rng).unwrap();
     assert_eq!(count_events(&a, |e| *e == consent_event(true, false)), 1);
     deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
     assert_eq!(count_events(&t, |e| *e == consent_event(true, true)), 1);
@@ -12585,13 +12586,13 @@ fn gif_consent_is_logged() {
         1
     );
     // A change that leaves the provider as it was logs no consent.
-    a.set_gif_auto_load(true, NOW + 31, &mut rng).unwrap();
+    a.set_media_auto_load(true, NOW + 31, &mut rng).unwrap();
     deliver_all_at(&mut a, &mut t, NOW + 40, &mut rng);
     assert_eq!(
         count_events(&t, |e| matches!(e, TransparencyEvent::GifConsent { .. })),
         1
     );
-    a.disable_gif_provider(1, NOW + 41, &mut rng).unwrap();
+    a.disable_media_provider(1, NOW + 41, &mut rng).unwrap();
     assert_eq!(count_events(&a, |e| *e == consent_event(false, false)), 1);
     deliver_all_at(&mut a, &mut t, NOW + 50, &mut rng);
     assert_eq!(count_events(&t, |e| *e == consent_event(false, true)), 1);
@@ -12628,13 +12629,13 @@ fn stale_consent_logs_no_enabled_event() {
     let on =
         |e: &TransparencyEvent| matches!(e, TransparencyEvent::GifConsent { enabled: true, .. });
     // A warning below the minimum does not make Klipy reachable: no claim.
-    a.enable_gif_provider(1, 0, NOW, &mut rng).unwrap();
-    assert!(!a.gif_allowed(1).unwrap());
+    a.enable_media_provider(1, 0, NOW, &mut rng).unwrap();
+    assert!(!a.media_allowed(1).unwrap());
     assert_eq!(
         count_events(&a, |e| matches!(e, TransparencyEvent::GifConsent { .. })),
         0
     );
-    a.enable_gif_provider(
+    a.enable_media_provider(
         1,
         crate::media::MIN_MEDIA_WARNING_VERSION,
         NOW + 1,
@@ -12643,7 +12644,7 @@ fn stale_consent_logs_no_enabled_event() {
     .unwrap();
     assert_eq!(count_events(&a, on), 1);
     // Back to a stale version: effectively off, logged as such.
-    a.enable_gif_provider(1, 0, NOW + 2, &mut rng).unwrap();
+    a.enable_media_provider(1, 0, NOW + 2, &mut rng).unwrap();
     assert_eq!(count_events(&a, on), 1);
     assert_eq!(
         count_events(&a, |e| matches!(
@@ -12671,7 +12672,7 @@ fn unknown_provider_by_sync_logs_no_consent() {
         &mut rng,
     );
     a.receive(&pkt.encode(), "t", NOW + 5, &mut rng).unwrap();
-    assert!(a.gif_settings().unwrap().enabled.contains_key(&7));
+    assert!(a.media_settings().unwrap().enabled.contains_key(&7));
     assert_eq!(
         count_events(&a, |e| matches!(e, TransparencyEvent::GifConsent { .. })),
         0
@@ -12699,7 +12700,7 @@ fn gif_settings_from_far_future_ignored() {
     let r = a.receive(&pkt.encode(), "t", now, &mut rng).unwrap();
     assert!(!matches!(r, ReceiveOutcome::Synced { .. }), "{r:?}");
     assert_eq!(
-        a.gif_settings().unwrap(),
+        a.media_settings().unwrap(),
         crate::media::MediaSettings::default()
     );
     // At the tolerance it is still applied.
@@ -12712,14 +12713,15 @@ fn gif_settings_from_far_future_ignored() {
         &mut rng,
     );
     a.receive(&pkt.encode(), "t", now, &mut rng).unwrap();
-    assert_eq!(a.gif_settings().unwrap(), settings);
+    assert_eq!(a.media_settings().unwrap(), settings);
 }
 
 // --- GIF, task 4: daily usage counters.
 
-fn usage_day(day: u32, searches: u32, shown: u32, sent: u32) -> GifUsageDay {
-    GifUsageDay {
+fn usage_day(day: u32, searches: u32, shown: u32, sent: u32) -> MediaUsageDay {
+    MediaUsageDay {
         day,
+        provider: 1,
         searches,
         shown,
         sent,
@@ -12730,21 +12732,22 @@ fn usage_day(day: u32, searches: u32, shown: u32, sent: u32) -> GifUsageDay {
 #[test]
 fn gif_usage_counts_per_day() {
     let (_d, mut a) = party("a", 1);
-    assert!(a.gif_usage(7).unwrap().is_empty());
-    a.record_gif_use(GifUse::Search, 10, 0).unwrap();
-    a.record_gif_use(GifUse::Search, 20, 0).unwrap();
-    a.record_gif_use(GifUse::Shown, 30, 0).unwrap();
-    a.record_gif_use(GifUse::Sent, 86_400 + 5, 0).unwrap();
+    assert!(a.media_usage(7).unwrap().is_empty());
+    a.record_media_use(1, MediaUse::Search, 10, 0).unwrap();
+    a.record_media_use(1, MediaUse::Search, 20, 0).unwrap();
+    a.record_media_use(1, MediaUse::Shown, 30, 0).unwrap();
+    a.record_media_use(1, MediaUse::Sent, 86_400 + 5, 0)
+        .unwrap();
     assert_eq!(
-        a.gif_usage(7).unwrap(),
+        a.media_usage(7).unwrap(),
         [usage_day(1, 0, 0, 1), usage_day(0, 2, 1, 0)]
     );
-    assert_eq!(a.gif_usage(1).unwrap(), [usage_day(1, 0, 0, 1)]);
-    assert!(a.gif_usage(0).unwrap().is_empty());
+    assert_eq!(a.media_usage(1).unwrap(), [usage_day(1, 0, 0, 1)]);
+    assert!(a.media_usage(0).unwrap().is_empty());
     // An earlier day recorded late (clock moved back) lands in its place.
-    a.record_gif_use(GifUse::Shown, 40, 0).unwrap();
+    a.record_media_use(1, MediaUse::Shown, 40, 0).unwrap();
     assert_eq!(
-        a.gif_usage(7).unwrap(),
+        a.media_usage(7).unwrap(),
         [usage_day(1, 0, 0, 1), usage_day(0, 2, 2, 0)]
     );
 }
@@ -12753,9 +12756,10 @@ fn gif_usage_counts_per_day() {
 fn gif_usage_keeps_30_days() {
     let (_d, mut a) = party("a", 1);
     for day in 0..40u64 {
-        a.record_gif_use(GifUse::Search, day * 86_400, 0).unwrap();
+        a.record_media_use(1, MediaUse::Search, day * 86_400, 0)
+            .unwrap();
     }
-    let rows = a.gif_usage(255).unwrap();
+    let rows = a.media_usage(255).unwrap();
     assert_eq!(rows.len(), 30);
     assert_eq!(rows[0].day, 39);
     assert_eq!(rows[29].day, 10);
@@ -12765,28 +12769,28 @@ fn gif_usage_keeps_30_days() {
 fn gif_usage_saturates() {
     let (_d, mut a) = party("a", 1);
     a.store
-        .put_meta(META_GIF_USAGE_V2, &vec![usage_day(0, u32::MAX, 0, 0)])
+        .put_meta(META_MEDIA_USAGE, &vec![usage_day(0, u32::MAX, 0, 0)])
         .unwrap();
-    a.record_gif_use(GifUse::Search, 1, 0).unwrap();
-    assert_eq!(a.gif_usage(1).unwrap(), [usage_day(0, u32::MAX, 0, 0)]);
+    a.record_media_use(1, MediaUse::Search, 1, 0).unwrap();
+    assert_eq!(a.media_usage(1).unwrap(), [usage_day(0, u32::MAX, 0, 0)]);
 }
 
 #[test]
 fn gif_usage_never_stores_content() {
-    // A row holds five numbers and nothing else.
+    // A row holds six numbers and nothing else.
     let (_d, mut a) = party("a", 1);
-    a.record_gif_use(GifUse::Search, 1, 0).unwrap();
-    let raw: Vec<GifUsageDay> = a.store.get_meta(META_GIF_USAGE_V2).unwrap().unwrap();
-    assert_eq!(postcard::to_allocvec(&raw).unwrap().len(), 6);
+    a.record_media_use(1, MediaUse::Search, 1, 0).unwrap();
+    let raw: Vec<MediaUsageDay> = a.store.get_meta(META_MEDIA_USAGE).unwrap().unwrap();
+    assert_eq!(postcard::to_allocvec(&raw).unwrap().len(), 7);
 }
 
 #[test]
 fn gif_usage_counts_previews() {
     let (_d, mut a) = party("a", 1);
-    a.record_gif_use(GifUse::Preview, 10, 0).unwrap();
-    a.record_gif_use(GifUse::Preview, 20, 0).unwrap();
-    a.record_gif_use(GifUse::Search, 30, 0).unwrap();
-    let rows = a.gif_usage(1).unwrap();
+    a.record_media_use(1, MediaUse::Preview, 10, 0).unwrap();
+    a.record_media_use(1, MediaUse::Preview, 20, 0).unwrap();
+    a.record_media_use(1, MediaUse::Search, 30, 0).unwrap();
+    let rows = a.media_usage(1).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].searches, rows[0].previews), (1, 2));
 }
@@ -12809,11 +12813,12 @@ fn gif_usage_counts_on_the_local_day() {
     assert_eq!(local_day(100, PST), 0);
     assert_eq!(local_day(u64::MAX, i32::MAX), u32::MAX);
     let (_d, mut a) = party("a", 1);
-    a.record_gif_use(GifUse::Search, evening, PST).unwrap();
-    // The next morning, local: a new day.
-    a.record_gif_use(GifUse::Shown, evening + 13 * 3600, PST)
+    a.record_media_use(1, MediaUse::Search, evening, PST)
         .unwrap();
-    let rows = a.gif_usage(7).unwrap();
+    // The next morning, local: a new day.
+    a.record_media_use(1, MediaUse::Shown, evening + 13 * 3600, PST)
+        .unwrap();
+    let rows = a.media_usage(7).unwrap();
     assert_eq!(
         rows.iter()
             .map(|r| (r.day, r.searches, r.shown))
@@ -12830,7 +12835,7 @@ fn gif_sent_counts_on_the_local_day() {
     let evening = 1_795_834_800;
     p.a.send_media(&b, hello_gif(), None, None, evening, -8 * 3600, &mut p.rng)
         .unwrap();
-    let rows = p.a.gif_usage(1).unwrap();
+    let rows = p.a.media_usage(1).unwrap();
     assert_eq!(rows[0].day, local_day(evening, -8 * 3600));
     assert_eq!(rows[0].sent, 1);
 }
@@ -17037,4 +17042,82 @@ fn media_sent_is_received_with_its_kind() {
     let pending = a.pending_packets(NOW + 1).unwrap();
     let row = pending.messages.iter().find(|m| m.contact == bob).unwrap();
     assert_eq!(row.media.as_ref().map(|m| m.preview()), Some("Sticker"));
+}
+
+// --- Media, task 3: clip sound, warning version, counters per provider.
+
+#[test]
+fn clip_sound_defaults_off_and_syncs() {
+    let (_d, mut a, mut t, mut rng) = linked();
+    assert!(!a.media_settings().unwrap().clip_sound);
+    a.set_media_auto_load(true, NOW + 10, &mut rng).unwrap();
+    a.set_media_clip_sound(true, NOW + 11, &mut rng).unwrap();
+    assert!(a.media_settings().unwrap().clip_sound);
+    deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
+    let s = t.media_settings().unwrap();
+    assert!(s.clip_sound, "applied on the other device");
+    assert!(s.auto_load, "auto_load unchanged");
+    assert_eq!(s, a.media_settings().unwrap());
+    // Switching it off keeps auto_load.
+    a.set_media_clip_sound(false, NOW + 40, &mut rng).unwrap();
+    assert!(!a.media_settings().unwrap().clip_sound);
+    assert!(a.media_settings().unwrap().auto_load);
+}
+
+#[test]
+fn warning_version_1_no_longer_counts() {
+    let (_d, mut a) = party("a", 1);
+    let mut rng = StdRng::seed_from_u64(7);
+    a.enable_media_provider(1, 1, NOW, &mut rng).unwrap();
+    assert!(!a.media_allowed(1).unwrap());
+    a.enable_media_provider(1, 2, NOW + 1, &mut rng).unwrap();
+    assert!(a.media_allowed(1).unwrap());
+}
+
+#[test]
+fn usage_is_counted_per_provider() {
+    let (_d, mut a) = party("a", 1);
+    a.record_media_use(1, MediaUse::Search, 10, 0).unwrap();
+    a.record_media_use(2, MediaUse::Shown, 20, 0).unwrap();
+    a.record_media_use(1, MediaUse::Search, 30, 0).unwrap();
+    let rows = a.media_usage(7).unwrap();
+    assert_eq!(
+        rows,
+        [
+            MediaUsageDay {
+                day: 0,
+                provider: 1,
+                searches: 2,
+                ..Default::default()
+            },
+            MediaUsageDay {
+                day: 0,
+                provider: 2,
+                shown: 1,
+                ..Default::default()
+            },
+        ]
+    );
+}
+
+#[test]
+fn media_sent_counts_for_its_provider_and_unknown_source_counts_nothing() {
+    let mut p = pair();
+    let b = p.b.fingerprint();
+    p.a.send_media(&b, hello_gif(), None, None, NOW, 0, &mut p.rng)
+        .unwrap();
+    let unknown = crate::media::MediaRef {
+        kind: 20,
+        source: crate::media::MediaSource::Unknown {
+            tag: 9,
+            payload: vec![1],
+        },
+        width: 1,
+        height: 1,
+    };
+    p.a.send_media(&b, unknown, None, None, NOW + 1, 0, &mut p.rng)
+        .unwrap();
+    let rows = p.a.media_usage(1).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].provider, rows[0].sent), (1, 1));
 }

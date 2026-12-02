@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use barking_core::MyDevice;
-use barking_core::core::GifUse;
+use barking_core::core::MediaUse;
 use barking_core::identity::DeviceId;
 use barking_core::media::{MediaKind, MediaRef, MediaSettings, MediaSource};
 use barking_net::gif::{
@@ -233,7 +233,10 @@ fn settings_info(
 
 /// A use waiting to be counted: what, when (Unix seconds), and the
 /// device's UTC offset then (seconds), which picks its local day.
-type Uncounted = (GifUse, u64, i32);
+/// Temporary: the provider every use is counted under until the gate knows it.
+const TEMP_PROVIDER: u8 = 1;
+
+type Uncounted = (MediaUse, u64, i32);
 
 /// Adds a waiting use, dropping the oldest beyond [`UNCOUNTED_MAX`].
 fn push_uncounted(buf: &mut Vec<Uncounted>, item: Uncounted) {
@@ -285,7 +288,7 @@ impl GifGate for DeviceGate<'_> {
     fn allowed(&self, provider: u8) -> bool {
         match self
             .device
-            .with_core_read(|core| Ok(core.gif_allowed(provider)?))
+            .with_core_read(|core| Ok(core.media_allowed(provider)?))
         {
             Ok(allowed) => allowed,
             Err(e) => {
@@ -296,7 +299,7 @@ impl GifGate for DeviceGate<'_> {
     }
 
     /// Counts `use_` with the uses left waiting before (`flush_uncounted`).
-    fn record(&self, use_: GifUse) {
+    fn record(&self, use_: MediaUse) {
         self.device
             .flush_uncounted(Some((use_, now(), self.utc_offset_secs)));
     }
@@ -321,7 +324,7 @@ impl Device {
         let done = self.with_core_within(COUNT_WAIT, |core| {
             for (u, at, offset) in &todo {
                 // Best effort: counters never fail a call.
-                let _ = core.record_gif_use(*u, *at, *offset);
+                let _ = core.record_media_use(TEMP_PROVIDER, *u, *at, *offset);
             }
             Ok(())
         });
@@ -434,8 +437,8 @@ impl Device {
         guard(|| {
             self.with_core_read(|core| {
                 let provider = ACTIVE_GIF_PROVIDER.as_u8();
-                let settings = core.gif_settings()?;
-                let enabled = core.gif_allowed(provider)?;
+                let settings = core.media_settings()?;
+                let enabled = core.media_allowed(provider)?;
                 Ok(settings_info(
                     &settings,
                     provider,
@@ -456,7 +459,12 @@ impl Device {
     ) -> Result<(), BarkingError> {
         guard(|| {
             self.with_core(|core| {
-                Ok(core.enable_gif_provider(provider, warning_version, now(), &mut rand::rng())?)
+                Ok(core.enable_media_provider(
+                    provider,
+                    warning_version,
+                    now(),
+                    &mut rand::rng(),
+                )?)
             })
         })
     }
@@ -465,14 +473,16 @@ impl Device {
     pub fn disable_gif_provider(&self, provider: u8) -> Result<(), BarkingError> {
         guard(|| {
             self.with_core(|core| {
-                Ok(core.disable_gif_provider(provider, now(), &mut rand::rng())?)
+                Ok(core.disable_media_provider(provider, now(), &mut rand::rng())?)
             })
         })
     }
 
     /// Plays GIFs without a tap, or not. Synchronized with my other devices.
     pub fn set_gif_auto_load(&self, on: bool) -> Result<(), BarkingError> {
-        guard(|| self.with_core(|core| Ok(core.set_gif_auto_load(on, now(), &mut rand::rng())?)))
+        guard(|| {
+            self.with_core(|core| Ok(core.set_media_auto_load(on, now(), &mut rand::rng())?))
+        })
     }
 
     /// One page of search results from the active provider. Refused
@@ -558,17 +568,25 @@ impl Device {
         guard(|| {
             self.flush_uncounted(None);
             self.with_core_read(|core| {
-                Ok(core
-                    .gif_usage(days)?
-                    .into_iter()
-                    .map(|d| GifUsageDayInfo {
-                        day: d.day,
-                        searches: d.searches,
-                        shown: d.shown,
-                        sent: d.sent,
-                        previews: d.previews,
-                    })
-                    .collect())
+                // Temporary (rework in a later task): providers summed per day.
+                let mut out: Vec<GifUsageDayInfo> = Vec::new();
+                for d in core.media_usage(days)? {
+                    if out.last().is_none_or(|l| l.day != d.day) {
+                        out.push(GifUsageDayInfo {
+                            day: d.day,
+                            searches: 0,
+                            shown: 0,
+                            sent: 0,
+                            previews: 0,
+                        });
+                    }
+                    let l = out.last_mut().expect("pushed above");
+                    l.searches = l.searches.saturating_add(d.searches);
+                    l.shown = l.shown.saturating_add(d.shown);
+                    l.sent = l.sent.saturating_add(d.sent);
+                    l.previews = l.previews.saturating_add(d.previews);
+                }
+                Ok(out)
             })
         })
     }
@@ -815,12 +833,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
         d.with_core_sync(|_| {
-            DeviceGate::new(&d, 0).record(GifUse::Search);
+            DeviceGate::new(&d, 0).record(MediaUse::Search);
             Ok(())
         })
         .unwrap();
         assert_eq!(d.gif_uncounted.lock().unwrap().len(), 1);
-        DeviceGate::new(&d, 0).record(GifUse::Shown);
+        DeviceGate::new(&d, 0).record(MediaUse::Shown);
         assert!(d.gif_uncounted.lock().unwrap().is_empty());
         let day = d.gif_usage(1).unwrap()[0];
         assert_eq!((day.searches, day.shown), (1, 1));
@@ -955,8 +973,8 @@ mod tests {
         let d = device(&dir, 1, "Alice");
         let pst = -8 * 3600;
         let evening = 1_795_834_800;
-        d.flush_uncounted(Some((GifUse::Search, evening, pst)));
-        d.flush_uncounted(Some((GifUse::Shown, evening, 0)));
+        d.flush_uncounted(Some((MediaUse::Search, evening, pst)));
+        d.flush_uncounted(Some((MediaUse::Shown, evening, 0)));
         let days = d.gif_usage(7).unwrap();
         let local = barking_core::core::local_day(evening, pst);
         assert_eq!(local + 1, barking_core::core::local_day(evening, 0));
@@ -974,7 +992,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
         d.with_core_sync(|_| {
-            DeviceGate::new(&d, 0).record(GifUse::Search);
+            DeviceGate::new(&d, 0).record(MediaUse::Search);
             Ok(())
         })
         .unwrap();
@@ -987,15 +1005,15 @@ mod tests {
     #[test]
     fn ffi_gif_uncounted_buffer_is_capped() {
         let mut buf = Vec::new();
-        push_uncounted(&mut buf, (GifUse::Sent, 0, 0));
+        push_uncounted(&mut buf, (MediaUse::Sent, 0, 0));
         for at in 1..=UNCOUNTED_MAX as u64 {
-            push_uncounted(&mut buf, (GifUse::Search, at, 0));
+            push_uncounted(&mut buf, (MediaUse::Search, at, 0));
         }
         assert_eq!(buf.len(), UNCOUNTED_MAX);
-        assert_eq!(buf[0], (GifUse::Search, 1, 0));
+        assert_eq!(buf[0], (MediaUse::Search, 1, 0));
         assert_eq!(
             buf[UNCOUNTED_MAX - 1],
-            (GifUse::Search, UNCOUNTED_MAX as u64, 0)
+            (MediaUse::Search, UNCOUNTED_MAX as u64, 0)
         );
         assert_eq!(UNCOUNTED_MAX, 256);
     }

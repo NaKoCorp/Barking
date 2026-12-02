@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
-use barking_core::core::{GifUse, InviteOutcome};
+use barking_core::core::{InviteOutcome, MediaUse};
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
 use barking_net::geo::IpDb;
@@ -161,7 +161,7 @@ pub struct Device {
     /// GIF uses not counted yet: the database was busy (a sync) when the
     /// call ended. Counted with the next use (`gif::DeviceGate`): what,
     /// when, and the UTC offset given with the call.
-    pub(crate) gif_uncounted: Mutex<Vec<(GifUse, u64, i32)>>,
+    pub(crate) gif_uncounted: Mutex<Vec<(MediaUse, u64, i32)>>,
     /// The protection key of the root seed (`unlock_root`), in memory only,
     /// while the app is in the foreground: each opening of the core unlocks
     /// the root with it. Never set in the notification extension.

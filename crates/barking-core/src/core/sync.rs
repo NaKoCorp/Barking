@@ -513,7 +513,7 @@ pub(super) fn apply(
                 Ok(Some(ExtContent::SyncMediaSettings { settings, at })) => {
                     // A register, last writer wins: an older one is acked
                     // without effect.
-                    let applied = super::gif::apply_settings(q, sender, settings, at, now)?;
+                    let applied = super::media::apply_settings(q, sender, settings, at, now)?;
                     return Ok(Ok(applied.then_some(SyncKind::GifSettings)));
                 }
                 Ok(Some(ExtContent::SyncInvite { to, at }))

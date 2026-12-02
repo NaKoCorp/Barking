@@ -1,24 +1,24 @@
-//! GIF settings of the account (spec §6.4, §6.5): which providers the user
-//! turned on, after accepting their warning, and whether GIFs play without
-//! a tap.
+//! Media settings of the account (spec §6.4, §6.5): which providers the user
+//! turned on, after accepting their warning, whether media load without a
+//! tap, and whether clips play with their sound.
 //!
 //! A register, last writer wins: stored as `(settings, at, author)` under
-//! [`META_GIF_SETTINGS`]. Each local change dates it `at` (strictly after
+//! [`META_MEDIA_SETTINGS`]. Each local change dates it `at` (strictly after
 //! the stored date) and sends it whole to my other devices
-//! (`SyncGifSettings`); a received register replaces mine only if
+//! (`SyncMediaSettings`); a received register replaces mine only if
 //! `(at, author)` is greater, the larger device identifier breaking a tie.
 //! A provider this client does not know is kept as received and sent on,
 //! never allowed.
 //!
-//! Also the daily usage counters (spec §6.6): searches, previews, GIFs
-//! shown and GIFs sent, per day of the device's local calendar, for the
-//! last [`USAGE_DAYS`] days. Device-local, never synchronized, and never
-//! holding a query or a GIF identifier.
+//! Also the daily usage counters (spec §6.6): searches, previews, media
+//! shown and media sent, per provider and per day of the device's local
+//! calendar, for the last [`USAGE_DAYS`] days. Device-local, never
+//! synchronized, and never holding a query or a media identifier.
 
 use rand_core::CryptoRng;
 
 use super::send::SealTime;
-use super::{Core, MAX_FUTURE_SECS, META_GIF_SETTINGS, META_GIF_USAGE_V2, log, sync};
+use super::{Core, MAX_FUTURE_SECS, META_MEDIA_SETTINGS, META_MEDIA_USAGE, log, sync};
 use crate::content::ExtContent;
 use crate::identity::{DeviceId, DeviceKeys};
 use crate::media::{MIN_MEDIA_WARNING_VERSION, MediaConsent, MediaProviderId, MediaSettings};
@@ -31,12 +31,12 @@ const USAGE_DAYS: usize = 30;
 
 /// What a usage counter counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GifUse {
+pub enum MediaUse {
     /// A search sent to the provider.
     Search,
-    /// A GIF fetched and shown.
+    /// A media fetched and shown.
     Shown,
-    /// A GIF sent in a conversation.
+    /// A media sent in a conversation.
     Sent,
     /// A picker preview fetched from the provider. Added last.
     Preview,
@@ -52,11 +52,14 @@ pub fn local_day(now: u64, utc_offset_secs: i32) -> u32 {
     u32::try_from(local.div_euclid(86_400).max(0)).unwrap_or(u32::MAX)
 }
 
-/// The counters of one day (`day` is [`local_day`]: the device's local
-/// date when the use happened, as a number of days since 1970-01-01).
+/// The counters of one provider on one day (`day` is [`local_day`]: the
+/// device's local date when the use happened, as a number of days since
+/// 1970-01-01).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct GifUsageDay {
+pub struct MediaUsageDay {
     pub day: u32,
+    /// Raw provider number.
+    pub provider: u8,
     pub searches: u32,
     pub shown: u32,
     pub sent: u32,
@@ -64,54 +67,65 @@ pub struct GifUsageDay {
     pub previews: u32,
 }
 
-/// The stored rows, newest first.
-fn usage_rows(q: &impl Queries) -> Result<Vec<GifUsageDay>> {
-    Ok(q.get_meta::<Vec<GifUsageDay>>(META_GIF_USAGE_V2)?
+/// The stored rows, newest day first, then by provider.
+fn usage_rows(q: &impl Queries) -> Result<Vec<MediaUsageDay>> {
+    Ok(q.get_meta::<Vec<MediaUsageDay>>(META_MEDIA_USAGE)?
         .unwrap_or_default())
 }
 
-/// Counts one use on the local day of `now` ([`local_day`] with
-/// `utc_offset_secs`, the device's offset at that moment): rows kept
-/// newest first, the oldest beyond [`USAGE_DAYS`] dropped, counters
-/// saturating. Read-modify-write: the caller holds the transaction.
+/// Counts one use of `provider` on the local day of `now` ([`local_day`]
+/// with `utc_offset_secs`, the device's offset at that moment): rows kept
+/// newest day first then by provider, the days beyond the newest
+/// [`USAGE_DAYS`] dropped, counters saturating. Read-modify-write: the
+/// caller holds the transaction.
 pub(super) fn record_use(
     q: &impl Queries,
-    kind: GifUse,
+    provider: u8,
+    kind: MediaUse,
     now: u64,
     utc_offset_secs: i32,
 ) -> Result<()> {
     let mut rows = usage_rows(q)?;
     let day = local_day(now, utc_offset_secs);
-    let at = match rows.iter().position(|r| r.day <= day) {
-        Some(i) if rows[i].day == day => i,
-        Some(i) => {
+    // Newest day first, then provider ascending.
+    let key = |r: &MediaUsageDay| (std::cmp::Reverse(r.day), r.provider);
+    let at = match rows.binary_search_by_key(&(std::cmp::Reverse(day), provider), key) {
+        Ok(i) => i,
+        Err(i) => {
             rows.insert(
                 i,
-                GifUsageDay {
+                MediaUsageDay {
                     day,
+                    provider,
                     ..Default::default()
                 },
             );
             i
         }
-        None => {
-            rows.push(GifUsageDay {
-                day,
-                ..Default::default()
-            });
-            rows.len() - 1
-        }
     };
     let row = &mut rows[at];
     let counter = match kind {
-        GifUse::Search => &mut row.searches,
-        GifUse::Shown => &mut row.shown,
-        GifUse::Sent => &mut row.sent,
-        GifUse::Preview => &mut row.previews,
+        MediaUse::Search => &mut row.searches,
+        MediaUse::Shown => &mut row.shown,
+        MediaUse::Sent => &mut row.sent,
+        MediaUse::Preview => &mut row.previews,
     };
     *counter = counter.saturating_add(1);
-    rows.truncate(USAGE_DAYS);
-    q.put_meta(META_GIF_USAGE_V2, &rows)
+    // Keep the newest USAGE_DAYS distinct days.
+    let mut days = 0;
+    let mut last = None;
+    let keep = rows
+        .iter()
+        .position(|r| {
+            if last != Some(r.day) {
+                last = Some(r.day);
+                days += 1;
+            }
+            days > USAGE_DAYS
+        })
+        .unwrap_or(rows.len());
+    rows.truncate(keep);
+    q.put_meta(META_MEDIA_USAGE, &rows)
 }
 
 /// The stored register: settings, date of the change, device that made it.
@@ -119,7 +133,7 @@ type Register = (MediaSettings, u64, DeviceId);
 
 /// The register; never written: the defaults, dated 0.
 fn read(q: &impl Queries) -> Result<Register> {
-    Ok(q.get_meta::<Register>(META_GIF_SETTINGS)?
+    Ok(q.get_meta::<Register>(META_MEDIA_SETTINGS)?
         .unwrap_or_else(|| (MediaSettings::default(), 0, DeviceId([0; 16]))))
 }
 
@@ -167,7 +181,7 @@ fn log_changes(
     Ok(())
 }
 
-/// Queues the stored register for my other devices (`SyncGifSettings`),
+/// Queues the stored register for my other devices (`SyncMediaSettings`),
 /// under a fresh message identifier. Never written (date 0): nothing to
 /// send. Too large for a packet: `SyncSkipped` (see `seal_to_own`).
 pub(super) fn send_settings(
@@ -214,45 +228,65 @@ pub(super) fn apply_settings(
         return Ok(false);
     }
     log_changes(q, &old, &settings, true, now)?;
-    q.put_meta(META_GIF_SETTINGS, &(settings, at, sender))?;
+    q.put_meta(META_MEDIA_SETTINGS, &(settings, at, sender))?;
     Ok(true)
 }
 
 /// A provider number accepted by the local operations: known to this
 /// client (provider 0 never is).
 fn known(provider: u8) -> Result<MediaProviderId> {
-    MediaProviderId::from_u8(provider).ok_or(CoreError::Malformed("GIF provider"))
+    MediaProviderId::from_u8(provider).ok_or(CoreError::Malformed("media provider"))
 }
 
 impl Core {
-    /// The GIF settings of the account (as last written here or received
+    /// The media settings of the account (as last written here or received
     /// from another of my devices). Never written: nothing enabled, no
-    /// automatic playing.
-    pub fn gif_settings(&self) -> Result<MediaSettings> {
+    /// automatic loading, clips muted.
+    pub fn media_settings(&self) -> Result<MediaSettings> {
         Ok(read(&self.store)?.0)
     }
 
-    /// Counts one GIF use on the local day of `now`, the device being
-    /// `utc_offset_secs` ahead of UTC then (device-local).
-    pub fn record_gif_use(&mut self, kind: GifUse, now: u64, utc_offset_secs: i32) -> Result<()> {
+    /// Counts one use of `provider` on the local day of `now`, the device
+    /// being `utc_offset_secs` ahead of UTC then (device-local).
+    pub fn record_media_use(
+        &mut self,
+        provider: u8,
+        kind: MediaUse,
+        now: u64,
+        utc_offset_secs: i32,
+    ) -> Result<()> {
         self.store
-            .transaction(|tx| record_use(tx, kind, now, utc_offset_secs))
+            .transaction(|tx| record_use(tx, provider, kind, now, utc_offset_secs))
     }
 
-    /// The counters of the last `days` recorded days (30 at most), newest
-    /// first. Days without a use have no row.
-    pub fn gif_usage(&self, days: u8) -> Result<Vec<GifUsageDay>> {
-        let mut rows = usage_rows(&self.store)?;
-        rows.truncate(usize::from(days));
+    /// The counters of the last `days` local days with a use (30 at most),
+    /// newest day first, one entry per day and provider, by provider within
+    /// a day. Days without a use have no row.
+    pub fn media_usage(&self, days: u8) -> Result<Vec<MediaUsageDay>> {
+        let rows = usage_rows(&self.store)?;
+        let mut seen = 0usize;
+        let mut last = None;
+        let keep = rows
+            .iter()
+            .position(|r| {
+                if last != Some(r.day) {
+                    last = Some(r.day);
+                    seen += 1;
+                }
+                seen > usize::from(days)
+            })
+            .unwrap_or(rows.len());
+        let mut rows = rows;
+        rows.truncate(keep);
         Ok(rows)
     }
 
     /// Whether this client may contact `provider`: enabled with an
     /// effective consent (known provider, accepted warning at least
     /// `MIN_MEDIA_WARNING_VERSION`), the rule the log follows too.
-    pub fn gif_allowed(&self, provider: u8) -> Result<bool> {
+    pub fn media_allowed(&self, provider: u8) -> Result<bool> {
         Ok(self
-            .gif_settings()?
+            .media_settings()?
             .enabled
             .get(&provider)
             .is_some_and(|c| effective(provider, c)))
@@ -262,7 +296,7 @@ impl Core {
     /// `warning_version` of its warning: the consent records this device
     /// and `now`. Synchronized with my other devices, logged. A provider
     /// this client does not know (0 included): `Malformed`.
-    pub fn enable_gif_provider(
+    pub fn enable_media_provider(
         &mut self,
         provider: u8,
         warning_version: u16,
@@ -275,7 +309,7 @@ impl Core {
             device: self.device.public().id(),
             at: now,
         };
-        self.change_gif_settings(now, rng, |s| {
+        self.change_media_settings(now, rng, |s| {
             s.enabled.insert(provider, consent);
         })
     }
@@ -283,29 +317,41 @@ impl Core {
     /// Turns `provider` off, at once. Synchronized with my other devices
     /// even if it was not on here (a later change than one still on its
     /// way), logged if it was. Provider 0: `Malformed`.
-    pub fn disable_gif_provider(
+    pub fn disable_media_provider(
         &mut self,
         provider: u8,
         now: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
         if provider == 0 {
-            return Err(CoreError::Malformed("GIF provider"));
+            return Err(CoreError::Malformed("media provider"));
         }
-        self.change_gif_settings(now, rng, |s| {
+        self.change_media_settings(now, rng, |s| {
             s.enabled.remove(&provider);
         })
     }
 
-    /// Plays GIFs without a tap (`on`) or not. Kept while GIFs are off.
-    /// Synchronized with my other devices.
-    pub fn set_gif_auto_load(
+    /// Loads media without a tap (`on`) or not. Kept while providers are
+    /// off. Synchronized with my other devices.
+    pub fn set_media_auto_load(
         &mut self,
         on: bool,
         now: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
-        self.change_gif_settings(now, rng, |s| s.auto_load = on)
+        self.change_media_settings(now, rng, |s| s.auto_load = on)
+    }
+
+    /// Plays clips with their sound (`on`) or muted. Same register as
+    /// `auto_load`: last writer wins, kept while providers are off,
+    /// synchronized with my other devices.
+    pub fn set_media_clip_sound(
+        &mut self,
+        on: bool,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<()> {
+        self.change_media_settings(now, rng, |s| s.clip_sound = on)
     }
 
     /// A local change: applied to the stored settings (an unknown provider
@@ -313,7 +359,7 @@ impl Core {
     /// over everything this device already knows, authored by this device,
     /// logged, and sent to my other devices, in one transaction. Always
     /// dated and sent, even when nothing changes here.
-    fn change_gif_settings(
+    fn change_media_settings(
         &mut self,
         now: u64,
         rng: &mut impl CryptoRng,
@@ -331,7 +377,7 @@ impl Core {
                 now
             };
             log_changes(tx, &old, &settings, false, now)?;
-            tx.put_meta(META_GIF_SETTINGS, &(settings, at, device.public().id()))?;
+            tx.put_meta(META_MEDIA_SETTINGS, &(settings, at, device.public().id()))?;
             send_settings(tx, device, now, rng)
         })
     }

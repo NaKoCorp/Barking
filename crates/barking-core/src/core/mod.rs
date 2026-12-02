@@ -20,10 +20,10 @@ mod contacts;
 pub(crate) mod delivery;
 pub(crate) mod ephemeral;
 mod frames;
-mod gif;
 mod history;
 mod link;
 mod log_limit;
+mod media;
 mod reactions;
 mod receive;
 mod remove;
@@ -70,13 +70,13 @@ pub use backup::{
 pub use contacts::{ContactSummary, parse_fingerprint};
 pub use delivery::{AwaitingVerdict, DeleteOutcome, MAX_NOTED_CHANGES};
 pub use frames::{FRAME_REJECT_LOG_INTERVAL_SECS, FRAME_TTL_SECS, MAX_PENDING_FRAMES};
-pub use gif::{GifUsageDay, GifUse, local_day};
 pub use history::{HistoryArchive, MAX_ARCHIVE_BYTES};
 pub use link::{
     ContactSnapshot, LINK_OFFER_TTL_SECS, LinkBundle, LinkOffer, LinkOutcome, LinkRequest,
     MAX_LINK_BUNDLE_BYTES, MAX_LINK_FILE_BYTES,
 };
 pub use log_limit::NOISY_EVENT_LOG_INTERVAL_SECS;
+pub use media::{MediaUsageDay, MediaUse, local_day};
 pub use reactions::{ME_REACTOR, ReactionChip, ReactionResend};
 pub use receive::{
     R_AMBIGUOUS_SENDER, R_BAD_CONTENT, R_BLOCKED, R_HANDSHAKE, R_ID_MISMATCH, R_ID_REUSED,
@@ -105,12 +105,11 @@ const META_DEVICE_LIST: &str = "device_list";
 const META_LINKED_BUNDLES: &str = "linked_bundles";
 /// Last day (day number) on which this device polled its mailboxes.
 const META_LAST_POLLED: &str = "last_polled_day";
-/// GIF settings register (`gif.rs`): `(MediaSettings, at, author device)`.
-const META_GIF_SETTINGS: &str = "gif/settings";
-/// Daily GIF usage counters (`gif.rs`): `Vec<GifUsageDay>`, device-local.
-/// Named v2: development builds stored a first format under "gif/usage",
-/// never read.
-const META_GIF_USAGE_V2: &str = "gif/usage/v2";
+/// Media settings register (`media.rs`): `(MediaSettings, at, author device)`.
+const META_MEDIA_SETTINGS: &str = "media/settings";
+/// Daily media usage counters (`media.rs`): `Vec<MediaUsageDay>`,
+/// device-local, one row per day and provider.
+const META_MEDIA_USAGE: &str = "media/usage";
 /// Polling window: 8 days back, the current day and the next day = 10
 /// days, always. A packet's mailbox is fixed at its seal day, and a packet
 /// sealed offline may be deposited days later, up to its lifetime: the
