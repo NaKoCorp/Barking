@@ -242,17 +242,19 @@ impl Klipy {
                 let r: Rendition = serde_json::from_value(v.clone()).ok()?;
                 Some((dimension(r.width)?, dimension(r.height)?))
             });
-        if !self.head_ok(kind, &entry.head) {
-            return Ok(Read::Unusable(own_size));
-        }
         let (Some(main), Some(preview)) = (
             Self::rendition(&entry, &MAIN_SIZES, ext),
             Self::rendition(&entry, &PREVIEW_SIZES, ext),
         ) else {
             return Ok(Read::Unusable(own_size));
         };
+        // Hosts first: an off-host URL is refused even in an entry that is
+        // otherwise unusable (wrong type, bad identifier).
         let url = self.media_url(&main.url)?;
         let preview = self.media_url(&preview.url)?;
+        if !self.head_ok(kind, &entry.head) {
+            return Ok(Read::Unusable(own_size));
+        }
         let (Some(width), Some(height)) = (dimension(main.width), dimension(main.height)) else {
             return Ok(Read::Unusable(own_size));
         };
@@ -279,15 +281,15 @@ impl Klipy {
             .get("mp4")
             .and_then(|v| serde_json::from_value::<Dimensions>(v.clone()).ok())
             .and_then(|d| Some((dimension(d.width)?, dimension(d.height)?)));
-        if !self.head_ok(MediaKind::Clip, &entry.head) {
-            return Ok(Read::Unusable(size));
-        }
         let (Some(serde_json::Value::String(raw)), Some((width, height))) =
             (entry.file.get("mp4"), size)
         else {
             return Ok(Read::Unusable(size));
         };
         let url = self.media_url(raw)?;
+        if !self.head_ok(MediaKind::Clip, &entry.head) {
+            return Ok(Read::Unusable(size));
+        }
         Ok(Read::Usable(Box::new(Parsed {
             id: entry.head.slug,
             title: entry.head.title.unwrap_or_default(),
@@ -482,6 +484,8 @@ mod tests {
     const TRENDING: &[u8] = include_bytes!("../../tests/fixtures/klipy/trending.json");
     const ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/items.json");
     const ITEMS_EMPTY: &[u8] = include_bytes!("../../tests/fixtures/klipy/items_empty.json");
+    const GIFS: &[u8] = include_bytes!("../../tests/fixtures/klipy/gifs-trending.json");
+    const GIFS_ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/gifs-items.json");
     const STICKERS: &[u8] = include_bytes!("../../tests/fixtures/klipy/stickers-trending.json");
     const STICKERS_ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/stickers-items.json");
     const CLIPS: &[u8] = include_bytes!("../../tests/fixtures/klipy/clips-trending.json");
@@ -496,10 +500,10 @@ mod tests {
         MediaKind::Meme,
     ];
 
-    /// The (page, item) fixtures of a kind; the GIF ones are synthetic.
+    /// The (page, item) live captures of a kind.
     fn fixtures(kind: MediaKind) -> (&'static [u8], &'static [u8]) {
         match kind {
-            MediaKind::Gif => (SEARCH, ITEMS),
+            MediaKind::Gif => (GIFS, GIFS_ITEMS),
             MediaKind::Sticker => (STICKERS, STICKERS_ITEMS),
             MediaKind::Clip => (CLIPS, CLIPS_ITEMS),
             MediaKind::Meme => (MEMES, MEMES_ITEMS),
@@ -1087,6 +1091,51 @@ mod tests {
                 width: 1,
                 height: 1
             }
+        );
+    }
+
+    /// An entry of the wrong type is only unavailable, but if it carries an
+    /// off-host URL the page is still refused.
+    #[test]
+    fn klipy_wrong_type_entry_with_off_host_url_is_malformed() {
+        for (kind, body) in [
+            (MediaKind::Gif, GIFS),
+            (MediaKind::Sticker, STICKERS),
+            (MediaKind::Clip, CLIPS),
+            (MediaKind::Meme, MEMES),
+        ] {
+            let wrong = replace(
+                body,
+                "https://static.klipy.com/",
+                "https://cdn.example.com/",
+            );
+            let types = ["\"gif\"", "\"sticker\"", "\"clip\"", "\"static_meme\""];
+            let mut wrong = String::from_utf8(wrong).unwrap();
+            for t in types {
+                wrong = wrong.replace(&format!("\"type\": {t}"), "\"type\": \"ad\"");
+            }
+            assert_eq!(
+                klipy().parse_page(kind, wrong.as_bytes()),
+                Err(MediaError::Malformed),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn klipy_meme_wrong_type_is_unavailable() {
+        let body = replace(MEMES, "\"static_meme\"", "\"sticker\"");
+        let page = klipy().parse_page(MediaKind::Meme, &body).unwrap();
+        assert_eq!(page.slots.len(), 3);
+        assert!(
+            page.slots
+                .iter()
+                .all(|s| matches!(s, MediaSlot::Unavailable { .. }))
+        );
+        let items = replace(MEMES_ITEMS, "\"static_meme\"", "\"sticker\"");
+        assert_eq!(
+            klipy().parse_item(MediaKind::Meme, &items),
+            Err(MediaError::Malformed)
         );
     }
 

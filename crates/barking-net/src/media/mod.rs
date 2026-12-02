@@ -258,7 +258,7 @@ fn serves(route: Route<'_>, kind: MediaKind) -> Result<(), MediaError> {
     }
 }
 
-/// `GET url` through `t`, counting `use_` for `provider` for every request
+/// `GET url` through `t`, counting `use_` for the `route`'s provider for every request
 /// sent to it, whatever its reply: Transparency shows every request sent
 /// (a media shown counts once, its resolution and download together). Not
 /// counted when nothing left the phone: a URL the transport would refuse

@@ -1,6 +1,6 @@
 # Klipy fixtures
 
-These responses are **synthetic**. They were built on 2026-11-27 from the
+The GIF responses without a `gifs-` prefix are **synthetic**. They were built on 2026-11-27 from the
 response examples in Klipy's documentation (<https://docs.klipy.com>, pages
 "GIF - Search API", "GIF - Trending API" and "GIF - Items API"), not captured
 from the live API.
@@ -30,10 +30,10 @@ Check that the key appears in none of the files, then run
 `BARKING_KLIPY_KEY=$K cargo test -p barking-net klipy_live_smoke -- --ignored --nocapture`,
 which calls search and items for real and checks that they still parse.
 
-## Live captures (stickers, clips, static memes)
+## Live captures (all four kinds)
 
-`{stickers,clips,static-memes}-trending.json` (first 3 entries of
+`{gifs,stickers,clips,static-memes}-trending.json` (first 3 entries of
 `trending?page=1&per_page=8&content_filter=medium`) and
-`{stickers,clips,static-memes}-items.json` (`items?slugs=<first slug>`) were
+`{gifs,stickers,clips,static-memes}-items.json` (`items?slugs=<first slug>`) were
 captured from the real API on 2026-12-03, unmodified but for the entry trim.
-The GIF files above stay synthetic.
+`gifs-trending.json` and `gifs-items.json` are live captures too (`format_filter=mp4`); `search.json`, `trending.json` and `items.json` stay synthetic.
