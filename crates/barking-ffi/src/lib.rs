@@ -7,11 +7,11 @@ mod contacts;
 mod delivery;
 mod device;
 mod error;
-mod gif;
 mod identity;
 mod link;
 mod lock;
 mod log;
+mod media;
 mod messages;
 mod net;
 mod nodes;
@@ -34,17 +34,17 @@ pub use delivery::{
 pub use device::{
     Contact, CreatedDevice, Device, DeviceConfig, Message, RootState, create_device, device_exists,
 };
-pub use error::{BarkingError, GifErrorKind, LinkReason};
-pub use gif::{
-    GifInfo, GifMediaInfo, GifPageInfo, GifProviderInfo, GifResultInfo, GifSettingsInfo,
-    GifUsageDayInfo,
-};
+pub use error::{BarkingError, LinkReason, MediaErrorKind};
 pub use identity::{
     BackupError, BackupStatus, EraseSummary, MyDeviceInfo, RemovedInfo, RestoreSummary,
     bip39_words, recover_device,
 };
 pub use link::{PendingLink, begin_link, inspect_link_request};
 pub use log::{LogEntry, log_arg_tokens, log_keys};
+pub use media::{
+    MediaDataInfo, MediaFormatInfo, MediaInfo, MediaKindInfo, MediaPageInfo, MediaProviderInfo,
+    MediaResultInfo, MediaSettingsInfo, MediaSlotInfo, MediaUnavailableInfo, MediaUsageDayInfo,
+};
 pub use messages::{ChatSummary, DeviceChange, KeyChange, UnreadCount};
 pub use net::{LeaveState, NewMessage, NewRequest, SyncSummary};
 pub use nodes::{

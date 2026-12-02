@@ -15,8 +15,8 @@ use barking_net::media::{HttpsTransport, MediaKeys};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::delivery::{Delivery, DeliveryState, delivery_of, state_of};
-use crate::gif::GifInfo;
 use crate::lock::DbLock;
+use crate::media::{MediaInfo, MediaUnavailableInfo, message_media};
 use crate::reactions::{Quote, ReactionChip, chips_of, quote_of};
 use crate::requests::{InviteLine, invite_line};
 use crate::{BarkingError, guard};
@@ -138,10 +138,16 @@ pub struct Message {
     /// "never shown" ceiling); `None` for a plain message.
     #[uniffi(default = None)]
     pub expire_at: Option<u64>,
-    /// The GIF this message is; `body` then reads "GIF" (never its title).
-    /// `None` for a text.
+    /// The media this message is, from a provider; `body` then reads its
+    /// kind ("GIF", "Sticker"...; never its title). `None` for a text, and
+    /// for a media from a source this client does not know (see
+    /// `media_unavailable`).
     #[uniffi(default = None)]
-    pub gif: Option<GifInfo>,
+    pub media: Option<MediaInfo>,
+    /// A media from a source this client does not know: shown as
+    /// unavailable, at its size. Never set with `media`.
+    #[uniffi(default = None)]
+    pub media_unavailable: Option<MediaUnavailableInfo>,
 }
 
 #[derive(uniffi::Object)]
@@ -154,14 +160,14 @@ pub struct Device {
     /// only): the next sync reports those that moved since, whatever moved
     /// them (`net::RequestStamp`).
     pub(crate) requests_seen: Mutex<Option<Vec<crate::net::RequestStamp>>>,
-    /// The app's GIF provider keys (`configure_gifs`), in memory only.
-    pub(crate) gif_keys: Mutex<MediaKeys>,
-    /// The HTTPS client of the GIF calls, built at the first one.
-    pub(crate) gif_transport: Mutex<Option<Arc<HttpsTransport>>>,
-    /// GIF uses not counted yet: the database was busy (a sync) when the
-    /// call ended. Counted with the next use (`gif::DeviceGate`): what,
+    /// The app's media provider keys (`configure_media`), in memory only.
+    pub(crate) media_keys: Mutex<MediaKeys>,
+    /// The HTTPS client of the media calls, built at the first one.
+    pub(crate) media_transport: Mutex<Option<Arc<HttpsTransport>>>,
+    /// Media uses not counted yet: the database was busy (a sync) when the
+    /// call ended. Counted with the next use (`media::DeviceGate`): what,
     /// when, and the UTC offset given with the call.
-    pub(crate) gif_uncounted: Mutex<Vec<(u8, MediaUse, u64, i32)>>,
+    pub(crate) media_uncounted: Mutex<Vec<(u8, MediaUse, u64, i32)>>,
     /// The protection key of the root seed (`unlock_root`), in memory only,
     /// while the app is in the foreground: each opening of the core unlocks
     /// the root with it. Never set in the notification extension.
@@ -252,9 +258,9 @@ impl Device {
             key,
             ipdb: Mutex::default(),
             requests_seen: Mutex::default(),
-            gif_keys: Mutex::default(),
-            gif_transport: Mutex::default(),
-            gif_uncounted: Mutex::default(),
+            media_keys: Mutex::default(),
+            media_transport: Mutex::default(),
+            media_uncounted: Mutex::default(),
             root_key: Mutex::default(),
         })
     }
@@ -662,6 +668,7 @@ pub(crate) fn message_of(
     m: barking_core::store::MessageRow,
     delivery: Option<DeliverySummary>,
 ) -> Result<Message, BarkingError> {
+    let (media, media_unavailable) = message_media(m.media.clone());
     Ok(Message {
         route: crate::route::route_hint(core, m.id)?,
         reply_to: quote_of(core, &m)?,
@@ -674,7 +681,8 @@ pub(crate) fn message_of(
         id: m.id,
         outgoing: m.direction == Direction::Out,
         body: shown_text(&m),
-        gif: m.media.map(GifInfo::from),
+        media,
+        media_unavailable,
         at: m.at,
         delivery: delivery.map(delivery_of),
     })
