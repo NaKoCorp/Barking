@@ -65,8 +65,11 @@ impl From<GifInfo> for GifRef {
 pub struct GifResultInfo {
     /// What `send_gif` takes.
     pub gif: GifInfo,
-    /// For accessibility in the picker only, never sent.
+    /// Shown in the picker (its preview and accessibility), never sent.
     pub title: String,
+    /// The provider's tags, for the picker's preview; often empty. Never
+    /// sent.
+    pub tags: Vec<String>,
     /// Small MP4 for the picker grid, valid for this display only: never
     /// stored.
     pub preview_mp4_url: String,
@@ -94,6 +97,7 @@ impl From<GifPage> for GifPageInfo {
                         height: r.height,
                     },
                     title: r.title,
+                    tags: r.tags,
                     preview_mp4_url: r.preview_mp4.into(),
                 })
                 .collect(),
@@ -108,9 +112,12 @@ pub struct GifMediaInfo {
     pub mp4: Vec<u8>,
     /// Attribution, when the provider gives one.
     pub author: Option<String>,
-    /// Accessibility label after loading ("GIF: {title}"), never shown
-    /// outside the bubble.
+    /// Accessibility label after loading ("GIF: {title}"), and the title
+    /// of the message sheet's GIF section. Never stored.
     pub title: String,
+    /// The provider's tags, for the message sheet; often empty. Never
+    /// stored.
+    pub tags: Vec<String>,
 }
 
 /// The active provider, for the warning sheet and Settings › GIFs.
@@ -386,6 +393,7 @@ impl Device {
             mp4: media.mp4,
             author: media.author,
             title: media.title,
+            tags: media.tags,
         })
     }
 }

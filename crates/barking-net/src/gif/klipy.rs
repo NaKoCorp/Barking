@@ -8,6 +8,8 @@
 //!   `file.<size>.mp4.{url,width,height}` with size `md` (else `hd`, `sm`,
 //!   `xs`) for the GIF itself and `sm` (else `xs`, `md`, `hd`) for the
 //!   picker preview;
+//! - tags: `tags[]` (strings), empty in every live response seen on
+//!   2026-12-02, cleaned by [`clean_tags`];
 //! - author: none documented, so `GifItem::author` stays `None` until a
 //!   live response shows one.
 
@@ -17,7 +19,9 @@ use barking_core::gif::{GifProviderId, MAX_GIF_ID_LEN};
 use serde::Deserialize;
 use url::Url;
 
-use super::{GifError, GifItem, GifPage, GifProvider, GifResult, url_allowed};
+use super::{
+    GifError, GifItem, GifPage, GifProvider, GifResult, MAX_TAG_LEN, MAX_TAGS, url_allowed,
+};
 
 /// API root; the key is the next path segment.
 const API_BASE: &str = "https://api.klipy.com/api/v1/";
@@ -70,6 +74,9 @@ struct Entry {
     title: Option<String>,
     #[serde(rename = "type", default)]
     kind: Option<String>,
+    /// Anything: only its strings are kept.
+    #[serde(default)]
+    tags: Option<Vec<serde_json::Value>>,
     file: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
 
@@ -84,6 +91,7 @@ struct Rendition {
 struct Parsed {
     id: String,
     title: String,
+    tags: Vec<String>,
     mp4: Url,
     width: u16,
     height: u16,
@@ -156,6 +164,7 @@ impl Klipy {
         Ok(Some(Parsed {
             id: entry.slug,
             title: entry.title.unwrap_or_default(),
+            tags: clean_tags(entry.tags.unwrap_or_default()),
             mp4,
             width,
             height,
@@ -180,6 +189,31 @@ impl Klipy {
             Err(GifError::Malformed)
         }
     }
+}
+
+/// The tags shown: strings only, trimmed, without control characters,
+/// blanks, repeats or ones longer than [`MAX_TAG_LEN`], the first
+/// [`MAX_TAGS`] in the provider's order.
+fn clean_tags(raw: Vec<serde_json::Value>) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for value in raw {
+        let serde_json::Value::String(tag) = value else {
+            continue;
+        };
+        let tag = tag.trim();
+        if tag.is_empty()
+            || tag.len() > MAX_TAG_LEN
+            || tag.chars().any(char::is_control)
+            || tags.iter().any(|t| t == tag)
+        {
+            continue;
+        }
+        tags.push(tag.to_owned());
+        if tags.len() == MAX_TAGS {
+            break;
+        }
+    }
+    tags
 }
 
 /// A usable dimension: 1 to `u16::MAX`.
@@ -212,12 +246,22 @@ impl GifProvider for Klipy {
         PRIVACY_URL
     }
 
-    /// A Klipy slug: `[a-z0-9-]{1,64}`.
+    /// A Klipy slug: `[A-Za-z0-9-]{1,64}` (live slugs end in a mixed-case
+    /// suffix, such as `in-trouble-2--kaF3xgkjS`).
     fn validate_id(&self, id: &str) -> bool {
         (1..=MAX_GIF_ID_LEN).contains(&id.len())
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }
+
+    /// The items endpoint answers a search slug, `name--suffix`, with the
+    /// bare `name` (seen live on 2026-12-02).
+    fn same_item(&self, asked: &str, answered: &str) -> bool {
+        asked == answered
+            || (!answered.is_empty()
+                && asked
+                    .strip_prefix(answered)
+                    .and_then(|rest| rest.strip_prefix("--"))
+                    .is_some_and(|suffix| !suffix.is_empty()))
     }
 
     fn search_url(&self, key: &str, query: &str, page: u32) -> Url {
@@ -245,6 +289,7 @@ impl GifProvider for Klipy {
                     width: p.width,
                     height: p.height,
                     title: p.title,
+                    tags: p.tags,
                     preview_mp4: p.preview,
                 });
             }
@@ -272,6 +317,7 @@ impl GifProvider for Klipy {
             height: p.height,
             title: p.title,
             author: None,
+            tags: p.tags,
         })
     }
 }
@@ -365,8 +411,12 @@ mod tests {
     fn klipy_validate_id() {
         let p = klipy();
         assert!(p.validate_id("hello-hi-662"));
+        assert!(
+            p.validate_id("in-trouble-2--kaF3xgkjS"),
+            "live slugs are mixed case"
+        );
         assert!(p.validate_id(&"a".repeat(64)));
-        for bad in ["", "Hello", "a b", "a/b", "a_b", "é", &"a".repeat(65)] {
+        for bad in ["", "a b", "a/b", "a_b", "é", &"a".repeat(65)] {
             assert!(!p.validate_id(bad), "{bad:?}");
         }
     }
@@ -444,6 +494,45 @@ mod tests {
         assert_eq!(item.title, "Hello");
         // The documented response has no author field.
         assert_eq!(item.author, None);
+    }
+
+    /// Tags as Klipy gives them: trimmed, without blanks, repeats, controls
+    /// or non-strings, at most `MAX_TAGS` of at most `MAX_TAG_LEN` bytes.
+    #[test]
+    fn klipy_reads_tags() {
+        let body = String::from_utf8(SEARCH.to_vec()).unwrap().replacen(
+            "\"tags\": []",
+            &format!(
+                r#""tags": ["hello", " wave ", "", "hello", 3, "a\u0007b", "{}", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"]"#,
+                "x".repeat(MAX_TAG_LEN + 1)
+            ),
+            1,
+        );
+        let page = klipy().parse_page(body.as_bytes()).unwrap();
+        assert_eq!(
+            page.results[0].tags,
+            ["hello", "wave", "t1", "t2", "t3", "t4", "t5", "t6"]
+        );
+        assert_eq!(page.results[0].tags.len(), MAX_TAGS);
+        assert!(page.results[1].tags.is_empty());
+        let item = String::from_utf8(ITEMS.to_vec())
+            .unwrap()
+            .replace("\"tags\": []", r#""tags": ["hi"]"#);
+        assert_eq!(klipy().parse_item(item.as_bytes()).unwrap().tags, ["hi"]);
+        assert!(klipy().parse_item(ITEMS).unwrap().tags.is_empty());
+    }
+
+    /// The items endpoint answers a search slug (`name--suffix`) with the
+    /// bare name: the same entry.
+    #[test]
+    fn klipy_same_item_ignores_the_search_suffix() {
+        let p = klipy();
+        assert!(p.same_item("hello-hi-662", "hello-hi-662"));
+        assert!(p.same_item("in-trouble-2--kaF3xgkjS", "in-trouble-2"));
+        assert!(!p.same_item("in-trouble-2--kaF3xgkjS", "in-trouble-3"));
+        assert!(!p.same_item("in-trouble-2", "in-trouble-2--kaF3xgkjS"));
+        assert!(!p.same_item("in-trouble-2--kaF3xgkjS", ""));
+        assert!(!p.same_item("in-trouble-2--", "in-trouble-2"));
     }
 
     #[test]

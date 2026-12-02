@@ -12127,7 +12127,7 @@ fn gif_invalid_reference_is_refused_on_send() {
         },
         GifRef {
             provider: 1,
-            id: "Not-Klipy".into(),
+            id: "not_klipy".into(),
             width: 1,
             height: 1,
         },

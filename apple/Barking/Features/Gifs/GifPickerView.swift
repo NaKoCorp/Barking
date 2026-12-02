@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The GIF picker (spec GIF §9.4): a medium sheet over the conversation,
 /// "Search KLIPY" as Klipy requires, trending then search results in a grid
-/// of muted MP4s, each fetched by the core. A tap sends, with a light
+/// of muted MP4s, each fetched by the core. A tap shows the GIF larger with
+/// what the provider says about it; "Send" there sends, with a light
 /// haptic, and closes.
 struct GifPickerView: View {
     /// The provider's name, as the core gives it.
@@ -11,6 +12,14 @@ struct GifPickerView: View {
     @State private var model: GifPickerModel
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searching: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The result shown before sending; nil: the grid.
+    @State private var selected: GifResultInfo?
+    /// The grid's first visible cell, kept so "Back" returns to it.
+    @State private var scrolledTo: Int?
+    /// The sheet's height: a chosen GIF opens it fully, so its title and
+    /// tags show above "Send" without scrolling.
+    @State private var detent: PresentationDetent = .medium
 
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 200), spacing: Space.s1)]
 
@@ -20,14 +29,26 @@ struct GifPickerView: View {
     }
 
     var body: some View {
-        VStack(spacing: Space.s2) {
-            header
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            if let selected {
+                preview(selected)
+                    .transition(.opacity)
+            } else {
+                VStack(spacing: Space.s2) {
+                    header
+                    content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .transition(.opacity)
+            }
         }
+        .animation(Motion.gated(Motion.feedback, reduceMotion: reduceMotion), value: selected?.gif.id)
         .padding(.top, Space.s4)
         .background(Color.surface)
+        // A container: its controls keep their own identifiers.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gifPicker")
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        .onChange(of: selected?.gif.id) { _, id in if id != nil { detent = .large } }
         .presentationBackground(Color.surface)
         .task { await model.load() }
         .onChange(of: model.done) { _, done in if done { dismiss() } }
@@ -49,14 +70,61 @@ struct GifPickerView: View {
             }
             .padding(.horizontal, Space.s4).padding(.vertical, Space.s3)
             .background(Color.surfaceAlt, in: .capsule)
-            // The provider's mark, in the app's grey (not its colours).
-            Text(verbatim: providerName.uppercased())
-                .font(BarkingFont.mono(.caption2, size: 11, weight: .semibold))
-                .foregroundStyle(Color.fgMuted)
-                .accessibilityLabel(Text(verbatim: providerName))
-                .accessibilityIdentifier("gifPicker.brand")
+            brand
         }
         .padding(.horizontal, Space.gutter)
+    }
+
+    /// The provider's mark, in the app's grey (not its colours).
+    private var brand: some View {
+        Text(verbatim: providerName.uppercased())
+            .font(BarkingFont.mono(.caption2, size: 11, weight: .semibold))
+            .foregroundStyle(Color.fgMuted)
+            .accessibilityLabel(Text(verbatim: providerName))
+            .accessibilityIdentifier("gifPicker.brand")
+    }
+
+    /// One result before it is sent: the GIF at the sheet's width (its
+    /// preview, already fetched for the grid: nothing more is asked), what
+    /// the provider says about it, and "Send". "Back" returns to the grid
+    /// where it was.
+    private func preview(_ result: GifResultInfo) -> some View {
+        let details = GifDetails(title: result.title, tags: result.tags)
+        return VStack(spacing: 0) {
+            HStack {
+                Button { selected = nil } label: {
+                    Label("Back", systemImage: "chevron.left").font(.bButton)
+                        .foregroundStyle(Color.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("gifPicker.back")
+                Spacer(minLength: Space.s4)
+                brand
+            }
+            .padding(.horizontal, Space.gutter)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    GifPreviewCell(url: result.previewMp4Url, ratio: Self.ratio(result.gif), model: model,
+                                   radius: Radius.card)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(details.title.isEmpty ? Text("GIF") : Text("GIF: \(details.title)"))
+                        .accessibilityIdentifier("gifPicker.preview")
+                    if !details.isEmpty { GifDetailsCard(details: details) }
+                }
+                .padding(.horizontal, Space.gutter)
+                .padding(.vertical, Space.s2)
+            }
+            PrimaryButton("Send", identifier: "gifPicker.send") {
+                Haptic.send.play()
+                Task { await model.send(result) }
+            }
+            .padding(.horizontal, Space.gutter)
+            .padding(.top, Space.s2)
+            .padding(.bottom, Space.s4)
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -67,12 +135,14 @@ struct GifPickerView: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: Space.s1) {
                     ForEach(Array(results.enumerated()), id: \.offset) { i, result in
-                        cell(result, index: i)
+                        cell(result, index: i).id(i)
                     }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, Space.gutter)
                 .padding(.bottom, Space.s4)
             }
+            .scrollPosition(id: $scrolledTo, anchor: .top)
             .scrollDismissesKeyboard(.immediately)
         case .empty(let query) where query.isEmpty:
             message(Text("No GIFs"))
@@ -105,14 +175,14 @@ struct GifPickerView: View {
 
     private func cell(_ result: GifResultInfo, index: Int) -> some View {
         Button {
-            Haptic.send.play()
-            Task { await model.send(result) }
+            searching = false
+            selected = result
         } label: {
             GifPreviewCell(url: result.previewMp4Url, ratio: Self.ratio(result.gif), model: model)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(result.title.isEmpty ? Text("GIF") : Text(verbatim: result.title))
-        .accessibilityHint(Text("Sends this GIF."))
+        .accessibilityHint(Text("Shows this GIF before sending."))
         .accessibilityIdentifier("gifPicker.result.\(index)")
     }
 
@@ -128,6 +198,7 @@ private struct GifPreviewCell: View {
     let url: String
     let ratio: CGFloat
     let model: GifPickerModel
+    var radius: CGFloat = Radius.tile
     @State private var data: Data?
 
     var body: some View {
@@ -137,7 +208,7 @@ private struct GifPreviewCell: View {
             .overlay {
                 if let data { GifPlayer(data: data) }
             }
-            .clipShape(.rect(cornerRadius: Radius.tile))
+            .clipShape(.rect(cornerRadius: radius))
             .contentShape(.rect)
             // Cancelled when the cell leaves: its preview is then not kept.
             .task(id: url) {

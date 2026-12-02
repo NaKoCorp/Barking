@@ -907,7 +907,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         return gifPreviewData
     }
     /// What `gifData` answers; `gifDataError` is thrown first when set.
-    var gifMedia = GifMediaInfo(mp4: Data("MP4".utf8), author: nil, title: "")
+    var gifMedia = GifMediaInfo(mp4: Data("MP4".utf8), author: nil, title: "", tags: [])
     var gifDataError: Error?
     /// How long `gifData` takes (a request on the way).
     var gifDataDelay: TimeInterval = 0

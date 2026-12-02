@@ -360,7 +360,7 @@ impl Core {
     /// the contact's devices, then a copy (`SyncGif`) for my other devices.
     /// The stored row carries `gif` and an empty body. A reference that is
     /// not valid (provider 0, identifier empty, too long, not printable
-    /// ASCII, or not `[a-z0-9-]` for Klipy) gives `Malformed`, writing
+    /// ASCII, or not `[A-Za-z0-9-]` for Klipy) gives `Malformed`, writing
     /// nothing. Counted as sent on the local day of `now`, the device being
     /// `utc_offset_secs` ahead of UTC ([`super::gif::local_day`]).
     #[allow(clippy::too_many_arguments)]

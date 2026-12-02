@@ -148,7 +148,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// Auto-play: requested when the bubble appears, never before.
     func testAutoPlayLoadsOnAppearOnly() async {
         let d = FakeDevice()
-        d.gifMedia = GifMediaInfo(mp4: Data("MP4".utf8), author: "Ana", title: "Wave")
+        d.gifMedia = GifMediaInfo(mp4: Data("MP4".utf8), author: "Ana", title: "Wave", tags: ["wave", "hi"])
         let l = loads(d)
         l.configure(enabled: true, autoLoad: true, provider: klipy)
         try? await Task.sleep(for: .milliseconds(100))
@@ -156,7 +156,7 @@ final class GifBubbleStateTests: XCTestCase {
         l.appeared(1, gif: gif)
         XCTAssertEqual(l.state(1), .loading)
         await eventually { l.state(1) != .loading }
-        XCTAssertEqual(l.state(1), .loaded(Data("MP4".utf8), author: "Ana", title: "Wave"))
+        XCTAssertEqual(l.state(1), .loaded(Data("MP4".utf8), GifDetails(title: "Wave", author: "Ana", tags: ["wave", "hi"])))
         XCTAssertEqual(d.gifDataCalls, ["wave-9"])
     }
 

@@ -26,6 +26,11 @@ pub trait GifProvider: Send + Sync {
     /// Search request. `key` is the app's key for this provider.
     fn search_url(&self, key: &str, query: &str, page: u32) -> Url;
     fn trending_url(&self, key: &str, page: u32) -> Url;
+    /// Whether the entry a resolution answered with (`answered`) is the
+    /// one asked for (`asked`). By default, the same identifier.
+    fn same_item(&self, asked: &str, answered: &str) -> bool {
+        asked == answered
+    }
     /// Request resolving a received GIF from its identifier.
     fn resolve_url(&self, key: &str, id: &str) -> Url;
     /// Reads a search or trending response.

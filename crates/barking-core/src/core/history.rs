@@ -689,7 +689,10 @@ mod tests {
             check_entries(&gif(0, "hi-1"), &known(&[1])),
             Err(BAD_HISTORY)
         );
-        assert_eq!(check_entries(&gif(1, "Hi"), &known(&[1])), Err(BAD_HISTORY));
+        assert_eq!(
+            check_entries(&gif(1, "hi_1"), &known(&[1])),
+            Err(BAD_HISTORY)
+        );
     }
 
     #[test]

@@ -9,6 +9,8 @@ import SwiftUI
 /// elsewhere; a deletion made here hands its banner to `onDeleted`.
 struct MessageSheet: View {
     let core: CoreService
+    /// A GIF message's details, as its bubble has them; nil for a text.
+    var gif: MessageGif?
     let onDeleted: (DeleteBanner.Message?) -> Void
     @State private var model: MessageSheetModel
     @Environment(\.dismiss) private var dismiss
@@ -23,9 +25,10 @@ struct MessageSheet: View {
     }
     @State private var asking: Asking?
 
-    init(core: CoreService, messageId: Int64, contact: String, contactName: String,
+    init(core: CoreService, messageId: Int64, contact: String, contactName: String, gif: MessageGif? = nil,
          onDeleted: @escaping (DeleteBanner.Message?) -> Void = { _ in }) {
         self.core = core
+        self.gif = gif
         self.onDeleted = onDeleted
         _model = State(initialValue: MessageSheetModel(core: core, messageId: messageId, contact: contact,
                                                        contactName: contactName))
@@ -33,7 +36,7 @@ struct MessageSheet: View {
 
     var body: some View {
         NavigationStack {
-            MessageSheetContent(model: model, ask: ask, retry: retry, retryReaction: retryReaction)
+            MessageSheetContent(model: model, gif: gif, ask: ask, retry: retry, retryReaction: retryReaction)
                 .navigationTitle(Text("Message"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
@@ -84,16 +87,25 @@ struct MessageSheet: View {
     }
 }
 
+/// What the message sheet shows of a GIF message.
+enum MessageGif: Equatable {
+    /// Its bubble loaded it: what the provider says about it.
+    case loaded(GifDetails)
+    /// Not loaded (GIFs off, tap to load, failed): nothing to show yet.
+    case notLoaded
+}
+
 /// The sheet's scrolling content, apart from its navigation and dialog.
 struct MessageSheetContent: View {
     let model: MessageSheetModel
+    var gif: MessageGif?
     let ask: () -> Void
     let retry: () -> Void
     var retryReaction: () -> Void = {}
 
     var body: some View {
         ScrollView {
-            MessageSheetBody(model: model, ask: ask, retry: retry, retryReaction: retryReaction)
+            MessageSheetBody(model: model, gif: gif, ask: ask, retry: retry, retryReaction: retryReaction)
         }
         .background(Color.surface)
     }
@@ -102,6 +114,7 @@ struct MessageSheetContent: View {
 /// What scrolls in the sheet (renders draw it without the scroll view).
 struct MessageSheetBody: View {
     let model: MessageSheetModel
+    var gif: MessageGif?
     let ask: () -> Void
     let retry: () -> Void
     var retryReaction: () -> Void = {}
@@ -124,6 +137,7 @@ struct MessageSheetBody: View {
                 case .sentElsewhere:
                     QuoteCard(text: model.quote)
                     ephemeral
+                    gifSection
                     Text("Sent from another of your devices. Its delivery is tracked there.")
                         .font(.bBodySmall).foregroundStyle(Color.fgMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -133,6 +147,7 @@ struct MessageSheetBody: View {
                 case .received:
                     QuoteCard(text: model.quote)
                     ephemeral
+                    gifSection
                     section("Delivery")
                     if let path = model.path {
                         PathStops(rows: path.rows, notRecorded: path.notRecorded)
@@ -151,6 +166,7 @@ struct MessageSheetBody: View {
     @ViewBuilder private var sent: some View {
         QuoteCard(text: model.quote)
         ephemeral
+        gifSection
         if let state = model.delivery?.state {
             DeliveryLegend(current: state, awaitingAcceptance: model.awaitingAcceptance).padding(.top, Space.s4)
         }
@@ -194,6 +210,24 @@ struct MessageSheetBody: View {
         }
         PrivacyBlock(contactName: model.contactName).padding(.top, Space.section)
         danger
+    }
+
+    /// A GIF's title, author and tags, under the quote: what its bubble
+    /// loaded, never asked again here. Rows the provider left empty are not
+    /// drawn; nothing at all when it gave nothing.
+    @ViewBuilder private var gifSection: some View {
+        switch gif {
+        case .loaded(let details)? where !details.isEmpty:
+            section("GIF")
+            GifDetailsCard(details: details)
+        case .notLoaded?:
+            section("GIF")
+            Text("Load the GIF to see its title and tags.").font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("sheet.gifNotLoaded")
+        default:
+            EmptyView()
+        }
     }
 
     /// An ephemeral's delay and planned erasure, under the quote (§5.5).

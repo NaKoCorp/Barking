@@ -18,6 +18,10 @@ pub use provider::GifProvider;
 
 /// Largest response or media accepted, in bytes.
 pub const MAX_GIF_BYTES: usize = 8 * 1024 * 1024;
+/// Tags kept per GIF: the first ones the provider gives.
+pub const MAX_TAGS: usize = 8;
+/// Longest tag kept, in bytes; a longer one is dropped.
+pub const MAX_TAG_LEN: usize = 32;
 
 /// One page of search or trending results.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -39,6 +43,9 @@ pub struct GifResult {
     pub width: u16,
     pub height: u16,
     pub title: String,
+    /// The provider's tags, cleaned ([`MAX_TAGS`] at most); empty when it
+    /// gives none. Shown in the picker only, never sent.
+    pub tags: Vec<String>,
     /// Small rendition for the picker grid only, never kept.
     pub preview_mp4: Url,
 }
@@ -54,6 +61,8 @@ pub struct GifItem {
     pub title: String,
     /// Name of the author, when the provider gives one (attribution).
     pub author: Option<String>,
+    /// The provider's tags, cleaned; empty when it gives none.
+    pub tags: Vec<String>,
 }
 
 /// Why a GIF call failed, distinct so the interface can say the right thing.
@@ -126,6 +135,7 @@ pub struct GifMedia {
     pub mp4: Vec<u8>,
     pub author: Option<String>,
     pub title: String,
+    pub tags: Vec<String>,
 }
 
 /// Consent and usage counters, as the caller keeps them. Asked for each
@@ -247,7 +257,7 @@ pub async fn data(
     let key = gate(g, keys, pid)?;
     let body = sent_get(g, t, &p.resolve_url(&key, id), GifUse::Shown).await?;
     let item = p.parse_item(&body)?;
-    if item.id != id {
+    if !p.same_item(id, &item.id) {
         return Err(GifError::Malformed);
     }
     // Consent may have been withdrawn while the first request was running.
@@ -261,6 +271,7 @@ pub async fn data(
         mp4,
         author: item.author,
         title: item.title,
+        tags: item.tags,
     })
 }
 
@@ -469,6 +480,19 @@ mod tests {
         assert!(urls[1].host_str().unwrap().ends_with("klipy.com"));
         assert_ne!(urls[1].host_str(), Some("api.klipy.com"));
         assert_eq!(g.uses(), vec![GifUse::Shown]);
+    }
+
+    /// A slug from a search (`name--suffix`) resolves to the bare name.
+    #[tokio::test]
+    async fn gif_data_accepts_the_search_slug_of_the_entry() {
+        let g = FakeGate::on();
+        let t = FakeTransport::new([HttpReply::ok(ITEMS), HttpReply::ok("MP4")]);
+        let media = data(&g, &keys(), &t, 1, &format!("{SLUG}--kaF3xgkjS"))
+            .await
+            .unwrap();
+        assert_eq!(media.mp4, b"MP4");
+        assert_eq!(media.title, "Hello");
+        assert!(media.tags.is_empty());
     }
 
     #[tokio::test]

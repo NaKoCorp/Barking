@@ -10,8 +10,9 @@ enum GifLoad: Equatable {
     /// On, auto-play off (or Low Data Mode): asked on a tap.
     case tapToLoad
     case loading
-    /// In memory while the bubble is on screen, never kept.
-    case loaded(Data, author: String?, title: String)
+    /// In memory while the bubble is on screen, never kept, with what the
+    /// provider says about it (the message sheet shows it).
+    case loaded(Data, GifDetails)
     /// A provider this client does not know.
     case unavailable
     /// Removed, or above the content filter: never asked again.
@@ -57,7 +58,13 @@ enum GifLoad: Equatable {
 
     /// The MP4, once loaded.
     var media: Data? {
-        if case .loaded(let data, _, _) = self { return data }
+        if case .loaded(let data, _) = self { return data }
+        return nil
+    }
+
+    /// What the provider says about it, once loaded.
+    var details: GifDetails? {
+        if case .loaded(_, let details) = self { return details }
         return nil
     }
 }
@@ -215,7 +222,7 @@ final class GifLoads {
         guard shown[id] != nil, states[id] == .loading else { return }
         switch result {
         case .success(let m):
-            states[id] = .loaded(m.mp4, author: m.author, title: m.title)
+            states[id] = .loaded(m.mp4, GifDetails(title: m.title, author: m.author, tags: m.tags))
         case .failure(let error):
             let next = GifLoad.after(error, now: now())
             states[id] = next
@@ -279,7 +286,7 @@ struct GifBubble: View {
                 .padding(8)
             }
             slot
-            if case .loaded(_, let author?, _) = state, !author.isEmpty {
+            if let author = state?.details?.author {
                 Text(verbatim: author).font(.bMeta)
                     .foregroundStyle(outgoing ? Color.white.opacity(0.85) : Color.fgMuted)
                     .lineLimit(1)
@@ -323,7 +330,8 @@ struct GifBubble: View {
         let neutral = Color.surfaceAlt
             .aspectRatio(Self.ratio(gif), contentMode: .fit)
             .frame(maxWidth: .infinity)
-        if case .loaded(let data, _, let title) = state {
+        if case .loaded(let data, let details) = state {
+            let title = details.title
             neutral
                 .overlay { GifPlayer(data: data, play: playing) }
                 // Loaded, a tap opens the message (`action`), as a text

@@ -929,7 +929,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private func fakeGifPage() throws -> GifPageInfo {
         guard try device.gifSettings().enabled else { throw BarkingError.Gif(kind: .notEnabled, retryAfterSecs: 0) }
         let results = ["hello-hi-662", "thumbs-up-17", "dog-wave-3", "party-time-41"].map { id in
+            // The first has tags, as Klipy may give; the others none, as it usually does.
             GifResultInfo(gif: GifInfo(provider: 1, id: id, width: 480, height: 270), title: id,
+                          tags: id == "hello-hi-662" ? ["hello", "wave"] : [],
                           previewMp4Url: "https://preview.invalid/\(id).mp4")
         }
         return GifPageInfo(results: results, next: nil)
@@ -940,7 +942,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         lock.withLock { gifDataCalls += 1 }
         guard try device.gifSettings().enabled else { throw BarkingError.Gif(kind: .notEnabled, retryAfterSecs: 0) }
-        return GifMediaInfo(mp4: Data(), author: nil, title: id)
+        return GifMediaInfo(mp4: Data(), author: nil, title: id, tags: ["hello"])
     }
     func gifPreview(url: String, utcOffsetSecs: Int32) throws -> Data {
         try device.gifPreview(url: url, utcOffsetSecs: utcOffsetSecs)

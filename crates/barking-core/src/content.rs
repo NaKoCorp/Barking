@@ -388,7 +388,7 @@ fn canonical(emojis: &[String]) -> Vec<String> {
 }
 
 /// A GIF reference with a provider number other than 0 and an identifier of
-/// 1 to [`MAX_GIF_ID_LEN`] printable ASCII bytes; Klipy's are `[a-z0-9-]`.
+/// 1 to [`MAX_GIF_ID_LEN`] printable ASCII bytes; Klipy's are `[A-Za-z0-9-]`.
 pub(crate) fn check_gif(gif: &GifRef) -> Result<()> {
     if gif.provider == 0 {
         return Err(CoreError::Malformed("GIF provider"));
@@ -403,7 +403,7 @@ pub(crate) fn check_gif(gif: &GifRef) -> Result<()> {
         && !gif
             .id
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
         return Err(CoreError::Malformed("Klipy GIF identifier"));
     }
@@ -1196,7 +1196,10 @@ mod tests {
         assert!(bad(decode_id(2, "a b")), "space");
         assert!(bad(decode_id(2, "a\u{7f}")), "DEL");
         assert!(decode_id(2, "ABC_x").unwrap().is_some(), "unknown provider");
-        assert!(bad(decode_id(1, "ABC")), "Klipy is lowercase only");
+        assert!(
+            decode_id(1, "in-trouble-2--kaF3xgkjS").unwrap().is_some(),
+            "Klipy slugs are mixed case"
+        );
         assert!(bad(decode_id(1, "a_b")), "Klipy has no underscore");
         assert!(decode_id(1, "a-b-9").unwrap().is_some());
     }

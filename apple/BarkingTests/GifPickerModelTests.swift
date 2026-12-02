@@ -16,7 +16,7 @@ final class GifPickerModelTests: XCTestCase {
     }
 
     private func result(_ id: String) -> GifResultInfo {
-        GifResultInfo(gif: GifInfo(provider: 1, id: id, width: 480, height: 270), title: id,
+        GifResultInfo(gif: GifInfo(provider: 1, id: id, width: 480, height: 270), title: id, tags: [],
                       previewMp4Url: "https://static.klipy.com/\(id).mp4")
     }
 

@@ -275,7 +275,8 @@ struct ConversationView: View {
                 .presentationBackground(Color.surface)
             }
             .sheet(item: $sheetOf) { target in
-                MessageSheet(core: core, messageId: target.id, contact: model.contact, contactName: model.name) {
+                MessageSheet(core: core, messageId: target.id, contact: model.contact, contactName: model.name,
+                             gif: sheetGif(target.id)) {
                     model.showDeleted($0)
                 }
             }
@@ -651,6 +652,13 @@ struct ConversationView: View {
                    outgoing: item.outgoing, quote: quote, placeholder: item.needsUpdate,
                    highlighted: highlighted, onQuote: onQuote)
         }
+    }
+
+    /// What the message sheet shows of a GIF message: what its bubble
+    /// loaded, or that it is not loaded yet; nil for a text.
+    private func sheetGif(_ id: Int64) -> MessageGif? {
+        guard model.items.contains(where: { $0.id == id && $0.gif != nil }) else { return nil }
+        return gifLoads.state(id)?.details.map(MessageGif.loaded) ?? .notLoaded
     }
 
     /// What a double-tap does: a GIF's own hint until it is loaded, then

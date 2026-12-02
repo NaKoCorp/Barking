@@ -808,8 +808,15 @@
 "You're offline" = "Tu es hors ligne";
 "%@ is unreachable · Retry" = "%@ est injoignable · Réessayer";
 "%@ is busy · Try again in a minute" = "%@ est surchargé · Réessaie dans une minute";
-"Sends this GIF." = "Envoie ce GIF.";
 "No GIFs" = "Aucun GIF";
+
+/* A GIF before it is sent, and in the message sheet: what the provider says about it. */
+"Shows this GIF before sending." = "Affiche ce GIF avant l’envoi.";
+"Back" = "Retour";
+"Title" = "Titre";
+"Author" = "Auteur";
+"Tags" = "Tags";
+"Load the GIF to see its title and tags." = "Charge le GIF pour voir son titre et ses tags.";
 
 /* A GIF in a conversation and Transparency (spec GIF §7, §6.7). The provider name comes from the core. */
 "GIF unavailable" = "GIF indisponible";

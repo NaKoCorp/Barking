@@ -167,13 +167,33 @@ final class GifUITests: XCTestCase {
         XCTAssertFalse(app.tabBars.buttons["Settings"].isHittable, "another tab")
     }
 
-    /// A tap on a result sends it: the picker closes and my GIF shows.
-    func testTapResultSends() {
+    /// A tap on a result shows it with its title and tags, without
+    /// sending; "Back" returns to the grid; "Send" sends: the picker closes
+    /// and my GIF shows.
+    func testTapResultShowsDetailsThenSends() {
         let app = launchWithSam(extra: ["-BarkingUITestGifResults"])
         let picker = enableFromConversation(app)
         let first = app.buttons["gifPicker.result.0"]
         XCTAssertTrue(first.waitForExistence(timeout: 5), "no result")
         first.tap()
+        let send = app.buttons["gifPicker.send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "no preview before sending")
+        XCTAssertTrue(picker.exists, "the tap sent")
+        let title = app.descendants(matching: .any)["gifDetails.title"]
+        XCTAssertTrue(title.exists, "no title")
+        XCTAssertTrue(title.label.contains("hello-hi-662"), title.label)
+        let tags = app.descendants(matching: .any)["gifDetails.tags"]
+        XCTAssertTrue(tags.exists, "no tags")
+        XCTAssertTrue(tags.label.contains("hello, wave"), tags.label)
+        // Klipy names no author: no row for it.
+        XCTAssertFalse(app.descendants(matching: .any)["gifDetails.author"].exists, "an empty author row")
+        app.buttons["gifPicker.back"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5), "Back did not return to the grid")
+        // A result without tags: the title only.
+        app.buttons["gifPicker.result.1"].tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "no preview before sending")
+        XCTAssertFalse(app.descendants(matching: .any)["gifDetails.tags"].exists, "an empty tags row")
+        send.tap()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 5), "the picker stayed")
         // My GIF's bubble: auto-play is off, so it waits for a tap.
         let bubble = app.descendants(matching: .any)
@@ -248,9 +268,30 @@ final class GifUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["gifPicker"].exists, "the picker opened")
         XCTAssertEqual(bubbles(app, "loaded").count, 1, "more than the GIF tapped loaded")
         XCTAssertEqual(bubbles(app, "tapToLoad").count, 2)
-        // Loaded, a tap opens the message, as for any bubble.
+        // Loaded, a tap opens the message, as for any bubble, with what
+        // Klipy says about the GIF (from the bubble, not asked again).
         bubbles(app, "loaded").firstMatch.tap()
         XCTAssertTrue(app.buttons["sheet.delete"].waitForExistence(timeout: 5), "the message did not open")
+        let tags = app.descendants(matching: .any)["gifDetails.tags"]
+        XCTAssertTrue(tags.waitForExistence(timeout: 5), "no GIF section in the message sheet")
+        XCTAssertEqual(tags.label, "Tags, hello")
+        XCTAssertTrue(app.descendants(matching: .any)["gifDetails.title"].exists, "no title")
+        XCTAssertFalse(app.descendants(matching: .any)["gifDetails.author"].exists, "an empty author row")
+    }
+
+    /// The sheet of a GIF not loaded yet says how to see its details.
+    func testSheetOfGifNotLoadedSaysToLoadIt() {
+        let app = launchWithGifs()
+        enableInSettingsThenOpenSam(app)
+        let tap = bubbles(app, "tapToLoad").firstMatch
+        XCTAssertTrue(tap.waitForExistence(timeout: 5), "no GIF bubble to load")
+        tap.press(forDuration: 1)
+        let details = app.buttons["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5), "no context menu")
+        details.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["sheet.gifNotLoaded"].waitForExistence(timeout: 5),
+                      "no line for a GIF not loaded")
+        XCTAssertFalse(app.descendants(matching: .any)["gifDetails.title"].exists)
     }
 
     /// Auto-play off: one "Play GIFs automatically ›" for the conversation,
