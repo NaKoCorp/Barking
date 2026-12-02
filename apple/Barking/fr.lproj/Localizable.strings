@@ -833,6 +833,35 @@
 "GIF: %@" = "GIF : %@";
 "Play" = "Lire";
 "Plays the GIF." = "Lit le GIF.";
+
+/* Stickers, clips and memes in a conversation and in the message sheet (spec media §7, §7.1). The provider name comes from the core. */
+"Sticker" = "Sticker";
+"Clip" = "Clip";
+"Meme" = "Mème";
+"Media" = "Média";
+"Sticker · from %@, off" = "Sticker · de %@, désactivés";
+"Clip · from %@, off" = "Clip · de %@, désactivés";
+"Meme · from %@, off" = "Mème · de %@, désactivés";
+"Sticker unavailable" = "Sticker indisponible";
+"Clip unavailable" = "Clip indisponible";
+"Meme unavailable" = "Mème indisponible";
+"Media unavailable" = "Média indisponible";
+"Sticker no longer available" = "Sticker plus disponible";
+"Clip no longer available" = "Clip plus disponible";
+"Meme no longer available" = "Mème plus disponible";
+"Stickers are unavailable in this version" = "Les stickers ne sont pas disponibles dans cette version";
+"Clips are unavailable in this version" = "Les clips ne sont pas disponibles dans cette version";
+"Memes are unavailable in this version" = "Les mèmes ne sont pas disponibles dans cette version";
+"Sticker: %@" = "Sticker : %@";
+"Clip: %@" = "Clip : %@";
+"Meme: %@" = "Mème : %@";
+"Plays the sticker." = "Lit le sticker.";
+"Plays the clip." = "Lit le clip.";
+"Turn sound on" = "Activer le son";
+"Turn sound off" = "Couper le son";
+"Load the sticker to see its title and tags." = "Charge le sticker pour voir son titre et ses tags.";
+"Load the clip to see its title and tags." = "Charge le clip pour voir son titre et ses tags.";
+"Load the meme to see its title and tags." = "Charge le mème pour voir son titre et ses tags.";
 "Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with." = "Ton adresse IP, tes recherches de GIF et les GIF que tu affiches. Il peut deviner avec qui tu échanges des GIF.";
 "Looking for your backup on the nodes…" = "Recherche de ta sauvegarde sur les nœuds…";
 "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code." = "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.";

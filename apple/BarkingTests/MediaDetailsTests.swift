@@ -2,23 +2,24 @@ import XCTest
 @testable import Barking
 @testable import BarkingKit
 
-final class GifDetailsTests: XCTestCase {
+final class MediaDetailsTests: XCTestCase {
     /// Blank fields count as absent: no author row, no empty tag.
     func testBlankFieldsAreAbsent() {
-        let d = GifDetails(title: "  Wave \n", author: "  ", tags: ["wave", " ", " hi "])
+        let d = MediaDetails(title: "  Wave \n", author: "  ", tags: ["wave", " ", " hi "])
         XCTAssertEqual(d.title, "Wave")
         XCTAssertNil(d.author)
         XCTAssertEqual(d.tags, ["wave", "hi"])
         XCTAssertFalse(d.isEmpty)
-        XCTAssertTrue(GifDetails(title: " ", author: nil, tags: [""]).isEmpty)
+        XCTAssertTrue(MediaDetails(title: " ", author: nil, tags: [""]).isEmpty)
     }
 
     /// A loaded GIF hands its details to the sheet; other states have none.
     func testLoadedStateCarriesDetails() {
-        let d = GifDetails(title: "Wave", author: "Ana", tags: ["hi"])
-        XCTAssertEqual(GifLoad.loaded(Data("MP4".utf8), d).details, d)
-        XCTAssertEqual(GifLoad.loaded(Data("MP4".utf8), d).media, Data("MP4".utf8))
-        for state: GifLoad in [.off, .tapToLoad, .loading, .failed, .gone, .cannotLoad] {
+        let d = MediaDetails(title: "Wave", author: "Ana", tags: ["hi"])
+        let data = MediaDataInfo(bytes: Data("MP4".utf8), format: .mp4, author: "Ana", title: "Wave", tags: ["hi"])
+        XCTAssertEqual(MediaLoad.loaded(data).details, d)
+        XCTAssertEqual(MediaLoad.loaded(data).media, Data("MP4".utf8))
+        for state: MediaLoad in [.off, .tapToLoad, .loading, .failed, .gone, .cannotLoad] {
             XCTAssertNil(state.details, "\(state)")
         }
     }

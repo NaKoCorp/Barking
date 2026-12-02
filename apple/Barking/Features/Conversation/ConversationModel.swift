@@ -566,17 +566,17 @@ final class ConversationModel {
         await armExpiry()
     }
 
-    /// The core's rows become the bubbles, with the send in progress, if
-    /// its row is not there yet. No core call: a send shows its row at once.
-    /// What a row's GIF bubble shows: the message's media, or for a media
+    /// What a row's media bubble shows: the message's media, or for a media
     /// from a source this client does not know, a stand-in at its size
-    /// with no provider (0), which the bubble shows as "GIF unavailable".
+    /// with no provider (0), which the bubble shows as "{Kind} unavailable".
     static func bubbleMedia(_ m: Message) -> MediaInfo? {
         m.media ?? m.mediaUnavailable.map {
             MediaInfo(kind: $0.kind, provider: 0, id: "", width: $0.width, height: $0.height)
         }
     }
 
+    /// The core's rows become the bubbles, with the send in progress, if
+    /// its row is not there yet. No core call: a send shows its row at once.
     private func show(_ messages: [Message]) {
         loaded = true
         // A failed message with a later sent copy was retried the old way

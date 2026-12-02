@@ -4,12 +4,12 @@ import UniformTypeIdentifiers
 
 /// An MP4 held in memory, as an `AVURLAsset` whose bytes come from a
 /// resource loader: no file is written, nothing outlives the player.
-final class GifMemoryAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
+final class MediaMemoryAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     /// A scheme AVFoundation cannot load itself, so it asks the delegate.
-    private static let scheme = "barking-gif"
+    private static let scheme = "barking-media"
     let asset: AVURLAsset
     private let data: Data
-    private let queue = DispatchQueue(label: "barking.gif.loader")
+    private let queue = DispatchQueue(label: "barking.media.loader")
 
     init(data: Data) {
         self.data = data
@@ -43,13 +43,16 @@ final class GifMemoryAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     }
 }
 
-/// A received or picked GIF: a muted MP4 played in a loop, from memory.
-/// Still on its first frame under Reduce Motion or with video autoplay off
-/// (spec GIF §9.4). Never played on another screen (AirPlay).
-struct GifPlayer: View {
+/// A received or picked GIF or clip: an MP4 played in a loop, from
+/// memory, muted unless `sound` (a clip's, spec §7.1). Still on its first
+/// frame under Reduce Motion or with video autoplay off (spec GIF §9.4).
+/// Never played on another screen (AirPlay).
+struct MediaPlayer: View {
     let data: Data
     /// Played even when it would be still: the user tapped its play button.
     var play = false
+    /// The clip's sound track heard; turning it on starts the clip over.
+    var sound = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityPlayAnimatedImages) private var playAnimatedImages
 
@@ -59,7 +62,8 @@ struct GifPlayer: View {
     var body: some View {
         PlayerLayerView(data: data,
                         playing: play || Self.plays(reduceMotion: reduceMotion || !playAnimatedImages,
-                                                    videoAutoplay: UIAccessibility.isVideoAutoplayEnabled))
+                                                    videoAutoplay: UIAccessibility.isVideoAutoplayEnabled),
+                        sound: sound)
             .accessibilityHidden(true)
     }
 }
@@ -67,15 +71,16 @@ struct GifPlayer: View {
 private struct PlayerLayerView: UIViewRepresentable {
     let data: Data
     let playing: Bool
+    let sound: Bool
 
     func makeUIView(context: Context) -> PlayerUIView {
         let view = PlayerUIView()
-        view.show(data, playing: playing)
+        view.show(data, playing: playing, sound: sound)
         return view
     }
 
     func updateUIView(_ view: PlayerUIView, context: Context) {
-        view.show(data, playing: playing)
+        view.show(data, playing: playing, sound: sound)
     }
 
     static func dismantleUIView(_ view: PlayerUIView, coordinator: ()) { view.stop() }
@@ -84,10 +89,11 @@ private struct PlayerLayerView: UIViewRepresentable {
 final class PlayerUIView: UIView {
     override static var layerClass: AnyClass { AVPlayerLayer.self }
     private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    private var source: GifMemoryAsset?
+    private var source: MediaMemoryAsset?
     private var looper: AVPlayerLooper?
     private var shown: Data?
     private var playing = false
+    private var sound = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -97,11 +103,11 @@ final class PlayerUIView: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ data: Data, playing: Bool) {
+    func show(_ data: Data, playing: Bool, sound: Bool = false) {
         if data != shown {
             stop()
             shown = data
-            let source = GifMemoryAsset(data: data)
+            let source = MediaMemoryAsset(data: data)
             let player = AVQueuePlayer()
             player.isMuted = true
             player.allowsExternalPlayback = false
@@ -111,8 +117,16 @@ final class PlayerUIView: UIView {
             self.source = source
             playerLayer.player = player
             self.playing = !playing
+            self.sound = false
         }
-        guard playing != self.playing, let player = playerLayer.player else { return }
+        guard let player = playerLayer.player else { return }
+        if sound != self.sound {
+            self.sound = sound
+            player.isMuted = !sound
+            // Sound on: the clip starts over, heard from its beginning.
+            if sound { player.seek(to: .zero) }
+        }
+        guard playing != self.playing else { return }
         self.playing = playing
         if playing {
             player.play()

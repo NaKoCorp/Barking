@@ -288,7 +288,7 @@ final class GifPickerModelTests: XCTestCase {
     /// An MP4 held in memory plays without a file: its video track loads.
     func testPlayerAssetFromMemoryLoadsTracks() async throws {
         let data = try await TinyMP4.make()
-        let source = GifMemoryAsset(data: data)
+        let source = MediaMemoryAsset(data: data)
         let tracks = try await source.asset.loadTracks(withMediaType: .video)
         XCTAssertEqual(tracks.count, 1)
         let duration = try await source.asset.load(.duration)

@@ -13,6 +13,8 @@ final class GifSettingsModel {
     private(set) var enabled = false
     /// Play GIFs automatically; off by default, kept while GIFs are off.
     private(set) var autoLoad = false
+    /// Clips start with sound on their own (with auto-play); off by default.
+    private(set) var clipSound = false
     /// While on: which of my other devices they were turned on from; nil
     /// when turned on here.
     private(set) var enabledFrom: GifConsentOrigin?
@@ -103,6 +105,7 @@ final class GifSettingsModel {
     private func apply(_ s: MediaSettingsInfo) {
         enabled = s.enabled
         autoLoad = s.autoLoad
+        clipSound = s.clipSound
         enabledFrom = s.enabled ? GifConsentOrigin(s) : nil
         enabledAt = s.enabledAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         updated = !s.enabled && s.consentOutdated

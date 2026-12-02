@@ -197,7 +197,7 @@ final class GifUITests: XCTestCase {
         XCTAssertTrue(picker.waitForNonExistence(timeout: 5), "the picker stayed")
         // My GIF's bubble: auto-play is off, so it waits for a tap.
         let bubble = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "gifBubble.", "GIF")).firstMatch
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "mediaBubble.", "GIF")).firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 5), "no GIF bubble")
         // The value: the caption shown ("Tap to load"), then the state.
         XCTAssertTrue(bubble.waitUntil({ ($0.value as? String ?? "").contains("Pending since") }),
@@ -211,9 +211,9 @@ final class GifUITests: XCTestCase {
         launchWithSam(extra: ["-BarkingUITestFakeGifs"] + extra)
     }
 
-    /// The GIF bubbles in a state (`gifBubble.<state>`).
+    /// The GIF bubbles in a state (`mediaBubble.<state>`).
     private func bubbles(_ app: XCUIApplication, _ state: String) -> XCUIElementQuery {
-        app.descendants(matching: .any).matching(identifier: "gifBubble.\(state)")
+        app.descendants(matching: .any).matching(identifier: "mediaBubble.\(state)")
     }
 
     /// Turns GIFs on in Settings › GIFs, then opens Sam's conversation.

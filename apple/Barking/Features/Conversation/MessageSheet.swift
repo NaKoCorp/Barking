@@ -9,8 +9,8 @@ import SwiftUI
 /// elsewhere; a deletion made here hands its banner to `onDeleted`.
 struct MessageSheet: View {
     let core: CoreService
-    /// A GIF message's details, as its bubble has them; nil for a text.
-    var gif: MessageGif?
+    /// A media message's details, as its bubble has them; nil for a text.
+    var gif: MessageMedia?
     let onDeleted: (DeleteBanner.Message?) -> Void
     @State private var model: MessageSheetModel
     @Environment(\.dismiss) private var dismiss
@@ -25,7 +25,7 @@ struct MessageSheet: View {
     }
     @State private var asking: Asking?
 
-    init(core: CoreService, messageId: Int64, contact: String, contactName: String, gif: MessageGif? = nil,
+    init(core: CoreService, messageId: Int64, contact: String, contactName: String, gif: MessageMedia? = nil,
          onDeleted: @escaping (DeleteBanner.Message?) -> Void = { _ in }) {
         self.core = core
         self.gif = gif
@@ -87,18 +87,31 @@ struct MessageSheet: View {
     }
 }
 
-/// What the message sheet shows of a GIF message.
-enum MessageGif: Equatable {
-    /// Its bubble loaded it: what the provider says about it.
-    case loaded(GifDetails)
-    /// Not loaded (GIFs off, tap to load, failed): nothing to show yet.
-    case notLoaded
+/// What the message sheet shows of a media message.
+enum MessageMedia: Equatable {
+    /// Its bubble loaded it: the media (a clip plays here) and what the
+    /// provider says about it.
+    case loaded(MediaKind, MediaDataInfo)
+    /// Not loaded (media off, tap to load, failed): nothing to show yet.
+    case notLoaded(MediaKind)
+
+    var kind: MediaKind {
+        switch self {
+        case .loaded(let kind, _), .notLoaded(let kind): kind
+        }
+    }
+
+    /// What the provider says about it, once loaded.
+    var details: MediaDetails? {
+        guard case .loaded(_, let d) = self else { return nil }
+        return MediaDetails(title: d.title, author: d.author, tags: d.tags)
+    }
 }
 
 /// The sheet's scrolling content, apart from its navigation and dialog.
 struct MessageSheetContent: View {
     let model: MessageSheetModel
-    var gif: MessageGif?
+    var gif: MessageMedia?
     let ask: () -> Void
     let retry: () -> Void
     var retryReaction: () -> Void = {}
@@ -114,7 +127,7 @@ struct MessageSheetContent: View {
 /// What scrolls in the sheet (renders draw it without the scroll view).
 struct MessageSheetBody: View {
     let model: MessageSheetModel
-    var gif: MessageGif?
+    var gif: MessageMedia?
     let ask: () -> Void
     let retry: () -> Void
     var retryReaction: () -> Void = {}
@@ -212,21 +225,36 @@ struct MessageSheetBody: View {
         danger
     }
 
-    /// A GIF's title, author and tags, under the quote: what its bubble
+    /// A media's title, author and tags, under the quote: what its bubble
     /// loaded, never asked again here. Rows the provider left empty are not
-    /// drawn; nothing at all when it gave nothing.
+    /// drawn; nothing at all when it gave nothing. A loaded clip plays here
+    /// too, muted until its speaker button (spec §7.1).
     @ViewBuilder private var gifSection: some View {
         switch gif {
-        case .loaded(let details)? where !details.isEmpty:
-            section("GIF")
-            GifDetailsCard(details: details)
-        case .notLoaded?:
-            section("GIF")
-            Text("Load the GIF to see its title and tags.").font(.bBodySmall).foregroundStyle(Color.fgMuted)
+        case .loaded(let kind, let data)?:
+            let details = gif?.details ?? MediaDetails(title: "")
+            if kind == .clip || !details.isEmpty { section(kind.label) }
+            if kind == .clip {
+                SheetClip(data: data)
+                    .padding(.bottom, details.isEmpty ? 0 : Space.s3)
+            }
+            if !details.isEmpty { MediaDetailsCard(details: details) }
+        case .notLoaded(let kind)?:
+            section(kind.label)
+            Text(Self.notLoadedText(kind)).font(.bBodySmall).foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("sheet.gifNotLoaded")
-        default:
+        case nil:
             EmptyView()
+        }
+    }
+
+    static func notLoadedText(_ kind: MediaKind) -> LocalizedStringKey {
+        switch kind {
+        case .gif: "Load the GIF to see its title and tags."
+        case .sticker: "Load the sticker to see its title and tags."
+        case .clip: "Load the clip to see its title and tags."
+        case .meme: "Load the meme to see its title and tags."
         }
     }
 
@@ -521,3 +549,45 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo] { throw Never() }
 }
 #endif
+
+/// A loaded clip in the message sheet (spec §7.1): it plays muted; its
+/// speaker button gives it the sound, taken from the conversation's clip
+/// (`ClipAudio.sheetID`), and the sound stops when the sheet closes.
+private struct SheetClip: View {
+    let data: MediaDataInfo
+    @Environment(ClipAudio.self) private var audio: ClipAudio?
+    /// Started by the speaker button while it would be still.
+    @State private var playing = false
+
+    private var sounding: Bool { audio?.sounding == ClipAudio.sheetID }
+
+    var body: some View {
+        Color.surfaceAlt
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .overlay { MediaPlayer(data: data.bytes, play: playing, sound: sounding) }
+            .clipShape(.rect(cornerRadius: Radius.card))
+            .overlay(alignment: .bottomTrailing) {
+                Button {
+                    if sounding {
+                        audio?.turnOff(ClipAudio.sheetID)
+                    } else {
+                        playing = true
+                        audio?.turnOn(ClipAudio.sheetID, explicit: true)
+                    }
+                } label: {
+                    Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
+                        .font(.bSymbol(18, relativeTo: .body))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.45), in: .circle)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(Space.s1)
+                .accessibilityLabel(sounding ? Text("Turn sound off") : Text("Turn sound on"))
+                .accessibilityIdentifier("sheet.clipSound")
+            }
+            .onDisappear { audio?.turnOff(ClipAudio.sheetID) }
+    }
+}

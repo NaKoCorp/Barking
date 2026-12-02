@@ -4,7 +4,7 @@ import SwiftUI
 /// Read in memory only (the picker's result, or the bubble's loaded GIF),
 /// never stored and never sent. Klipy gives a title; it names no author and
 /// usually no tags, so those rows only show when it does.
-struct GifDetails: Equatable {
+struct MediaDetails: Equatable {
     let title: String
     let author: String?
     let tags: [String]
@@ -23,8 +23,8 @@ struct GifDetails: Equatable {
 /// The GIF's facts: one row per field the provider gave, label above value
 /// (Fira Code label, the system font for what is read), so a long title
 /// wraps instead of being cut. Rows the provider left empty are not drawn.
-struct GifDetailsCard: View {
-    let details: GifDetails
+struct MediaDetailsCard: View {
+    let details: MediaDetails
 
     var body: some View {
         FormCard {

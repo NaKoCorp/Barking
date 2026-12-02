@@ -64,8 +64,10 @@ struct ConversationView: View {
     /// The GIF bubble whose tap opened the warning: it loads once GIFs are
     /// on, in place of the picker.
     @State private var warningFor: Int64?
-    /// The GIFs of this conversation: their state while shown, their requests.
-    @State private var gifLoads: GifLoads
+    /// The media of this conversation: their state while shown, their requests.
+    @State private var gifLoads: MediaLoads
+    /// Which clip has sound, app-wide (spec §7.1).
+    @Environment(ClipAudio.self) private var clipAudio: ClipAudio?
 
     private enum GifSheet: Identifiable {
         /// The warning, the picker, or Settings › GIFs (from "Play GIFs
@@ -79,7 +81,7 @@ struct ConversationView: View {
         self.focus = focus
         _model = State(initialValue: ConversationModel(contact: contact, core: core))
         _gifs = State(initialValue: GifSettingsModel(core: core))
-        _gifLoads = State(initialValue: GifLoads(core: core))
+        _gifLoads = State(initialValue: MediaLoads(core: core))
     }
 
     // In parts: as one expression, `body` went past the type checker's
@@ -346,7 +348,7 @@ struct ConversationView: View {
                 for await change in await core.changes { await model.handle(change) }
             }
             // GIFs turned on or off, auto-play changed (here or in the sheet).
-            .onChange(of: [gifs.enabled, gifs.autoLoad]) { syncGifs() }
+            .onChange(of: [gifs.enabled, gifs.autoLoad, gifs.clipSound]) { syncGifs() }
             .onChange(of: model.items.compactMap(\.gif)) { gifLoads.pinHint(gifItems) }
             // Low Data Mode on or off, or the path known at last.
             .onReceive(NotificationCenter.default.publisher(for: GifNetworkPath.changed)) { _ in
@@ -368,13 +370,14 @@ struct ConversationView: View {
     }
 
     /// The GIF messages, in the conversation's order.
-    private var gifItems: [(id: Int64, gif: MediaInfo)] {
+    private var gifItems: [(id: Int64, media: MediaInfo)] {
         model.items.compactMap { item in item.gif.map { (item.id, $0) } }
     }
 
     /// The bubbles follow the settings the core holds.
     private func syncGifs() {
-        gifLoads.configure(enabled: gifs.enabled, autoLoad: gifs.autoLoad, provider: gifs.provider)
+        gifLoads.configure(enabled: gifs.enabled, autoLoad: gifs.autoLoad, clipSound: gifs.clipSound,
+                           provider: gifs.provider)
         gifLoads.pinHint(gifItems)
     }
 
@@ -611,7 +614,7 @@ struct ConversationView: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, strings: strings)))
             .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved))
-            .accessibilityIdentifier(item.gif == nil ? "" : GifBubble.identifier(gifState))
+            .accessibilityIdentifier(item.gif == nil ? "" : MediaBubble.identifier(gifState))
             .accessibilityActions {
                 if acts {
                     Button("Reply") { model.startReply(item.id) }
@@ -633,18 +636,26 @@ struct ConversationView: View {
             .bubbleRow(outgoing: item.outgoing)
     }
 
-    /// The text bubble, or the GIF's, which loads only once on screen and
-    /// lets its media go when it leaves (spec GIF §7).
+    /// The text bubble, or the media's, which loads only once on screen and
+    /// lets its media go (and a clip its sound) when it leaves (spec GIF §7,
+    /// spec §7.1).
     @ViewBuilder private func bubbleContent(_ item: ConversationModel.Item, strings: Bundle) -> some View {
         let quote = model.quoteLine(for: item, bundle: strings, locale: locale)
         let highlighted = model.highlighted == item.id
         let onQuote = { if let quote = item.quote { scrollTarget = model.jump(to: quote) } }
-        if let gif = item.gif, !item.needsUpdate {
-            GifBubble(gif: gif, outgoing: item.outgoing, state: gifLoads.state(item.id),
-                      providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
-                      onQuote: onQuote) { gifTapped(item) }
-                .onAppear { gifLoads.appeared(item.id, gif: gif) }
-                .onDisappear { gifLoads.disappeared(item.id) }
+        if let media = item.gif, !item.needsUpdate {
+            MediaBubble(media: media, outgoing: item.outgoing, state: gifLoads.state(item.id),
+                        providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
+                        sounding: clipAudio?.sounding == item.id, autoSound: gifLoads.soundOnItsOwn(item.id),
+                        onQuote: onQuote,
+                        onSound: { on, explicit in
+                            if on { clipAudio?.turnOn(item.id, explicit: explicit) } else { clipAudio?.turnOff(item.id) }
+                        }) { gifTapped(item) }
+                .onAppear { gifLoads.appeared(item.id, media: media) }
+                .onDisappear {
+                    gifLoads.disappeared(item.id)
+                    clipAudio?.disappeared(item.id)
+                }
         } else {
             Bubble(text: item.needsUpdate
                     ? String(localized: "This message needs a newer version of Barking.", bundle: strings, locale: locale)
@@ -654,28 +665,32 @@ struct ConversationView: View {
         }
     }
 
-    /// What the message sheet shows of a GIF message: what its bubble
-    /// loaded, or that it is not loaded yet; nil for a text.
-    private func sheetGif(_ id: Int64) -> MessageGif? {
-        guard model.items.contains(where: { $0.id == id && $0.gif != nil }) else { return nil }
-        return gifLoads.state(id)?.details.map(MessageGif.loaded) ?? .notLoaded
+    /// What the message sheet shows of a media message: what its bubble
+    /// loaded, or that it is not loaded yet; nil for a text or a kind this
+    /// version does not know.
+    private func sheetGif(_ id: Int64) -> MessageMedia? {
+        guard let media = model.items.first(where: { $0.id == id })?.gif, let kind = MediaKind(info: media)
+        else { return nil }
+        return gifLoads.state(id)?.data.map { MessageMedia.loaded(kind, $0) } ?? .notLoaded(kind)
     }
 
     /// What a double-tap does: a GIF's own hint until it is loaded, then
     /// the message's, as any bubble.
-    private func bubbleHint(_ item: ConversationModel.Item, gif: GifLoad?, saved: Bool) -> Text {
-        if item.gif != nil, let hint = GifBubble.hintKey(gif, now: .now) { return Text(hint) }
+    private func bubbleHint(_ item: ConversationModel.Item, gif: MediaLoad?, saved: Bool) -> Text {
+        if item.gif != nil, let hint = MediaBubble.hintKey(gif, now: .now) { return Text(hint) }
         if item.gif != nil, gif?.media == nil { return Text(verbatim: "") }
         return saved ? Text("Opens the message details.") : Text(verbatim: "")
     }
 
-    /// The bubble's value: a GIF's caption first (what is shown), then the
+    /// The bubble's value: a media's caption first (what is shown), then the
     /// time and state as for any bubble.
-    private func spokenValue(_ item: ConversationModel.Item, gif: GifLoad?, strings: Bundle) -> String {
+    private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, strings: Bundle) -> String {
         let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
                                locale: locale)
-        guard item.gif != nil, let caption = GifBubble.caption(gif, providerName: gifs.provider?.name ?? "",
-                                                                now: .now, bundle: strings, locale: locale)
+        guard let media = item.gif,
+              let caption = MediaBubble.caption(gif, kind: MediaKind(info: media),
+                                                providerName: gifs.provider?.name ?? "", now: .now,
+                                                bundle: strings, locale: locale)
         else { return base }
         return "\(caption), \(base)"
     }

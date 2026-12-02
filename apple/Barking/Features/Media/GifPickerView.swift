@@ -89,7 +89,7 @@ struct GifPickerView: View {
     /// the provider says about it, and "Send". "Back" returns to the grid
     /// where it was.
     private func preview(_ result: MediaResultInfo) -> some View {
-        let details = GifDetails(title: result.title, tags: result.tags)
+        let details = MediaDetails(title: result.title, tags: result.tags)
         return VStack(spacing: 0) {
             HStack {
                 Button { selected = nil } label: {
@@ -112,7 +112,7 @@ struct GifPickerView: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(details.title.isEmpty ? Text("GIF") : Text("GIF: \(details.title)"))
                         .accessibilityIdentifier("gifPicker.preview")
-                    if !details.isEmpty { GifDetailsCard(details: details) }
+                    if !details.isEmpty { MediaDetailsCard(details: details) }
                 }
                 .padding(.horizontal, Space.gutter)
                 .padding(.vertical, Space.s2)
@@ -206,7 +206,7 @@ private struct GifPreviewCell: View {
             .aspectRatio(ratio, contentMode: .fit)
             .frame(minWidth: 44, minHeight: 44)
             .overlay {
-                if let data { GifPlayer(data: data) }
+                if let data { MediaPlayer(data: data) }
             }
             .clipShape(.rect(cornerRadius: radius))
             .contentShape(.rect)
