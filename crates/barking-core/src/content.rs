@@ -1322,10 +1322,8 @@ mod tests {
         use crate::media::{MediaKind, UNKNOWN_MEDIA_PREVIEW};
         assert_eq!(MediaKind::Sticker.preview(), "Sticker");
         assert_eq!(MediaKind::Gif.preview(), "GIF");
-        let preview =
-            |kind: u8| MediaKind::from_u8(kind).map_or(UNKNOWN_MEDIA_PREVIEW, MediaKind::preview);
-        assert_eq!(preview(3), "Clip");
-        assert_eq!(preview(9), UNKNOWN_MEDIA_PREVIEW);
+        assert_eq!(media_ref(3, 1, "x").preview(), "Clip");
+        assert_eq!(media_ref(9, 1, "x").preview(), UNKNOWN_MEDIA_PREVIEW);
     }
 
     #[test]

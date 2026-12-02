@@ -357,7 +357,7 @@ impl Core {
 
     /// Sends the GIF `gif` to `to`, as `send_message` sends a text: the same
     /// quote (`reply_to`) and delay (`ttl_secs`) rules, the same sealing for
-    /// the contact's devices, then a copy (`SyncGif`) for my other devices.
+    /// the contact's devices, then a copy (`SyncMedia`) for my other devices.
     /// The stored row carries `gif` and an empty body. A reference that is
     /// not valid (provider 0, identifier empty, too long, not printable
     /// ASCII, or not `[A-Za-z0-9-]` for Klipy) gives `Malformed`, writing
@@ -545,7 +545,7 @@ fn bodies(
     }
 }
 
-/// The contact's body and my devices' copy for `gif`: `Gif` and `SyncGif`,
+/// The contact's body and my devices' copy for `gif`: `Media` and `SyncMedia`,
 /// with or without a quote or a delay.
 fn bodies_gif(
     to: Fingerprint,

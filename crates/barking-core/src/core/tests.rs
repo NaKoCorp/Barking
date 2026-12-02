@@ -12471,7 +12471,7 @@ fn gif_settings_tie_breaks_on_device_id() {
     assert_eq!(t.gif_settings().unwrap(), winner);
 }
 
-/// `SyncGifSettings` carrying `settings` dated `at`, sealed by `from` for
+/// `SyncMediaSettings` carrying `settings` dated `at`, sealed by `from` for
 /// `target`.
 fn gif_settings_packet(
     from: &mut Core,
