@@ -21,7 +21,7 @@ final class GifSettingsModel {
     /// The active provider, as the core names it: what the warning names
     /// and links. Nil until `load` read it: nothing can be turned on then,
     /// and no settings are shown.
-    private(set) var provider: GifProviderInfo?
+    private(set) var provider: MediaProviderInfo?
     /// My other devices, which the consent applies to as well.
     private(set) var linkedDevices = 0
     /// The warning changed since the version accepted (spec §6.4): GIFs are
@@ -100,7 +100,7 @@ final class GifSettingsModel {
         apply(s)
     }
 
-    private func apply(_ s: GifSettingsInfo) {
+    private func apply(_ s: MediaSettingsInfo) {
         enabled = s.enabled
         autoLoad = s.autoLoad
         enabledFrom = s.enabled ? GifConsentOrigin(s) : nil
@@ -118,7 +118,7 @@ enum GifConsentOrigin: Equatable {
     case anotherDevice
 
     /// Nil when turned on here.
-    init?(_ s: GifSettingsInfo) {
+    init?(_ s: MediaSettingsInfo) {
         if let name = s.enabledFromOtherDevice, !name.isEmpty {
             self = .device(name)
         } else if s.enabledFromUnlistedDevice {

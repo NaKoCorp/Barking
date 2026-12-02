@@ -38,8 +38,8 @@ final class GifSettingsModelTests: XCTestCase {
     /// Turned on from another of my devices: its name is shown.
     func testEnabledFromOtherDeviceShown() async {
         let d = FakeDevice()
-        d.gifSettingsInfo = GifSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: "iPhone",
-                                            enabledAt: 1_795_000_000, consentOutdated: false, enabledFromUnlistedDevice: false)
+        d.gifSettingsInfo = MediaSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: "iPhone",
+                                            enabledAt: 1_795_000_000, consentOutdated: false, enabledFromUnlistedDevice: false, clipSound: false)
         let m = model(d)
         await m.load()
         XCTAssertEqual(m.enabledFrom, .device("iPhone"))
@@ -50,9 +50,9 @@ final class GifSettingsModelTests: XCTestCase {
     /// flag, and the app words it, in French too.
     func testEnabledFromUnlistedDeviceIsLocalized() async throws {
         let d = FakeDevice()
-        d.gifSettingsInfo = GifSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: nil,
+        d.gifSettingsInfo = MediaSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: nil,
                                             enabledAt: 1_795_000_000, consentOutdated: false,
-                                            enabledFromUnlistedDevice: true)
+                                            enabledFromUnlistedDevice: true, clipSound: false)
         let m = model(d)
         await m.load()
         XCTAssertEqual(m.enabledFrom, .anotherDevice)

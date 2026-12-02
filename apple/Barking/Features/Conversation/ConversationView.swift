@@ -368,7 +368,7 @@ struct ConversationView: View {
     }
 
     /// The GIF messages, in the conversation's order.
-    private var gifItems: [(id: Int64, gif: GifInfo)] {
+    private var gifItems: [(id: Int64, gif: MediaInfo)] {
         model.items.compactMap { item in item.gif.map { (item.id, $0) } }
     }
 

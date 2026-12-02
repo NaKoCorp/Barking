@@ -8,7 +8,7 @@ import SwiftUI
 /// anything on. `onUse` runs after "Use GIFs", then the sheet closes.
 struct GifWarningSheet: View {
     /// The active provider (`gifProvider()`): its name and privacy link.
-    let provider: GifProviderInfo
+    let provider: MediaProviderInfo
     /// My other devices: the consent applies to them too. No line at 0.
     let linkedDevices: Int
     /// The warning changed since the version accepted: "Updated" under the title.
@@ -93,8 +93,8 @@ private struct SafariView: UIViewControllerRepresentable {
 
 #Preview("Warning") {
     Color.surface.sheet(isPresented: .constant(true)) {
-        GifWarningSheet(provider: GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1,
-                                                  privacyUrl: "https://klipy.com/support/privacy-policy"),
+        GifWarningSheet(provider: MediaProviderInfo(id: 1, name: "Klipy", warningVersion: 1,
+                                                  privacyUrl: "https://klipy.com/support/privacy-policy", kinds: [.gif, .sticker, .clip, .meme]),
                         linkedDevices: 2, updated: true, onUse: {})
     }
 }

@@ -6,15 +6,15 @@ import XCTest
 /// it is requested from the provider, and that nothing outlives the bubble.
 @MainActor
 final class GifBubbleStateTests: XCTestCase {
-    private let gif = GifInfo(provider: 1, id: "wave-9", width: 480, height: 270)
+    private let gif = MediaInfo(kind: 1, provider: 1, id: "wave-9", width: 480, height: 270)
 
-    private func settings(enabled: Bool, autoLoad: Bool) -> GifSettingsInfo {
-        GifSettingsInfo(enabled: enabled, autoLoad: autoLoad, enabledFromOtherDevice: nil, enabledAt: nil,
-                        consentOutdated: false, enabledFromUnlistedDevice: false)
+    private func settings(enabled: Bool, autoLoad: Bool) -> MediaSettingsInfo {
+        MediaSettingsInfo(enabled: enabled, autoLoad: autoLoad, enabledFromOtherDevice: nil, enabledAt: nil,
+                        consentOutdated: false, enabledFromUnlistedDevice: false, clipSound: false)
     }
 
-    private let klipy = GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1,
-                                        privacyUrl: "https://klipy.com/support/privacy-policy")
+    private let klipy = MediaProviderInfo(id: 1, name: "Klipy", warningVersion: 1,
+                                        privacyUrl: "https://klipy.com/support/privacy-policy", kinds: [.gif, .sticker, .clip, .meme])
 
     private func loads(_ d: FakeDevice, constrained: Bool = false) -> GifLoads {
         let l = GifLoads(core: CoreService(device: d, runner: DirectRunner()))
@@ -65,8 +65,8 @@ final class GifBubbleStateTests: XCTestCase {
 
     func testErrorMapping() {
         let now = Date(timeIntervalSince1970: 1_000)
-        func after(_ kind: GifErrorKind, _ secs: UInt32 = 0) -> GifLoad {
-            GifLoad.after(BarkingError.Gif(kind: kind, retryAfterSecs: secs), now: now)
+        func after(_ kind: MediaErrorKind, _ secs: UInt32 = 0) -> GifLoad {
+            GifLoad.after(BarkingError.Media(kind: kind, retryAfterSecs: secs), now: now)
         }
         XCTAssertEqual(after(.notFound), .gone)
         // Too large or unreadable: a retry would get the same, and the GIF
@@ -148,7 +148,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// Auto-play: requested when the bubble appears, never before.
     func testAutoPlayLoadsOnAppearOnly() async {
         let d = FakeDevice()
-        d.gifMedia = GifMediaInfo(mp4: Data("MP4".utf8), author: "Ana", title: "Wave", tags: ["wave", "hi"])
+        d.gifMedia = MediaDataInfo(bytes: Data("MP4".utf8), format: .mp4, author: "Ana", title: "Wave", tags: ["wave", "hi"])
         let l = loads(d)
         l.configure(enabled: true, autoLoad: true, provider: klipy)
         try? await Task.sleep(for: .milliseconds(100))
@@ -239,7 +239,7 @@ final class GifBubbleStateTests: XCTestCase {
         let l = loads(d)
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         l.appeared(1, gif: gif)
-        l.appeared(2, gif: GifInfo(provider: 1, id: "dog-3", width: 200, height: 200))
+        l.appeared(2, gif: MediaInfo(kind: 1, provider: 1, id: "dog-3", width: 200, height: 200))
         XCTAssertEqual(l.state(1), .tapToLoad)
         XCTAssertTrue(l.load(2))
         await eventually { l.state(2) != .loading }
@@ -254,7 +254,7 @@ final class GifBubbleStateTests: XCTestCase {
         let l = loads(d)
         l.configure(enabled: false, autoLoad: false, provider: klipy)
         l.appeared(1, gif: gif)
-        l.appeared(2, gif: GifInfo(provider: 1, id: "dog-3", width: 200, height: 200))
+        l.appeared(2, gif: MediaInfo(kind: 1, provider: 1, id: "dog-3", width: 200, height: 200))
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         XCTAssertEqual(l.state(2), .tapToLoad)
         XCTAssertTrue(l.load(1))
@@ -289,7 +289,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// and the settings are read again.
     func testRefusedAsOffShowsOff() async {
         let d = FakeDevice()
-        d.gifDataError = BarkingError.Gif(kind: .notEnabled, retryAfterSecs: 0)
+        d.gifDataError = BarkingError.Media(kind: .notEnabled, retryAfterSecs: 0)
         let l = loads(d)
         var turnedOff = 0
         l.onTurnedOff = { turnedOff += 1 }
@@ -304,7 +304,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// Klipy's quota: Retry does nothing before the delay, then asks again.
     func testBusyRetriesOnlyAfterTheDelay() async {
         let d = FakeDevice()
-        d.gifDataError = BarkingError.Gif(kind: .rateLimited, retryAfterSecs: 60)
+        d.gifDataError = BarkingError.Media(kind: .rateLimited, retryAfterSecs: 60)
         let l = loads(d)
         var clock = Date(timeIntervalSince1970: 1_000)
         l.now = { clock }
@@ -324,14 +324,14 @@ final class GifBubbleStateTests: XCTestCase {
     /// "Couldn't load · Retry" asks again; "GIF no longer available" never.
     func testRetryAfterFailureButNotWhenGone() async {
         let d = FakeDevice()
-        d.gifDataError = BarkingError.Gif(kind: .unreachable, retryAfterSecs: 0)
+        d.gifDataError = BarkingError.Media(kind: .unreachable, retryAfterSecs: 0)
         let l = loads(d)
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         l.appeared(1, gif: gif)
         XCTAssertTrue(l.load(1))
         await eventually { l.state(1) != .loading }
         XCTAssertEqual(l.state(1), .failed)
-        d.gifDataError = BarkingError.Gif(kind: .notFound, retryAfterSecs: 0)
+        d.gifDataError = BarkingError.Media(kind: .notFound, retryAfterSecs: 0)
         XCTAssertTrue(l.load(1))
         await eventually { l.state(1) != .loading }
         XCTAssertEqual(l.state(1), .gone)
@@ -342,7 +342,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// Too large or unreadable: "Couldn't load", without Retry.
     func testCannotLoadOffersNoRetry() async {
         let d = FakeDevice()
-        d.gifDataError = BarkingError.Gif(kind: .tooLarge, retryAfterSecs: 0)
+        d.gifDataError = BarkingError.Media(kind: .tooLarge, retryAfterSecs: 0)
         let l = loads(d)
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         l.appeared(1, gif: gif)
@@ -357,7 +357,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// unavailable in this version", without Retry.
     func testNotConfiguredOffersNoRetry() async {
         let d = FakeDevice()
-        d.gifDataError = BarkingError.Gif(kind: .notConfigured, retryAfterSecs: 0)
+        d.gifDataError = BarkingError.Media(kind: .notConfigured, retryAfterSecs: 0)
         let l = loads(d)
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         l.appeared(1, gif: gif)
@@ -373,7 +373,7 @@ final class GifBubbleStateTests: XCTestCase {
         let d = FakeDevice()
         let l = loads(d)
         l.configure(enabled: true, autoLoad: true, provider: klipy)
-        l.appeared(1, gif: GifInfo(provider: 9, id: "x", width: 10, height: 10))
+        l.appeared(1, gif: MediaInfo(kind: 1, provider: 9, id: "x", width: 10, height: 10))
         XCTAssertEqual(l.state(1), .unavailable)
         XCTAssertFalse(l.load(1))
         try? await Task.sleep(for: .milliseconds(100))
@@ -386,8 +386,8 @@ final class GifBubbleStateTests: XCTestCase {
     func testAutoPlayHintUnderTheFirstGifOnly() async {
         let d = FakeDevice()
         let l = loads(d)
-        let other = GifInfo(provider: 9, id: "x", width: 10, height: 10)
-        let gifs: [(Int64, GifInfo)] = [(1, other), (2, gif), (3, gif)]
+        let other = MediaInfo(kind: 1, provider: 9, id: "x", width: 10, height: 10)
+        let gifs: [(Int64, MediaInfo)] = [(1, other), (2, gif), (3, gif)]
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         l.pinHint(gifs)
         XCTAssertEqual(l.hintAnchor, 2)
@@ -404,7 +404,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// Never under a GIF that cannot load: gone, unknown, or failing for good.
     func testAutoPlayHintOnlyUnderALoadableGif() async {
         let d = FakeDevice()
-        d.gifDataError = BarkingError.Gif(kind: .notFound, retryAfterSecs: 0)
+        d.gifDataError = BarkingError.Media(kind: .notFound, retryAfterSecs: 0)
         let l = loads(d)
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         l.appeared(1, gif: gif)
@@ -418,7 +418,7 @@ final class GifBubbleStateTests: XCTestCase {
     /// Pinned, then found gone: the hint leaves (and does not move on).
     func testAutoPlayHintLeavesAGoneGif() async {
         let d = FakeDevice()
-        d.gifDataError = BarkingError.Gif(kind: .notFound, retryAfterSecs: 0)
+        d.gifDataError = BarkingError.Media(kind: .notFound, retryAfterSecs: 0)
         let l = loads(d)
         l.configure(enabled: true, autoLoad: false, provider: klipy)
         l.pinHint([(1, gif), (2, gif)])
@@ -498,9 +498,9 @@ final class GifBubbleStateTests: XCTestCase {
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let failed = Delivery.state(.notDelivered)
         d.messageList = ["b": [
-            Message(id: 1, outgoing: true, body: "GIF", at: 1, delivery: failed, gif: gif),
+            Message(id: 1, outgoing: true, body: "GIF", at: 1, delivery: failed, media: gif),
             Message(id: 2, outgoing: true, body: "GIF", at: 2, delivery: .state(.received),
-                    gif: GifInfo(provider: 1, id: "dog-3", width: 200, height: 200)),
+                    media: MediaInfo(kind: 1, provider: 1, id: "dog-3", width: 200, height: 200)),
             Message(id: 3, outgoing: false, body: "hi", at: 3),
         ]]
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))

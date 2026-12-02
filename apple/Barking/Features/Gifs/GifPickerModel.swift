@@ -7,7 +7,7 @@ import Observation
 enum GifPickerState: Equatable {
     case loading
     /// Whole and in the provider's order: no sort, no filter here.
-    case results([GifResultInfo])
+    case results([MediaResultInfo])
     /// "No GIFs for “{query}”".
     case empty(query: String)
     case offline
@@ -43,7 +43,7 @@ final class GifPickerModel {
     var isOnline: @MainActor () -> Bool = { GifNetworkPath.shared.isOnline }
 
     private let core: CoreService
-    private let sendGif: @MainActor (GifInfo) async -> Bool
+    private let sendGif: @MainActor (MediaInfo) async -> Bool
     private var pending: Task<Void, Never>?
     /// The previews of the results shown now, in memory only; emptied at
     /// each new request and when the picker closes.
@@ -60,7 +60,7 @@ final class GifPickerModel {
     let previewSlots = PreviewSlots(limit: 6)
 
     /// `send` queues the GIF in the conversation (true once queued).
-    init(core: CoreService, send: @escaping @MainActor (GifInfo) async -> Bool) {
+    init(core: CoreService, send: @escaping @MainActor (MediaInfo) async -> Bool) {
         self.core = core
         self.sendGif = send
     }
@@ -138,7 +138,7 @@ final class GifPickerModel {
             previews[url] = d
             return d
         case .failure(let error):
-            if case BarkingError.Gif(kind: .notEnabled, _) = error {
+            if case BarkingError.Media(kind: .notEnabled, _) = error {
                 stop()
                 done = true
             }
@@ -148,10 +148,10 @@ final class GifPickerModel {
 
     /// Hands the GIF to the conversation, then closes; the conversation says
     /// if it was not sent.
-    func send(_ result: GifResultInfo) async {
+    func send(_ result: MediaResultInfo) async {
         guard !done else { return }
         stop()
-        _ = await sendGif(result.gif)
+        _ = await sendGif(result.media)
         done = true
     }
 
@@ -183,10 +183,15 @@ final class GifPickerModel {
         do {
             let page = q.isEmpty ? try await core.gifTrending(page: 1) : try await core.gifSearch(q, page: 1)
             guard mine == generation else { return }
-            state = page.results.isEmpty ? .empty(query: q) : .results(page.results)
+            // Unavailable slots are not shown yet (the media picker shows them).
+            let results = page.slots.compactMap { slot -> MediaResultInfo? in
+                guard case .item(let result) = slot else { return nil }
+                return result
+            }
+            state = results.isEmpty ? .empty(query: q) : .results(results)
         } catch {
             guard mine == generation else { return }
-            if case BarkingError.Gif(kind: .notEnabled, _) = error {
+            if case BarkingError.Media(kind: .notEnabled, _) = error {
                 stop()
                 done = true
                 return
@@ -196,12 +201,12 @@ final class GifPickerModel {
     }
 
     static func state(for error: Error) -> GifPickerState {
-        guard case BarkingError.Gif(let kind, _) = error else { return .unreachable }
+        guard case BarkingError.Media(let kind, _) = error else { return .unreachable }
         switch kind {
         case .offline: return .offline
         case .rateLimited: return .rateLimited
         case .notConfigured: return .notConfigured
-        case .notEnabled, .unreachable, .notFound, .tooLarge, .malformed: return .unreachable
+        case .notEnabled, .unreachable, .notFound, .tooLarge, .malformed, .unsupported: return .unreachable
         }
     }
 }

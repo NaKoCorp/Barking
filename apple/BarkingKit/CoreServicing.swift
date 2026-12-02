@@ -128,27 +128,27 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func rootProtected() throws -> Bool
     func resealRoot(phrase: String, key: Data) throws -> RootState
 
-    // GIFs (spec GIF §6.6)
+    // Media (spec GIF §6.6, spec media §6.4)
     /// The provider keys the app was built with (memory only); nil: none.
-    func configureGifs(klipyKey: String?)
-    /// The active provider: name, warning version and privacy link.
-    func gifProvider() -> GifProviderInfo
+    func configureMedia(klipyKey: String?)
+    /// The provider of `kind`: name, warning version and privacy link.
+    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo
     /// `enabled` only while a still accepted warning stands.
-    func gifSettings() throws -> GifSettingsInfo
+    func mediaSettings() throws -> MediaSettingsInfo
     /// Once the user accepted version `warningVersion` of the warning.
-    func enableGifProvider(provider: UInt8, warningVersion: UInt16) throws
-    func disableGifProvider(provider: UInt8) throws
-    func setGifAutoLoad(on: Bool) throws
-    /// Refused (`Gif(kind: .notEnabled)`) without consent: nothing is sent.
+    func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws
+    func disableMediaProvider(provider: UInt8) throws
+    func setMediaAutoLoad(on: Bool) throws
+    /// Refused (`Media(kind: .notEnabled)`) without consent: nothing is sent.
     /// `utcOffsetSecs` (the phone's, now) picks the local day each call
     /// counts on (`GifDay`).
-    func gifSearch(query: String, page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo
-    func gifTrending(page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo
-    func gifData(provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> GifMediaInfo
+    func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo
+    func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo
+    func mediaData(kind: UInt8, provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> MediaDataInfo
     /// A picker preview, fetched by the core with consent checked first.
-    func gifPreview(url: String, utcOffsetSecs: Int32) throws -> Data
-    func sendGif(contact: String, gif: GifInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws
-    func gifUsage(days: UInt8) throws -> [GifUsageDayInfo]
+    func mediaPreview(kind: MediaKindInfo, url: String, utcOffsetSecs: Int32) throws -> Data
+    func sendMedia(contact: String, media: MediaInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws
+    func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo]
 }
 
 extension Device: DeviceHandle {}

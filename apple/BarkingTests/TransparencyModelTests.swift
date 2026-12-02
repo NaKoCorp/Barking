@@ -382,8 +382,8 @@ final class TransparencyModelTests: XCTestCase {
     private var noonDay: UInt32 { UInt32(noon / 86_400) }
 
     private func usage(_ day: UInt32, searches: UInt32 = 0, previews: UInt32 = 0, shown: UInt32 = 0,
-                       sent: UInt32 = 0) -> GifUsageDayInfo {
-        GifUsageDayInfo(day: day, searches: searches, shown: shown, sent: sent, previews: previews)
+                       sent: UInt32 = 0) -> MediaUsageDayInfo {
+        MediaUsageDayInfo(day: day, provider: 1, searches: searches, shown: shown, sent: sent, previews: previews)
     }
 
     /// Every call to Klipy counts: searches (trending too), previews and

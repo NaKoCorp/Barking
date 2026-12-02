@@ -505,19 +505,19 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func rootState() throws -> RootState { RootState.none }
     func rootProtected() throws -> Bool { false }
     func resealRoot(phrase: String, key: Data) throws -> RootState { throw Never() }
-    func configureGifs(klipyKey: String?) {}
-    func gifProvider() -> GifProviderInfo {
-        GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1, privacyUrl: "https://klipy.com/support/privacy-policy")
+    func configureMedia(klipyKey: String?) {}
+    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo {
+        MediaProviderInfo(id: 1, name: "Klipy", warningVersion: 1, privacyUrl: "https://klipy.com/support/privacy-policy", kinds: [.gif, .sticker, .clip, .meme])
     }
-    func gifSettings() throws -> GifSettingsInfo { throw Never() }
-    func enableGifProvider(provider: UInt8, warningVersion: UInt16) throws { throw Never() }
-    func disableGifProvider(provider: UInt8) throws { throw Never() }
-    func setGifAutoLoad(on: Bool) throws { throw Never() }
-    func gifSearch(query: String, page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo { throw Never() }
-    func gifTrending(page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo { throw Never() }
-    func gifData(provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> GifMediaInfo { throw Never() }
-    func gifPreview(url: String, utcOffsetSecs: Int32) throws -> Data { throw Never() }
-    func sendGif(contact: String, gif: GifInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws { throw Never() }
-    func gifUsage(days: UInt8) throws -> [GifUsageDayInfo] { throw Never() }
+    func mediaSettings() throws -> MediaSettingsInfo { throw Never() }
+    func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws { throw Never() }
+    func disableMediaProvider(provider: UInt8) throws { throw Never() }
+    func setMediaAutoLoad(on: Bool) throws { throw Never() }
+    func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo { throw Never() }
+    func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo { throw Never() }
+    func mediaData(kind: UInt8, provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> MediaDataInfo { throw Never() }
+    func mediaPreview(kind: MediaKindInfo, url: String, utcOffsetSecs: Int32) throws -> Data { throw Never() }
+    func sendMedia(contact: String, media gif: MediaInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws { throw Never() }
+    func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo] { throw Never() }
 }
 #endif

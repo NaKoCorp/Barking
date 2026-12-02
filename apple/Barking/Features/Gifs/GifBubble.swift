@@ -32,10 +32,10 @@ enum GifLoad: Equatable {
     /// What a failed request shows. `notEnabled` means GIFs were turned
     /// off meanwhile (here or on another device).
     static func after(_ error: Error, now: Date) -> GifLoad {
-        guard case BarkingError.Gif(let kind, let secs) = error else { return .failed }
+        guard case BarkingError.Media(let kind, let secs) = error else { return .failed }
         switch kind {
         case .notEnabled: return .off
-        case .notFound: return .gone
+        case .notFound, .unsupported: return .gone
         case .tooLarge, .malformed: return .cannotLoad
         case .rateLimited: return .rateLimited(until: now.addingTimeInterval(TimeInterval(max(secs, 1))))
         case .notConfigured: return .notConfigured
@@ -71,7 +71,7 @@ enum GifLoad: Equatable {
 
 /// The state a GIF bubble starts in, from the settings the core holds
 /// and the phone's network (Low Data Mode: never on its own).
-func gifLoadState(gif: GifInfo, settings: GifSettingsInfo, constrained: Bool, providerKnown: Bool) -> GifLoad {
+func gifLoadState(gif: MediaInfo, settings: MediaSettingsInfo, constrained: Bool, providerKnown: Bool) -> GifLoad {
     guard providerKnown else { return .unavailable }
     guard settings.enabled else { return .off }
     guard settings.autoLoad, !constrained else { return .tapToLoad }
@@ -94,10 +94,10 @@ final class GifLoads {
 
     /// Nil until the core's settings and provider are known: the bubbles
     /// stay neutral and nothing is asked.
-    private var settings: GifSettingsInfo?
-    private var provider: GifProviderInfo?
+    private var settings: MediaSettingsInfo?
+    private var provider: MediaProviderInfo?
     /// The bubbles on screen.
-    private var shown: [Int64: GifInfo] = [:]
+    private var shown: [Int64: MediaInfo] = [:]
     private var states: [Int64: GifLoad] = [:]
     /// Requests on the way, by message.
     private var inFlight: [Int64: Task<Void, Never>] = [:]
@@ -123,15 +123,15 @@ final class GifLoads {
 
     /// The settings as the core holds them. The bubbles on screen follow:
     /// GIFs off drops what was loaded; auto-play on loads what is shown.
-    func configure(enabled: Bool, autoLoad: Bool, provider: GifProviderInfo?) {
+    func configure(enabled: Bool, autoLoad: Bool, provider: MediaProviderInfo?) {
         self.provider = provider
-        settings = provider == nil ? nil : GifSettingsInfo(enabled: enabled, autoLoad: autoLoad,
+        settings = provider == nil ? nil : MediaSettingsInfo(enabled: enabled, autoLoad: autoLoad,
                                                            enabledFromOtherDevice: nil, enabledAt: nil,
-                                                           consentOutdated: false, enabledFromUnlistedDevice: false)
+                                                           consentOutdated: false, enabledFromUnlistedDevice: false, clipSound: false)
         for (id, gif) in shown { follow(id, gif) }
     }
 
-    func appeared(_ id: Int64, gif: GifInfo) {
+    func appeared(_ id: Int64, gif: MediaInfo) {
         shown[id] = gif
         if inFlight[id] != nil, let start = initial(gif), start != .off, start != .unavailable {
             states[id] = .loading
@@ -169,7 +169,7 @@ final class GifLoads {
     /// Pins "Play GIFs automatically ›" under the first GIF not loaded of
     /// `gifs` (in the conversation's order), once per opening. Only while
     /// GIFs are on and auto-play is off: never a nudge to turn GIFs on.
-    func pinHint(_ gifs: [(id: Int64, gif: GifInfo)]) {
+    func pinHint(_ gifs: [(id: Int64, gif: MediaInfo)]) {
         guard hintPinned == nil, let settings, let provider, settings.enabled, !settings.autoLoad else { return }
         hintPinned = gifs.first { $0.gif.provider == provider.id && states[$0.id]?.loadable ?? true }?.id
     }
@@ -182,7 +182,7 @@ final class GifLoads {
         return id
     }
 
-    private func initial(_ gif: GifInfo) -> GifLoad? {
+    private func initial(_ gif: MediaInfo) -> GifLoad? {
         guard let settings, let provider else { return nil }
         return gifLoadState(gif: gif, settings: settings, constrained: isConstrained(),
                             providerKnown: gif.provider == provider.id)
@@ -191,7 +191,7 @@ final class GifLoads {
     /// The bubble `id` after a change of settings, or as it appears: off
     /// or unknown always wins; otherwise a bubble not started yet takes
     /// the new start, and one started keeps its state.
-    private func follow(_ id: Int64, _ gif: GifInfo) {
+    private func follow(_ id: Int64, _ gif: MediaInfo) {
         guard let start = initial(gif) else { return }
         switch (start, states[id]) {
         case (.off, _), (.unavailable, _):
@@ -203,13 +203,13 @@ final class GifLoads {
         }
     }
 
-    private func begin(_ id: Int64, _ gif: GifInfo) {
+    private func begin(_ id: Int64, _ gif: MediaInfo) {
         states[id] = .loading
         guard inFlight[id] == nil else { return }
         let core = core
         inFlight[id] = Task { [weak self] in
-            let result: Result<GifMediaInfo, Error>
-            do { result = .success(try await core.gifData(provider: gif.provider, id: gif.id)) } catch {
+            let result: Result<MediaDataInfo, Error>
+            do { result = .success(try await core.gifData(kind: gif.kind, provider: gif.provider, id: gif.id)) } catch {
                 result = .failure(error)
             }
             self?.finish(id, result)
@@ -217,12 +217,12 @@ final class GifLoads {
     }
 
     /// Shown only to a bubble still on screen and still waiting for it.
-    private func finish(_ id: Int64, _ result: Result<GifMediaInfo, Error>) {
+    private func finish(_ id: Int64, _ result: Result<MediaDataInfo, Error>) {
         inFlight[id] = nil
         guard shown[id] != nil, states[id] == .loading else { return }
         switch result {
         case .success(let m):
-            states[id] = .loaded(m.mp4, GifDetails(title: m.title, author: m.author, tags: m.tags))
+            states[id] = .loaded(m.bytes, GifDetails(title: m.title, author: m.author, tags: m.tags))
         case .failure(let error):
             let next = GifLoad.after(error, now: now())
             states[id] = next
@@ -236,7 +236,7 @@ final class GifLoads {
 /// provider names one (spec GIF §7, §9.5). Its tap is `action`, whatever
 /// the state; a loaded GIF's play button keeps its own tap.
 struct GifBubble: View {
-    let gif: GifInfo
+    let gif: MediaInfo
     let outgoing: Bool
     /// Nil: neutral, the settings are not read yet.
     let state: GifLoad?
@@ -260,7 +260,7 @@ struct GifBubble: View {
     @State private var retryOpen = false
 
     /// The reserved shape, within reason (a 1 × 400 GIF stays usable).
-    static func ratio(_ gif: GifInfo) -> CGFloat {
+    static func ratio(_ gif: MediaInfo) -> CGFloat {
         guard gif.width > 0, gif.height > 0 else { return 1 }
         return min(max(CGFloat(gif.width) / CGFloat(gif.height), 0.5), 2.5)
     }

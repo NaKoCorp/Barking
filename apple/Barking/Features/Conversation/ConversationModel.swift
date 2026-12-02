@@ -37,7 +37,7 @@ final class ConversationModel {
         var expireAt: UInt64?
         /// The GIF this message is (its `text` then reads "GIF"); nil for a
         /// text. Its media is never here: the bubble holds it while shown.
-        var gif: GifInfo?
+        var gif: MediaInfo?
 
         /// Seconds left before it disappears at `now`: the whole delay while
         /// unseen (the countdown has not started), else until `expireAt`.
@@ -573,7 +573,7 @@ final class ConversationModel {
         // A failed message with a later sent copy was retried the old way
         // (before Lot M, a new row): hide it, even after reopening.
         let resent = messages.filter { $0.failed && $0.outgoing }.filter { f in
-            messages.contains { $0.outgoing && !$0.failed && $0.id > f.id && $0.body == f.body && $0.gif == f.gif }
+            messages.contains { $0.outgoing && !$0.failed && $0.id > f.id && $0.body == f.body && $0.media == f.media }
         }.map(\.id)
         // The core writes the send's row (and says so) before the send
         // returns: from then on that row stands for the bubble, never both.
@@ -586,7 +586,7 @@ final class ConversationModel {
                  at: Date(timeIntervalSince1970: TimeInterval($0.at)), delivery: $0.delivery,
                  quote: $0.replyTo, reactions: $0.reactions, needsUpdate: $0.needsUpdate,
                  myReactionState: $0.myReactionState, ttl: $0.ttlSecs, seenAt: $0.seenAt, expireAt: $0.expireAt,
-                 gif: $0.gif)
+                 gif: $0.media)
         } + [shownAtSend].compactMap { $0 }
         // The row being answered left (deleted): nothing to answer any more.
         if let target = replyingTo, !items.contains(where: { $0.id == target.id }) { replyingTo = nil }
@@ -699,7 +699,7 @@ final class ConversationModel {
     /// once it is queued and kept if it is not. The draft stays as it is.
     /// True once the core queued it; false while another send runs.
     @discardableResult
-    func sendGif(_ gif: GifInfo) async -> Bool {
+    func sendGif(_ gif: MediaInfo) async -> Bool {
         // Never "Try again" when it cannot work: a removed device or
         // contact says so in the app's own words.
         guard !removed else {

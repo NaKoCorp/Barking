@@ -9,15 +9,15 @@ import XCTest
 @MainActor
 final class GifPickerModelTests: XCTestCase {
     private func model(_ d: FakeDevice, online: Bool = true,
-                       send: @escaping @MainActor (GifInfo) async -> Bool = { _ in true }) -> GifPickerModel {
+                       send: @escaping @MainActor (MediaInfo) async -> Bool = { _ in true }) -> GifPickerModel {
         let m = GifPickerModel(core: CoreService(device: d, runner: DirectRunner()), send: send)
         m.isOnline = { online }
         return m
     }
 
-    private func result(_ id: String) -> GifResultInfo {
-        GifResultInfo(gif: GifInfo(provider: 1, id: id, width: 480, height: 270), title: id, tags: [],
-                      previewMp4Url: "https://static.klipy.com/\(id).mp4")
+    private func result(_ id: String) -> MediaResultInfo {
+        MediaResultInfo(media: MediaInfo(kind: 1, provider: 1, id: id, width: 480, height: 270), title: id, tags: [],
+                      format: .mp4, previewUrl: "https://static.klipy.com/\(id).mp4", previewFormat: .mp4)
     }
 
     /// Polls until `condition` holds (calls run on a detached task).
@@ -29,7 +29,7 @@ final class GifPickerModelTests: XCTestCase {
     /// Three keystrokes within the wait give one search, for the last text.
     func testDebounce400ms() async {
         let d = FakeDevice()
-        d.gifPage = GifPageInfo(results: [result("cat-1")], next: nil)
+        d.gifPage = MediaPageInfo(slots: [result("cat-1")].map(MediaSlotInfo.item), next: nil)
         let m = model(d)
         let gate = SleepGate()
         m.sleep = { try await gate.sleep($0) }
@@ -49,26 +49,26 @@ final class GifPickerModelTests: XCTestCase {
     func testErrorStates() async {
         let d = FakeDevice()
         let m = model(d)
-        d.gifSearchError = BarkingError.Gif(kind: .offline, retryAfterSecs: 0)
+        d.gifSearchError = BarkingError.Media(kind: .offline, retryAfterSecs: 0)
         await m.run("cat")
         XCTAssertEqual(m.state, .offline)
-        d.gifSearchError = BarkingError.Gif(kind: .rateLimited, retryAfterSecs: 60)
+        d.gifSearchError = BarkingError.Media(kind: .rateLimited, retryAfterSecs: 60)
         await m.run("cat")
         XCTAssertEqual(m.state, .rateLimited)
-        d.gifSearchError = BarkingError.Gif(kind: .unreachable, retryAfterSecs: 0)
+        d.gifSearchError = BarkingError.Media(kind: .unreachable, retryAfterSecs: 0)
         await m.run("cat")
         XCTAssertEqual(m.state, .unreachable)
         // A reply not understood: Klipy can't be used now, a retry may help.
-        d.gifSearchError = BarkingError.Gif(kind: .malformed, retryAfterSecs: 0)
+        d.gifSearchError = BarkingError.Media(kind: .malformed, retryAfterSecs: 0)
         await m.run("cat")
         XCTAssertEqual(m.state, .unreachable)
         // No key in this build, or the key refused: no retry, it would get
         // the same.
-        d.gifSearchError = BarkingError.Gif(kind: .notConfigured, retryAfterSecs: 0)
+        d.gifSearchError = BarkingError.Media(kind: .notConfigured, retryAfterSecs: 0)
         await m.run("cat")
         XCTAssertEqual(m.state, .notConfigured)
         d.gifSearchError = nil
-        d.gifPage = GifPageInfo(results: [], next: nil)
+        d.gifPage = MediaPageInfo(slots: [], next: nil)
         await m.run("cat")
         XCTAssertEqual(m.state, .empty(query: "cat"))
         XCTAssertFalse(m.done)
@@ -87,7 +87,7 @@ final class GifPickerModelTests: XCTestCase {
     /// Turned off meanwhile (another device, Settings): the picker closes.
     func testNotEnabledCloses() async {
         let d = FakeDevice()
-        d.gifSearchError = BarkingError.Gif(kind: .notEnabled, retryAfterSecs: 0)
+        d.gifSearchError = BarkingError.Media(kind: .notEnabled, retryAfterSecs: 0)
         let m = model(d)
         await m.load()
         XCTAssertTrue(m.done)
@@ -97,7 +97,7 @@ final class GifPickerModelTests: XCTestCase {
     func testResultsKeepProviderOrder() async {
         let d = FakeDevice()
         let order = [result("zebra-3"), result("apple-1"), result("mango-2"), result("apple-1b")]
-        d.gifPage = GifPageInfo(results: order, next: 2)
+        d.gifPage = MediaPageInfo(slots: order.map(MediaSlotInfo.item), next: 2)
         let m = model(d)
         await m.run("fruit")
         XCTAssertEqual(m.state, .results(order))
@@ -106,7 +106,7 @@ final class GifPickerModelTests: XCTestCase {
     /// Trending first, with an empty field; a blank query is trending again.
     func testTrendingFirstAndForBlankQuery() async {
         let d = FakeDevice()
-        d.gifPage = GifPageInfo(results: [result("hi-1")], next: nil)
+        d.gifPage = MediaPageInfo(slots: [result("hi-1")].map(MediaSlotInfo.item), next: nil)
         let m = model(d)
         await m.load()
         XCTAssertEqual(d.gifTrendingCalls, 1)
@@ -118,7 +118,7 @@ final class GifPickerModelTests: XCTestCase {
     /// Retry runs the current text again.
     func testRetryRunsTheQueryAgain() async {
         let d = FakeDevice()
-        d.gifSearchError = BarkingError.Gif(kind: .unreachable, retryAfterSecs: 0)
+        d.gifSearchError = BarkingError.Media(kind: .unreachable, retryAfterSecs: 0)
         let m = model(d)
         let gate = SleepGate()
         m.sleep = { try await gate.sleep($0) }
@@ -127,7 +127,7 @@ final class GifPickerModelTests: XCTestCase {
         await gate.release()
         await eventually { m.state == .unreachable }
         d.gifSearchError = nil
-        d.gifPage = GifPageInfo(results: [result("owl-1")], next: nil)
+        d.gifPage = MediaPageInfo(slots: [result("owl-1")].map(MediaSlotInfo.item), next: nil)
         await m.retry()
         XCTAssertEqual(m.state, .results([result("owl-1")]))
         XCTAssertEqual(d.gifSearches, ["owl", "owl"])
@@ -136,10 +136,10 @@ final class GifPickerModelTests: XCTestCase {
     /// Sending hands the GIF to the conversation, then the picker closes.
     func testSendHandsTheGifOnAndCloses() async {
         let d = FakeDevice()
-        var sent: [GifInfo] = []
+        var sent: [MediaInfo] = []
         let m = model(d) { sent.append($0); return true }
         await m.send(result("wave-9"))
-        XCTAssertEqual(sent, [result("wave-9").gif])
+        XCTAssertEqual(sent, [result("wave-9").media])
         XCTAssertTrue(m.done)
     }
 
@@ -166,7 +166,7 @@ final class GifPickerModelTests: XCTestCase {
     /// preview and the picker closes.
     func testPreviewRefusedClosesThePicker() async {
         let d = FakeDevice()
-        d.gifPreviewError = BarkingError.Gif(kind: .notEnabled, retryAfterSecs: 0)
+        d.gifPreviewError = BarkingError.Media(kind: .notEnabled, retryAfterSecs: 0)
         let m = model(d)
         let got = await m.preview("https://static.klipy.com/a.mp4")
         XCTAssertNil(got)
@@ -343,7 +343,7 @@ final class GifPickerModelTests: XCTestCase {
         m.draft = "half typed"
         m.startReply(7)
         m.ttl = 300
-        let gif = GifInfo(provider: 1, id: "wave-9", width: 480, height: 270)
+        let gif = MediaInfo(kind: 1, provider: 1, id: "wave-9", width: 480, height: 270)
         let ok = await m.sendGif(gif)
         XCTAssertTrue(ok)
         let sent = try XCTUnwrap(d.gifSent.first)
@@ -362,7 +362,7 @@ final class GifPickerModelTests: XCTestCase {
         m.draft = "text first"
         async let text: Void = m.send()
         try? await Task.sleep(for: .milliseconds(50))
-        let ok = await m.sendGif(GifInfo(provider: 1, id: "wave-9", width: 480, height: 270))
+        let ok = await m.sendGif(MediaInfo(kind: 1, provider: 1, id: "wave-9", width: 480, height: 270))
         await text
         XCTAssertFalse(ok)
         XCTAssertTrue(d.gifSent.isEmpty)
@@ -377,7 +377,7 @@ final class GifPickerModelTests: XCTestCase {
         d.removedInfo = RemovedInfo(version: 3, at: 1)
         let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
         await m.onAppear()
-        let ok = await m.sendGif(GifInfo(provider: 1, id: "wave-9", width: 480, height: 270))
+        let ok = await m.sendGif(MediaInfo(kind: 1, provider: 1, id: "wave-9", width: 480, height: 270))
         XCTAssertFalse(ok)
         XCTAssertTrue(d.gifSent.isEmpty)
         XCTAssertEqual(m.sendError, "This device was removed from your account")
@@ -388,7 +388,7 @@ final class GifPickerModelTests: XCTestCase {
     func testConversationGifRefusedAsRemovedByTheCore() async {
         let (d, m) = await conversation()
         d.sendError = BarkingError.DeviceRemoved
-        let ok = await m.sendGif(GifInfo(provider: 1, id: "wave-9", width: 480, height: 270))
+        let ok = await m.sendGif(MediaInfo(kind: 1, provider: 1, id: "wave-9", width: 480, height: 270))
         XCTAssertFalse(ok)
         XCTAssertEqual(m.sendError, "This device was removed from your account")
     }
@@ -398,7 +398,7 @@ final class GifPickerModelTests: XCTestCase {
     func testConversationGifToRemovedContactSaysSo() async {
         let (d, m) = await conversation()
         d.sendError = BarkingError.NotFound
-        let ok = await m.sendGif(GifInfo(provider: 1, id: "wave-9", width: 480, height: 270))
+        let ok = await m.sendGif(MediaInfo(kind: 1, provider: 1, id: "wave-9", width: 480, height: 270))
         XCTAssertFalse(ok)
         XCTAssertNil(m.sendError)
         XCTAssertEqual(m.notice, .contactRemoved)
@@ -410,7 +410,7 @@ final class GifPickerModelTests: XCTestCase {
         m.startReply(7)
         m.ttl = 300
         d.sendError = BarkingError.Storage(detail: "disk")
-        let ok = await m.sendGif(GifInfo(provider: 1, id: "wave-9", width: 480, height: 270))
+        let ok = await m.sendGif(MediaInfo(kind: 1, provider: 1, id: "wave-9", width: 480, height: 270))
         XCTAssertFalse(ok)
         XCTAssertEqual(m.replyingTo?.id, 7)
         XCTAssertEqual(m.ttl, 300)

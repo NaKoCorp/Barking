@@ -808,42 +808,42 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
 
     // MARK: GIFs
 
-    var gifProviderInfo = GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1,
-                                          privacyUrl: "https://klipy.com/support/privacy-policy")
+    var gifProviderInfo = MediaProviderInfo(id: 1, name: "Klipy", warningVersion: 1,
+                                          privacyUrl: "https://klipy.com/support/privacy-policy", kinds: [.gif, .sticker, .clip, .meme])
     /// What `gifSettings` returns; enabling and disabling change it, as the core does.
-    var gifSettingsInfo = GifSettingsInfo(enabled: false, autoLoad: false, enabledFromOtherDevice: nil, enabledAt: nil,
-                                          consentOutdated: false, enabledFromUnlistedDevice: false)
+    var gifSettingsInfo = MediaSettingsInfo(enabled: false, autoLoad: false, enabledFromOtherDevice: nil, enabledAt: nil,
+                                          consentOutdated: false, enabledFromUnlistedDevice: false, clipSound: false)
     /// Thrown by every GIF write when set (nothing changes then).
     var gifError: Error?
     private var _klipyKeys: [String?] = []
     private var _gifEnabled: [(provider: UInt8, warningVersion: UInt16)] = []
     private var _gifDisabled: [UInt8] = []
     private var _gifAutoLoad: [Bool] = []
-    private var _gifSent: [(contact: String, gif: GifInfo, replyTo: Int64?, ttlSecs: UInt32?)] = []
+    private var _gifSent: [(contact: String, gif: MediaInfo, replyTo: Int64?, ttlSecs: UInt32?)] = []
     private var _gifSearches: [String] = []
     private var _gifTrendingCalls = 0
     var klipyKeys: [String?] { lock.withLock { _klipyKeys } }
     var gifEnabled: [(provider: UInt8, warningVersion: UInt16)] { lock.withLock { _gifEnabled } }
     var gifDisabled: [UInt8] { lock.withLock { _gifDisabled } }
     var gifAutoLoad: [Bool] { lock.withLock { _gifAutoLoad } }
-    var gifSent: [(contact: String, gif: GifInfo, replyTo: Int64?, ttlSecs: UInt32?)] { lock.withLock { _gifSent } }
+    var gifSent: [(contact: String, gif: MediaInfo, replyTo: Int64?, ttlSecs: UInt32?)] { lock.withLock { _gifSent } }
     /// The queries `gifSearch` was called with, in order.
     var gifSearches: [String] { lock.withLock { _gifSearches } }
     var gifTrendingCalls: Int { lock.withLock { _gifTrendingCalls } }
     /// Thrown by `gifSearch` and `gifTrending` when set (the call is still recorded).
     var gifSearchError: Error?
-    var gifPage = GifPageInfo(results: [], next: nil)
-    var gifUsageDays: [GifUsageDayInfo] = []
+    var gifPage = MediaPageInfo(slots: [], next: nil)
+    var gifUsageDays: [MediaUsageDayInfo] = []
 
-    func configureGifs(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
-    func gifProvider() -> GifProviderInfo { gifProviderInfo }
+    func configureMedia(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
+    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { gifProviderInfo }
     /// Thrown by `gifSettings` when set (a read that fails, the write aside).
     var gifSettingsError: Error?
-    func gifSettings() throws -> GifSettingsInfo {
+    func mediaSettings() throws -> MediaSettingsInfo {
         if let gifSettingsError { throw gifSettingsError }
         return lock.withLock { gifSettingsInfo }
     }
-    func enableGifProvider(provider: UInt8, warningVersion: UInt16) throws {
+    func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws {
         if let gifError { throw gifError }
         lock.withLock {
             _gifEnabled.append((provider, warningVersion))
@@ -854,7 +854,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             gifSettingsInfo.consentOutdated = false
         }
     }
-    func disableGifProvider(provider: UInt8) throws {
+    func disableMediaProvider(provider: UInt8) throws {
         if let gifError { throw gifError }
         lock.withLock {
             _gifDisabled.append(provider)
@@ -865,16 +865,16 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             gifSettingsInfo.consentOutdated = false
         }
     }
-    func setGifAutoLoad(on: Bool) throws {
+    func setMediaAutoLoad(on: Bool) throws {
         if let gifError { throw gifError }
         lock.withLock { _gifAutoLoad.append(on); gifSettingsInfo.autoLoad = on }
     }
-    func gifSearch(query: String, page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo {
+    func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
         lock.withLock { _gifSearches.append(query) }
         if let gifSearchError { throw gifSearchError }
         return gifPage
     }
-    func gifTrending(page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo {
+    func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
         lock.withLock { _gifTrendingCalls += 1 }
         if let gifSearchError { throw gifSearchError }
         return gifPage
@@ -894,7 +894,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// The UTC offsets the GIF calls were given, in order.
     private var _gifOffsets: [Int32] = []
     var gifOffsets: [Int32] { lock.withLock { _gifOffsets } }
-    func gifPreview(url: String, utcOffsetSecs: Int32) throws -> Data {
+    func mediaPreview(kind: MediaKindInfo, url: String, utcOffsetSecs: Int32) throws -> Data {
         lock.withLock {
             _gifPreviews.append(url)
             _gifOffsets.append(utcOffsetSecs)
@@ -907,24 +907,24 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         return gifPreviewData
     }
     /// What `gifData` answers; `gifDataError` is thrown first when set.
-    var gifMedia = GifMediaInfo(mp4: Data("MP4".utf8), author: nil, title: "", tags: [])
+    var gifMedia = MediaDataInfo(bytes: Data("MP4".utf8), format: .mp4, author: nil, title: "", tags: [])
     var gifDataError: Error?
     /// How long `gifData` takes (a request on the way).
     var gifDataDelay: TimeInterval = 0
     private var _gifDataCalls: [String] = []
     /// The GIF ids `gifData` was called with, in order.
     var gifDataCalls: [String] { lock.withLock { _gifDataCalls } }
-    func gifData(provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> GifMediaInfo {
+    func mediaData(kind: UInt8, provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> MediaDataInfo {
         lock.withLock { _gifDataCalls.append(id) }
         if gifDataDelay > 0 { Thread.sleep(forTimeInterval: gifDataDelay) }
         if let gifDataError { throw gifDataError }
         return gifMedia
     }
-    func sendGif(contact: String, gif: GifInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws {
+    func sendMedia(contact: String, media gif: MediaInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws {
         if let sendError { throw sendError }
         lock.withLock { _gifSent.append((contact, gif, replyTo, ttlSecs)) }
     }
-    func gifUsage(days: UInt8) throws -> [GifUsageDayInfo] { gifUsageDays }
+    func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo] { gifUsageDays }
 }
 
 /// Runs device calls directly (no background task) in tests.

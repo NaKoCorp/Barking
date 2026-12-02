@@ -203,7 +203,7 @@ final class TransparencyModel {
     /// "Who sees what" for the GIF provider, while GIFs are on.
     private(set) var gifRow: DataRow?
     /// This phone's calls to the GIF provider, by local date (`GifDay`).
-    private var gifUsage: [GifUsageDayInfo] = []
+    private var gifUsage: [MediaUsageDayInfo] = []
     private var gifProviderName = ""
 
     init(core: CoreService, push: PushToken = .shared,
