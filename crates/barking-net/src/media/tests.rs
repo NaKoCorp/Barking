@@ -408,13 +408,18 @@ async fn gif_offline_is_not_counted() {
 async fn gif_refused_url_is_not_counted_malformed_reply_is() {
     let g = FakeGate::on();
     let t = FakeTransport::new([HttpReply::status(400)]);
-    for bad in [
-        "https://cdn.example.com/a.mp4",
-        "http://api.klipy.com/api/v1/KEY/gifs/trending",
+    let table = table(false);
+    // Each route accepts its own provider's hosts only, not another's.
+    for (number, bad) in [
+        (1, "https://cdn.example.com/a.mp4"),
+        (1, "http://api.klipy.com/api/v1/KEY/gifs/trending"),
+        (1, "https://api.fake.example/x"),
+        (2, "https://api.klipy.com/api/v1/KEY/stickers/trending"),
     ] {
         let url = Url::parse(bad).unwrap();
+        let route = table.route(number).unwrap();
         assert_eq!(
-            sent_get(&g, &t, 1, &url, MediaUse::Search).await.err(),
+            sent_get(&g, &t, route, &url, MediaUse::Search).await.err(),
             Some(MediaError::Malformed),
             "{bad}"
         );
@@ -540,13 +545,6 @@ async fn unserved_kind_is_refused_without_request() {
     );
     assert_eq!(
         preview_in(&table, &g, &t, MediaKind::Gif, FAKE_PREVIEW)
-            .await
-            .err(),
-        Some(MediaError::Unsupported)
-    );
-    // Klipy does not serve stickers yet either: refused the same way.
-    assert_eq!(
-        search(&g, &keys(), &t, MediaKind::Sticker, "hi", 1)
             .await
             .err(),
         Some(MediaError::Unsupported)

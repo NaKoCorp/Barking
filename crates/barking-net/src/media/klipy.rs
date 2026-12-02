@@ -1,17 +1,23 @@
-//! Klipy (<https://docs.klipy.com>), the active GIF provider.
+//! Klipy (<https://docs.klipy.com>), the media provider for GIFs, stickers,
+//! clips and memes. The shapes below were read on the live API on
+//! 2026-12-02 (spec section 5.2).
 //!
-//! JSON fields read (documentation of 2026-11-27, "GIF - Search API",
-//! "GIF - Trending API", "GIF - Items API"):
+//! JSON fields read:
 //! - envelope: `result` (must not be `false`), `data.data[]` (entries),
 //!   `data.current_page` and `data.has_next` (pages only);
-//! - entry: `slug` (identifier), `title`, `type` (only `gif` is kept),
-//!   `file.<size>.mp4.{url,width,height}` with size `md` (else `hd`, `sm`,
-//!   `xs`) for the GIF itself and `sm` (else `xs`, `md`, `hd`) for the
-//!   picker preview;
-//! - tags: `tags[]` (strings), empty in every live response seen on
-//!   2026-12-02, cleaned by [`clean_tags`];
-//! - author: none documented, so `MediaItem::author` stays `None` until a
-//!   live response shows one.
+//! - every entry: `slug` (identifier), `title`, `type` (`gif`, `sticker`,
+//!   `clip`, `static_meme`: the kind's own), `tags[]` (strings, cleaned by
+//!   [`clean_tags`]);
+//! - GIFs: `file.<size>.mp4.{url,width,height}`, size `md` (else `hd`, `sm`,
+//!   `xs`) sent and shown, `sm` (else `xs`, `md`, `hd`) in the picker;
+//! - stickers and memes: the same with `webp` instead of `mp4`;
+//! - clips: `file.mp4`, a URL (sent, shown and used as the preview), with
+//!   its size in `file_meta.mp4.{width,height}`; one size only;
+//! - author: none seen, so `MediaItem::author` stays `None`.
+//!
+//! An entry without a usable rendition is not dropped (Klipy's terms forbid
+//! removing results): it becomes a [`MediaSlot::Unavailable`], with the size
+//! the entry gives or 1x1. A media URL outside Klipy's hosts is `Malformed`.
 
 use std::collections::BTreeMap;
 
@@ -38,6 +44,7 @@ const WARNING_VERSION: u16 = 2;
 const PRIVACY_URL: &str = "https://klipy.com/support/privacy-policy";
 /// Results per page (Klipy accepts 8 to 50).
 const PER_PAGE: &str = "24";
+/// Only GIFs are asked for MP4 (the other kinds have no such file).
 const FORMAT_FILTER: &str = "mp4";
 const CONTENT_FILTER: &str = "medium";
 /// Rendition sent and shown, by preference.
@@ -68,8 +75,9 @@ struct Data {
     has_next: Option<bool>,
 }
 
+/// What every entry shares.
 #[derive(Deserialize)]
-struct Entry {
+struct Head {
     slug: String,
     #[serde(default)]
     title: Option<String>,
@@ -78,6 +86,14 @@ struct Entry {
     /// Anything: only its strings are kept.
     #[serde(default)]
     tags: Option<Vec<serde_json::Value>>,
+}
+
+/// A GIF, sticker or meme: `file.<size>.<format>`.
+#[derive(Deserialize)]
+struct SizedEntry {
+    #[serde(flatten)]
+    head: Head,
+    #[serde(default)]
     file: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
 
@@ -88,31 +104,82 @@ struct Rendition {
     height: u64,
 }
 
+/// A clip: direct URLs, sizes aside.
+#[derive(Deserialize)]
+struct ClipEntry {
+    #[serde(flatten)]
+    head: Head,
+    #[serde(default)]
+    file: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    file_meta: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct Dimensions {
+    width: u64,
+    height: u64,
+}
+
 /// An entry reduced to what the client keeps.
 struct Parsed {
     id: String,
     title: String,
     tags: Vec<String>,
-    mp4: Url,
+    /// Sent and shown.
+    url: Url,
+    format: MediaFormat,
     width: u16,
     height: u16,
     preview: Url,
+    preview_format: MediaFormat,
+}
+
+/// What an entry gives.
+enum Read {
+    Usable(Box<Parsed>),
+    /// No usable rendition; the size the entry gives, if any.
+    Unusable(Option<(u16, u16)>),
+}
+
+/// The `type`, segment and file format of a kind.
+struct Shape {
+    segment: &'static str,
+    entry_type: &'static str,
+    /// Format of the sized renditions (unused by clips).
+    format: MediaFormat,
+    ext: &'static str,
+}
+
+fn shape(kind: MediaKind) -> Shape {
+    let (segment, entry_type, format, ext) = match kind {
+        MediaKind::Gif => ("gifs", "gif", MediaFormat::Mp4, "mp4"),
+        MediaKind::Sticker => ("stickers", "sticker", MediaFormat::Webp, "webp"),
+        MediaKind::Clip => ("clips", "clip", MediaFormat::Mp4, "mp4"),
+        MediaKind::Meme => ("static-memes", "static_meme", MediaFormat::Webp, "webp"),
+    };
+    Shape {
+        segment,
+        entry_type,
+        format,
+        ext,
+    }
 }
 
 impl Klipy {
-    fn api_url(key: &str, endpoint: &str) -> Url {
+    fn api_url(kind: MediaKind, key: &str, endpoint: &str) -> Url {
         let mut url = Url::parse(API_BASE).expect("static URL");
         url.path_segments_mut()
             .expect("https URL has a path")
             .pop_if_empty()
             .push(key)
-            .push("gifs")
+            .push(shape(kind).segment)
             .push(endpoint);
         url
     }
 
-    fn list_url(key: &str, endpoint: &str, query: Option<&str>, page: u32) -> Url {
-        let mut url = Self::api_url(key, endpoint);
+    fn list_url(kind: MediaKind, key: &str, endpoint: &str, query: Option<&str>, page: u32) -> Url {
+        let mut url = Self::api_url(kind, key, endpoint);
         {
             let mut pairs = url.query_pairs_mut();
             if let Some(q) = query {
@@ -120,9 +187,11 @@ impl Klipy {
             }
             pairs
                 .append_pair("page", &page.max(1).to_string())
-                .append_pair("per_page", PER_PAGE)
-                .append_pair("format_filter", FORMAT_FILTER)
-                .append_pair("content_filter", CONTENT_FILTER);
+                .append_pair("per_page", PER_PAGE);
+            if kind == MediaKind::Gif {
+                pairs.append_pair("format_filter", FORMAT_FILTER);
+            }
+            pairs.append_pair("content_filter", CONTENT_FILTER);
         }
         url
     }
@@ -141,47 +210,104 @@ impl Klipy {
         Ok(data)
     }
 
-    /// `Ok(None)` for an entry the client does not use (not a GIF, no MP4,
-    /// bad identifier or size); `Malformed` for a media URL outside the
-    /// provider's hosts, which is never skipped silently.
-    fn entry(&self, value: serde_json::Value) -> Result<Option<Parsed>, MediaError> {
-        let Ok(entry) = serde_json::from_value::<Entry>(value) else {
-            return Ok(None);
+    /// An entry of `kind`: usable, or unusable (wrong type, bad identifier,
+    /// no expected rendition or size); `Malformed` for a media URL outside
+    /// the provider's hosts, which is never kept as an unusable entry.
+    fn entry(&self, kind: MediaKind, value: serde_json::Value) -> Result<Read, MediaError> {
+        if kind == MediaKind::Clip {
+            self.clip_entry(value)
+        } else {
+            self.sized_entry(kind, value)
+        }
+    }
+
+    /// Whether the head is one this client uses for `kind`.
+    fn head_ok(&self, kind: MediaKind, head: &Head) -> bool {
+        head.kind
+            .as_deref()
+            .is_none_or(|t| t == shape(kind).entry_type)
+            && self.validate_id(kind, &head.slug)
+    }
+
+    fn sized_entry(&self, kind: MediaKind, value: serde_json::Value) -> Result<Read, MediaError> {
+        let Ok(entry) = serde_json::from_value::<SizedEntry>(value) else {
+            return Ok(Read::Unusable(None));
         };
-        if entry.kind.as_deref().is_some_and(|k| k != "gif")
-            || !self.validate_id(MediaKind::Gif, &entry.slug)
-        {
-            return Ok(None);
+        let ext = shape(kind).ext;
+        let own_size = MAIN_SIZES
+            .iter()
+            .filter_map(|size| entry.file.get(*size))
+            .flat_map(BTreeMap::values)
+            .find_map(|v| {
+                let r: Rendition = serde_json::from_value(v.clone()).ok()?;
+                Some((dimension(r.width)?, dimension(r.height)?))
+            });
+        if !self.head_ok(kind, &entry.head) {
+            return Ok(Read::Unusable(own_size));
         }
         let (Some(main), Some(preview)) = (
-            Self::rendition(&entry, &MAIN_SIZES),
-            Self::rendition(&entry, &PREVIEW_SIZES),
+            Self::rendition(&entry, &MAIN_SIZES, ext),
+            Self::rendition(&entry, &PREVIEW_SIZES, ext),
         ) else {
-            return Ok(None);
+            return Ok(Read::Unusable(own_size));
         };
-        let mp4 = self.media_url(&main.url)?;
+        let url = self.media_url(&main.url)?;
         let preview = self.media_url(&preview.url)?;
         let (Some(width), Some(height)) = (dimension(main.width), dimension(main.height)) else {
-            return Ok(None);
+            return Ok(Read::Unusable(own_size));
         };
-        Ok(Some(Parsed {
-            id: entry.slug,
-            title: entry.title.unwrap_or_default(),
-            tags: clean_tags(entry.tags.unwrap_or_default()),
-            mp4,
+        let format = shape(kind).format;
+        Ok(Read::Usable(Box::new(Parsed {
+            id: entry.head.slug,
+            title: entry.head.title.unwrap_or_default(),
+            tags: clean_tags(entry.head.tags.unwrap_or_default()),
+            url,
+            format,
             width,
             height,
             preview,
-        }))
+            preview_format: format,
+        })))
     }
 
-    /// The MP4 of the first size present; a broken one makes the entry
-    /// unusable rather than falling back to another size.
-    fn rendition(entry: &Entry, sizes: &[&str]) -> Option<Rendition> {
-        let mp4 = sizes
+    fn clip_entry(&self, value: serde_json::Value) -> Result<Read, MediaError> {
+        let Ok(entry) = serde_json::from_value::<ClipEntry>(value) else {
+            return Ok(Read::Unusable(None));
+        };
+        let size = entry
+            .file_meta
+            .get("mp4")
+            .and_then(|v| serde_json::from_value::<Dimensions>(v.clone()).ok())
+            .and_then(|d| Some((dimension(d.width)?, dimension(d.height)?)));
+        if !self.head_ok(MediaKind::Clip, &entry.head) {
+            return Ok(Read::Unusable(size));
+        }
+        let (Some(serde_json::Value::String(raw)), Some((width, height))) =
+            (entry.file.get("mp4"), size)
+        else {
+            return Ok(Read::Unusable(size));
+        };
+        let url = self.media_url(raw)?;
+        Ok(Read::Usable(Box::new(Parsed {
+            id: entry.head.slug,
+            title: entry.head.title.unwrap_or_default(),
+            tags: clean_tags(entry.head.tags.unwrap_or_default()),
+            preview: url.clone(),
+            url,
+            format: MediaFormat::Mp4,
+            width,
+            height,
+            preview_format: MediaFormat::Mp4,
+        })))
+    }
+
+    /// The `ext` file of the first size present; a broken one makes the
+    /// entry unusable rather than falling back to another size.
+    fn rendition(entry: &SizedEntry, sizes: &[&str], ext: &str) -> Option<Rendition> {
+        let file = sizes
             .iter()
-            .find_map(|size| entry.file.get(*size)?.get("mp4"))?;
-        serde_json::from_value(mp4.clone()).ok()
+            .find_map(|size| entry.file.get(*size)?.get(ext))?;
+        serde_json::from_value(file.clone()).ok()
     }
 
     fn media_url(&self, raw: &str) -> Result<Url, MediaError> {
@@ -252,7 +378,7 @@ impl MediaProvider for Klipy {
     /// A Klipy slug: `[A-Za-z0-9-]{1,64}` (live slugs end in a mixed-case
     /// suffix, such as `in-trouble-2--kaF3xgkjS`).
     fn validate_id(&self, kind: MediaKind, id: &str) -> bool {
-        kind == MediaKind::Gif
+        self.kinds().contains(&kind)
             && (1..=MAX_MEDIA_ID_LEN).contains(&id.len())
             && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
@@ -269,33 +395,34 @@ impl MediaProvider for Klipy {
     }
 
     fn kinds(&self) -> &'static [MediaKind] {
-        // Provisional: GIFs only until the other kinds are read (spec §5.2).
-        &[MediaKind::Gif]
+        &[
+            MediaKind::Gif,
+            MediaKind::Sticker,
+            MediaKind::Clip,
+            MediaKind::Meme,
+        ]
     }
 
-    fn search_url(&self, _kind: MediaKind, key: &str, query: &str, page: u32) -> Url {
-        Self::list_url(key, "search", Some(query), page)
+    fn search_url(&self, kind: MediaKind, key: &str, query: &str, page: u32) -> Url {
+        Self::list_url(kind, key, "search", Some(query), page)
     }
 
-    fn trending_url(&self, _kind: MediaKind, key: &str, page: u32) -> Url {
-        Self::list_url(key, "trending", None, page)
+    fn trending_url(&self, kind: MediaKind, key: &str, page: u32) -> Url {
+        Self::list_url(kind, key, "trending", None, page)
     }
 
-    fn resolve_url(&self, _kind: MediaKind, key: &str, id: &str) -> Url {
-        let mut url = Self::api_url(key, "items");
+    fn resolve_url(&self, kind: MediaKind, key: &str, id: &str) -> Url {
+        let mut url = Self::api_url(kind, key, "items");
         url.query_pairs_mut().append_pair("slugs", id);
         url
     }
 
     fn parse_page(&self, kind: MediaKind, body: &[u8]) -> Result<MediaPage, MediaError> {
-        if kind != MediaKind::Gif {
-            return Err(MediaError::Unsupported);
-        }
         let data = Self::envelope(body)?;
         let mut slots = Vec::new();
         for value in data.data.unwrap_or_default() {
-            if let Some(p) = self.entry(value)? {
-                slots.push(MediaSlot::Item(MediaResult {
+            slots.push(match self.entry(kind, value)? {
+                Read::Usable(p) => MediaSlot::Item(MediaResult {
                     provider: MediaProviderId::Klipy.as_u8(),
                     kind,
                     id: p.id,
@@ -303,11 +430,15 @@ impl MediaProvider for Klipy {
                     height: p.height,
                     title: p.title,
                     tags: p.tags,
-                    format: MediaFormat::Mp4,
+                    format: p.format,
                     preview_url: p.preview,
-                    preview_format: MediaFormat::Mp4,
-                }));
-            }
+                    preview_format: p.preview_format,
+                }),
+                Read::Unusable(size) => {
+                    let (width, height) = size.unwrap_or((1, 1));
+                    MediaSlot::Unavailable { width, height }
+                }
+            });
         }
         let next = match (data.has_next, data.current_page) {
             (Some(true), Some(page)) => page.checked_add(1),
@@ -317,9 +448,6 @@ impl MediaProvider for Klipy {
     }
 
     fn parse_item(&self, kind: MediaKind, body: &[u8]) -> Result<MediaItem, MediaError> {
-        if kind != MediaKind::Gif {
-            return Err(MediaError::Unsupported);
-        }
         let data = Self::envelope(body)?;
         let first = data
             .data
@@ -327,11 +455,13 @@ impl MediaProvider for Klipy {
             .into_iter()
             .next()
             .ok_or(MediaError::NotFound)?;
-        let p = self.entry(first)?.ok_or(MediaError::Malformed)?;
+        let Read::Usable(p) = self.entry(kind, first)? else {
+            return Err(MediaError::Malformed);
+        };
         Ok(MediaItem {
             id: p.id,
-            url: p.mp4,
-            format: MediaFormat::Mp4,
+            url: p.url,
+            format: p.format,
             width: p.width,
             height: p.height,
             title: p.title,
@@ -352,6 +482,29 @@ mod tests {
     const TRENDING: &[u8] = include_bytes!("../../tests/fixtures/klipy/trending.json");
     const ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/items.json");
     const ITEMS_EMPTY: &[u8] = include_bytes!("../../tests/fixtures/klipy/items_empty.json");
+    const STICKERS: &[u8] = include_bytes!("../../tests/fixtures/klipy/stickers-trending.json");
+    const STICKERS_ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/stickers-items.json");
+    const CLIPS: &[u8] = include_bytes!("../../tests/fixtures/klipy/clips-trending.json");
+    const CLIPS_ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/clips-items.json");
+    const MEMES: &[u8] = include_bytes!("../../tests/fixtures/klipy/static-memes-trending.json");
+    const MEMES_ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/static-memes-items.json");
+
+    const KINDS: [MediaKind; 4] = [
+        MediaKind::Gif,
+        MediaKind::Sticker,
+        MediaKind::Clip,
+        MediaKind::Meme,
+    ];
+
+    /// The (page, item) fixtures of a kind; the GIF ones are synthetic.
+    fn fixtures(kind: MediaKind) -> (&'static [u8], &'static [u8]) {
+        match kind {
+            MediaKind::Gif => (SEARCH, ITEMS),
+            MediaKind::Sticker => (STICKERS, STICKERS_ITEMS),
+            MediaKind::Clip => (CLIPS, CLIPS_ITEMS),
+            MediaKind::Meme => (MEMES, MEMES_ITEMS),
+        }
+    }
 
     /// The result in slot `i`, which must be usable.
     fn item(page: &MediaPage, i: usize) -> &MediaResult {
@@ -683,20 +836,285 @@ mod tests {
         }
     }
 
+    /// An entry with no usable rendition keeps its slot: Klipy's terms
+    /// forbid removing results (spec section 10).
     #[test]
-    fn klipy_bad_page_entries_are_skipped() {
+    fn klipy_bad_page_entries_keep_their_slot() {
         let bad_slug = replace(SEARCH, "\"hello-hi-662\"", "\"Hello Hi\"");
         let page = klipy().parse_page(MediaKind::Gif, &bad_slug).unwrap();
-        assert_eq!(page.slots.len(), 1);
-        assert_eq!(item(&page, 0).id, "happy-dance-cat-1k8");
-        let not_gif = replace(SEARCH, "\"type\": \"gif\"", "\"type\": \"ad\"");
-        assert!(
-            klipy()
-                .parse_page(MediaKind::Gif, &not_gif)
-                .unwrap()
-                .slots
-                .is_empty()
+        assert_eq!(page.slots.len(), 2);
+        assert_eq!(
+            page.slots[0],
+            MediaSlot::Unavailable {
+                width: 498,
+                height: 498
+            }
         );
+        assert_eq!(item(&page, 1).id, "happy-dance-cat-1k8");
+        let not_gif = replace(SEARCH, "\"type\": \"gif\"", "\"type\": \"ad\"");
+        let page = klipy().parse_page(MediaKind::Gif, &not_gif).unwrap();
+        assert_eq!(page.slots.len(), 2);
+        assert!(
+            page.slots
+                .iter()
+                .all(|s| matches!(s, MediaSlot::Unavailable { .. }))
+        );
+    }
+
+    #[test]
+    fn klipy_urls_per_kind() {
+        for (kind, segment) in [
+            (MediaKind::Gif, "gifs"),
+            (MediaKind::Sticker, "stickers"),
+            (MediaKind::Clip, "clips"),
+            (MediaKind::Meme, "static-memes"),
+        ] {
+            let search = klipy().search_url(kind, "KEY", "hi", 1);
+            let trending = klipy().trending_url(kind, "KEY", 1);
+            let items = klipy().resolve_url(kind, "KEY", "some-slug");
+            assert_eq!(search.path(), format!("/api/v1/KEY/{segment}/search"));
+            assert_eq!(trending.path(), format!("/api/v1/KEY/{segment}/trending"));
+            assert_eq!(items.path(), format!("/api/v1/KEY/{segment}/items"));
+            for u in [&search, &trending] {
+                // `format_filter` is for GIFs only.
+                assert_eq!(
+                    pair(u, "format_filter").as_deref(),
+                    (kind == MediaKind::Gif).then_some("mp4"),
+                    "{kind:?}"
+                );
+                assert_eq!(pair(u, "content_filter").as_deref(), Some("medium"));
+                assert_eq!(pair(u, "per_page").as_deref(), Some("24"));
+                assert!(!keys(u).contains("customer_id") && !keys(u).contains("locale"));
+                assert!(url_allowed(klipy(), u));
+            }
+            assert_eq!(keys(&items), BTreeSet::from(["slugs".to_string()]));
+        }
+    }
+
+    #[test]
+    fn klipy_serves_the_four_kinds() {
+        assert_eq!(klipy().kinds(), &KINDS);
+        for kind in KINDS {
+            assert!(klipy().validate_id(kind, "some-slug-1"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn klipy_sticker_uses_webp_md_and_sm() {
+        let page = klipy().parse_page(MediaKind::Sticker, STICKERS).unwrap();
+        assert_eq!(page.slots.len(), 3);
+        assert_eq!(page.next, Some(2));
+        let first = item(&page, 0);
+        assert_eq!(first.kind, MediaKind::Sticker);
+        assert_eq!(first.id, "pokemon-good-night-sticker");
+        assert_eq!(first.format, MediaFormat::Webp);
+        assert_eq!(first.preview_format, MediaFormat::Webp);
+        assert_eq!((first.width, first.height), (498, 498));
+        assert!(first.preview_url.path().ends_with("/KVVDfo7S.webp"));
+        let resolved = klipy()
+            .parse_item(MediaKind::Sticker, STICKERS_ITEMS)
+            .unwrap();
+        assert_eq!(resolved.format, MediaFormat::Webp);
+        assert!(resolved.url.path().ends_with("/oRRCBgrR.webp"));
+        assert_eq!((resolved.width, resolved.height), (498, 498));
+    }
+
+    #[test]
+    fn klipy_clip_reads_direct_urls_and_file_meta() {
+        let page = klipy().parse_page(MediaKind::Clip, CLIPS).unwrap();
+        assert_eq!(page.slots.len(), 3);
+        let first = item(&page, 0);
+        assert_eq!(first.kind, MediaKind::Clip);
+        assert_eq!(first.id, "sleepy-jiminy-cricket");
+        assert_eq!(first.format, MediaFormat::Mp4);
+        assert_eq!((first.width, first.height), (637, 480));
+        assert_eq!(first.preview_format, MediaFormat::Mp4);
+        assert!(first.preview_url.path().ends_with("/lWoE8dZD.mp4"));
+        let resolved = klipy().parse_item(MediaKind::Clip, CLIPS_ITEMS).unwrap();
+        assert_eq!(resolved.url, first.preview_url);
+        assert_eq!(resolved.format, MediaFormat::Mp4);
+        assert_eq!((resolved.width, resolved.height), (637, 480));
+    }
+
+    #[test]
+    fn klipy_meme_uses_static_memes_webp() {
+        let page = klipy().parse_page(MediaKind::Meme, MEMES).unwrap();
+        assert_eq!(page.slots.len(), 3);
+        let first = item(&page, 0);
+        assert_eq!(first.kind, MediaKind::Meme);
+        assert_eq!(first.format, MediaFormat::Webp);
+        assert_eq!(first.preview_format, MediaFormat::Webp);
+        assert_eq!((first.width, first.height), (422, 360));
+        assert!(
+            first
+                .preview_url
+                .path()
+                .ends_with("/IJ8rfRicITXdODpqpA9U.webp")
+        );
+        let resolved = klipy().parse_item(MediaKind::Meme, MEMES_ITEMS).unwrap();
+        assert_eq!(resolved.format, MediaFormat::Webp);
+        assert!(resolved.url.path().ends_with("/7H4rzte8MvMS5c.webp"));
+        assert!(
+            String::from_utf8_lossy(MEMES).contains("\"type\": \"static_meme\""),
+            "fixture is a static meme"
+        );
+    }
+
+    #[test]
+    fn klipy_items_resolve_each_kind() {
+        for kind in KINDS {
+            let (_, items) = fixtures(kind);
+            let item = klipy().parse_item(kind, items).unwrap();
+            assert!(url_allowed(klipy(), &item.url), "{kind:?}");
+            assert!(item.width > 0 && item.height > 0);
+            assert!(klipy().validate_id(kind, &item.id));
+        }
+    }
+
+    /// The entries of a fixture page, as JSON values.
+    fn entries(body: &[u8]) -> Vec<serde_json::Value> {
+        let v: serde_json::Value = serde_json::from_slice(body).unwrap();
+        v["data"]["data"].as_array().unwrap().clone()
+    }
+
+    /// A page of `n` entries made from the first of `body`, with distinct
+    /// slugs, `wreck` applied to the 12th (index 11).
+    fn page_of(body: &[u8], n: usize, wreck: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
+        let base = entries(body).remove(0);
+        let data: Vec<_> = (0..n)
+            .map(|i| {
+                let mut e = base.clone();
+                e["slug"] = format!("entry-{i}").into();
+                if i == 11 {
+                    wreck(&mut e);
+                }
+                e
+            })
+            .collect();
+        serde_json::to_vec(&serde_json::json!({
+            "result": true,
+            "data": {"data": data, "current_page": 1, "per_page": 24, "has_next": true}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn klipy_unusable_entry_keeps_its_slot() {
+        let unavailable = |kind, body: &[u8]| {
+            let page = klipy().parse_page(kind, body).unwrap();
+            assert_eq!(page.slots.len(), 24, "{kind:?}");
+            for (i, slot) in page.slots.iter().enumerate() {
+                assert_eq!(
+                    matches!(slot, MediaSlot::Unavailable { .. }),
+                    i == 11,
+                    "{kind:?} slot {i}"
+                );
+            }
+            page.slots[11].clone()
+        };
+        // No expected rendition, but the entry gives a size.
+        let no_webp = |e: &mut serde_json::Value| {
+            for size in e["file"].as_object_mut().unwrap().values_mut() {
+                size.as_object_mut().unwrap().remove("webp");
+            }
+        };
+        assert_eq!(
+            unavailable(MediaKind::Sticker, &page_of(STICKERS, 24, no_webp)),
+            MediaSlot::Unavailable {
+                width: 498,
+                height: 498
+            }
+        );
+        assert_eq!(
+            unavailable(MediaKind::Meme, &page_of(MEMES, 24, no_webp)),
+            MediaSlot::Unavailable {
+                width: 422,
+                height: 360
+            }
+        );
+        // A clip without its MP4: the size comes from `file_meta`.
+        assert_eq!(
+            unavailable(
+                MediaKind::Clip,
+                &page_of(CLIPS, 24, |e| {
+                    e["file"].as_object_mut().unwrap().remove("mp4");
+                })
+            ),
+            MediaSlot::Unavailable {
+                width: 637,
+                height: 480
+            }
+        );
+        // No size anywhere: square.
+        let nothing = |e: &mut serde_json::Value| {
+            e["file"] = serde_json::json!({});
+        };
+        for (kind, body) in [
+            (MediaKind::Sticker, STICKERS),
+            (MediaKind::Meme, MEMES),
+            (MediaKind::Gif, SEARCH),
+        ] {
+            assert_eq!(
+                unavailable(kind, &page_of(body, 24, nothing)),
+                MediaSlot::Unavailable {
+                    width: 1,
+                    height: 1
+                },
+                "{kind:?}"
+            );
+        }
+        // Wrong type, bad slug, and an entry that is not even an object.
+        assert_eq!(
+            unavailable(
+                MediaKind::Sticker,
+                &page_of(STICKERS, 24, |e| e["type"] = "gif".into())
+            ),
+            MediaSlot::Unavailable {
+                width: 498,
+                height: 498
+            }
+        );
+        assert!(matches!(
+            unavailable(
+                MediaKind::Sticker,
+                &page_of(STICKERS, 24, |e| e["slug"] = "no good".into())
+            ),
+            MediaSlot::Unavailable { .. }
+        ));
+        assert_eq!(
+            unavailable(MediaKind::Clip, &page_of(CLIPS, 24, |e| *e = 7.into())),
+            MediaSlot::Unavailable {
+                width: 1,
+                height: 1
+            }
+        );
+    }
+
+    #[test]
+    fn klipy_media_url_off_host_is_refused_for_each_kind() {
+        for kind in KINDS {
+            let (page, items) = fixtures(kind);
+            for to in [
+                "https://cdn.example.com/",
+                "http://static.klipy.com/",
+                "https://static.klipy.com:8443/",
+                "https://user@static.klipy.com/",
+                "https://static.klipy.com.evil.net/",
+            ] {
+                let items = replace(items, "https://static.klipy.com/", to);
+                assert_eq!(
+                    klipy().parse_item(kind, &items),
+                    Err(MediaError::Malformed),
+                    "{kind:?} {to}"
+                );
+                let page = replace(page, "https://static.klipy.com/", to);
+                assert_eq!(
+                    klipy().parse_page(kind, &page),
+                    Err(MediaError::Malformed),
+                    "{kind:?} {to}"
+                );
+            }
+        }
     }
 
     /// Calls Klipy for real with the key in `BARKING_KLIPY_KEY`:

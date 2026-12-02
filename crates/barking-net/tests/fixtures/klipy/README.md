@@ -29,3 +29,11 @@ curl -s "https://api.klipy.com/api/v1/$K/gifs/items?slugs=no-such-slug-zz9" > it
 Check that the key appears in none of the files, then run
 `BARKING_KLIPY_KEY=$K cargo test -p barking-net klipy_live_smoke -- --ignored --nocapture`,
 which calls search and items for real and checks that they still parse.
+
+## Live captures (stickers, clips, static memes)
+
+`{stickers,clips,static-memes}-trending.json` (first 3 entries of
+`trending?page=1&per_page=8&content_filter=medium`) and
+`{stickers,clips,static-memes}-items.json` (`items?slugs=<first slug>`) were
+captured from the real API on 2026-12-03, unmodified but for the entry trim.
+The GIF files above stay synthetic.

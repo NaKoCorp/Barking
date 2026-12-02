@@ -1,0 +1,42 @@
+{
+ "result": true,
+ "data": {
+  "data": [
+   {
+    "id": 7713920908786020,
+    "url": "https://klipy.com/clips/sleepy-jiminy-cricket",
+    "title": "Sleepy Jiminy Cricket",
+    "slug": "sleepy-jiminy-cricket",
+    "file": {
+     "mp4": "https://static.klipy.com/ii/7e6c1411ae693211e30afcc600396815/17/41/lWoE8dZD.mp4",
+     "gif": "https://static.klipy.com/ii/7e6c1411ae693211e30afcc600396815/17/41/kIzI4G96.gif",
+     "webp": "https://static.klipy.com/ii/7e6c1411ae693211e30afcc600396815/17/41/ksdr3R3D.webp"
+    },
+    "file_meta": {
+     "mp4": {
+      "width": 637,
+      "height": 480,
+      "size": 338390
+     },
+     "gif": {
+      "width": 320,
+      "height": 242,
+      "size": 710143
+     },
+     "webp": {
+      "width": 320,
+      "height": 242,
+      "size": 1718752
+     }
+    },
+    "tags": [],
+    "type": "clip",
+    "blur_preview": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgCYYJXxAAD//gARTGF2YzU4LjEzNC4xMDAA/9sAQwAIBAQEBAQFBQUFBQUGBgYGBgYGBgYGBgYGBwcHCAgIBwcHBgYHBwgICAgJCQkICAgICQkKCgoMDAsLDg4OEREU/8QAcQAAAwEBAQAAAAAAAAAAAAAABAMFBgIHAQEBAQAAAAAAAAAAAAAAAAACAwEQAAIBBAEDBQEBAAAAAAAAAAECAwQABRESMhMhQVExIgbBFREAAgIABAcBAAAAAAAAAAAAAgEDACIRFAQxMkESQhUhI//AABEIABcAHgMBIgACEQADEQD/2gAMAwEAAhEDEQA/APJMVQZHLhxSRmUr8gWbg8PnS9X2qZtwb7rDzxteGzCYCKSTHszvIeHn+XrfzWfpKbFVLlWirKjqVx9XJuWpcI/n8dme2OYsY9w3ItNI0jxvpW2QxPvYdZCpbRkU6+LP/TQs1W8sSBARyIU7BPrcSR3Q/Y6373ms3D8qvXwCuR3taDIiEIvAcW5BuQ3Z8H+r2otyMGj9Q482yPpt0XQbyRJ5OuEi4ZvJ0dpK1VJkVZD7s1yKyCpmlLMVG/QXbn6Dc2fqsQrE7XdE1EK6X//Z"
+   }
+  ],
+  "meta": {
+   "item_min_width": 80,
+   "ad_max_resize_percent": 10
+  }
+ }
+}

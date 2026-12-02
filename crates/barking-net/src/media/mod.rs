@@ -262,21 +262,21 @@ fn serves(route: Route<'_>, kind: MediaKind) -> Result<(), MediaError> {
 /// sent to it, whatever its reply: Transparency shows every request sent
 /// (a media shown counts once, its resolution and download together). Not
 /// counted when nothing left the phone: a URL the transport would refuse
-/// (checked here first, so that a refusal is told apart from a `Malformed`
-/// reply), or `Offline`.
+/// (checked here first against the route's own provider, so that a refusal
+/// is told apart from a `Malformed` reply), or `Offline`.
 async fn sent_get(
     g: &impl MediaGate,
     t: &impl MediaTransport,
-    provider: u8,
+    route: Route<'_>,
     url: &Url,
     use_: MediaUse,
 ) -> Result<Vec<u8>, MediaError> {
-    if !http::transport_allows(url) {
+    if !url_allowed(route.provider, url) {
         return Err(MediaError::Malformed);
     }
     let body = t.get(url, MAX_MEDIA_BYTES).await;
     if body != Err(MediaError::Offline) {
-        g.record(provider, use_);
+        g.record(route.number, use_);
     }
     body
 }
@@ -324,7 +324,7 @@ async fn search_in(
     let route = table.active_for(kind)?;
     let key = gate(g, keys, route.number)?;
     let url = route.provider.search_url(kind, &key, query, page);
-    let body = sent_get(g, t, route.number, &url, MediaUse::Search).await?;
+    let body = sent_get(g, t, route, &url, MediaUse::Search).await?;
     route.provider.parse_page(kind, &body)
 }
 
@@ -354,7 +354,7 @@ async fn trending_in(
     let route = table.active_for(kind)?;
     let key = gate(g, keys, route.number)?;
     let url = route.provider.trending_url(kind, &key, page);
-    let body = sent_get(g, t, route.number, &url, MediaUse::Search).await?;
+    let body = sent_get(g, t, route, &url, MediaUse::Search).await?;
     route.provider.parse_page(kind, &body)
 }
 
@@ -399,7 +399,7 @@ async fn data_in(
     }
     let key = gate(g, keys, provider)?;
     let resolve = p.resolve_url(kind, &key, id);
-    let body = sent_get(g, t, provider, &resolve, MediaUse::Shown).await?;
+    let body = sent_get(g, t, route, &resolve, MediaUse::Shown).await?;
     let item = p.parse_item(kind, &body)?;
     if !p.same_item(id, &item.id) {
         return Err(MediaError::Malformed);
@@ -464,7 +464,7 @@ async fn preview_in(
     if !g.allowed(route.number) {
         return Err(MediaError::NotEnabled);
     }
-    let body = sent_get(g, t, route.number, &url, MediaUse::Preview).await;
+    let body = sent_get(g, t, route, &url, MediaUse::Preview).await;
     body.map_err(|e| match e {
         MediaError::NotConfigured => MediaError::NotFound,
         e => e,

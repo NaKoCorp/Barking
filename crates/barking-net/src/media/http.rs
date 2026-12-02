@@ -82,20 +82,7 @@ fn retry_after_secs(value: &str) -> u32 {
 /// Whether the transport may contact `url`: HTTPS on port 443 to a host of
 /// a known provider. Checked before any connection.
 pub(crate) fn transport_allows(url: &Url) -> bool {
-    providers().iter().any(|p| url_allowed(*p, url)) || test_provider_host(url)
-}
-
-/// Hosts of the fake second provider of the tests (`mod.rs`).
-#[cfg(test)]
-fn test_provider_host(url: &Url) -> bool {
-    url.scheme() == "https"
-        && url.port_or_known_default() == Some(443)
-        && matches!(url.host(), Some(url::Host::Domain(h)) if h.ends_with(".fake.example"))
-}
-
-#[cfg(not(test))]
-fn test_provider_host(_: &Url) -> bool {
-    false
+    providers().iter().any(|p| url_allowed(*p, url))
 }
 
 /// Body accumulator refusing more than `max` bytes.
@@ -284,10 +271,8 @@ pub(crate) mod fake {
 
     impl MediaTransport for FakeTransport {
         async fn get(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>, MediaError> {
+            // No host check: `sent_get` makes it, against the route's own provider.
             self.urls.lock().unwrap().push(url.clone());
-            if !transport_allows(url) {
-                return Err(MediaError::Malformed);
-            }
             let reply = self
                 .replies
                 .lock()
