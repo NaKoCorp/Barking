@@ -1073,4 +1073,42 @@ mod tests {
         assert_eq!(g.uses_of(1), vec![MediaUse::Preview]);
         assert_eq!(g.uses_of(2), vec![MediaUse::Preview]);
     }
+
+    /// Every kind's active provider is 2, yet a preview on a Klipy host is
+    /// checked and counted to Klipy: the host's owner, not the active one.
+    #[tokio::test]
+    async fn preview_host_owner_wins_over_active_provider() {
+        let g = FakeGate::on();
+        let t = FakeTransport::new([HttpReply::ok("MP4")]);
+        let table = table(true);
+        preview_in(&table, &g, &t, MediaKind::Gif, PREVIEW)
+            .await
+            .unwrap();
+        assert_eq!(g.uses_of(1), vec![MediaUse::Preview]);
+        assert!(g.uses_of(2).is_empty());
+    }
+
+    /// Under two providers, the second one's API host and a host of its
+    /// domain outside its media hosts are never fetched as previews.
+    #[tokio::test]
+    async fn preview_off_media_host_is_refused_with_two_providers() {
+        let g = FakeGate::on();
+        let t = FakeTransport::new([HttpReply::ok("WEBP")]);
+        let table = table(false);
+        for bad in [
+            "https://api.fake.example/s.webp",
+            "https://other.fake.example/s.webp",
+        ] {
+            assert_eq!(
+                preview_in(&table, &g, &t, MediaKind::Sticker, bad)
+                    .await
+                    .err(),
+                Some(MediaError::Malformed),
+                "{bad}"
+            );
+        }
+        assert_eq!(t.calls(), 0);
+        assert_eq!(g.checks(), 0);
+        assert!(g.uses().is_empty());
+    }
 }
