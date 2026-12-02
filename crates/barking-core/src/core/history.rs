@@ -49,8 +49,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::content::MessageRef;
 use crate::crypto::aead::{XNONCE_LEN, xopen, xseal};
 use crate::crypto::labels;
-use crate::gif::GifRef;
 use crate::identity::root::{Fingerprint, RootIdentity, RootPublic};
+use crate::media::MediaRef;
 use crate::store::{
     Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, ReactionRow,
 };
@@ -146,7 +146,7 @@ pub(super) struct HistoryEntry {
     reply_ref: Option<MessageRef>,
     placeholder: bool,
     /// The GIF the message is (its body is then empty).
-    gif: Option<GifRef>,
+    gif: Option<MediaRef>,
 }
 
 /// A reaction of the archive, as stored: its target may not be received yet
@@ -414,7 +414,7 @@ pub(super) fn check_entries(history: &History, contacts: &HashSet<Fingerprint>) 
         }
         if e.gif
             .as_ref()
-            .is_some_and(|g| crate::content::check_gif(g).is_err())
+            .is_some_and(|g| crate::content::check_media(g).is_err())
         {
             return Err(BAD_HISTORY);
         }
@@ -676,9 +676,12 @@ mod tests {
     fn check_entries_refuses_a_bad_gif_reference() {
         let gif = |provider: u8, id: &str| {
             let mut e = entry(1, 1, "");
-            e.gif = Some(GifRef {
-                provider,
-                id: id.to_owned(),
+            e.gif = Some(MediaRef {
+                kind: 1,
+                source: crate::media::MediaSource::Provider {
+                    provider,
+                    id: id.to_owned(),
+                },
                 width: 1,
                 height: 1,
             });

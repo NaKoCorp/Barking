@@ -12,8 +12,8 @@ use barking_core::core::{
     R_UNREADABLE,
 };
 use barking_core::fragment::{REASON_BAD_HASH, REASON_CONTRADICTORY};
-use barking_core::gif::GifProviderId;
 use barking_core::identity::root::Fingerprint;
+use barking_core::media::MediaProviderId;
 use barking_core::packet::Tier;
 use barking_core::transparency::{
     AvoidReason, RESCUE_HELD, RequestResolution, SyncKind, TransparencyEvent,
@@ -451,7 +451,7 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
         } => (
             "device",
             vec![
-                GifProviderId::from_u8(*provider)
+                MediaProviderId::from_u8(*provider)
                     .map_or_else(|| provider.to_string(), |p| p.name().to_owned()),
                 token(if *enabled { "gif_on" } else { "gif_off" }),
                 token(if *remote {

@@ -105,7 +105,7 @@ const META_DEVICE_LIST: &str = "device_list";
 const META_LINKED_BUNDLES: &str = "linked_bundles";
 /// Last day (day number) on which this device polled its mailboxes.
 const META_LAST_POLLED: &str = "last_polled_day";
-/// GIF settings register (`gif.rs`): `(GifSettings, at, author device)`.
+/// GIF settings register (`gif.rs`): `(MediaSettings, at, author device)`.
 const META_GIF_SETTINGS: &str = "gif/settings";
 /// Daily GIF usage counters (`gif.rs`): `Vec<GifUsageDay>`, device-local.
 /// Named v2: development builds stored a first format under "gif/usage",

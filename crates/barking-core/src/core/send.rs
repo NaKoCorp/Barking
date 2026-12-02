@@ -11,10 +11,10 @@ use super::{
 };
 use crate::content::{self, ExtContent, MessageRef, SeenEntry};
 use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
-use crate::gif::GifRef;
 use crate::handshake::{PrekeyBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
+use crate::media::MediaRef;
 use crate::packet::{Packet, PacketId, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
@@ -367,7 +367,7 @@ impl Core {
     pub fn send_gif(
         &mut self,
         to: &Fingerprint,
-        gif: GifRef,
+        gif: MediaRef,
         reply_to: Option<i64>,
         ttl_secs: Option<u32>,
         now: u64,
@@ -375,7 +375,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<Packet>> {
         self.ensure_active()?;
-        content::check_gif(&gif)?;
+        content::check_media(&gif)?;
         if !content::ttl_in_bounds(ttl_secs) {
             return Err(CoreError::InvalidTtl);
         }
@@ -391,7 +391,7 @@ impl Core {
         &mut self,
         to: &Fingerprint,
         text: &str,
-        gif: Option<(&GifRef, i32)>,
+        gif: Option<(&MediaRef, i32)>,
         reply_to: Option<i64>,
         ttl_secs: Option<u32>,
         now: u64,
@@ -549,19 +549,19 @@ fn bodies(
 /// with or without a quote or a delay.
 fn bodies_gif(
     to: Fingerprint,
-    gif: &GifRef,
+    gif: &MediaRef,
     reply_to: Option<MessageRef>,
     ttl_secs: Option<u32>,
 ) -> (Body, Body) {
     ext_bodies(
-        ExtContent::Gif {
-            gif: gif.clone(),
+        ExtContent::Media {
+            media: gif.clone(),
             reply_to,
             ttl_secs,
         },
-        ExtContent::SyncGif {
+        ExtContent::SyncMedia {
             to,
-            gif: gif.clone(),
+            media: gif.clone(),
             reply_to,
             ttl_secs,
         },

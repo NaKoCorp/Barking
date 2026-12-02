@@ -9,7 +9,7 @@ pub mod klipy;
 pub mod provider;
 
 pub use barking_core::core::GifUse;
-use barking_core::gif::GifProviderId;
+use barking_core::media::MediaProviderId;
 use url::Url;
 
 pub use http::{GifTransport, HttpsTransport};
@@ -34,7 +34,7 @@ pub struct GifPage {
 /// One result in a page.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GifResult {
-    /// Provider number (`GifProviderId::as_u8`).
+    /// Provider number (`MediaProviderId::as_u8`).
     pub provider: u8,
     /// Identifier at the provider, the only part sent in a message with
     /// the provider and the size.
@@ -112,7 +112,7 @@ pub fn media_url_allowed(provider: &dyn GifProvider, url: &Url) -> bool {
 }
 
 /// The provider used for search and trending.
-pub const ACTIVE_GIF_PROVIDER: GifProviderId = GifProviderId::Klipy;
+pub const ACTIVE_GIF_PROVIDER: MediaProviderId = MediaProviderId::Klipy;
 
 /// The app's key for each provider, handed to the core at startup.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -173,20 +173,20 @@ async fn sent_get(
     body
 }
 
-fn provider_of(id: GifProviderId) -> &'static dyn GifProvider {
+fn provider_of(id: MediaProviderId) -> &'static dyn GifProvider {
     match id {
-        GifProviderId::Klipy => klipy(),
+        MediaProviderId::Klipy => klipy(),
     }
 }
 
 /// Consent, then key: the provider's key if this client may contact it
 /// now. Asked again before every request.
-fn gate(g: &impl GifGate, keys: &GifKeys, id: GifProviderId) -> Result<String, GifError> {
+fn gate(g: &impl GifGate, keys: &GifKeys, id: MediaProviderId) -> Result<String, GifError> {
     if !g.allowed(id.as_u8()) {
         return Err(GifError::NotEnabled);
     }
     let key = match id {
-        GifProviderId::Klipy => keys.klipy.as_ref(),
+        MediaProviderId::Klipy => keys.klipy.as_ref(),
     };
     key.filter(|k| !k.is_empty())
         .cloned()
@@ -249,7 +249,7 @@ pub async fn data(
     provider: u8,
     id: &str,
 ) -> Result<GifMedia, GifError> {
-    let pid = GifProviderId::from_u8(provider).ok_or(GifError::NotFound)?;
+    let pid = MediaProviderId::from_u8(provider).ok_or(GifError::NotFound)?;
     let p = provider_of(pid);
     if !p.validate_id(id) {
         return Err(GifError::NotFound);
@@ -690,7 +690,7 @@ mod tests {
 
     #[test]
     fn every_provider_id_has_its_provider() {
-        let id = GifProviderId::Klipy;
+        let id = MediaProviderId::Klipy;
         assert_eq!(provider_of(id).id(), id);
     }
 

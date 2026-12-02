@@ -20,10 +20,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::content::MessageRef;
-use crate::gif::GifRef;
 use crate::identity::RescueCert;
 use crate::identity::device::DeviceId;
 use crate::identity::root::Fingerprint;
+use crate::media::MediaRef;
 use crate::packet::{Kind, Packet, PacketId};
 use crate::{CoreError, Result};
 
@@ -270,7 +270,7 @@ pub struct MessageRow {
     pub expire_at: Option<u64>,
     /// The GIF this message is (its `body` is then empty); `None` for a
     /// text.
-    pub gif: Option<GifRef>,
+    pub gif: Option<MediaRef>,
 }
 
 /// A message row to insert (`Queries::insert_message_row`). Its body is
@@ -290,7 +290,7 @@ pub struct MessageInsert {
     pub ttl_secs: Option<u32>,
     pub seen_at: Option<u64>,
     pub expire_at: Option<u64>,
-    pub gif: Option<GifRef>,
+    pub gif: Option<MediaRef>,
 }
 
 impl Drop for MessageInsert {

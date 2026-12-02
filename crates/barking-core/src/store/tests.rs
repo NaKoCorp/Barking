@@ -1567,9 +1567,12 @@ fn migration_adds_gif_column() {
 fn gif_column_round_trips() {
     let (_d, _path, store) = open_tmp();
     let fp = Fingerprint([4; 32]);
-    let gif = crate::gif::GifRef {
-        provider: 1,
-        id: "hello-hi-662".into(),
+    let gif = crate::media::MediaRef {
+        kind: 1,
+        source: crate::media::MediaSource::Provider {
+            provider: 1,
+            id: "hello-hi-662".into(),
+        },
         width: 480,
         height: 270,
     };

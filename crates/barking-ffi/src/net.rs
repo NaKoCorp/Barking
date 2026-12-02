@@ -776,9 +776,12 @@ mod tests {
                 ttl_secs: None,
                 seen_at: None,
                 expire_at: None,
-                gif: Some(barking_core::gif::GifRef {
-                    provider: 1,
-                    id: "hello-hi-662".into(),
+                gif: Some(barking_core::media::MediaRef {
+                    kind: 1,
+                    source: barking_core::media::MediaSource::Provider {
+                        provider: 1,
+                        id: "hello-hi-662".into(),
+                    },
                     width: 480,
                     height: 270,
                 }),

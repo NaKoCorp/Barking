@@ -8214,14 +8214,17 @@ fn sync_seen_cap_fits_tier_m() {
 }
 
 #[test]
-fn gif_with_reply_and_ttl_fits_tier_m() {
+fn media_with_reply_and_ttl_fits_tier_m() {
     let (_d, mut a, mut t, b, _v1, mut rng) = alice_tablet_bob();
     answer_own_session(&mut a, &mut t, &mut rng);
-    let content = ExtContent::SyncGif {
+    let content = ExtContent::SyncMedia {
         to: b.fingerprint(),
-        gif: crate::gif::GifRef {
-            provider: u8::MAX,
-            id: "-".repeat(crate::gif::MAX_GIF_ID_LEN),
+        media: crate::media::MediaRef {
+            kind: 1,
+            source: crate::media::MediaSource::Provider {
+                provider: u8::MAX,
+                id: "-".repeat(crate::media::MAX_MEDIA_ID_LEN),
+            },
             width: u16::MAX,
             height: u16::MAX,
         },
@@ -11945,12 +11948,15 @@ fn invalid_avatar_op_from_my_device_refused() {
 
 // --- GIF, task 2: send, receive and store.
 
-use crate::gif::GifRef;
+use crate::media::MediaRef;
 
-fn hello_gif() -> GifRef {
-    GifRef {
-        provider: 1,
-        id: "hello-hi-662".into(),
+fn hello_gif() -> MediaRef {
+    MediaRef {
+        kind: 1,
+        source: crate::media::MediaSource::Provider {
+            provider: 1,
+            id: "hello-hi-662".into(),
+        },
         width: 480,
         height: 270,
     }
@@ -11987,7 +11993,7 @@ fn gif_send_receive_round_trip() {
     assert!(matches!(
         peek_envelope(&p.b, &out[0]).body,
         Body::Ext {
-            kind: crate::content::KIND_GIF,
+            kind: crate::content::KIND_MEDIA,
             ..
         }
     ));
@@ -12095,9 +12101,12 @@ fn gif_ephemeral_copy_is_seen_on_my_other_device() {
 fn gif_unknown_provider_is_kept() {
     let mut p = pair();
     let (a, b) = (p.a.fingerprint(), p.b.fingerprint());
-    let other = GifRef {
-        provider: 2,
-        id: "x".into(),
+    let other = MediaRef {
+        kind: 1,
+        source: crate::media::MediaSource::Provider {
+            provider: 2,
+            id: "x".into(),
+        },
         width: 1,
         height: 1,
     };
@@ -12109,7 +12118,13 @@ fn gif_unknown_provider_is_kept() {
         ReceiveOutcome::Message { .. }
     ));
     let got = last_row(&p.b, &a);
-    assert_eq!(got.gif.as_ref().map(|g| g.provider), Some(2));
+    assert_eq!(
+        got.gif.as_ref().map(|g| g.source.clone()),
+        Some(crate::media::MediaSource::Provider {
+            provider: 2,
+            id: "x".into()
+        })
+    );
     assert_eq!(got.gif, Some(other));
     assert!(!got.placeholder);
 }
@@ -12119,21 +12134,30 @@ fn gif_invalid_reference_is_refused_on_send() {
     let mut p = pair();
     let b = p.b.fingerprint();
     for gif in [
-        GifRef {
-            provider: 0,
-            id: "x".into(),
+        MediaRef {
+            kind: 1,
+            source: crate::media::MediaSource::Provider {
+                provider: 0,
+                id: "x".into(),
+            },
             width: 1,
             height: 1,
         },
-        GifRef {
-            provider: 1,
-            id: "not_klipy".into(),
+        MediaRef {
+            kind: 1,
+            source: crate::media::MediaSource::Provider {
+                provider: 1,
+                id: "not_klipy".into(),
+            },
             width: 1,
             height: 1,
         },
-        GifRef {
-            provider: 1,
-            id: String::new(),
+        MediaRef {
+            kind: 1,
+            source: crate::media::MediaSource::Provider {
+                provider: 1,
+                id: String::new(),
+            },
             width: 1,
             height: 1,
         },
@@ -12155,9 +12179,9 @@ fn sync_gif_from_contact_is_rejected() {
     let mut p = pair();
     let a = p.a.fingerprint();
     let b = p.b.fingerprint();
-    let body = ExtContent::SyncGif {
+    let body = ExtContent::SyncMedia {
         to: a,
-        gif: hello_gif(),
+        media: hello_gif(),
         reply_to: None,
         ttl_secs: None,
     }
@@ -12174,8 +12198,8 @@ fn sync_gif_from_contact_is_rejected() {
 
     // A `Gif` from one of my own devices is not a copy: refused too.
     let (_d, mut a, mut t, mut rng) = linked();
-    let body = ExtContent::Gif {
-        gif: hello_gif(),
+    let body = ExtContent::Media {
+        media: hello_gif(),
         reply_to: None,
         ttl_secs: None,
     }
@@ -12286,7 +12310,7 @@ fn gif_retry_sends_the_gif_again() {
     assert!(matches!(
         peek_envelope(&p.b, &again[0]).body,
         Body::Ext {
-            kind: crate::content::KIND_GIF,
+            kind: crate::content::KIND_MEDIA,
             ..
         }
     ));
@@ -12338,9 +12362,9 @@ fn deliver_all_at(from: &mut Core, to: &mut Core, now: u64, rng: &mut StdRng) {
 }
 
 /// A consent with every field set.
-fn consent(device: DeviceId, at: u64) -> crate::gif::GifConsent {
-    crate::gif::GifConsent {
-        warning_version: 1,
+fn consent(device: DeviceId, at: u64) -> crate::media::MediaConsent {
+    crate::media::MediaConsent {
+        warning_version: 2,
         device,
         at,
     }
@@ -12359,7 +12383,7 @@ fn gif_disabled_by_default() {
 fn enable_records_device_and_date() {
     let (_d, mut a) = party("a", 1);
     let mut rng = StdRng::seed_from_u64(1);
-    a.enable_gif_provider(1, 1, 1000, &mut rng).unwrap();
+    a.enable_gif_provider(1, 2, 1000, &mut rng).unwrap();
     let s = a.gif_settings().unwrap();
     assert_eq!(s.enabled.get(&1), Some(&consent(this_device(&a), 1000)));
     assert!(a.gif_allowed(1).unwrap());
@@ -12383,15 +12407,20 @@ fn stale_warning_version_is_not_allowed() {
     let mut rng = StdRng::seed_from_u64(1);
     a.enable_gif_provider(1, 0, NOW, &mut rng).unwrap();
     assert!(!a.gif_allowed(1).unwrap());
-    a.enable_gif_provider(1, crate::gif::MIN_GIF_WARNING_VERSION, NOW + 1, &mut rng)
-        .unwrap();
+    a.enable_gif_provider(
+        1,
+        crate::media::MIN_MEDIA_WARNING_VERSION,
+        NOW + 1,
+        &mut rng,
+    )
+    .unwrap();
     assert!(a.gif_allowed(1).unwrap());
 }
 
 #[test]
 fn gif_settings_sync_to_other_device() {
     let (_d, mut a, mut t, mut rng) = linked();
-    a.enable_gif_provider(1, 1, NOW + 10, &mut rng).unwrap();
+    a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
     a.set_gif_auto_load(true, NOW + 11, &mut rng).unwrap();
     deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
     assert!(t.gif_allowed(1).unwrap());
@@ -12410,7 +12439,7 @@ fn gif_settings_sync_to_other_device() {
 fn gif_settings_last_writer_wins() {
     for a_first in [true, false] {
         let (_d, mut a, mut t, mut rng) = linked();
-        a.enable_gif_provider(1, 1, NOW + 10, &mut rng).unwrap();
+        a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
         // Disabling a provider T never had is still a change, dated later.
         t.disable_gif_provider(1, NOW + 20, &mut rng).unwrap();
         if a_first {
@@ -12429,7 +12458,7 @@ fn gif_settings_last_writer_wins() {
 #[test]
 fn gif_settings_tie_breaks_on_device_id() {
     let (_d, mut a, mut t, mut rng) = linked();
-    a.enable_gif_provider(1, 1, NOW + 10, &mut rng).unwrap();
+    a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
     t.set_gif_auto_load(true, NOW + 10, &mut rng).unwrap();
     let winner = if this_device(&a) > this_device(&t) {
         a.gif_settings().unwrap()
@@ -12447,12 +12476,12 @@ fn gif_settings_tie_breaks_on_device_id() {
 fn gif_settings_packet(
     from: &mut Core,
     target: &send::Target,
-    settings: crate::gif::GifSettings,
+    settings: crate::media::MediaSettings,
     at: u64,
     id: u8,
     rng: &mut StdRng,
 ) -> Packet {
-    let body = ExtContent::SyncGifSettings { settings, at }.to_body();
+    let body = ExtContent::SyncMediaSettings { settings, at }.to_body();
     seal_body(from, target, &body, MessageId([id; 16]), rng)
         .remove(0)
         .0
@@ -12462,9 +12491,10 @@ fn gif_settings_packet(
 fn gif_settings_from_contact_rejected() {
     let mut p = pair();
     let a_fp = p.a.fingerprint();
-    let settings = crate::gif::GifSettings {
+    let settings = crate::media::MediaSettings {
         enabled: [(1, consent(this_device(&p.b), NOW))].into(),
         auto_load: true,
+        clip_sound: false,
     };
     let pkt = gif_settings_packet(
         &mut p.b,
@@ -12478,7 +12508,7 @@ fn gif_settings_from_contact_rejected() {
     assert_eq!(reason(r), NOT_MINE);
     assert_eq!(
         p.a.gif_settings().unwrap(),
-        crate::gif::GifSettings::default()
+        crate::media::MediaSettings::default()
     );
     assert!(!p.a.gif_allowed(1).unwrap());
 }
@@ -12487,9 +12517,10 @@ fn gif_settings_from_contact_rejected() {
 fn gif_settings_unknown_provider_kept() {
     let (_d, mut a, mut t, mut rng) = linked();
     let td = this_device(&t);
-    let settings = crate::gif::GifSettings {
+    let settings = crate::media::MediaSettings {
         enabled: [(1, consent(td, NOW)), (7, consent(td, NOW))].into(),
         auto_load: false,
+        clip_sound: false,
     };
     let pkt = gif_settings_packet(
         &mut t,
@@ -12522,7 +12553,7 @@ fn newly_linked_device_gets_gif_settings() {
     let dir = tempfile::tempdir().unwrap();
     let mut rng = StdRng::seed_from_u64(77);
     let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
-    a.enable_gif_provider(1, 1, NOW, &mut rng).unwrap();
+    a.enable_gif_provider(1, 2, NOW, &mut rng).unwrap();
     let offer = a.link_offer(NOW, &mut rng).unwrap();
     let (mut c, req) =
         Core::begin_link(&dir.path().join("c"), &[2; 32], &offer, "c", NOW, &mut rng).unwrap();
@@ -12542,7 +12573,7 @@ fn gif_consent_is_logged() {
         enabled,
         remote,
     };
-    a.enable_gif_provider(1, 1, NOW + 10, &mut rng).unwrap();
+    a.enable_gif_provider(1, 2, NOW + 10, &mut rng).unwrap();
     assert_eq!(count_events(&a, |e| *e == consent_event(true, false)), 1);
     deliver_all_at(&mut a, &mut t, NOW + 30, &mut rng);
     assert_eq!(count_events(&t, |e| *e == consent_event(true, true)), 1);
@@ -12570,14 +12601,15 @@ fn gif_consent_is_logged() {
 fn gif_settings_fit_tier_m() {
     let (_d, mut a, mut t, mut rng) = linked();
     answer_own_session(&mut a, &mut t, &mut rng);
-    let wide = crate::gif::GifConsent {
+    let wide = crate::media::MediaConsent {
         warning_version: u16::MAX,
         device: DeviceId([0xff; 16]),
         at: u64::MAX,
     };
-    let settings = crate::gif::GifSettings {
+    let settings = crate::media::MediaSettings {
         enabled: (1..=8).map(|p| (p, wide.clone())).collect(),
         auto_load: true,
+        clip_sound: false,
     };
     let pkt = gif_settings_packet(
         &mut a,
@@ -12602,8 +12634,13 @@ fn stale_consent_logs_no_enabled_event() {
         count_events(&a, |e| matches!(e, TransparencyEvent::GifConsent { .. })),
         0
     );
-    a.enable_gif_provider(1, crate::gif::MIN_GIF_WARNING_VERSION, NOW + 1, &mut rng)
-        .unwrap();
+    a.enable_gif_provider(
+        1,
+        crate::media::MIN_MEDIA_WARNING_VERSION,
+        NOW + 1,
+        &mut rng,
+    )
+    .unwrap();
     assert_eq!(count_events(&a, on), 1);
     // Back to a stale version: effectively off, logged as such.
     a.enable_gif_provider(1, 0, NOW + 2, &mut rng).unwrap();
@@ -12620,9 +12657,10 @@ fn stale_consent_logs_no_enabled_event() {
 #[test]
 fn unknown_provider_by_sync_logs_no_consent() {
     let (_d, mut a, mut t, mut rng) = linked();
-    let settings = crate::gif::GifSettings {
+    let settings = crate::media::MediaSettings {
         enabled: [(7, consent(this_device(&t), NOW))].into(),
         auto_load: false,
+        clip_sound: false,
     };
     let pkt = gif_settings_packet(
         &mut t,
@@ -12643,9 +12681,10 @@ fn unknown_provider_by_sync_logs_no_consent() {
 #[test]
 fn gif_settings_from_far_future_ignored() {
     let (_d, mut a, mut t, mut rng) = linked();
-    let settings = crate::gif::GifSettings {
+    let settings = crate::media::MediaSettings {
         enabled: [(1, consent(this_device(&t), NOW))].into(),
         auto_load: true,
+        clip_sound: false,
     };
     let now = NOW + 5;
     let too_far = now + super::MAX_FUTURE_SECS + 1;
@@ -12661,7 +12700,7 @@ fn gif_settings_from_far_future_ignored() {
     assert!(!matches!(r, ReceiveOutcome::Synced { .. }), "{r:?}");
     assert_eq!(
         a.gif_settings().unwrap(),
-        crate::gif::GifSettings::default()
+        crate::media::MediaSettings::default()
     );
     // At the tolerance it is still applied.
     let pkt = gif_settings_packet(

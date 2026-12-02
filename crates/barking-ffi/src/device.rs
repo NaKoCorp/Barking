@@ -8,7 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
 use barking_core::core::{GifUse, InviteOutcome};
-use barking_core::gif::GIF_PREVIEW;
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
 use barking_net::geo::IpDb;
@@ -681,14 +680,13 @@ pub(crate) fn message_of(
     })
 }
 
-/// The text the apps show for a message row: "GIF" for a GIF (its body is
-/// empty, its title never shown outside the bubble), else its body.
+/// The text the apps show for a message row: the kind of a media ("GIF",
+/// "Sticker"...; its body is empty, its title never shown outside the
+/// bubble), else its body.
 pub(crate) fn shown_text(m: &barking_core::store::MessageRow) -> String {
-    if m.gif.is_some() {
-        GIF_PREVIEW.to_owned()
-    } else {
-        m.body.clone()
-    }
+    m.gif
+        .as_ref()
+        .map_or_else(|| m.body.clone(), |g| g.preview().to_owned())
 }
 
 impl Drop for Device {

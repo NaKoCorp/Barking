@@ -9,8 +9,8 @@
 //! `DeleteOutcome::changes`; for a retry the app reloads what it shows.
 
 use barking_core::core::ContactSummary;
-use barking_core::gif::GIF_PREVIEW;
 use barking_core::identity::root::Fingerprint;
+use barking_core::media::MediaKind;
 use barking_core::store::{self, DeliverySummary, MessageStatus};
 use barking_core::{Core, CoreError};
 
@@ -503,7 +503,7 @@ fn pending_of(core: &Core, p: store::PendingPackets) -> Result<PendingPackets, B
                 contact: m.contact.to_string(),
                 // A GIF reads "GIF", as in the conversation.
                 body: if m.gif {
-                    GIF_PREVIEW.to_owned()
+                    MediaKind::Gif.preview().to_owned()
                 } else {
                     m.body
                 },

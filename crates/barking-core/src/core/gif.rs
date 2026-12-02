@@ -20,8 +20,8 @@ use rand_core::CryptoRng;
 use super::send::SealTime;
 use super::{Core, MAX_FUTURE_SECS, META_GIF_SETTINGS, META_GIF_USAGE_V2, log, sync};
 use crate::content::ExtContent;
-use crate::gif::{GifConsent, GifProviderId, GifSettings, MIN_GIF_WARNING_VERSION};
 use crate::identity::{DeviceId, DeviceKeys};
+use crate::media::{MIN_MEDIA_WARNING_VERSION, MediaConsent, MediaProviderId, MediaSettings};
 use crate::store::{MessageId, Queries};
 use crate::transparency::{SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
@@ -115,28 +115,29 @@ pub(super) fn record_use(
 }
 
 /// The stored register: settings, date of the change, device that made it.
-type Register = (GifSettings, u64, DeviceId);
+type Register = (MediaSettings, u64, DeviceId);
 
 /// The register; never written: the defaults, dated 0.
 fn read(q: &impl Queries) -> Result<Register> {
     Ok(q.get_meta::<Register>(META_GIF_SETTINGS)?
-        .unwrap_or_else(|| (GifSettings::default(), 0, DeviceId([0; 16]))))
+        .unwrap_or_else(|| (MediaSettings::default(), 0, DeviceId([0; 16]))))
 }
 
 /// Whether a consent lets this build contact its provider: the provider is
 /// known and the accepted warning is current.
-fn effective(provider: u8, consent: &GifConsent) -> bool {
-    GifProviderId::from_u8(provider).is_some() && consent.warning_version >= MIN_GIF_WARNING_VERSION
+fn effective(provider: u8, consent: &MediaConsent) -> bool {
+    MediaProviderId::from_u8(provider).is_some()
+        && consent.warning_version >= MIN_MEDIA_WARNING_VERSION
 }
 
-/// Logs a `GifConsent` for each provider turned on or off between `old` and
+/// Logs a `MediaConsent` for each provider turned on or off between `old` and
 /// `new` (a renewed consent counts as turned on). Only what is effective is
 /// logged: a stale or unknown-provider consent never claims that the
 /// provider receives data.
 fn log_changes(
     q: &impl Queries,
-    old: &GifSettings,
-    new: &GifSettings,
+    old: &MediaSettings,
+    new: &MediaSettings,
     remote: bool,
     now: u64,
 ) -> Result<()> {
@@ -181,7 +182,7 @@ pub(super) fn send_settings(
     }
     let mut id = [0u8; 16];
     rng.fill_bytes(&mut id);
-    let body = ExtContent::SyncGifSettings { settings, at }.to_body();
+    let body = ExtContent::SyncMediaSettings { settings, at }.to_body();
     sync::seal_to_own(
         q,
         device,
@@ -200,7 +201,7 @@ pub(super) fn send_settings(
 pub(super) fn apply_settings(
     q: &impl Queries,
     sender: DeviceId,
-    settings: GifSettings,
+    settings: MediaSettings,
     at: u64,
     now: u64,
 ) -> Result<bool> {
@@ -219,15 +220,15 @@ pub(super) fn apply_settings(
 
 /// A provider number accepted by the local operations: known to this
 /// client (provider 0 never is).
-fn known(provider: u8) -> Result<GifProviderId> {
-    GifProviderId::from_u8(provider).ok_or(CoreError::Malformed("GIF provider"))
+fn known(provider: u8) -> Result<MediaProviderId> {
+    MediaProviderId::from_u8(provider).ok_or(CoreError::Malformed("GIF provider"))
 }
 
 impl Core {
     /// The GIF settings of the account (as last written here or received
     /// from another of my devices). Never written: nothing enabled, no
     /// automatic playing.
-    pub fn gif_settings(&self) -> Result<GifSettings> {
+    pub fn gif_settings(&self) -> Result<MediaSettings> {
         Ok(read(&self.store)?.0)
     }
 
@@ -248,7 +249,7 @@ impl Core {
 
     /// Whether this client may contact `provider`: enabled with an
     /// effective consent (known provider, accepted warning at least
-    /// `MIN_GIF_WARNING_VERSION`), the rule the log follows too.
+    /// `MIN_MEDIA_WARNING_VERSION`), the rule the log follows too.
     pub fn gif_allowed(&self, provider: u8) -> Result<bool> {
         Ok(self
             .gif_settings()?
@@ -269,7 +270,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
         let provider = known(provider)?.as_u8();
-        let consent = GifConsent {
+        let consent = MediaConsent {
             warning_version,
             device: self.device.public().id(),
             at: now,
@@ -316,7 +317,7 @@ impl Core {
         &mut self,
         now: u64,
         rng: &mut impl CryptoRng,
-        change: impl FnOnce(&mut GifSettings),
+        change: impl FnOnce(&mut MediaSettings),
     ) -> Result<()> {
         self.ensure_active()?;
         let Core { store, device, .. } = self;

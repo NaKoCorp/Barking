@@ -552,7 +552,7 @@ pub fn migrate_v7_to_v8(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Column v9 adds to `messages` (GIF messages): the postcard of the
-/// `GifRef` a GIF carries, NULL for any other message.
+/// `MediaRef` a GIF carries, NULL for any other message.
 const V9_MESSAGE_COLUMNS: [(&str, &str); 1] = [("gif", "BLOB")];
 
 /// Migrates a v8 database to v9 in a single transaction (DDL only): the

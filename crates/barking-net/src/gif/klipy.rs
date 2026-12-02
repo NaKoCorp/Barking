@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use barking_core::gif::{GifProviderId, MAX_GIF_ID_LEN};
+use barking_core::media::{MAX_MEDIA_ID_LEN, MediaProviderId};
 use serde::Deserialize;
 use url::Url;
 
@@ -32,7 +32,7 @@ const HOSTS: &[&str] = &[
     "static2.klipy.com",
 ];
 /// Version of the warning text (spec §9.2).
-const WARNING_VERSION: u16 = 1;
+const WARNING_VERSION: u16 = 2;
 /// Klipy's privacy policy (read 2026-11-27).
 const PRIVACY_URL: &str = "https://klipy.com/support/privacy-policy";
 /// Results per page (Klipy accepts 8 to 50).
@@ -222,12 +222,12 @@ fn dimension(value: u64) -> Option<u16> {
 }
 
 impl GifProvider for Klipy {
-    fn id(&self) -> GifProviderId {
-        GifProviderId::Klipy
+    fn id(&self) -> MediaProviderId {
+        MediaProviderId::Klipy
     }
 
     fn name(&self) -> &'static str {
-        GifProviderId::Klipy.name()
+        MediaProviderId::Klipy.name()
     }
 
     fn hosts(&self) -> &'static [&'static str] {
@@ -249,7 +249,7 @@ impl GifProvider for Klipy {
     /// A Klipy slug: `[A-Za-z0-9-]{1,64}` (live slugs end in a mixed-case
     /// suffix, such as `in-trouble-2--kaF3xgkjS`).
     fn validate_id(&self, id: &str) -> bool {
-        (1..=MAX_GIF_ID_LEN).contains(&id.len())
+        (1..=MAX_MEDIA_ID_LEN).contains(&id.len())
             && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
 
@@ -284,7 +284,7 @@ impl GifProvider for Klipy {
         for value in data.data.unwrap_or_default() {
             if let Some(p) = self.entry(value)? {
                 results.push(GifResult {
-                    provider: GifProviderId::Klipy.as_u8(),
+                    provider: MediaProviderId::Klipy.as_u8(),
                     id: p.id,
                     width: p.width,
                     height: p.height,
@@ -436,8 +436,8 @@ mod tests {
             klipy().media_hosts(),
             &["static.klipy.com", "static1.klipy.com", "static2.klipy.com"]
         );
-        assert_eq!(klipy().id(), GifProviderId::Klipy);
-        assert!(klipy().warning_version() >= barking_core::gif::MIN_GIF_WARNING_VERSION);
+        assert_eq!(klipy().id(), MediaProviderId::Klipy);
+        assert!(klipy().warning_version() >= barking_core::media::MIN_MEDIA_WARNING_VERSION);
         assert!(klipy().privacy_url().starts_with("https://klipy.com/"));
         assert_eq!(klipy().name(), "Klipy");
     }
@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(page.next, Some(2));
         assert_eq!(page.results.len(), 2);
         for r in &page.results {
-            assert_eq!(r.provider, GifProviderId::Klipy.as_u8());
+            assert_eq!(r.provider, MediaProviderId::Klipy.as_u8());
             assert!(klipy().validate_id(&r.id));
             assert!(r.width > 0 && r.height > 0);
             assert!(url_allowed(klipy(), &r.preview_mp4));

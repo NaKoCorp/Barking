@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use barking_core::MyDevice;
 use barking_core::core::GifUse;
-use barking_core::gif::{GifRef, GifSettings};
 use barking_core::identity::DeviceId;
+use barking_core::media::{MediaKind, MediaRef, MediaSettings, MediaSource};
 use barking_net::gif::{
     self as net, ACTIVE_GIF_PROVIDER, GifError, GifGate, GifKeys, GifPage, GifTransport,
     HttpsTransport, klipy,
@@ -38,22 +38,31 @@ pub struct GifInfo {
     pub height: u16,
 }
 
-impl From<GifRef> for GifInfo {
-    fn from(g: GifRef) -> Self {
+impl From<MediaRef> for GifInfo {
+    fn from(g: MediaRef) -> Self {
+        // Reworked with the media FFI: only provider sources reach the GIF
+        // views for now.
+        let (provider, id) = match g.source {
+            MediaSource::Provider { provider, id } => (provider, id),
+            MediaSource::Unknown { .. } => (0, String::new()),
+        };
         GifInfo {
-            provider: g.provider,
-            id: g.id,
+            provider,
+            id,
             width: g.width,
             height: g.height,
         }
     }
 }
 
-impl From<GifInfo> for GifRef {
+impl From<GifInfo> for MediaRef {
     fn from(g: GifInfo) -> Self {
-        GifRef {
-            provider: g.provider,
-            id: g.id,
+        MediaRef {
+            kind: MediaKind::Gif.as_u8(),
+            source: MediaSource::Provider {
+                provider: g.provider,
+                id: g.id,
+            },
             width: g.width,
             height: g.height,
         }
@@ -145,7 +154,7 @@ pub struct GifSettingsInfo {
     /// While enabled, when it was turned on (Unix seconds).
     pub enabled_at: Option<u64>,
     /// A consent for the active provider is stored, but for a warning older
-    /// than `MIN_GIF_WARNING_VERSION`: GIFs are off (`enabled` is false) and
+    /// than `MIN_MEDIA_WARNING_VERSION`: GIFs are off (`enabled` is false) and
     /// the warning shows again marked "Updated".
     pub consent_outdated: bool,
     /// While enabled: turned on from another device of mine that is no
@@ -197,14 +206,14 @@ fn consent_origin(devices: &[MyDevice], from: DeviceId) -> ConsentOrigin {
 /// What `gif_settings` gives for `provider`, `enabled` being the core's
 /// `gif_allowed`.
 fn settings_info(
-    settings: &GifSettings,
+    settings: &MediaSettings,
     provider: u8,
     enabled: bool,
     devices: &[MyDevice],
 ) -> GifSettingsInfo {
     let stored = settings.enabled.get(&provider);
     let consent_outdated =
-        stored.is_some_and(|c| c.warning_version < barking_core::gif::MIN_GIF_WARNING_VERSION);
+        stored.is_some_and(|c| c.warning_version < barking_core::media::MIN_MEDIA_WARNING_VERSION);
     let consent = stored.filter(|_| enabled);
     let origin = consent.map(|c| consent_origin(devices, c.device));
     let enabled_from_unlisted_device = origin == Some(ConsentOrigin::Unlisted);
@@ -640,7 +649,7 @@ mod tests {
     fn ffi_gif_without_key_is_not_configured() {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
-        d.enable_gif_provider(1, 1).unwrap();
+        d.enable_gif_provider(1, 2).unwrap();
         assert!(is_gif_error(
             d.gif_search("x".into(), 1, 0),
             GifErrorKind::NotConfigured
@@ -673,7 +682,7 @@ mod tests {
     fn ffi_gif_settings_follow_changes() {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
-        d.enable_gif_provider(1, 1).unwrap();
+        d.enable_gif_provider(1, 2).unwrap();
         d.set_gif_auto_load(true).unwrap();
         let s = d.gif_settings().unwrap();
         assert!(s.enabled && s.auto_load && !s.consent_outdated);
@@ -693,7 +702,7 @@ mod tests {
         assert!(!s.enabled && s.consent_outdated);
         assert_eq!(s.enabled_at, None);
         // Accepting the current text clears it.
-        d.enable_gif_provider(1, barking_core::gif::MIN_GIF_WARNING_VERSION)
+        d.enable_gif_provider(1, barking_core::media::MIN_MEDIA_WARNING_VERSION)
             .unwrap();
         let s = d.gif_settings().unwrap();
         assert!(s.enabled && !s.consent_outdated);
@@ -710,7 +719,7 @@ mod tests {
         let p = d.gif_provider();
         assert_eq!(p.id, 1);
         assert_eq!(p.name, "Klipy");
-        assert!(p.warning_version >= barking_core::gif::MIN_GIF_WARNING_VERSION);
+        assert!(p.warning_version >= barking_core::media::MIN_MEDIA_WARNING_VERSION);
         assert_eq!(p.privacy_url, "https://klipy.com/support/privacy-policy");
     }
 
@@ -763,7 +772,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
         assert!(crate::log_keys().contains(&"log.gif_consent".to_owned()));
-        d.enable_gif_provider(1, 1).unwrap();
+        d.enable_gif_provider(1, 2).unwrap();
         let log = d.transparency_log(50, None, false).unwrap();
         assert!(log.iter().any(|e| e.key == "log.gif_consent"));
     }
@@ -790,7 +799,7 @@ mod tests {
     fn ffi_gif_request_does_not_hold_the_core() {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
-        d.enable_gif_provider(1, 1).unwrap();
+        d.enable_gif_provider(1, 2).unwrap();
         d.configure_gifs(Some("KEY".into()));
         let t = CoreFreeTransport { device: d.clone() };
         let page = d.search_with(&t, "hi", 1, 0).unwrap();
@@ -850,7 +859,7 @@ mod tests {
             GifErrorKind::NotEnabled
         ));
         assert!(t.urls.lock().unwrap().is_empty());
-        d.enable_gif_provider(1, 1).unwrap();
+        d.enable_gif_provider(1, 2).unwrap();
         assert_eq!(d.preview_with(&t, PREVIEW, 0).unwrap(), b"MP4".to_vec());
         assert!(is_gif_error(
             d.preview_with(&t, "https://cdn.example.com/a.mp4", 0),
@@ -909,15 +918,15 @@ mod tests {
     /// name, one no longer listed by the flag alone; neither while off.
     #[test]
     fn ffi_gif_settings_name_the_origin_as_data() {
-        use barking_core::gif::{GifConsent, MIN_GIF_WARNING_VERSION};
         use barking_core::identity::DeviceId;
+        use barking_core::media::{MIN_MEDIA_WARNING_VERSION, MediaConsent};
         let devices = [my_device(1, "iPhone", true), my_device(2, "iPad", false)];
         let from = |id: u8| {
-            let mut s = GifSettings::default();
+            let mut s = MediaSettings::default();
             s.enabled.insert(
                 1,
-                GifConsent {
-                    warning_version: MIN_GIF_WARNING_VERSION,
+                MediaConsent {
+                    warning_version: MIN_MEDIA_WARNING_VERSION,
                     device: DeviceId([id; 16]),
                     at: 5,
                 },
@@ -998,7 +1007,7 @@ mod tests {
     fn ffi_gif_core_error_is_not_not_enabled() {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
-        d.enable_gif_provider(1, 1).unwrap();
+        d.enable_gif_provider(1, 2).unwrap();
         // The same database under a wrong key: every read fails.
         let wrong = Device::at(config(&dir, 2)).unwrap();
         wrong.configure_gifs(Some("KEY".into()));

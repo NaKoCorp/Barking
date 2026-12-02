@@ -458,9 +458,9 @@ pub(super) fn apply(
                     ttl_secs,
                 })) => (to, text, reply_to, ttl_secs, None),
                 // A GIF: an empty body, the reference in its own column.
-                Ok(Some(ExtContent::SyncGif {
+                Ok(Some(ExtContent::SyncMedia {
                     to,
-                    gif,
+                    media: gif,
                     reply_to,
                     ttl_secs,
                 })) => (to, String::new(), reply_to, ttl_secs, Some(gif)),
@@ -510,7 +510,7 @@ pub(super) fn apply(
                     )?;
                     return Ok(Ok(applied.map(|_| SyncKind::Reaction)));
                 }
-                Ok(Some(ExtContent::SyncGifSettings { settings, at })) => {
+                Ok(Some(ExtContent::SyncMediaSettings { settings, at })) => {
                     // A register, last writer wins: an older one is acked
                     // without effect.
                     let applied = super::gif::apply_settings(q, sender, settings, at, now)?;
@@ -631,7 +631,7 @@ pub(super) fn sent_to(body: &Body) -> Option<Fingerprint> {
             Ok(Some(
                 ExtContent::SyncReply { to, .. }
                 | ExtContent::SyncMessage { to, .. }
-                | ExtContent::SyncGif { to, .. }
+                | ExtContent::SyncMedia { to, .. }
                 | ExtContent::SyncReaction { to, .. },
             )) => Some(to),
             Ok(Some(ExtContent::SyncDelete { .. } | ExtContent::SyncSeen { .. })) => None,

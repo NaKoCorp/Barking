@@ -15,13 +15,13 @@ use super::{
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
 use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
-use crate::gif::{GIF_PREVIEW, GifRef};
 use crate::handshake::PrekeySecrets;
 use crate::handshake::pqxdh::{self, InitialMessage};
 use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
+use crate::media::MediaRef;
 use crate::packet::{ACK_GRACE_SECS, Kind, Packet, PacketId, ack};
 use crate::ratchet::{RatchetMessage, RatchetState};
 use crate::store::{Direction, MessageId, MessageInsert, MessageStatus, Queries, SessionRow};
@@ -806,7 +806,7 @@ fn accept(
 /// `gif` with an empty `text`) from a contact, once accepted: session
 /// written, message recorded, ack emitted. An ephemeral is not seen yet: it
 /// is erased `UNSEEN_CEILING_SECS` after `now` unless one of my devices
-/// shows it first. A GIF's outcome text is [`GIF_PREVIEW`], what its
+/// shows it first. A GIF's outcome text is [`MediaRef::preview`], what its
 /// notification shows.
 #[allow(clippy::too_many_arguments)]
 fn record_message(
@@ -818,7 +818,7 @@ fn record_message(
     text: String,
     reply_ref: Option<MessageRef>,
     ttl_secs: Option<u32>,
-    gif: Option<GifRef>,
+    gif: Option<MediaRef>,
     transport: &str,
     now: u64,
     rng: &mut impl CryptoRng,
@@ -832,7 +832,7 @@ fn record_message(
     // A message already received once (`inbound`, never purged) stays as
     // it is: a resend or a retry of it, even one I deleted since, is a
     // duplicate.
-    let is_gif = gif.is_some();
+    let preview = gif.as_ref().map(MediaRef::preview);
     let inserted = !q.inbound_has_message(message_id)?
         && q.insert_message_row(&MessageInsert {
             contact_fp: row.contact_fp,
@@ -891,7 +891,7 @@ fn record_message(
         ReceiveOutcome::Message {
             from: row.contact_fp,
             alias,
-            text: if is_gif { GIF_PREVIEW.to_owned() } else { text },
+            text: preview.map_or(text, str::to_owned),
             ack,
             ephemeral: ttl_secs.is_some(),
         },
@@ -991,8 +991,8 @@ fn accept_ext(
             );
         }
         (
-            ExtContent::Gif {
-                gif,
+            ExtContent::Media {
+                media: gif,
                 reply_to,
                 ttl_secs,
             },
@@ -1062,8 +1062,8 @@ fn accept_ext(
             | ExtContent::SyncSeen { .. }
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
-            | ExtContent::SyncGif { .. }
-            | ExtContent::SyncGifSettings { .. }
+            | ExtContent::SyncMedia { .. }
+            | ExtContent::SyncMediaSettings { .. }
             | ExtContent::SyncRescue { .. }
             | ExtContent::SyncBackup(_),
             true,
@@ -1078,8 +1078,8 @@ fn accept_ext(
             | ExtContent::SyncSeen { .. }
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
-            | ExtContent::SyncGif { .. }
-            | ExtContent::SyncGifSettings { .. }
+            | ExtContent::SyncMedia { .. }
+            | ExtContent::SyncMediaSettings { .. }
             | ExtContent::SyncRescue { .. }
             | ExtContent::SyncBackup(_),
             false,
