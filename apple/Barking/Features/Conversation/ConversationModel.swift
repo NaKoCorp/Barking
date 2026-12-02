@@ -568,6 +568,15 @@ final class ConversationModel {
 
     /// The core's rows become the bubbles, with the send in progress, if
     /// its row is not there yet. No core call: a send shows its row at once.
+    /// What a row's GIF bubble shows: the message's media, or for a media
+    /// from a source this client does not know, a stand-in at its size
+    /// with no provider (0), which the bubble shows as "GIF unavailable".
+    static func bubbleMedia(_ m: Message) -> MediaInfo? {
+        m.media ?? m.mediaUnavailable.map {
+            MediaInfo(kind: $0.kind, provider: 0, id: "", width: $0.width, height: $0.height)
+        }
+    }
+
     private func show(_ messages: [Message]) {
         loaded = true
         // A failed message with a later sent copy was retried the old way
@@ -586,7 +595,7 @@ final class ConversationModel {
                  at: Date(timeIntervalSince1970: TimeInterval($0.at)), delivery: $0.delivery,
                  quote: $0.replyTo, reactions: $0.reactions, needsUpdate: $0.needsUpdate,
                  myReactionState: $0.myReactionState, ttl: $0.ttlSecs, seenAt: $0.seenAt, expireAt: $0.expireAt,
-                 gif: $0.media)
+                 gif: Self.bubbleMedia($0))
         } + [shownAtSend].compactMap { $0 }
         // The row being answered left (deleted): nothing to answer any more.
         if let target = replyingTo, !items.contains(where: { $0.id == target.id }) { replyingTo = nil }

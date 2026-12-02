@@ -399,6 +399,21 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertEqual(m.days[0].rows.count, 1)
     }
 
+    /// Usage comes per day and provider: another provider's row on the
+    /// same day neither replaces Klipy's counts nor adds to them.
+    func testKlipyLineKeepsOnlyKlipysRows() async {
+        let d = FakeDevice()
+        d.logEntries = [entry(noon)]
+        d.gifUsageDays = [
+            usage(noonDay, searches: 2, shown: 1),
+            MediaUsageDayInfo(day: noonDay, provider: 9, searches: 5, shown: 7, sent: 0, previews: 3),
+        ]
+        let m = model(d)
+        await m.load()
+        XCTAssertEqual(m.days.count, 1)
+        XCTAssertEqual(m.days[0].klipy, "Klipy contacted 3 times · 2 searches, 0 previews, 1 GIF shown")
+    }
+
     func testKlipyLinePlurals() {
         let en = Locale(identifier: "en")
         let fr = Locale(identifier: "fr")

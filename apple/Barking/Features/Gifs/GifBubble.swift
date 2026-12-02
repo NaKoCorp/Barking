@@ -35,7 +35,8 @@ enum GifLoad: Equatable {
         guard case BarkingError.Media(let kind, let secs) = error else { return .failed }
         switch kind {
         case .notEnabled: return .off
-        case .notFound, .unsupported: return .gone
+        case .notFound: return .gone
+        case .unsupported: return .unavailable
         case .tooLarge, .malformed: return .cannotLoad
         case .rateLimited: return .rateLimited(until: now.addingTimeInterval(TimeInterval(max(secs, 1))))
         case .notConfigured: return .notConfigured

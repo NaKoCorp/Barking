@@ -69,6 +69,7 @@ final class GifBubbleStateTests: XCTestCase {
             GifLoad.after(BarkingError.Media(kind: kind, retryAfterSecs: secs), now: now)
         }
         XCTAssertEqual(after(.notFound), .gone)
+        XCTAssertEqual(after(.unsupported), .unavailable)
         // Too large or unreadable: a retry would get the same, and the GIF
         // is not gone either.
         XCTAssertEqual(after(.tooLarge), .cannotLoad)
@@ -493,6 +494,28 @@ final class GifBubbleStateTests: XCTestCase {
 
     /// A GIF row keeps its GIF; a failed GIF is not hidden by a later one
     /// (the old retry rule matched on the text, "GIF" for every GIF).
+    /// A media from a source this client does not know keeps the GIF
+    /// bubble at its reserved size, shown as "GIF unavailable", never loaded.
+    func testUnknownSourceMediaShowsTheUnavailableBubble() async {
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        d.messageList = ["b": [
+            Message(id: 1, outgoing: false, body: "GIF", at: 1, delivery: nil,
+                    mediaUnavailable: MediaUnavailableInfo(kind: 1, width: 320, height: 180)),
+        ]]
+        let m = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
+        await m.onAppear()
+        guard let shown = m.items.first?.gif else { return XCTFail("no bubble for the unknown source") }
+        XCTAssertEqual(shown.width, 320)
+        XCTAssertEqual(shown.height, 180)
+        let l = loads(d, constrained: false)
+        l.configure(enabled: true, autoLoad: true, provider: klipy)
+        l.appeared(1, gif: shown)
+        XCTAssertEqual(l.state(1), .unavailable)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(d.gifDataCalls, [])
+    }
+
     func testConversationRowsCarryTheGif() async {
         let d = FakeDevice()
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]

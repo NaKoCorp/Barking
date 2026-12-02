@@ -237,7 +237,12 @@ final class TransparencyModel {
         gifRow = on ? DataRow(id: "gifs", icon: "photo.on.rectangle", title: gifProviderName,
                               detail: String(localized: "Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with."))
             : nil
-        gifUsage = provider == nil ? [] : ((try? await core.gifUsage(days: 30)) ?? [])
+        // One row per day and provider: only this provider's rows make its line.
+        if let provider {
+            gifUsage = ((try? await core.gifUsage(days: 30)) ?? []).filter { $0.provider == provider.id }
+        } else {
+            gifUsage = []
+        }
     }
 
     /// "Klipy contacted 14 times · 9 searches, 0 previews, 5 GIFs shown":
