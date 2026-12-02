@@ -1,14 +1,14 @@
-//! HTTPS for the GIF providers: the transport trait, the reqwest
-//! implementation and the mapping of HTTP replies to [`GifError`].
+//! HTTPS for the media providers: the transport trait, the reqwest
+//! implementation and the mapping of HTTP replies to [`MediaError`].
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use url::Url;
 
-use super::{GifError, providers, url_allowed};
+use super::{MediaError, providers, url_allowed};
 
-/// `User-Agent` of every GIF request: the same for every install, no
+/// `User-Agent` of every media request: the same for every install, no
 /// version, no identifier.
 pub const USER_AGENT: &str = "Barking";
 /// Whole-request delay.
@@ -18,9 +18,9 @@ pub const DEFAULT_RETRY_AFTER_SECS: u32 = 60;
 /// Longest wait taken from a `Retry-After`.
 pub const MAX_RETRY_AFTER_SECS: u32 = 3600;
 
-/// Fetches a URL for a GIF provider. Used through generics
-/// (`t: &impl GifTransport`).
-pub trait GifTransport: Send + Sync {
+/// Fetches a URL for a media provider. Used through generics
+/// (`t: &impl MediaTransport`).
+pub trait MediaTransport: Send + Sync {
     /// `GET url`, body of at most `max_bytes` bytes. `Offline` only when
     /// nothing left the phone (no network to connect over); a failure once
     /// the request may have been sent is another error.
@@ -28,7 +28,7 @@ pub trait GifTransport: Send + Sync {
         &self,
         url: &Url,
         max_bytes: usize,
-    ) -> impl Future<Output = Result<Vec<u8>, GifError>> + Send;
+    ) -> impl Future<Output = Result<Vec<u8>, MediaError>> + Send;
 }
 
 /// What the transport keeps of an HTTP response.
@@ -49,19 +49,19 @@ pub struct HttpReply {
 /// `Unreachable`. These are the API host's meanings: on a media host,
 /// [`super::data`] reads `401`, `403` and `404` alike as `NotFound` (the
 /// file is gone or refused, the key is not in that request).
-pub fn map_reply(reply: HttpReply) -> Result<Vec<u8>, GifError> {
+pub fn map_reply(reply: HttpReply) -> Result<Vec<u8>, MediaError> {
     match reply.status {
         200 => Ok(reply.body),
-        404 => Err(GifError::NotFound),
-        429 => Err(GifError::RateLimited {
+        404 => Err(MediaError::NotFound),
+        429 => Err(MediaError::RateLimited {
             retry_after_secs: reply
                 .retry_after
                 .as_deref()
                 .map_or(DEFAULT_RETRY_AFTER_SECS, retry_after_secs),
         }),
-        401 | 403 => Err(GifError::NotConfigured),
-        201..=299 | 400..=499 => Err(GifError::Malformed),
-        _ => Err(GifError::Unreachable),
+        401 | 403 => Err(MediaError::NotConfigured),
+        201..=299 | 400..=499 => Err(MediaError::Malformed),
+        _ => Err(MediaError::Unreachable),
     }
 }
 
@@ -82,7 +82,20 @@ fn retry_after_secs(value: &str) -> u32 {
 /// Whether the transport may contact `url`: HTTPS on port 443 to a host of
 /// a known provider. Checked before any connection.
 pub(crate) fn transport_allows(url: &Url) -> bool {
-    providers().iter().any(|p| url_allowed(*p, url))
+    providers().iter().any(|p| url_allowed(*p, url)) || test_provider_host(url)
+}
+
+/// Hosts of the fake second provider of the tests (`mod.rs`).
+#[cfg(test)]
+fn test_provider_host(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && matches!(url.host(), Some(url::Host::Domain(h)) if h.ends_with(".fake.example"))
+}
+
+#[cfg(not(test))]
+fn test_provider_host(_: &Url) -> bool {
+    false
 }
 
 /// Body accumulator refusing more than `max` bytes.
@@ -99,9 +112,9 @@ impl CappedBody {
         }
     }
 
-    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), GifError> {
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), MediaError> {
         if chunk.len() > self.max - self.buf.len() {
-            return Err(GifError::TooLarge);
+            return Err(MediaError::TooLarge);
         }
         self.buf.extend_from_slice(chunk);
         Ok(())
@@ -124,7 +137,7 @@ pub struct HttpsTransport {
 impl HttpsTransport {
     /// # Errors
     /// `Unreachable` if the HTTP client cannot be built.
-    pub fn new() -> Result<Self, GifError> {
+    pub fn new() -> Result<Self, MediaError> {
         let client = reqwest::Client::builder()
             .tls_backend_preconfigured(tls_config()?)
             .http1_only()
@@ -135,21 +148,21 @@ impl HttpsTransport {
             .pool_max_idle_per_host(0)
             .timeout(TIMEOUT)
             .build()
-            .map_err(|_| GifError::Unreachable)?;
+            .map_err(|_| MediaError::Unreachable)?;
         Ok(Self { client })
     }
 }
 
 /// The TLS client of [`HttpsTransport`]: `ring`, webpki roots, HTTP/1.1
 /// by ALPN, and no session resumption (neither tickets nor session IDs).
-fn tls_config() -> Result<rustls::ClientConfig, GifError> {
+fn tls_config() -> Result<rustls::ClientConfig, MediaError> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|_| GifError::Unreachable)?
+        .map_err(|_| MediaError::Unreachable)?
         .with_root_certificates(roots)
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -157,19 +170,19 @@ fn tls_config() -> Result<rustls::ClientConfig, GifError> {
     Ok(tls)
 }
 
-impl GifTransport for HttpsTransport {
+impl MediaTransport for HttpsTransport {
     // Neither the URL (it holds the key) nor a reqwest error (its text
     // holds the URL) is ever logged or returned.
-    async fn get(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>, GifError> {
+    async fn get(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>, MediaError> {
         if !transport_allows(url) {
-            return Err(GifError::Malformed);
+            return Err(MediaError::Malformed);
         }
         let mut resp = self.client.get(url.clone()).send().await.map_err(|e| {
             // Past the connection, the request may have gone out.
             if e.is_connect() {
                 classify_error(&e)
             } else {
-                GifError::Unreachable
+                MediaError::Unreachable
             }
         })?;
         let status = resp.status().as_u16();
@@ -186,11 +199,11 @@ impl GifTransport for HttpsTransport {
             });
         }
         if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
-            return Err(GifError::TooLarge);
+            return Err(MediaError::TooLarge);
         }
         let mut body = CappedBody::new(max_bytes);
         // The request went out: a network lost now is not `Offline`.
-        while let Some(chunk) = resp.chunk().await.map_err(|_| GifError::Unreachable)? {
+        while let Some(chunk) = resp.chunk().await.map_err(|_| MediaError::Unreachable)? {
             body.push(&chunk)?;
         }
         map_reply(HttpReply {
@@ -203,7 +216,7 @@ impl GifTransport for HttpsTransport {
 
 /// Classifies a failed connection: no network at all is `Offline`, anything
 /// else (DNS, refused, TLS, timeout) `Unreachable`.
-pub(crate) fn classify_error(err: &(dyn std::error::Error + 'static)) -> GifError {
+pub(crate) fn classify_error(err: &(dyn std::error::Error + 'static)) -> MediaError {
     use std::io::ErrorKind;
     let mut cur = Some(err);
     while let Some(e) = cur {
@@ -213,11 +226,11 @@ pub(crate) fn classify_error(err: &(dyn std::error::Error + 'static)) -> GifErro
                 ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown
             )
         {
-            return GifError::Offline;
+            return MediaError::Offline;
         }
         cur = e.source();
     }
-    GifError::Unreachable
+    MediaError::Unreachable
 }
 
 #[cfg(test)]
@@ -269,20 +282,20 @@ pub(crate) mod fake {
         }
     }
 
-    impl GifTransport for FakeTransport {
-        async fn get(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>, GifError> {
+    impl MediaTransport for FakeTransport {
+        async fn get(&self, url: &Url, max_bytes: usize) -> Result<Vec<u8>, MediaError> {
             self.urls.lock().unwrap().push(url.clone());
             if !transport_allows(url) {
-                return Err(GifError::Malformed);
+                return Err(MediaError::Malformed);
             }
             let reply = self
                 .replies
                 .lock()
                 .unwrap()
                 .pop_front()
-                .ok_or(GifError::Unreachable)?;
+                .ok_or(MediaError::Unreachable)?;
             if reply.body.len() > max_bytes {
-                return Err(GifError::TooLarge);
+                return Err(MediaError::TooLarge);
             }
             map_reply(reply)
         }
@@ -293,7 +306,8 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::FakeTransport;
     use super::*;
-    use crate::gif::{MAX_GIF_BYTES, klipy};
+    use crate::media::{MAX_MEDIA_BYTES, klipy};
+    use barking_core::media::MediaKind;
 
     fn rate_limited(retry_after: Option<&str>) -> HttpReply {
         HttpReply {
@@ -313,19 +327,19 @@ mod tests {
             rate_limited(Some("99999999999999999999")),
             rate_limited(Some("3600")),
         ]);
-        let url = klipy().search_url("KEY", "hello", 1);
+        let url = klipy().search_url(MediaKind::Gif, "KEY", "hello", 1);
         let expect = |secs| {
-            Err(GifError::RateLimited {
+            Err(MediaError::RateLimited {
                 retry_after_secs: secs,
             })
         };
-        assert_eq!(t.get(&url, MAX_GIF_BYTES).await, expect(30));
-        assert_eq!(t.get(&url, MAX_GIF_BYTES).await, expect(60));
-        assert_eq!(t.get(&url, MAX_GIF_BYTES).await, expect(60));
+        assert_eq!(t.get(&url, MAX_MEDIA_BYTES).await, expect(30));
+        assert_eq!(t.get(&url, MAX_MEDIA_BYTES).await, expect(60));
+        assert_eq!(t.get(&url, MAX_MEDIA_BYTES).await, expect(60));
         // Clamped to an hour, however large, beyond any integer included.
-        assert_eq!(t.get(&url, MAX_GIF_BYTES).await, expect(3600));
-        assert_eq!(t.get(&url, MAX_GIF_BYTES).await, expect(3600));
-        assert_eq!(t.get(&url, MAX_GIF_BYTES).await, expect(3600));
+        assert_eq!(t.get(&url, MAX_MEDIA_BYTES).await, expect(3600));
+        assert_eq!(t.get(&url, MAX_MEDIA_BYTES).await, expect(3600));
+        assert_eq!(t.get(&url, MAX_MEDIA_BYTES).await, expect(3600));
         assert_eq!(t.calls(), 6);
         assert_eq!(t.urls()[0], url);
     }
@@ -334,17 +348,17 @@ mod tests {
     fn status_mapping() {
         assert_eq!(map_reply(HttpReply::ok("body")), Ok(b"body".to_vec()));
         for (status, err) in [
-            (404, GifError::NotFound),
-            (500, GifError::Unreachable),
-            (502, GifError::Unreachable),
-            (503, GifError::Unreachable),
-            (401, GifError::NotConfigured),
-            (403, GifError::NotConfigured),
-            (400, GifError::Malformed),
-            (410, GifError::Malformed),
-            (301, GifError::Unreachable),
-            (302, GifError::Unreachable),
-            (204, GifError::Malformed),
+            (404, MediaError::NotFound),
+            (500, MediaError::Unreachable),
+            (502, MediaError::Unreachable),
+            (503, MediaError::Unreachable),
+            (401, MediaError::NotConfigured),
+            (403, MediaError::NotConfigured),
+            (400, MediaError::Malformed),
+            (410, MediaError::Malformed),
+            (301, MediaError::Unreachable),
+            (302, MediaError::Unreachable),
+            (204, MediaError::Malformed),
         ] {
             assert_eq!(map_reply(HttpReply::status(status)), Err(err), "{status}");
         }
@@ -366,8 +380,8 @@ mod tests {
             let url = Url::parse(url).unwrap();
             // Refused before any connection: no network needed, instant.
             assert_eq!(
-                t.get(&url, MAX_GIF_BYTES).await,
-                Err(GifError::Malformed),
+                t.get(&url, MAX_MEDIA_BYTES).await,
+                Err(MediaError::Malformed),
                 "{url}"
             );
         }
@@ -376,16 +390,16 @@ mod tests {
     #[test]
     fn capped_body_refuses_more_than_max() {
         let chunk = vec![0u8; 1024 * 1024];
-        let mut body = CappedBody::new(MAX_GIF_BYTES);
+        let mut body = CappedBody::new(MAX_MEDIA_BYTES);
         for _ in 0..8 {
             body.push(&chunk).unwrap();
         }
         // 9 MiB in all: refused, and nothing beyond the cap is kept.
-        assert_eq!(body.push(&chunk), Err(GifError::TooLarge));
-        assert!(body.into_inner().len() <= MAX_GIF_BYTES);
-        let mut exact = CappedBody::new(MAX_GIF_BYTES);
-        exact.push(&vec![0u8; MAX_GIF_BYTES]).unwrap();
-        assert_eq!(exact.push(&[0]), Err(GifError::TooLarge));
+        assert_eq!(body.push(&chunk), Err(MediaError::TooLarge));
+        assert!(body.into_inner().len() <= MAX_MEDIA_BYTES);
+        let mut exact = CappedBody::new(MAX_MEDIA_BYTES);
+        exact.push(&vec![0u8; MAX_MEDIA_BYTES]).unwrap();
+        assert_eq!(exact.push(&[0]), Err(MediaError::TooLarge));
     }
 
     #[derive(Debug)]
@@ -409,13 +423,13 @@ mod tests {
         for kind in [ErrorKind::NetworkUnreachable, ErrorKind::NetworkDown] {
             assert_eq!(
                 classify_error(&Wrapped(Error::from(kind))),
-                GifError::Offline
+                MediaError::Offline
             );
         }
         for kind in [ErrorKind::ConnectionRefused, ErrorKind::TimedOut] {
             assert_eq!(
                 classify_error(&Wrapped(Error::from(kind))),
-                GifError::Unreachable
+                MediaError::Unreachable
             );
         }
     }
@@ -437,8 +451,11 @@ mod tests {
     #[tokio::test]
     async fn fake_transport_without_reply_is_unreachable() {
         let t = FakeTransport::default();
-        let url = klipy().trending_url("KEY", 1);
-        assert_eq!(t.get(&url, MAX_GIF_BYTES).await, Err(GifError::Unreachable));
+        let url = klipy().trending_url(MediaKind::Gif, "KEY", 1);
+        assert_eq!(
+            t.get(&url, MAX_MEDIA_BYTES).await,
+            Err(MediaError::Unreachable)
+        );
         assert_eq!(t.calls(), 1);
     }
 }

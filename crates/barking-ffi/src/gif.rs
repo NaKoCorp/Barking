@@ -14,9 +14,9 @@ use barking_core::MyDevice;
 use barking_core::core::MediaUse;
 use barking_core::identity::DeviceId;
 use barking_core::media::{MediaKind, MediaRef, MediaSettings, MediaSource};
-use barking_net::gif::{
-    self as net, ACTIVE_GIF_PROVIDER, GifError, GifGate, GifKeys, GifPage, GifTransport,
-    HttpsTransport, klipy,
+use barking_net::media::{
+    self as net, HttpsTransport, MediaError, MediaGate, MediaKeys, MediaPage, MediaSlot,
+    MediaTransport, active_provider, klipy,
 };
 
 use crate::device::{Device, now};
@@ -92,22 +92,26 @@ pub struct GifPageInfo {
     pub next: Option<u32>,
 }
 
-impl From<GifPage> for GifPageInfo {
-    fn from(p: GifPage) -> Self {
+impl From<MediaPage> for GifPageInfo {
+    fn from(p: MediaPage) -> Self {
+        // Unavailable slots are exposed with the media FFI.
         GifPageInfo {
             results: p
-                .results
+                .slots
                 .into_iter()
-                .map(|r| GifResultInfo {
-                    gif: GifInfo {
-                        provider: r.provider,
-                        id: r.id,
-                        width: r.width,
-                        height: r.height,
-                    },
-                    title: r.title,
-                    tags: r.tags,
-                    preview_mp4_url: r.preview_mp4.into(),
+                .filter_map(|slot| match slot {
+                    MediaSlot::Item(r) => Some(GifResultInfo {
+                        gif: GifInfo {
+                            provider: r.provider,
+                            id: r.id,
+                            width: r.width,
+                            height: r.height,
+                        },
+                        title: r.title,
+                        tags: r.tags,
+                        preview_mp4_url: r.preview_url.into(),
+                    }),
+                    MediaSlot::Unavailable { .. } => None,
                 })
                 .collect(),
             next: p.next,
@@ -231,12 +235,9 @@ fn settings_info(
     }
 }
 
-/// A use waiting to be counted: what, when (Unix seconds), and the
+/// A use waiting to be counted: which provider, what, when (Unix seconds), and the
 /// device's UTC offset then (seconds), which picks its local day.
-/// Temporary: the provider every use is counted under until the gate knows it.
-const TEMP_PROVIDER: u8 = 1;
-
-type Uncounted = (MediaUse, u64, i32);
+type Uncounted = (u8, MediaUse, u64, i32);
 
 /// Adds a waiting use, dropping the oldest beyond [`UNCOUNTED_MAX`].
 fn push_uncounted(buf: &mut Vec<Uncounted>, item: Uncounted) {
@@ -270,19 +271,19 @@ impl<'a> DeviceGate<'a> {
 
     /// The call's result for the app: a refusal caused by a core that could
     /// not answer becomes that core's error.
-    fn finish<T>(self, r: Result<T, GifError>) -> Result<T, BarkingError> {
+    fn finish<T>(self, r: Result<T, MediaError>) -> Result<T, BarkingError> {
         let error = self
             .error
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
         match (r, error) {
-            (Err(GifError::NotEnabled), Some(e)) => Err(e),
+            (Err(MediaError::NotEnabled), Some(e)) => Err(e),
             (r, _) => r.map_err(Into::into),
         }
     }
 }
 
-impl GifGate for DeviceGate<'_> {
+impl MediaGate for DeviceGate<'_> {
     /// A core that cannot answer (lock, storage) refuses; its error is kept
     /// for `finish`.
     fn allowed(&self, provider: u8) -> bool {
@@ -299,9 +300,9 @@ impl GifGate for DeviceGate<'_> {
     }
 
     /// Counts `use_` with the uses left waiting before (`flush_uncounted`).
-    fn record(&self, use_: MediaUse) {
+    fn record(&self, provider: u8, use_: MediaUse) {
         self.device
-            .flush_uncounted(Some((use_, now(), self.utc_offset_secs)));
+            .flush_uncounted(Some((provider, use_, now(), self.utc_offset_secs)));
     }
 }
 
@@ -322,9 +323,9 @@ impl Device {
         }
         let todo = std::mem::take(&mut *uncounted);
         let done = self.with_core_within(COUNT_WAIT, |core| {
-            for (u, at, offset) in &todo {
+            for (provider, u, at, offset) in &todo {
                 // Best effort: counters never fail a call.
-                let _ = core.record_media_use(TEMP_PROVIDER, *u, *at, *offset);
+                let _ = core.record_media_use(*provider, *u, *at, *offset);
             }
             Ok(())
         });
@@ -333,7 +334,7 @@ impl Device {
         }
     }
 
-    fn gif_keys(&self) -> GifKeys {
+    fn gif_keys(&self) -> MediaKeys {
         self.gif_keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -356,53 +357,53 @@ impl Device {
 
     pub(crate) fn search_with(
         &self,
-        t: &impl GifTransport,
+        t: &impl MediaTransport,
         query: &str,
         page: u32,
         utc_offset_secs: i32,
     ) -> Result<GifPageInfo, BarkingError> {
         let keys = self.gif_keys();
         let gate = DeviceGate::new(self, utc_offset_secs);
-        let r = crate::net::block_on(net::search(&gate, &keys, t, query, page))?;
+        let r = crate::net::block_on(net::search(&gate, &keys, t, MediaKind::Gif, query, page))?;
         Ok(gate.finish(r)?.into())
     }
 
     fn trending_with(
         &self,
-        t: &impl GifTransport,
+        t: &impl MediaTransport,
         page: u32,
         utc_offset_secs: i32,
     ) -> Result<GifPageInfo, BarkingError> {
         let keys = self.gif_keys();
         let gate = DeviceGate::new(self, utc_offset_secs);
-        let r = crate::net::block_on(net::trending(&gate, &keys, t, page))?;
+        let r = crate::net::block_on(net::trending(&gate, &keys, t, MediaKind::Gif, page))?;
         Ok(gate.finish(r)?.into())
     }
 
     pub(crate) fn preview_with(
         &self,
-        t: &impl GifTransport,
+        t: &impl MediaTransport,
         url: &str,
         utc_offset_secs: i32,
     ) -> Result<Vec<u8>, BarkingError> {
         let gate = DeviceGate::new(self, utc_offset_secs);
-        let r = crate::net::block_on(net::preview(&gate, t, url))?;
+        let r = crate::net::block_on(net::preview(&gate, t, MediaKind::Gif, url))?;
         gate.finish(r)
     }
 
     fn data_with(
         &self,
-        t: &impl GifTransport,
+        t: &impl MediaTransport,
         provider: u8,
         id: &str,
         utc_offset_secs: i32,
     ) -> Result<GifMediaInfo, BarkingError> {
         let keys = self.gif_keys();
         let gate = DeviceGate::new(self, utc_offset_secs);
-        let r = crate::net::block_on(net::data(&gate, &keys, t, provider, id))?;
+        let r = crate::net::block_on(net::data(&gate, &keys, t, MediaKind::Gif, provider, id))?;
         let media = gate.finish(r)?;
         Ok(GifMediaInfo {
-            mp4: media.mp4,
+            mp4: media.bytes,
             author: media.author,
             title: media.title,
             tags: media.tags,
@@ -417,15 +418,15 @@ impl Device {
     /// `NotConfigured`.
     pub fn configure_gifs(&self, klipy_key: Option<String>) {
         *self.gif_keys.lock().unwrap_or_else(PoisonError::into_inner) =
-            GifKeys { klipy: klipy_key };
+            MediaKeys { klipy: klipy_key };
     }
 
     /// The active provider: what the warning sheet names and links.
     pub fn gif_provider(&self) -> GifProviderInfo {
         let p = klipy();
-        debug_assert_eq!(p.id(), ACTIVE_GIF_PROVIDER);
+        debug_assert_eq!(p.id(), active_provider(MediaKind::Gif));
         GifProviderInfo {
-            id: ACTIVE_GIF_PROVIDER.as_u8(),
+            id: active_provider(MediaKind::Gif).as_u8(),
             name: p.name().to_owned(),
             warning_version: p.warning_version(),
             privacy_url: p.privacy_url().to_owned(),
@@ -436,7 +437,7 @@ impl Device {
     pub fn gif_settings(&self) -> Result<GifSettingsInfo, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
-                let provider = ACTIVE_GIF_PROVIDER.as_u8();
+                let provider = active_provider(MediaKind::Gif).as_u8();
                 let settings = core.media_settings()?;
                 let enabled = core.media_allowed(provider)?;
                 Ok(settings_info(
@@ -801,8 +802,8 @@ mod tests {
         device: Arc<Device>,
     }
 
-    impl GifTransport for CoreFreeTransport {
-        async fn get(&self, _url: &Url, _max: usize) -> Result<Vec<u8>, GifError> {
+    impl MediaTransport for CoreFreeTransport {
+        async fn get(&self, _url: &Url, _max: usize) -> Result<Vec<u8>, MediaError> {
             self.device
                 .gif_settings()
                 .expect("read during a GIF request");
@@ -833,12 +834,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
         d.with_core_sync(|_| {
-            DeviceGate::new(&d, 0).record(MediaUse::Search);
+            DeviceGate::new(&d, 0).record(1, MediaUse::Search);
             Ok(())
         })
         .unwrap();
         assert_eq!(d.gif_uncounted.lock().unwrap().len(), 1);
-        DeviceGate::new(&d, 0).record(MediaUse::Shown);
+        DeviceGate::new(&d, 0).record(1, MediaUse::Shown);
         assert!(d.gif_uncounted.lock().unwrap().is_empty());
         let day = d.gif_usage(1).unwrap()[0];
         assert_eq!((day.searches, day.shown), (1, 1));
@@ -850,8 +851,8 @@ mod tests {
         urls: std::sync::Mutex<Vec<String>>,
     }
 
-    impl GifTransport for Answer {
-        async fn get(&self, url: &Url, _max: usize) -> Result<Vec<u8>, GifError> {
+    impl MediaTransport for Answer {
+        async fn get(&self, url: &Url, _max: usize) -> Result<Vec<u8>, MediaError> {
             self.urls.lock().unwrap().push(url.to_string());
             Ok(self.body.clone())
         }
@@ -973,8 +974,8 @@ mod tests {
         let d = device(&dir, 1, "Alice");
         let pst = -8 * 3600;
         let evening = 1_795_834_800;
-        d.flush_uncounted(Some((MediaUse::Search, evening, pst)));
-        d.flush_uncounted(Some((MediaUse::Shown, evening, 0)));
+        d.flush_uncounted(Some((1, MediaUse::Search, evening, pst)));
+        d.flush_uncounted(Some((1, MediaUse::Shown, evening, 0)));
         let days = d.gif_usage(7).unwrap();
         let local = barking_core::core::local_day(evening, pst);
         assert_eq!(local + 1, barking_core::core::local_day(evening, 0));
@@ -992,7 +993,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = device(&dir, 1, "Alice");
         d.with_core_sync(|_| {
-            DeviceGate::new(&d, 0).record(MediaUse::Search);
+            DeviceGate::new(&d, 0).record(1, MediaUse::Search);
             Ok(())
         })
         .unwrap();
@@ -1005,15 +1006,15 @@ mod tests {
     #[test]
     fn ffi_gif_uncounted_buffer_is_capped() {
         let mut buf = Vec::new();
-        push_uncounted(&mut buf, (MediaUse::Sent, 0, 0));
+        push_uncounted(&mut buf, (1, MediaUse::Sent, 0, 0));
         for at in 1..=UNCOUNTED_MAX as u64 {
-            push_uncounted(&mut buf, (MediaUse::Search, at, 0));
+            push_uncounted(&mut buf, (1, MediaUse::Search, at, 0));
         }
         assert_eq!(buf.len(), UNCOUNTED_MAX);
-        assert_eq!(buf[0], (MediaUse::Search, 1, 0));
+        assert_eq!(buf[0], (1, MediaUse::Search, 1, 0));
         assert_eq!(
             buf[UNCOUNTED_MAX - 1],
-            (MediaUse::Search, UNCOUNTED_MAX as u64, 0)
+            (1, MediaUse::Search, UNCOUNTED_MAX as u64, 0)
         );
         assert_eq!(UNCOUNTED_MAX, 256);
     }

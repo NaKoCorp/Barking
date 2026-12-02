@@ -2,7 +2,7 @@
 //! interface (spec §11.1): it holds no message content.
 
 use barking_core::CoreError;
-use barking_net::gif::GifError;
+use barking_net::media::MediaError;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum BarkingError {
@@ -110,19 +110,21 @@ pub enum GifErrorKind {
     Malformed,
 }
 
-impl From<GifError> for BarkingError {
-    fn from(e: GifError) -> Self {
+impl From<MediaError> for BarkingError {
+    fn from(e: MediaError) -> Self {
         let (kind, retry_after_secs) = match e {
-            GifError::NotEnabled => (GifErrorKind::NotEnabled, 0),
-            GifError::NotConfigured => (GifErrorKind::NotConfigured, 0),
-            GifError::Offline => (GifErrorKind::Offline, 0),
-            GifError::Unreachable => (GifErrorKind::Unreachable, 0),
-            GifError::RateLimited { retry_after_secs } => {
+            MediaError::NotEnabled => (GifErrorKind::NotEnabled, 0),
+            MediaError::NotConfigured => (GifErrorKind::NotConfigured, 0),
+            MediaError::Offline => (GifErrorKind::Offline, 0),
+            MediaError::Unreachable => (GifErrorKind::Unreachable, 0),
+            MediaError::RateLimited { retry_after_secs } => {
                 (GifErrorKind::RateLimited, retry_after_secs)
             }
-            GifError::NotFound => (GifErrorKind::NotFound, 0),
-            GifError::TooLarge => (GifErrorKind::TooLarge, 0),
-            GifError::Malformed => (GifErrorKind::Malformed, 0),
+            // `Unsupported` cannot happen yet (the FFI only asks for GIFs);
+            // it gets its own kind with the media FFI.
+            MediaError::NotFound | MediaError::Unsupported => (GifErrorKind::NotFound, 0),
+            MediaError::TooLarge => (GifErrorKind::TooLarge, 0),
+            MediaError::Malformed => (GifErrorKind::Malformed, 0),
         };
         BarkingError::Gif {
             kind,
@@ -227,7 +229,7 @@ mod tests {
     #[test]
     fn gif_errors_keep_their_kind_and_wait() {
         assert!(matches!(
-            BarkingError::from(GifError::RateLimited {
+            BarkingError::from(MediaError::RateLimited {
                 retry_after_secs: 42
             }),
             BarkingError::Gif {
@@ -236,7 +238,7 @@ mod tests {
             }
         ));
         assert!(matches!(
-            BarkingError::from(GifError::NotFound),
+            BarkingError::from(MediaError::NotFound),
             BarkingError::Gif {
                 kind: GifErrorKind::NotFound,
                 retry_after_secs: 0

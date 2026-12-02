@@ -10,17 +10,18 @@
 //!   picker preview;
 //! - tags: `tags[]` (strings), empty in every live response seen on
 //!   2026-12-02, cleaned by [`clean_tags`];
-//! - author: none documented, so `GifItem::author` stays `None` until a
+//! - author: none documented, so `MediaItem::author` stays `None` until a
 //!   live response shows one.
 
 use std::collections::BTreeMap;
 
-use barking_core::media::{MAX_MEDIA_ID_LEN, MediaProviderId};
+use barking_core::media::{MAX_MEDIA_ID_LEN, MediaKind, MediaProviderId};
 use serde::Deserialize;
 use url::Url;
 
 use super::{
-    GifError, GifItem, GifPage, GifProvider, GifResult, MAX_TAG_LEN, MAX_TAGS, url_allowed,
+    MAX_TAG_LEN, MAX_TAGS, MediaError, MediaFormat, MediaItem, MediaPage, MediaProvider,
+    MediaResult, MediaSlot, url_allowed,
 };
 
 /// API root; the key is the next path segment.
@@ -50,7 +51,7 @@ static KLIPY: Klipy = Klipy;
 
 /// The Klipy provider.
 #[must_use]
-pub fn klipy() -> &'static dyn GifProvider {
+pub fn klipy() -> &'static dyn MediaProvider {
     &KLIPY
 }
 
@@ -128,14 +129,14 @@ impl Klipy {
 
     /// Entries of a response; `Malformed` for anything but a successful
     /// envelope with an entry list.
-    fn envelope(body: &[u8]) -> Result<Data, GifError> {
-        let env: Envelope = serde_json::from_slice(body).map_err(|_| GifError::Malformed)?;
+    fn envelope(body: &[u8]) -> Result<Data, MediaError> {
+        let env: Envelope = serde_json::from_slice(body).map_err(|_| MediaError::Malformed)?;
         if env.result == Some(false) {
-            return Err(GifError::Malformed);
+            return Err(MediaError::Malformed);
         }
-        let data = env.data.ok_or(GifError::Malformed)?;
+        let data = env.data.ok_or(MediaError::Malformed)?;
         if data.data.is_none() {
-            return Err(GifError::Malformed);
+            return Err(MediaError::Malformed);
         }
         Ok(data)
     }
@@ -143,11 +144,13 @@ impl Klipy {
     /// `Ok(None)` for an entry the client does not use (not a GIF, no MP4,
     /// bad identifier or size); `Malformed` for a media URL outside the
     /// provider's hosts, which is never skipped silently.
-    fn entry(&self, value: serde_json::Value) -> Result<Option<Parsed>, GifError> {
+    fn entry(&self, value: serde_json::Value) -> Result<Option<Parsed>, MediaError> {
         let Ok(entry) = serde_json::from_value::<Entry>(value) else {
             return Ok(None);
         };
-        if entry.kind.as_deref().is_some_and(|k| k != "gif") || !self.validate_id(&entry.slug) {
+        if entry.kind.as_deref().is_some_and(|k| k != "gif")
+            || !self.validate_id(MediaKind::Gif, &entry.slug)
+        {
             return Ok(None);
         }
         let (Some(main), Some(preview)) = (
@@ -181,12 +184,12 @@ impl Klipy {
         serde_json::from_value(mp4.clone()).ok()
     }
 
-    fn media_url(&self, raw: &str) -> Result<Url, GifError> {
-        let url = Url::parse(raw).map_err(|_| GifError::Malformed)?;
+    fn media_url(&self, raw: &str) -> Result<Url, MediaError> {
+        let url = Url::parse(raw).map_err(|_| MediaError::Malformed)?;
         if url_allowed(self, &url) {
             Ok(url)
         } else {
-            Err(GifError::Malformed)
+            Err(MediaError::Malformed)
         }
     }
 }
@@ -221,7 +224,7 @@ fn dimension(value: u64) -> Option<u16> {
     u16::try_from(value).ok().filter(|v| *v > 0)
 }
 
-impl GifProvider for Klipy {
+impl MediaProvider for Klipy {
     fn id(&self) -> MediaProviderId {
         MediaProviderId::Klipy
     }
@@ -248,8 +251,9 @@ impl GifProvider for Klipy {
 
     /// A Klipy slug: `[A-Za-z0-9-]{1,64}` (live slugs end in a mixed-case
     /// suffix, such as `in-trouble-2--kaF3xgkjS`).
-    fn validate_id(&self, id: &str) -> bool {
-        (1..=MAX_MEDIA_ID_LEN).contains(&id.len())
+    fn validate_id(&self, kind: MediaKind, id: &str) -> bool {
+        kind == MediaKind::Gif
+            && (1..=MAX_MEDIA_ID_LEN).contains(&id.len())
             && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
 
@@ -264,55 +268,70 @@ impl GifProvider for Klipy {
                     .is_some_and(|suffix| !suffix.is_empty()))
     }
 
-    fn search_url(&self, key: &str, query: &str, page: u32) -> Url {
+    fn kinds(&self) -> &'static [MediaKind] {
+        // Provisional: GIFs only until the other kinds are read (spec §5.2).
+        &[MediaKind::Gif]
+    }
+
+    fn search_url(&self, _kind: MediaKind, key: &str, query: &str, page: u32) -> Url {
         Self::list_url(key, "search", Some(query), page)
     }
 
-    fn trending_url(&self, key: &str, page: u32) -> Url {
+    fn trending_url(&self, _kind: MediaKind, key: &str, page: u32) -> Url {
         Self::list_url(key, "trending", None, page)
     }
 
-    fn resolve_url(&self, key: &str, id: &str) -> Url {
+    fn resolve_url(&self, _kind: MediaKind, key: &str, id: &str) -> Url {
         let mut url = Self::api_url(key, "items");
         url.query_pairs_mut().append_pair("slugs", id);
         url
     }
 
-    fn parse_page(&self, body: &[u8]) -> Result<GifPage, GifError> {
+    fn parse_page(&self, kind: MediaKind, body: &[u8]) -> Result<MediaPage, MediaError> {
+        if kind != MediaKind::Gif {
+            return Err(MediaError::Unsupported);
+        }
         let data = Self::envelope(body)?;
-        let mut results = Vec::new();
+        let mut slots = Vec::new();
         for value in data.data.unwrap_or_default() {
             if let Some(p) = self.entry(value)? {
-                results.push(GifResult {
+                slots.push(MediaSlot::Item(MediaResult {
                     provider: MediaProviderId::Klipy.as_u8(),
+                    kind,
                     id: p.id,
                     width: p.width,
                     height: p.height,
                     title: p.title,
                     tags: p.tags,
-                    preview_mp4: p.preview,
-                });
+                    format: MediaFormat::Mp4,
+                    preview_url: p.preview,
+                    preview_format: MediaFormat::Mp4,
+                }));
             }
         }
         let next = match (data.has_next, data.current_page) {
             (Some(true), Some(page)) => page.checked_add(1),
             _ => None,
         };
-        Ok(GifPage { results, next })
+        Ok(MediaPage { slots, next })
     }
 
-    fn parse_item(&self, body: &[u8]) -> Result<GifItem, GifError> {
+    fn parse_item(&self, kind: MediaKind, body: &[u8]) -> Result<MediaItem, MediaError> {
+        if kind != MediaKind::Gif {
+            return Err(MediaError::Unsupported);
+        }
         let data = Self::envelope(body)?;
         let first = data
             .data
             .unwrap_or_default()
             .into_iter()
             .next()
-            .ok_or(GifError::NotFound)?;
-        let p = self.entry(first)?.ok_or(GifError::Malformed)?;
-        Ok(GifItem {
+            .ok_or(MediaError::NotFound)?;
+        let p = self.entry(first)?.ok_or(MediaError::Malformed)?;
+        Ok(MediaItem {
             id: p.id,
-            mp4: p.mp4,
+            url: p.mp4,
+            format: MediaFormat::Mp4,
             width: p.width,
             height: p.height,
             title: p.title,
@@ -327,12 +346,20 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::gif::{GifTransport, HttpsTransport, MAX_GIF_BYTES, url_allowed};
+    use crate::media::{HttpsTransport, MAX_MEDIA_BYTES, MediaTransport, url_allowed};
 
     const SEARCH: &[u8] = include_bytes!("../../tests/fixtures/klipy/search.json");
     const TRENDING: &[u8] = include_bytes!("../../tests/fixtures/klipy/trending.json");
     const ITEMS: &[u8] = include_bytes!("../../tests/fixtures/klipy/items.json");
     const ITEMS_EMPTY: &[u8] = include_bytes!("../../tests/fixtures/klipy/items_empty.json");
+
+    /// The result in slot `i`, which must be usable.
+    fn item(page: &MediaPage, i: usize) -> &MediaResult {
+        match &page.slots[i] {
+            MediaSlot::Item(r) => r,
+            MediaSlot::Unavailable { .. } => panic!("slot {i} is unavailable"),
+        }
+    }
 
     fn keys(u: &Url) -> BTreeSet<String> {
         u.query_pairs().map(|(k, _)| k.into_owned()).collect()
@@ -353,7 +380,7 @@ mod tests {
 
     #[test]
     fn klipy_search_url_has_only_allowed_params() {
-        let u = klipy().search_url("KEY", "happy dance", 2);
+        let u = klipy().search_url(MediaKind::Gif, "KEY", "happy dance", 2);
         assert_eq!(u.scheme(), "https");
         assert_eq!(u.host_str(), Some("api.klipy.com"));
         assert_eq!(u.port(), None);
@@ -373,7 +400,7 @@ mod tests {
 
     #[test]
     fn klipy_trending_url_has_only_allowed_params() {
-        let u = klipy().trending_url("KEY", 1);
+        let u = klipy().trending_url(MediaKind::Gif, "KEY", 1);
         assert_eq!(u.host_str(), Some("api.klipy.com"));
         assert_eq!(u.path(), "/api/v1/KEY/gifs/trending");
         let expected: BTreeSet<String> = ["content_filter", "format_filter", "page", "per_page"]
@@ -385,7 +412,7 @@ mod tests {
 
     #[test]
     fn klipy_resolve_url_sends_only_slugs() {
-        let u = klipy().resolve_url("KEY", "hello-hi-662");
+        let u = klipy().resolve_url(MediaKind::Gif, "KEY", "hello-hi-662");
         assert_eq!(u.host_str(), Some("api.klipy.com"));
         assert_eq!(u.path(), "/api/v1/KEY/gifs/items");
         assert_eq!(keys(&u), BTreeSet::from(["slugs".to_string()]));
@@ -394,13 +421,13 @@ mod tests {
 
     #[test]
     fn klipy_page_zero_is_page_one() {
-        let u = klipy().trending_url("KEY", 0);
+        let u = klipy().trending_url(MediaKind::Gif, "KEY", 0);
         assert_eq!(pair(&u, "page").as_deref(), Some("1"));
     }
 
     #[test]
     fn klipy_key_stays_one_path_segment() {
-        let u = klipy().search_url("a/b?c#d", "x", 1);
+        let u = klipy().search_url(MediaKind::Gif, "a/b?c#d", "x", 1);
         assert_eq!(u.path_segments().unwrap().count(), 5);
         assert!(u.path().ends_with("/gifs/search"));
         assert_eq!(u.fragment(), None);
@@ -410,14 +437,14 @@ mod tests {
     #[test]
     fn klipy_validate_id() {
         let p = klipy();
-        assert!(p.validate_id("hello-hi-662"));
+        assert!(p.validate_id(MediaKind::Gif, "hello-hi-662"));
         assert!(
-            p.validate_id("in-trouble-2--kaF3xgkjS"),
+            p.validate_id(MediaKind::Gif, "in-trouble-2--kaF3xgkjS"),
             "live slugs are mixed case"
         );
-        assert!(p.validate_id(&"a".repeat(64)));
+        assert!(p.validate_id(MediaKind::Gif, &"a".repeat(64)));
         for bad in ["", "a b", "a/b", "a_b", "é", &"a".repeat(65)] {
-            assert!(!p.validate_id(bad), "{bad:?}");
+            assert!(!p.validate_id(MediaKind::Gif, bad), "{bad:?}");
         }
     }
 
@@ -444,52 +471,56 @@ mod tests {
 
     #[test]
     fn klipy_parses_search_fixture() {
-        let page = klipy().parse_page(SEARCH).unwrap();
+        let page = klipy().parse_page(MediaKind::Gif, SEARCH).unwrap();
         assert_eq!(page.next, Some(2));
-        assert_eq!(page.results.len(), 2);
-        for r in &page.results {
+        assert_eq!(page.slots.len(), 2);
+        for i in 0..page.slots.len() {
+            let r = item(&page, i);
             assert_eq!(r.provider, MediaProviderId::Klipy.as_u8());
-            assert!(klipy().validate_id(&r.id));
+            assert!(klipy().validate_id(MediaKind::Gif, &r.id));
             assert!(r.width > 0 && r.height > 0);
-            assert!(url_allowed(klipy(), &r.preview_mp4));
+            assert!(url_allowed(klipy(), &r.preview_url));
         }
-        let first = &page.results[0];
+        let first = &item(&page, 0);
         assert_eq!(first.id, "hello-hi-662");
         assert_eq!(first.title, "Hello");
         // Size of the rendition `parse_item` resolves to (md), preview from sm.
         assert_eq!((first.width, first.height), (498, 498));
-        assert!(first.preview_mp4.path().ends_with("/3c2Tqd1S.mp4"));
-        assert_eq!(page.results[1].id, "happy-dance-cat-1k8");
-        assert_eq!((page.results[1].width, page.results[1].height), (480, 270));
+        assert!(first.preview_url.path().ends_with("/3c2Tqd1S.mp4"));
+        assert_eq!(item(&page, 1).id, "happy-dance-cat-1k8");
+        assert_eq!((item(&page, 1).width, item(&page, 1).height), (480, 270));
     }
 
     #[test]
     fn klipy_parses_trending_fixture() {
-        let page = klipy().parse_page(TRENDING).unwrap();
-        assert_eq!(page.results.len(), 2);
-        assert_eq!(page.results[0].id, "happy-dance-cat-1k8");
+        let page = klipy().parse_page(MediaKind::Gif, TRENDING).unwrap();
+        assert_eq!(page.slots.len(), 2);
+        assert_eq!(item(&page, 0).id, "happy-dance-cat-1k8");
         assert_eq!(page.next, Some(2));
     }
 
     #[test]
     fn klipy_last_page_has_no_next() {
         let body = replace(SEARCH, "\"has_next\": true", "\"has_next\": false");
-        assert_eq!(klipy().parse_page(&body).unwrap().next, None);
+        assert_eq!(
+            klipy().parse_page(MediaKind::Gif, &body).unwrap().next,
+            None
+        );
     }
 
     #[test]
     fn klipy_empty_page_is_empty() {
         let body = br#"{"result":true,"data":{"data":[],"current_page":1,"per_page":24,"has_next":false}}"#;
-        let page = klipy().parse_page(body).unwrap();
-        assert!(page.results.is_empty());
+        let page = klipy().parse_page(MediaKind::Gif, body).unwrap();
+        assert!(page.slots.is_empty());
         assert_eq!(page.next, None);
     }
 
     #[test]
     fn klipy_parses_item_fixture() {
-        let item = klipy().parse_item(ITEMS).unwrap();
-        assert!(url_allowed(klipy(), &item.mp4));
-        assert!(item.mp4.path().ends_with("/V6da8Awi.mp4"));
+        let item = klipy().parse_item(MediaKind::Gif, ITEMS).unwrap();
+        assert!(url_allowed(klipy(), &item.url));
+        assert!(item.url.path().ends_with("/V6da8Awi.mp4"));
         assert_eq!((item.width, item.height), (498, 498));
         assert_eq!(item.title, "Hello");
         // The documented response has no author field.
@@ -508,18 +539,30 @@ mod tests {
             ),
             1,
         );
-        let page = klipy().parse_page(body.as_bytes()).unwrap();
+        let page = klipy().parse_page(MediaKind::Gif, body.as_bytes()).unwrap();
         assert_eq!(
-            page.results[0].tags,
+            item(&page, 0).tags,
             ["hello", "wave", "t1", "t2", "t3", "t4", "t5", "t6"]
         );
-        assert_eq!(page.results[0].tags.len(), MAX_TAGS);
-        assert!(page.results[1].tags.is_empty());
+        assert_eq!(item(&page, 0).tags.len(), MAX_TAGS);
+        assert!(item(&page, 1).tags.is_empty());
         let item = String::from_utf8(ITEMS.to_vec())
             .unwrap()
             .replace("\"tags\": []", r#""tags": ["hi"]"#);
-        assert_eq!(klipy().parse_item(item.as_bytes()).unwrap().tags, ["hi"]);
-        assert!(klipy().parse_item(ITEMS).unwrap().tags.is_empty());
+        assert_eq!(
+            klipy()
+                .parse_item(MediaKind::Gif, item.as_bytes())
+                .unwrap()
+                .tags,
+            ["hi"]
+        );
+        assert!(
+            klipy()
+                .parse_item(MediaKind::Gif, ITEMS)
+                .unwrap()
+                .tags
+                .is_empty()
+        );
     }
 
     /// The items endpoint answers a search slug (`name--suffix`) with the
@@ -537,17 +580,20 @@ mod tests {
 
     #[test]
     fn klipy_item_and_result_sizes_agree() {
-        let page = klipy().parse_page(SEARCH).unwrap();
-        let item = klipy().parse_item(ITEMS).unwrap();
+        let page = klipy().parse_page(MediaKind::Gif, SEARCH).unwrap();
+        let resolved = klipy().parse_item(MediaKind::Gif, ITEMS).unwrap();
         assert_eq!(
-            (page.results[0].width, page.results[0].height),
-            (item.width, item.height)
+            (item(&page, 0).width, item(&page, 0).height),
+            (resolved.width, resolved.height)
         );
     }
 
     #[test]
     fn klipy_empty_item_is_not_found() {
-        assert_eq!(klipy().parse_item(ITEMS_EMPTY), Err(GifError::NotFound));
+        assert_eq!(
+            klipy().parse_item(MediaKind::Gif, ITEMS_EMPTY),
+            Err(MediaError::NotFound)
+        );
     }
 
     #[test]
@@ -564,13 +610,13 @@ mod tests {
             br#"{"result":true,"data":{}}"#,
         ] {
             assert_eq!(
-                klipy().parse_page(body),
-                Err(GifError::Malformed),
+                klipy().parse_page(MediaKind::Gif, body),
+                Err(MediaError::Malformed),
                 "{body:?}"
             );
             assert_eq!(
-                klipy().parse_item(body),
-                Err(GifError::Malformed),
+                klipy().parse_item(MediaKind::Gif, body),
+                Err(MediaError::Malformed),
                 "{body:?}"
             );
         }
@@ -595,11 +641,15 @@ mod tests {
             ),
         ] {
             let items = replace(ITEMS, from, to);
-            assert_eq!(klipy().parse_item(&items), Err(GifError::Malformed), "{to}");
+            assert_eq!(
+                klipy().parse_item(MediaKind::Gif, &items),
+                Err(MediaError::Malformed),
+                "{to}"
+            );
             let search = replace(SEARCH, from, to);
             assert_eq!(
-                klipy().parse_page(&search),
-                Err(GifError::Malformed),
+                klipy().parse_page(MediaKind::Gif, &search),
+                Err(MediaError::Malformed),
                 "{to}"
             );
         }
@@ -612,8 +662,8 @@ mod tests {
             "https://static.klipy.com/",
             "https://static2.klipy.com/",
         );
-        let item = klipy().parse_item(&items).unwrap();
-        assert_eq!(item.mp4.host_str(), Some("static2.klipy.com"));
+        let item = klipy().parse_item(MediaKind::Gif, &items).unwrap();
+        assert_eq!(item.url.host_str(), Some("static2.klipy.com"));
     }
 
     #[test]
@@ -625,18 +675,28 @@ mod tests {
             ("\"width\": 498", "\"width\": -1"),
         ] {
             let items = replace(ITEMS, from, to);
-            assert_eq!(klipy().parse_item(&items), Err(GifError::Malformed), "{to}");
+            assert_eq!(
+                klipy().parse_item(MediaKind::Gif, &items),
+                Err(MediaError::Malformed),
+                "{to}"
+            );
         }
     }
 
     #[test]
     fn klipy_bad_page_entries_are_skipped() {
         let bad_slug = replace(SEARCH, "\"hello-hi-662\"", "\"Hello Hi\"");
-        let page = klipy().parse_page(&bad_slug).unwrap();
-        assert_eq!(page.results.len(), 1);
-        assert_eq!(page.results[0].id, "happy-dance-cat-1k8");
+        let page = klipy().parse_page(MediaKind::Gif, &bad_slug).unwrap();
+        assert_eq!(page.slots.len(), 1);
+        assert_eq!(item(&page, 0).id, "happy-dance-cat-1k8");
         let not_gif = replace(SEARCH, "\"type\": \"gif\"", "\"type\": \"ad\"");
-        assert!(klipy().parse_page(&not_gif).unwrap().results.is_empty());
+        assert!(
+            klipy()
+                .parse_page(MediaKind::Gif, &not_gif)
+                .unwrap()
+                .slots
+                .is_empty()
+        );
     }
 
     /// Calls Klipy for real with the key in `BARKING_KLIPY_KEY`:
@@ -655,35 +715,41 @@ mod tests {
         let t = HttpsTransport::new().expect("client");
         let p = klipy();
         let body = t
-            .get(&p.search_url(&key, "hello", 1), MAX_GIF_BYTES)
+            .get(
+                &p.search_url(MediaKind::Gif, &key, "hello", 1),
+                MAX_MEDIA_BYTES,
+            )
             .await
             .map_err(|e| format!("search: {e:?}"))
             .unwrap();
         let page = p
-            .parse_page(&body)
+            .parse_page(MediaKind::Gif, &body)
             .map_err(|e| format!("search parse: {e:?}"))
             .unwrap();
-        assert!(!page.results.is_empty(), "search returned no result");
-        let first = &page.results[0];
+        assert!(!page.slots.is_empty(), "search returned no result");
+        let first = &item(&page, 0);
         let body = t
-            .get(&p.resolve_url(&key, &first.id), MAX_GIF_BYTES)
+            .get(
+                &p.resolve_url(MediaKind::Gif, &key, &first.id),
+                MAX_MEDIA_BYTES,
+            )
             .await
             .map_err(|e| format!("items: {e:?}"))
             .unwrap();
         let item = p
-            .parse_item(&body)
+            .parse_item(MediaKind::Gif, &body)
             .map_err(|e| format!("items parse: {e:?}"))
             .unwrap();
         assert_eq!((item.width, item.height), (first.width, first.height));
         let mp4 = t
-            .get(&item.mp4, MAX_GIF_BYTES)
+            .get(&item.url, MAX_MEDIA_BYTES)
             .await
             .map_err(|e| format!("mp4: {e:?}"))
             .unwrap();
         assert!(!mp4.is_empty());
         eprintln!(
             "klipy live: {} results, item author present: {}, mp4 {} bytes",
-            page.results.len(),
+            page.slots.len(),
             item.author.is_some(),
             mp4.len()
         );

@@ -11,7 +11,7 @@ use barking_core::core::{InviteOutcome, MediaUse};
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
 use barking_net::geo::IpDb;
-use barking_net::gif::{GifKeys, HttpsTransport};
+use barking_net::media::{HttpsTransport, MediaKeys};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::delivery::{Delivery, DeliveryState, delivery_of, state_of};
@@ -155,13 +155,13 @@ pub struct Device {
     /// them (`net::RequestStamp`).
     pub(crate) requests_seen: Mutex<Option<Vec<crate::net::RequestStamp>>>,
     /// The app's GIF provider keys (`configure_gifs`), in memory only.
-    pub(crate) gif_keys: Mutex<GifKeys>,
+    pub(crate) gif_keys: Mutex<MediaKeys>,
     /// The HTTPS client of the GIF calls, built at the first one.
     pub(crate) gif_transport: Mutex<Option<Arc<HttpsTransport>>>,
     /// GIF uses not counted yet: the database was busy (a sync) when the
     /// call ended. Counted with the next use (`gif::DeviceGate`): what,
     /// when, and the UTC offset given with the call.
-    pub(crate) gif_uncounted: Mutex<Vec<(MediaUse, u64, i32)>>,
+    pub(crate) gif_uncounted: Mutex<Vec<(u8, MediaUse, u64, i32)>>,
     /// The protection key of the root seed (`unlock_root`), in memory only,
     /// while the app is in the foreground: each opening of the core unlocks
     /// the root with it. Never set in the notification extension.
