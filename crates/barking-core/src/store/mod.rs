@@ -268,9 +268,9 @@ pub struct MessageRow {
     pub seen_at: Option<u64>,
     /// When this ephemeral message is erased from this device.
     pub expire_at: Option<u64>,
-    /// The GIF this message is (its `body` is then empty); `None` for a
+    /// The media this message is (its `body` is then empty); `None` for a
     /// text.
-    pub gif: Option<MediaRef>,
+    pub media: Option<MediaRef>,
 }
 
 /// A message row to insert (`Queries::insert_message_row`). Its body is
@@ -290,7 +290,7 @@ pub struct MessageInsert {
     pub ttl_secs: Option<u32>,
     pub seen_at: Option<u64>,
     pub expire_at: Option<u64>,
-    pub gif: Option<MediaRef>,
+    pub media: Option<MediaRef>,
 }
 
 impl Drop for MessageInsert {
@@ -406,11 +406,11 @@ impl fmt::Debug for MessageRow {
             .field("ttl_secs", &self.ttl_secs)
             .field("seen_at", &self.seen_at)
             .field("expire_at", &self.expire_at)
-            // Never the GIF's identifier: only its size.
+            // Never the media identifier: only its size.
             .field(
-                "gif",
+                "media",
                 &self
-                    .gif
+                    .media
                     .as_ref()
                     .map(|g| format!("<{}x{}>", g.width, g.height)),
             )
@@ -586,8 +586,8 @@ pub struct PendingMessage {
     pub row_id: i64,
     pub contact: Fingerprint,
     pub body: String,
-    /// The message is a GIF (`body` is then empty).
-    pub gif: bool,
+    /// The media the message is (`body` is then empty); `None` for a text.
+    pub media: Option<MediaRef>,
     pub sealed_at: u64,
     /// Earliest expiry of its pending packets.
     pub expires_at: u64,
@@ -1040,6 +1040,9 @@ impl Store {
         if stored.is_none_or(|v| v < 10) {
             schema::migrate_v9_to_v10(&self.conn).map_err(map_err)?;
         }
+        if stored.is_none_or(|v| v < 11) {
+            schema::migrate_v10_to_v11(&self.conn).map_err(map_err)?;
+        }
         Ok(())
     }
 
@@ -1291,7 +1294,7 @@ pub trait Queries {
             ttl_secs: None,
             seen_at: None,
             expire_at: None,
-            gif: None,
+            media: None,
         })
     }
 
@@ -1307,8 +1310,8 @@ pub trait Queries {
             .map(postcard::to_allocvec)
             .transpose()
             .map_err(|_| CoreError::Store("serialization".into()))?;
-        let gif = m
-            .gif
+        let media = m
+            .media
             .as_ref()
             .map(postcard::to_allocvec)
             .transpose()
@@ -1318,7 +1321,7 @@ pub trait Queries {
             .execute(
                 "INSERT OR IGNORE INTO messages(message_id, contact_fp, direction, body, \
                  status, at, wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, \
-                 expire_at, gif) \
+                 expire_at, media) \
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 \
                  WHERE NOT EXISTS \
                  (SELECT 1 FROM deleted_messages WHERE message_id = ?1)",
@@ -1336,7 +1339,7 @@ pub trait Queries {
                     m.ttl_secs,
                     m.seen_at.map(to_i64),
                     m.expire_at.map(to_i64),
-                    gif,
+                    media,
                 ],
             )
             .map_err(map_err)?;
@@ -2171,7 +2174,7 @@ pub trait Queries {
             .conn()
             .prepare(&format!(
                 "SELECT id, contact_fp, direction, body, status, at, message_id, \
-                 wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, gif \
+                 wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, media \
                  FROM messages m WHERE contact_fp = ?1 AND {} ORDER BY at, id",
                 live_sql(2)
             ))
@@ -2190,7 +2193,7 @@ pub trait Queries {
             .conn()
             .query_row(
                 "SELECT id, contact_fp, direction, body, status, at, message_id, \
-                 wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, gif \
+                 wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, media \
                  FROM messages WHERE id = ?1",
                 params![id],
                 message_raw,
@@ -2214,7 +2217,7 @@ pub trait Queries {
             .query_row(
                 &format!(
                     "SELECT id, contact_fp, direction, body, status, at, message_id, \
-                     wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, gif \
+                     wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, media \
                      FROM messages m WHERE message_id = ?1 AND contact_fp = ?2 AND {}",
                     live_sql(3)
                 ),
@@ -2236,7 +2239,7 @@ pub trait Queries {
             .conn()
             .prepare(
                 "SELECT id, contact_fp, direction, body, status, at, message_id, \
-                 wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, gif \
+                 wire_id, reply_to, reply_ref, placeholder, ttl_secs, seen_at, expire_at, media \
                  FROM messages ORDER BY id",
             )
             .map_err(map_err)?;
@@ -2399,7 +2402,7 @@ pub trait Queries {
     fn message_by_packet(&self, packet_id: PacketId) -> Result<Option<MessageRow>> {
         const COLS: &str = "SELECT m.id, m.contact_fp, m.direction, m.body, m.status, m.at, \
                             m.message_id, m.wire_id, m.reply_to, m.reply_ref, m.placeholder, \
-                            m.ttl_secs, m.seen_at, m.expire_at, m.gif \
+                            m.ttl_secs, m.seen_at, m.expire_at, m.media \
                             FROM messages m";
         let out = self
             .conn()
@@ -3001,7 +3004,7 @@ pub trait Queries {
         let mut stmt = self
             .conn()
             .prepare(
-                "SELECT m.id, m.contact_fp, m.body, m.gif IS NOT NULL, min(d.sealed_at), \
+                "SELECT m.id, m.contact_fp, m.body, m.media, min(d.sealed_at), \
                  min(o.expires_at), \
                  count(*), \
                  (SELECT count(*) FROM deliveries d2 \
@@ -3020,7 +3023,18 @@ pub trait Queries {
                  GROUP BY m.id ORDER BY min(o.expires_at), m.id",
             )
             .map_err(map_err)?;
-        type Raw = (i64, Vec<u8>, String, bool, i64, i64, i64, i64, i64, i64);
+        type Raw = (
+            i64,
+            Vec<u8>,
+            String,
+            Option<Vec<u8>>,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        );
         let raws = stmt
             .query_map(
                 params![
@@ -3050,13 +3064,16 @@ pub trait Queries {
             .map_err(map_err)?;
         let count = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
         let mut out = PendingPackets::default();
-        for (row_id, fp, body, gif, sealed, expires, packets, devices, left, tried) in raws {
+        for (row_id, fp, body, media, sealed, expires, packets, devices, left, tried) in raws {
             out.packets = out.packets.saturating_add(count(packets));
             out.messages.push(PendingMessage {
                 row_id,
                 contact: Fingerprint(arr(fp)?),
                 body,
-                gif,
+                media: media
+                    .map(|b| postcard::from_bytes(&b))
+                    .transpose()
+                    .map_err(|_| CoreError::Store("invalid media reference".into()))?,
                 sealed_at: to_u64(sealed),
                 expires_at: to_u64(expires),
                 packets: count(packets),
@@ -3444,7 +3461,7 @@ fn summaries(
     all.push(&now);
     let sql = format!(
         "SELECT m.id, m.contact_fp, m.direction, m.body, m.status, m.at, m.message_id, \
-         m.wire_id, m.reply_to, m.reply_ref, m.placeholder, m.ttl_secs, m.seen_at, m.expire_at, m.gif, \
+         m.wire_id, m.reply_to, m.reply_ref, m.placeholder, m.ttl_secs, m.seen_at, m.expire_at, m.media, \
          {SUMMARY_AGG_SQL}, m.rescue_sent_at \
          FROM messages m \
          LEFT JOIN deliveries d ON d.message_id = m.message_id AND d.own = 0 AND m.direction = 0 \
@@ -3508,7 +3525,7 @@ fn message_from_raw(
         ttl,
         seen,
         expire,
-        gif,
+        media,
     ): MessageRaw,
 ) -> Result<MessageRow> {
     Ok(MessageRow {
@@ -3529,10 +3546,10 @@ fn message_from_raw(
         ttl_secs: ttl,
         seen_at: seen.map(to_u64),
         expire_at: expire.map(to_u64),
-        gif: gif
+        media: media
             .map(|b| postcard::from_bytes(&b))
             .transpose()
-            .map_err(|_| CoreError::Store("invalid GIF reference".into()))?,
+            .map_err(|_| CoreError::Store("invalid media reference".into()))?,
     })
 }
 

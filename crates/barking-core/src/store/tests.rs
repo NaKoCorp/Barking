@@ -1536,7 +1536,7 @@ fn migration_adds_gif_column() {
     // Turn the fresh database back into a v8 one.
     store
         .conn()
-        .execute_batch("ALTER TABLE messages DROP COLUMN gif;")
+        .execute_batch("ALTER TABLE messages DROP COLUMN media;")
         .unwrap();
     store.put_meta("schema_version", &8u32).unwrap();
     drop(store);
@@ -1549,12 +1549,12 @@ fn migration_adds_gif_column() {
         store.get_meta::<u32>("schema_version").unwrap(),
         Some(schema::SCHEMA_VERSION)
     );
-    assert_eq!(schema::SCHEMA_VERSION, 10);
-    assert!(has_column(store.conn(), "messages", "gif"));
+    assert_eq!(schema::SCHEMA_VERSION, 11);
+    assert!(has_column(store.conn(), "messages", "media"));
     let rows = store.messages_with(fp, 100).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].body, "old");
-    assert_eq!(rows[0].gif, None);
+    assert_eq!(rows[0].media, None);
     drop(store);
     Store::open_read(&path, &KEY).unwrap();
     // Replaying the migration on a v9 database is harmless.
@@ -1592,14 +1592,14 @@ fn gif_column_round_trips() {
                 ttl_secs: None,
                 seen_at: None,
                 expire_at: None,
-                gif: Some(gif.clone()),
+                media: Some(gif.clone()),
             })
             .unwrap()
     );
     let row = store.messages_with(fp, 100).unwrap().remove(0);
-    assert_eq!(row.gif, Some(gif.clone()));
+    assert_eq!(row.media, Some(gif.clone()));
     assert_eq!(
-        store.message_by_row(row.id).unwrap().unwrap().gif,
+        store.message_by_row(row.id).unwrap().unwrap().media,
         Some(gif)
     );
     // `Debug` never shows the identifier.
@@ -1642,7 +1642,7 @@ fn ephemeral_columns_round_trip() {
                     ttl_secs: ttl,
                     seen_at: seen,
                     expire_at: expire,
-                    gif: None,
+                    media: None,
                 })
                 .unwrap()
         );
@@ -1729,7 +1729,7 @@ fn erase_marked(path: &std::path::Path, secure_delete: bool) -> (Vec<u8>, Vec<u8
                     ttl_secs: *ttl,
                     seen_at: None,
                     expire_at: ttl.map(|_| 100 + 604_800),
-                    gif: None,
+                    media: None,
                 })?;
             }
             Ok(())
@@ -1986,10 +1986,10 @@ fn downgrade_to_v9(store: &Store) {
 }
 
 #[test]
-fn fresh_database_is_v10() {
+fn fresh_database_is_v11() {
     let (_d, _p, store) = open_tmp();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(10));
-    assert_eq!(schema::SCHEMA_VERSION, 10);
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(11));
+    assert_eq!(schema::SCHEMA_VERSION, 11);
     for t in V10_TABLES {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -2007,7 +2007,7 @@ fn migrate_v9_to_v10_adds_tables_and_columns() {
         CoreError::Store("database schema not current".into())
     );
     let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(10));
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(11));
     for t in V10_TABLES {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -2112,4 +2112,122 @@ fn held_messages_round_trip() {
     store.drop_held(fp).unwrap();
     assert!(store.held_for(fp).unwrap().is_empty());
     assert_eq!(store.held_for(other).unwrap().len(), 1);
+}
+
+/// Turns a fresh database back into a v10 one: `media` replaced by `gif`.
+fn downgrade_to_v10(store: &Store) {
+    let conn = store.conn();
+    conn.execute_batch(
+        "ALTER TABLE messages ADD COLUMN gif BLOB; ALTER TABLE messages DROP COLUMN media;",
+    )
+    .unwrap();
+    store.put_meta("schema_version", &10u32).unwrap();
+}
+
+/// The postcard a v10 database stored for a GIF.
+fn v10_gif(provider: u8, id: &str, width: u16, height: u16) -> Vec<u8> {
+    postcard::to_allocvec(&(provider, id.to_owned(), width, height)).unwrap()
+}
+
+fn media_blob(store: &Store, message: u8) -> Option<Vec<u8>> {
+    store
+        .conn()
+        .query_row(
+            "SELECT media FROM messages WHERE message_id = ?1",
+            [MessageId([message; 16]).0.as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn migrate_v10_to_v11_converts_gifs() {
+    let (_d, path, store) = open_tmp();
+    let fp = Fingerprint([4; 32]);
+    for i in 1..=4u8 {
+        store
+            .insert_message(
+                fp,
+                Direction::In,
+                "m",
+                MessageStatus::Received,
+                100 + u64::from(i),
+                MessageId([i; 16]),
+            )
+            .unwrap();
+    }
+    downgrade_to_v10(&store);
+    let set = |i: u8, blob: Option<Vec<u8>>| {
+        store
+            .conn()
+            .execute(
+                "UPDATE messages SET gif = ?2 WHERE message_id = ?1",
+                params![MessageId([i; 16]).0.as_slice(), blob],
+            )
+            .unwrap();
+    };
+    set(1, Some(v10_gif(1, "hi-1", 200, 100)));
+    set(3, Some(v10_gif(1, "other", 10, 20)));
+    // Unreadable: becomes NULL rather than failing the migration.
+    set(4, Some(vec![0xff, 0xff, 0xff]));
+    drop(store);
+    assert_eq!(
+        Store::open_read(&path, &KEY).err().unwrap(),
+        CoreError::Store("database schema not current".into())
+    );
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(11));
+    assert!(!has_column(store.conn(), "messages", "gif"));
+    assert!(has_column(store.conn(), "messages", "media"));
+    let expect = |provider: u8, id: &str, w: u16, h: u16| {
+        postcard::to_allocvec(&crate::media::MediaRef {
+            kind: 1,
+            source: crate::media::MediaSource::Provider {
+                provider,
+                id: id.to_owned(),
+            },
+            width: w,
+            height: h,
+        })
+        .unwrap()
+    };
+    assert_eq!(media_blob(&store, 1), Some(expect(1, "hi-1", 200, 100)));
+    assert_eq!(media_blob(&store, 2), None);
+    assert_eq!(media_blob(&store, 3), Some(expect(1, "other", 10, 20)));
+    assert_eq!(media_blob(&store, 4), None);
+    let rows = store.messages_with(fp, 1000).unwrap();
+    assert_eq!(rows[0].media.as_ref().map(|m| m.kind), Some(1));
+    assert_eq!(rows[1].media, None);
+}
+
+#[test]
+fn migrate_v10_to_v11_is_idempotent() {
+    let (_d, path, store) = open_tmp();
+    let fp = Fingerprint([4; 32]);
+    store
+        .insert_message(
+            fp,
+            Direction::In,
+            "m",
+            MessageStatus::Received,
+            100,
+            MessageId([1; 16]),
+        )
+        .unwrap();
+    downgrade_to_v10(&store);
+    store
+        .conn()
+        .execute(
+            "UPDATE messages SET gif = ?1",
+            [v10_gif(1, "hi-1", 200, 100)],
+        )
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path, &KEY).unwrap();
+    let first = media_blob(&store, 1);
+    assert!(first.is_some());
+    schema::migrate_v10_to_v11(store.conn()).unwrap();
+    schema::migrate_v10_to_v11(store.conn()).unwrap();
+    assert_eq!(media_blob(&store, 1), first);
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(11));
 }

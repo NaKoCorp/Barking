@@ -674,7 +674,7 @@ pub(crate) fn message_of(
         id: m.id,
         outgoing: m.direction == Direction::Out,
         body: shown_text(&m),
-        gif: m.gif.map(GifInfo::from),
+        gif: m.media.map(GifInfo::from),
         at: m.at,
         delivery: delivery.map(delivery_of),
     })
@@ -684,7 +684,7 @@ pub(crate) fn message_of(
 /// "Sticker"...; its body is empty, its title never shown outside the
 /// bubble), else its body.
 pub(crate) fn shown_text(m: &barking_core::store::MessageRow) -> String {
-    m.gif
+    m.media
         .as_ref()
         .map_or_else(|| m.body.clone(), |g| g.preview().to_owned())
 }

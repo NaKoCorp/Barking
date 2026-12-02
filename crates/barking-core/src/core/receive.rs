@@ -818,7 +818,7 @@ fn record_message(
     text: String,
     reply_ref: Option<MessageRef>,
     ttl_secs: Option<u32>,
-    gif: Option<MediaRef>,
+    media: Option<MediaRef>,
     transport: &str,
     now: u64,
     rng: &mut impl CryptoRng,
@@ -832,7 +832,7 @@ fn record_message(
     // A message already received once (`inbound`, never purged) stays as
     // it is: a resend or a retry of it, even one I deleted since, is a
     // duplicate.
-    let preview = gif.as_ref().map(MediaRef::preview);
+    let preview = media.as_ref().map(MediaRef::preview);
     let inserted = !q.inbound_has_message(message_id)?
         && q.insert_message_row(&MessageInsert {
             contact_fp: row.contact_fp,
@@ -848,7 +848,7 @@ fn record_message(
             ttl_secs,
             seen_at: None,
             expire_at: ttl_secs.map(|_| now.saturating_add(UNSEEN_CEILING_SECS)),
-            gif,
+            media,
         })?;
     // Packet → message: found again through the emitted ack (`delete_contact`).
     q.record_inbound(packet.id, message_id, row.contact_fp)?;
@@ -992,7 +992,7 @@ fn accept_ext(
         }
         (
             ExtContent::Media {
-                media: gif,
+                media,
                 reply_to,
                 ttl_secs,
             },
@@ -1011,7 +1011,7 @@ fn accept_ext(
                 String::new(),
                 reply_to,
                 ttl_secs,
-                Some(gif),
+                Some(media),
                 transport,
                 now,
                 rng,
@@ -1278,7 +1278,7 @@ fn accept_unknown(
             ttl_secs: None,
             seen_at: None,
             expire_at: None,
-            gif: None,
+            media: None,
         })?;
     emit_ack(q, packet, env, now, rng)?;
     if !inserted {

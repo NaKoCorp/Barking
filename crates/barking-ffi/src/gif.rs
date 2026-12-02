@@ -537,7 +537,7 @@ impl Device {
             self.with_core(|core| {
                 let fp = core.resolve(&contact)?;
                 let gif = gif.into();
-                core.send_gif(
+                core.send_media(
                     &fp,
                     gif,
                     reply_to,

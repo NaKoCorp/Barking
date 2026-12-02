@@ -4610,7 +4610,7 @@ fn pending_kinds_are_classified() {
             row_id: row_of(&a, &bob, "m"),
             contact: bob,
             body: "m".into(),
-            gif: false,
+            media: None,
             sealed_at: NOW,
             expires_at: u64::from(sent[0].expires_at),
             packets: 1,
@@ -11972,7 +11972,7 @@ fn gif_rows(c: &Core, contact: &Fingerprint) -> usize {
     c.messages_with(contact, NOW)
         .unwrap()
         .iter()
-        .filter(|m| m.gif.is_some())
+        .filter(|m| m.media.is_some())
         .count()
 }
 
@@ -11981,12 +11981,12 @@ fn gif_send_receive_round_trip() {
     let mut p = pair();
     let (a, b) = (p.a.fingerprint(), p.b.fingerprint());
     let out =
-        p.a.send_gif(&b, hello_gif(), None, None, NOW, 0, &mut p.rng)
+        p.a.send_media(&b, hello_gif(), None, None, NOW, 0, &mut p.rng)
             .unwrap();
     assert_eq!(out.len(), 1);
     let mine = last_row(&p.a, &b);
     assert_eq!(mine.direction, Direction::Out);
-    assert_eq!(mine.gif, Some(hello_gif()));
+    assert_eq!(mine.media, Some(hello_gif()));
     assert_eq!(mine.body, "");
     assert!(!mine.placeholder);
     // The contact reads a GIF kind, never a text.
@@ -12011,7 +12011,7 @@ fn gif_send_receive_round_trip() {
     );
     let got = last_row(&p.b, &a);
     assert_eq!(got.direction, Direction::In);
-    assert_eq!(got.gif, Some(hello_gif()));
+    assert_eq!(got.media, Some(hello_gif()));
     assert_eq!(got.body, "");
     assert!(!got.placeholder);
     assert!(got.wire_id.is_some());
@@ -12042,7 +12042,7 @@ fn gif_copy_reaches_my_other_device() {
     let first = b.send_text(&alice, "q", NOW, &mut rng).unwrap();
     deliver_each(&first, &mut [&mut a, &mut t], &mut rng);
     let sent = a
-        .send_gif(&bob, hello_gif(), None, None, NOW, 0, &mut rng)
+        .send_media(&bob, hello_gif(), None, None, NOW, 0, &mut rng)
         .unwrap();
     assert_eq!(sent.len(), 2, "one for Bob, one copy for the tablet");
     let got = t.receive(&sent[1].encode(), "t", NOW, &mut rng).unwrap();
@@ -12059,7 +12059,7 @@ fn gif_copy_reaches_my_other_device() {
     let row = last_row(&t, &bob);
     let mine = last_row(&a, &bob);
     assert_eq!(row.direction, Direction::Out);
-    assert_eq!(row.gif, Some(hello_gif()));
+    assert_eq!(row.media, Some(hello_gif()));
     assert_eq!(row.body, "");
     assert_eq!(row.message_id, mine.message_id);
     assert_eq!(row.at, NOW);
@@ -12067,7 +12067,7 @@ fn gif_copy_reaches_my_other_device() {
         deliver(&mut b, &sent[0], &mut rng),
         ReceiveOutcome::Message { .. }
     ));
-    assert_eq!(last_row(&b, &alice).gif, Some(hello_gif()));
+    assert_eq!(last_row(&b, &alice).media, Some(hello_gif()));
 }
 
 #[test]
@@ -12075,7 +12075,7 @@ fn gif_ephemeral_copy_is_seen_on_my_other_device() {
     let (_d, mut a, mut t, b, _v1, mut rng) = alice_tablet_bob();
     let bob = b.fingerprint();
     let sent = a
-        .send_gif(&bob, hello_gif(), None, Some(300), NOW, 0, &mut rng)
+        .send_media(&bob, hello_gif(), None, Some(300), NOW, 0, &mut rng)
         .unwrap();
     assert_eq!(
         sent.len(),
@@ -12090,7 +12090,7 @@ fn gif_ephemeral_copy_is_seen_on_my_other_device() {
     let r = NOW + 9;
     t.receive(&sent[1].encode(), "t", r, &mut rng).unwrap();
     let row = last_row(&t, &bob);
-    assert_eq!(row.gif, Some(hello_gif()));
+    assert_eq!(row.media, Some(hello_gif()));
     assert_eq!(
         (row.ttl_secs, row.seen_at, row.expire_at),
         (Some(300), None, Some(r + UNSEEN_CEILING_SECS))
@@ -12111,7 +12111,7 @@ fn gif_unknown_provider_is_kept() {
         height: 1,
     };
     let out =
-        p.a.send_gif(&b, other.clone(), None, None, NOW, 0, &mut p.rng)
+        p.a.send_media(&b, other.clone(), None, None, NOW, 0, &mut p.rng)
             .unwrap();
     assert!(matches!(
         deliver(&mut p.b, &out[0], &mut p.rng),
@@ -12119,13 +12119,13 @@ fn gif_unknown_provider_is_kept() {
     ));
     let got = last_row(&p.b, &a);
     assert_eq!(
-        got.gif.as_ref().map(|g| g.source.clone()),
+        got.media.as_ref().map(|g| g.source.clone()),
         Some(crate::media::MediaSource::Provider {
             provider: 2,
             id: "x".into()
         })
     );
-    assert_eq!(got.gif, Some(other));
+    assert_eq!(got.media, Some(other));
     assert!(!got.placeholder);
 }
 
@@ -12163,12 +12163,12 @@ fn gif_invalid_reference_is_refused_on_send() {
         },
     ] {
         assert!(matches!(
-            p.a.send_gif(&b, gif, None, None, NOW, 0, &mut p.rng),
+            p.a.send_media(&b, gif, None, None, NOW, 0, &mut p.rng),
             Err(CoreError::Malformed(_))
         ));
     }
     assert!(matches!(
-        p.a.send_gif(&b, hello_gif(), None, Some(1), NOW, 0, &mut p.rng),
+        p.a.send_media(&b, hello_gif(), None, Some(1), NOW, 0, &mut p.rng),
         Err(CoreError::InvalidTtl)
     ));
     assert_eq!(gif_rows(&p.a, &b), 0);
@@ -12221,7 +12221,7 @@ fn gif_from_blocked_contact_is_dropped() {
     let a = p.a.fingerprint();
     let bob = p.a.resolve("bob").unwrap();
     let out =
-        p.b.send_gif(&a, hello_gif(), None, None, NOW, 0, &mut p.rng)
+        p.b.send_media(&a, hello_gif(), None, None, NOW, 0, &mut p.rng)
             .unwrap();
     p.a.block_contact(&bob, NOW, &mut p.rng).unwrap();
     let r = p.a.receive(&out[0].encode(), "t", NOW, &mut p.rng).unwrap();
@@ -12238,7 +12238,7 @@ fn gif_reply_and_ttl_preserved() {
     deliver(&mut p.b, &pk[0], &mut p.rng);
     let quoted = full_row(&p.b, &a, "18 h ?");
     let out =
-        p.b.send_gif(
+        p.b.send_media(
             &a,
             hello_gif(),
             Some(quoted.id),
@@ -12274,7 +12274,7 @@ fn gif_reply_and_ttl_preserved() {
     );
     let original = full_row(&p.a, &b, "18 h ?");
     let got = last_row(&p.a, &b);
-    assert_eq!(got.gif, Some(hello_gif()));
+    assert_eq!(got.media, Some(hello_gif()));
     assert_eq!(got.reply_to, Some(original.message_id));
     assert_eq!(got.reply_ref, mine.reply_ref);
     assert_eq!(
@@ -12290,7 +12290,7 @@ fn gif_reply_and_ttl_preserved() {
     assert_eq!(full_row(&p.b, &a, "yes").reply_to, Some(mine.message_id));
     // A missing quote writes nothing.
     assert!(matches!(
-        p.b.send_gif(&a, hello_gif(), Some(i64::MAX), None, NOW, 0, &mut p.rng),
+        p.b.send_media(&a, hello_gif(), Some(i64::MAX), None, NOW, 0, &mut p.rng),
         Err(CoreError::MessageNotFound)
     ));
 }
@@ -12300,7 +12300,7 @@ fn gif_retry_sends_the_gif_again() {
     let mut p = pair();
     let (a, b) = (p.a.fingerprint(), p.b.fingerprint());
     let sent =
-        p.a.send_gif(&b, hello_gif(), None, None, NOW, 0, &mut p.rng)
+        p.a.send_media(&b, hello_gif(), None, None, NOW, 0, &mut p.rng)
             .unwrap();
     let row = last_row(&p.a, &b);
     let late = NOW + 4;
@@ -12317,7 +12317,7 @@ fn gif_retry_sends_the_gif_again() {
     p.b.receive(&again[0].encode(), "t", late, &mut p.rng)
         .unwrap();
     let got = last_row(&p.b, &a);
-    assert_eq!(got.gif, Some(hello_gif()));
+    assert_eq!(got.media, Some(hello_gif()));
     assert_eq!(got.body, "");
 }
 
@@ -12326,10 +12326,10 @@ fn gif_survives_history_export() {
     let mut p = pair();
     let (a, b) = (p.a.fingerprint(), p.b.fingerprint());
     let out =
-        p.b.send_gif(&a, hello_gif(), None, None, NOW, 0, &mut p.rng)
+        p.b.send_media(&a, hello_gif(), None, None, NOW, 0, &mut p.rng)
             .unwrap();
     deliver(&mut p.a, &out[0], &mut p.rng);
-    p.a.send_gif(&b, hello_gif(), None, None, NOW, 0, &mut p.rng)
+    p.a.send_media(&b, hello_gif(), None, None, NOW, 0, &mut p.rng)
         .unwrap();
     let contacts = std::collections::HashSet::from([b]);
     let history = history::export(&p.a.store, &contacts).unwrap();
@@ -12343,7 +12343,7 @@ fn gif_survives_history_export() {
         .all_messages()
         .unwrap()
         .into_iter()
-        .filter_map(|m| m.gif.map(|g| (m.direction, g)))
+        .filter_map(|m| m.media.map(|g| (m.direction, g)))
         .collect();
     assert_eq!(
         gifs,
@@ -12828,7 +12828,7 @@ fn gif_sent_counts_on_the_local_day() {
     let mut p = pair();
     let b = p.b.fingerprint();
     let evening = 1_795_834_800;
-    p.a.send_gif(&b, hello_gif(), None, None, evening, -8 * 3600, &mut p.rng)
+    p.a.send_media(&b, hello_gif(), None, None, evening, -8 * 3600, &mut p.rng)
         .unwrap();
     let rows = p.a.gif_usage(1).unwrap();
     assert_eq!(rows[0].day, local_day(evening, -8 * 3600));
@@ -13916,7 +13916,7 @@ fn rescue_never_carries_ephemeral_gif_or_reaction() {
         .unwrap();
     deposit(&mut p, ephemeral, NOW + 1);
     let gif =
-        p.a.send_gif(&bob, hello_gif(), None, None, NOW + 2, 0, &mut p.rng)
+        p.a.send_media(&bob, hello_gif(), None, None, NOW + 2, 0, &mut p.rng)
             .unwrap();
     deposit(&mut p, gif, NOW + 2);
     let plain = p.a.send_text(&bob, "plain", NOW + 3, &mut p.rng).unwrap();
@@ -13949,7 +13949,7 @@ fn rescue_never_carries_ephemeral_gif_or_reaction() {
     );
     // The ephemeral message and the GIF are not rescued.
     for row in p.a.messages_with(&bob, NOW).unwrap() {
-        if row.ttl_secs.is_some() || row.gif.is_some() {
+        if row.ttl_secs.is_some() || row.media.is_some() {
             assert!(
                 p.a.store
                     .rescue_packets_for_message(row.message_id)
@@ -17007,4 +17007,34 @@ fn missing_copies_make_the_backup_due_again() {
     assert_eq!(w.a.backup_due(at + CHANGE_DUE).unwrap(), None);
     w.a.backup_copies_missing(at).unwrap();
     assert!(w.a.backup_due(at + CHANGE_DUE).unwrap().is_some());
+}
+
+#[test]
+fn media_sent_is_received_with_its_kind() {
+    let (_d, mut a, mut t, mut b, _v1, mut rng) = alice_tablet_bob();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let first = b.send_text(&alice, "q", NOW, &mut rng).unwrap();
+    deliver_each(&first, &mut [&mut a, &mut t], &mut rng);
+    let sticker = MediaRef {
+        kind: 2,
+        ..hello_gif()
+    };
+    let sent = a
+        .send_media(&bob, sticker.clone(), None, None, NOW, 0, &mut rng)
+        .unwrap();
+    assert_eq!(sent.len(), 2, "one for Bob, one copy for the tablet");
+    let r = deliver(&mut b, &sent[0], &mut rng);
+    assert!(
+        matches!(&r, ReceiveOutcome::Message { text, .. } if text == "Sticker"),
+        "{r:?}"
+    );
+    let got = last_row(&b, &alice);
+    assert_eq!(got.media.as_ref().map(|m| m.kind), Some(2));
+    assert_eq!(got.media, Some(sticker.clone()));
+    t.receive(&sent[1].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(last_row(&t, &bob).media, Some(sticker));
+    // The pending row keeps the reference, so it can name the kind.
+    let pending = a.pending_packets(NOW + 1).unwrap();
+    let row = pending.messages.iter().find(|m| m.contact == bob).unwrap();
+    assert_eq!(row.media.as_ref().map(|m| m.preview()), Some("Sticker"));
 }

@@ -447,7 +447,7 @@ pub(super) fn apply(
             // `SyncDelete`, `SyncSeen`, `SyncInvite`, `SyncRefused`,
             // `SyncGifSettings`, `SyncRescue` and `SyncBackup` are sync
             // contents; any other kind is refused.
-            let (to, text, reply_to, ttl_secs, gif) = match ExtContent::decode(*kind, data) {
+            let (to, text, reply_to, ttl_secs, media) = match ExtContent::decode(*kind, data) {
                 Ok(Some(ExtContent::SyncReply { to, text, reply_to })) => {
                     (to, text, Some(reply_to), None, None)
                 }
@@ -460,10 +460,10 @@ pub(super) fn apply(
                 // A GIF: an empty body, the reference in its own column.
                 Ok(Some(ExtContent::SyncMedia {
                     to,
-                    media: gif,
+                    media,
                     reply_to,
                     ttl_secs,
-                })) => (to, String::new(), reply_to, ttl_secs, Some(gif)),
+                })) => (to, String::new(), reply_to, ttl_secs, Some(media)),
                 Ok(Some(ExtContent::SyncDelete { ids })) => {
                     // As a deletion here, without sending it on: each
                     // identifier is tombstoned even with no row yet.
@@ -564,7 +564,7 @@ pub(super) fn apply(
                 ttl_secs,
                 seen_at: None,
                 expire_at: ttl_secs.map(|_| now.saturating_add(UNSEEN_CEILING_SECS)),
-                gif,
+                media,
             })?;
             Ok(Ok(Some(SyncKind::Sent)))
         }
