@@ -236,6 +236,17 @@ mod docs_tests {
             .collect()
     }
 
+    /// `--option` as a whole word: not a prefix of a longer option name.
+    fn mentions(body: &str, option: &str) -> bool {
+        let flag = format!("--{option}");
+        body.match_indices(&flag).any(|(i, _)| {
+            !body[i + flag.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+    }
+
     /// Every documented command: the root (for its global options) and the leaves.
     fn commands(cmd: &Command, path: &str, out: &mut Vec<(String, Vec<String>)>, root: bool) {
         let subs: Vec<&Command> = cmd
@@ -290,7 +301,7 @@ mod docs_tests {
                 let body = section(&text, &path).unwrap_or_default();
                 for option in options {
                     assert!(
-                        body.contains(&format!("--{option}")),
+                        mentions(&body, &option),
                         "undocumented in docs/{lang}/{file}: {path} --{option}"
                     );
                 }
