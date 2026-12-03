@@ -5,6 +5,7 @@
 #   - no page outside toc.yml                               (not in toc.yml: en/cli/extra.md)
 #   - frontmatter with a title and a description            (no description: fr/app/help.md)
 #   - relative links (.md or any file) resolve              (broken link in en/cli/index.md: ../x.md)
+#     (links inside fenced code blocks and inline code spans are ignored)
 # Only en/ and fr/ count; the rest of docs/ (deploy, assets, ...) is ignored.
 # One line per problem; exit 0 when clean, 1 otherwise. Portable bash 3.2 / BSD and GNU tools.
 set -euo pipefail
@@ -64,9 +65,10 @@ while IFS= read -r f; do
   printf '%s\n' "$keys" | grep -qx title || problem "no title: $f"
   printf '%s\n' "$keys" | grep -qx description || problem "no description: $f"
 
-  # Relative links outside fenced code blocks.
+  # Relative links outside fenced code blocks and inline code spans (`` `[x](y.md)` `` quotes link syntax).
   dir="$(dirname "$docs/$f")"
   links="$(awk '/^[[:space:]]*(```|~~~)/ { fence = !fence; next } !fence' "$docs/$f" |
+    sed -E -e 's/``([^`]|`[^`])*``//g' -e 's/`[^`]*`//g' |
     grep -o ']([^)]*)' | sed -e 's/^](//' -e 's/)$//' || true)"
   while IFS= read -r link; do
     [ -n "$link" ] || continue

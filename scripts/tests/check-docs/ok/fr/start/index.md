@@ -8,3 +8,5 @@ See [concepts](concepts.md#a), [index](../start/index.md), [compose](../../deplo
 ```
 [ignored](nope.md)
 ```
+
+Write a link as `[text](missing.md)`, or with a backtick inside: `` `[x](gone.md)` ``.
