@@ -22,7 +22,7 @@ final class ClipAudio {
     /// `explicit`: a tap on the speaker button. Automatic sound uses
     /// `.ambient` (the silent switch mutes it, other audio keeps playing);
     /// a tap uses `.playback`.
-    func turnOn(_ id: Int64, explicit: Bool = false) {
+    func turnOn(_ id: Int64, explicit: Bool) {
         sounding = id
         session(explicit ? .playback : .ambient)
     }

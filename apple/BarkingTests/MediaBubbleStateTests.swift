@@ -566,18 +566,38 @@ final class MediaBubbleStateTests: XCTestCase {
         XCTAssertEqual(MediaBubble.soundLabel(kind: .clip, state: clip, playing: true, sounding: true), "Turn sound off")
     }
 
-    /// `clip_sound` with auto-play: a clip loading on its own starts with
-    /// sound; never one still, or of another kind.
-    func testAutomaticSoundOnlyForAClipPlayingOnItsOwn() {
+    /// `clip_sound` with auto-play: a clip starts with sound only once
+    /// loaded and moving on its own; never while loading (its stillness is
+    /// not known yet), still, or of another kind.
+    func testAutomaticSoundOnlyForALoadedClipPlayingOnItsOwn() {
+        let clip = MediaLoad.loaded(MediaDataInfo(bytes: Data("MP4".utf8), format: .mp4, author: nil,
+                                                  title: "Boom", tags: []))
         func auto(_ kind: MediaKind?, _ state: MediaLoad?, autoSound: Bool = true, still: Bool = false) -> Bool {
             MediaBubble.startsWithSound(kind: kind, state: state, autoSound: autoSound, still: still)
         }
-        XCTAssertTrue(auto(.clip, .loading))
-        XCTAssertFalse(auto(.clip, .loading, autoSound: false))
+        XCTAssertTrue(auto(.clip, clip))
+        XCTAssertFalse(auto(.clip, .loading), "claimed before the clip is known")
+        XCTAssertFalse(auto(.clip, clip, autoSound: false))
         XCTAssertFalse(auto(.clip, .tapToLoad))
-        XCTAssertFalse(auto(.clip, .loading, still: true))
-        XCTAssertFalse(auto(.gif, .loading))
+        XCTAssertFalse(auto(.clip, clip, still: true))
+        XCTAssertFalse(auto(.gif, clip))
         XCTAssertFalse(auto(nil, .unavailable))
+    }
+
+    /// A clip loading, or failing, leaves the sound with the clip that has
+    /// it (perhaps tapped on): nothing claimed, no session touched.
+    func testLoadingOrFailingClipLeavesTheSoundAlone() {
+        let audio = ClipAudio()
+        var sessions = 0
+        audio.session = { _ in sessions += 1 }
+        audio.turnOn(1, explicit: true)
+        for state: MediaLoad in [.loading, .failed, .cannotLoad, .gone, .tapToLoad] {
+            if MediaBubble.startsWithSound(kind: .clip, state: state, autoSound: true, still: false) {
+                audio.turnOn(2, explicit: false)
+            }
+        }
+        XCTAssertEqual(audio.sounding, 1)
+        XCTAssertEqual(sessions, 1)
     }
 
     /// Sound on its own needs "clip sound" and auto-play; a clip loaded by

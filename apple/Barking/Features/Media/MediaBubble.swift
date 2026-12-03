@@ -318,6 +318,10 @@ struct MediaBubble: View {
     @State private var playing = false
     /// The quota's wait is over: Retry works.
     @State private var retryOpen = false
+    /// The sound was taken on its own (`clip_sound`), not by a tap.
+    @State private var autoClaimed = false
+    /// Frames of a decoded image (nil: an MP4, or not decoded yet).
+    @State private var frameCount: Int?
 
     /// A sticker's largest side.
     static let stickerSide: CGFloat = 160
@@ -371,9 +375,20 @@ struct MediaBubble: View {
         }
         .onChange(of: Self.startsWithSound(kind: kind, state: state, autoSound: autoSound, still: still),
                   initial: true) { _, start in
-            if start { onSound(true, false) }
+            if start {
+                autoClaimed = true
+                onSound(true, false)
+            } else if autoClaimed {
+                // No longer playing on its own (now still, or gone): the
+                // sound it took on its own goes too.
+                autoClaimed = false
+                if sounding { onSound(false, false) }
+            }
         }
-        .onDisappear { playing = false }
+        .onDisappear {
+            playing = false
+            autoClaimed = false
+        }
     }
 
     // MARK: The media bubble (GIF, clip, meme)
@@ -467,7 +482,7 @@ struct MediaBubble: View {
         if data.format == .mp4 {
             MediaPlayer(data: data.bytes, play: playing, sound: kind == .clip && sounding)
         } else {
-            AnimatedImageView(data: data.bytes, play: moving)
+            AnimatedImageView(data: data.bytes, play: moving) { frameCount = $0 }
         }
     }
 
@@ -481,7 +496,7 @@ struct MediaBubble: View {
             .contentShape(.rect)
             .onTapGesture(perform: action)
             .overlay {
-                if still && !playing {
+                if offersPlay(data) {
                     Button { playing = true } label: {
                         Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
                             .foregroundStyle(Color.white)
@@ -513,9 +528,16 @@ struct MediaBubble: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: spoken))
             .accessibilityActions {
-                if still && !playing { Button("Play") { playing = true } }
+                if offersPlay(data) { Button("Play") { playing = true } }
                 if let soundLabel { Button(soundLabel, action: toggleSound) }
             }
+    }
+
+    /// The play button: on a still media that can move (an MP4, or an
+    /// image of more than one frame).
+    private func offersPlay(_ data: MediaDataInfo) -> Bool {
+        guard still, !playing else { return false }
+        return data.format == .mp4 || (frameCount ?? 0) > 1
     }
 
     private func notLoaded(_ view: some View) -> some View {
@@ -650,13 +672,12 @@ extension MediaBubble {
     }
 
     /// A clip starts with sound on its own (`clip_sound` and auto-play,
-    /// not loaded by a tap) once it loads and moves; never a still one.
+    /// not loaded by a tap) once loaded and moving; never while loading
+    /// (whether it will be still is known with its MP4), never a still one.
+    /// A clip that loads or fails takes nothing from the one sounding.
     static func startsWithSound(kind: MediaKind?, state: MediaLoad?, autoSound: Bool, still: Bool) -> Bool {
-        guard kind == .clip, autoSound, !still else { return false }
-        switch state {
-        case .loading?, .loaded?: return true
-        default: return false
-        }
+        guard kind == .clip, autoSound, !still, state?.data != nil else { return false }
+        return true
     }
 
     /// VoiceOver's hint for the bubble in `state` (spec GIF §7): "Double-tap

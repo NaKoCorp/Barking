@@ -88,6 +88,8 @@ struct AnimatedImageView: View {
     var play = true
     /// Frames scaled down to this many pixels at most.
     var maxPixelSize = 480
+    /// Told the number of frames once decoded (0: unreadable).
+    var onDecoded: (Int) -> Void = { _ in }
     @State private var image: AnimatedImage?
     /// When the loop started: the first frame shows first.
     @State private var start = Date()
@@ -114,6 +116,7 @@ struct AnimatedImageView: View {
             }.value
             guard !Task.isCancelled else { return }
             image = decoded
+            onDecoded(decoded?.frames.count ?? 0)
             start = Date()
         }
     }

@@ -671,7 +671,8 @@ struct ConversationView: View {
     private func sheetGif(_ id: Int64) -> MessageMedia? {
         guard let media = model.items.first(where: { $0.id == id })?.gif, let kind = MediaKind(info: media)
         else { return nil }
-        return gifLoads.state(id)?.data.map { MessageMedia.loaded(kind, $0) } ?? .notLoaded(kind)
+        return gifLoads.state(id)?.data.map { MessageMedia.loaded(kind, $0, ratio: MediaBubble.ratio(media)) }
+            ?? .notLoaded(kind)
     }
 
     /// What a double-tap does: a GIF's own hint until it is loaded, then

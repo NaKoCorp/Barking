@@ -91,19 +91,19 @@ struct MessageSheet: View {
 enum MessageMedia: Equatable {
     /// Its bubble loaded it: the media (a clip plays here) and what the
     /// provider says about it.
-    case loaded(MediaKind, MediaDataInfo)
+    case loaded(MediaKind, MediaDataInfo, ratio: CGFloat)
     /// Not loaded (media off, tap to load, failed): nothing to show yet.
     case notLoaded(MediaKind)
 
     var kind: MediaKind {
         switch self {
-        case .loaded(let kind, _), .notLoaded(let kind): kind
+        case .loaded(let kind, _, _), .notLoaded(let kind): kind
         }
     }
 
     /// What the provider says about it, once loaded.
     var details: MediaDetails? {
-        guard case .loaded(_, let d) = self else { return nil }
+        guard case .loaded(_, let d, _) = self else { return nil }
         return MediaDetails(title: d.title, author: d.author, tags: d.tags)
     }
 }
@@ -231,11 +231,11 @@ struct MessageSheetBody: View {
     /// too, muted until its speaker button (spec §7.1).
     @ViewBuilder private var gifSection: some View {
         switch gif {
-        case .loaded(let kind, let data)?:
+        case .loaded(let kind, let data, let ratio)?:
             let details = gif?.details ?? MediaDetails(title: "")
             if kind == .clip || !details.isEmpty { section(kind.label) }
             if kind == .clip {
-                SheetClip(data: data)
+                SheetClip(data: data, ratio: ratio)
                     .padding(.bottom, details.isEmpty ? 0 : Space.s3)
             }
             if !details.isEmpty { MediaDetailsCard(details: details) }
@@ -550,43 +550,74 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
 }
 #endif
 
-/// A loaded clip in the message sheet (spec §7.1): it plays muted; its
-/// speaker button gives it the sound, taken from the conversation's clip
-/// (`ClipAudio.sheetID`), and the sound stops when the sheet closes.
+/// A loaded clip in the message sheet (spec §7.1), at its own shape: it
+/// plays muted; its speaker button gives it the sound, taken from the
+/// conversation's clip (`ClipAudio.sheetID`), and the sound stops when the
+/// sheet closes. Still (Reduce Motion, autoplay off), a Play button starts
+/// it muted first, as in the bubble.
 private struct SheetClip: View {
     let data: MediaDataInfo
+    /// Width over height, as `MediaBubble.ratio` gives it.
+    let ratio: CGFloat
     @Environment(ClipAudio.self) private var audio: ClipAudio?
-    /// Started by the speaker button while it would be still.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityPlayAnimatedImages) private var playAnimatedImages
+    @Environment(\.locale) private var locale
+    /// Started by its Play button while it would be still.
     @State private var playing = false
 
     private var sounding: Bool { audio?.sounding == ClipAudio.sheetID }
 
+    private var still: Bool {
+        !MediaPlayer.plays(reduceMotion: reduceMotion || !playAnimatedImages,
+                           videoAutoplay: UIAccessibility.isVideoAutoplayEnabled)
+    }
+
+    private var moving: Bool { !still || playing }
+
     var body: some View {
         Color.surfaceAlt
-            .aspectRatio(16 / 9, contentMode: .fit)
+            .aspectRatio(ratio, contentMode: .fit)
             .overlay { MediaPlayer(data: data.bytes, play: playing, sound: sounding) }
             .clipShape(.rect(cornerRadius: Radius.card))
-            .overlay(alignment: .bottomTrailing) {
-                Button {
-                    if sounding {
-                        audio?.turnOff(ClipAudio.sheetID)
-                    } else {
-                        playing = true
-                        audio?.turnOn(ClipAudio.sheetID, explicit: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: MediaBubble.spokenLabel(kind: .clip, title: data.title,
+                                                                       bundle: .strings(for: locale), locale: locale)))
+            .overlay {
+                if !moving {
+                    Button { playing = true } label: {
+                        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.black.opacity(0.45), in: .circle)
                     }
-                } label: {
-                    Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
-                        .font(.bSymbol(18, relativeTo: .body))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 36, height: 36)
-                        .background(Color.black.opacity(0.45), in: .circle)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Play"))
+                    .accessibilityHint(Text(MediaBubble.playHint(.clip)))
                 }
-                .buttonStyle(.plain)
-                .padding(Space.s1)
-                .accessibilityLabel(sounding ? Text("Turn sound off") : Text("Turn sound on"))
-                .accessibilityIdentifier("sheet.clipSound")
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if moving {
+                    Button {
+                        if sounding {
+                            audio?.turnOff(ClipAudio.sheetID)
+                        } else {
+                            audio?.turnOn(ClipAudio.sheetID, explicit: true)
+                        }
+                    } label: {
+                        Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
+                            .font(.bSymbol(18, relativeTo: .body))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.45), in: .circle)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(Space.s1)
+                    .accessibilityLabel(sounding ? Text("Turn sound off") : Text("Turn sound on"))
+                    .accessibilityIdentifier("sheet.clipSound")
+                }
             }
             .onDisappear { audio?.turnOff(ClipAudio.sheetID) }
     }
