@@ -681,22 +681,27 @@ public actor CoreService {
 
     // MARK: GIFs (spec GIF §6.6)
 
-    public func gifProvider() async throws -> MediaProviderInfo { try await call("gif-provider") { $0.mediaProviderFor(kind: .gif) } }
-    public func gifSettings() async throws -> MediaSettingsInfo { try await call("gif-settings") { try $0.mediaSettings() } }
+    public func gifProvider() async throws -> MediaProviderInfo { try await mediaProvider(for: .gif) }
+    /// The provider of `kind`: its tab's brand, warning and consent.
+    public func mediaProvider(for kind: MediaKindInfo) async throws -> MediaProviderInfo {
+        try await call("media-provider") { $0.mediaProviderFor(kind: kind) }
+    }
+    /// The settings; `enabled` is the consent of the provider of GIFs.
+    public func mediaSettings() async throws -> MediaSettingsInfo { try await call("media-settings") { try $0.mediaSettings() } }
     /// After the warning was accepted. The change leaves for my other
     /// devices with the next sync, started at once (as after a send).
     /// Returns the settings read in the same call, before that sync holds
     /// the core (nil if that read failed; the write stands).
     @discardableResult
-    public func enableGifProvider(_ provider: UInt8, warningVersion: UInt16) async throws -> MediaSettingsInfo? {
-        try await gifWrite("gif-enable") { try $0.enableMediaProvider(provider: provider, warningVersion: warningVersion) }
+    public func enableMediaProvider(_ provider: UInt8, warningVersion: UInt16) async throws -> MediaSettingsInfo? {
+        try await gifWrite("media-enable") { try $0.enableMediaProvider(provider: provider, warningVersion: warningVersion) }
     }
-    /// As `enableGifProvider`.
+    /// As `enableMediaProvider`.
     @discardableResult
     public func disableGifProvider(_ provider: UInt8) async throws -> MediaSettingsInfo? {
         try await gifWrite("gif-disable") { try $0.disableMediaProvider(provider: provider) }
     }
-    /// As `enableGifProvider`.
+    /// As `enableMediaProvider`.
     @discardableResult
     public func setGifAutoLoad(_ on: Bool) async throws -> MediaSettingsInfo? {
         try await gifWrite("gif-auto-load") { try $0.setMediaAutoLoad(on: on) }
@@ -714,18 +719,18 @@ public actor CoreService {
     // Each call that may reach the provider, or sends a GIF, carries the
     // phone's UTC offset at that moment: its use counts on the user's own
     // date (`GifDay`), DST and travel included.
-    public func gifSearch(_ query: String, page: UInt32) async throws -> MediaPageInfo {
+    public func mediaSearch(kind: MediaKindInfo, _ query: String, page: UInt32) async throws -> MediaPageInfo {
         let offset = GifDay.utcOffset()
-        return try await call("gif-search") { try $0.mediaSearch(kind: .gif, query: query, page: page, utcOffsetSecs: offset) }
+        return try await call("media-search") { try $0.mediaSearch(kind: kind, query: query, page: page, utcOffsetSecs: offset) }
     }
-    public func gifTrending(page: UInt32) async throws -> MediaPageInfo {
+    public func mediaTrending(kind: MediaKindInfo, page: UInt32) async throws -> MediaPageInfo {
         let offset = GifDay.utcOffset()
-        return try await call("gif-trending") { try $0.mediaTrending(kind: .gif, page: page, utcOffsetSecs: offset) }
+        return try await call("media-trending") { try $0.mediaTrending(kind: kind, page: page, utcOffsetSecs: offset) }
     }
-    /// A picker preview's MP4, from the core (consent, hosts, counted).
-    public func gifPreview(_ url: String) async throws -> Data {
+    /// A sheet preview's bytes, from the core (consent, hosts, counted).
+    public func mediaPreview(kind: MediaKindInfo, url: String) async throws -> Data {
         let offset = GifDay.utcOffset()
-        return try await call("gif-preview") { try $0.mediaPreview(kind: .gif, url: url, utcOffsetSecs: offset) }
+        return try await call("media-preview") { try $0.mediaPreview(kind: kind, url: url, utcOffsetSecs: offset) }
     }
     public func gifData(kind: UInt8, provider: UInt8, id: String) async throws -> MediaDataInfo {
         let offset = GifDay.utcOffset()

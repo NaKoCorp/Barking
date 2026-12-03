@@ -356,16 +356,16 @@ struct ConversationView: View {
             }
     }
 
-    /// The GIF button: the picker when GIFs are on, otherwise the warning,
-    /// the only way to turn them on (spec GIF §9.1, §9.2). Nothing before
-    /// the core named its provider.
+    /// The GIF button: the media sheet on its last tab, on or off; a tab
+    /// whose provider is off shows its warning in place of the grid (spec
+    /// §9.2, §9.3). Nothing before the core named its provider.
     private func openGifs() {
         Task {
             await gifs.refresh()
             syncGifs()
             guard gifs.provider != nil, gifSheet == nil else { return }
             warningFor = nil
-            gifSheet = gifs.enabled ? .picker : .warning
+            gifSheet = .picker
         }
     }
 
@@ -417,7 +417,9 @@ struct ConversationView: View {
                     enabling = Task { (try? await gifs.enable()) != nil }
                 }
             case .picker:
-                GifPickerView(core: core, providerName: provider.name) { gif in await model.sendGif(gif) }
+                MediaPickerView(core: core, linkedDevices: gifs.linkedDevices, updated: gifs.updated) { media in
+                    await model.sendGif(media)
+                }
             case .settings:
                 NavigationStack {
                     GifSettingsView(core: core, model: gifs)
@@ -432,10 +434,10 @@ struct ConversationView: View {
         }
     }
 
-    /// After a GIF sheet: the bubbles follow what the core now holds. After
-    /// the warning, once "Use GIFs" was stored: the GIF tapped loads, or,
-    /// from the GIF button, the picker opens in place. A dismissal without
-    /// it (Not now, a swipe) opens nothing.
+    /// After a GIF sheet: the bubbles follow what the core now holds (a
+    /// provider turned on from a tab of the media sheet too). After the
+    /// warning of a bubble, once "Use GIFs" was stored: the media tapped
+    /// loads. A dismissal without it (Not now, a swipe) opens nothing.
     private func gifSheetClosed() {
         let target = warningFor
         warningFor = nil
@@ -447,7 +449,7 @@ struct ConversationView: View {
         Task {
             if await enabling.value {
                 syncGifs()
-                if let target { gifLoads.load(target) } else { gifSheet = .picker }
+                if let target { gifLoads.load(target) }
             } else {
                 model.gifsNotSaved()
             }

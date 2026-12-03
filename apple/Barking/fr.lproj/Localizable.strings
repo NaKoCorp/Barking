@@ -801,14 +801,29 @@
 "Not now" = "Pas maintenant";
 "Use GIFs" = "Utiliser les GIF";
 
-/* The GIF button and picker (spec GIF §9.1, §9.4). "Search KLIPY" is the placeholder Klipy's terms require, kept as is. */
+/* The GIF button and the media sheet (spec GIF §9.1, §9.4; spec §9.2). "Search %@" gives "Search KLIPY", the placeholder Klipy's terms require, kept as is. */
 "GIF" = "GIF";
-"Search KLIPY" = "Search KLIPY";
+"Search %@" = "Search %@";
+"Kind" = "Genre";
+"Stickers" = "Stickers";
+"Clips" = "Clips";
+"Memes" = "Mèmes";
 "No GIFs for “%@”" = "Aucun GIF pour « %@ »";
 "You're offline" = "Tu es hors ligne";
 "%@ is unreachable · Retry" = "%@ est injoignable · Réessayer";
 "%@ is busy · Try again in a minute" = "%@ est surchargé · Réessaie dans une minute";
 "No GIFs" = "Aucun GIF";
+"No stickers for “%@”" = "Aucun sticker pour « %@ »";
+"No clips for “%@”" = "Aucun clip pour « %@ »";
+"No memes for “%@”" = "Aucun mème pour « %@ »";
+"No stickers" = "Aucun sticker";
+"No clips" = "Aucun clip";
+"No memes" = "Aucun mème";
+"With sound" = "Avec le son";
+"Use %@" = "Utiliser %@";
+"Shows this sticker before sending." = "Affiche ce sticker avant l’envoi.";
+"Shows this clip before sending." = "Affiche ce clip avant l’envoi.";
+"Shows this meme before sending." = "Affiche ce mème avant l’envoi.";
 
 /* A GIF before it is sent, and in the message sheet: what the provider says about it. */
 "Shows this GIF before sending." = "Affiche ce GIF avant l’envoi.";

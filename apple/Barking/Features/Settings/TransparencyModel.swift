@@ -233,7 +233,7 @@ final class TransparencyModel {
         let provider = try? await core.gifProvider()
         gifProviderName = provider?.name ?? ""
         var on = false
-        if provider != nil { on = (try? await core.gifSettings())?.enabled ?? false }
+        if provider != nil { on = (try? await core.mediaSettings())?.enabled ?? false }
         gifRow = on ? DataRow(id: "gifs", icon: "photo.on.rectangle", title: gifProviderName,
                               detail: String(localized: "Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with."))
             : nil

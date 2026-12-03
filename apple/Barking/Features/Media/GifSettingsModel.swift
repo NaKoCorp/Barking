@@ -56,7 +56,7 @@ final class GifSettingsModel {
         // Never a provider or a warning version the core did not name.
         guard let provider else { throw GifSettingsError.providerNotLoaded }
         do {
-            let s = try await core.enableGifProvider(provider.id, warningVersion: provider.warningVersion)
+            let s = try await core.enableMediaProvider(provider.id, warningVersion: provider.warningVersion)
             saveFailed = false
             if let s { apply(s) } else { enabled = true; enabledFrom = nil; updated = false }
         } catch {
@@ -98,7 +98,7 @@ final class GifSettingsModel {
 
     /// Only once the provider is known: the settings are its settings.
     private func readSettings() async {
-        guard provider != nil, let s = try? await core.gifSettings() else { return }
+        guard provider != nil, let s = try? await core.mediaSettings() else { return }
         apply(s)
     }
 

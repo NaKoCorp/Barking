@@ -235,7 +235,7 @@ struct MessageSheetBody: View {
             let details = gif?.details ?? MediaDetails(title: "")
             if kind == .clip || !details.isEmpty { section(kind.label) }
             if kind == .clip {
-                SheetClip(data: data, ratio: ratio)
+                SheetClip(bytes: data.bytes, title: data.title, ratio: ratio)
                     .padding(.bottom, details.isEmpty ? 0 : Space.s3)
             }
             if !details.isEmpty { MediaDetailsCard(details: details) }
@@ -550,75 +550,3 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
 }
 #endif
 
-/// A loaded clip in the message sheet (spec §7.1), at its own shape: it
-/// plays muted; its speaker button gives it the sound, taken from the
-/// conversation's clip (`ClipAudio.sheetID`), and the sound stops when the
-/// sheet closes. Still (Reduce Motion, autoplay off), a Play button starts
-/// it muted first, as in the bubble.
-private struct SheetClip: View {
-    let data: MediaDataInfo
-    /// Width over height, as `MediaBubble.ratio` gives it.
-    let ratio: CGFloat
-    @Environment(ClipAudio.self) private var audio: ClipAudio?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityPlayAnimatedImages) private var playAnimatedImages
-    @Environment(\.locale) private var locale
-    /// Started by its Play button while it would be still.
-    @State private var playing = false
-
-    private var sounding: Bool { audio?.sounding == ClipAudio.sheetID }
-
-    private var still: Bool {
-        !MediaPlayer.plays(reduceMotion: reduceMotion || !playAnimatedImages,
-                           videoAutoplay: UIAccessibility.isVideoAutoplayEnabled)
-    }
-
-    private var moving: Bool { !still || playing }
-
-    var body: some View {
-        Color.surfaceAlt
-            .aspectRatio(ratio, contentMode: .fit)
-            .overlay { MediaPlayer(data: data.bytes, play: playing, sound: sounding) }
-            .clipShape(.rect(cornerRadius: Radius.card))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: MediaBubble.spokenLabel(kind: .clip, title: data.title,
-                                                                       bundle: .strings(for: locale), locale: locale)))
-            .overlay {
-                if !moving {
-                    Button { playing = true } label: {
-                        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.black.opacity(0.45), in: .circle)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Play"))
-                    .accessibilityHint(Text(MediaBubble.playHint(.clip)))
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if moving {
-                    Button {
-                        if sounding {
-                            audio?.turnOff(ClipAudio.sheetID)
-                        } else {
-                            audio?.turnOn(ClipAudio.sheetID, explicit: true)
-                        }
-                    } label: {
-                        Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
-                            .font(.bSymbol(18, relativeTo: .body))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 36, height: 36)
-                            .background(Color.black.opacity(0.45), in: .circle)
-                            .frame(width: 44, height: 44)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(Space.s1)
-                    .accessibilityLabel(sounding ? Text("Turn sound off") : Text("Turn sound on"))
-                    .accessibilityIdentifier("sheet.clipSound")
-                }
-            }
-            .onDisappear { audio?.turnOff(ClipAudio.sheetID) }
-    }
-}

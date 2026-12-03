@@ -125,15 +125,17 @@ final class GifUITests: XCTestCase {
         return button
     }
 
-    /// Turns GIFs on from the conversation: the warning, then "Use GIFs".
+    /// Turns GIFs on from the conversation: the sheet opens on its tab's
+    /// warning (spec §9.3), then "Use Klipy" shows the grid in place.
     private func enableFromConversation(_ app: XCUIApplication) -> XCUIElement {
         gifButton(app).tap()
-        let sheet = app.descendants(matching: .any)["gifWarning"]
-        XCTAssertTrue(sheet.waitForExistence(timeout: 5), "the GIF button did not open the warning")
-        app.buttons["gifWarning.use"].tap()
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), "the warning stayed")
-        let picker = app.descendants(matching: .any)["gifPicker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 10), "the picker did not open")
+        let picker = app.descendants(matching: .any)["mediaPicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10), "the GIF button did not open the sheet")
+        let warning = app.descendants(matching: .any)["gifWarning"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 5), "no warning in the tab")
+        app.buttons["mediaPicker.use"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5), "the warning stayed")
+        XCTAssertTrue(picker.exists, "the sheet closed")
         return picker
     }
 
@@ -145,24 +147,29 @@ final class GifUITests: XCTestCase {
         XCTAssertTrue(button.isHittable)
     }
 
+    /// Off: the sheet opens with the warning in its tab, in place of the
+    /// grid and the search field; "Not now" closes the sheet.
     func testGifButtonWhenOffOpensWarning() {
         let app = launchWithSam(extra: ["-BarkingUITestGifResults"])
         gifButton(app).tap()
+        let picker = app.descendants(matching: .any)["mediaPicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10), "the GIF button did not open the sheet")
         XCTAssertTrue(app.descendants(matching: .any)["gifWarning"].waitForExistence(timeout: 5),
-                      "the GIF button did not open the warning")
+                      "no warning in the tab")
         XCTAssertTrue(app.staticTexts["Use GIFs from Klipy?"].exists)
-        app.buttons["gifWarning.notNow"].tap()
-        XCTAssertFalse(app.descendants(matching: .any)["gifPicker"].waitForExistence(timeout: 2),
-                       "Not now opened the picker")
+        XCTAssertTrue(app.descendants(matching: .any)["mediaPicker.tabs"].exists, "no tabs")
+        XCTAssertFalse(app.textFields["Search KLIPY"].exists, "a search field while off")
+        app.buttons["mediaPicker.notNow"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5), "Not now did not close the sheet")
     }
 
-    /// "Use GIFs" closes the warning and opens the picker in place: still
-    /// the conversation, no other tab. With animations, as a user sees it.
+    /// "Use Klipy" shows the grid in place: still the conversation, no
+    /// other tab. With animations, as a user sees it.
     func testEnableFromConversationOpensPicker() {
         let app = launchWithSam(extra: ["-BarkingUITestGifResults", "-BarkingUITestKeepAnimations"])
         _ = enableFromConversation(app)
         XCTAssertTrue(app.textFields["Search KLIPY"].waitForExistence(timeout: 5), "no search field")
-        XCTAssertTrue(app.buttons["gifPicker.result.0"].waitForExistence(timeout: 5), "no trending")
+        XCTAssertTrue(app.buttons["mediaPicker.cell.0"].waitForExistence(timeout: 5), "no trending")
         XCTAssertTrue(app.textFields["Message"].exists, "left the conversation")
         XCTAssertFalse(app.tabBars.buttons["Settings"].isHittable, "another tab")
     }
@@ -173,10 +180,10 @@ final class GifUITests: XCTestCase {
     func testTapResultShowsDetailsThenSends() {
         let app = launchWithSam(extra: ["-BarkingUITestGifResults"])
         let picker = enableFromConversation(app)
-        let first = app.buttons["gifPicker.result.0"]
+        let first = app.buttons["mediaPicker.cell.0"]
         XCTAssertTrue(first.waitForExistence(timeout: 5), "no result")
         first.tap()
-        let send = app.buttons["gifPicker.send"]
+        let send = app.buttons["mediaPicker.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5), "no preview before sending")
         XCTAssertTrue(picker.exists, "the tap sent")
         let title = app.descendants(matching: .any)["gifDetails.title"]
@@ -187,10 +194,10 @@ final class GifUITests: XCTestCase {
         XCTAssertTrue(tags.label.contains("hello, wave"), tags.label)
         // Klipy names no author: no row for it.
         XCTAssertFalse(app.descendants(matching: .any)["gifDetails.author"].exists, "an empty author row")
-        app.buttons["gifPicker.back"].tap()
+        app.buttons["mediaPicker.back"].tap()
         XCTAssertTrue(first.waitForExistence(timeout: 5), "Back did not return to the grid")
         // A result without tags: the title only.
-        app.buttons["gifPicker.result.1"].tap()
+        app.buttons["mediaPicker.cell.1"].tap()
         XCTAssertTrue(send.waitForExistence(timeout: 5), "no preview before sending")
         XCTAssertFalse(app.descendants(matching: .any)["gifDetails.tags"].exists, "an empty tags row")
         send.tap()
@@ -265,7 +272,7 @@ final class GifUITests: XCTestCase {
         app.buttons["gifWarning.use"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), "the warning stayed")
         XCTAssertTrue(bubbles(app, "loaded").firstMatch.waitForExistence(timeout: 10), "the GIF did not load")
-        XCTAssertFalse(app.descendants(matching: .any)["gifPicker"].exists, "the picker opened")
+        XCTAssertFalse(app.descendants(matching: .any)["mediaPicker"].exists, "the picker opened")
         XCTAssertEqual(bubbles(app, "loaded").count, 1, "more than the GIF tapped loaded")
         XCTAssertEqual(bubbles(app, "tapToLoad").count, 2)
         // Loaded, a tap opens the message, as for any bubble, with what

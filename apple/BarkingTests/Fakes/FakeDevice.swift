@@ -836,7 +836,9 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var gifUsageDays: [MediaUsageDayInfo] = []
 
     func configureMedia(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
-    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { gifProviderInfo }
+    /// The provider of a kind, when it is not `gifProviderInfo`.
+    var mediaProviders: [MediaKindInfo: MediaProviderInfo] = [:]
+    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { mediaProviders[kind] ?? gifProviderInfo }
     /// Thrown by `gifSettings` when set (a read that fails, the write aside).
     var gifSettingsError: Error?
     func mediaSettings() throws -> MediaSettingsInfo {
@@ -869,15 +871,36 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         if let gifError { throw gifError }
         lock.withLock { _gifAutoLoad.append(on); gifSettingsInfo.autoLoad = on }
     }
+    /// The page of a kind, when it is not `gifPage`.
+    var mediaPages: [MediaKindInfo: MediaPageInfo] = [:]
+    /// How long a search or trending of a kind takes (a request on the way).
+    var mediaDelays: [MediaKindInfo: TimeInterval] = [:]
+    private var _mediaCalls: [MediaCall] = []
+    /// Every search and trending call, in order, with its kind.
+    var mediaCalls: [MediaCall] { lock.withLock { _mediaCalls } }
+    struct MediaCall: Equatable {
+        let kind: MediaKindInfo
+        /// Nil for trending.
+        let query: String?
+        let page: UInt32
+    }
     func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
-        lock.withLock { _gifSearches.append(query) }
+        lock.withLock {
+            _gifSearches.append(query)
+            _mediaCalls.append(MediaCall(kind: kind, query: query, page: page))
+        }
+        if let delay = mediaDelays[kind] { Thread.sleep(forTimeInterval: delay) }
         if let gifSearchError { throw gifSearchError }
-        return gifPage
+        return mediaPages[kind] ?? gifPage
     }
     func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
-        lock.withLock { _gifTrendingCalls += 1 }
+        lock.withLock {
+            _gifTrendingCalls += 1
+            _mediaCalls.append(MediaCall(kind: kind, query: nil, page: page))
+        }
+        if let delay = mediaDelays[kind] { Thread.sleep(forTimeInterval: delay) }
         if let gifSearchError { throw gifSearchError }
-        return gifPage
+        return mediaPages[kind] ?? gifPage
     }
     /// What `gifPreview` answers; `gifPreviewError` is thrown first when set.
     var gifPreviewData = Data("MP4".utf8)
