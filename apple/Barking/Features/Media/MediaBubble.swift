@@ -30,6 +30,15 @@ enum MediaKind: UInt8, CaseIterable {
         case .meme: String(localized: "Meme", bundle: bundle, locale: locale)
         }
     }
+
+    /// What a list, a quote or a banner shows in place of the text of a
+    /// media of kind number `kind`, in the app's language: the kind's name,
+    /// "Media" for a kind this version does not know. Never the core's
+    /// word for it, which is English only.
+    static func previewName(_ kind: UInt8, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        MediaKind(rawValue: kind)?.name(bundle: bundle, locale: locale)
+            ?? String(localized: "Media", bundle: bundle, locale: locale)
+    }
 }
 
 /// What a media bubble shows (spec GIF §7, spec §7), whatever its kind.

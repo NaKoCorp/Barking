@@ -144,11 +144,11 @@ struct MessageSheetBody: View {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, Space.section)
                 case .unavailable:
                     Banner(kind: .warning, title: "Details unavailable. The message itself is unchanged.")
-                    if !model.quote.isEmpty { QuoteCard(text: model.quote).padding(.top, Space.s4) }
+                    if !quoteText.isEmpty { QuoteCard(text: quoteText).padding(.top, Space.s4) }
                 case .sent:
                     sent
                 case .sentElsewhere:
-                    QuoteCard(text: model.quote)
+                    QuoteCard(text: quoteText)
                     ephemeral
                     gifSection
                     Text("Sent from another of your devices. Its delivery is tracked there.")
@@ -158,7 +158,7 @@ struct MessageSheetBody: View {
                     reaction
                     danger
                 case .received:
-                    QuoteCard(text: model.quote)
+                    QuoteCard(text: quoteText)
                     ephemeral
                     gifSection
                     section("Delivery")
@@ -176,8 +176,11 @@ struct MessageSheetBody: View {
             .background(Color.surface)
     }
 
+    /// The quote card's text in the app's language (a media reads as its kind).
+    private var quoteText: String { model.quoteText(bundle: .strings(for: locale), locale: locale) }
+
     @ViewBuilder private var sent: some View {
-        QuoteCard(text: model.quote)
+        QuoteCard(text: quoteText)
         ephemeral
         gifSection
         if let state = model.delivery?.state {

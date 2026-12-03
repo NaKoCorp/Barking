@@ -175,6 +175,9 @@ final class ConversationModel {
     /// The message the next send answers. Not part of the draft (spec §5.6):
     /// it is kept when a send fails and dropped when its row is gone.
     private(set) var replyingTo: Item?
+    /// The kind number of each media row loaded, by id: a quote of one
+    /// shows the kind's name.
+    @ObservationIgnored private var mediaKinds: [Int64: UInt8] = [:]
     /// The disappearing delay of the next send, in seconds (spec §5.5). Never
     /// part of the draft: it goes back to nil after a send and when the
     /// conversation disappears; a failed send keeps it with the draft.
@@ -242,7 +245,9 @@ final class ConversationModel {
     /// override, not only the device's).
     func replyBanner(bundle: Bundle = .main, locale: Locale = .current) -> (name: String, excerpt: String)? {
         guard let item = replyingTo else { return nil }
-        let line = item.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        // A media reads as its kind, in the language asked for.
+        let text = item.gif.map { MediaKind.previewName($0.kind, bundle: bundle, locale: locale) } ?? item.text
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return (item.outgoing ? String(localized: "You", bundle: bundle, locale: locale) : name,
                 String(line.prefix(Self.bannerChars)))
     }
@@ -261,7 +266,12 @@ final class ConversationModel {
     /// What the quote of `item` shows: its author ("You" or the contact) and
     /// the start of the original; nil when `item` is not a reply.
     func quoteLine(for item: Item, bundle: Bundle = .main, locale: Locale = .current) -> QuoteLine? {
-        guard let quote = item.quote else { return nil }
+        guard var quote = item.quote else { return nil }
+        // An original that is a media reads as its kind, in the language
+        // asked for (the core's excerpt is its English word).
+        if quote.excerpt != nil, let id = quote.id, let kind = mediaKinds[id] {
+            quote.excerpt = MediaKind.previewName(kind, bundle: bundle, locale: locale)
+        }
         return QuoteLine(quote: quote,
                          author: quote.authorIsMe ? String(localized: "You", bundle: bundle, locale: locale) : name)
     }
@@ -590,6 +600,8 @@ final class ConversationModel {
            messages.contains(where: { $0.outgoing && $0.id > shownAtSendAfter && $0.body == local.text }) {
             shownAtSend = nil
         }
+        mediaKinds = Dictionary(messages.compactMap { m in Self.bubbleMedia(m).map { (m.id, $0.kind) } },
+                                uniquingKeysWith: { a, _ in a })
         items = messages.filter { !resent.contains($0.id) }.map {
             Item(id: $0.id, outgoing: $0.outgoing, text: $0.body,
                  at: Date(timeIntervalSince1970: TimeInterval($0.at)), delivery: $0.delivery,

@@ -225,6 +225,7 @@ extension ChatsView {
 /// message or the contact's trust, centred in a 64 pt row.
 struct ChatRowView: View {
     let row: ChatRow
+    @Environment(\.locale) private var locale
 
     var body: some View {
         HStack(spacing: 12) {
@@ -250,6 +251,10 @@ struct ChatRowView: View {
                     case .preview(let text):
                         if let s = row.lastStatus { DeliveryGlyph(s) }
                         Text(text).font(.bBodySmall).foregroundStyle(Color.fgMuted).lineLimit(1)
+                    case .media(let kind):
+                        if let s = row.lastStatus { DeliveryGlyph(s) }
+                        Text(verbatim: MediaKind.previewName(kind, bundle: .strings(for: locale), locale: locale))
+                            .font(.bBodySmall).foregroundStyle(Color.fgMuted).lineLimit(1)
                     case .disappearing:
                         if let s = row.lastStatus { DeliveryGlyph(s) }
                         Image(systemName: "hourglass").font(.bSymbol(12, relativeTo: .footnote, weight: .semibold))

@@ -70,6 +70,15 @@ final class MessageSheetModel {
     /// A warning in the sheet (deletion or retry failed).
     private(set) var notice: Notice?
     private(set) var quote = ""
+    /// The message is a media of this kind number: its quote is the kind's
+    /// name, not the core's English text.
+    private(set) var quoteMediaKind: UInt8?
+
+    /// What the quote card shows, in the language of `bundle`: the text, or
+    /// a media's kind.
+    func quoteText(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        quoteMediaKind.map { MediaKind.previewName($0, bundle: bundle, locale: locale) } ?? quote
+    }
     private(set) var outgoing = true
     /// An ephemeral's delay (seconds), first sighting and planned erasure
     /// (Unix seconds); nil for a plain message.
@@ -207,6 +216,7 @@ final class MessageSheetModel {
                 return
             }
             quote = message.body
+            quoteMediaKind = message.media?.kind ?? message.mediaUnavailable?.kind
             outgoing = message.outgoing
             ttl = message.ttlSecs
             seenAt = message.seenAt
