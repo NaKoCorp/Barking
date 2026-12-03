@@ -8,7 +8,7 @@ struct SettingsView: View {
     let openNetwork: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var model: SettingsModel
-    /// Shared with Settings › GIFs & stickers: the row's subtitle follows the switch.
+    /// Shared with Settings › Media: the row's subtitle follows the switch.
     @State private var media: MediaSettingsModel
     /// Shared with Settings › Contacts backup: the row's subtitle follows it.
     @State private var backup: BackupModel
@@ -44,7 +44,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.notifications")
                     NavigationLink { MediaSettingsView(core: core, model: media) } label: {
-                        FormRow(title: Text("GIFs & stickers"),
+                        FormRow(title: Text("Media (settings)"),
                                 subtitle: mediaSubtitle,
                                 icon: "face.smiling") { RowGlyph() }
                     }

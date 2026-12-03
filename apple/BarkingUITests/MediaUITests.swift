@@ -1,6 +1,6 @@
 import XCTest
 
-/// Settings › GIFs & stickers, the warning (spec §9.4, §9.5; spec GIF §9.2,
+/// Settings › Media, the warning (spec §9.4, §9.5; spec GIF §9.2,
 /// §9.3), the composer's media icon and the tabbed sheet (spec §9.1 to §9.3):
 /// the switch only turns on after "Use Klipy"; anything else leaves it off.
 private enum SheetMetrics {
@@ -21,11 +21,11 @@ final class MediaUITests: XCTestCase {
     private func mediaRow(_ app: XCUIApplication) -> XCUIElement {
         app.tabBars.buttons["Settings"].tap()
         let row = app.buttons["settings.media"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "no GIFs & stickers row")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "no Media row")
         return row
     }
 
-    /// Opens Settings › GIFs & stickers and returns its switch.
+    /// Opens Settings › Media and returns its switch.
     private func openGifs(_ app: XCUIApplication) -> XCUIElement {
         mediaRow(app).tap()
         let toggle = app.switches["media.use"]
@@ -47,7 +47,7 @@ final class MediaUITests: XCTestCase {
     func testMediaRowShowsOff() {
         let app = launch()
         let row = mediaRow(app)
-        XCTAssertTrue(row.label.contains("GIFs & stickers"), row.label)
+        XCTAssertTrue(row.label.contains("Media"), row.label)
         XCTAssertTrue(row.label.contains("Off"), row.label)
     }
 
@@ -75,6 +75,7 @@ final class MediaUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), "a swipe did not close the sheet")
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertFalse(app.switches["media.autoLoad"].exists)
+        XCTAssertFalse(app.switches["media.clipSound"].exists)
     }
 
     func testUseKlipyTurnsOn() {
@@ -84,15 +85,15 @@ final class MediaUITests: XCTestCase {
         app.buttons["providerWarning.use"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         XCTAssertTrue(toggle.waitUntil({ $0.value as? String == "1" }, timeout: 5), "the switch stayed off")
-        XCTAssertTrue(app.switches["media.autoLoad"].waitForExistence(timeout: 5), "no auto-play switch once on")
-        XCTAssertEqual(app.switches["media.autoLoad"].value as? String, "0", "auto-play is off by default")
-        // Clip sound only once auto-play is on (spec §9.4).
-        XCTAssertFalse(app.switches["media.clipSound"].exists, "clip sound without auto-play")
-        let auto = app.switches["media.autoLoad"]
-        auto.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.switches["media.autoLoad"].waitForExistence(timeout: 5), "no auto-load switch once on")
+        XCTAssertEqual(app.switches["media.autoLoad"].value as? String, "0", "auto-load is off by default")
+        // Both switches at once, each on its own (spec §9.4).
         let sound = app.switches["media.clipSound"]
-        XCTAssertTrue(sound.waitForExistence(timeout: 5), "no clip sound switch once auto-play is on")
+        XCTAssertTrue(sound.waitForExistence(timeout: 5), "no clip sound switch with auto-load off")
         XCTAssertEqual(sound.value as? String, "0", "clip sound is off by default")
+        sound.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(sound.waitUntil({ $0.value as? String == "1" }, timeout: 5), "clip sound stayed off")
+        XCTAssertEqual(app.switches["media.autoLoad"].value as? String, "0", "clip sound turned auto-load on")
         app.navigationBars.buttons.firstMatch.tap()
         let row = app.buttons["settings.media"]
         XCTAssertTrue(row.waitUntil({ $0.label.contains("On · Klipy sees your IP address") }, timeout: 5), row.label)
@@ -311,7 +312,7 @@ final class MediaUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: "mediaBubble.\(state)")
     }
 
-    /// Turns Klipy on in Settings › GIFs & stickers, then opens Sam's conversation.
+    /// Turns Klipy on in Settings › Media, then opens Sam's conversation.
     private func enableInSettingsThenOpenSam(_ app: XCUIApplication) {
         let toggle = openGifs(app)
         _ = openSheet(app, toggle)
@@ -389,8 +390,8 @@ final class MediaUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["gifDetails.title"].exists)
     }
 
-    /// Auto-play off: one "Play automatically ›" for the conversation,
-    /// under the first GIF; it opens Settings › GIFs over the conversation.
+    /// Auto-load off: one "Load automatically ›" for the conversation,
+    /// under the first GIF; it opens Settings › Media over the conversation.
     func testAutoPlayHintOnlyUnderFirstGif() {
         let app = launchWithGifs()
         enableInSettingsThenOpenSam(app)
@@ -400,10 +401,10 @@ final class MediaUITests: XCTestCase {
         let hint = app.buttons.matching(identifier: "media.autoPlayHint")
         XCTAssertTrue(hint.firstMatch.waitForExistence(timeout: 5), "no auto-play line")
         XCTAssertEqual(hint.count, 1)
-        XCTAssertEqual(hint.firstMatch.label, "Play automatically ›")
+        XCTAssertEqual(hint.firstMatch.label, "Load automatically ›")
         hint.firstMatch.tap()
         let auto = app.switches["media.autoLoad"]
-        XCTAssertTrue(auto.waitForExistence(timeout: 5), "Settings › GIFs & stickers did not open")
+        XCTAssertTrue(auto.waitForExistence(timeout: 5), "Settings › Media did not open")
         XCTAssertTrue(app.textFields["Message"].exists, "left the conversation")
         app.buttons["mediaSettings.close"].tap()
         XCTAssertTrue(auto.waitForNonExistence(timeout: 5), "the sheet stayed")

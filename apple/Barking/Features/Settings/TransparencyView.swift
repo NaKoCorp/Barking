@@ -34,7 +34,7 @@ struct TransparencyView: View {
                 // Its own section, outside the wake-ups and their notes: a
                 // media provider sees which items are shown (spec §6.3).
                 if !model.mediaRows.isEmpty {
-                    heading("GIFs & stickers")
+                    heading("Media (settings)")
                     card(id: "transparency.who.media") {
                         ForEach(Array(model.mediaRows.enumerated()), id: \.element.id) { i, row in
                             if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }

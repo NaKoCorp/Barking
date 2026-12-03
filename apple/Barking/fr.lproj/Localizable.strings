@@ -777,18 +777,19 @@
 "Avatar of %@" = "Avatar de %@";
 "Choose a photo or an emoji. Your linked devices get it, not the contact." = "Choisis une photo ou un emoji. Tes appareils liés le reçoivent, pas le contact.";
 
-/* Settings › GIFs & stickers and the provider warning (spec media §9.4, §9.5; spec GIF §9.2, §9.3). The provider name comes from the core. */
+/* Settings › Media and the provider warning (spec media §9.4, §9.5; spec GIF §9.2, §9.3). The provider name comes from the core. */
 "GIFs" = "GIF";
-"GIFs & stickers" = "GIF et stickers";
+"Media (settings)" = "Médias";
 "Off (media)" = "Désactivés";
 "On · %@ sees your IP address" = "Activés · %@ voit ton adresse IP";
 "GIFs, stickers, clips and memes" = "GIF, stickers, clips et mèmes";
 "Off, Barking never contacts %@" = "Désactivés, Barking ne contacte jamais %@";
 "Turned on from %@ · %@" = "Activés depuis %1$@ · %2$@";
 "another device" = "un autre appareil";
-"Play automatically" = "Lire automatiquement";
+"In chats" = "Dans les discussions";
+"Load automatically" = "Charger automatiquement";
 "Each item shown is requested from %@ from your address. Off, you choose one by one" = "Chaque élément affiché est demandé à %@ depuis ton adresse. Désactivé, tu choisis un par un";
-"Play clip sound automatically" = "Lire le son des clips automatiquement";
+"Play clips with sound" = "Lire les clips avec le son";
 "Clips start with sound. Your ring/silent switch still mutes them" = "Les clips démarrent avec le son. Le bouton sonnerie/silencieux les coupe toujours";
 "See what was sent in Transparency ›" = "Voir ce qui a été envoyé dans Transparence ›";
 "These settings apply to all your linked devices" = "Ces réglages s’appliquent à tous tes appareils liés";
@@ -799,7 +800,7 @@
 "your searches" = "tes recherches";
 "which items you send and show, and when" = "les éléments que tu envoies et affiches, et quand";
 "By matching requests, %@ can work out who you exchange GIFs, stickers, clips and memes with. Your messages and contacts stay encrypted and are never sent to %@. Barking doesn't control what %@ does with this data." = "En recoupant les demandes, %1$@ peut deviner avec qui tu échanges des GIF, stickers, clips et mèmes. Tes messages et tes contacts restent chiffrés et ne sont jamais envoyés à %2$@. Barking ne contrôle pas ce que %3$@ fait de ces données.";
-"You can turn it off anytime in Settings › GIFs & stickers." = "Tu peux le désactiver à tout moment dans Réglages › GIF et stickers.";
+"You can turn it off anytime in Settings › Media." = "Tu peux le désactiver à tout moment dans Réglages › Médias.";
 "%@ privacy policy ›" = "Politique de confidentialité de %@ ›";
 "Not now" = "Pas maintenant";
 
@@ -845,7 +846,7 @@
 "Couldn't load" = "Chargement impossible";
 "GIFs are unavailable in this version" = "Les GIF ne sont pas disponibles dans cette version";
 "%@ is busy · Retry in %lld min" = "%1$@ est surchargé · Réessayer dans %2$lld min";
-"Play automatically ›" = "Lire automatiquement ›";
+"Load automatically ›" = "Charger automatiquement ›";
 "Double-tap to load" = "Toucher deux fois pour charger";
 "GIFs are off" = "Les GIF sont désactivés";
 "Stickers are off" = "Les stickers sont désactivés";

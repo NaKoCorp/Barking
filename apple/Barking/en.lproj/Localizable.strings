@@ -8,8 +8,10 @@
 "weak (reliability)" = "weak";
 /* The Invitations screen's section of hidden requests; the bare "Hidden" is a password field's state. */
 "Hidden (invitations)" = "Hidden";
-/* Subtitle of the GIFs & stickers row in Settings: media are turned off. */
+/* Subtitle of the Media row in Settings: media are turned off. */
 "Off (media)" = "Off";
+/* Settings › Media: the page, its row and its Transparency heading; the bare "Media" is a kind name. */
+"Media (settings)" = "Media";
 
 /* Settings › Contacts backup */
 "Off (backup)" = "Off";

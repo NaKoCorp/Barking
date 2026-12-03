@@ -1,9 +1,10 @@
 import BarkingKit
 import SwiftUI
 
-/// Settings › GIFs & stickers (spec §9.4, spec GIF §9.3). Turning on goes
-/// through the warning sheet only: the switch flips after "Use Klipy".
-/// Turning off is immediate.
+/// Settings › Media (spec §9.4, spec GIF §9.3). Turning on goes through
+/// the warning sheet only: the switch flips after "Use Klipy". Turning off
+/// is immediate. Once on, "In chats" holds two independent switches:
+/// loading without a tap, and clips starting with sound.
 struct MediaSettingsView: View {
     let core: CoreService
     let model: MediaSettingsModel
@@ -32,17 +33,16 @@ struct MediaSettingsView: View {
                     .padding(.horizontal, FormRowMetrics.inset)
                     .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: true))
                     .accessibilityIdentifier("media.use")
-                    .accessibilityHint(Text("Off, Barking never contacts \(name)"))
+                    .accessibilityHint(Text(stateNote(name)))
                 }
-                note("Off, Barking never contacts \(name)").accessibilityHidden(true)
-                if model.enabled, let from = model.enabledFrom {
-                    note(origin(from)).accessibilityIdentifier("media.origin")
-                }
+                // What the switch means in its current state, never the other.
+                note(stateNote(name)).accessibilityHidden(true)
             }
             if model.enabled {
                 VStack(alignment: .leading, spacing: Space.s2) {
+                    SectionLabel("In chats")
                     FormCard {
-                        toggle("Play automatically", isOn: model.autoLoad, identifier: "media.autoLoad",
+                        toggle("Load automatically", isOn: model.autoLoad, identifier: "media.autoLoad",
                                hint: "Each item shown is requested from \(name) from your address. Off, you choose one by one") { on in
                             await model.setAutoLoad(on)
                         }
@@ -50,11 +50,9 @@ struct MediaSettingsView: View {
                     note("Each item shown is requested from \(name) from your address. Off, you choose one by one")
                         .accessibilityHidden(true)
                 }
-            }
-            if model.showsClipSound {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     FormCard {
-                        toggle("Play clip sound automatically", isOn: model.clipSound, identifier: "media.clipSound",
+                        toggle("Play clips with sound", isOn: model.clipSound, identifier: "media.clipSound",
                                hint: "Clips start with sound. Your ring/silent switch still mutes them") { on in
                             await model.setClipSound(on)
                         }
@@ -77,7 +75,7 @@ struct MediaSettingsView: View {
             }
         }
         .barkingScreen()
-        .navigationTitle(Text("GIFs & stickers"))
+        .navigationTitle(Text("Media (settings)"))
         .task { await model.load() }
         .sheet(isPresented: $showsWarning) {
             if let provider = model.provider {
@@ -118,10 +116,14 @@ struct MediaSettingsView: View {
         .accessibilityHint(Text(hint))
     }
 
-    /// "Turned on from iPhone · 27 Nov", or "from another device".
-    private func origin(_ from: MediaConsentOrigin) -> LocalizedStringKey {
+    /// Off: Barking never contacts the provider. On: where from and when
+    /// ("Turned on from iPhone · 27 Nov"), or what the provider sees when
+    /// turned on here.
+    private func stateNote(_ name: String) -> LocalizedStringKey {
+        guard model.enabled else { return "Off, Barking never contacts \(name)" }
+        guard let from = model.enabledFrom else { return "On · \(name) sees your IP address" }
         let who = switch from {
-        case .device(let name): name
+        case .device(let device): device
         case .anotherDevice: String(localized: "another device")
         }
         let day = model.enabledAt?.formatted(.dateTime.day().month(.abbreviated)) ?? ""

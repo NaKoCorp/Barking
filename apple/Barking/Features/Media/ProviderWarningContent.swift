@@ -39,7 +39,7 @@ struct ProviderWarningContent: View {
                     if linkedDevices > 0 {
                         paragraph("Applies to your \(linkedDevices) linked devices.")
                     }
-                    paragraph("You can turn it off anytime in Settings › GIFs & stickers.")
+                    paragraph("You can turn it off anytime in Settings › Media.")
                 }
                 if let url = URL(string: provider.privacyUrl), url.scheme == "https" {
                     Button { showsPolicy = true } label: {

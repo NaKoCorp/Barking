@@ -490,7 +490,7 @@ final class MediaBubbleStateTests: XCTestCase {
         let fr = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
                                                 forLocalization: "fr").flatMap { NSDictionary(contentsOfFile: $0) })
         for key in ["GIF unavailable", "GIF · from %@, off", "Tap to load", "GIF no longer available",
-                    "Couldn't load · Retry", "Couldn't load", "%@ is busy · Retry in %lld min", "Play automatically ›",
+                    "Couldn't load · Retry", "Couldn't load", "%@ is busy · Retry in %lld min", "Load automatically ›",
                     "Double-tap to load", "GIFs are off", "Stickers are off", "Clips are off", "Memes are off", "GIF: %@", "Plays the GIF.", "Play",
                     "GIFs are unavailable in this version", "Sticker", "Clip", "Meme", "Media",
                     "Sticker · from %@, off", "Clip · from %@, off", "Meme · from %@, off",
@@ -604,9 +604,9 @@ final class MediaBubbleStateTests: XCTestCase {
         XCTAssertEqual(sessions, 1)
     }
 
-    /// Sound on its own needs "clip sound" and auto-play; a clip loaded by
-    /// a tap (Low Data Mode, Retry) starts without sound.
-    func testSoundOnItsOwnNeverAfterATap() async {
+    /// Sound on its own follows "Play clips with sound" alone: with
+    /// auto-load off, and for a clip loaded by a tap (Low Data Mode, Retry).
+    func testSoundOnItsOwnFollowsClipSoundAlone() async {
         let clip = MediaInfo(kind: 3, provider: 1, id: "boom-1", width: 320, height: 180)
         let d = FakeDevice()
         let l = loads(d)
@@ -617,12 +617,14 @@ final class MediaBubbleStateTests: XCTestCase {
         XCTAssertFalse(l.soundOnItsOwn(2), "a GIF has no sound")
         l.configure(enabled: true, autoLoad: true, clipSound: false, provider: klipy)
         XCTAssertFalse(l.soundOnItsOwn(1))
+        l.configure(enabled: true, autoLoad: false, clipSound: true, provider: klipy)
+        XCTAssertTrue(l.soundOnItsOwn(1), "auto-load off does not mute it")
         let tapped = loads(FakeDevice(), constrained: true)
         tapped.configure(enabled: true, autoLoad: true, clipSound: true, provider: klipy)
         tapped.appeared(1, media: clip)
         XCTAssertEqual(tapped.state(1), .tapToLoad)
         XCTAssertTrue(tapped.load(1))
-        XCTAssertFalse(tapped.soundOnItsOwn(1))
+        XCTAssertTrue(tapped.soundOnItsOwn(1), "loaded by a tap, it still starts with sound")
     }
 
     // MARK: The conversation's rows

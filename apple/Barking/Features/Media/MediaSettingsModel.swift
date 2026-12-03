@@ -2,8 +2,8 @@ import BarkingKit
 import Foundation
 import Observation
 
-/// Settings › GIFs & stickers (spec §9.4, spec GIF §9.3): the provider's
-/// consent, "Play automatically" and "Play clip sound automatically", as the
+/// Settings › Media (spec §9.4, spec GIF §9.3): the provider's consent,
+/// "Load automatically" and "Play clips with sound", as the
 /// core holds them. One instance serves the Settings row and the screen, so
 /// the row's subtitle follows a change at once.
 @MainActor @Observable
@@ -12,14 +12,11 @@ final class MediaSettingsModel {
 
     /// The provider is on: a still accepted warning stands (here or synced).
     private(set) var enabled = false
-    /// Play automatically; off by default, kept while the provider is off.
+    /// Load automatically; off by default, kept while the provider is off.
     private(set) var autoLoad = false
-    /// Clips start with sound on their own (with auto-play); off by default,
-    /// kept while auto-play is off.
+    /// Clips start with sound, loaded on their own or after a tap; off by
+    /// default. Independent of "Load automatically".
     private(set) var clipSound = false
-    /// "Play clip sound automatically" shows only with "Play automatically"
-    /// on (spec §9.4): without it, it would do nothing.
-    var showsClipSound: Bool { enabled && autoLoad }
     /// While on: which of my other devices they were turned on from; nil
     /// when turned on here.
     private(set) var enabledFrom: MediaConsentOrigin?

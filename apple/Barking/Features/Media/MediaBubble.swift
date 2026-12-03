@@ -143,12 +143,9 @@ final class MediaLoads {
     private var states: [Int64: MediaLoad] = [:]
     /// Requests on the way, by message.
     private var inFlight: [Int64: Task<Void, Never>] = [:]
-    /// The media "Play automatically ›" goes under: chosen once per
+    /// The media "Load automatically ›" goes under: chosen once per
     /// opening, never moved to another.
     private var hintPinned: Int64?
-    /// Loaded on a tap (or a retry) since its bubble appeared: a clip then
-    /// starts without sound (spec §7.1).
-    private var tapped: Set<Int64> = []
 
     init(core: CoreService) {
         self.core = core
@@ -186,12 +183,11 @@ final class MediaLoads {
         follow(id, media)
     }
 
-    /// The clip of `id` may start with sound on its own: "clip sound" and
-    /// auto-play on, and not loaded by a tap (spec §7.1).
+    /// The clip of `id` starts with sound on its own: "Play clips with
+    /// sound" on, whether it loaded by itself or after a tap (spec §7.1).
     func soundOnItsOwn(_ id: Int64) -> Bool {
-        guard let settings, settings.clipSound, settings.autoLoad, let media = shown[id],
-              MediaKind(info: media) == .clip else { return false }
-        return !tapped.contains(id)
+        guard let settings, settings.clipSound, let media = shown[id] else { return false }
+        return MediaKind(info: media) == .clip
     }
 
     /// The media goes with the bubble. A request on the way is not
@@ -200,7 +196,6 @@ final class MediaLoads {
     func disappeared(_ id: Int64) {
         shown[id] = nil
         states[id] = nil
-        tapped.remove(id)
     }
 
     /// "Tap to load", "Retry", or the warning's "Use Klipy" for this media.
@@ -211,11 +206,9 @@ final class MediaLoads {
         guard let media = shown[id], let state = states[id] else { return false }
         switch state {
         case .tapToLoad, .failed:
-            tapped.insert(id)
             begin(id, media)
             return true
         case .rateLimited(let until) where now() >= until:
-            tapped.insert(id)
             begin(id, media)
             return true
         default:
@@ -223,7 +216,7 @@ final class MediaLoads {
         }
     }
 
-    /// Pins "Play automatically ›" under the first GIF not loaded of
+    /// Pins "Load automatically ›" under the first GIF not loaded of
     /// `items` (in the conversation's order), once per opening. Only while
     /// GIFs are on and auto-play is off: never a nudge to turn GIFs on.
     func pinHint(_ items: [(id: Int64, media: MediaInfo)]) {

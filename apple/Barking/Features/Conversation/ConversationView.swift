@@ -70,8 +70,8 @@ struct ConversationView: View {
     @Environment(ClipAudio.self) private var clipAudio: ClipAudio?
 
     private enum GifSheet: Identifiable {
-        /// The warning, the picker, or Settings › GIFs & stickers (from
-        /// "Play automatically ›", over the conversation).
+        /// The warning, the picker, or Settings › Media (from
+        /// "Load automatically ›", over the conversation).
         case warning, picker, settings
         var id: Self { self }
     }
@@ -542,7 +542,7 @@ struct ConversationView: View {
             bubble(item)
             if gifLoads.hintAnchor == item.id {
                 Button { gifSheet = .settings } label: {
-                    Text("Play automatically ›").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
+                    Text("Load automatically ›").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
                         .foregroundStyle(Color.accent)
                         .frame(minHeight: 44)
                 }

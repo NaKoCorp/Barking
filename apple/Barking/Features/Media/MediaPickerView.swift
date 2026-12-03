@@ -359,7 +359,7 @@ private struct UnavailableCell: View {
 /// One result: a slot of the reserved size (neutral, or clear for a
 /// sticker so its transparency shows), then the preview: an MP4 in the
 /// player, anything else decoded by ImageIO; still under Reduce Motion. A
-/// clip stays muted here, a small speaker in its corner says it has sound.
+/// clip is muted here, with no speaker: its sound is for the detail view.
 private struct MediaPreviewCell: View {
     let url: String
     let kind: MediaKind
@@ -385,16 +385,6 @@ private struct MediaPreviewCell: View {
                 }
             }
             .clipShape(.rect(cornerRadius: radius))
-            .overlay(alignment: .bottomTrailing) {
-                if kind == .clip {
-                    Image(systemName: "speaker.wave.2").font(.bSymbol(15, weight: .semibold, maximum: 22))
-                        .foregroundStyle(Color.white)
-                        .padding(Space.s1)
-                        .background(Color.black.opacity(0.45), in: .circle)
-                        .padding(Space.s1)
-                        .accessibilityHidden(true)
-                }
-            }
             .contentShape(.rect)
             // Cancelled when the cell leaves: its preview is then not kept.
             .task(id: url) {

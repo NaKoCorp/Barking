@@ -2,7 +2,7 @@ import XCTest
 @testable import Barking
 @testable import BarkingKit
 
-/// Settings › GIFs & stickers (spec §9.4, spec GIF §9.3): what the switches
+/// Settings › Media (spec §9.4, spec GIF §9.3): what the switches
 /// do and what the screen shows, read from the core.
 @MainActor
 final class MediaSettingsModelTests: XCTestCase {
@@ -122,24 +122,6 @@ final class MediaSettingsModelTests: XCTestCase {
         XCTAssertTrue(m.autoLoad)
     }
 
-    /// "Play clip sound automatically" shows only once "Play automatically"
-    /// is on (spec §9.4); its value is kept while hidden.
-    func testClipSoundHiddenUntilAutoPlay() async {
-        let d = FakeDevice()
-        d.gifSettingsInfo.clipSound = true
-        let m = model(d)
-        await m.load()
-        XCTAssertFalse(m.showsClipSound, "GIFs off")
-        d.gifSettingsInfo.enabled = true
-        await m.load()
-        XCTAssertFalse(m.showsClipSound, "auto-play off")
-        XCTAssertTrue(m.clipSound, "kept while hidden")
-        await m.setAutoLoad(true)
-        XCTAssertTrue(m.showsClipSound)
-        await m.setAutoLoad(false)
-        XCTAssertFalse(m.showsClipSound)
-    }
-
     /// The switch writes to the core, and a refused write shows what the
     /// core holds, and says so.
     func testSetClipSoundCallsCore() async {
@@ -227,25 +209,26 @@ final class MediaSettingsModelTests: XCTestCase {
     func testMediaStringsInFrench() throws {
         let fr = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
                                                 forLocalization: "fr").flatMap { NSDictionary(contentsOfFile: $0) })
-        for key in ["GIFs & stickers", "Off (media)", "On · %@ sees your IP address", "Use %@", "Use %@?",
+        for key in ["Media (settings)", "In chats", "Off (media)", "On · %@ sees your IP address", "Use %@", "Use %@?",
                     "GIFs, stickers, clips and memes",
                     "Off, Barking never contacts %@", "Turned on from %@ · %@", "another device",
-                    "Play automatically", "Play automatically ›",
+                    "Load automatically", "Load automatically ›",
                     "Each item shown is requested from %@ from your address. Off, you choose one by one",
-                    "Play clip sound automatically", "Clips start with sound. Your ring/silent switch still mutes them",
+                    "Play clips with sound", "Clips start with sound. Your ring/silent switch still mutes them",
                     "See what was sent in Transparency ›", "These settings apply to all your linked devices",
                     "Updated",
                     "To search and show GIFs, stickers, clips and memes, this phone connects directly to %@, a US company. %@ will receive:",
                     "your IP address, which reveals your approximate location", "your searches",
                     "which items you send and show, and when",
                     "By matching requests, %@ can work out who you exchange GIFs, stickers, clips and memes with. Your messages and contacts stay encrypted and are never sent to %@. Barking doesn't control what %@ does with this data.",
-                    "You can turn it off anytime in Settings › GIFs & stickers.", "%@ privacy policy ›", "Not now",
+                    "You can turn it off anytime in Settings › Media.", "%@ privacy policy ›", "Not now",
                     "GIFs and stickers"] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
         // The GIF-only texts they replace are gone.
         for key in ["Play GIFs automatically", "Play GIFs automatically ›", "Use GIFs", "Use GIFs from %@?",
-                    "Use GIFs from %@", "your GIF searches", "Off (GIFs)"] {
+                    "Use GIFs from %@", "your GIF searches", "Off (GIFs)",
+                    "GIFs & stickers", "Play automatically", "Play automatically ›", "Play clip sound automatically"] {
             XCTAssertNil(fr[key], "stale key \(key)")
         }
         for lang in ["en", "fr"] {
