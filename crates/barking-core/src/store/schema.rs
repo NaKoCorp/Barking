@@ -1,8 +1,10 @@
-//! SQL storage schema (v9) and migrations from v1, v2, v3, v4, v5, v6, v7 and v8.
+//! SQL storage schema (v11) and migrations from v1, v2, v3, v4, v5, v6, v7 and v8.
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 10;
+use crate::media::{MediaKind, MediaRef, MediaSource};
+
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Schema v1 (batch 1A), kept for the migration and for its tests: a
 /// v1 database is opened with this schema, then migrated.
@@ -552,7 +554,7 @@ pub fn migrate_v7_to_v8(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Column v9 adds to `messages` (GIF messages): the postcard of the
-/// `GifRef` a GIF carries, NULL for any other message.
+/// `MediaRef` a GIF carries, NULL for any other message.
 const V9_MESSAGE_COLUMNS: [(&str, &str); 1] = [("gif", "BLOB")];
 
 /// Migrates a v8 database to v9 in a single transaction (DDL only): the
@@ -618,6 +620,58 @@ pub fn migrate_v9_to_v10(conn: &Connection) -> rusqlite::Result<()> {
         [],
     )?;
     set_version(&tx, 10)?;
+    tx.commit()
+}
+
+/// Column v11 adds to `messages`: the postcard of the `MediaRef` a media
+/// message carries, NULL for any other message. It replaces `gif`.
+const V11_MESSAGE_COLUMNS: [(&str, &str); 1] = [("media", "BLOB")];
+
+/// A GIF reference as v9 and v10 stored it in `messages.gif`: the postcard
+/// of `(provider, id, width, height)`.
+type LegacyGifRef = (u8, String, u16, u16);
+
+/// Migrates a v10 database to v11 in a single transaction: the `media`
+/// column (added only if missing), filled from `gif` (each GIF becomes a
+/// media of kind 1; an unreadable value becomes NULL with the row marked
+/// `placeholder`, rather than failing the migration), then `gif` dropped and `schema_version` set to 11.
+/// Replaying it is harmless.
+pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    add_missing_columns(&tx, "messages", &V11_MESSAGE_COLUMNS)?;
+    let has_gif: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('messages') WHERE name = 'gif'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_gif {
+        let rows = tx
+            .prepare("SELECT id, gif FROM messages WHERE gif IS NOT NULL")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, blob) in rows {
+            let media = postcard::from_bytes::<LegacyGifRef>(&blob).ok().and_then(
+                |(provider, id, width, height)| {
+                    postcard::to_allocvec(&MediaRef {
+                        kind: MediaKind::Gif.as_u8(),
+                        source: MediaSource::Provider { provider, id },
+                        width,
+                        height,
+                    })
+                    .ok()
+                },
+            );
+            // Unreadable: a placeholder row (as for content this version
+            // cannot read), never an empty text bubble.
+            let placeholder = media.is_none();
+            tx.execute(
+                "UPDATE messages SET media = ?2, placeholder = placeholder OR ?3 WHERE id = ?1",
+                params![id, media, placeholder],
+            )?;
+        }
+        tx.execute_batch("ALTER TABLE messages DROP COLUMN gif;")?;
+    }
+    set_version(&tx, 11)?;
     tx.commit()
 }
 

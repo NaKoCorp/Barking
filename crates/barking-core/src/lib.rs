@@ -11,10 +11,10 @@ pub mod fragment {
     //! Fragmentation: re-exported from `barking-packet`.
     pub use barking_packet::fragment::*;
 }
-pub mod gif;
 pub mod handshake;
 pub mod identity;
 pub mod mailbox;
+pub mod media;
 pub mod packet {
     //! Universal packet: re-exported from `barking-packet`.
     pub use barking_packet::*;

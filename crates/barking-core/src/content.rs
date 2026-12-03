@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::contact::ContactCard;
 use crate::emoji;
 use crate::envelope::{Body, MAX_TEXT_LEN};
-use crate::gif::{GifProviderId, GifRef, GifSettings, MAX_GIF_ID_LEN};
 use crate::identity::{Fingerprint, RescueCert};
+use crate::media::{MAX_MEDIA_ID_LEN, MediaProviderId, MediaRef, MediaSettings, MediaSource};
 use crate::store::MessageId;
 use crate::{CoreError, Result};
 
@@ -43,12 +43,7 @@ pub const KIND_REQUEST_ACCEPTED: u16 = 10;
 pub const KIND_SYNC_INVITE: u16 = 11;
 /// Kind number of [`ExtContent::SyncRefused`].
 pub const KIND_SYNC_REFUSED: u16 = 12;
-/// Kind number of [`ExtContent::Gif`].
-pub const KIND_GIF: u16 = 13;
-/// Kind number of [`ExtContent::SyncGif`].
-pub const KIND_SYNC_GIF: u16 = 14;
-/// Kind number of [`ExtContent::SyncGifSettings`].
-pub const KIND_SYNC_GIF_SETTINGS: u16 = 15;
+// Kinds 13 to 15 belonged to the retired GIF contents and are never reused.
 /// Kind number of [`ExtContent::RescueKey`].
 pub const KIND_RESCUE_KEY: u16 = 16;
 /// Kind number of [`ExtContent::Rescue`].
@@ -57,6 +52,12 @@ pub const KIND_RESCUE: u16 = 17;
 pub const KIND_SYNC_RESCUE: u16 = 18;
 /// Kind number of [`ExtContent::SyncBackup`].
 pub const KIND_SYNC_BACKUP: u16 = 19;
+/// Kind number of [`ExtContent::Media`].
+pub const KIND_MEDIA: u16 = 20;
+/// Kind number of [`ExtContent::SyncMedia`].
+pub const KIND_SYNC_MEDIA: u16 = 21;
+/// Kind number of [`ExtContent::SyncMediaSettings`].
+pub const KIND_SYNC_MEDIA_SETTINGS: u16 = 22;
 
 /// Most messages a [`ExtContent::Rescue`] carries.
 pub const MAX_RESCUED: usize = 4;
@@ -226,22 +227,6 @@ pub enum ExtContent {
     /// A request from `fp` that I refused at `at` on another of my devices
     /// (kind 12).
     SyncRefused { fp: Fingerprint, at: u64 },
-    /// A GIF, answering `reply_to` or not, erased `ttl_secs` after it is
-    /// seen when that is set (kind 13).
-    Gif {
-        gif: GifRef,
-        reply_to: Option<MessageRef>,
-        ttl_secs: Option<u32>,
-    },
-    /// Copy of a `Gif` I sent to `to` from another of my devices (kind 14).
-    SyncGif {
-        to: Fingerprint,
-        gif: GifRef,
-        reply_to: Option<MessageRef>,
-        ttl_secs: Option<u32>,
-    },
-    /// My GIF settings as of `at`, copied to my other devices (kind 15).
-    SyncGifSettings { settings: GifSettings, at: u64 },
     /// My rescue certificate, handed to a contact (kind 16).
     RescueKey { cert: RescueCert },
     /// A rescue packet: my card and 0 to [`MAX_RESCUED`] messages the
@@ -260,6 +245,23 @@ pub enum ExtContent {
     /// The state of my contacts backup, copied to my other devices
     /// (kind 19).
     SyncBackup(BackupSync),
+    /// A media (GIF, sticker, clip, meme), answering `reply_to` or not,
+    /// erased `ttl_secs` after it is seen when that is set (kind 20).
+    Media {
+        media: MediaRef,
+        reply_to: Option<MessageRef>,
+        ttl_secs: Option<u32>,
+    },
+    /// Copy of a `Media` I sent to `to` from another of my devices
+    /// (kind 21).
+    SyncMedia {
+        to: Fingerprint,
+        media: MediaRef,
+        reply_to: Option<MessageRef>,
+        ttl_secs: Option<u32>,
+    },
+    /// My media settings as of `at`, copied to my other devices (kind 22).
+    SyncMediaSettings { settings: MediaSettings, at: u64 },
 }
 
 /// Body of a [`RescuedMessage`]: only plain text or a reply, never
@@ -346,15 +348,6 @@ impl fmt::Debug for ExtContent {
             }
             ExtContent::SyncInvite { .. } => write!(f, "SyncInvite"),
             ExtContent::SyncRefused { .. } => write!(f, "SyncRefused"),
-            ExtContent::Gif { gif, .. } => {
-                write!(f, "Gif(<{}x{}>)", gif.width, gif.height)
-            }
-            ExtContent::SyncGif { gif, .. } => {
-                write!(f, "SyncGif(<{}x{}>)", gif.width, gif.height)
-            }
-            ExtContent::SyncGifSettings { settings, .. } => {
-                write!(f, "SyncGifSettings(<{} providers>)", settings.enabled.len())
-            }
             ExtContent::RescueKey { .. } => write!(f, "RescueKey"),
             ExtContent::Rescue { messages, .. } => {
                 write!(f, "Rescue(<{} messages>)", messages.len())
@@ -362,6 +355,19 @@ impl fmt::Debug for ExtContent {
             ExtContent::SyncRescue { .. } => write!(f, "SyncRescue"),
             ExtContent::SyncBackup(sync) => {
                 write!(f, "SyncBackup(<{} nodes>)", sync.nodes.len())
+            }
+            ExtContent::Media { media, .. } => {
+                write!(f, "Media(<{}x{}>)", media.width, media.height)
+            }
+            ExtContent::SyncMedia { media, .. } => {
+                write!(f, "SyncMedia(<{}x{}>)", media.width, media.height)
+            }
+            ExtContent::SyncMediaSettings { settings, .. } => {
+                write!(
+                    f,
+                    "SyncMediaSettings(<{} providers>)",
+                    settings.enabled.len()
+                )
             }
         }
     }
@@ -387,25 +393,30 @@ fn canonical(emojis: &[String]) -> Vec<String> {
     emojis.iter().map(|e| emoji::canonical(e)).collect()
 }
 
-/// A GIF reference with a provider number other than 0 and an identifier of
-/// 1 to [`MAX_GIF_ID_LEN`] printable ASCII bytes; Klipy's are `[a-z0-9-]`.
-pub(crate) fn check_gif(gif: &GifRef) -> Result<()> {
-    if gif.provider == 0 {
-        return Err(CoreError::Malformed("GIF provider"));
+/// A media reference with a kind other than 0 and, for a provider source, a
+/// provider number other than 0 and an identifier of 1 to
+/// [`MAX_MEDIA_ID_LEN`] printable ASCII bytes; Klipy's are `[A-Za-z0-9-]`.
+/// An unknown kind or source is kept.
+pub(crate) fn check_media(media: &MediaRef) -> Result<()> {
+    if media.kind == 0 {
+        return Err(CoreError::Malformed("media kind"));
     }
-    if gif.id.is_empty() || gif.id.len() > MAX_GIF_ID_LEN {
-        return Err(CoreError::Malformed("GIF identifier length"));
+    let MediaSource::Provider { provider, id } = &media.source else {
+        return Ok(());
+    };
+    if *provider == 0 {
+        return Err(CoreError::Malformed("media provider"));
     }
-    if !gif.id.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-        return Err(CoreError::Malformed("GIF identifier"));
+    if id.is_empty() || id.len() > MAX_MEDIA_ID_LEN {
+        return Err(CoreError::Malformed("media identifier length"));
     }
-    if GifProviderId::from_u8(gif.provider) == Some(GifProviderId::Klipy)
-        && !gif
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    if !id.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(CoreError::Malformed("media identifier"));
+    }
+    if MediaProviderId::from_u8(*provider) == Some(MediaProviderId::Klipy)
+        && !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
-        return Err(CoreError::Malformed("Klipy GIF identifier"));
+        return Err(CoreError::Malformed("Klipy media identifier"));
     }
     Ok(())
 }
@@ -498,32 +509,6 @@ impl ExtContent {
             ExtContent::SyncRefused { fp, at } => {
                 (KIND_SYNC_REFUSED, UnknownPolicy::Ignore, encode(&(fp, at)))
             }
-            ExtContent::Gif {
-                gif,
-                reply_to,
-                ttl_secs,
-            } => (
-                KIND_GIF,
-                UnknownPolicy::ShowUpdate,
-                encode(&(gif, reply_to, ttl_secs)),
-            ),
-            // Shown like the `Gif` it copies: an old client that cannot
-            // decode it must not lose track of my own message.
-            ExtContent::SyncGif {
-                to,
-                gif,
-                reply_to,
-                ttl_secs,
-            } => (
-                KIND_SYNC_GIF,
-                UnknownPolicy::ShowUpdate,
-                encode(&(to, gif, reply_to, ttl_secs)),
-            ),
-            ExtContent::SyncGifSettings { settings, at } => (
-                KIND_SYNC_GIF_SETTINGS,
-                UnknownPolicy::Ignore,
-                encode(&(settings, at)),
-            ),
             ExtContent::RescueKey { cert } => {
                 (KIND_RESCUE_KEY, UnknownPolicy::Ignore, encode(cert))
             }
@@ -542,6 +527,32 @@ impl ExtContent {
                 KIND_SYNC_RESCUE,
                 UnknownPolicy::Ignore,
                 encode(&(to, at, unanswered)),
+            ),
+            ExtContent::Media {
+                media,
+                reply_to,
+                ttl_secs,
+            } => (
+                KIND_MEDIA,
+                UnknownPolicy::ShowUpdate,
+                encode(&(media, reply_to, ttl_secs)),
+            ),
+            // Shown like the `Media` it copies: an old client that cannot
+            // decode it must not lose track of my own message.
+            ExtContent::SyncMedia {
+                to,
+                media,
+                reply_to,
+                ttl_secs,
+            } => (
+                KIND_SYNC_MEDIA,
+                UnknownPolicy::ShowUpdate,
+                encode(&(to, media, reply_to, ttl_secs)),
+            ),
+            ExtContent::SyncMediaSettings { settings, at } => (
+                KIND_SYNC_MEDIA_SETTINGS,
+                UnknownPolicy::Ignore,
+                encode(&(settings, at)),
             ),
             ExtContent::SyncBackup(sync) => (
                 KIND_SYNC_BACKUP,
@@ -653,27 +664,6 @@ impl ExtContent {
                 let (fp, at) = parse(data)?;
                 ExtContent::SyncRefused { fp, at }
             }
-            KIND_GIF => {
-                let (gif, reply_to, ttl_secs) = parse(data)?;
-                ExtContent::Gif {
-                    gif,
-                    reply_to,
-                    ttl_secs,
-                }
-            }
-            KIND_SYNC_GIF => {
-                let (to, gif, reply_to, ttl_secs) = parse(data)?;
-                ExtContent::SyncGif {
-                    to,
-                    gif,
-                    reply_to,
-                    ttl_secs,
-                }
-            }
-            KIND_SYNC_GIF_SETTINGS => {
-                let (settings, at) = parse(data)?;
-                ExtContent::SyncGifSettings { settings, at }
-            }
             KIND_RESCUE_KEY => ExtContent::RescueKey { cert: parse(data)? },
             KIND_RESCUE => {
                 let (card, messages): (_, Vec<([u8; 16], u64, RescuedBody)>) = parse(data)?;
@@ -718,6 +708,27 @@ impl ExtContent {
                     sig,
                 })
             }
+            KIND_MEDIA => {
+                let (media, reply_to, ttl_secs) = parse(data)?;
+                ExtContent::Media {
+                    media,
+                    reply_to,
+                    ttl_secs,
+                }
+            }
+            KIND_SYNC_MEDIA => {
+                let (to, media, reply_to, ttl_secs) = parse(data)?;
+                ExtContent::SyncMedia {
+                    to,
+                    media,
+                    reply_to,
+                    ttl_secs,
+                }
+            }
+            KIND_SYNC_MEDIA_SETTINGS => {
+                let (settings, at) = parse(data)?;
+                ExtContent::SyncMediaSettings { settings, at }
+            }
             _ => return Ok(None),
         };
         content.validate()?;
@@ -760,8 +771,13 @@ impl ExtContent {
                     Err(CoreError::Malformed("number of replayed messages"))
                 }
             }
-            ExtContent::Gif { gif, ttl_secs, .. } | ExtContent::SyncGif { gif, ttl_secs, .. } => {
-                check_gif(gif)?;
+            ExtContent::Media {
+                media, ttl_secs, ..
+            }
+            | ExtContent::SyncMedia {
+                media, ttl_secs, ..
+            } => {
+                check_media(media)?;
                 if ttl_in_bounds(*ttl_secs) {
                     Ok(())
                 } else {
@@ -769,9 +785,9 @@ impl ExtContent {
                 }
             }
             // Provider 0 is refused everywhere; an unknown one is kept.
-            ExtContent::SyncGifSettings { settings, .. } => {
+            ExtContent::SyncMediaSettings { settings, .. } => {
                 if settings.enabled.contains_key(&0) {
-                    Err(CoreError::Malformed("GIF provider"))
+                    Err(CoreError::Malformed("media provider"))
                 } else {
                     Ok(())
                 }
@@ -1089,136 +1105,180 @@ mod tests {
         assert_eq!(format!("{refused:?}"), "SyncRefused");
     }
 
-    fn gif_ref(provider: u8, id: &str) -> crate::gif::GifRef {
-        crate::gif::GifRef {
-            provider,
-            id: id.into(),
+    fn media_ref(kind: u8, provider: u8, id: &str) -> MediaRef {
+        MediaRef {
+            kind,
+            source: MediaSource::Provider {
+                provider,
+                id: id.into(),
+            },
             width: 480,
             height: 270,
         }
     }
 
-    #[test]
-    fn gif_round_trips() {
-        let c = ExtContent::Gif {
-            gif: gif_ref(1, "hello-hi-662"),
-            reply_to: None,
-            ttl_secs: Some(3600),
-        };
+    fn body_of(c: &ExtContent) -> (u16, UnknownPolicy, Vec<u8>) {
         let Body::Ext {
             kind,
             unknown,
             data,
         } = c.to_body()
         else {
-            panic!()
+            panic!("Ext expected")
         };
-        assert_eq!((kind, unknown), (KIND_GIF, UnknownPolicy::ShowUpdate));
-        assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c));
+        (kind, unknown, data)
     }
 
     #[test]
-    fn sync_gif_is_show_update() {
-        let c = ExtContent::SyncGif {
+    fn media_round_trips_for_each_kind() {
+        for kind in 1..=4 {
+            let c = ExtContent::Media {
+                media: media_ref(kind, 1, "hello-hi-662"),
+                reply_to: None,
+                ttl_secs: Some(3600),
+            };
+            let (k, unknown, data) = body_of(&c);
+            assert_eq!((k, unknown), (KIND_MEDIA, UnknownPolicy::ShowUpdate));
+            assert_eq!(ExtContent::decode(k, &data).unwrap(), Some(c));
+        }
+    }
+
+    #[test]
+    fn sync_media_round_trips() {
+        let c = ExtContent::SyncMedia {
             to: Fingerprint([3; 32]),
-            gif: gif_ref(1, "hello-hi-662"),
+            media: media_ref(2, 1, "hello-hi-662"),
             reply_to: Some(MessageRef {
                 id: [4; 16],
                 by_sender: false,
             }),
             ttl_secs: None,
         };
-        let Body::Ext {
-            kind,
-            unknown,
-            data,
-        } = c.to_body()
-        else {
-            panic!()
-        };
-        assert_eq!((kind, unknown), (KIND_SYNC_GIF, UnknownPolicy::ShowUpdate));
+        let (kind, unknown, data) = body_of(&c);
+        assert_eq!(
+            (kind, unknown),
+            (KIND_SYNC_MEDIA, UnknownPolicy::ShowUpdate)
+        );
         assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c));
     }
 
     #[test]
-    fn sync_gif_settings_is_ignored_by_old_clients() {
+    fn sync_media_settings_round_trips() {
         let mut enabled = std::collections::BTreeMap::new();
         enabled.insert(
             1u8,
-            crate::gif::GifConsent {
-                warning_version: 1,
+            crate::media::MediaConsent {
+                warning_version: 2,
                 device: crate::identity::DeviceId([5; 16]),
                 at: 1_700_000_000,
             },
         );
-        let c = ExtContent::SyncGifSettings {
-            settings: crate::gif::GifSettings {
+        let c = ExtContent::SyncMediaSettings {
+            settings: MediaSettings {
                 enabled,
                 auto_load: true,
+                clip_sound: true,
             },
             at: 1_700_000_001,
         };
-        let Body::Ext {
-            kind,
-            unknown,
-            data,
-        } = c.to_body()
-        else {
-            panic!()
-        };
+        let (kind, unknown, data) = body_of(&c);
         assert_eq!(
             (kind, unknown),
-            (KIND_SYNC_GIF_SETTINGS, UnknownPolicy::Ignore)
+            (KIND_SYNC_MEDIA_SETTINGS, UnknownPolicy::Ignore)
         );
         assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c));
     }
 
     #[test]
-    fn gif_id_rules() {
-        let decode_id = |provider: u8, id: &str| {
-            let c = ExtContent::Gif {
-                gif: gif_ref(provider, id),
-                reply_to: None,
-                ttl_secs: None,
-            };
-            let Body::Ext { kind, data, .. } = c.to_body() else {
-                panic!()
-            };
-            ExtContent::decode(kind, &data)
+    fn media_unknown_kind_and_provider_are_kept() {
+        let c = ExtContent::Media {
+            media: media_ref(9, 7, "abc"),
+            reply_to: None,
+            ttl_secs: None,
         };
-        let bad = |r: Result<Option<ExtContent>>| matches!(r, Err(CoreError::Malformed(_)));
-        assert!(bad(decode_id(0, "abc")), "provider 0");
-        assert!(bad(decode_id(1, "")), "empty id");
-        assert!(bad(decode_id(2, "")), "empty id, unknown provider");
-        assert!(bad(decode_id(1, &"a".repeat(65))), "65 bytes");
-        assert!(decode_id(1, &"a".repeat(64)).unwrap().is_some(), "64 bytes");
-        assert!(bad(decode_id(2, "ab\u{e9}")), "non ASCII");
-        assert!(bad(decode_id(2, "a b")), "space");
-        assert!(bad(decode_id(2, "a\u{7f}")), "DEL");
-        assert!(decode_id(2, "ABC_x").unwrap().is_some(), "unknown provider");
-        assert!(bad(decode_id(1, "ABC")), "Klipy is lowercase only");
-        assert!(bad(decode_id(1, "a_b")), "Klipy has no underscore");
-        assert!(decode_id(1, "a-b-9").unwrap().is_some());
+        let (kind, _, data) = body_of(&c);
+        assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c));
     }
 
     #[test]
-    fn sync_gif_settings_refuses_provider_zero() {
-        let consent = crate::gif::GifConsent {
-            warning_version: 1,
+    fn media_unknown_source_is_kept() {
+        let data = encode(&(
+            (1u8, 2u8, vec![1u8, 2, 3], 480u16, 270u16),
+            None::<MessageRef>,
+            None::<u32>,
+        ));
+        // Same bytes as the typed value: kind, then (tag, payload), size.
+        let c = ExtContent::decode(KIND_MEDIA, &data).unwrap().unwrap();
+        let ExtContent::Media { ref media, .. } = c else {
+            panic!("Media expected")
+        };
+        assert_eq!(
+            media.source,
+            MediaSource::Unknown {
+                tag: 2,
+                payload: vec![1, 2, 3]
+            }
+        );
+        let (kind, _, again) = body_of(&c);
+        assert_eq!(kind, KIND_MEDIA);
+        assert_eq!(again, data);
+    }
+
+    #[test]
+    fn media_refuses_zero_kind_zero_provider_and_bad_id() {
+        let decode_media = |kind: u8, provider: u8, id: &str| {
+            let c = ExtContent::Media {
+                media: media_ref(kind, provider, id),
+                reply_to: None,
+                ttl_secs: None,
+            };
+            let (k, _, data) = body_of(&c);
+            ExtContent::decode(k, &data)
+        };
+        let bad = |r: Result<Option<ExtContent>>| matches!(r, Err(CoreError::Malformed(_)));
+        assert!(bad(decode_media(0, 1, "abc")), "kind 0");
+        assert!(bad(decode_media(1, 0, "abc")), "provider 0");
+        assert!(bad(decode_media(1, 1, "")), "empty id");
+        assert!(bad(decode_media(1, 2, "")), "empty id, unknown provider");
+        assert!(bad(decode_media(1, 1, &"a".repeat(65))), "65 bytes");
+        assert!(
+            decode_media(1, 1, &"a".repeat(64)).unwrap().is_some(),
+            "64 bytes"
+        );
+        assert!(bad(decode_media(1, 2, "a\nb")), "newline");
+        assert!(bad(decode_media(1, 2, "ab\u{e9}")), "non ASCII");
+        assert!(bad(decode_media(1, 2, "a b")), "space");
+        assert!(bad(decode_media(1, 2, "a\u{7f}")), "DEL");
+        assert!(
+            decode_media(1, 2, "ABC_x").unwrap().is_some(),
+            "unknown provider"
+        );
+        assert!(
+            decode_media(1, 1, "in-trouble-2--kaF3xgkjS")
+                .unwrap()
+                .is_some(),
+            "Klipy slugs are mixed case"
+        );
+        assert!(bad(decode_media(1, 1, "a_b")), "Klipy has no underscore");
+    }
+
+    #[test]
+    fn sync_media_settings_refuses_provider_zero() {
+        let consent = crate::media::MediaConsent {
+            warning_version: 2,
             device: crate::identity::DeviceId([5; 16]),
             at: 1_700_000_000,
         };
         let decode = |providers: &[u8]| {
-            let c = ExtContent::SyncGifSettings {
-                settings: crate::gif::GifSettings {
+            let c = ExtContent::SyncMediaSettings {
+                settings: MediaSettings {
                     enabled: providers.iter().map(|p| (*p, consent.clone())).collect(),
                     auto_load: false,
+                    clip_sound: false,
                 },
                 at: 1_700_000_001,
             };
-            let Body::Ext { kind, data, .. } = c.to_body() else {
-                panic!()
-            };
+            let (kind, _, data) = body_of(&c);
             ExtContent::decode(kind, &data)
         };
         assert!(matches!(decode(&[0]), Err(CoreError::Malformed(_))));
@@ -1228,16 +1288,14 @@ mod tests {
     }
 
     #[test]
-    fn gif_ttl_out_of_bounds_is_malformed() {
+    fn media_ttl_out_of_bounds_is_malformed() {
         for ttl in [0, MIN_TTL_SECS - 1, MAX_TTL_SECS + 1, u32::MAX] {
-            let c = ExtContent::Gif {
-                gif: gif_ref(1, "hello-hi-662"),
+            let c = ExtContent::Media {
+                media: media_ref(1, 1, "hello-hi-662"),
                 reply_to: None,
                 ttl_secs: Some(ttl),
             };
-            let Body::Ext { kind, data, .. } = c.to_body() else {
-                panic!()
-            };
+            let (kind, _, data) = body_of(&c);
             assert!(
                 matches!(
                     ExtContent::decode(kind, &data),
@@ -1249,9 +1307,29 @@ mod tests {
     }
 
     #[test]
-    fn gif_debug_hides_the_id() {
-        let c = ExtContent::Gif {
-            gif: gif_ref(1, "secret-id"),
+    fn retired_gif_kinds_are_unknown() {
+        for kind in [13, 14, 15] {
+            assert_eq!(
+                ExtContent::decode(kind, &[1, 2, 3]).unwrap(),
+                None,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn media_preview_per_kind() {
+        use crate::media::{MediaKind, UNKNOWN_MEDIA_PREVIEW};
+        assert_eq!(MediaKind::Sticker.preview(), "Sticker");
+        assert_eq!(MediaKind::Gif.preview(), "GIF");
+        assert_eq!(media_ref(3, 1, "x").preview(), "Clip");
+        assert_eq!(media_ref(9, 1, "x").preview(), UNKNOWN_MEDIA_PREVIEW);
+    }
+
+    #[test]
+    fn media_debug_hides_the_id() {
+        let c = ExtContent::Media {
+            media: media_ref(1, 1, "secret-id"),
             reply_to: None,
             ttl_secs: None,
         };

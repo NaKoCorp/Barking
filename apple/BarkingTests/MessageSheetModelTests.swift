@@ -59,6 +59,21 @@ final class MessageSheetModelTests: XCTestCase {
                                  contact: "a", contactName: "Alice")
     }
 
+    /// The quote of a media is its kind in the app's language ("Mème" in
+    /// French), not the core's English word; text stays as written.
+    func testQuoteOfAMediaFollowsTheLanguage() async throws {
+        let fr = try lang("fr")
+        let d = FakeDevice()
+        let m = make(d, outgoing: false)
+        d.messageList = ["a": [Message(id: 7, outgoing: false, body: "Meme", at: t0,
+                                       media: MediaInfo(kind: 4, provider: 1, id: "m", width: 10, height: 10))]]
+        await m.load()
+        XCTAssertEqual(m.quoteText(bundle: fr.bundle, locale: fr.locale), "Mème")
+        let t = make(FakeDevice(), outgoing: false)
+        await t.load()
+        XCTAssertEqual(t.quoteText(bundle: fr.bundle, locale: fr.locale), "On se voit au marché à 18 h")
+    }
+
     // MARK: Timeline
 
     /// §6.4 point 3: one timeline per state, the §7.2 texts.

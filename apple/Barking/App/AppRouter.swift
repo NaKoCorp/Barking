@@ -72,7 +72,7 @@ final class AppRouter {
         if args.contains("-BarkingUITestReset") {
             // A failure leaves the marker: creating an identity finishes it first.
             try? DeviceFactory.resetIdentity()
-            for key in [OnboardingModel.confirmedKey, "barking.appearance"] {
+            for key in [OnboardingModel.confirmedKey, "barking.appearance", MediaPickerModel.tabKey] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
         }

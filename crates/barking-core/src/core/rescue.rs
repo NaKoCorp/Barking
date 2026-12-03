@@ -325,7 +325,7 @@ fn rescuable(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Vec<(i64, Re
             .prepare(
                 "SELECT m.id FROM messages m \
                  WHERE m.contact_fp = ?1 AND m.direction = ?2 AND m.status <> ?3 \
-                 AND m.placeholder = 0 AND m.ttl_secs IS NULL AND m.gif IS NULL \
+                 AND m.placeholder = 0 AND m.ttl_secs IS NULL AND m.media IS NULL \
                  AND EXISTS (SELECT 1 FROM deliveries d \
                      WHERE d.message_id = m.message_id AND d.own = 0) \
                  AND NOT EXISTS (SELECT 1 FROM deliveries d \
@@ -896,7 +896,7 @@ pub(super) fn record_rescued(
         ttl_secs: None,
         seen_at: None,
         expire_at: None,
-        gif: None,
+        media: None,
     })?;
     q.record_inbound(PacketId(stored.0), stored, fp)?;
     Ok(inserted)

@@ -848,7 +848,7 @@
 			<string>Applies to your %lld linked devices.</string>
 		</dict>
 	</dict>
-	<key>%@ contacted %lld times · %lld searches, %lld previews, %lld GIFs shown</key>
+	<key>%@ contacted %lld times · %lld searches, %lld previews, %lld items shown</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>%1$@ contacted %2$#@n@ · %3$#@s@, %4$#@p@, %5$#@g@</string>
@@ -892,9 +892,9 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%5$lld GIF shown</string>
+			<string>%5$lld item shown</string>
 			<key>other</key>
-			<string>%5$lld GIFs shown</string>
+			<string>%5$lld items shown</string>
 		</dict>
 	</dict>
 	<key>%lld nodes</key>

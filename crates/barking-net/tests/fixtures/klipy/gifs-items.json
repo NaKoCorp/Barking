@@ -1,0 +1,149 @@
+{
+ "result": true,
+ "data": {
+  "data": [
+   {
+    "id": 5770968056956145,
+    "slug": "puppy-sleep-3",
+    "title": "Cute Puppy Sleeping Soundly",
+    "file": {
+     "hd": {
+      "gif": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/0gsfWjN3.gif",
+       "width": 300,
+       "height": 297,
+       "size": 2351801
+      },
+      "webp": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/Dlxn28X8.webp",
+       "width": 300,
+       "height": 298,
+       "size": 207038
+      },
+      "jpg": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/30B9x22U.jpg",
+       "width": 300,
+       "height": 297,
+       "size": 10238
+      },
+      "mp4": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/vfcEM7bC.mp4",
+       "width": 300,
+       "height": 298,
+       "size": 193611
+      },
+      "webm": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/sa9EmHTs.webm",
+       "width": 300,
+       "height": 297,
+       "size": 154054
+      }
+     },
+     "md": {
+      "gif": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/AV0BObiU.gif",
+       "width": 300,
+       "height": 297,
+       "size": 2324710
+      },
+      "webp": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/nusGFiWl.webp",
+       "width": 300,
+       "height": 297,
+       "size": 445068
+      },
+      "jpg": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/7qIOIE1a.jpg",
+       "width": 300,
+       "height": 297,
+       "size": 11038
+      },
+      "mp4": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/HKjG07ux.mp4",
+       "width": 300,
+       "height": 298,
+       "size": 193611
+      },
+      "webm": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/u2H83ayK.webm",
+       "width": 300,
+       "height": 297,
+       "size": 154054
+      }
+     },
+     "sm": {
+      "gif": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/9vUAwbFe.gif",
+       "width": 165,
+       "height": 164,
+       "size": 698924
+      },
+      "webp": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/pHoNRaZy.webp",
+       "width": 165,
+       "height": 164,
+       "size": 226748
+      },
+      "jpg": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/tPcYyBIf.jpg",
+       "width": 165,
+       "height": 164,
+       "size": 6676
+      },
+      "mp4": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/bmoQPwMH.mp4",
+       "width": 300,
+       "height": 298,
+       "size": 193611
+      },
+      "webm": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/aHUx72PQ.webm",
+       "width": 300,
+       "height": 298,
+       "size": 156027
+      }
+     },
+     "xs": {
+      "gif": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/wFH4BaVK.gif",
+       "width": 91,
+       "height": 90,
+       "size": 257420
+      },
+      "webp": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/2iXKtZr3.webp",
+       "width": 90,
+       "height": 89,
+       "size": 67590
+      },
+      "jpg": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/sTuPYw28.jpg",
+       "width": 90,
+       "height": 89,
+       "size": 2240
+      },
+      "mp4": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/VPpllWPM.mp4",
+       "width": 150,
+       "height": 150,
+       "size": 46869
+      },
+      "webm": {
+       "url": "https://static.klipy.com/ii/f87f46a2c5aeaeed4c68910815f73eaf/26/9d/oJ6Cax9u.webm",
+       "width": 150,
+       "height": 150,
+       "size": 104100
+      }
+     }
+    },
+    "tags": [],
+    "type": "gif",
+    "blur_preview": "data:image/jpeg;base64,/9j//gAQTGF2YzU5LjM3LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xAB1AAADAQEAAAAAAAAAAAAAAAAIBwYFBAEBAQEBAQAAAAAAAAAAAAAABAUDAgEQAAEDAwMEAQUBAAAAAAAAAAEEAgMAEQUhBhIxQRMHUWEVIxQiFxEAAgICAgIDAQEBAAAAAAAAAgEAAwQRIRIFMRMicTIjFP/AABEIAB4AHgMBEgACEgADEgD/2gAMAwEAAhEDEQA/AF//AIfuSMgyQPDe+hol8uxK5JJaNnQ9hWVl6AW5jlD/AJF+TsK2RandL+6g6ReoXxRflP8AVtRTC3Ap/VfK7oATRrfNdSaUnkCdj/ZvX4/a24oS+qijzuwJUbXGME2qxVr4FPk5W71UxfLKwtOThpIWmoO/AYrajOyfDit+yqQ5zeJ0qwWpk/ncW21NXhsRLacDj22IFuSmBC5ROitvcJbKQkI5T9DWiqTMlge09waVcPetqdKAAupJzxxQbmkhcZ2SOA61ye0scUatQY5CL8jao1uOYXPh+5XLHrLlqUa7RYLmS/8AosE+u5F5a0Ln+KS+vzUyuyCqNU5vMkB1Cxq0/wClGfGKXqUDt16cMDbSe5T4zamVzEXmjuRWlsPc6uDHFgF7Wol2bj0F1bUxzvGhdb2b1Ej8h8qeBkOsdan/2Q=="
+   }
+  ],
+  "meta": {
+   "item_min_width": 80,
+   "ad_max_resize_percent": 10
+  }
+ }
+}

@@ -689,6 +689,27 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertNil(m.quoteLine(for: m.items[0]), "not a reply")
     }
 
+    /// A media reads as its kind in the app's language, never as the
+    /// core's English word: the banner and the quote of a meme say "Mème"
+    /// in French; a kind this version does not know says "Média".
+    func testMediaQuoteAndBannerFollowTheLanguage() async {
+        let fr = (bundle: Bundle.strings(for: Locale(identifier: "fr")), locale: Locale(identifier: "fr"))
+        let meme = MediaInfo(kind: 4, provider: 1, id: "m", width: 10, height: 10)
+        let (_, m) = await loaded([
+            Message(id: 5, outgoing: false, body: "Meme", at: 1, media: meme),
+            Message(id: 6, outgoing: true, body: "ha", at: 2, replyTo: Quote(id: 5, authorIsMe: false, excerpt: "Meme")),
+            Message(id: 7, outgoing: false, body: "Media", at: 3,
+                    mediaUnavailable: MediaUnavailableInfo(kind: 9, width: 10, height: 10)),
+            Message(id: 8, outgoing: true, body: "?", at: 4, replyTo: Quote(id: 7, authorIsMe: false, excerpt: "Media")),
+        ])
+        XCTAssertEqual(m.quoteLine(for: m.items[1], bundle: fr.bundle, locale: fr.locale)?.excerpt, "Mème")
+        XCTAssertEqual(m.quoteLine(for: m.items[3], bundle: fr.bundle, locale: fr.locale)?.excerpt, "Média")
+        m.startReply(5)
+        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.excerpt, "Mème")
+        m.startReply(7)
+        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.excerpt, "Média")
+    }
+
     func testReplySendsTheTarget() async {
         let (d, m) = await loaded([Message(id: 5, outgoing: false, body: "salut", at: 1)])
         m.startReply(5)
