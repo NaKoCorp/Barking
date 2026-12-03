@@ -315,6 +315,10 @@ jobs:
       - run: scripts/tests/release-scripts.sh
       - run: bash scripts/tests/ci-scripts.sh
       - run: bash scripts/tests/cla-check.sh
+      # Documentation tree (twins, toc.yml, links, frontmatter); the check of
+      # docs/ itself starts once docs/en exists.
+      - run: bash scripts/tests/check-docs.sh
+      - run: if [ -d docs/en ]; then scripts/check-docs.sh; fi
       # Deployment set-up and relay replica (fake docker and ssh), and compose
       # file of deploy/.
       - run: scripts/tests/stack-init.sh
