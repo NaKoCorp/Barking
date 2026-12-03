@@ -1,0 +1,50 @@
+---
+title: Limites
+description: Barking est un prototype. Ce qu'il protège aujourd'hui, ce que les relais et Apple voient encore, et ce qui manque.
+---
+
+Barking est un prototype. Avant de vous en servir, sachez ce qu'il protège et ce qu'il ne protège pas.
+
+> [!WARNING]
+> Barking n'a fait l'objet d'aucun audit externe. Les relais voient l'adresse IP des clients qui s'y connectent. Ne vous en servez pas pour des communications sensibles.
+
+## Ce qui est protégé
+
+- **Le contenu de vos messages.** Seuls les appareils des deux correspondants peuvent le déchiffrer. Les sessions s'ouvrent par PQXDH (X25519 et ML-KEM-768), puis passent par un Double Ratchet.
+- **Qui écrit à qui, vis-à-vis des relais.** Un paquet ne porte pas l'identité de l'expéditeur, et la boîte aux lettres d'une conversation change chaque jour et ne peut être calculée que par les deux correspondants.
+- **Vos données au repos.** Chaque appareil range ses données dans une base SQLCipher chiffrée. Le client en ligne de commande dérive sa clé de votre phrase de passe (Argon2id) ; l'app iPhone garde la sienne dans le trousseau, enveloppée par la Secure Enclave quand le téléphone en a une.
+
+## Ce que voit un relais
+
+Un relais stocke et distribue des paquets. Il ne peut pas les lire, mais il voit :
+
+- **votre adresse IP**, tant que vous êtes connecté ;
+- **l'en-tête en clair de chaque paquet** : sa nature (message ou accusé de réception), sa taille (l'une des trois : 245 octets, 1 Kio ou 16 Kio), un nombre de sauts, un identifiant de paquet, la boîte aux lettres et la date d'expiration ;
+- **les boîtes aux lettres que vous lui demandez**, et à quel moment ;
+- **le lien entre un message et son accusé de réception** : l'accusé réutilise la boîte aux lettres du message et révèle le secret dont dérive son identifiant ;
+- **un premier message** : il va dans une boîte d'introduction dérivée des clés publiques du destinataire. Quiconque détient la carte de contact du destinataire peut savoir qu'un premier message attend cette personne.
+
+À partir de l'adresse IP et des boîtes aux lettres demandées ensemble, un relais peut deviner que certaines boîtes appartiennent à la même personne, le temps que durent ces boîtes (une journée). Les relais n'enregistrent pas les adresses IP dans leurs journaux, mais vous ne pouvez pas vérifier ce que fait le relais de quelqu'un d'autre.
+
+## Ce que voit Apple avec les notifications
+
+Pour réveiller un iPhone à l'arrivée d'un message, l'app dépose un jeton de réveil scellé sur le relais qui tient sa boîte aux lettres. Ce relais ne peut pas l'ouvrir : seul le relais de push (`barking-push`) le peut. Quand un paquet arrive, le relais de push demande au service de notifications d'Apple (APNs) de réveiller le téléphone.
+
+- **Apple** voit que votre appareil est réveillé, et quand. La notification ne contient rien du message : le téléphone va le chercher et le déchiffre lui-même.
+- **Le relais de push** voit le jeton de notification de votre appareil et quand il est réveillé. Il ne stocke rien.
+
+L'app fonctionne sans notifications : elle récupère alors les messages quand elle est ouverte, et quand iOS lui accorde une actualisation en arrière-plan.
+
+## Ce qui manque
+
+- **Un audit de sécurité externe.**
+- **La protection de l'adresse IP des clients** (Tor ou un mixnet) : dans la feuille de route, pas dans le code.
+- **Les conversations de groupe et les pièces jointes.**
+- **Une app Android, et l'app iPhone sur l'App Store.**
+- **La synchronisation automatique dans le client en ligne de commande.** C'est vous qui lancez `barking sync`.
+- **La preuve qu'une version App Store vient du code public.** Apple rechiffre et re-signe chaque app : sa somme de contrôle ne peut pas être comparée à celle d'une compilation depuis les sources. Voir [Vérifier une release](../security/verify.md#android-et-ios).
+
+## Pour la suite
+
+- [Sécurité](../security/index.md) : le modèle de menace complet, partie par partie.
+- [Signaler une faille](../security/report.md).

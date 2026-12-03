@@ -1,0 +1,89 @@
+---
+title: Concepts
+description: The ideas behind every Barking command and screen, from identity and contact card to mailbox, packet, relay, sync and devices.
+---
+
+Barking uses a handful of ideas everywhere: in the command-line client, in the iPhone app and on relays. This page defines each of them once.
+
+> [!WARNING]
+> Barking is a prototype. It has not been externally audited, and relays can see the IP addresses of the clients that connect to them. See [Limits](limits.md).
+
+<!-- figure: concepts-map -->
+
+In short: you hold an **identity**, and you share it as a **contact card**. A first message reaches a new contact as an **invitation**. After that, each message is sealed into a **packet** addressed to a **mailbox** that only the two of you can compute. Packets wait on **relay nodes** until a **sync** fetches them, and **delivery receipts** tell the sender they arrived.
+
+## Identity
+
+Your identity is an Ed25519 root key. It is derived from a **recovery phrase** of 24 English words (BIP39), shown once when you create the identity. Whoever holds the phrase holds the identity: keep it offline.
+
+The **fingerprint** is a short, printable digest of the public root key: base32 in lowercase, in groups of four characters separated by dashes. It identifies you to your contacts. `barking whoami` prints it.
+
+Each device has its own keys (an Ed25519 signing key and an X25519 key agreement key), and the root key signs a certificate for each one. Messages are encrypted from device to device.
+
+> [!IMPORTANT]
+> With the command-line client, recovering an identity from its phrase does not restore its contacts or its message history: you add your contacts again. The iPhone app can also keep an encrypted copy of your contact list on relays; see [Recover on a new iPhone](../app/recover.md).
+
+## Contact card
+
+The contact card is what you give someone so they can write to you. It is signed by your root key and holds your public keys, the list of your devices, the keys needed to open a first session with each device, and up to three relay hints. As text, it starts with `barking1:`. `barking card` prints yours.
+
+A card carries no secret. Sharing it lets someone write to you; it does not let them read your messages.
+
+## Invitation and contact requests
+
+Adding someone from their card sends them an **invitation**: the first packets of a session. On their side, it shows up as a **contact request** until they decide.
+
+- **Accept** adds you as a contact, shows the messages held with the request and answers you.
+- **Refuse** closes the request. Nothing is sent back to you.
+- **Block** closes the request and refuses what comes from that sender until you unblock them. Your other devices apply the block too.
+
+An invitation can be sent again, at most once a day.
+
+## Safety code
+
+The safety code is computed from both fingerprints: 12 groups of 5 digits, identical on both sides. Compare it with your contact in person or over a channel you trust. If the codes match, no one sits between you. You can then mark the contact as verified (`barking safety <contact> --verified` in the command line).
+
+## Mailbox
+
+A mailbox is a 16-byte identifier under which packets wait on relays. It is not tied to a name or an account.
+
+- The mailbox of a conversation changes every day. Only the two correspondents can compute it, from a secret of their session.
+- A first message goes to an **introduction mailbox**, derived from the recipient's public keys and the day. Anyone who holds the recipient's card can compute it, so a relay that also holds that card can tell that a first message is waiting for that person.
+
+## Packet
+
+A packet is the unit that travels: one encrypted message or one acknowledgement, stored on disk as a `.pkt` file. It has a 40-byte header in the clear and comes in three fixed sizes: 245 bytes, 1 KiB or 16 KiB. The content is padded to the size, so a relay learns which of the three sizes was used, not the length of the text.
+
+The cleartext header holds what a relay needs to store and route the packet: its kind (message or acknowledgement), a hop count, its size tier, a packet identifier, the expiry and the mailbox. A packet expires 7 days after it is sealed. The encrypted content carries no sender identity: the recipient learns who wrote from the session that decrypts it.
+
+## Relay node
+
+A relay node (`barking-node`) stores packets for their mailboxes until their recipient fetches them or they expire. Clients reach it over QUIC, and check its identity against the node identifier they expect: no certificate authority is involved.
+
+Relays form a distributed hash table (S/Kademlia). For each mailbox, a few nodes are responsible, and they copy packets to one another. A relay never holds the keys that would open a packet.
+
+## Sync
+
+`barking sync` (or the app, on its own schedule) does three things in one pass: it deposits the packets waiting to be sent on the responsible relays, it fetches the packets waiting in your mailboxes, and it processes them, which includes sending delivery receipts. Fetches resume where they stopped, and sync progress is saved, so a poor connection does not start over.
+
+Packets can also move by hand: `barking send --out <dir>` writes `.pkt` files, and `barking receive` reads them.
+
+## Delivery receipts
+
+When a device receives a message, it sends back an acknowledgement packet. The packet identifier of a message is derived from a secret that exists only inside the encrypted content. Publishing that secret proves receipt without revealing who acknowledged. A message is then shown as delivered.
+
+Until its receipt comes back, a message stays in the outgoing queue. `barking outbox` rewrites the packets still waiting for a receipt as files, to send them again by hand.
+
+## Linked devices
+
+One identity can have up to eight devices. A new device joins through an exchange of files between it and a device that already holds the identity (offer, request, acceptance, finish), and can receive the encrypted history at the same time. Devices then keep each other up to date: messages sent, contacts added or removed, the list of devices. Removing a device from the signed list revokes it.
+
+## Transparency log
+
+Each device keeps a local log of what it did and of what intermediaries could see of it: which packets left, where they were deposited, and what a relay could read in their header. `barking log` shows it; the app has a Transparency screen. The log never leaves the device.
+
+## Next
+
+- [Install](install.md) to get the binaries.
+- [Limits](limits.md) for what relays and Apple can see.
+- [Your first conversation](../cli/first-conversation.md) to try all of this from the terminal.

@@ -1,0 +1,69 @@
+---
+title: Security
+description: The Barking threat model, or what each party can see or do, from your device to relays, the push relay, Apple and the release pipeline.
+---
+
+This page describes who handles what in Barking, and what each party can learn or do. It is the reference behind the shorter [Limits](../start/limits.md) page.
+
+> [!WARNING]
+> Barking is a prototype. It has not been externally audited. Relays can see the IP addresses of the clients that connect to them. Do not rely on it for sensitive communications.
+
+<!-- figure: trust-boundaries -->
+
+Four boundaries matter: your devices, which hold the keys; the relays, which hold sealed packets; the push path through Apple, which only wakes iPhones; and the release pipeline, which builds the binaries you run.
+
+## Cryptography
+
+- **Session setup.** PQXDH: X25519 key agreements combined with an ML-KEM-768 encapsulation, so that recording traffic today and breaking X25519 later is not enough to read it.
+- **Messages.** A Double Ratchet with encrypted headers: each message has its own key, and keys move forward as the conversation goes on.
+- **First message.** The PQXDH message is itself sealed to the recipient's key, so relays do not see the sender's identity key.
+- **Identity.** Ed25519 keys. The root key is derived from the 24-word recovery phrase and signs the certificate of each device and the list of devices.
+- **Relay connections.** QUIC over TLS 1.3. A client accepts a relay only if its key matches the node identifier it expects; no certificate authority is involved.
+
+## Your devices
+
+Your devices are the only place where messages exist in the clear, and where the keys live.
+
+- **Storage.** An encrypted SQLCipher database. The command-line client derives its key from your passphrase with Argon2id (64 MiB, 3 passes). The iPhone app keeps its database key in the keychain, available after the first unlock and on this device only, wrapped by a Secure Enclave key when the phone has one.
+- **The root key on iPhone.** The seed of the root key is sealed with a key that needs Face ID or the passcode, so neither a stolen database nor the notification extension can open it.
+- **The recovery phrase.** Whoever holds it holds your identity. Keep it offline.
+- **A compromised device** (malware, an unlocked phone in someone else's hands) is out of scope: it sees what you see.
+
+## Contacts
+
+A contact card is signed by its owner's root key. That does not prove the card comes from the person you think. The **safety code**, 12 groups of 5 digits computed from both fingerprints, does: compare it in person or over a channel you trust. Until you do, someone who handed you a forged card could read what you send to it.
+
+## Relays
+
+A relay stores sealed packets and hands them over. It can neither read them nor forge their content, but it sees:
+
+- the IP address of each client, while it is connected;
+- the cleartext header of each packet: kind (message or acknowledgement), size tier, hop count, packet identifier, mailbox, expiry;
+- which mailboxes a client asks for, and when;
+- that an acknowledgement answers a given message;
+- that a first message waits for a given person, if it also holds that person's contact card.
+
+A relay can also refuse packets, drop them or go offline. Packets are copied between the nodes responsible for a mailbox, and a client keeps a reliability score for each node and tries others.
+
+The relay software (`barking-node`) never writes an IP address to its logs. Someone else's relay may run modified software: what it keeps is out of your control.
+
+## The push path (iPhone)
+
+- The app seals its push token to the key of a push relay (`barking-push`) and leaves it on the relay that holds its mailbox. That relay cannot open the token.
+- When a packet arrives, the relay forwards the sealed token to the push relay, at most once a minute per subscription. The push relay opens it and asks Apple's push service (APNs) to wake the phone.
+- The push relay sees your device's push token and when it is woken. It stores nothing and logs no address, mailbox or token.
+- Apple sees that your phone is woken, and when. The notification carries no message content: the phone fetches and decrypts the packet itself.
+
+## The release pipeline
+
+No maintainer key signs a release. Binaries and images are built by the release workflow on GitHub, which attests them. GitHub is therefore the root of trust of the checksums and attestations, and the reproducible build is the counter-check: anyone can rebuild a release from its tag and must get the same bytes. See [Verify a release](verify.md).
+
+An app installed from the App Store cannot be checked against the source code: Apple encrypts and re-signs each binary.
+
+## Not covered yet
+
+- An external security audit.
+- Hiding client IP addresses from relays (Tor or a mixnet).
+- Automatic, authenticated updates.
+
+To report a vulnerability, see [Report a vulnerability](report.md).
