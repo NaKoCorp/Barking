@@ -96,7 +96,7 @@ Le binaire embarque la date du commit (`SOURCE_DATE_EPOCH` vaut l'horodatage du 
 
 ### Limites
 
-- **Linux.** La compilation tourne dans une image Docker épinglée par son empreinte (digest), avec Rust 1.99.1 sur Alpine et un jeu complet de versions APK épinglées dans `docker/apk/build.txt`. Les anciens paquets Alpine peuvent disparaître des dépôts publics : pour des recompilations à long terme, gardez-en une archive immuable, ou gardez l'image de compilation (voir [RELEASING.md](../../RELEASING.md)). Docker est indispensable.
+- **Linux.** La compilation tourne dans une image Docker épinglée par son digest, avec Rust 1.99.1 sur Alpine et un jeu complet de versions APK épinglées dans `docker/apk/build.txt`. Les anciens paquets Alpine peuvent disparaître des dépôts publics : pour des recompilations à long terme, gardez-en une archive immuable, ou gardez l'image de compilation (voir [RELEASING.md](../../RELEASING.md)). Docker est indispensable.
 - **macOS.** La compilation est native, dans le dossier fixe `/private/tmp/barking-repro-darwin`. Si ce dossier existe déjà, le script refuse de démarrer : supprimez-le après une compilation interrompue. La cible de déploiement est fixée à macOS 11.0. **La reproductibilité n'est garantie qu'avec les mêmes versions de Xcode et du SDK macOS que la CI.** Elles sont épinglées dans `.xcode-version` (runner GitHub, version de Xcode, version du SDK) ; les workflows sélectionnent ce Xcode et vérifient le SDK. `repro-build.sh` refuse de compiler cette cible si `xcodebuild -version` ou `xcrun --show-sdk-version` diffèrent (« Xcode/SDK differs from the CI's ») : installez ce Xcode et sélectionnez-le avec `sudo xcode-select -s /Applications/Xcode_<version>.app`. `rustup` est aussi nécessaire : le `rustc` de Homebrew, même à la même version, n'est pas la chaîne officielle et ne reproduit pas le binaire. Le script affiche les versions de Xcode, du SDK, de clang et de rustc utilisées.
 
 ## Images de conteneur
@@ -106,7 +106,7 @@ Chaque release publie aussi deux images, pour `linux/amd64` et `linux/arm64` :
 - `ghcr.io/nakocorp/barking-node`
 - `ghcr.io/nakocorp/barking-push`
 
-Elles portent les tags `X.Y.Z`, `X.Y` et `latest` ; une pré-release (`X.Y.Z-rc.N`) n'a que son tag exact. Une image ne contient que le binaire Linux statique de la release (plus un paquet de certificats d'autorité pour `barking-push`), sur une base vide, et tourne sous l'utilisateur non privilégié `65532`. Le workflow de release construit les images à partir des fichiers mêmes qu'il joint à la release, et la construction vérifie chaque binaire contre `SHA256SUMS`.
+Elles portent les tags `X.Y.Z`, `X.Y` et `latest` ; une pré-release (`X.Y.Z-rc.N`) n'a que son tag exact. Une image ne contient que le binaire Linux statique de la release (`barking-push` contient en plus un bundle de certificats d'autorité, ou CA), sur une base vide, et tourne sous l'utilisateur non privilégié `65532`. Le workflow de release construit les images à partir des fichiers mêmes qu'il joint à la release, et la construction vérifie chaque binaire contre `SHA256SUMS`.
 
 Le workflow de release atteste chaque image, comme chaque binaire. Pour vérifier une image :
 
@@ -122,15 +122,15 @@ gh attestation verify oci://ghcr.io/nakocorp/barking-node:<version> -R NaKoCorp/
   --source-ref refs/tags/v<version> --deny-self-hosted-runners
 ```
 
-Un tag peut être déplacé plus tard vers une autre image ; une empreinte (digest), non. Relevez l'empreinte de l'image vérifiée, vérifiez-la et lancez l'image par son empreinte :
+Un tag peut être déplacé plus tard vers une autre image ; un digest, non. Relevez le digest de l'image vérifiée, vérifiez-le et lancez l'image par son digest :
 
 ```sh
 docker buildx imagetools inspect ghcr.io/nakocorp/barking-node:<version>
-gh attestation verify oci://ghcr.io/nakocorp/barking-node@sha256:<empreinte> -R NaKoCorp/Barking
-docker pull ghcr.io/nakocorp/barking-node@sha256:<empreinte>
+gh attestation verify oci://ghcr.io/nakocorp/barking-node@sha256:<digest> -R NaKoCorp/Barking
+docker pull ghcr.io/nakocorp/barking-node@sha256:<digest>
 ```
 
-Prenez l'empreinte de l'index d'image, affichée sur la ligne `Digest:` : elle couvre les deux architectures.
+Prenez le digest de l'index d'image, affiché sur la ligne `Digest:` : il couvre les deux architectures.
 
 Le modèle de confiance est le même que pour les binaires : l'attestation repose sur GitHub seul. Pour une vérification qui n'en dépend pas, vérifiez la release avec `scripts/verify-release.sh <version> --rebuild`, puis construisez l'image vous-même à partir des fichiers vérifiés (`docker/node.Dockerfile`, `docker/push.Dockerfile` ; voir [Un relais avec Docker](../server/docker.md)).
 

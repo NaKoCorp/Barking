@@ -11,7 +11,7 @@ Barking est un prototype. Avant de vous en servir, sachez ce qu'il protège et c
 ## Ce qui est protégé
 
 - **Le contenu de vos messages.** Seuls les appareils des deux correspondants peuvent le déchiffrer. Les sessions s'ouvrent par PQXDH (X25519 et ML-KEM-768), puis passent par un Double Ratchet.
-- **Qui écrit à qui, vis-à-vis des relais.** Un paquet ne porte pas l'identité de l'expéditeur, et la boîte aux lettres d'une conversation change chaque jour et ne peut être calculée que par les deux correspondants.
+- **Votre identité, vis-à-vis des relais.** Un paquet ne porte pas l'identité de l'expéditeur, et la boîte aux lettres d'une conversation change chaque jour et ne peut être calculée que par les deux correspondants : un relais n'y apprend ni votre nom ni votre empreinte.
 - **Vos données au repos.** Chaque appareil range ses données dans une base SQLCipher chiffrée. Le client en ligne de commande dérive sa clé de votre phrase de passe (Argon2id) ; l'app iPhone garde la sienne dans le trousseau, enveloppée par la Secure Enclave quand le téléphone en a une.
 
 ## Ce que voit un relais
@@ -21,10 +21,13 @@ Un relais stocke et distribue des paquets. Il ne peut pas les lire, mais il voit
 - **votre adresse IP**, tant que vous êtes connecté ;
 - **l'en-tête en clair de chaque paquet** : sa nature (message ou accusé de réception), sa taille (l'une des trois : 245 octets, 1 Kio ou 16 Kio), un nombre de sauts, un identifiant de paquet, la boîte aux lettres et la date d'expiration ;
 - **les boîtes aux lettres que vous lui demandez**, et à quel moment ;
+- **l'adresse IP qui dépose un paquet dans une boîte aux lettres, et celle qui vient le chercher** : un relais responsable de la boîte d'une conversation peut relier les deux adresses, et donc savoir qu'elles sont en contact ;
 - **le lien entre un message et son accusé de réception** : l'accusé réutilise la boîte aux lettres du message et révèle le secret dont dérive son identifiant ;
 - **un premier message** : il va dans une boîte d'introduction dérivée des clés publiques du destinataire. Quiconque détient la carte de contact du destinataire peut savoir qu'un premier message attend cette personne.
 
-À partir de l'adresse IP et des boîtes aux lettres demandées ensemble, un relais peut deviner que certaines boîtes appartiennent à la même personne, le temps que durent ces boîtes (une journée). Les relais n'enregistrent pas les adresses IP dans leurs journaux, mais vous ne pouvez pas vérifier ce que fait le relais de quelqu'un d'autre.
+À partir de l'adresse IP et des boîtes aux lettres demandées ensemble, un relais peut aussi deviner que certaines boîtes appartiennent à la même personne. Un client continue de demander chaque boîte quotidienne pendant 10 jours (les 8 jours précédents, le jour même et le lendemain) : ces recoupements restent possibles pendant toute cette période, pas seulement une journée.
+
+Le logiciel relais (`barking-node`) n'écrit jamais d'adresse IP dans ses journaux. Le relais de quelqu'un d'autre peut faire tourner un logiciel modifié : vous ne pouvez pas vérifier ce qu'il garde.
 
 ## Ce que voit Apple avec les notifications
 

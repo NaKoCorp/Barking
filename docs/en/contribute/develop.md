@@ -52,7 +52,7 @@ cargo nextest run -p barking-core
 
 ## Git hooks
 
-`scripts/install-hooks.sh` links the versioned hooks of `.githooks/` into your clone's hooks directory. It refuses to replace a hook that is not one of its own links.
+`scripts/install-hooks.sh` links the versioned hooks of `.githooks/` into your clone's hooks directory. It refuses to replace an existing hook that is not a symbolic link, and leaves the other hooks alone.
 
 - **pre-commit**: `scripts/security-check.sh --staged`, then `cargo fmt --check` if a staged file is Rust.
 - **pre-push**: `scripts/security-check.sh --range` on the commits being pushed, then `scripts/check.sh --full`.

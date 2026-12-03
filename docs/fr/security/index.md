@@ -18,7 +18,7 @@ Quatre frontières comptent : vos appareils, qui détiennent les clés ; les rel
 - **Messages.** Un Double Ratchet à en-têtes chiffrés : chaque message a sa propre clé, et les clés avancent au fil de la conversation.
 - **Premier message.** Le message PQXDH est lui-même scellé pour la clé du destinataire : les relais ne voient pas la clé d'identité de l'expéditeur.
 - **Identité.** Des clés Ed25519. La clé racine est tirée de la phrase de récupération de 24 mots et signe le certificat de chaque appareil ainsi que la liste des appareils.
-- **Connexions aux relais.** QUIC sur TLS 1.3. Un client n'accepte un relais que si sa clé correspond à l'identifiant de nœud attendu ; aucune autorité de certification n'intervient.
+- **Connexions aux relais.** QUIC, avec TLS 1.3 pour la poignée de main. Un client n'accepte un relais que si sa clé correspond à l'identifiant de nœud attendu ; aucune autorité de certification n'intervient.
 
 ## Vos appareils
 
@@ -40,6 +40,7 @@ Un relais stocke des paquets scellés et les remet. Il ne peut ni les lire ni en
 - l'adresse IP de chaque client, pendant qu'il est connecté ;
 - l'en-tête en clair de chaque paquet : nature (message ou accusé de réception), taille, nombre de sauts, identifiant de paquet, boîte aux lettres, date d'expiration ;
 - les boîtes aux lettres qu'un client demande, et quand ;
+- l'adresse IP qui dépose un paquet dans une boîte aux lettres et celle qui vient le chercher : un relais responsable de la boîte d'une conversation peut relier les deux, et donc savoir que deux adresses sont en contact (un client continue de demander chaque boîte quotidienne pendant 10 jours) ;
 - qu'un accusé de réception répond à un message donné ;
 - qu'un premier message attend une personne donnée, s'il détient aussi la carte de contact de cette personne.
 
@@ -63,7 +64,7 @@ Une app installée depuis l'App Store ne peut pas être comparée au code source
 ## Pas encore couvert
 
 - Un audit de sécurité externe.
-- Le masquage de l'adresse IP des clients vis-à-vis des relais (Tor ou un mixnet).
+- Le masquage de l'adresse IP des clients vis-à-vis des relais (Tor ou un mixnet). C'est ce qui empêcherait un relais de relier l'adresse qui dépose un paquet à celle qui vient le chercher.
 - Des mises à jour automatiques et authentifiées.
 
 Pour signaler une faille, voir [Signaler une faille](report.md).

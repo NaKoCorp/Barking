@@ -3,7 +3,7 @@ title: Contribuer
 description: L'organisation du code de Barking, les crates Rust, le rôle et les dépendances de chacune, et la place de l'app iPhone.
 ---
 
-Barking est un workspace Rust de neuf crates, plus une app iPhone en Swift qui utilise le même cœur par des bindings générés. Cette page dresse la carte du code, pour savoir où va une modification avant d'ouvrir un fichier.
+Barking est un workspace Rust de neuf crates, plus une app iPhone en Swift qui utilise le même cœur par des bindings générés. Cette page décrit l'organisation du code, pour savoir où placer une modification avant d'ouvrir un fichier.
 
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe, et les relais voient l'adresse IP des clients qui s'y connectent. Si vous trouvez une faille, voir [Signaler une faille](../security/report.md) plutôt que d'ouvrir une issue.

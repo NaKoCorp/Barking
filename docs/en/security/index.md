@@ -18,7 +18,7 @@ Four boundaries matter: your devices, which hold the keys; the relays, which hol
 - **Messages.** A Double Ratchet with encrypted headers: each message has its own key, and keys move forward as the conversation goes on.
 - **First message.** The PQXDH message is itself sealed to the recipient's key, so relays do not see the sender's identity key.
 - **Identity.** Ed25519 keys. The root key is derived from the 24-word recovery phrase and signs the certificate of each device and the list of devices.
-- **Relay connections.** QUIC over TLS 1.3. A client accepts a relay only if its key matches the node identifier it expects; no certificate authority is involved.
+- **Relay connections.** QUIC, with TLS 1.3 for the handshake. A client accepts a relay only if its key matches the node identifier it expects; no certificate authority is involved.
 
 ## Your devices
 
@@ -40,6 +40,7 @@ A relay stores sealed packets and hands them over. It can neither read them nor 
 - the IP address of each client, while it is connected;
 - the cleartext header of each packet: kind (message or acknowledgement), size tier, hop count, packet identifier, mailbox, expiry;
 - which mailboxes a client asks for, and when;
+- the IP address that deposits a packet into a mailbox and the IP address that fetches it: a relay responsible for a conversation's mailbox can link the two, and so tell that two addresses are in contact (a client keeps asking for each daily mailbox for 10 days);
 - that an acknowledgement answers a given message;
 - that a first message waits for a given person, if it also holds that person's contact card.
 
@@ -63,7 +64,7 @@ An app installed from the App Store cannot be checked against the source code: A
 ## Not covered yet
 
 - An external security audit.
-- Hiding client IP addresses from relays (Tor or a mixnet).
+- Hiding client IP addresses from relays (Tor or a mixnet). That is what would stop a relay from linking the address that deposits a packet to the address that fetches it.
 - Automatic, authenticated updates.
 
 To report a vulnerability, see [Report a vulnerability](report.md).

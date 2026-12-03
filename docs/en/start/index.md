@@ -12,7 +12,7 @@ Barking is an open-source messenger with end-to-end encryption that does not dep
 
 - **One-to-one encrypted conversations.** Each session starts with a post-quantum key agreement (PQXDH, X25519 and ML-KEM-768), then runs a Double Ratchet. Text messages are limited to 4,000 bytes of UTF-8.
 - **An identity you hold.** It is a key pair derived from a 24-word recovery phrase. No phone number, no email address, no account on a server.
-- **Relays that hold only sealed packets.** A relay node (`barking-node`) keeps encrypted packets until their recipient fetches them or they expire. Relays find each other through a distributed hash table and copy packets to one another.
+- **Relays that cannot read what they carry.** A relay node (`barking-node`) keeps encrypted packets until their recipient fetches them or they expire. Relays find each other through a distributed hash table and copy packets to one another.
 - **Several devices per identity.** Up to eight devices share one identity, and keep contacts and messages in step.
 - **Two ways to move packets.** `barking sync` sends and receives through relays. Without a network, `.pkt` files can be carried any way you like.
 
@@ -35,8 +35,8 @@ Barking is an open-source messenger with end-to-end encryption that does not dep
 ## Where to begin
 
 - To understand the words used everywhere in this documentation (identity, card, mailbox, packet, relay), read [Concepts](concepts.md).
-- To get the binaries, check them or build them, read [Install](install.md).
-- To know what Barking protects and what it does not, read [Limits](limits.md), then [Security](../security/index.md).
+- To get the binaries, check them or build them, go to [Install](install.md).
+- What Barking protects, and what it does not, is in [Limits](limits.md), then in [Security](../security/index.md).
 - To exchange a first message from the terminal, follow [Your first conversation](../cli/first-conversation.md).
 - To run a relay, start with [Run a relay](../server/index.md).
 - To use the iPhone app, see [The iPhone app](../app/index.md).

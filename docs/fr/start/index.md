@@ -12,11 +12,11 @@ Barking est une messagerie open source, chiffrée de bout en bout, qui ne dépen
 
 - **Des conversations chiffrées à deux.** Chaque session s'ouvre par un accord de clés post-quantique (PQXDH, X25519 et ML-KEM-768), puis passe par un Double Ratchet. Un message texte fait au plus 4 000 octets en UTF-8.
 - **Une identité qui vous appartient.** C'est une paire de clés tirée d'une phrase de récupération de 24 mots. Ni numéro de téléphone, ni adresse e-mail, ni compte sur un serveur.
-- **Des relais qui ne gardent que des paquets scellés.** Un nœud relais (`barking-node`) conserve les paquets chiffrés jusqu'à ce que leur destinataire vienne les chercher ou qu'ils expirent. Les relais se trouvent entre eux par une table de hachage distribuée et se recopient les paquets.
-- **Plusieurs appareils par identité.** Jusqu'à huit appareils partagent une même identité et gardent contacts et messages en phase.
+- **Des relais qui ne peuvent pas lire ce qu'ils transportent.** Un nœud relais (`barking-node`) conserve les paquets chiffrés jusqu'à ce que leur destinataire vienne les chercher ou qu'ils expirent. Les relais se trouvent entre eux par une table de hachage distribuée et se recopient les paquets.
+- **Plusieurs appareils par identité.** Jusqu'à huit appareils partagent une même identité et synchronisent contacts et messages.
 - **Deux façons de faire circuler les paquets.** `barking sync` envoie et reçoit par les relais. Sans réseau, les fichiers `.pkt` se transportent comme vous voulez.
 
-## Ce qu'il n'est pas, pas encore
+## Ce qu'il n'est pas encore
 
 - **Pas audité.** Aucun audit de sécurité externe n'a eu lieu. Le code est public et peut être relu.
 - **Pas anonyme vis-à-vis des relais.** Un relais voit l'adresse IP d'où vous vous connectez et les boîtes aux lettres que vous lui demandez. Masquer l'adresse des clients (Tor ou un mixnet) figure dans la feuille de route, pas dans le code. Voir [Limites](limits.md).
@@ -35,8 +35,8 @@ Barking est une messagerie open source, chiffrée de bout en bout, qui ne dépen
 ## Par où commencer
 
 - Pour comprendre les mots employés partout dans cette documentation (identité, carte, boîte aux lettres, paquet, relais), lisez [Concepts](concepts.md).
-- Pour obtenir les binaires, les vérifier ou les compiler, lisez [Installer](install.md).
-- Pour savoir ce que Barking protège et ce qu'il ne protège pas, lisez [Limites](limits.md), puis [Sécurité](../security/index.md).
+- Pour obtenir les binaires, les vérifier ou les compiler, rendez-vous sur [Installer](install.md).
+- Ce que Barking protège, et ce qu'il ne protège pas, se trouve dans [Limites](limits.md), puis dans [Sécurité](../security/index.md).
 - Pour échanger un premier message depuis le terminal, suivez [Votre première conversation](../cli/first-conversation.md).
 - Pour faire tourner un relais, commencez par [Faire tourner un relais](../server/index.md).
 - Pour l'app iPhone, voir [L'app iPhone](../app/index.md).

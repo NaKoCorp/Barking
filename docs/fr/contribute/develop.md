@@ -36,7 +36,7 @@ Dans l'ordre, il lance :
 - les tests des scripts de déploiement (`scripts/tests/stack-init.sh`, `scripts/tests/relay-replica.sh`), qui utilisent de fausses commandes `docker` et `ssh` et n'ont besoin d'aucun démon ;
 - si `docker compose` est installé, `scripts/tests/compose-config.sh`, qui résout [`deploy/compose.yaml`](../../../deploy/compose.yaml) pour les deux profils.
 
-Le profil nextest `default` est la boucle rapide : il laisse de côté les binaires de test qui démarrent de vrais nœuds en QUIC ou qui prennent plus de deux secondes. Avant de pousser, lancez-les tous :
+Le profil nextest `default` sert au travail courant, parce qu'il est rapide : il laisse de côté les binaires de test qui démarrent de vrais nœuds en QUIC ou qui prennent plus de deux secondes. Avant de pousser, lancez-les tous :
 
 ```sh
 scripts/check.sh --full
@@ -52,7 +52,7 @@ cargo nextest run -p barking-core
 
 ## Hooks git
 
-`scripts/install-hooks.sh` crée dans le dossier des hooks de votre clone des liens vers les hooks versionnés de `.githooks/`. Il refuse de remplacer un hook qui n'est pas l'un de ses liens.
+`scripts/install-hooks.sh` crée dans le dossier des hooks de votre clone des liens vers les hooks versionnés de `.githooks/`. Il refuse de remplacer un hook existant qui n'est pas un lien symbolique, et ne touche pas aux autres hooks.
 
 - **pre-commit** : `scripts/security-check.sh --staged`, puis `cargo fmt --check` si un fichier Rust est indexé.
 - **pre-push** : `scripts/security-check.sh --range` sur les commits poussés, puis `scripts/check.sh --full`.
@@ -121,7 +121,7 @@ scripts/test-ios.sh all
 
 ## Pull requests
 
-Les pull requests sont fusionnées en squash : le titre devient le message du commit, et release-please s'en sert pour choisir la prochaine version et rédiger le changelog. Les titres suivent donc les [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) :
+Les commits d'une pull request sont regroupés en un seul à la fusion (squash) : le titre devient le message du commit, et release-please s'en sert pour choisir la prochaine version et rédiger le changelog. Les titres suivent donc les [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) :
 
 ```text
 <type>(<scope>)!: <description>

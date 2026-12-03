@@ -11,7 +11,7 @@ Barking is a prototype. Before you use it, know what it protects and what it doe
 ## What is protected
 
 - **The content of your messages.** Only the devices of the two correspondents can decrypt it. Sessions start with PQXDH (X25519 and ML-KEM-768), then run a Double Ratchet.
-- **Who writes to whom, towards relays.** A packet carries no sender identity, and a conversation's mailbox changes every day and can only be computed by the two correspondents.
+- **Your identity, towards relays.** A packet carries no sender identity, and a conversation's mailbox changes every day and can only be computed by the two correspondents: a relay learns neither your name nor your fingerprint from it.
 - **Your data at rest.** Each device stores its data in an encrypted SQLCipher database. The command-line client derives its key from your passphrase (Argon2id); the iPhone app keeps its key in the keychain, wrapped by the Secure Enclave when the phone has one.
 
 ## What a relay sees
@@ -21,10 +21,13 @@ A relay stores and serves packets. It cannot read them, but it sees:
 - **your IP address**, for as long as you are connected to it;
 - **the cleartext header of each packet**: its kind (message or acknowledgement), its size (one of three: 245 bytes, 1 KiB or 16 KiB), a hop count, a packet identifier, the mailbox and the expiry;
 - **the mailboxes you ask it for**, and when you ask;
+- **the IP address that deposits a packet into a mailbox, and the IP address that fetches it**: a relay responsible for a conversation's mailbox can link the two addresses, and so tell that they are in contact;
 - **the link between a message and its acknowledgement**: the acknowledgement reuses the message's mailbox and reveals the secret behind its identifier;
 - **a first message**: it goes to an introduction mailbox derived from the recipient's public keys. Anyone who holds the recipient's contact card can tell that a first message is waiting for that person.
 
-From the IP address and the mailboxes fetched together, a relay can guess that some mailboxes belong to the same person, for as long as those mailboxes last (one day). Relays do not log IP addresses, but you cannot check what someone else's relay does.
+From the IP address and the mailboxes fetched together, a relay can also guess that some mailboxes belong to the same person. A client keeps asking for each daily mailbox for 10 days (8 days back, the current day and the next), so these links can be made over that whole window, not over a single day.
+
+The relay software (`barking-node`) never writes an IP address to its logs. Someone else's relay may run modified software: you cannot check what it keeps.
 
 ## What Apple sees with notifications
 

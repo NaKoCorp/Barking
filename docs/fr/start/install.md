@@ -50,7 +50,7 @@ cargo build --release -p barking-cli -p barking-node -p barking-push
 Les binaires se trouvent dans `target/release/` : `barking`, `barking-node` et `barking-push`.
 
 > [!NOTE]
-> Un `cargo build` local ne donne pas les mêmes octets qu'une release. Les binaires publiés sortent d'un environnement de compilation épinglé ; pour en reproduire un, utilisez `scripts/repro-build.sh` comme décrit dans [Vérifier une release](../security/verify.md).
+> Un `cargo build` local ne donne pas les mêmes octets qu'une release. Les binaires publiés sortent d'un environnement de compilation épinglé ; pour en reproduire un, utilisez `scripts/repro-build.sh` comme décrit dans [Vérifier une release](../security/verify.md#vérification-complète-par-recompilation).
 
 ## Images Docker pour un relais
 
@@ -66,7 +66,7 @@ Pour aller plus loin :
 - [Un relais avec Docker](../server/docker.md) : volumes, configuration, mises à jour ;
 - [Docker Compose sur un Mac](../server/compose.md) : un nœud, ou un nœud et le relais de push ;
 - [systemd](../server/systemd.md) : le binaire en service, sans Docker ;
-- [Vérifier une image](../security/verify.md#images-de-conteneur) : savoir d'où vient une image et la lancer par son empreinte (digest).
+- [Vérifier une image](../security/verify.md#images-de-conteneur) : savoir d'où vient une image et la lancer par son digest.
 
 ## App iPhone
 
