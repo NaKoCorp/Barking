@@ -166,6 +166,47 @@ final class MediaPickerModelTests: XCTestCase {
         XCTAssertEqual(d.mediaCalls, [])
     }
 
+    /// The sheet closed: a tab chosen afterwards (the segmented control's
+    /// task, late) asks nothing (spec §9.2: only the open tab asks).
+    func testClosedSheetAsksNothing() async {
+        let d = FakeDevice()
+        let m = model(d)
+        m.stop()
+        await m.select(.sticker)
+        await m.load()
+        await m.retry()
+        XCTAssertEqual(d.mediaCalls, [])
+    }
+
+    /// "Use Klipy" still on the way when another tab opens: that tab asks
+    /// once, and the tab left asks nothing.
+    func testEnableThenTabSwitchAsksOnce() async {
+        let d = FakeDevice()
+        d.enableDelay = 0.3
+        d.mediaPages = [.sticker: page("s-1")]
+        let m = model(d, enabled: false)
+        await m.load()
+        let enabling = Task { await m.enable() }
+        await eventually { d.gifEnabled.count == 1 }
+        await m.select(.sticker)
+        await enabling.value
+        XCTAssertEqual(d.mediaCalls, [FakeDevice.MediaCall(kind: .sticker, query: nil, page: 1)])
+        XCTAssertEqual(m.state, .results(page("s-1").slots))
+    }
+
+    /// "Use Klipy" answered after the sheet closed: nothing is asked.
+    func testEnableAfterCloseAsksNothing() async {
+        let d = FakeDevice()
+        d.enableDelay = 0.3
+        let m = model(d, enabled: false)
+        await m.load()
+        let enabling = Task { await m.enable() }
+        await eventually { d.gifEnabled.count == 1 }
+        m.stop()
+        await enabling.value
+        XCTAssertEqual(d.mediaCalls, [])
+    }
+
     // MARK: Search
 
     /// Three keystrokes within the wait give one search, for the last text.

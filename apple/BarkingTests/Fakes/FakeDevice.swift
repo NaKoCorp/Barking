@@ -857,6 +857,9 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         if let gifSettingsError { throw gifSettingsError }
         return lock.withLock { gifSettingsInfo }
     }
+    /// How long `enableMediaProvider` takes to answer once it stored the
+    /// consent (a device call still on the way).
+    var enableDelay: TimeInterval?
     func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws {
         if let gifError { throw gifError }
         lock.withLock {
@@ -867,6 +870,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             gifSettingsInfo.enabledAt = UInt64(Date().timeIntervalSince1970)
             gifSettingsInfo.consentOutdated = false
         }
+        if let enableDelay { Thread.sleep(forTimeInterval: enableDelay) }
     }
     func disableMediaProvider(provider: UInt8) throws {
         if let gifError { throw gifError }

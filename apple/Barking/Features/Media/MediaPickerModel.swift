@@ -95,6 +95,9 @@ final class MediaPickerModel {
     /// (a device call cannot be cancelled). A reply for a tab left
     /// meanwhile still lands in that tab, never in the open one.
     private var generations: [MediaKind: Int] = [:]
+    /// The sheet closed (`stop`): nothing more is asked of the provider,
+    /// even by a task started before (a tab tapped, "Use {provider}").
+    private var closed = false
     /// Preview requests at once: at most six, the others wait their turn
     /// (a fast scroll is not a burst at the provider).
     let previewSlots = PreviewSlots(limit: 6)
@@ -118,6 +121,7 @@ final class MediaPickerModel {
     /// Opens `kind`'s tab: its results if it has them for the text typed,
     /// otherwise its request (the same search, or trending).
     func select(_ kind: MediaKind) async {
+        guard !closed else { return }
         // The wait for the tab left is dropped: the new tab asks at once.
         pending?.cancel()
         pending = nil
@@ -148,9 +152,11 @@ final class MediaPickerModel {
 
     /// "Use {provider}" in the open tab's warning: the core records the
     /// warning version shown. Every tab this provider serves then shows its
-    /// grid; the open one asks at once.
+    /// grid; the open one asks at once, unless it already did (another tab
+    /// opened meanwhile asked for itself). The sheet closed meanwhile:
+    /// nothing is asked.
     func enable() async {
-        guard case .consent(let provider) = state else { return }
+        guard !closed, case .consent(let provider) = state else { return }
         do {
             try await core.enableMediaProvider(provider.id, warningVersion: provider.warningVersion)
         } catch {
@@ -158,18 +164,20 @@ final class MediaPickerModel {
             return
         }
         enableFailed = false
+        guard !closed else { return }
         for (kind, s) in states {
             if case .consent(let p) = s, p.id == provider.id {
                 states[kind] = nil
                 ranFor[kind] = nil
             }
         }
-        await run(query)
+        await load()
     }
 
     /// Stops a search still waiting and forgets the previews (the sheet
     /// closes).
     func stop() {
+        closed = true
         pending?.cancel()
         pending = nil
         for kind in MediaKind.allCases { generations[kind, default: 0] += 1 }
@@ -190,14 +198,14 @@ final class MediaPickerModel {
     func preview(_ url: String, kind: MediaKind) async -> Data? {
         let key = PreviewKey(kind: kind, url: url)
         if let d = previews[key] { return d }
-        guard !done, !Task.isCancelled else { return nil }
+        guard !closed, !done, !Task.isCancelled else { return nil }
         if inFlight[key] == nil {
             let mine = generation(kind)
             guard await previewSlots.acquire() else { return nil }
             // Things moved while it waited: give the turn back, then look
             // again (a new page, a preview kept or on the way, the sheet
             // closed, the cell gone).
-            guard mine == generation(kind), !done, !Task.isCancelled, previews[key] == nil, inFlight[key] == nil else {
+            guard mine == generation(kind), !closed, !done, !Task.isCancelled, previews[key] == nil, inFlight[key] == nil else {
                 previewSlots.release()
                 return Task.isCancelled ? nil : await preview(url, kind: kind)
             }
@@ -283,6 +291,7 @@ final class MediaPickerModel {
     /// reply lands in that tab, if no later request of it started. The
     /// tab's provider off: its warning, and nothing is asked.
     func run(_ text: String) async {
+        guard !closed else { return }
         let kind = tab
         newPage(kind)
         let mine = generation(kind)
