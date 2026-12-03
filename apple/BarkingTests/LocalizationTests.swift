@@ -24,6 +24,7 @@ final class LocalizationTests: XCTestCase {
                     "Your backup was found but couldn’t be opened. Try again later.",
                     "Looking for your backup on the nodes…", "Continue without",
                     "Internet relay · %@", "%@'s phone", "Path not recorded",
+                    "Source code", "Star Barking on GitHub", "Then tap the star on its GitHub page",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }

@@ -87,6 +87,21 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.licenses")
                 }
+                // Both rows leave the app for github.com: nothing is fetched
+                // from here, so GitHub only sees whoever taps (no star count).
+                FormCard {
+                    Button { openURL(Self.repository) } label: {
+                        FormRow(title: Text("Source code"),
+                                subtitle: Text(verbatim: "github.com/NaKoCorp/Barking").font(.bMeta),
+                                icon: "chevron.left.forwardslash.chevron.right") { RowGlyph(symbol: "arrow.up.forward") }
+                    }
+                    .accessibilityIdentifier("settings.github")
+                    Button { openURL(Self.repository) } label: {
+                        FormRow("Star Barking on GitHub", subtitle: "Then tap the star on its GitHub page",
+                                icon: "star") { RowGlyph(symbol: "arrow.up.forward") }
+                    }
+                    .accessibilityIdentifier("settings.github.star")
+                }
                 #if BARKING_DEV
                 FormCard {
                     NavigationLink { DevView() } label: {
@@ -120,6 +135,10 @@ struct SettingsView: View {
             Text("Off (media)")
         }
     }
+
+    /// The public repository: the code, and the Star button (a star needs a
+    /// GitHub account, which Barking never holds).
+    static let repository = URL(string: "https://github.com/NaKoCorp/Barking")!
 
     /// The language the app shows, in that language ("Français", "English").
     static var languageName: String {
