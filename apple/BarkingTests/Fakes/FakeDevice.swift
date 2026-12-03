@@ -819,6 +819,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     private var _gifEnabled: [(provider: UInt8, warningVersion: UInt16)] = []
     private var _gifDisabled: [UInt8] = []
     private var _gifAutoLoad: [Bool] = []
+    private var _mediaClipSound: [Bool] = []
     private var _gifSent: [(contact: String, gif: MediaInfo, replyTo: Int64?, ttlSecs: UInt32?)] = []
     private var _gifSearches: [String] = []
     private var _gifTrendingCalls = 0
@@ -826,6 +827,8 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var gifEnabled: [(provider: UInt8, warningVersion: UInt16)] { lock.withLock { _gifEnabled } }
     var gifDisabled: [UInt8] { lock.withLock { _gifDisabled } }
     var gifAutoLoad: [Bool] { lock.withLock { _gifAutoLoad } }
+    /// The values `setMediaClipSound` was called with, in order.
+    var mediaClipSound: [Bool] { lock.withLock { _mediaClipSound } }
     var gifSent: [(contact: String, gif: MediaInfo, replyTo: Int64?, ttlSecs: UInt32?)] { lock.withLock { _gifSent } }
     /// The queries `gifSearch` was called with, in order.
     var gifSearches: [String] { lock.withLock { _gifSearches } }
@@ -837,8 +840,17 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
 
     func configureMedia(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
     /// The provider of a kind, when it is not `gifProviderInfo`.
-    var mediaProviders: [MediaKindInfo: MediaProviderInfo] = [:]
-    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { mediaProviders[kind] ?? gifProviderInfo }
+    var kindProviders: [MediaKindInfo: MediaProviderInfo] = [:]
+    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { kindProviders[kind] ?? gifProviderInfo }
+    /// Each provider of the kinds once, in the order of the kinds, as the core lists them.
+    func mediaProviders() -> [MediaProviderInfo] {
+        var out: [MediaProviderInfo] = []
+        for kind in [MediaKindInfo.gif, .sticker, .clip, .meme] {
+            let p = mediaProviderFor(kind: kind)
+            if !out.contains(where: { $0.id == p.id }) { out.append(p) }
+        }
+        return out
+    }
     /// Thrown by `gifSettings` when set (a read that fails, the write aside).
     var gifSettingsError: Error?
     func mediaSettings() throws -> MediaSettingsInfo {
@@ -870,6 +882,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func setMediaAutoLoad(on: Bool) throws {
         if let gifError { throw gifError }
         lock.withLock { _gifAutoLoad.append(on); gifSettingsInfo.autoLoad = on }
+    }
+    func setMediaClipSound(on: Bool) throws {
+        if let gifError { throw gifError }
+        lock.withLock { _mediaClipSound.append(on); gifSettingsInfo.clipSound = on }
     }
     /// The page of a kind, when it is not `gifPage`.
     var mediaPages: [MediaKindInfo: MediaPageInfo] = [:]

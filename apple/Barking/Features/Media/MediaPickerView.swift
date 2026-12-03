@@ -2,6 +2,17 @@ import BarkingKit
 import SwiftUI
 
 extension MediaKind {
+    /// The tab's identifier for UI tests (`mediaPicker.tab.<slug>`), the
+    /// same in every language.
+    var slug: String {
+        switch self {
+        case .gif: "gif"
+        case .sticker: "sticker"
+        case .clip: "clip"
+        case .meme: "meme"
+        }
+    }
+
     /// The tab's name (spec §9.2).
     var tabLabel: LocalizedStringKey {
         switch self {
@@ -129,7 +140,8 @@ struct MediaPickerView: View {
             scrolledTo = nil
             model.tab = kind
             Task { await model.select(kind) }
-        }), options: MediaKind.allCases.map { ($0, $0.tabLabel) }, identifier: "mediaPicker.tabs")
+        }), options: MediaKind.allCases.map { ($0, $0.tabLabel) }, identifier: "mediaPicker.tabs",
+           optionID: { "mediaPicker.tab.\($0.slug)" })
         .padding(.horizontal, Space.gutter)
     }
 

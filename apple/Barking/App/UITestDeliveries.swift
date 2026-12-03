@@ -75,21 +75,22 @@ import Foundation
 ///   conversation's Resend is open at once.
 ///
 /// - `-BarkingUITestLinkedDevices n`: n other linked devices after the real
-///   ones in `myDevices` (the GIF warning counts them).
+///   ones in `myDevices` (the provider's warning counts them).
 ///
 /// - `-BarkingUITestGifResults`: search and trending answer a fixed page of
-///   four GIFs, without contacting any provider, and only while GIFs are on
-///   in the real core (otherwise `notEnabled`, as the core answers). Their
-///   preview URLs are outside Klipy's hosts: the core refuses to fetch them.
+///   four results of the tab's kind, without contacting any provider, and
+///   only while Klipy is on in the real core (otherwise `notEnabled`, as the
+///   core answers). Their preview URLs are outside Klipy's hosts: the core
+///   refuses to fetch them.
 ///
 /// - `-BarkingUITestFakeGifs`: three received GIFs from Sam. Their media
 ///   comes from here, never from a provider, and only while GIFs are on in
 ///   the real core (otherwise `notEnabled`). Each media request is counted
-///   and reported as today's "GIFs shown" in `gifUsage`, so Transparency
+///   and reported as today's "items shown" in `mediaUsage`, so Transparency
 ///   shows whether the app asked for any.
 ///
-/// - `-BarkingUITestGifUsage`: `gifUsage` reports today 2 searches, 0
-///   previews and 1 GIF shown (3 calls to the provider).
+/// - `-BarkingUITestGifUsage`: `mediaUsage` reports today 2 searches, 0
+///   previews and 1 item shown (3 calls to the provider).
 ///
 /// Never compiled into Release.
 final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
@@ -906,31 +907,40 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return try device.deleteMessages(ids: try pendingPackets().messages.map(\.messageId))
     }
 
-    // MARK: GIFs (the real core)
+    // MARK: Media (the real core)
 
     func configureMedia(klipyKey: String?) { device.configureMedia(klipyKey: klipyKey) }
     func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { device.mediaProviderFor(kind: kind) }
+    func mediaProviders() -> [MediaProviderInfo] { device.mediaProviders() }
     func mediaSettings() throws -> MediaSettingsInfo { try device.mediaSettings() }
     func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws {
         try device.enableMediaProvider(provider: provider, warningVersion: warningVersion)
     }
     func disableMediaProvider(provider: UInt8) throws { try device.disableMediaProvider(provider: provider) }
     func setMediaAutoLoad(on: Bool) throws { try device.setMediaAutoLoad(on: on) }
+    func setMediaClipSound(on: Bool) throws { try device.setMediaClipSound(on: on) }
     func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
         guard gifResults else { return try device.mediaSearch(kind: kind, query: query, page: page, utcOffsetSecs: utcOffsetSecs) }
-        return try fakeGifPage()
+        return try fakeMediaPage(kind)
     }
     func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
         guard gifResults else { return try device.mediaTrending(kind: kind, page: page, utcOffsetSecs: utcOffsetSecs) }
-        return try fakeGifPage()
+        return try fakeMediaPage(kind)
     }
 
-    /// The fixed page, behind the real core's consent check.
-    private func fakeGifPage() throws -> MediaPageInfo {
+    /// The fixed page of `kind` (its results carry that kind), behind the
+    /// real core's consent check.
+    private func fakeMediaPage(_ kind: MediaKindInfo) throws -> MediaPageInfo {
         guard try device.mediaSettings().enabled else { throw BarkingError.Media(kind: .notEnabled, retryAfterSecs: 0) }
+        let number: UInt8 = switch kind {
+        case .gif: 1
+        case .sticker: 2
+        case .clip: 3
+        case .meme: 4
+        }
         let results = ["hello-hi-662", "thumbs-up-17", "dog-wave-3", "party-time-41"].map { id in
             // The first has tags, as Klipy may give; the others none, as it usually does.
-            MediaResultInfo(media: MediaInfo(kind: 1, provider: 1, id: id, width: 480, height: 270), title: id,
+            MediaResultInfo(media: MediaInfo(kind: number, provider: 1, id: id, width: 480, height: 270), title: id,
                           tags: id == "hello-hi-662" ? ["hello", "wave"] : [],
                           format: .mp4, previewUrl: "https://preview.invalid/\(id).mp4", previewFormat: .mp4)
         }

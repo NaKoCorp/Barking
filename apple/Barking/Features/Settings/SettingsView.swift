@@ -8,8 +8,8 @@ struct SettingsView: View {
     let openNetwork: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var model: SettingsModel
-    /// Shared with Settings › GIFs: the row's subtitle follows the switch.
-    @State private var gifs: GifSettingsModel
+    /// Shared with Settings › GIFs & stickers: the row's subtitle follows the switch.
+    @State private var media: MediaSettingsModel
     /// Shared with Settings › Contacts backup: the row's subtitle follows it.
     @State private var backup: BackupModel
 
@@ -17,7 +17,7 @@ struct SettingsView: View {
         self.core = core
         self.openNetwork = openNetwork
         _model = State(initialValue: SettingsModel(core: core))
-        _gifs = State(initialValue: GifSettingsModel(core: core))
+        _media = State(initialValue: MediaSettingsModel(core: core))
         _backup = State(initialValue: BackupModel(core: core))
     }
 
@@ -43,12 +43,12 @@ struct SettingsView: View {
                         FormRow("Notifications", subtitle: "Instant wake-ups and previews", icon: "bell") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.notifications")
-                    NavigationLink { GifSettingsView(core: core, model: gifs) } label: {
-                        FormRow(title: Text("GIFs"),
-                                subtitle: gifSubtitle,
-                                icon: "photo.on.rectangle") { RowGlyph() }
+                    NavigationLink { MediaSettingsView(core: core, model: media) } label: {
+                        FormRow(title: Text("GIFs & stickers"),
+                                subtitle: mediaSubtitle,
+                                icon: "face.smiling") { RowGlyph() }
                     }
-                    .accessibilityIdentifier("settings.gifs")
+                    .accessibilityIdentifier("settings.media")
                     NavigationLink { BackupView(model: backup) } label: {
                         FormRow(title: Text("Contacts backup"),
                                 subtitle: BackupModel.subtitle(backup.status, now: .now).map {
@@ -106,18 +106,18 @@ struct SettingsView: View {
         }
         .task {
             await model.load()
-            await gifs.load()
+            await media.load()
             await backup.load()
         }
     }
 
     /// "On · Klipy sees your IP address", the provider named by the core
-    /// (GIFs read as on only once it is known).
-    private var gifSubtitle: Text {
-        if gifs.enabled, let provider = gifs.provider {
+    /// (read as on only once it is known).
+    private var mediaSubtitle: Text {
+        if media.enabled, let provider = media.provider {
             Text("On · \(provider.name) sees your IP address")
         } else {
-            Text("Off (GIFs)")
+            Text("Off (media)")
         }
     }
 

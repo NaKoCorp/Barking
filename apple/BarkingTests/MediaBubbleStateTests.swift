@@ -471,23 +471,27 @@ final class MediaBubbleStateTests: XCTestCase {
     /// "Double-tap to load" only where a tap loads.
     func testHintOnlyWhereATapLoads() {
         let now = Date(timeIntervalSince1970: 1_000)
-        XCTAssertEqual(MediaBubble.hintKey(.off, now: now), "GIFs are off")
-        XCTAssertEqual(MediaBubble.hintKey(.tapToLoad, now: now), "Double-tap to load")
-        XCTAssertEqual(MediaBubble.hintKey(.failed, now: now), "Double-tap to load")
-        XCTAssertNil(MediaBubble.hintKey(.rateLimited(until: now.addingTimeInterval(30)), now: now))
-        XCTAssertEqual(MediaBubble.hintKey(.rateLimited(until: now), now: now), "Double-tap to load")
-        XCTAssertNil(MediaBubble.hintKey(.cannotLoad, now: now))
-        XCTAssertNil(MediaBubble.hintKey(.gone, now: now))
-        XCTAssertNil(MediaBubble.hintKey(.unavailable, now: now))
-        XCTAssertNil(MediaBubble.hintKey(.notConfigured, now: now))
+        // Off: the hint names the bubble's kind (spec §7).
+        XCTAssertEqual(MediaBubble.hintKey(.off, kind: .gif, now: now), "GIFs are off")
+        XCTAssertEqual(MediaBubble.hintKey(.off, kind: .sticker, now: now), "Stickers are off")
+        XCTAssertEqual(MediaBubble.hintKey(.off, kind: .clip, now: now), "Clips are off")
+        XCTAssertEqual(MediaBubble.hintKey(.off, kind: .meme, now: now), "Memes are off")
+        XCTAssertEqual(MediaBubble.hintKey(.tapToLoad, kind: .gif, now: now), "Double-tap to load")
+        XCTAssertEqual(MediaBubble.hintKey(.failed, kind: .gif, now: now), "Double-tap to load")
+        XCTAssertNil(MediaBubble.hintKey(.rateLimited(until: now.addingTimeInterval(30)), kind: .gif, now: now))
+        XCTAssertEqual(MediaBubble.hintKey(.rateLimited(until: now), kind: .gif, now: now), "Double-tap to load")
+        XCTAssertNil(MediaBubble.hintKey(.cannotLoad, kind: .gif, now: now))
+        XCTAssertNil(MediaBubble.hintKey(.gone, kind: .gif, now: now))
+        XCTAssertNil(MediaBubble.hintKey(.unavailable, kind: .gif, now: now))
+        XCTAssertNil(MediaBubble.hintKey(.notConfigured, kind: .gif, now: now))
     }
 
     func testBubbleStringsInFrench() throws {
         let fr = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
                                                 forLocalization: "fr").flatMap { NSDictionary(contentsOfFile: $0) })
         for key in ["GIF unavailable", "GIF · from %@, off", "Tap to load", "GIF no longer available",
-                    "Couldn't load · Retry", "Couldn't load", "%@ is busy · Retry in %lld min", "Play GIFs automatically ›",
-                    "Double-tap to load", "GIFs are off", "GIF: %@", "Plays the GIF.", "Play",
+                    "Couldn't load · Retry", "Couldn't load", "%@ is busy · Retry in %lld min", "Play automatically ›",
+                    "Double-tap to load", "GIFs are off", "Stickers are off", "Clips are off", "Memes are off", "GIF: %@", "Plays the GIF.", "Play",
                     "GIFs are unavailable in this version", "Sticker", "Clip", "Meme", "Media",
                     "Sticker · from %@, off", "Clip · from %@, off", "Meme · from %@, off",
                     "Sticker unavailable", "Clip unavailable", "Meme unavailable", "Media unavailable",

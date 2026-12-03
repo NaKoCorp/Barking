@@ -749,7 +749,7 @@ final class ConversationModel {
     /// The removed-device banner's title (Settings, Chats), localized by the view.
     static let deviceRemovedText = "This device was removed from your account"
 
-    /// "Use GIFs" was not stored (spec GIF §9.2): said where sends fail.
+    /// "Use Klipy" was not stored (spec GIF §9.2): said where sends fail.
     func gifsNotSaved() { sendError = "Not saved. Try again." }
 
     /// Starts answering the row `id`; ignored for a local row, a placeholder

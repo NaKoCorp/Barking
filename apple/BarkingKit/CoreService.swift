@@ -679,12 +679,15 @@ public actor CoreService {
     /// Packets no node accepted yet (the pending packets screen's count).
     public func pendingCount() async throws -> Int { Int(try await call("pending") { try $0.pendingCount() }) }
 
-    // MARK: GIFs (spec GIF §6.6)
+    // MARK: Media (spec GIF §6.6, spec media §6)
 
-    public func gifProvider() async throws -> MediaProviderInfo { try await mediaProvider(for: .gif) }
     /// The provider of `kind`: its tab's brand, warning and consent.
     public func mediaProvider(for kind: MediaKindInfo) async throws -> MediaProviderInfo {
         try await call("media-provider") { $0.mediaProviderFor(kind: kind) }
+    }
+    /// The providers the app uses now, each once, in the order of the kinds.
+    public func mediaProviders() async throws -> [MediaProviderInfo] {
+        try await call("media-providers") { $0.mediaProviders() }
     }
     /// The settings; `enabled` is the consent of the provider of GIFs.
     public func mediaSettings() async throws -> MediaSettingsInfo { try await call("media-settings") { try $0.mediaSettings() } }
@@ -694,21 +697,26 @@ public actor CoreService {
     /// the core (nil if that read failed; the write stands).
     @discardableResult
     public func enableMediaProvider(_ provider: UInt8, warningVersion: UInt16) async throws -> MediaSettingsInfo? {
-        try await gifWrite("media-enable") { try $0.enableMediaProvider(provider: provider, warningVersion: warningVersion) }
+        try await mediaWrite("media-enable") { try $0.enableMediaProvider(provider: provider, warningVersion: warningVersion) }
     }
     /// As `enableMediaProvider`.
     @discardableResult
-    public func disableGifProvider(_ provider: UInt8) async throws -> MediaSettingsInfo? {
-        try await gifWrite("gif-disable") { try $0.disableMediaProvider(provider: provider) }
+    public func disableMediaProvider(_ provider: UInt8) async throws -> MediaSettingsInfo? {
+        try await mediaWrite("media-disable") { try $0.disableMediaProvider(provider: provider) }
     }
     /// As `enableMediaProvider`.
     @discardableResult
-    public func setGifAutoLoad(_ on: Bool) async throws -> MediaSettingsInfo? {
-        try await gifWrite("gif-auto-load") { try $0.setMediaAutoLoad(on: on) }
+    public func setMediaAutoLoad(_ on: Bool) async throws -> MediaSettingsInfo? {
+        try await mediaWrite("media-auto-load") { try $0.setMediaAutoLoad(on: on) }
     }
-    /// A GIF settings write, the settings read back in the same call, then the sync.
-    private func gifWrite(_ name: String,
-                          _ body: @escaping @Sendable (any DeviceHandle) throws -> Void) async throws -> MediaSettingsInfo? {
+    /// As `enableMediaProvider`. Only has an effect with auto-play.
+    @discardableResult
+    public func setMediaClipSound(_ on: Bool) async throws -> MediaSettingsInfo? {
+        try await mediaWrite("media-clip-sound") { try $0.setMediaClipSound(on: on) }
+    }
+    /// A media settings write, the settings read back in the same call, then the sync.
+    private func mediaWrite(_ name: String,
+                            _ body: @escaping @Sendable (any DeviceHandle) throws -> Void) async throws -> MediaSettingsInfo? {
         let settings = try await call(name) { device -> MediaSettingsInfo? in
             try body(device)
             return try? device.mediaSettings()
@@ -752,8 +760,8 @@ public actor CoreService {
     }
     /// Usage of the last `days` local days with a use, newest first (this
     /// device). `day` is a date (`GifDay`), not an instant.
-    public func gifUsage(days: UInt8) async throws -> [MediaUsageDayInfo] {
-        try await call("gif-usage") { try $0.mediaUsage(days: days) }
+    public func mediaUsage(days: UInt8) async throws -> [MediaUsageDayInfo] {
+        try await call("media-usage") { try $0.mediaUsage(days: days) }
     }
 
     // MARK: Linking

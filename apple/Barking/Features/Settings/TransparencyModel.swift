@@ -147,9 +147,10 @@ struct LogDay: Identifiable, Equatable {
     /// Start of the day.
     let date: Date
     let rows: [LogRow]
-    /// "Klipy contacted 14 times · …": the day's calls to the GIF
-    /// provider, counted by the core per day only (spec GIF §6.7).
-    var klipy: String?
+    /// "Klipy contacted 14 times · …": the day's calls to each media
+    /// provider, one line per provider, counted by the core per day only
+    /// (spec §6.3, spec GIF §6.7).
+    var media: [String] = []
 }
 
 /// A line of "Where my data is".
@@ -200,11 +201,14 @@ final class TransparencyModel {
     private var rows: [LogRow] = []
     /// Id of the oldest row loaded: the next page starts before it.
     private var cursor: Int64?
-    /// "Who sees what" for the GIF provider, while GIFs are on.
-    private(set) var gifRow: DataRow?
-    /// This phone's calls to the GIF provider, by local date (`GifDay`).
-    private var gifUsage: [MediaUsageDayInfo] = []
-    private var gifProviderName = ""
+    /// "Who sees what" for each media provider, while it is on.
+    private(set) var mediaRows: [DataRow] = []
+    /// This phone's calls to the media providers, by local date (`GifDay`)
+    /// and provider.
+    private var mediaUsage: [MediaUsageDayInfo] = []
+    /// The providers the app uses now, in the order of the kinds: their
+    /// names and the order of their lines.
+    private var providers: [MediaProviderInfo] = []
 
     init(core: CoreService, push: PushToken = .shared,
          protection: @escaping () -> String = { KeyStore.live.protection },
@@ -223,54 +227,55 @@ final class TransparencyModel {
     func load() async {
         dataRows = Self.dataRows(protection: protection())
         await loadWakeUps()
-        await loadGifs()
+        await loadMedia()
         await reload()
     }
 
-    /// The GIF provider's line in "Who sees what" (only while GIFs are on)
-    /// and its calls of the last 30 days with any (whether on now or not).
-    private func loadGifs() async {
-        let provider = try? await core.gifProvider()
-        gifProviderName = provider?.name ?? ""
+    /// The providers' lines in "Who sees what" (only while on) and their
+    /// calls of the last 30 days with any (whether on now or not). The
+    /// consent the core reports is the one of the provider of GIFs.
+    private func loadMedia() async {
+        providers = (try? await core.mediaProviders()) ?? []
+        let gifProvider = try? await core.mediaProvider(for: .gif)
         var on = false
-        if provider != nil { on = (try? await core.mediaSettings())?.enabled ?? false }
-        gifRow = on ? DataRow(id: "gifs", icon: "photo.on.rectangle", title: gifProviderName,
-                              detail: String(localized: "Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with."))
-            : nil
-        // One row per day and provider: only this provider's rows make its line.
-        if let provider {
-            gifUsage = ((try? await core.gifUsage(days: 30)) ?? []).filter { $0.provider == provider.id }
-        } else {
-            gifUsage = []
+        if gifProvider != nil { on = (try? await core.mediaSettings())?.enabled ?? false }
+        mediaRows = providers.filter { on && $0.id == gifProvider?.id }.map { p in
+            DataRow(id: "media.\(p.id)", icon: "face.smiling", title: p.name,
+                    detail: String(localized: "Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with."))
         }
+        mediaUsage = (try? await core.mediaUsage(days: 30)) ?? []
     }
 
-    /// "Klipy contacted 14 times · 9 searches, 0 previews, 5 GIFs shown":
+    /// "Klipy contacted 14 times · 9 searches, 0 previews, 5 items shown":
     /// every call, so the total is the sum.
-    static func klipyLine(name: String, searches: UInt32, previews: UInt32, shown: UInt32,
+    static func usageLine(name: String, searches: UInt32, previews: UInt32, shown: UInt32,
                           bundle: Bundle = .main, locale: Locale = .current) -> String {
         let total = Int(searches) + Int(previews) + Int(shown)
-        return String(localized: "\(name) contacted \(total) times · \(Int(searches)) searches, \(Int(previews)) previews, \(Int(shown)) GIFs shown",
+        return String(localized: "\(name) contacted \(total) times · \(Int(searches)) searches, \(Int(previews)) previews, \(Int(shown)) items shown",
                       bundle: bundle, locale: locale)
     }
 
-    /// The journal's days with the provider's line of each day it was
+    /// The journal's days with each provider's line of each day it was
     /// called. A day with calls and no entry is added, but not beyond the
     /// entries loaded while older pages remain (it comes with its page).
     /// Not under "Keys and devices".
-    private func withGifUsage(_ days: [LogDay]) -> [LogDay] {
+    private func withMediaUsage(_ days: [LogDay]) -> [LogDay] {
         guard filter == .everything else { return days }
         var days = days
-        for u in gifUsage where u.searches + u.previews + u.shown > 0 {
+        // Known providers in their order, then any other (no longer in use).
+        let rank = { (id: UInt8) in self.providers.firstIndex { $0.id == id } ?? Int(id) + self.providers.count }
+        for u in mediaUsage.sorted(by: { rank($0.provider) < rank($1.provider) })
+        where u.searches + u.previews + u.shown > 0 {
             // The core counted on the phone's own date: the same date here.
             guard let date = GifDay.date(of: u.day, in: calendar) else { continue }
-            let line = Self.klipyLine(name: gifProviderName, searches: u.searches, previews: u.previews,
+            let name = providers.first { $0.id == u.provider }?.name ?? String(localized: "Another provider")
+            let line = Self.usageLine(name: name, searches: u.searches, previews: u.previews,
                                       shown: u.shown, locale: locale)
             if let i = days.firstIndex(where: { $0.date == date }) {
-                days[i].klipy = line
+                days[i].media.append(line)
             } else if !canLoadMore || date >= (days.last?.date ?? .distantPast) {
                 let at = days.firstIndex { $0.date < date } ?? days.endIndex
-                days.insert(LogDay(date: date, rows: [], klipy: line), at: at)
+                days.insert(LogDay(date: date, rows: [], media: [line]), at: at)
             }
         }
         return days
@@ -356,7 +361,7 @@ final class TransparencyModel {
         }
         cursor = rows.last?.id
         canLoadMore = page.count == Int(Self.pageSize)
-        days = withGifUsage(Self.group(rows, calendar: calendar))
+        days = withMediaUsage(Self.group(rows, calendar: calendar))
     }
 
     /// Rows (newest first) by day. Rows are ordered by id, the day groups

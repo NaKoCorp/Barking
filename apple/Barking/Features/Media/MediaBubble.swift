@@ -134,7 +134,7 @@ final class MediaLoads {
     private var states: [Int64: MediaLoad] = [:]
     /// Requests on the way, by message.
     private var inFlight: [Int64: Task<Void, Never>] = [:]
-    /// The GIF "Play GIFs automatically ›" goes under: chosen once per
+    /// The media "Play automatically ›" goes under: chosen once per
     /// opening, never moved to another.
     private var hintPinned: Int64?
     /// Loaded on a tap (or a retry) since its bubble appeared: a clip then
@@ -194,7 +194,7 @@ final class MediaLoads {
         tapped.remove(id)
     }
 
-    /// "Tap to load", "Retry", or the warning's "Use GIFs" for this media.
+    /// "Tap to load", "Retry", or the warning's "Use Klipy" for this media.
     /// False when there is nothing to ask: media off, unknown provider or
     /// kind, gone, loaded, already on the way, or the quota's wait not over.
     @discardableResult
@@ -214,7 +214,7 @@ final class MediaLoads {
         }
     }
 
-    /// Pins "Play GIFs automatically ›" under the first GIF not loaded of
+    /// Pins "Play automatically ›" under the first GIF not loaded of
     /// `items` (in the conversation's order), once per opening. Only while
     /// GIFs are on and auto-play is off: never a nudge to turn GIFs on.
     func pinHint(_ items: [(id: Int64, media: MediaInfo)]) {
@@ -680,11 +680,18 @@ extension MediaBubble {
         return true
     }
 
-    /// VoiceOver's hint for the bubble in `state` (spec GIF §7): "Double-tap
-    /// to load" only where a tap loads now; nil otherwise.
-    static func hintKey(_ state: MediaLoad?, now: Date) -> LocalizedStringKey? {
+    /// VoiceOver's hint for the bubble in `state` (spec GIF §7): off, which
+    /// kind is off; "Double-tap to load" only where a tap loads now; nil
+    /// otherwise.
+    static func hintKey(_ state: MediaLoad?, kind: MediaKind?, now: Date) -> LocalizedStringKey? {
         switch state {
-        case .off?: "GIFs are off"
+        case .off?:
+            switch kind {
+            case .sticker?: "Stickers are off"
+            case .clip?: "Clips are off"
+            case .meme?: "Memes are off"
+            case .gif?, nil: "GIFs are off"
+            }
         case .tapToLoad?, .failed?: "Double-tap to load"
         case .rateLimited(let until)? where now >= until: "Double-tap to load"
         default: nil

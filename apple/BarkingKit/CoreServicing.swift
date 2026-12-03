@@ -133,12 +133,17 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func configureMedia(klipyKey: String?)
     /// The provider of `kind`: name, warning version and privacy link.
     func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo
+    /// The providers the app uses now, each once, in the order of the kinds.
+    func mediaProviders() -> [MediaProviderInfo]
     /// `enabled` only while a still accepted warning stands.
     func mediaSettings() throws -> MediaSettingsInfo
     /// Once the user accepted version `warningVersion` of the warning.
     func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws
     func disableMediaProvider(provider: UInt8) throws
     func setMediaAutoLoad(on: Bool) throws
+    /// Clips start with sound on their own; kept, without effect, while
+    /// auto-play is off.
+    func setMediaClipSound(on: Bool) throws
     /// Refused (`Media(kind: .notEnabled)`) without consent: nothing is sent.
     /// `utcOffsetSecs` (the phone's, now) picks the local day each call
     /// counts on (`GifDay`).

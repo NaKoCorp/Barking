@@ -377,7 +377,7 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertFalse(JournalText.isCut(full: 40.4, clamped: 40), "rounding is not a cut")
     }
 
-    // MARK: GIFs (spec GIF §6.7)
+    // MARK: Media (spec GIF §6.7, spec §6.3)
 
     private var noonDay: UInt32 { UInt32(noon / 86_400) }
 
@@ -387,7 +387,7 @@ final class TransparencyModelTests: XCTestCase {
     }
 
     /// Every call to Klipy counts: searches (trending too), previews and
-    /// GIFs shown. A GIF sent asks Klipy nothing.
+    /// items shown, of every kind. An item sent asks Klipy nothing.
     func testKlipyLineCountsEveryCall() async {
         let d = FakeDevice()
         d.logEntries = [entry(noon)]
@@ -395,40 +395,53 @@ final class TransparencyModelTests: XCTestCase {
         let m = model(d)
         await m.load()
         XCTAssertEqual(m.days.count, 1)
-        XCTAssertEqual(m.days[0].klipy, "Klipy contacted 3 times · 2 searches, 0 previews, 1 GIF shown")
+        XCTAssertEqual(m.days[0].media, ["Klipy contacted 3 times · 2 searches, 0 previews, 1 item shown"])
         XCTAssertEqual(m.days[0].rows.count, 1)
     }
 
-    /// Usage comes per day and provider: another provider's row on the
-    /// same day neither replaces Klipy's counts nor adds to them.
-    func testKlipyLineKeepsOnlyKlipysRows() async {
+    /// Usage comes per day and provider (spec §6.3): one line per
+    /// provider, each with its own counts, in the order of the providers.
+    func testOneLinePerProvider() async {
         let d = FakeDevice()
+        d.kindProviders[.clip] = MediaProviderInfo(id: 9, name: "Other", warningVersion: 1,
+                                                    privacyUrl: "https://other.invalid/privacy", kinds: [.clip])
         d.logEntries = [entry(noon)]
         d.gifUsageDays = [
-            usage(noonDay, searches: 2, shown: 1),
             MediaUsageDayInfo(day: noonDay, provider: 9, searches: 5, shown: 7, sent: 0, previews: 3),
+            usage(noonDay, searches: 2, shown: 1),
         ]
         let m = model(d)
         await m.load()
         XCTAssertEqual(m.days.count, 1)
-        XCTAssertEqual(m.days[0].klipy, "Klipy contacted 3 times · 2 searches, 0 previews, 1 GIF shown")
+        XCTAssertEqual(m.days[0].media, ["Klipy contacted 3 times · 2 searches, 0 previews, 1 item shown",
+                                         "Other contacted 15 times · 5 searches, 3 previews, 7 items shown"])
+    }
+
+    /// A provider no longer in use still shows its past calls, without a name.
+    func testUsageOfAnUnknownProviderStillShows() async {
+        let d = FakeDevice()
+        d.logEntries = [entry(noon)]
+        d.gifUsageDays = [MediaUsageDayInfo(day: noonDay, provider: 9, searches: 1, shown: 0, sent: 0, previews: 0)]
+        let m = model(d)
+        await m.load()
+        XCTAssertEqual(m.days[0].media.count, 1)
     }
 
     func testKlipyLinePlurals() {
         let en = Locale(identifier: "en")
         let fr = Locale(identifier: "fr")
         func line(_ s: UInt32, _ p: UInt32, _ g: UInt32, _ locale: Locale) -> String {
-            TransparencyModel.klipyLine(name: "Klipy", searches: s, previews: p, shown: g,
+            TransparencyModel.usageLine(name: "Klipy", searches: s, previews: p, shown: g,
                                         bundle: .strings(for: locale), locale: locale)
         }
-        XCTAssertEqual(line(1, 0, 0, en), "Klipy contacted 1 time · 1 search, 0 previews, 0 GIFs shown")
-        XCTAssertEqual(line(9, 2, 5, en), "Klipy contacted 16 times · 9 searches, 2 previews, 5 GIFs shown")
-        XCTAssertEqual(line(0, 1, 1, en), "Klipy contacted 2 times · 0 searches, 1 preview, 1 GIF shown")
-        XCTAssertEqual(line(1, 0, 0, fr), "Klipy a été contacté 1 fois · 1 recherche, 0 aperçu, 0 GIF affiché")
-        XCTAssertEqual(line(9, 2, 5, fr), "Klipy a été contacté 16 fois · 9 recherches, 2 aperçus, 5 GIF affichés")
+        XCTAssertEqual(line(1, 0, 0, en), "Klipy contacted 1 time · 1 search, 0 previews, 0 items shown")
+        XCTAssertEqual(line(9, 2, 5, en), "Klipy contacted 16 times · 9 searches, 2 previews, 5 items shown")
+        XCTAssertEqual(line(0, 1, 1, en), "Klipy contacted 2 times · 0 searches, 1 preview, 1 item shown")
+        XCTAssertEqual(line(1, 0, 0, fr), "Klipy a été contacté 1 fois · 1 recherche, 0 aperçu, 0 élément affiché")
+        XCTAssertEqual(line(9, 2, 5, fr), "Klipy a été contacté 16 fois · 9 recherches, 2 aperçus, 5 éléments affichés")
     }
 
-    /// A day with GIF calls and no journal entry still shows, in its place.
+    /// A day with media calls and no journal entry still shows, in its place.
     func testKlipyLineOnADayWithoutEntries() async {
         let d = FakeDevice()
         d.logEntries = [entry(noon), entry(noon - 3 * 86_400)]
@@ -438,7 +451,7 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertEqual(m.days.count, 3)
         XCTAssertEqual(m.days[1].date, utc.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(noon - 86_400))))
         XCTAssertTrue(m.days[1].rows.isEmpty)
-        XCTAssertNotNil(m.days[1].klipy)
+        XCTAssertFalse(m.days[1].media.isEmpty)
         XCTAssertEqual(m.days.map(\.date), m.days.map(\.date).sorted(by: >))
         // The usage line never drives the journal's pages.
         XCTAssertEqual(m.oldestID, m.days[2].rows.last?.id)
@@ -467,7 +480,7 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertEqual(m.days.count, 1)
         XCTAssertEqual(m.days[0].date, calendar.startOfDay(for: at))
         XCTAssertEqual(m.days[0].rows.count, 1)
-        XCTAssertNotNil(m.days[0].klipy)
+        XCTAssertFalse(m.days[0].media.isEmpty)
         XCTAssertEqual(GifDay.date(of: day, in: calendar), calendar.startOfDay(for: at))
     }
 
@@ -478,7 +491,7 @@ final class TransparencyModelTests: XCTestCase {
         d.gifUsageDays = [usage(noonDay, sent: 3)]
         let m = model(d)
         await m.load()
-        XCTAssertNil(m.days[0].klipy)
+        XCTAssertTrue(m.days[0].media.isEmpty)
     }
 
     /// "Keys and devices" lists the security events only.
@@ -488,27 +501,29 @@ final class TransparencyModelTests: XCTestCase {
         d.gifUsageDays = [usage(noonDay, searches: 1)]
         let m = model(d)
         await m.load()
-        XCTAssertNotNil(m.days[0].klipy)
+        XCTAssertFalse(m.days[0].media.isEmpty)
         await m.setFilter(.keysAndDevices)
-        XCTAssertTrue(m.days.allSatisfy { $0.klipy == nil })
+        XCTAssertTrue(m.days.allSatisfy { $0.media.isEmpty })
     }
 
-    /// "Who sees what" names Klipy only while GIFs are on.
+    /// "Who sees what" names Klipy only while it is on, with every kind it
+    /// sees (spec §6.3).
     func testWhoSeesWhatNamesKlipyOnlyWhenOn() async {
         let d = FakeDevice()
         let m = model(d)
         await m.load()
-        XCTAssertNil(m.gifRow)
+        XCTAssertTrue(m.mediaRows.isEmpty)
         d.gifSettingsInfo.enabled = true
         await m.load()
-        XCTAssertEqual(m.gifRow?.title, "Klipy")
-        XCTAssertEqual(m.gifRow?.detail,
-                       "Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with.")
+        XCTAssertEqual(m.mediaRows.map(\.title), ["Klipy"])
+        XCTAssertEqual(m.mediaRows.first?.detail,
+                       "Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with.")
     }
 
-    func testGifTransparencyStringsInFrench() throws {
+    func testMediaTransparencyStringsInFrench() throws {
         let fr = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
                                                 forLocalization: "fr").flatMap { NSDictionary(contentsOfFile: $0) })
-        XCTAssertNotNil(fr["Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with."])
+        XCTAssertNotNil(fr["Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with."])
+        XCTAssertNil(fr["Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with."])
     }
 }

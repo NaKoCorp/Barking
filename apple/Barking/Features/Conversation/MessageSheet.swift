@@ -541,6 +541,8 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws { throw Never() }
     func disableMediaProvider(provider: UInt8) throws { throw Never() }
     func setMediaAutoLoad(on: Bool) throws { throw Never() }
+    func setMediaClipSound(on: Bool) throws { throw Never() }
+    func mediaProviders() -> [MediaProviderInfo] { [mediaProviderFor(kind: .gif)] }
     func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo { throw Never() }
     func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo { throw Never() }
     func mediaData(kind: UInt8, provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> MediaDataInfo { throw Never() }
