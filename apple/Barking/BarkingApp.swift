@@ -8,6 +8,8 @@ struct BarkingApp: App {
     @State private var lock: LockController
     /// The root's protection key: provisioned, unlocked and locked with the app.
     @State private var root = RootController()
+    /// Which clip has sound, one at a time in the whole app (spec §7.1).
+    @State private var clipAudio = ClipAudio()
 
     init() {
         BarkingNavigationAppearance.apply()
@@ -30,6 +32,7 @@ struct BarkingApp: App {
                 .environment(settings)
                 .environment(lock)
                 .environment(root)
+                .environment(clipAudio)
                 // At the root, so onboarding, sheets, alerts and dialogs
                 // inherit it, not only the tabs.
                 .tint(Color.accent)

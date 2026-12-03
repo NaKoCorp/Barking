@@ -696,6 +696,11 @@
 "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0 license" = "IP Geolocation by DB-IP (https://db-ip.com), licence CC BY 4.0";
 "Fira Code font" = "Police Fira Code";
 
+/* Settings › GitHub: two rows that open the public repository. */
+"Source code" = "Code source";
+"Star Barking on GitHub" = "Mettre une étoile à Barking sur GitHub";
+"Then tap the star on its GitHub page" = "Puis touche l’étoile sur sa page GitHub";
+
 /* Contact requests: the chat list, the Invitations entry and screen. */
 "Invitation" = "Invitation";
 "Invitations" = "Invitations";
@@ -777,39 +782,65 @@
 "Avatar of %@" = "Avatar de %@";
 "Choose a photo or an emoji. Your linked devices get it, not the contact." = "Choisis une photo ou un emoji. Tes appareils liés le reçoivent, pas le contact.";
 
-/* Settings › GIFs and the GIF warning (spec GIF §9.2, §9.3). The provider name comes from the core. */
+/* Settings › Media and the provider warning (spec media §9.4, §9.5; spec GIF §9.2, §9.3). The provider name comes from the core. */
 "GIFs" = "GIF";
-"Off (GIFs)" = "Désactivés";
+"Media (settings)" = "Médias";
+"Off (media)" = "Désactivés";
 "On · %@ sees your IP address" = "Activés · %@ voit ton adresse IP";
-"Use GIFs from %@" = "Utiliser les GIF de %@";
+"GIFs, stickers, clips and memes" = "GIF, stickers, clips et mèmes";
 "Off, Barking never contacts %@" = "Désactivés, Barking ne contacte jamais %@";
 "Turned on from %@ · %@" = "Activés depuis %1$@ · %2$@";
 "another device" = "un autre appareil";
-"Play GIFs automatically" = "Lire les GIF automatiquement";
-"Each GIF shown is requested from %@ from your address. Off, you choose GIF by GIF" = "Chaque GIF affiché est demandé à %@ depuis ton adresse. Désactivé, tu choisis GIF par GIF";
+"In chats" = "Dans les discussions";
+"Load automatically" = "Charger automatiquement";
+"Each item shown is requested from %@ from your address. Off, you choose one by one" = "Chaque élément affiché est demandé à %@ depuis ton adresse. Désactivé, tu choisis un par un";
+"Play clips with sound" = "Lire les clips avec le son";
+"Clips start with sound. Your ring/silent switch still mutes them" = "Les clips démarrent avec le son. Le bouton sonnerie/silencieux les coupe toujours";
 "See what was sent in Transparency ›" = "Voir ce qui a été envoyé dans Transparence ›";
 "These settings apply to all your linked devices" = "Ces réglages s’appliquent à tous tes appareils liés";
-"Use GIFs from %@?" = "Utiliser les GIF de %@ ?";
+"Use %@?" = "Utiliser %@ ?";
 "Updated" = "Mis à jour";
-"To search and show GIFs, this phone connects directly to %@, a US company. %@ will receive:" = "Pour chercher et afficher des GIF, ce téléphone se connecte directement à %1$@, une entreprise américaine. %2$@ recevra :";
+"To search and show GIFs, stickers, clips and memes, this phone connects directly to %@, a US company. %@ will receive:" = "Pour chercher et afficher des GIF, stickers, clips et mèmes, ce téléphone se connecte directement à %1$@, une entreprise américaine. %2$@ recevra :";
 "your IP address, which reveals your approximate location" = "ton adresse IP, qui révèle ta position approximative";
-"your GIF searches" = "tes recherches de GIF";
-"which GIFs you send and show, and when" = "les GIF que tu envoies et affiches, et quand";
-"By matching GIF requests, %@ can work out who you exchange GIFs with. Your messages and contacts stay encrypted and are never sent to %@. Barking doesn't control what %@ does with this data." = "En recoupant les demandes de GIF, %1$@ peut deviner avec qui tu échanges des GIF. Tes messages et tes contacts restent chiffrés et ne sont jamais envoyés à %2$@. Barking ne contrôle pas ce que %3$@ fait de ces données.";
-"You can turn it off anytime in Settings › GIFs." = "Tu peux les désactiver à tout moment dans Réglages › GIF.";
+"your searches" = "tes recherches";
+"which items you send and show, and when" = "les éléments que tu envoies et affiches, et quand";
+"By matching requests, %@ can work out who you exchange GIFs, stickers, clips and memes with. Your messages and contacts stay encrypted and are never sent to %@. Barking doesn't control what %@ does with this data." = "En recoupant les demandes, %1$@ peut deviner avec qui tu échanges des GIF, stickers, clips et mèmes. Tes messages et tes contacts restent chiffrés et ne sont jamais envoyés à %2$@. Barking ne contrôle pas ce que %3$@ fait de ces données.";
+"You can turn it off anytime in Settings › Media." = "Tu peux le désactiver à tout moment dans Réglages › Médias.";
 "%@ privacy policy ›" = "Politique de confidentialité de %@ ›";
 "Not now" = "Pas maintenant";
-"Use GIFs" = "Utiliser les GIF";
 
-/* The GIF button and picker (spec GIF §9.1, §9.4). "Search KLIPY" is the placeholder Klipy's terms require, kept as is. */
+/* The media icon of the field and the media sheet (spec GIF §9.4; spec §9.1, §9.2). "Search %@" gives "Search KLIPY", the placeholder Klipy's terms require, kept as is. */
 "GIF" = "GIF";
-"Search KLIPY" = "Search KLIPY";
+"GIFs and stickers" = "GIF et stickers";
+"Search %@" = "Search %@";
+"Kind" = "Genre";
+"Stickers" = "Stickers";
+"Clips" = "Clips";
+"Memes" = "Mèmes";
 "No GIFs for “%@”" = "Aucun GIF pour « %@ »";
 "You're offline" = "Tu es hors ligne";
 "%@ is unreachable · Retry" = "%@ est injoignable · Réessayer";
 "%@ is busy · Try again in a minute" = "%@ est surchargé · Réessaie dans une minute";
-"Sends this GIF." = "Envoie ce GIF.";
 "No GIFs" = "Aucun GIF";
+"No stickers for “%@”" = "Aucun sticker pour « %@ »";
+"No clips for “%@”" = "Aucun clip pour « %@ »";
+"No memes for “%@”" = "Aucun mème pour « %@ »";
+"No stickers" = "Aucun sticker";
+"No clips" = "Aucun clip";
+"No memes" = "Aucun mème";
+"With sound" = "Avec le son";
+"Use %@" = "Utiliser %@";
+"Shows this sticker before sending." = "Affiche ce sticker avant l’envoi.";
+"Shows this clip before sending." = "Affiche ce clip avant l’envoi.";
+"Shows this meme before sending." = "Affiche ce mème avant l’envoi.";
+
+/* A GIF before it is sent, and in the message sheet: what the provider says about it. */
+"Shows this GIF before sending." = "Affiche ce GIF avant l’envoi.";
+"Back" = "Retour";
+"Title" = "Titre";
+"Author" = "Auteur";
+"Tags" = "Tags";
+"Load the GIF to see its title and tags." = "Charge le GIF pour voir son titre et ses tags.";
 
 /* A GIF in a conversation and Transparency (spec GIF §7, §6.7). The provider name comes from the core. */
 "GIF unavailable" = "GIF indisponible";
@@ -820,13 +851,46 @@
 "Couldn't load" = "Chargement impossible";
 "GIFs are unavailable in this version" = "Les GIF ne sont pas disponibles dans cette version";
 "%@ is busy · Retry in %lld min" = "%1$@ est surchargé · Réessayer dans %2$lld min";
-"Play GIFs automatically ›" = "Lire les GIF automatiquement ›";
+"Load automatically ›" = "Charger automatiquement ›";
 "Double-tap to load" = "Toucher deux fois pour charger";
 "GIFs are off" = "Les GIF sont désactivés";
+"Stickers are off" = "Les stickers sont désactivés";
+"Clips are off" = "Les clips sont désactivés";
+"Memes are off" = "Les mèmes sont désactivés";
 "GIF: %@" = "GIF : %@";
 "Play" = "Lire";
 "Plays the GIF." = "Lit le GIF.";
-"Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with." = "Ton adresse IP, tes recherches de GIF et les GIF que tu affiches. Il peut deviner avec qui tu échanges des GIF.";
+
+/* Stickers, clips and memes in a conversation and in the message sheet (spec media §7, §7.1). The provider name comes from the core. */
+"Sticker" = "Sticker";
+"Clip" = "Clip";
+"Meme" = "Mème";
+"Media" = "Média";
+"Sticker · from %@, off" = "Sticker · de %@, désactivés";
+"Clip · from %@, off" = "Clip · de %@, désactivés";
+"Meme · from %@, off" = "Mème · de %@, désactivés";
+"Sticker unavailable" = "Sticker indisponible";
+"Clip unavailable" = "Clip indisponible";
+"Meme unavailable" = "Mème indisponible";
+"Media unavailable" = "Média indisponible";
+"Sticker no longer available" = "Sticker plus disponible";
+"Clip no longer available" = "Clip plus disponible";
+"Meme no longer available" = "Mème plus disponible";
+"Stickers are unavailable in this version" = "Les stickers ne sont pas disponibles dans cette version";
+"Clips are unavailable in this version" = "Les clips ne sont pas disponibles dans cette version";
+"Memes are unavailable in this version" = "Les mèmes ne sont pas disponibles dans cette version";
+"Sticker: %@" = "Sticker : %@";
+"Clip: %@" = "Clip : %@";
+"Meme: %@" = "Mème : %@";
+"Plays the sticker." = "Lit le sticker.";
+"Plays the clip." = "Lit le clip.";
+"Turn sound on" = "Activer le son";
+"Turn sound off" = "Couper le son";
+"Load the sticker to see its title and tags." = "Charge le sticker pour voir son titre et ses tags.";
+"Load the clip to see its title and tags." = "Charge le clip pour voir son titre et ses tags.";
+"Load the meme to see its title and tags." = "Charge le mème pour voir son titre et ses tags.";
+"Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with." = "Ton adresse IP, tes recherches et les GIF, stickers, clips et mèmes que tu affiches. Il peut deviner avec qui tu les échanges.";
+"Another provider" = "Un autre fournisseur";
 "Looking for your backup on the nodes…" = "Recherche de ta sauvegarde sur les nœuds…";
 "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code." = "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.";
 "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost." = "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.";

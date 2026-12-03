@@ -710,7 +710,7 @@ mod tests {
                 ttl_secs: None,
                 seen_at: None,
                 expire_at: None,
-                gif: None,
+                media: None,
             })
             .unwrap();
         let core = Core::open(&pa, &key, 2_000).unwrap();
@@ -776,9 +776,12 @@ mod tests {
                 ttl_secs: None,
                 seen_at: None,
                 expire_at: None,
-                gif: Some(barking_core::gif::GifRef {
-                    provider: 1,
-                    id: "hello-hi-662".into(),
+                media: Some(barking_core::media::MediaRef {
+                    kind: 1,
+                    source: barking_core::media::MediaSource::Provider {
+                        provider: 1,
+                        id: "hello-hi-662".into(),
+                    },
                     width: 480,
                     height: 270,
                 }),
@@ -823,7 +826,7 @@ mod tests {
                 ttl_secs: Some(300),
                 seen_at: None,
                 expire_at: Some(u64::from(u32::MAX) * 2),
-                gif: None,
+                media: None,
             })
             .unwrap();
         core = Core::open(&path, &[1u8; 32], 2_000).unwrap();

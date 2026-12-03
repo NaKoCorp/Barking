@@ -37,7 +37,7 @@ final class ConversationModel {
         var expireAt: UInt64?
         /// The GIF this message is (its `text` then reads "GIF"); nil for a
         /// text. Its media is never here: the bubble holds it while shown.
-        var gif: GifInfo?
+        var gif: MediaInfo?
 
         /// Seconds left before it disappears at `now`: the whole delay while
         /// unseen (the countdown has not started), else until `expireAt`.
@@ -175,6 +175,9 @@ final class ConversationModel {
     /// The message the next send answers. Not part of the draft (spec §5.6):
     /// it is kept when a send fails and dropped when its row is gone.
     private(set) var replyingTo: Item?
+    /// The kind number of each media row loaded, by id: a quote of one
+    /// shows the kind's name.
+    @ObservationIgnored private var mediaKinds: [Int64: UInt8] = [:]
     /// The disappearing delay of the next send, in seconds (spec §5.5). Never
     /// part of the draft: it goes back to nil after a send and when the
     /// conversation disappears; a failed send keeps it with the draft.
@@ -242,7 +245,9 @@ final class ConversationModel {
     /// override, not only the device's).
     func replyBanner(bundle: Bundle = .main, locale: Locale = .current) -> (name: String, excerpt: String)? {
         guard let item = replyingTo else { return nil }
-        let line = item.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        // A media reads as its kind, in the language asked for.
+        let text = item.gif.map { MediaKind.previewName($0.kind, bundle: bundle, locale: locale) } ?? item.text
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return (item.outgoing ? String(localized: "You", bundle: bundle, locale: locale) : name,
                 String(line.prefix(Self.bannerChars)))
     }
@@ -261,7 +266,12 @@ final class ConversationModel {
     /// What the quote of `item` shows: its author ("You" or the contact) and
     /// the start of the original; nil when `item` is not a reply.
     func quoteLine(for item: Item, bundle: Bundle = .main, locale: Locale = .current) -> QuoteLine? {
-        guard let quote = item.quote else { return nil }
+        guard var quote = item.quote else { return nil }
+        // An original that is a media reads as its kind, in the language
+        // asked for (the core's excerpt is its English word).
+        if quote.excerpt != nil, let id = quote.id, let kind = mediaKinds[id] {
+            quote.excerpt = MediaKind.previewName(kind, bundle: bundle, locale: locale)
+        }
         return QuoteLine(quote: quote,
                          author: quote.authorIsMe ? String(localized: "You", bundle: bundle, locale: locale) : name)
     }
@@ -566,6 +576,15 @@ final class ConversationModel {
         await armExpiry()
     }
 
+    /// What a row's media bubble shows: the message's media, or for a media
+    /// from a source this client does not know, a stand-in at its size
+    /// with no provider (0), which the bubble shows as "{Kind} unavailable".
+    static func bubbleMedia(_ m: Message) -> MediaInfo? {
+        m.media ?? m.mediaUnavailable.map {
+            MediaInfo(kind: $0.kind, provider: 0, id: "", width: $0.width, height: $0.height)
+        }
+    }
+
     /// The core's rows become the bubbles, with the send in progress, if
     /// its row is not there yet. No core call: a send shows its row at once.
     private func show(_ messages: [Message]) {
@@ -573,7 +592,7 @@ final class ConversationModel {
         // A failed message with a later sent copy was retried the old way
         // (before Lot M, a new row): hide it, even after reopening.
         let resent = messages.filter { $0.failed && $0.outgoing }.filter { f in
-            messages.contains { $0.outgoing && !$0.failed && $0.id > f.id && $0.body == f.body && $0.gif == f.gif }
+            messages.contains { $0.outgoing && !$0.failed && $0.id > f.id && $0.body == f.body && $0.media == f.media }
         }.map(\.id)
         // The core writes the send's row (and says so) before the send
         // returns: from then on that row stands for the bubble, never both.
@@ -581,12 +600,14 @@ final class ConversationModel {
            messages.contains(where: { $0.outgoing && $0.id > shownAtSendAfter && $0.body == local.text }) {
             shownAtSend = nil
         }
+        mediaKinds = Dictionary(messages.compactMap { m in Self.bubbleMedia(m).map { (m.id, $0.kind) } },
+                                uniquingKeysWith: { a, _ in a })
         items = messages.filter { !resent.contains($0.id) }.map {
             Item(id: $0.id, outgoing: $0.outgoing, text: $0.body,
                  at: Date(timeIntervalSince1970: TimeInterval($0.at)), delivery: $0.delivery,
                  quote: $0.replyTo, reactions: $0.reactions, needsUpdate: $0.needsUpdate,
                  myReactionState: $0.myReactionState, ttl: $0.ttlSecs, seenAt: $0.seenAt, expireAt: $0.expireAt,
-                 gif: $0.gif)
+                 gif: Self.bubbleMedia($0))
         } + [shownAtSend].compactMap { $0 }
         // The row being answered left (deleted): nothing to answer any more.
         if let target = replyingTo, !items.contains(where: { $0.id == target.id }) { replyingTo = nil }
@@ -699,7 +720,7 @@ final class ConversationModel {
     /// once it is queued and kept if it is not. The draft stays as it is.
     /// True once the core queued it; false while another send runs.
     @discardableResult
-    func sendGif(_ gif: GifInfo) async -> Bool {
+    func sendGif(_ gif: MediaInfo) async -> Bool {
         // Never "Try again" when it cannot work: a removed device or
         // contact says so in the app's own words.
         guard !removed else {
@@ -740,7 +761,7 @@ final class ConversationModel {
     /// The removed-device banner's title (Settings, Chats), localized by the view.
     static let deviceRemovedText = "This device was removed from your account"
 
-    /// "Use GIFs" was not stored (spec GIF §9.2): said where sends fail.
+    /// "Use Klipy" was not stored (spec GIF §9.2): said where sends fail.
     func gifsNotSaved() { sendError = "Not saved. Try again." }
 
     /// Starts answering the row `id`; ignored for a local row, a placeholder

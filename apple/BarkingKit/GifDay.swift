@@ -3,7 +3,7 @@ import Foundation
 /// The local day GIF usage is counted on (spec GIF §6.6). Each GIF call
 /// hands the core the phone's UTC offset at that moment, and the core files
 /// the use under `(unix + offset) / 86 400`: the user's own date, whatever
-/// UTC says. `GifUsageDayInfo.day` is that number, read as a calendar date
+/// UTC says. `MediaUsageDayInfo.day` is that number, read as a calendar date
 /// (its UTC components), never as an instant.
 public enum GifDay {
     /// The phone's offset from UTC at `date`, in seconds east (summer time

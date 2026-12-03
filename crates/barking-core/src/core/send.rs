@@ -5,16 +5,17 @@ use rand_core::CryptoRng;
 use rusqlite::params;
 use zeroize::Zeroize;
 
+use super::media::MediaUse;
 use super::{
     Core, MAX_AGE_SECS, OwnDevices, de_init, de_state, delivery, ephemeral, load_card, log, route,
     ser_init, ser_state, session_ad, session_id, sync,
 };
 use crate::content::{self, ExtContent, MessageRef, SeenEntry};
 use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
-use crate::gif::GifRef;
 use crate::handshake::{PrekeyBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
+use crate::media::{MediaRef, MediaSource};
 use crate::packet::{Packet, PacketId, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
@@ -355,19 +356,19 @@ impl Core {
         self.send_content(to, text, None, reply_to, ttl_secs, now, rng)
     }
 
-    /// Sends the GIF `gif` to `to`, as `send_message` sends a text: the same
+    /// Sends the media `media` to `to`, as `send_message` sends a text: the same
     /// quote (`reply_to`) and delay (`ttl_secs`) rules, the same sealing for
-    /// the contact's devices, then a copy (`SyncGif`) for my other devices.
-    /// The stored row carries `gif` and an empty body. A reference that is
+    /// the contact's devices, then a copy (`SyncMedia`) for my other devices.
+    /// The stored row carries `media` and an empty body. A reference that is
     /// not valid (provider 0, identifier empty, too long, not printable
-    /// ASCII, or not `[a-z0-9-]` for Klipy) gives `Malformed`, writing
+    /// ASCII, or not `[A-Za-z0-9-]` for Klipy) gives `Malformed`, writing
     /// nothing. Counted as sent on the local day of `now`, the device being
-    /// `utc_offset_secs` ahead of UTC ([`super::gif::local_day`]).
+    /// `utc_offset_secs` ahead of UTC ([`super::media::local_day`]).
     #[allow(clippy::too_many_arguments)]
-    pub fn send_gif(
+    pub fn send_media(
         &mut self,
         to: &Fingerprint,
-        gif: GifRef,
+        media: MediaRef,
         reply_to: Option<i64>,
         ttl_secs: Option<u32>,
         now: u64,
@@ -375,23 +376,23 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<Packet>> {
         self.ensure_active()?;
-        content::check_gif(&gif)?;
+        content::check_media(&media)?;
         if !content::ttl_in_bounds(ttl_secs) {
             return Err(CoreError::InvalidTtl);
         }
-        let gif = (&gif, utc_offset_secs);
-        self.send_content(to, "", Some(gif), reply_to, ttl_secs, now, rng)
+        let media = (&media, utc_offset_secs);
+        self.send_content(to, "", Some(media), reply_to, ttl_secs, now, rng)
     }
 
-    /// The common part of `send_message` and `send_gif`, once their
-    /// content is checked: a text (`gif` `None`) or a GIF (`text` empty),
+    /// The common part of `send_message` and `send_media`, once their
+    /// content is checked: a text (`media` `None`) or a media (`text` empty),
     /// with the UTC offset its use is counted under.
     #[allow(clippy::too_many_arguments)]
     fn send_content(
         &mut self,
         to: &Fingerprint,
         text: &str,
-        gif: Option<(&GifRef, i32)>,
+        media: Option<(&MediaRef, i32)>,
         reply_to: Option<i64>,
         ttl_secs: Option<u32>,
         now: u64,
@@ -404,8 +405,8 @@ impl Core {
         store.transaction(|tx| {
             let reference = reply_to.map(|id| quote_ref(tx, to, id, now)).transpose()?;
             let message_id = new_message_id(rng);
-            let (body, copy) = match gif {
-                Some((gif, _)) => bodies_gif(*to, gif, reference, ttl_secs),
+            let (body, copy) = match media {
+                Some((media, _)) => bodies_media(*to, media, reference, ttl_secs),
                 None => bodies(*to, text, reference, ttl_secs),
             };
             let (body, copy) = (Plain(body), Plain(copy));
@@ -437,7 +438,7 @@ impl Core {
                 ttl_secs,
                 seen_at: ttl_secs.map(|_| now),
                 expire_at: ttl_secs.map(|t| now.saturating_add(u64::from(t))),
-                gif: gif.map(|(g, _)| g.clone()),
+                media: media.map(|(m, _)| m.clone()),
             })? {
                 return Err(CoreError::Store("duplicate message identifier".into()));
             }
@@ -458,8 +459,17 @@ impl Core {
             )?;
             let mut out: Vec<Packet> = sealed.into_iter().map(|(p, _)| p).collect();
             out.extend(mine);
-            if let Some((_, utc_offset_secs)) = gif {
-                super::gif::record_use(tx, super::gif::GifUse::Sent, now, utc_offset_secs)?;
+            // Counted for the media's provider; a source this client does
+            // not know has no provider to count it under.
+            if let Some((
+                MediaRef {
+                    source: MediaSource::Provider { provider, .. },
+                    ..
+                },
+                utc_offset_secs,
+            )) = media
+            {
+                super::media::record_use(tx, *provider, MediaUse::Sent, now, utc_offset_secs)?;
             }
             if ttl_secs.is_some() {
                 let seen = SeenEntry {
@@ -545,23 +555,23 @@ fn bodies(
     }
 }
 
-/// The contact's body and my devices' copy for `gif`: `Gif` and `SyncGif`,
+/// The contact's body and my devices' copy for `media`: `Media` and `SyncMedia`,
 /// with or without a quote or a delay.
-fn bodies_gif(
+fn bodies_media(
     to: Fingerprint,
-    gif: &GifRef,
+    media: &MediaRef,
     reply_to: Option<MessageRef>,
     ttl_secs: Option<u32>,
 ) -> (Body, Body) {
     ext_bodies(
-        ExtContent::Gif {
-            gif: gif.clone(),
+        ExtContent::Media {
+            media: media.clone(),
             reply_to,
             ttl_secs,
         },
-        ExtContent::SyncGif {
+        ExtContent::SyncMedia {
             to,
-            gif: gif.clone(),
+            media: media.clone(),
             reply_to,
             ttl_secs,
         },
@@ -694,13 +704,13 @@ impl Core {
 
 /// The contact's body and my devices' copy of my sent message `row`, built
 /// again from what is stored: a reply keeps its reference (the original may
-/// be deleted since), an ephemeral its delay, a GIF its reference. The
+/// be deleted since), an ephemeral its delay, a media its reference. The
 /// stored text is wiped from `row` and ends up in the two bodies only, both
 /// wiped when dropped.
 fn stored_bodies(row: &mut MessageRow) -> (Plain, Plain) {
     let contact = row.contact_fp;
-    let (body, copy) = match &row.gif {
-        Some(gif) => bodies_gif(contact, gif, row.reply_ref, row.ttl_secs),
+    let (body, copy) = match &row.media {
+        Some(media) => bodies_media(contact, media, row.reply_ref, row.ttl_secs),
         None => bodies(contact, &row.body, row.reply_ref, row.ttl_secs),
     };
     row.body.zeroize();

@@ -75,21 +75,22 @@ import Foundation
 ///   conversation's Resend is open at once.
 ///
 /// - `-BarkingUITestLinkedDevices n`: n other linked devices after the real
-///   ones in `myDevices` (the GIF warning counts them).
+///   ones in `myDevices` (the provider's warning counts them).
 ///
 /// - `-BarkingUITestGifResults`: search and trending answer a fixed page of
-///   four GIFs, without contacting any provider, and only while GIFs are on
-///   in the real core (otherwise `notEnabled`, as the core answers). Their
-///   preview URLs are outside Klipy's hosts: the core refuses to fetch them.
+///   four results of the tab's kind, without contacting any provider, and
+///   only while Klipy is on in the real core (otherwise `notEnabled`, as the
+///   core answers). Their preview URLs are outside Klipy's hosts: the core
+///   refuses to fetch them.
 ///
 /// - `-BarkingUITestFakeGifs`: three received GIFs from Sam. Their media
 ///   comes from here, never from a provider, and only while GIFs are on in
 ///   the real core (otherwise `notEnabled`). Each media request is counted
-///   and reported as today's "GIFs shown" in `gifUsage`, so Transparency
+///   and reported as today's "items shown" in `mediaUsage`, so Transparency
 ///   shows whether the app asked for any.
 ///
-/// - `-BarkingUITestGifUsage`: `gifUsage` reports today 2 searches, 0
-///   previews and 1 GIF shown (3 calls to the provider).
+/// - `-BarkingUITestGifUsage`: `mediaUsage` reports today 2 searches, 0
+///   previews and 1 item shown (3 calls to the provider).
 ///
 /// Never compiled into Release.
 final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
@@ -484,7 +485,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             let at = UInt64(Date().timeIntervalSince1970)
             for (i, id) in Self.fakeGifIds.enumerated() {
                 messages.append(Message(id: 900_101 + Int64(i), outgoing: false, body: "GIF", at: at - 60 + UInt64(i),
-                                        delivery: nil, gif: GifInfo(provider: 1, id: id, width: 240, height: 135)))
+                                        delivery: nil, media: MediaInfo(kind: 1, provider: 1, id: id, width: 240, height: 135)))
             }
         }
         return messages
@@ -906,55 +907,66 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return try device.deleteMessages(ids: try pendingPackets().messages.map(\.messageId))
     }
 
-    // MARK: GIFs (the real core)
+    // MARK: Media (the real core)
 
-    func configureGifs(klipyKey: String?) { device.configureGifs(klipyKey: klipyKey) }
-    func gifProvider() -> GifProviderInfo { device.gifProvider() }
-    func gifSettings() throws -> GifSettingsInfo { try device.gifSettings() }
-    func enableGifProvider(provider: UInt8, warningVersion: UInt16) throws {
-        try device.enableGifProvider(provider: provider, warningVersion: warningVersion)
+    func configureMedia(klipyKey: String?) { device.configureMedia(klipyKey: klipyKey) }
+    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { device.mediaProviderFor(kind: kind) }
+    func mediaProviders() -> [MediaProviderInfo] { device.mediaProviders() }
+    func mediaSettings() throws -> MediaSettingsInfo { try device.mediaSettings() }
+    func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws {
+        try device.enableMediaProvider(provider: provider, warningVersion: warningVersion)
     }
-    func disableGifProvider(provider: UInt8) throws { try device.disableGifProvider(provider: provider) }
-    func setGifAutoLoad(on: Bool) throws { try device.setGifAutoLoad(on: on) }
-    func gifSearch(query: String, page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo {
-        guard gifResults else { return try device.gifSearch(query: query, page: page, utcOffsetSecs: utcOffsetSecs) }
-        return try fakeGifPage()
+    func disableMediaProvider(provider: UInt8) throws { try device.disableMediaProvider(provider: provider) }
+    func setMediaAutoLoad(on: Bool) throws { try device.setMediaAutoLoad(on: on) }
+    func setMediaClipSound(on: Bool) throws { try device.setMediaClipSound(on: on) }
+    func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
+        guard gifResults else { return try device.mediaSearch(kind: kind, query: query, page: page, utcOffsetSecs: utcOffsetSecs) }
+        return try fakeMediaPage(kind)
     }
-    func gifTrending(page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo {
-        guard gifResults else { return try device.gifTrending(page: page, utcOffsetSecs: utcOffsetSecs) }
-        return try fakeGifPage()
+    func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
+        guard gifResults else { return try device.mediaTrending(kind: kind, page: page, utcOffsetSecs: utcOffsetSecs) }
+        return try fakeMediaPage(kind)
     }
 
-    /// The fixed page, behind the real core's consent check.
-    private func fakeGifPage() throws -> GifPageInfo {
-        guard try device.gifSettings().enabled else { throw BarkingError.Gif(kind: .notEnabled, retryAfterSecs: 0) }
-        let results = ["hello-hi-662", "thumbs-up-17", "dog-wave-3", "party-time-41"].map { id in
-            GifResultInfo(gif: GifInfo(provider: 1, id: id, width: 480, height: 270), title: id,
-                          previewMp4Url: "https://preview.invalid/\(id).mp4")
+    /// The fixed page of `kind` (its results carry that kind), behind the
+    /// real core's consent check.
+    private func fakeMediaPage(_ kind: MediaKindInfo) throws -> MediaPageInfo {
+        guard try device.mediaSettings().enabled else { throw BarkingError.Media(kind: .notEnabled, retryAfterSecs: 0) }
+        let number: UInt8 = switch kind {
+        case .gif: 1
+        case .sticker: 2
+        case .clip: 3
+        case .meme: 4
         }
-        return GifPageInfo(results: results, next: nil)
+        let results = ["hello-hi-662", "thumbs-up-17", "dog-wave-3", "party-time-41"].map { id in
+            // The first has tags, as Klipy may give; the others none, as it usually does.
+            MediaResultInfo(media: MediaInfo(kind: number, provider: 1, id: id, width: 480, height: 270), title: id,
+                          tags: id == "hello-hi-662" ? ["hello", "wave"] : [],
+                          format: .mp4, previewUrl: "https://preview.invalid/\(id).mp4", previewFormat: .mp4)
+        }
+        return MediaPageInfo(slots: results.map(MediaSlotInfo.item), next: nil)
     }
-    func gifData(provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> GifMediaInfo {
+    func mediaData(kind: UInt8, provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> MediaDataInfo {
         guard fakeGifs, Self.fakeGifIds.contains(id) else {
-            return try device.gifData(provider: provider, id: id, utcOffsetSecs: utcOffsetSecs)
+            return try device.mediaData(kind: kind, provider: provider, id: id, utcOffsetSecs: utcOffsetSecs)
         }
         lock.withLock { gifDataCalls += 1 }
-        guard try device.gifSettings().enabled else { throw BarkingError.Gif(kind: .notEnabled, retryAfterSecs: 0) }
-        return GifMediaInfo(mp4: Data(), author: nil, title: id)
+        guard try device.mediaSettings().enabled else { throw BarkingError.Media(kind: .notEnabled, retryAfterSecs: 0) }
+        return MediaDataInfo(bytes: Data(), format: .mp4, author: nil, title: id, tags: ["hello"])
     }
-    func gifPreview(url: String, utcOffsetSecs: Int32) throws -> Data {
-        try device.gifPreview(url: url, utcOffsetSecs: utcOffsetSecs)
+    func mediaPreview(kind: MediaKindInfo, url: String, utcOffsetSecs: Int32) throws -> Data {
+        try device.mediaPreview(kind: kind, url: url, utcOffsetSecs: utcOffsetSecs)
     }
-    func sendGif(contact: String, gif: GifInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws {
-        try device.sendGif(contact: contact, gif: gif, utcOffsetSecs: utcOffsetSecs, replyTo: replyTo, ttlSecs: ttlSecs)
+    func sendMedia(contact: String, media gif: MediaInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws {
+        try device.sendMedia(contact: contact, media: gif, utcOffsetSecs: utcOffsetSecs, replyTo: replyTo, ttlSecs: ttlSecs)
     }
-    func gifUsage(days: UInt8) throws -> [GifUsageDayInfo] {
+    func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo] {
         // Today as the core numbers it: the phone's own date.
         let today = GifDay.number(of: Date())
-        if fixedGifUsage { return [GifUsageDayInfo(day: today, searches: 2, shown: 1, sent: 0, previews: 0)] }
+        if fixedGifUsage { return [MediaUsageDayInfo(day: today, provider: 1, searches: 2, shown: 1, sent: 0, previews: 0)] }
         let calls = lock.withLock { gifDataCalls }
-        guard fakeGifs else { return try device.gifUsage(days: days) }
-        return calls == 0 ? [] : [GifUsageDayInfo(day: today, searches: 0, shown: calls, sent: 0, previews: 0)]
+        guard fakeGifs else { return try device.mediaUsage(days: days) }
+        return calls == 0 ? [] : [MediaUsageDayInfo(day: today, provider: 1, searches: 0, shown: calls, sent: 0, previews: 0)]
     }
 }
 #endif

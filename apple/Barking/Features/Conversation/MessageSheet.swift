@@ -9,6 +9,8 @@ import SwiftUI
 /// elsewhere; a deletion made here hands its banner to `onDeleted`.
 struct MessageSheet: View {
     let core: CoreService
+    /// A media message's details, as its bubble has them; nil for a text.
+    var gif: MessageMedia?
     let onDeleted: (DeleteBanner.Message?) -> Void
     @State private var model: MessageSheetModel
     @Environment(\.dismiss) private var dismiss
@@ -23,9 +25,10 @@ struct MessageSheet: View {
     }
     @State private var asking: Asking?
 
-    init(core: CoreService, messageId: Int64, contact: String, contactName: String,
+    init(core: CoreService, messageId: Int64, contact: String, contactName: String, gif: MessageMedia? = nil,
          onDeleted: @escaping (DeleteBanner.Message?) -> Void = { _ in }) {
         self.core = core
+        self.gif = gif
         self.onDeleted = onDeleted
         _model = State(initialValue: MessageSheetModel(core: core, messageId: messageId, contact: contact,
                                                        contactName: contactName))
@@ -33,7 +36,7 @@ struct MessageSheet: View {
 
     var body: some View {
         NavigationStack {
-            MessageSheetContent(model: model, ask: ask, retry: retry, retryReaction: retryReaction)
+            MessageSheetContent(model: model, gif: gif, ask: ask, retry: retry, retryReaction: retryReaction)
                 .navigationTitle(Text("Message"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
@@ -84,16 +87,38 @@ struct MessageSheet: View {
     }
 }
 
+/// What the message sheet shows of a media message.
+enum MessageMedia: Equatable {
+    /// Its bubble loaded it: the media (a clip plays here) and what the
+    /// provider says about it.
+    case loaded(MediaKind, MediaDataInfo, ratio: CGFloat)
+    /// Not loaded (media off, tap to load, failed): nothing to show yet.
+    case notLoaded(MediaKind)
+
+    var kind: MediaKind {
+        switch self {
+        case .loaded(let kind, _, _), .notLoaded(let kind): kind
+        }
+    }
+
+    /// What the provider says about it, once loaded.
+    var details: MediaDetails? {
+        guard case .loaded(_, let d, _) = self else { return nil }
+        return MediaDetails(title: d.title, author: d.author, tags: d.tags)
+    }
+}
+
 /// The sheet's scrolling content, apart from its navigation and dialog.
 struct MessageSheetContent: View {
     let model: MessageSheetModel
+    var gif: MessageMedia?
     let ask: () -> Void
     let retry: () -> Void
     var retryReaction: () -> Void = {}
 
     var body: some View {
         ScrollView {
-            MessageSheetBody(model: model, ask: ask, retry: retry, retryReaction: retryReaction)
+            MessageSheetBody(model: model, gif: gif, ask: ask, retry: retry, retryReaction: retryReaction)
         }
         .background(Color.surface)
     }
@@ -102,6 +127,7 @@ struct MessageSheetContent: View {
 /// What scrolls in the sheet (renders draw it without the scroll view).
 struct MessageSheetBody: View {
     let model: MessageSheetModel
+    var gif: MessageMedia?
     let ask: () -> Void
     let retry: () -> Void
     var retryReaction: () -> Void = {}
@@ -118,12 +144,13 @@ struct MessageSheetBody: View {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, Space.section)
                 case .unavailable:
                     Banner(kind: .warning, title: "Details unavailable. The message itself is unchanged.")
-                    if !model.quote.isEmpty { QuoteCard(text: model.quote).padding(.top, Space.s4) }
+                    if !quoteText.isEmpty { QuoteCard(text: quoteText).padding(.top, Space.s4) }
                 case .sent:
                     sent
                 case .sentElsewhere:
-                    QuoteCard(text: model.quote)
+                    QuoteCard(text: quoteText)
                     ephemeral
+                    gifSection
                     Text("Sent from another of your devices. Its delivery is tracked there.")
                         .font(.bBodySmall).foregroundStyle(Color.fgMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -131,8 +158,9 @@ struct MessageSheetBody: View {
                     reaction
                     danger
                 case .received:
-                    QuoteCard(text: model.quote)
+                    QuoteCard(text: quoteText)
                     ephemeral
+                    gifSection
                     section("Delivery")
                     if let path = model.path {
                         PathStops(rows: path.rows, notRecorded: path.notRecorded)
@@ -148,9 +176,13 @@ struct MessageSheetBody: View {
             .background(Color.surface)
     }
 
+    /// The quote card's text in the app's language (a media reads as its kind).
+    private var quoteText: String { model.quoteText(bundle: .strings(for: locale), locale: locale) }
+
     @ViewBuilder private var sent: some View {
-        QuoteCard(text: model.quote)
+        QuoteCard(text: quoteText)
         ephemeral
+        gifSection
         if let state = model.delivery?.state {
             DeliveryLegend(current: state, awaitingAcceptance: model.awaitingAcceptance).padding(.top, Space.s4)
         }
@@ -194,6 +226,39 @@ struct MessageSheetBody: View {
         }
         PrivacyBlock(contactName: model.contactName).padding(.top, Space.section)
         danger
+    }
+
+    /// A media's title, author and tags, under the quote: what its bubble
+    /// loaded, never asked again here. Rows the provider left empty are not
+    /// drawn; nothing at all when it gave nothing. A loaded clip plays here
+    /// too, muted until its speaker button (spec §7.1).
+    @ViewBuilder private var gifSection: some View {
+        switch gif {
+        case .loaded(let kind, let data, let ratio)?:
+            let details = gif?.details ?? MediaDetails(title: "")
+            if kind == .clip || !details.isEmpty { section(kind.label) }
+            if kind == .clip {
+                SheetClip(bytes: data.bytes, title: data.title, ratio: ratio)
+                    .padding(.bottom, details.isEmpty ? 0 : Space.s3)
+            }
+            if !details.isEmpty { MediaDetailsCard(details: details) }
+        case .notLoaded(let kind)?:
+            section(kind.label)
+            Text(Self.notLoadedText(kind)).font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("sheet.gifNotLoaded")
+        case nil:
+            EmptyView()
+        }
+    }
+
+    static func notLoadedText(_ kind: MediaKind) -> LocalizedStringKey {
+        switch kind {
+        case .gif: "Load the GIF to see its title and tags."
+        case .sticker: "Load the sticker to see its title and tags."
+        case .clip: "Load the clip to see its title and tags."
+        case .meme: "Load the meme to see its title and tags."
+        }
     }
 
     /// An ephemeral's delay and planned erasure, under the quote (§5.5).
@@ -471,19 +536,22 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func rootState() throws -> RootState { RootState.none }
     func rootProtected() throws -> Bool { false }
     func resealRoot(phrase: String, key: Data) throws -> RootState { throw Never() }
-    func configureGifs(klipyKey: String?) {}
-    func gifProvider() -> GifProviderInfo {
-        GifProviderInfo(id: 1, name: "Klipy", warningVersion: 1, privacyUrl: "https://klipy.com/support/privacy-policy")
+    func configureMedia(klipyKey: String?) {}
+    func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo {
+        MediaProviderInfo(id: 1, name: "Klipy", warningVersion: 1, privacyUrl: "https://klipy.com/support/privacy-policy", kinds: [.gif, .sticker, .clip, .meme])
     }
-    func gifSettings() throws -> GifSettingsInfo { throw Never() }
-    func enableGifProvider(provider: UInt8, warningVersion: UInt16) throws { throw Never() }
-    func disableGifProvider(provider: UInt8) throws { throw Never() }
-    func setGifAutoLoad(on: Bool) throws { throw Never() }
-    func gifSearch(query: String, page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo { throw Never() }
-    func gifTrending(page: UInt32, utcOffsetSecs: Int32) throws -> GifPageInfo { throw Never() }
-    func gifData(provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> GifMediaInfo { throw Never() }
-    func gifPreview(url: String, utcOffsetSecs: Int32) throws -> Data { throw Never() }
-    func sendGif(contact: String, gif: GifInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws { throw Never() }
-    func gifUsage(days: UInt8) throws -> [GifUsageDayInfo] { throw Never() }
+    func mediaSettings() throws -> MediaSettingsInfo { throw Never() }
+    func enableMediaProvider(provider: UInt8, warningVersion: UInt16) throws { throw Never() }
+    func disableMediaProvider(provider: UInt8) throws { throw Never() }
+    func setMediaAutoLoad(on: Bool) throws { throw Never() }
+    func setMediaClipSound(on: Bool) throws { throw Never() }
+    func mediaProviders() -> [MediaProviderInfo] { [mediaProviderFor(kind: .gif)] }
+    func mediaSearch(kind: MediaKindInfo, query: String, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo { throw Never() }
+    func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo { throw Never() }
+    func mediaData(kind: UInt8, provider: UInt8, id: String, utcOffsetSecs: Int32) throws -> MediaDataInfo { throw Never() }
+    func mediaPreview(kind: MediaKindInfo, url: String, utcOffsetSecs: Int32) throws -> Data { throw Never() }
+    func sendMedia(contact: String, media gif: MediaInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws { throw Never() }
+    func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo] { throw Never() }
 }
 #endif
+
