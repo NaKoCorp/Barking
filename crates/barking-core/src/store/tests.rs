@@ -2198,6 +2198,10 @@ fn migrate_v10_to_v11_converts_gifs() {
     let rows = store.messages_with(fp, 1000).unwrap();
     assert_eq!(rows[0].media.as_ref().map(|m| m.kind), Some(1));
     assert_eq!(rows[1].media, None);
+    // The unreadable GIF is a placeholder row, not an empty text bubble;
+    // the others are untouched.
+    let placeholders: Vec<bool> = rows.iter().map(|r| r.placeholder).collect();
+    assert_eq!(placeholders, [false, false, false, true]);
 }
 
 #[test]

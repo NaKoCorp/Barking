@@ -633,8 +633,8 @@ type LegacyGifRef = (u8, String, u16, u16);
 
 /// Migrates a v10 database to v11 in a single transaction: the `media`
 /// column (added only if missing), filled from `gif` (each GIF becomes a
-/// media of kind 1; an unreadable value becomes NULL rather than failing
-/// the migration), then `gif` dropped and `schema_version` set to 11.
+/// media of kind 1; an unreadable value becomes NULL with the row marked
+/// `placeholder`, rather than failing the migration), then `gif` dropped and `schema_version` set to 11.
 /// Replaying it is harmless.
 pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
@@ -661,9 +661,12 @@ pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
                     .ok()
                 },
             );
+            // Unreadable: a placeholder row (as for content this version
+            // cannot read), never an empty text bubble.
+            let placeholder = media.is_none();
             tx.execute(
-                "UPDATE messages SET media = ?2 WHERE id = ?1",
-                params![id, media],
+                "UPDATE messages SET media = ?2, placeholder = placeholder OR ?3 WHERE id = ?1",
+                params![id, media, placeholder],
             )?;
         }
         tx.execute_batch("ALTER TABLE messages DROP COLUMN gif;")?;
