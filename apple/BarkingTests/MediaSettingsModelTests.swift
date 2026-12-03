@@ -2,12 +2,12 @@ import XCTest
 @testable import Barking
 @testable import BarkingKit
 
-/// Settings › GIFs (spec GIF §9.3): what the switches do and what the screen
-/// shows, read from the core.
+/// Settings › Media (spec §9.4, spec GIF §9.3): what the switches
+/// do and what the screen shows, read from the core.
 @MainActor
-final class GifSettingsModelTests: XCTestCase {
-    private func model(_ d: FakeDevice) -> GifSettingsModel {
-        GifSettingsModel(core: CoreService(device: d, runner: DirectRunner()))
+final class MediaSettingsModelTests: XCTestCase {
+    private func model(_ d: FakeDevice) -> MediaSettingsModel {
+        MediaSettingsModel(core: CoreService(device: d, runner: DirectRunner()))
     }
 
     /// Turning on passes the warning version the user just read.
@@ -38,8 +38,8 @@ final class GifSettingsModelTests: XCTestCase {
     /// Turned on from another of my devices: its name is shown.
     func testEnabledFromOtherDeviceShown() async {
         let d = FakeDevice()
-        d.gifSettingsInfo = GifSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: "iPhone",
-                                            enabledAt: 1_795_000_000, consentOutdated: false, enabledFromUnlistedDevice: false)
+        d.gifSettingsInfo = MediaSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: "iPhone",
+                                            enabledAt: 1_795_000_000, consentOutdated: false, enabledFromUnlistedDevice: false, clipSound: false)
         let m = model(d)
         await m.load()
         XCTAssertEqual(m.enabledFrom, .device("iPhone"))
@@ -50,9 +50,9 @@ final class GifSettingsModelTests: XCTestCase {
     /// flag, and the app words it, in French too.
     func testEnabledFromUnlistedDeviceIsLocalized() async throws {
         let d = FakeDevice()
-        d.gifSettingsInfo = GifSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: nil,
+        d.gifSettingsInfo = MediaSettingsInfo(enabled: true, autoLoad: false, enabledFromOtherDevice: nil,
                                             enabledAt: 1_795_000_000, consentOutdated: false,
-                                            enabledFromUnlistedDevice: true)
+                                            enabledFromUnlistedDevice: true, clipSound: false)
         let m = model(d)
         await m.load()
         XCTAssertEqual(m.enabledFrom, .anotherDevice)
@@ -122,6 +122,24 @@ final class GifSettingsModelTests: XCTestCase {
         XCTAssertTrue(m.autoLoad)
     }
 
+    /// The switch writes to the core, and a refused write shows what the
+    /// core holds, and says so.
+    func testSetClipSoundCallsCore() async {
+        let d = FakeDevice()
+        d.gifSettingsInfo.enabled = true
+        d.gifSettingsInfo.autoLoad = true
+        let m = model(d)
+        await m.load()
+        XCTAssertFalse(m.clipSound, "off by default")
+        await m.setClipSound(true)
+        XCTAssertEqual(d.mediaClipSound, [true])
+        XCTAssertTrue(m.clipSound)
+        d.gifError = BarkingError.Storage(detail: "disk")
+        await m.setClipSound(false)
+        XCTAssertTrue(m.clipSound)
+        XCTAssertTrue(m.saveFailed)
+    }
+
     /// The warning counts my other devices, not this one.
     func testLinkedDevicesAreTheOtherOnes() async {
         let d = FakeDevice()
@@ -181,27 +199,37 @@ final class GifSettingsModelTests: XCTestCase {
 
     /// The build's key reaches the core trimmed; none or blank: nil.
     func testKlipyKeyFromInfo() {
-        XCTAssertEqual(GifKeys.klipy(info: ["BarkingKlipyKey": " abc123 "]), "abc123")
-        XCTAssertNil(GifKeys.klipy(info: ["BarkingKlipyKey": ""]))
-        XCTAssertNil(GifKeys.klipy(info: ["BarkingKlipyKey": "  "]))
-        XCTAssertNil(GifKeys.klipy(info: [:]))
+        XCTAssertEqual(MediaKeys.klipy(info: ["BarkingKlipyKey": " abc123 "]), "abc123")
+        XCTAssertNil(MediaKeys.klipy(info: ["BarkingKlipyKey": ""]))
+        XCTAssertNil(MediaKeys.klipy(info: ["BarkingKlipyKey": "  "]))
+        XCTAssertNil(MediaKeys.klipy(info: [:]))
     }
 
-    /// Every new text of the GIF screens has French.
-    func testGifStringsInFrench() throws {
+    /// Every text of the media screens has French.
+    func testMediaStringsInFrench() throws {
         let fr = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
                                                 forLocalization: "fr").flatMap { NSDictionary(contentsOfFile: $0) })
-        for key in ["GIFs", "Off (GIFs)", "On · %@ sees your IP address", "Use GIFs from %@", "Use GIFs from %@?",
+        for key in ["Media (settings)", "In chats", "Off (media)", "On · %@ sees your IP address", "Use %@", "Use %@?",
+                    "GIFs, stickers, clips and memes",
                     "Off, Barking never contacts %@", "Turned on from %@ · %@", "another device",
-                    "Play GIFs automatically",
-                    "Each GIF shown is requested from %@ from your address. Off, you choose GIF by GIF",
+                    "Load automatically", "Load automatically ›",
+                    "Each item shown is requested from %@ from your address. Off, you choose one by one",
+                    "Play clips with sound", "Clips start with sound. Your ring/silent switch still mutes them",
                     "See what was sent in Transparency ›", "These settings apply to all your linked devices",
-                    "Updated", "To search and show GIFs, this phone connects directly to %@, a US company. %@ will receive:",
-                    "your IP address, which reveals your approximate location", "your GIF searches",
-                    "which GIFs you send and show, and when",
-                    "By matching GIF requests, %@ can work out who you exchange GIFs with. Your messages and contacts stay encrypted and are never sent to %@. Barking doesn't control what %@ does with this data.",
-                    "You can turn it off anytime in Settings › GIFs.", "%@ privacy policy ›", "Not now", "Use GIFs"] {
+                    "Updated",
+                    "To search and show GIFs, stickers, clips and memes, this phone connects directly to %@, a US company. %@ will receive:",
+                    "your IP address, which reveals your approximate location", "your searches",
+                    "which items you send and show, and when",
+                    "By matching requests, %@ can work out who you exchange GIFs, stickers, clips and memes with. Your messages and contacts stay encrypted and are never sent to %@. Barking doesn't control what %@ does with this data.",
+                    "You can turn it off anytime in Settings › Media.", "%@ privacy policy ›", "Not now",
+                    "GIFs and stickers"] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
+        }
+        // The GIF-only texts they replace are gone.
+        for key in ["Play GIFs automatically", "Play GIFs automatically ›", "Use GIFs", "Use GIFs from %@?",
+                    "Use GIFs from %@", "your GIF searches", "Off (GIFs)",
+                    "GIFs & stickers", "Play automatically", "Play automatically ›", "Play clip sound automatically"] {
+            XCTAssertNil(fr[key], "stale key \(key)")
         }
         for lang in ["en", "fr"] {
             let plurals = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "stringsdict", inDirectory: nil,
@@ -210,5 +238,15 @@ final class GifSettingsModelTests: XCTestCase {
             XCTAssertNotNil(rule?["one"], lang)
             XCTAssertNotNil(rule?["other"], lang)
         }
+    }
+
+    /// The kinds line follows the app's language (`\.locale`), not the
+    /// system's: French reads "Mèmes" whatever the phone's language.
+    func testKindsLabelFollowsTheAppLocale() {
+        let fr = Locale(identifier: "fr")
+        XCTAssertEqual(MediaSettingsView.kindsLabel([.meme], locale: fr), "Mèmes")
+        XCTAssertEqual(MediaSettingsView.kindsLabel([.gif, .sticker, .clip, .meme], locale: fr),
+                       "GIF, stickers, clips et mèmes")
+        XCTAssertEqual(MediaSettingsView.kindsLabel([.meme], locale: Locale(identifier: "en")), "Memes")
     }
 }

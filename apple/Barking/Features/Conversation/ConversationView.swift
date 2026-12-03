@@ -55,21 +55,23 @@ struct ConversationView: View {
     private struct SheetTarget: Identifiable { let id: Int64 }
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
-    @State private var gifs: GifSettingsModel
+    @State private var gifs: MediaSettingsModel
     /// The GIF sheet open: the warning, or the picker. One sheet at a time.
     @State private var gifSheet: GifSheet?
-    /// "Use GIFs" was tapped: once the warning has gone, the picker opens
+    /// "Use Klipy" was tapped: once the warning has gone, the picker opens
     /// if the core stored the consent.
     @State private var enabling: Task<Bool, Never>?
     /// The GIF bubble whose tap opened the warning: it loads once GIFs are
     /// on, in place of the picker.
     @State private var warningFor: Int64?
-    /// The GIFs of this conversation: their state while shown, their requests.
-    @State private var gifLoads: GifLoads
+    /// The media of this conversation: their state while shown, their requests.
+    @State private var gifLoads: MediaLoads
+    /// Which clip has sound, app-wide (spec §7.1).
+    @Environment(ClipAudio.self) private var clipAudio: ClipAudio?
 
     private enum GifSheet: Identifiable {
-        /// The warning, the picker, or Settings › GIFs (from "Play GIFs
-        /// automatically ›", over the conversation).
+        /// The warning, the picker, or Settings › Media (from
+        /// "Load automatically ›", over the conversation).
         case warning, picker, settings
         var id: Self { self }
     }
@@ -78,8 +80,8 @@ struct ConversationView: View {
         self.core = core
         self.focus = focus
         _model = State(initialValue: ConversationModel(contact: contact, core: core))
-        _gifs = State(initialValue: GifSettingsModel(core: core))
-        _gifLoads = State(initialValue: GifLoads(core: core))
+        _gifs = State(initialValue: MediaSettingsModel(core: core))
+        _gifLoads = State(initialValue: MediaLoads(core: core))
     }
 
     // In parts: as one expression, `body` went past the type checker's
@@ -109,7 +111,7 @@ struct ConversationView: View {
             if let e = model.sendError {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
-            ComposerView(model: model) { openGifs() }
+            ComposerView(model: model) { openMedia() }
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -275,7 +277,8 @@ struct ConversationView: View {
                 .presentationBackground(Color.surface)
             }
             .sheet(item: $sheetOf) { target in
-                MessageSheet(core: core, messageId: target.id, contact: model.contact, contactName: model.name) {
+                MessageSheet(core: core, messageId: target.id, contact: model.contact, contactName: model.name,
+                             gif: sheetGif(target.id)) {
                     model.showDeleted($0)
                 }
             }
@@ -345,7 +348,7 @@ struct ConversationView: View {
                 for await change in await core.changes { await model.handle(change) }
             }
             // GIFs turned on or off, auto-play changed (here or in the sheet).
-            .onChange(of: [gifs.enabled, gifs.autoLoad]) { syncGifs() }
+            .onChange(of: [gifs.enabled, gifs.autoLoad, gifs.clipSound]) { syncGifs() }
             .onChange(of: model.items.compactMap(\.gif)) { gifLoads.pinHint(gifItems) }
             // Low Data Mode on or off, or the path known at last.
             .onReceive(NotificationCenter.default.publisher(for: GifNetworkPath.changed)) { _ in
@@ -353,27 +356,28 @@ struct ConversationView: View {
             }
     }
 
-    /// The GIF button: the picker when GIFs are on, otherwise the warning,
-    /// the only way to turn them on (spec GIF §9.1, §9.2). Nothing before
-    /// the core named its provider.
-    private func openGifs() {
+    /// The field's media icon: the media sheet on its last tab, on or off; a tab
+    /// whose provider is off shows its warning in place of the grid (spec
+    /// §9.2, §9.3). Nothing before the core named its provider.
+    private func openMedia() {
         Task {
             await gifs.refresh()
             syncGifs()
             guard gifs.provider != nil, gifSheet == nil else { return }
             warningFor = nil
-            gifSheet = gifs.enabled ? .picker : .warning
+            gifSheet = .picker
         }
     }
 
     /// The GIF messages, in the conversation's order.
-    private var gifItems: [(id: Int64, gif: GifInfo)] {
+    private var gifItems: [(id: Int64, media: MediaInfo)] {
         model.items.compactMap { item in item.gif.map { (item.id, $0) } }
     }
 
     /// The bubbles follow the settings the core holds.
     private func syncGifs() {
-        gifLoads.configure(enabled: gifs.enabled, autoLoad: gifs.autoLoad, provider: gifs.provider)
+        gifLoads.configure(enabled: gifs.enabled, autoLoad: gifs.autoLoad, clipSound: gifs.clipSound,
+                           provider: gifs.provider)
         gifLoads.pinHint(gifItems)
     }
 
@@ -409,17 +413,19 @@ struct ConversationView: View {
         if let provider = gifs.provider {
             switch sheet {
             case .warning:
-                GifWarningSheet(provider: provider, linkedDevices: gifs.linkedDevices, updated: gifs.updated) {
+                ProviderWarningSheet(provider: provider, linkedDevices: gifs.linkedDevices, updated: gifs.updated) {
                     enabling = Task { (try? await gifs.enable()) != nil }
                 }
             case .picker:
-                GifPickerView(core: core, providerName: provider.name) { gif in await model.sendGif(gif) }
+                MediaPickerView(core: core, linkedDevices: gifs.linkedDevices, updated: gifs.updated) { media in
+                    await model.sendGif(media)
+                }
             case .settings:
                 NavigationStack {
-                    GifSettingsView(core: core, model: gifs)
+                    MediaSettingsView(core: core, model: gifs)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button("Close") { gifSheet = nil }.accessibilityIdentifier("gifSettings.close")
+                                Button("Close") { gifSheet = nil }.accessibilityIdentifier("mediaSettings.close")
                             }
                         }
                 }
@@ -428,10 +434,10 @@ struct ConversationView: View {
         }
     }
 
-    /// After a GIF sheet: the bubbles follow what the core now holds. After
-    /// the warning, once "Use GIFs" was stored: the GIF tapped loads, or,
-    /// from the GIF button, the picker opens in place. A dismissal without
-    /// it (Not now, a swipe) opens nothing.
+    /// After a GIF sheet: the bubbles follow what the core now holds (a
+    /// provider turned on from a tab of the media sheet too). After the
+    /// warning of a bubble, once "Use Klipy" was stored: the media tapped
+    /// loads. A dismissal without it (Not now, a swipe) opens nothing.
     private func gifSheetClosed() {
         let target = warningFor
         warningFor = nil
@@ -443,7 +449,7 @@ struct ConversationView: View {
         Task {
             if await enabling.value {
                 syncGifs()
-                if let target { gifLoads.load(target) } else { gifSheet = .picker }
+                if let target { gifLoads.load(target) }
             } else {
                 model.gifsNotSaved()
             }
@@ -536,12 +542,12 @@ struct ConversationView: View {
             bubble(item)
             if gifLoads.hintAnchor == item.id {
                 Button { gifSheet = .settings } label: {
-                    Text("Play GIFs automatically ›").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
+                    Text("Load automatically ›").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
                         .foregroundStyle(Color.accent)
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("gif.autoPlayHint")
+                .accessibilityIdentifier("media.autoPlayHint")
                 .bubbleRow(outgoing: item.outgoing)
             }
             if !item.reactions.isEmpty {
@@ -610,7 +616,7 @@ struct ConversationView: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, strings: strings)))
             .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved))
-            .accessibilityIdentifier(item.gif == nil ? "" : GifBubble.identifier(gifState))
+            .accessibilityIdentifier(item.gif == nil ? "" : MediaBubble.identifier(gifState))
             .accessibilityActions {
                 if acts {
                     Button("Reply") { model.startReply(item.id) }
@@ -632,18 +638,26 @@ struct ConversationView: View {
             .bubbleRow(outgoing: item.outgoing)
     }
 
-    /// The text bubble, or the GIF's, which loads only once on screen and
-    /// lets its media go when it leaves (spec GIF §7).
+    /// The text bubble, or the media's, which loads only once on screen and
+    /// lets its media go (and a clip its sound) when it leaves (spec GIF §7,
+    /// spec §7.1).
     @ViewBuilder private func bubbleContent(_ item: ConversationModel.Item, strings: Bundle) -> some View {
         let quote = model.quoteLine(for: item, bundle: strings, locale: locale)
         let highlighted = model.highlighted == item.id
         let onQuote = { if let quote = item.quote { scrollTarget = model.jump(to: quote) } }
-        if let gif = item.gif, !item.needsUpdate {
-            GifBubble(gif: gif, outgoing: item.outgoing, state: gifLoads.state(item.id),
-                      providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
-                      onQuote: onQuote) { gifTapped(item) }
-                .onAppear { gifLoads.appeared(item.id, gif: gif) }
-                .onDisappear { gifLoads.disappeared(item.id) }
+        if let media = item.gif, !item.needsUpdate {
+            MediaBubble(media: media, outgoing: item.outgoing, state: gifLoads.state(item.id),
+                        providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
+                        sounding: clipAudio?.sounding == item.id, autoSound: gifLoads.soundOnItsOwn(item.id),
+                        onQuote: onQuote,
+                        onSound: { on, explicit in
+                            if on { clipAudio?.turnOn(item.id, explicit: explicit) } else { clipAudio?.turnOff(item.id) }
+                        }) { gifTapped(item) }
+                .onAppear { gifLoads.appeared(item.id, media: media) }
+                .onDisappear {
+                    gifLoads.disappeared(item.id)
+                    clipAudio?.disappeared(item.id)
+                }
         } else {
             Bubble(text: item.needsUpdate
                     ? String(localized: "This message needs a newer version of Barking.", bundle: strings, locale: locale)
@@ -653,21 +667,35 @@ struct ConversationView: View {
         }
     }
 
+    /// What the message sheet shows of a media message: what its bubble
+    /// loaded, or that it is not loaded yet; nil for a text or a kind this
+    /// version does not know.
+    private func sheetGif(_ id: Int64) -> MessageMedia? {
+        guard let media = model.items.first(where: { $0.id == id })?.gif, let kind = MediaKind(info: media)
+        else { return nil }
+        return gifLoads.state(id)?.data.map { MessageMedia.loaded(kind, $0, ratio: MediaBubble.ratio(media)) }
+            ?? .notLoaded(kind)
+    }
+
     /// What a double-tap does: a GIF's own hint until it is loaded, then
     /// the message's, as any bubble.
-    private func bubbleHint(_ item: ConversationModel.Item, gif: GifLoad?, saved: Bool) -> Text {
-        if item.gif != nil, let hint = GifBubble.hintKey(gif, now: .now) { return Text(hint) }
+    private func bubbleHint(_ item: ConversationModel.Item, gif: MediaLoad?, saved: Bool) -> Text {
+        if let media = item.gif, let hint = MediaBubble.hintKey(gif, kind: MediaKind(info: media), now: .now) {
+            return Text(hint)
+        }
         if item.gif != nil, gif?.media == nil { return Text(verbatim: "") }
         return saved ? Text("Opens the message details.") : Text(verbatim: "")
     }
 
-    /// The bubble's value: a GIF's caption first (what is shown), then the
+    /// The bubble's value: a media's caption first (what is shown), then the
     /// time and state as for any bubble.
-    private func spokenValue(_ item: ConversationModel.Item, gif: GifLoad?, strings: Bundle) -> String {
+    private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, strings: Bundle) -> String {
         let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
                                locale: locale)
-        guard item.gif != nil, let caption = GifBubble.caption(gif, providerName: gifs.provider?.name ?? "",
-                                                                now: .now, bundle: strings, locale: locale)
+        guard let media = item.gif,
+              let caption = MediaBubble.caption(gif, kind: MediaKind(info: media),
+                                                providerName: gifs.provider?.name ?? "", now: .now,
+                                                bundle: strings, locale: locale)
         else { return base }
         return "\(caption), \(base)"
     }
@@ -804,12 +832,22 @@ private struct ChatHeader: View {
     }
 }
 
-/// Text field, byte counter, GIF and send buttons.
+/// Text field with its media icon, byte counter and send button.
 struct ComposerView: View {
     @Bindable var model: ConversationModel
-    /// The GIF button: the same whether GIFs are on or off (spec GIF §9.1).
-    var onGif: () -> Void = {}
+    /// The media icon: the same whether media are on or off (spec §9.1).
+    var onMedia: () -> Void = {}
     @Environment(\.locale) private var locale
+
+    /// The field's capsule: its padding, which the media icon's 44 pt
+    /// target overlaps instead of growing the field.
+    private enum Field {
+        static let horizontal: CGFloat = 16
+        static let vertical: CGFloat = 12
+        /// The icon's place in the line: a 44 pt target less the spill.
+        static let icon: CGFloat = 20
+        static let target: CGFloat = 44
+    }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
@@ -826,21 +864,7 @@ struct ComposerView: View {
             }
             HStack(spacing: 8) {
                 EphemeralMenu(model: model)
-                Button(action: onGif) {
-                    Text(verbatim: "GIF").font(BarkingFont.mono(.caption, size: 12, weight: .semibold))
-                        .foregroundStyle(Color.fgMuted)
-                        .padding(.horizontal, 5).padding(.vertical, 3)
-                        .overlay(RoundedRectangle(cornerRadius: Radius.tag).strokeBorder(Color.fgMuted, lineWidth: 1.5))
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("GIF"))
-                .accessibilityIdentifier("composer.gif")
-                TextField("Message", text: $model.draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(Color.surfaceAlt, in: .capsule)
+                field
                 Button {
                     Haptic.send.play()
                     Task { await model.send() }
@@ -859,6 +883,34 @@ struct ComposerView: View {
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.surfaceCard)
         .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
+    }
+
+    /// The text field and, inside its capsule at the trailing end, the
+    /// media icon, on the last line as the field grows. The icon's 44 pt
+    /// target spills over the capsule's padding (negative margins), so the
+    /// field keeps its height.
+    private var field: some View {
+        let spill = (Field.target - Field.icon) / 2
+        // The spacing is the spill: the target stops where the text does.
+        return HStack(alignment: .bottom, spacing: spill) {
+            // Padded itself, so a tap anywhere left of the icon focuses it.
+            TextField("Message", text: $model.draft, axis: .vertical)
+                .lineLimit(1...5)
+                .padding(.leading, Field.horizontal).padding(.vertical, Field.vertical)
+            Button(action: onMedia) {
+                Image(systemName: "face.smiling").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    .foregroundStyle(Color.fgMuted)
+                    .frame(width: Field.target, height: Field.target)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(-spill)
+            .padding(.bottom, Field.vertical)
+            .accessibilityLabel(Text("GIFs and stickers"))
+            .accessibilityIdentifier("composer.media")
+        }
+        .padding(.trailing, Field.vertical)
+        .background(Color.surfaceAlt, in: .capsule)
     }
 }
 

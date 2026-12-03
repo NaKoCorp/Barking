@@ -1,10 +1,10 @@
 //! Transparency log: what the core did, and what the
 //! intermediaries could see of it (spec §8). Local only.
 
-use crate::gif::GifProviderId;
 use crate::identity::device::DeviceId;
 use crate::identity::root::Fingerprint;
 use crate::mailbox::MailboxId;
+use crate::media::MediaProviderId;
 use crate::packet::{PacketId, Tier};
 use serde::{Deserialize, Serialize};
 
@@ -619,7 +619,7 @@ impl TransparencyEvent {
                 enabled,
                 remote,
             } => {
-                let name = GifProviderId::from_u8(*provider).map_or_else(
+                let name = MediaProviderId::from_u8(*provider).map_or_else(
                     || format!("GIF provider {provider}"),
                     |p| p.name().to_owned(),
                 );

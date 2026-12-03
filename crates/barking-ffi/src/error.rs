@@ -2,7 +2,7 @@
 //! interface (spec §11.1): it holds no message content.
 
 use barking_core::CoreError;
-use barking_net::gif::GifError;
+use barking_net::media::MediaError;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum BarkingError {
@@ -62,12 +62,12 @@ pub enum BarkingError {
     /// less than 24 hours after the last one. Added last.
     #[error("too soon")]
     TooSoon { retry_at: u64 },
-    /// A GIF call failed: `kind` says what the interface shows;
+    /// A media call failed: `kind` says what the interface shows;
     /// `retry_after_secs` is the wait for `RateLimited`, 0 otherwise.
     /// Added last.
-    #[error("GIF error: {kind:?}")]
-    Gif {
-        kind: GifErrorKind,
+    #[error("media error: {kind:?}")]
+    Media {
+        kind: MediaErrorKind,
         retry_after_secs: u32,
     },
     /// Only the device holding the root (the phrase) may do this: sign my
@@ -92,10 +92,10 @@ pub enum BarkingError {
     RootLocked,
 }
 
-/// Why a GIF call failed (spec GIF §6.6, §7).
+/// Why a media call failed (spec GIF §6.6, §7; spec media §6.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum GifErrorKind {
-    /// GIFs are not turned on for this provider: nothing was sent.
+pub enum MediaErrorKind {
+    /// Media are not turned on for this provider: nothing was sent.
     NotEnabled,
     /// No key for this provider in this build, or the provider refuses it.
     NotConfigured,
@@ -108,23 +108,27 @@ pub enum GifErrorKind {
     TooLarge,
     /// A reply this client does not understand.
     Malformed,
+    /// A kind this client does not know, or that the provider does not
+    /// serve: nothing was sent. Added last.
+    Unsupported,
 }
 
-impl From<GifError> for BarkingError {
-    fn from(e: GifError) -> Self {
+impl From<MediaError> for BarkingError {
+    fn from(e: MediaError) -> Self {
         let (kind, retry_after_secs) = match e {
-            GifError::NotEnabled => (GifErrorKind::NotEnabled, 0),
-            GifError::NotConfigured => (GifErrorKind::NotConfigured, 0),
-            GifError::Offline => (GifErrorKind::Offline, 0),
-            GifError::Unreachable => (GifErrorKind::Unreachable, 0),
-            GifError::RateLimited { retry_after_secs } => {
-                (GifErrorKind::RateLimited, retry_after_secs)
+            MediaError::NotEnabled => (MediaErrorKind::NotEnabled, 0),
+            MediaError::NotConfigured => (MediaErrorKind::NotConfigured, 0),
+            MediaError::Offline => (MediaErrorKind::Offline, 0),
+            MediaError::Unreachable => (MediaErrorKind::Unreachable, 0),
+            MediaError::RateLimited { retry_after_secs } => {
+                (MediaErrorKind::RateLimited, retry_after_secs)
             }
-            GifError::NotFound => (GifErrorKind::NotFound, 0),
-            GifError::TooLarge => (GifErrorKind::TooLarge, 0),
-            GifError::Malformed => (GifErrorKind::Malformed, 0),
+            MediaError::NotFound => (MediaErrorKind::NotFound, 0),
+            MediaError::Unsupported => (MediaErrorKind::Unsupported, 0),
+            MediaError::TooLarge => (MediaErrorKind::TooLarge, 0),
+            MediaError::Malformed => (MediaErrorKind::Malformed, 0),
         };
-        BarkingError::Gif {
+        BarkingError::Media {
             kind,
             retry_after_secs,
         }
@@ -225,20 +229,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gif_errors_keep_their_kind_and_wait() {
+    fn media_errors_keep_their_kind_and_wait() {
         assert!(matches!(
-            BarkingError::from(GifError::RateLimited {
+            BarkingError::from(MediaError::RateLimited {
                 retry_after_secs: 42
             }),
-            BarkingError::Gif {
-                kind: GifErrorKind::RateLimited,
+            BarkingError::Media {
+                kind: MediaErrorKind::RateLimited,
                 retry_after_secs: 42
             }
         ));
         assert!(matches!(
-            BarkingError::from(GifError::NotFound),
-            BarkingError::Gif {
-                kind: GifErrorKind::NotFound,
+            BarkingError::from(MediaError::NotFound),
+            BarkingError::Media {
+                kind: MediaErrorKind::NotFound,
                 retry_after_secs: 0
             }
         ));

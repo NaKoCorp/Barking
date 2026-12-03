@@ -31,11 +31,16 @@ struct TransparencyView: View {
 
                 wakeUps
 
-                // Its own section, outside the wake-ups and their notes: the
-                // GIF provider sees which GIFs are shown (spec GIF §6.7).
-                if let row = model.gifRow {
-                    heading("GIFs")
-                    card(id: "transparency.who.gifs") { dataRow(row) }
+                // Its own section, outside the wake-ups and their notes: a
+                // media provider sees which items are shown (spec §6.3).
+                if !model.mediaRows.isEmpty {
+                    heading("Media (settings)")
+                    card(id: "transparency.who.media") {
+                        ForEach(Array(model.mediaRows.enumerated()), id: \.element.id) { i, row in
+                            if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }
+                            dataRow(row)
+                        }
+                    }
                 }
 
                 heading("Journal")
@@ -53,10 +58,11 @@ struct TransparencyView: View {
                 ForEach(model.days) { day in
                     SectionLabel(verbatim: model.title(of: day)).padding(.top, Space.section - Space.s2)
                     VStack(spacing: 0) {
-                        if let line = day.klipy {
-                            gifUsageRow(line)
-                            if !day.rows.isEmpty { Rectangle().fill(Color.border).frame(height: 1) }
+                        ForEach(Array(day.media.enumerated()), id: \.offset) { i, line in
+                            if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }
+                            mediaUsageRow(line)
                         }
+                        if !day.media.isEmpty, !day.rows.isEmpty { Rectangle().fill(Color.border).frame(height: 1) }
                         ForEach(Array(day.rows.enumerated()), id: \.element.id) { i, row in
                             if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }
                             logRow(row).onAppear {
@@ -166,14 +172,14 @@ struct TransparencyView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The day's calls to the GIF provider, counted, never what was
-    /// searched or shown (spec GIF §6.7).
-    private func gifUsageRow(_ line: String) -> some View {
+    /// The day's calls to a media provider, counted, never what was
+    /// searched or shown (spec §6.3, spec GIF §6.7).
+    private func mediaUsageRow(_ line: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            icon("photo.on.rectangle", accent: false)
+            icon("face.smiling", accent: false)
             Text(verbatim: line).font(BarkingFont.sans(.subheadline, size: 15)).foregroundStyle(Color.fg)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("transparency.gifs.day")
+                .accessibilityIdentifier("transparency.media.day")
             Spacer(minLength: 0)
         }
         .padding(16)

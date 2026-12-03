@@ -15,15 +15,30 @@ struct ChatRow: Identifiable, Equatable {
     /// The last message is ephemeral: its text never shows here (spec
     /// deletion/ephemeral §5.5).
     var lastEphemeral = false
+    /// The last message is a media of this kind number: the list shows the
+    /// kind's name in the app's language, not the core's English text.
+    var lastMediaKind: UInt8?
 
     /// The row's second line (U-22): the last message ("Disappearing
-    /// message" for an ephemeral), or, with none, the contact's trust (U-20).
-    enum Line: Equatable { case preview(String), disappearing, trust(Trust) }
+    /// message" for an ephemeral, the kind of a media), or, with none, the
+    /// contact's trust (U-20).
+    enum Line: Equatable { case preview(String), media(UInt8), disappearing, trust(Trust) }
 
     var line: Line {
         if lastEphemeral { return .disappearing }
+        if let lastMediaKind { return .media(lastMediaKind) }
         if let lastText, !lastText.isEmpty { return .preview(lastText) }
         return .trust(Trust(verified: verified))
+    }
+
+    /// The last message as the second line shows it, in the language of
+    /// `bundle`; nil when the line shows something else.
+    func preview(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        switch line {
+        case .preview(let text): text
+        case .media(let kind): MediaKind.previewName(kind, bundle: bundle, locale: locale)
+        case .disappearing, .trust: nil
+        }
     }
 }
 
@@ -142,7 +157,8 @@ final class ChatsModel {
                 lastAt: last.map { Date(timeIntervalSince1970: TimeInterval($0.at)) },
                 lastStatus: last?.shownState,
                 unread: Int(s.unread),
-                lastEphemeral: last?.ttlSecs != nil))
+                lastEphemeral: last?.ttlSecs != nil,
+                lastMediaKind: last.flatMap { $0.media?.kind ?? $0.mediaUnavailable?.kind }))
         }
         rows = out.sorted { ($0.lastAt ?? .distantPast) > ($1.lastAt ?? .distantPast) }
     }

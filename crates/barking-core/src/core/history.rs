@@ -49,8 +49,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::content::MessageRef;
 use crate::crypto::aead::{XNONCE_LEN, xopen, xseal};
 use crate::crypto::labels;
-use crate::gif::GifRef;
 use crate::identity::root::{Fingerprint, RootIdentity, RootPublic};
+use crate::media::MediaRef;
 use crate::store::{
     Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, ReactionRow,
 };
@@ -145,8 +145,8 @@ pub(super) struct HistoryEntry {
     reply_to: Option<[u8; 16]>,
     reply_ref: Option<MessageRef>,
     placeholder: bool,
-    /// The GIF the message is (its body is then empty).
-    gif: Option<GifRef>,
+    /// The media the message is (its body is then empty).
+    media: Option<MediaRef>,
 }
 
 /// A reaction of the archive, as stored: its target may not be received yet
@@ -195,7 +195,7 @@ impl core::fmt::Debug for HistoryEntry {
             .field("status", &self.status)
             .field("at", &self.at)
             .field("placeholder", &self.placeholder)
-            .field("gif", &self.gif.is_some())
+            .field("media", &self.media.is_some())
             .finish()
     }
 }
@@ -213,7 +213,7 @@ impl HistoryEntry {
             reply_to,
             reply_ref,
             placeholder,
-            gif,
+            media,
             ..
         } = row;
         HistoryEntry {
@@ -239,7 +239,7 @@ impl HistoryEntry {
             reply_to: reply_to.map(|id| id.0),
             reply_ref,
             placeholder,
-            gif,
+            media,
         }
     }
 
@@ -405,16 +405,16 @@ pub(super) fn open_archive(
 
 /// Each entry and each reaction concerns a contact of `contacts` (those of
 /// the link packet), message identifiers are unique and every emoji set is
-/// valid, as is every GIF reference; otherwise the whole archive is refused.
+/// valid, as is every media reference; otherwise the whole archive is refused.
 pub(super) fn check_entries(history: &History, contacts: &HashSet<Fingerprint>) -> Result<()> {
     let mut ids = HashSet::with_capacity(history.entries.len());
     for e in &history.entries {
         if !contacts.contains(&e.contact) || !ids.insert(e.message_id) {
             return Err(BAD_HISTORY);
         }
-        if e.gif
+        if e.media
             .as_ref()
-            .is_some_and(|g| crate::content::check_gif(g).is_err())
+            .is_some_and(|g| crate::content::check_media(g).is_err())
         {
             return Err(BAD_HISTORY);
         }
@@ -447,7 +447,7 @@ pub(super) fn import(q: &impl Queries, history: &History) -> Result<u32> {
             ttl_secs: None,
             seen_at: None,
             expire_at: None,
-            gif: e.gif.clone(),
+            media: e.media.clone(),
         })? {
             inserted = inserted.saturating_add(1);
         }
@@ -496,7 +496,7 @@ mod tests {
             reply_to: None,
             reply_ref: None,
             placeholder: false,
-            gif: None,
+            media: None,
         }
     }
 
@@ -676,9 +676,12 @@ mod tests {
     fn check_entries_refuses_a_bad_gif_reference() {
         let gif = |provider: u8, id: &str| {
             let mut e = entry(1, 1, "");
-            e.gif = Some(GifRef {
-                provider,
-                id: id.to_owned(),
+            e.media = Some(MediaRef {
+                kind: 1,
+                source: crate::media::MediaSource::Provider {
+                    provider,
+                    id: id.to_owned(),
+                },
                 width: 1,
                 height: 1,
             });
@@ -689,7 +692,30 @@ mod tests {
             check_entries(&gif(0, "hi-1"), &known(&[1])),
             Err(BAD_HISTORY)
         );
-        assert_eq!(check_entries(&gif(1, "Hi"), &known(&[1])), Err(BAD_HISTORY));
+        assert_eq!(
+            check_entries(&gif(1, "hi_1"), &known(&[1])),
+            Err(BAD_HISTORY)
+        );
+    }
+
+    #[test]
+    fn check_entries_refuses_a_bad_media_reference() {
+        let media = |kind: u8, provider: u8| {
+            let mut e = entry(1, 1, "");
+            e.media = Some(MediaRef {
+                kind,
+                source: crate::media::MediaSource::Provider {
+                    provider,
+                    id: "hi-1".to_owned(),
+                },
+                width: 1,
+                height: 1,
+            });
+            of(vec![e])
+        };
+        assert_eq!(check_entries(&media(2, 1), &known(&[1])), Ok(()));
+        assert_eq!(check_entries(&media(0, 1), &known(&[1])), Err(BAD_HISTORY));
+        assert_eq!(check_entries(&media(1, 0), &known(&[1])), Err(BAD_HISTORY));
     }
 
     #[test]

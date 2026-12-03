@@ -224,6 +224,24 @@ final class ChatsModelTests: XCTestCase {
         XCTAssertEqual(Trust(verified: true), .verified)
     }
 
+    /// The last message is a media: the list shows its kind in the app's
+    /// language ("Mème" in French), not the core's English word; a kind
+    /// this version does not know reads "Média".
+    func testChatRowShowsMediaKindInTheAppLanguage() async {
+        let fr = Locale(identifier: "fr")
+        let d = FakeDevice()
+        d.contactList = [contact("a", "Léa"), contact("b", "Max")]
+        d.messageList = [
+            "a": [Message(id: 1, outgoing: false, body: "Meme", at: 100,
+                          media: MediaInfo(kind: 4, provider: 1, id: "m", width: 10, height: 10))],
+            "b": [Message(id: 2, outgoing: false, body: "Media", at: 50,
+                          mediaUnavailable: MediaUnavailableInfo(kind: 9, width: 10, height: 10))],
+        ]
+        let m = ChatsModel(core: CoreService(device: d, runner: DirectRunner()))
+        await m.reload()
+        XCTAssertEqual(m.rows.map { $0.preview(bundle: .strings(for: fr), locale: fr) }, ["Mème", "Média"])
+    }
+
     /// The last message is ephemeral: the list never shows its text
     /// (spec §5.5), only that it disappears.
     func testChatRowShowsDisappearingPreview() async {
