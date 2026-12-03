@@ -27,7 +27,7 @@ use url::Url;
 
 use super::{
     MAX_TAG_LEN, MAX_TAGS, MediaError, MediaFormat, MediaItem, MediaPage, MediaProvider,
-    MediaResult, MediaSlot, url_allowed,
+    MediaResult, MediaSlot, media_url_allowed,
 };
 
 /// API root; the key is the next path segment.
@@ -314,7 +314,7 @@ impl Klipy {
 
     fn media_url(&self, raw: &str) -> Result<Url, MediaError> {
         let url = Url::parse(raw).map_err(|_| MediaError::Malformed)?;
-        if url_allowed(self, &url) {
+        if media_url_allowed(self, &url) {
             Ok(url)
         } else {
             Err(MediaError::Malformed)
@@ -796,6 +796,8 @@ mod tests {
                 "https://static.klipy.com/",
                 "https://static.klipy.com.evil.net/",
             ),
+            // The API host serves requests, never media.
+            ("https://static.klipy.com/", "https://api.klipy.com/"),
         ] {
             let items = replace(ITEMS, from, to);
             assert_eq!(
