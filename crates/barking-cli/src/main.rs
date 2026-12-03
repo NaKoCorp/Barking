@@ -1402,3 +1402,101 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod docs_tests {
+    //! Concordance between the binary and its documentation.
+    use clap::{Command, CommandFactory};
+
+    use super::Cli;
+
+    const LANGS: [&str; 2] = ["en", "fr"];
+    const REFERENCE: &str = "cli";
+
+    fn doc(lang: &str, rel: &str) -> String {
+        let path = format!("{}/../../docs/{lang}/{rel}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+    }
+
+    /// Text under the heading line `### <path>`, up to the next `##` or `###` heading.
+    fn section(text: &str, path: &str) -> Option<String> {
+        let heading = format!("### {path}");
+        let mut lines = text.lines().skip_while(|l| l.trim_end() != heading);
+        lines.next()?;
+        let body: Vec<&str> = lines
+            .take_while(|l| !l.starts_with("## ") && !l.starts_with("### "))
+            .collect();
+        Some(body.join("\n"))
+    }
+
+    fn long_options(cmd: &Command, globals: bool) -> Vec<String> {
+        cmd.get_arguments()
+            .filter(|a| a.is_global_set() == globals)
+            .filter_map(|a| a.get_long())
+            .filter(|l| *l != "help" && *l != "version")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Every documented command: the root (for its global options) and the leaves.
+    fn commands(cmd: &Command, path: &str, out: &mut Vec<(String, Vec<String>)>, root: bool) {
+        let subs: Vec<&Command> = cmd
+            .get_subcommands()
+            .filter(|c| c.get_name() != "help")
+            .collect();
+        if subs.is_empty() {
+            out.push((path.to_owned(), long_options(cmd, false)));
+            return;
+        }
+        if root {
+            let globals = long_options(cmd, true);
+            if !globals.is_empty() {
+                out.push((path.to_owned(), globals));
+            }
+        }
+        for sub in subs {
+            commands(sub, &format!("{path} {}", sub.get_name()), out, false);
+        }
+    }
+
+    fn all_commands() -> Vec<(String, Vec<String>)> {
+        let mut cli = Cli::command();
+        cli.build();
+        let mut out = Vec::new();
+        commands(&cli, cli.get_name(), &mut out, true);
+        out
+    }
+
+    #[test]
+    #[ignore = "until the docs land"]
+    fn every_command_is_documented() {
+        for lang in LANGS {
+            let file = format!("{REFERENCE}/reference.md");
+            let text = doc(lang, &file);
+            for (path, _) in all_commands() {
+                assert!(
+                    section(&text, &path).is_some(),
+                    "undocumented in docs/{lang}/{file}: {path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "until the docs land"]
+    fn every_option_is_documented() {
+        for lang in LANGS {
+            let file = format!("{REFERENCE}/reference.md");
+            let text = doc(lang, &file);
+            for (path, options) in all_commands() {
+                let body = section(&text, &path).unwrap_or_default();
+                for option in options {
+                    assert!(
+                        body.contains(&format!("--{option}")),
+                        "undocumented in docs/{lang}/{file}: {path} --{option}"
+                    );
+                }
+            }
+        }
+    }
+}
