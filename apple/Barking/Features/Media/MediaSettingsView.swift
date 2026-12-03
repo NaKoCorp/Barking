@@ -8,6 +8,7 @@ struct MediaSettingsView: View {
     let core: CoreService
     let model: MediaSettingsModel
     @State private var showsWarning = false
+    @Environment(\.locale) private var locale
 
     var body: some View {
         // Until the core named the provider, nothing names it: the switch
@@ -22,7 +23,7 @@ struct MediaSettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Use \(name)").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
                             // The kinds this provider serves for the app.
-                            Text(verbatim: Self.kindsLabel(model.provider?.kinds ?? []))
+                            Text(verbatim: Self.kindsLabel(model.provider?.kinds ?? [], locale: locale))
                                 .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
                         }
                     }
@@ -89,7 +90,8 @@ struct MediaSettingsView: View {
 
     /// "GIFs, stickers, clips and memes": what the provider serves, in the
     /// order of the tabs; the tab names, listed, for any other set.
-    static func kindsLabel(_ kinds: [MediaKindInfo], bundle: Bundle = .main, locale: Locale = .current) -> String {
+    static func kindsLabel(_ kinds: [MediaKindInfo], locale: Locale) -> String {
+        let bundle = Bundle.strings(for: locale)
         let all: [MediaKindInfo] = [.gif, .sticker, .clip, .meme]
         if all.allSatisfy(kinds.contains) {
             return String(localized: "GIFs, stickers, clips and memes", bundle: bundle, locale: locale)

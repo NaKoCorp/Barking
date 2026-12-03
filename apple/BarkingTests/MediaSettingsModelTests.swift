@@ -256,4 +256,14 @@ final class MediaSettingsModelTests: XCTestCase {
             XCTAssertNotNil(rule?["other"], lang)
         }
     }
+
+    /// The kinds line follows the app's language (`\.locale`), not the
+    /// system's: French reads "Mèmes" whatever the phone's language.
+    func testKindsLabelFollowsTheAppLocale() {
+        let fr = Locale(identifier: "fr")
+        XCTAssertEqual(MediaSettingsView.kindsLabel([.meme], locale: fr), "Mèmes")
+        XCTAssertEqual(MediaSettingsView.kindsLabel([.gif, .sticker, .clip, .meme], locale: fr),
+                       "GIF, stickers, clips et mèmes")
+        XCTAssertEqual(MediaSettingsView.kindsLabel([.meme], locale: Locale(identifier: "en")), "Memes")
+    }
 }
