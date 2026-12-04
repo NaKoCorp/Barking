@@ -1,8 +1,7 @@
 //! SQL storage schema (v12) and migrations from v1 to v11.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
-use crate::contact::ContactCard;
 use crate::media::{MediaKind, MediaRef, MediaSource};
 
 pub const SCHEMA_VERSION: u32 = 12;
@@ -696,86 +695,15 @@ CREATE TABLE IF NOT EXISTS deferred_bundles (
 );
 ";
 
-/// `meta` key of my own card (`core::link::META_OWN_CARD`).
-const META_OWN_CARD: &str = "own_card";
-
-/// Migrates a v11 database to v12 in a single transaction, one step after
-/// the other (later v12 changes append their own step before the version
-/// is set), then `schema_version` set to 12. Replaying it is harmless.
+/// Migrates a v11 database to v12 in a single transaction (DDL only): the
+/// v12 tables, then `schema_version` set to 12. No data is carried over:
+/// a database written before v12 holds cards and key packets this version
+/// does not read. Later v12 steps are appended before the version is set.
 pub fn migrate_v11_to_v12(conn: &Connection) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(SCHEMA_V12_TABLES)?;
-    v12_reencode_cards(&tx)?;
     set_version(&tx, 12)?;
     tx.commit()
-}
-
-/// Step of v12: every stored card (`contacts`, `contact_requests`, my own
-/// card in `meta`) re-encoded in v3 through `ContactCard::decode_stored`,
-/// which verifies a v1/v2 card's root signature before converting its
-/// bundles (`gen` 0, unsigned); and for each bundle of a contact's card, its
-/// high mark in `contact_bundles` (an existing mark is kept). A card that
-/// does not decode is left as it is: its reads fail as before.
-fn v12_reencode_cards(conn: &Connection) -> rusqlite::Result<()> {
-    for table in ["contacts", "contact_requests"] {
-        let rows = conn
-            .prepare(&format!("SELECT fp, card FROM {table}"))?
-            .query_map([], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (fp, bytes) in rows {
-            let Ok(card) = ContactCard::decode_stored(&bytes) else {
-                continue;
-            };
-            let encoded = card.encode();
-            if encoded != bytes {
-                conn.execute(
-                    &format!("UPDATE {table} SET card = ?2 WHERE fp = ?1"),
-                    params![fp, encoded],
-                )?;
-            }
-            if table != "contacts" {
-                continue;
-            }
-            for vb in &card.bundles {
-                let Ok(bundle) = postcard::to_allocvec(vb) else {
-                    continue;
-                };
-                conn.execute(
-                    "INSERT OR IGNORE INTO contact_bundles(contact_fp, device_id, gen, bundle) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![
-                        fp,
-                        vb.bundle.device.id().0.as_slice(),
-                        i64::try_from(vb.r#gen).unwrap_or(i64::MAX),
-                        bundle
-                    ],
-                )?;
-            }
-        }
-    }
-    let raw: Option<Vec<u8>> = conn
-        .query_row("SELECT v FROM meta WHERE k = ?1", [META_OWN_CARD], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    if let Some(raw) = raw {
-        // The serde form (length-prefixed card bytes), or the bare card
-        // bytes an earlier build wrote.
-        let card = postcard::take_from_bytes::<&[u8]>(&raw)
-            .ok()
-            .and_then(|(bytes, rest)| rest.is_empty().then_some(bytes))
-            .and_then(|bytes| ContactCard::decode_stored(bytes).ok())
-            .or_else(|| ContactCard::decode_stored(&raw).ok());
-        if let Some(Ok(v)) = card.map(|c| postcard::to_allocvec(&c)) {
-            conn.execute(
-                "UPDATE meta SET v = ?2 WHERE k = ?1",
-                params![META_OWN_CARD, v],
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// Adds each of `columns` to `table` unless it is already there.

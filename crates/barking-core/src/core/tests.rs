@@ -17164,50 +17164,6 @@ fn new_device_signs_its_versioned_bundle() {
 }
 
 #[test]
-fn device_linked_before_versioning_left_out_of_card() {
-    let (_d, mut a, t, _rng) = linked();
-    // A's record of T as written before versioned bundles: a plain bundle.
-    let plain = t.prekeys.bundle(&t.device, false);
-    a.store.delete_meta(META_LINKED_VBUNDLES).unwrap();
-    a.store
-        .put_meta(META_LINKED_BUNDLES, &vec![plain.clone()])
-        .unwrap();
-    a.reload_own_devices().unwrap();
-    assert!(a.linked_bundles.is_empty());
-    // Left out of my card until it sends a versioned bundle of its own.
-    let card = a.contact_card("Alice").unwrap();
-    card.verify().unwrap();
-    assert_eq!(card.bundles, vec![a.own_bundle(&a.store).unwrap()]);
-    assert!(card.bundle_of(&t.device.public()).is_none());
-    // Still reachable from my other devices with its stored bundle.
-    let own = OwnDevices::read(&a.store).unwrap().unwrap();
-    assert_eq!(
-        own.others(&a.device.public()),
-        vec![(t.device.public(), Some(plain))]
-    );
-}
-
-#[test]
-fn converted_own_card_is_not_sent() {
-    let (_d, a, _t, _rng) = linked();
-    assert!(sync::own_card(&a.store).unwrap().is_some());
-    // A v1 card stored before versioned bundles: readable, but converted
-    // (unsigned bundles), so it counts as none.
-    let v1 = data_encoding::HEXLOWER
-        .decode(
-            include_str!("../../tests/data/legacy-1367dd8/card-v1.hex")
-                .trim()
-                .as_bytes(),
-        )
-        .unwrap();
-    assert!(ContactCard::decode_stored(&v1).is_ok());
-    a.store
-        .put_meta(link::META_OWN_CARD, &v1.as_slice())
-        .unwrap();
-    assert_eq!(sync::own_card(&a.store).unwrap(), None);
-}
-
-#[test]
 fn set_display_name_refuses_invisibles() {
     let (_d, mut a) = party("a", 1);
     let refused = Err(CoreError::Malformed("display name"));

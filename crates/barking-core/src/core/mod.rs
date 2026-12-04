@@ -102,17 +102,12 @@ const META_DISPLAY_NAME: &str = "display_name";
 pub(super) const META_CARD_NODES: &str = "card_nodes";
 const META_PREKEYS: &str = "prekeys";
 const META_DEVICE_LIST: &str = "device_list";
-/// Key packets of my other devices as stored before versioned bundles
-/// (`Vec<PrekeyBundle>`): read only, for the sessions with a device that
-/// has not yet sent its versioned bundle. Never written any more.
+/// Versioned key packets of my other devices (`Vec<VersionedBundle>`).
 const META_LINKED_BUNDLES: &str = "linked_bundles";
-/// Versioned key packets of my other devices (`Vec<VersionedBundle>`):
-/// those my card carries.
-const META_LINKED_VBUNDLES: &str = "linked_vbundles";
 /// Generation and issue date `(gen, issued_at)` of this device's current
-/// key packet (`META_PREKEYS`), signed into its `VersionedBundle`. Absent
-/// on a database created before versioned bundles: `(0, 0)`. Read by the
-/// prekey ring (Task 7) when it takes over `META_PREKEYS`.
+/// key packet (`META_PREKEYS`), signed into its `VersionedBundle`: written
+/// with the prekeys (`init`, `begin_link`), generation 0 issued then. Read
+/// by the prekey ring (Task 7) when it takes over `META_PREKEYS`.
 pub(super) const META_PREKEYS_GEN: &str = "prekeys_gen";
 /// Last day (day number) on which this device polled its mailboxes.
 const META_LAST_POLLED: &str = "last_polled_day";
@@ -399,8 +394,7 @@ pub struct Core {
     /// My signed device list (the most recent one I know).
     devices: DeviceList,
     /// Versioned key packets of my other devices (`link_device` on
-    /// the admin, link packet on a linked device). A device linked before
-    /// versioned bundles is absent until it sends one.
+    /// the admin, link packet on a linked device).
     linked_bundles: Vec<VersionedBundle>,
     /// Awaiting link (`begin_link` without `finish_link`): `devices`
     /// is then a dummy list (see `link.rs`) and any operation that
@@ -513,7 +507,7 @@ impl Core {
             // new or recovered identity has none (its restored contacts get
             // my certificate with their restore invitation), R53.
             tx.put_meta(rescue::META_RESCUE_ANNOUNCED, &true)?;
-            tx.put_meta(META_LINKED_VBUNDLES, &linked_bundles)
+            tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
         })?;
         Core::assemble(
             store,
@@ -609,7 +603,7 @@ impl Core {
                 .ok_or_else(|| CoreError::Store("device list missing".into()))?,
         };
         let linked_bundles = store
-            .get_meta::<Vec<VersionedBundle>>(META_LINKED_VBUNDLES)?
+            .get_meta::<Vec<VersionedBundle>>(META_LINKED_BUNDLES)?
             .unwrap_or_default();
         Core::assemble(
             store,
@@ -628,7 +622,7 @@ impl Core {
     fn reload_own_devices(&mut self) -> Result<()> {
         if let Some(own) = OwnDevices::read(&self.store)? {
             self.devices = own.list;
-            self.linked_bundles = own.versioned;
+            self.linked_bundles = own.bundles;
         }
         Ok(())
     }
@@ -704,8 +698,8 @@ impl Core {
     }
 
     /// This device's current key packet, versioned with the generation
-    /// and date recorded beside it (`META_PREKEYS_GEN`, `(0, 0)` when
-    /// absent) and signed by this device.
+    /// and date recorded beside it (`META_PREKEYS_GEN`) and signed by this
+    /// device.
     pub(super) fn own_bundle(&self, q: &impl Queries) -> Result<VersionedBundle> {
         own_bundle(q, &self.device, &self.prekeys)
     }
@@ -1421,11 +1415,7 @@ fn log(
 /// pending.
 pub(super) struct OwnDevices {
     pub list: DeviceList,
-    /// Key packets to open a session with: the versioned ones, then, for a
-    /// device that has none yet, the one stored before versioned bundles.
-    pub bundles: Vec<PrekeyBundle>,
-    /// Versioned key packets (`META_LINKED_VBUNDLES`): those my card carries.
-    pub versioned: Vec<VersionedBundle>,
+    pub bundles: Vec<VersionedBundle>,
 }
 
 impl OwnDevices {
@@ -1433,23 +1423,10 @@ impl OwnDevices {
         let Some(list) = q.get_meta::<DeviceList>(META_DEVICE_LIST)? else {
             return Ok(None);
         };
-        let versioned = q
-            .get_meta::<Vec<VersionedBundle>>(META_LINKED_VBUNDLES)?
+        let bundles = q
+            .get_meta::<Vec<VersionedBundle>>(META_LINKED_BUNDLES)?
             .unwrap_or_default();
-        let mut bundles: Vec<PrekeyBundle> = versioned.iter().map(|b| b.bundle.clone()).collect();
-        let legacy = q
-            .get_meta::<Vec<PrekeyBundle>>(META_LINKED_BUNDLES)?
-            .unwrap_or_default();
-        for b in legacy {
-            if !bundles.iter().any(|v| v.device == b.device) {
-                bundles.push(b);
-            }
-        }
-        Ok(Some(OwnDevices {
-            list,
-            bundles,
-            versioned,
-        }))
+        Ok(Some(OwnDevices { list, bundles }))
     }
 
     /// My other devices (all except `me`), with their key packet if known.
@@ -1459,7 +1436,11 @@ impl OwnDevices {
             .iter()
             .filter(|c| c.device != *me)
             .map(|c| {
-                let bundle = self.bundles.iter().find(|b| b.device == c.device).cloned();
+                let bundle = self
+                    .bundles
+                    .iter()
+                    .find(|b| b.bundle.device == c.device)
+                    .map(|b| b.bundle.clone());
                 (c.device, bundle)
             })
             .collect()
@@ -1467,8 +1448,8 @@ impl OwnDevices {
 }
 
 /// The current key packet of `device` (secrets `prekeys`), versioned with
-/// the generation and date recorded beside it (`META_PREKEYS_GEN`, `(0, 0)`
-/// when absent) and signed by `device`.
+/// the generation and date recorded beside it (`META_PREKEYS_GEN`) and
+/// signed by `device`.
 pub(super) fn own_bundle(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -1476,7 +1457,7 @@ pub(super) fn own_bundle(
 ) -> Result<VersionedBundle> {
     let (r#gen, issued_at) = q
         .get_meta::<(u64, u64)>(META_PREKEYS_GEN)?
-        .unwrap_or((0, 0));
+        .ok_or_else(|| CoreError::Store("key packet generation missing".into()))?;
     Ok(VersionedBundle::sign(
         device,
         prekeys.bundle(device, false),
@@ -1485,10 +1466,8 @@ pub(super) fn own_bundle(
     ))
 }
 
-/// A card read from the database (`contacts`, `contact_requests`): v3, or
-/// v1/v2 written before versioned bundles (`decode_stored`).
 fn load_card(bytes: &[u8]) -> Result<ContactCard> {
-    ContactCard::decode_stored(bytes).map_err(|_| CoreError::Store("unreadable stored card".into()))
+    ContactCard::decode(bytes).map_err(|_| CoreError::Store("unreadable stored card".into()))
 }
 
 fn ser_state(state: &RatchetState) -> Result<Vec<u8>> {

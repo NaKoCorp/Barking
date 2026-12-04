@@ -2492,7 +2492,7 @@ pub trait Queries {
             .map_err(map_err)?;
         let card_devices: Vec<DeviceId> = self
             .get_contact(fp)?
-            .and_then(|c| crate::contact::ContactCard::decode_stored(&c.card).ok())
+            .and_then(|c| crate::contact::ContactCard::decode(&c.card).ok())
             .map(|card| card.devices.certs.iter().map(|c| c.device.id()).collect())
             .unwrap_or_default();
         for device in card_devices {

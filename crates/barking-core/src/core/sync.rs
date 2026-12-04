@@ -21,7 +21,7 @@ use super::delivery;
 use super::link::META_OWN_CARD;
 use super::route::{self, RouteStep};
 use super::send::{SealTime, Target, seal_for};
-use super::{META_DEVICE_LIST, META_LINKED_VBUNDLES, OwnDevices, contacts, load_card, log};
+use super::{META_DEVICE_LIST, META_LINKED_BUNDLES, OwnDevices, contacts, load_card, log};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::content::{ExtContent, UNSEEN_CEILING_SECS};
 use crate::envelope::{self, Body, Envelope, SyncOp};
@@ -166,22 +166,15 @@ pub(super) fn send_card_update(
 
 /// My stored card. The `own_card` entry of a home created by an earlier
 /// build holds the plain postcard of the old card: read the current form
-/// first, then the bare card bytes, both with `ContactCard::decode_stored`.
-/// An unreadable entry counts as none (the callers must never fail because
-/// of it), and so does a card converted from v1/v2 (`decode_stored`, or
-/// the v12 migration): its bundles are unsigned, no contact would accept
-/// it, so the caller signs a fresh one or sends nothing.
+/// first, then `ContactCard::decode`; an unreadable entry counts as none
+/// (the callers must never fail because of it).
 pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
-    #[derive(serde::Deserialize)]
-    struct Stored(#[serde(with = "crate::contact::stored_card")] ContactCard);
     let Some(raw) = q.get_meta_raw(META_OWN_CARD)? else {
         return Ok(None);
     };
-    Ok(postcard::from_bytes::<Stored>(&raw)
-        .map(|s| s.0)
+    Ok(postcard::from_bytes::<ContactCard>(&raw)
         .ok()
-        .or_else(|| ContactCard::decode_stored(&raw).ok())
-        .filter(|card| !card.bundles.iter().any(VersionedBundle::is_legacy)))
+        .or_else(|| ContactCard::decode(&raw).ok()))
 }
 
 /// Queues my current card (`CardUpdate`) for only the `devices`
@@ -619,7 +612,7 @@ pub(super) fn apply(
                 .cloned()
                 .collect();
             q.put_meta(META_DEVICE_LIST, &card.devices)?;
-            q.put_meta(META_LINKED_VBUNDLES, &others)?;
+            q.put_meta(META_LINKED_BUNDLES, &others)?;
             q.put_meta(META_OWN_CARD, card)?;
             purge_removed_own_sessions(q, &card.devices)?;
             Ok(Ok(Some(SyncKind::Devices)))

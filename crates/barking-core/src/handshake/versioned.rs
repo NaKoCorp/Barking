@@ -63,23 +63,6 @@ impl VersionedBundle {
         key.verify_strict(&data, &Signature::from_bytes(&self.sig))
             .map_err(|_| CoreError::InvalidSignature)
     }
-
-    /// A bundle read from a card stored before versioning (v1/v2):
-    /// generation 0, no date, null signature. Only `ContactCard::decode_stored`
-    /// builds one; it never verifies.
-    pub(crate) fn legacy(bundle: PrekeyBundle) -> Self {
-        VersionedBundle {
-            bundle,
-            r#gen: 0,
-            issued_at: 0,
-            sig: [0u8; 64],
-        }
-    }
-
-    /// Built by [`VersionedBundle::legacy`]: null signature.
-    pub fn is_legacy(&self) -> bool {
-        self.sig == [0u8; 64]
-    }
 }
 
 #[cfg(test)]
@@ -103,7 +86,6 @@ mod tests {
         vb.verify().unwrap();
         assert_eq!(vb.bundle, bundle);
         assert_eq!((vb.r#gen, vb.issued_at), (3, 1_700_000_000));
-        assert!(!vb.is_legacy());
         // Signed by the bundle's device over exactly
         // label || gen LE || issued_at LE || bundle.signed_bytes().
         let mut msg = b"barking/v1/versioned-bundle".to_vec();
@@ -136,15 +118,6 @@ mod tests {
         // Wrapped by another device than the bundle's.
         let other = DeviceKeys::generate(&mut StdRng::seed_from_u64(62));
         let vb = VersionedBundle::sign(&other, good.bundle.clone(), 3, 100);
-        assert_eq!(vb.verify(), Err(CoreError::InvalidSignature));
-    }
-
-    #[test]
-    fn legacy_bundle_never_verifies() {
-        let (_, bundle) = setup();
-        let vb = VersionedBundle::legacy(bundle);
-        assert!(vb.is_legacy());
-        assert_eq!((vb.r#gen, vb.issued_at, vb.sig), (0, 0, [0u8; 64]));
         assert_eq!(vb.verify(), Err(CoreError::InvalidSignature));
     }
 

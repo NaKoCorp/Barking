@@ -19,7 +19,7 @@ use rand_core::CryptoRng;
 use super::delivery;
 use super::link::{META_OWN_CARD, rebuild_card};
 use super::send::{SealTime, Target, seal_for};
-use super::{Core, META_DEVICE_LIST, META_LINKED_VBUNDLES, OwnDevices, admin, log, sync};
+use super::{Core, META_DEVICE_LIST, META_LINKED_BUNDLES, OwnDevices, admin, log, sync};
 use crate::contact::ContactCard;
 use crate::envelope::{self, Body};
 use crate::handshake::{PrekeySecrets, VersionedBundle};
@@ -123,7 +123,7 @@ pub(super) fn plan(
         .collect();
     let devices = DeviceList::sign(root, version, certs)?;
     let linked: Vec<VersionedBundle> = own
-        .versioned
+        .bundles
         .into_iter()
         .filter(|b| devices.certs.iter().any(|c| c.device == b.bundle.device))
         .collect();
@@ -178,7 +178,7 @@ pub(super) fn write(
         rng,
     )?;
     q.put_meta(META_DEVICE_LIST, &devices)?;
-    q.put_meta(META_LINKED_VBUNDLES, &linked)?;
+    q.put_meta(META_LINKED_BUNDLES, &linked)?;
     q.put_meta(META_OWN_CARD, &card)?;
     sync::purge_removed_own_sessions(q, &devices)?;
     log(

@@ -50,7 +50,7 @@ use super::contacts::{MAX_ALIAS_LEN, avatar_of_row, avatar_row, claimed_by_other
 use super::history::{self, HistoryArchive};
 use super::send::SealTime;
 use super::{
-    Core, META_DEVICE, META_DEVICE_LIST, META_DEVICE_NAME, META_DISPLAY_NAME, META_LINKED_VBUNDLES,
+    Core, META_DEVICE, META_DEVICE_LIST, META_DEVICE_NAME, META_DISPLAY_NAME, META_LINKED_BUNDLES,
     META_PREKEYS, META_PREKEYS_GEN, ensure_empty, log, sync,
 };
 use crate::contact::{ContactAvatar, ContactCard};
@@ -750,7 +750,7 @@ impl Core {
                 rng,
             )?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
-            tx.put_meta(META_LINKED_VBUNDLES, &linked)?;
+            tx.put_meta(META_LINKED_BUNDLES, &linked)?;
             tx.put_meta(META_OWN_CARD, &card)?;
             sync::purge_removed_own_sessions(tx, &devices)?;
             // The block registers, which the link bundle does not carry: queued
@@ -893,7 +893,7 @@ impl Core {
                 }
             }
             tx.put_meta(META_DEVICE_LIST, &plain.devices)?;
-            tx.put_meta(META_LINKED_VBUNDLES, &plain.own_bundles)?;
+            tx.put_meta(META_LINKED_BUNDLES, &plain.own_bundles)?;
             tx.put_meta(META_OWN_CARD, &plain.card)?;
             sync::purge_removed_own_sessions(tx, &plain.devices)?;
             // Link finished: the secret disappears from the database.

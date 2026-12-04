@@ -230,9 +230,6 @@ pub struct ContactsBackup {
 /// One contact in the backup.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackedContact {
-    /// Read with `decode_stored`: a backup written before versioned
-    /// bundles holds a v1/v2 card.
-    #[serde(with = "crate::contact::stored_card")]
     pub card: ContactCard,
     /// Empty: no alias.
     pub alias: String,
