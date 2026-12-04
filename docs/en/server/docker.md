@@ -8,17 +8,6 @@ Each release publishes a container image of `barking-node`. This page runs a nod
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited. Your relay will see the IP addresses of the clients that connect to it. See [Security](../security/index.md).
 
-## The images
-
-| Image | Content |
-|---|---|
-| `ghcr.io/nakocorp/barking-node` | The static `barking-node` binary of the release. |
-| `ghcr.io/nakocorp/barking-push` | The static `barking-push` binary and a CA bundle, for the [push relay](push.md). |
-
-Both are built for `linux/amd64` and `linux/arm64`, with the tags `X.Y.Z`, `X.Y` and `latest`; a pre-release (`X.Y.Z-rc.N`) only has its exact tag. An image holds the binary alone on an empty base (no shell, no libc, no package manager) and runs as the unprivileged user `65532`. The published versions are listed on the [releases page](https://github.com/NaKoCorp/Barking/releases).
-
-To check that an image was built by the release workflow, and to run it by digest rather than by tag, see [Verify a release](../security/verify.md#container-images).
-
 ## Run a node
 
 1. **Create the identity.** `init` generates the node key and the database in a named volume, and prints the node identifier:
@@ -61,6 +50,17 @@ To check that an image was built by the release workflow, and to run it by diges
    `status` reads the database without changing it; see [Operate](operate.md#status) for what it prints.
 
 5. **Open the firewall.** Clients and other nodes reach the node on UDP 4433. See [Network](network.md#ports-and-firewall).
+
+## The images
+
+| Image | Content |
+|---|---|
+| `ghcr.io/nakocorp/barking-node` | The static `barking-node` binary of the release. |
+| `ghcr.io/nakocorp/barking-push` | The static `barking-push` binary and a CA bundle, for the [push relay](push.md). |
+
+Both are built for `linux/amd64` and `linux/arm64`, with the tags `X.Y.Z`, `X.Y` and `latest`; a pre-release (`X.Y.Z-rc.N`) only has its exact tag. An image holds the binary alone on an empty base (no shell, no libc, no package manager) and runs as the unprivileged user `65532`. The published versions are listed on the [releases page](https://github.com/NaKoCorp/Barking/releases).
+
+To check that an image was built by the release workflow, and to run it by digest rather than by tag, see [Verify a release](../security/verify.md#container-images).
 
 ## Harden the container
 

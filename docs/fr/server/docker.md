@@ -8,17 +8,6 @@ Chaque release publie une image de conteneur de `barking-node`. Cette page lance
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Votre relais verra l'adresse IP des clients qui s'y connectent. Voir [Sécurité](../security/index.md).
 
-## Les images
-
-| Image | Contenu |
-|---|---|
-| `ghcr.io/nakocorp/barking-node` | Le binaire statique `barking-node` de la release. |
-| `ghcr.io/nakocorp/barking-push` | Le binaire statique `barking-push` et les certificats racines, pour le [relais de push](push.md). |
-
-Les deux sont construites pour `linux/amd64` et `linux/arm64`, avec les tags `X.Y.Z`, `X.Y` et `latest` ; une pré-release (`X.Y.Z-rc.N`) n'a que son tag exact. Une image ne contient que le binaire, sur une base vide (ni shell, ni libc, ni gestionnaire de paquets), et tourne sous l'utilisateur non privilégié `65532`. Les versions publiées sont listées sur la [page des releases](https://github.com/NaKoCorp/Barking/releases).
-
-Pour vérifier qu'une image a bien été construite par le workflow de release, et pour la lancer par son digest plutôt que par son tag, voir [Vérifier une release](../security/verify.md#images-de-conteneur).
-
 ## Lancer un nœud
 
 1. **Créez l'identité.** `init` génère la clé du nœud et la base dans un volume nommé, puis affiche l'identifiant du nœud :
@@ -61,6 +50,17 @@ Pour vérifier qu'une image a bien été construite par le workflow de release, 
    `status` lit la base sans la modifier ; voir [Exploiter](operate.md#état) pour ce qu'il affiche.
 
 5. **Ouvrez le pare-feu.** Les clients et les autres nœuds joignent le nœud sur le port UDP 4433. Voir [Réseau](network.md#ports-et-pare-feu).
+
+## Les images
+
+| Image | Contenu |
+|---|---|
+| `ghcr.io/nakocorp/barking-node` | Le binaire statique `barking-node` de la release. |
+| `ghcr.io/nakocorp/barking-push` | Le binaire statique `barking-push` et les certificats racines, pour le [relais de push](push.md). |
+
+Les deux sont construites pour `linux/amd64` et `linux/arm64`, avec les tags `X.Y.Z`, `X.Y` et `latest` ; une pré-release (`X.Y.Z-rc.N`) n'a que son tag exact. Une image ne contient que le binaire, sur une base vide (ni shell, ni libc, ni gestionnaire de paquets), et tourne sous l'utilisateur non privilégié `65532`. Les versions publiées sont listées sur la [page des releases](https://github.com/NaKoCorp/Barking/releases).
+
+Pour vérifier qu'une image a bien été construite par le workflow de release, et pour la lancer par son digest plutôt que par son tag, voir [Vérifier une release](../security/verify.md#images-de-conteneur).
 
 ## Durcir le conteneur
 
