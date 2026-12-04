@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.0](https://github.com/NaKoCorp/Barking/compare/v0.10.0...v0.11.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* Klipy stickers, clips and memes in a tabbed media sheet ([#116](https://github.com/NaKoCorp/Barking/issues/116))
+
+### Features
+
+* Klipy stickers, clips and memes in a tabbed media sheet ([#116](https://github.com/NaKoCorp/Barking/issues/116)) ([84b7145](https://github.com/NaKoCorp/Barking/commit/84b714576c8dcb8b1c4d944a962fbb2a5d1b66fa))
+
 ## [0.10.0](https://github.com/NaKoCorp/Barking/compare/v0.9.0...v0.10.0) (2026-11-30)
 
 
