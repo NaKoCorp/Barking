@@ -18069,4 +18069,82 @@ mod hybrid_seal {
             }
         }
     }
+
+    #[test]
+    fn invite_to_stale_card_refused() {
+        let (_da, mut a, _db, b, mut rng) = contacts();
+        let bob = b.fingerprint();
+        let late = NOW + 38 * DAY;
+        assert_eq!(a.invite(&bob, late, &mut rng), Err(CoreError::StaleCard));
+        // Nothing recorded: no invite date, so no 24-hour cap either.
+        assert!(requests::get_invite(&a.store, bob).unwrap().is_none());
+        assert!(a.store.all_sessions().unwrap().is_empty());
+        // At 37 days it still goes.
+        let edge = NOW + MAX_BUNDLE_AGE_SECS;
+        assert_eq!(a.invite(&bob, edge, &mut rng).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reaction_to_stale_card_refused() {
+        let mut p = pair();
+        let bob = p.b.fingerprint();
+        let row = row_of(&p.a, &bob, "y");
+        let target = message_id_of(&p.a, &bob, "y");
+        // No session left with Bob, whose bundle (NOW) is too old by then.
+        p.a.store
+            .conn()
+            .execute("DELETE FROM sessions", [])
+            .unwrap();
+        let late = NOW + 38 * DAY;
+        assert_eq!(
+            p.a.set_reactions(row, &emo(&["👍"]), late, &mut p.rng),
+            Err(CoreError::StaleCard)
+        );
+        assert!(p.a.store.reaction(target, ME_REACTOR).unwrap().is_none());
+        // A failed reaction retried then: refused the same way.
+        let mut p = pair();
+        let (row, _, _) = failed_reaction_on_y(&mut p);
+        p.a.store
+            .conn()
+            .execute("DELETE FROM sessions", [])
+            .unwrap();
+        assert_eq!(
+            p.a.retry_reactions(row, late, &mut p.rng),
+            Err(CoreError::StaleCard)
+        );
+        assert_eq!(
+            p.a.my_reaction_state(row),
+            Ok(Some(MessageStatus::NotDelivered))
+        );
+    }
+
+    #[test]
+    fn accept_with_stale_card_refused() {
+        // Alice's invite arrives at 10 days, her card dated NOW.
+        let (_da, mut a, _db, mut b, mut rng) = super::alice_knows_bob();
+        let alice = a.fingerprint();
+        let bob = b.fingerprint();
+        let sent = NOW + 10 * DAY;
+        let invite = invite_one(&mut a, bob, sent, &mut rng);
+        request_outcome(b.receive(&invite.encode(), "t", sent, &mut rng).unwrap());
+        // Its held state cannot be read back: the replay opens no session,
+        // and the acceptance would need an Initial to Alice's stale bundle.
+        b.store
+            .conn()
+            .execute("UPDATE pending_initials SET state = x'00'", [])
+            .unwrap();
+        let late = NOW + 38 * DAY;
+        assert_eq!(
+            b.accept_request(&alice, None, late, &mut rng).err(),
+            Some(CoreError::StaleCard)
+        );
+        // The contact is added (the request resolved); no acceptance queued.
+        assert!(b.store.get_contact(alice).unwrap().is_some());
+        assert!(
+            b.pending_outbox(late)
+                .unwrap()
+                .iter()
+                .all(|bytes| { Packet::decode(bytes).unwrap().kind != Kind::Message })
+        );
+    }
 }

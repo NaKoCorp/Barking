@@ -22,7 +22,7 @@ use super::receive::{
     R_UNKNOWN_SENDER, R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine, rx_packet,
     trial_open,
 };
-use super::send::{SealTime, Target, seal_for};
+use super::send::{SealTime, Target, refuse_if_stale, seal_for};
 use super::{
     Core, MAX_AGE_SECS, ReceiveOutcome, contacts, delivery, load_card, log, rescue, session_id,
     sync,
@@ -1825,7 +1825,8 @@ impl Core {
     /// `TooSoon` while the last invite (sent by any of my devices, even
     /// before the contact was removed and added again) is less than
     /// `INVITE_INTERVAL_SECS` old, `TooLarge` if my card does not fit in a
-    /// packet. No device reachable: `Ok(vec![])`, nothing written. An
+    /// packet. No device reachable: `Ok(vec![])`, nothing written, or
+    /// `StaleCard` if the contact's card is too old to open a session. An
     /// acceptance that belongs to a former contact (removed and added
     /// again, no device answered since: `acceptance_outlived`) is
     /// forgotten too.
@@ -1878,8 +1879,10 @@ impl Core {
                 SealTime::at(now),
                 rng,
             )?;
-            // No device reachable: no invite went out, the cap is not spent.
+            // No device reachable: no invite went out, the cap is not spent;
+            // a card too old says so (`StaleCard`).
             if sealed.is_empty() {
+                refuse_if_stale(tx, fp, now)?;
                 return Ok(Vec::new());
             }
             for (packet, peer) in &sealed {
@@ -2003,7 +2006,10 @@ impl Core {
     /// if my card does not fit in a packet.
     ///
     /// No request: `UnknownContact`. An `alias` already used by another
-    /// contact: `Malformed`, and nothing is written.
+    /// contact: `Malformed`, and nothing is written. Nothing could be sent
+    /// to the new contact because its card is too old: `StaleCard`, the
+    /// contact added (and its held packets replayed) but no acceptance
+    /// sent; a new card from it, or `invite`, sends one.
     pub fn accept_request(
         &mut self,
         fp: &Fingerprint,
@@ -2060,6 +2066,11 @@ impl Core {
                 None => Vec::new(),
             };
             packets.extend(send_request_accepted(tx, device, fp, shown, now, rng)?);
+            // Nothing sealed for the new contact: told if its card is too
+            // old (spec §2), the acceptance's sends rolled back.
+            if packets.is_empty() {
+                refuse_if_stale(tx, fp, now)?;
+            }
             // My rescue certificate follows (spec §7.2), in the send queue
             // only. A held packet replayed above may already have sent it:
             // a second one is harmless (the contact keeps the latest).

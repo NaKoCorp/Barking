@@ -120,6 +120,16 @@ pub(super) fn nothing_sealed(q: &impl Queries, fp: Fingerprint, now: u64) -> Res
     Ok(CoreError::NoSession)
 }
 
+/// For a send to `fp` that sealed nothing and otherwise reports no error:
+/// `Err(StaleCard)` when the card is too old (`nothing_sealed`), so that
+/// the user is told instead of the send going nowhere; `Ok(())` otherwise.
+pub(super) fn refuse_if_stale(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
+    match nothing_sealed(q, fp, now)? {
+        CoreError::StaleCard => Err(CoreError::StaleCard),
+        _ => Ok(()),
+    }
+}
+
 /// A device's bundle as a send knows it: the key packet and its issue date
 /// (0 for the rescue bundle).
 struct PeerBundle {
@@ -754,8 +764,10 @@ impl Core {
                         sent += 1;
                         changes.push(change);
                     }
-                    Err(e @ (CoreError::NoSession | CoreError::StaleCard)) => {
-                        unreachable = Some(e);
+                    // `StaleCard` wins over `NoSession`, whatever the order.
+                    Err(CoreError::StaleCard) => unreachable = Some(CoreError::StaleCard),
+                    Err(CoreError::NoSession) => {
+                        unreachable.get_or_insert(CoreError::NoSession);
                     }
                     Err(e) => return Err(e),
                 }
