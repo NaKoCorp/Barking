@@ -330,6 +330,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "barking-hybrid"
+version = "0.10.0"
+dependencies = [
+ "hex-literal",
+ "hkdf",
+ "ml-kem",
+ "rand",
+ "rand_core",
+ "sha2",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "barking-net"
 version = "0.11.0"
 dependencies = [
