@@ -17,8 +17,8 @@ description: The error messages of barking-node and barking-push, what causes th
 | `error: invalid configuration: <dir>/node.key must be a regular file (neither a symbolic link nor another type)` | The key is a symbolic link or not a file. Put the file itself in the data directory. |
 | `error: invalid configuration: node key unreadable`, `node key has the wrong size` | `node.key` is damaged or is not a node key. Restore it from your backup. |
 | `error: invalid configuration: cannot read <file>: No such file or directory (os error 2)` | The `--config` path is wrong. |
-| `` error: invalid configuration: cannot listen on a `listen` address: Address already in use (os error 48) `` | Another program, or another node, uses that UDP port. The text after the colon comes from the system and varies with it. |
-| `error: database is version 2, run the node once to migrate it` | `status` or `peers` on a database from an older release. Start the node once: `run` migrates it. |
+| `` error: invalid configuration: cannot listen on a `listen` address: Address already in use (os error 98) `` | Another program, or another node, uses that UDP port. The text after the colon comes from the system and varies with it. |
+| `error: incompatible database (schema_version <n>)` | `status` or `peers` on a database of the previous schema (4): start the node once, `run` migrates it. Any other number: the database is from a release this one cannot migrate; keep `node.key`, move `node.db` aside and let the node create a new one. |
 | `error: invalid configuration: <dir> is already initialized` | `init` on a data directory that already holds `node.key` or `node.db`. Nothing was changed. |
 
 When the data directory can be read by the group or others, the node still starts but prints `` warning: directory <dir> is accessible to the group or others (mode <mode>); `chmod 700` is recommended. ``

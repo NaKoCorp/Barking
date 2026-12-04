@@ -518,7 +518,13 @@ mod docs_tests {
             let text = doc(lang, file);
             for (table, key) in &keys {
                 let heading = if table.is_empty() {
-                    "## Top level".to_owned()
+                    // Keys before any table, under a heading in the page's language.
+                    if lang == "fr" {
+                        "## Premier niveau"
+                    } else {
+                        "## Top level"
+                    }
+                    .to_owned()
                 } else {
                     format!("[{table}]")
                 };

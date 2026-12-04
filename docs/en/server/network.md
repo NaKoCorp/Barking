@@ -6,7 +6,7 @@ description: Join the Barking hash table with a public address, how packets are 
 A node with a public address joins the hash table that relays form together. Clients use the table to find the nodes responsible for a mailbox, and those nodes copy packets to one another. This page explains how to join, what the node does once it is in, and what to open in the firewall.
 
 > [!WARNING]
-> Barking is a prototype. It has not been externally audited. A relay sees the IP addresses of the clients that connect to it, and a relay responsible for a conversation's mailbox can link the address that deposits a packet to the address that fetches it. `barking-node` writes no IP address to its logs, but nobody can check what someone else's relay runs. See [Security](../security/index.md).
+> Barking is a prototype. It has not been externally audited. A relay sees the IP addresses of the clients that connect to it, and a relay responsible for a conversation's mailbox can link the address that deposits a packet to the address that fetches it. A client keeps asking for each daily mailbox for 10 days (8 days back, the current day and the next), so a relay can make these links over that whole window. `barking-node` writes no IP address to its logs, but nobody can check what someone else's relay runs. See [Security](../security/index.md).
 
 ## Join the hash table
 

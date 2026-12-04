@@ -34,7 +34,7 @@ To publish: the identifier above and the public address (host or IP) of the serv
 barking-node run [--config <CONFIG>]
 ```
 
-Runs the node until it receives `SIGTERM` or `SIGINT`. Reads the key and opens the database in `data_dir`; recreates an empty `node.db` (mode `0600`) if it is missing, and migrates a database from an older release. Logs to the error output. See [Configuration](configuration.md) and [Operate](operate.md#logs).
+Runs the node until it receives `SIGTERM` or `SIGINT`. Reads the key and opens the database in `data_dir`; recreates an empty `node.db` (mode `0600`) if it is missing, and migrates a database of the previous schema. Logs to the error output. See [Configuration](configuration.md) and [Operate](operate.md#logs).
 
 | Option | Description |
 |---|---|

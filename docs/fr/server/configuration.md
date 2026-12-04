@@ -12,9 +12,9 @@ L'exemple commenté est [`docs/deploy/barking-node.toml`](../../deploy/barking-n
 
 Les valeurs « petit appareil » viennent du fichier d'exemple et visent un Raspberry Pi doté de 1 Gio de mémoire et d'une carte SD. Une clé sans valeur de ce type garde aussi sa valeur par défaut sur ces machines.
 
-## Top level
+## Premier niveau
 
-Ces clés se placent avant toute `[table]` dans le fichier. Le titre de cette partie reste en anglais : c'est le nom que lui donnent l'exemple de configuration et les tests de cohérence de la documentation.
+Ces clés se placent avant toute `[table]` dans le fichier.
 
 ### `listen`
 
@@ -98,7 +98,7 @@ Période de la ligne de journal agrégée, en secondes. Par défaut : `60`. Voir
 
 ## [dht]
 
-La table de hachage entre nœuds (S/Kademlia). Sans cette table dans le fichier, ou sans `public_addr` dedans, la table est désactivée : le nœud reste un simple relais, répond `Unsupported` aux requêtes de la table et écrit `[dht] without public_addr: table disabled, plain relay` au démarrage. Les compilations release du client n'utilisent que des nœuds qui participent à la table. Voir [Réseau](network.md).
+La table de hachage entre nœuds (S/Kademlia). Sans cette table dans le fichier, ou sans `public_addr` dedans, la table est désactivée : le nœud reste un simple relais et répond `Unsupported` aux requêtes de la table. Quand `[dht]` est présente sans `public_addr`, il écrit aussi `[dht] without public_addr: table disabled, plain relay` au démarrage. Les compilations release du client n'utilisent que des nœuds qui participent à la table. Voir [Réseau](network.md).
 
 ### `public_addr`
 

@@ -79,7 +79,7 @@ On a host that runs for months, cap the size of the container logs too (Compose 
 
 ## IPv6
 
-`[::]` accepts IPv4 as well on Linux when `net.ipv6.bindv6only=0`, the usual setting. For Docker to publish the port on the host's IPv6 and keep the peers' source addresses, the container network needs IPv6: Docker Engine 27 or later handles it; with an older engine, enable `"ipv6": true` and `"ip6tables": true` in `/etc/docker/daemon.json`. [Docker Compose](compose.md#ipv6-server) sets this up for you.
+`[::]` accepts IPv4 as well on Linux when `net.ipv6.bindv6only=0`, the usual setting. For Docker to publish the port on the host's IPv6 and keep the peers' source addresses, the container network needs IPv6. Plain `docker run` uses the default bridge, which has no IPv6 unless you enable `"ipv6": true` (and, before Engine 27, `"ip6tables": true`) in `/etc/docker/daemon.json`. Otherwise create a network with `docker network create --ipv6 barking` and add `--network barking` to the commands above. [Docker Compose](compose.md#ipv6-server) sets this up for you.
 
 ## Build the image yourself
 
@@ -112,7 +112,7 @@ docker pull ghcr.io/nakocorp/barking-node:<new-version>
 docker stop barking-node && docker rm barking-node
 ```
 
-Then start it again as in step 3, with the new version. A database from an older release is migrated when the node starts. See [Operate](operate.md#upgrade).
+Then start it again as in step 3, with the new version. A database of the previous schema is migrated when the node starts. See [Operate](operate.md#upgrade).
 
 ## Next
 

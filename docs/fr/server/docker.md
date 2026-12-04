@@ -79,7 +79,7 @@ Sur une machine qui tourne pendant des mois, plafonnez aussi la taille des journ
 
 ## IPv6
 
-Sous Linux, `[::]` accepte aussi l'IPv4 quand `net.ipv6.bindv6only=0`, le réglage habituel. Pour que Docker publie le port sur l'IPv6 de la machine et conserve l'adresse source des pairs, le réseau du conteneur doit avoir l'IPv6 : Docker Engine 27 ou plus récent s'en charge ; avec un moteur plus ancien, activez `"ipv6": true` et `"ip6tables": true` dans `/etc/docker/daemon.json`. [Docker Compose](compose.md#serveur-ipv6) fait ce réglage pour vous.
+Sous Linux, `[::]` accepte aussi l'IPv4 quand `net.ipv6.bindv6only=0`, le réglage habituel. Pour que Docker publie le port sur l'IPv6 de la machine et conserve l'adresse source des pairs, le réseau du conteneur doit avoir l'IPv6. Un simple `docker run` utilise le pont par défaut, qui n'a pas d'IPv6 sauf si vous activez `"ipv6": true` (et, avant Engine 27, `"ip6tables": true`) dans `/etc/docker/daemon.json`. Sinon, créez un réseau avec `docker network create --ipv6 barking` et ajoutez `--network barking` aux commandes ci-dessus. [Docker Compose](compose.md#serveur-ipv6) fait ce réglage pour vous.
 
 ## Construire l'image vous-même
 
@@ -112,7 +112,7 @@ docker pull ghcr.io/nakocorp/barking-node:<nouvelle-version>
 docker stop barking-node && docker rm barking-node
 ```
 
-Relancez-le ensuite comme à l'étape 3, avec la nouvelle version. Une base d'une release plus ancienne est migrée au démarrage du nœud. Voir [Exploiter](operate.md#mettre-à-jour).
+Relancez-le ensuite comme à l'étape 3, avec la nouvelle version. Une base du schéma précédent est migrée au démarrage du nœud. Voir [Exploiter](operate.md#mettre-à-jour).
 
 ## Pour la suite
 

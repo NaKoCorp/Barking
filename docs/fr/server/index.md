@@ -6,7 +6,7 @@ description: Ce que fait un nœud relais Barking, ce qu'il garde sur disque, ce 
 Un nœud relais, c'est le programme `barking-node`. Il garde les paquets scellés dans leurs boîtes aux lettres jusqu'à ce que leur destinataire vienne les chercher ou qu'ils expirent, et il participe à la table de hachage qui permet aux clients de trouver les nœuds responsables d'une boîte aux lettres. Tout le monde peut en faire tourner un. Cette section explique comment installer, configurer et exploiter un nœud, ainsi que le relais de push facultatif (`barking-push`) qui réveille les iPhone.
 
 > [!WARNING]
-> Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Un relais voit l'adresse IP des clients qui s'y connectent, et un relais responsable de la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Faire tourner un relais vous met dans cette position vis-à-vis de ceux qui l'utilisent. Voir [Sécurité](../security/index.md).
+> Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Un relais voit l'adresse IP des clients qui s'y connectent, et un relais responsable de la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Un client continue de demander chaque boîte quotidienne pendant 10 jours (les 8 jours précédents, le jour même et le lendemain) : un relais peut faire ces recoupements sur toute cette période. Faire tourner un relais vous met dans cette position vis-à-vis de ceux qui l'utilisent. Voir [Sécurité](../security/index.md).
 
 <!-- figure: relay-in-the-network -->
 
@@ -27,7 +27,7 @@ Tout se trouve dans le répertoire de données, `/var/lib/barking-node` par déf
 | Fichier | Contenu |
 |---|---|
 | `node.key` | La clé secrète Ed25519 du nœud, en mode `0600`. L'identifiant du nœud en découle. La perdre, c'est changer d'identité. |
-| `node.db` | Une base SQLite, en mode `0600` : paquets et accusés de réception, fiches signées des autres nœuds (avec leurs adresses publiques), abonnements aux réveils (jetons scellés et relais à appeler), et les emplacements de sauvegarde chiffrés que l'app iPhone peut garder sur les relais. |
+| `node.db` | Une base SQLite, en mode `0600` : paquets et accusés de réception, fiches signées des autres nœuds (avec leurs adresses publiques), abonnements aux réveils (jetons scellés et relais à appeler), et les emplacements de sauvegarde chiffrés que l'app iPhone peut garder sur les relais. Elle note aussi des horaires : l'arrivée de chaque paquet (`received_at`), le dernier réveil envoyé pour chaque abonnement (`last_wake`), et la première et la dernière fois que chaque pair a été vu. |
 
 Durées de conservation :
 

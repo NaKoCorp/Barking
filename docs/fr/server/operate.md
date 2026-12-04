@@ -87,7 +87,7 @@ Ce que les journaux ne contiennent jamais : adresses IP, boîtes aux lettres, id
    - Compose : changez `BARKING_VERSION` dans `deploy/.env`, puis `docker compose -f deploy/compose.yaml up -d --build`. Voir [Docker Compose](compose.md#mettre-à-jour).
 3. **Vérifiez le journal.** `node <identifiant> started` avec le même identifiant, puis les compteurs périodiques.
 
-La clé et la base sont conservées. Une base d'une release plus ancienne est migrée au démarrage du nœud ; d'ici là, `status` et `peers` peuvent s'arrêter avec `database is version 2, run the node once to migrate it`.
+La clé et la base sont conservées. Une base du schéma précédent est migrée au démarrage du nœud ; d'ici là, `status` et `peers` s'arrêtent avec `incompatible database (schema_version 4)`.
 
 ## Sauvegarder
 

@@ -87,7 +87,7 @@ What the logs never contain: IP addresses, mailboxes, packet identifiers, tokens
    - Compose: set `BARKING_VERSION` in `deploy/.env`, then `docker compose -f deploy/compose.yaml up -d --build`. See [Docker Compose](compose.md#update).
 3. **Check the log.** `node <identifier> started` with the same identifier, then the periodic counters.
 
-The key and the database are kept. A database from an older release is migrated when the node starts; until then, `status` and `peers` may stop with `database is version 2, run the node once to migrate it`.
+The key and the database are kept. A database of the previous schema is migrated when the node starts; until then, `status` and `peers` stop with `incompatible database (schema_version 4)`.
 
 ## Back up
 

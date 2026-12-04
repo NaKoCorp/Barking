@@ -3,7 +3,7 @@ title: systemd
 description: Installer le binaire barking-node en service systemd durci, avec son utilisateur, son répertoire de données et sa configuration, puis vérifier le résultat.
 ---
 
-Cette page installe le binaire statique `barking-node` d'une release en service systemd sous Linux, sans Docker. L'unité et la configuration qu'elle utilise se trouvent dans [`docs/deploy`](../../deploy/barking-node.service).
+Cette page installe le binaire statique `barking-node` d'une release en service systemd sous Linux, sans Docker. L'unité est [`docs/deploy/barking-node.service`](../../deploy/barking-node.service), et la configuration qu'elle utilise est [`docs/deploy/barking-node.toml`](../../deploy/barking-node.toml).
 
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Votre relais verra l'adresse IP des clients qui s'y connectent. Voir [Sécurité](../security/index.md).

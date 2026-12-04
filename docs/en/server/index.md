@@ -6,7 +6,7 @@ description: What a Barking relay node does, what it keeps on disk, what it neve
 A relay node is the `barking-node` program. It holds sealed packets for their mailboxes until the recipient fetches them or they expire, and it takes part in the hash table that lets clients find the nodes responsible for a mailbox. Anyone can run one. This section covers installing, configuring and operating a node, and the optional push relay (`barking-push`) that wakes iPhones.
 
 > [!WARNING]
-> Barking is a prototype. It has not been externally audited. A relay sees the IP addresses of the clients that connect to it, and a relay responsible for a conversation's mailbox can link the address that deposits a packet to the address that fetches it. Running a relay puts you in that position for the people who use it. See [Security](../security/index.md).
+> Barking is a prototype. It has not been externally audited. A relay sees the IP addresses of the clients that connect to it, and a relay responsible for a conversation's mailbox can link the address that deposits a packet to the address that fetches it. A client keeps asking for each daily mailbox for 10 days (8 days back, the current day and the next), so a relay can make these links over that whole window. Running a relay puts you in that position for the people who use it. See [Security](../security/index.md).
 
 <!-- figure: relay-in-the-network -->
 
@@ -27,7 +27,7 @@ Everything lives in the data directory, `/var/lib/barking-node` by default:
 | File | What it holds |
 |---|---|
 | `node.key` | The node's Ed25519 secret key, mode `0600`. The node identifier is derived from it. Losing it means a new identity. |
-| `node.db` | A SQLite database, mode `0600`: packets and acknowledgements, the signed records of other nodes (their public addresses), wake subscriptions (sealed tokens and the relay to call), and the encrypted backup slots that the iPhone app can keep on relays. |
+| `node.db` | A SQLite database, mode `0600`: packets and acknowledgements, the signed records of other nodes (their public addresses), wake subscriptions (sealed tokens and the relay to call), and the encrypted backup slots that the iPhone app can keep on relays. It also records times: when each packet arrived (`received_at`), when each subscription last sent a wake-up (`last_wake`), and when each peer was first and last seen. |
 
 Retention:
 

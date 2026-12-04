@@ -3,7 +3,7 @@ title: systemd
 description: Install the barking-node binary as a hardened systemd service, with its own user, data directory and configuration, and check the result.
 ---
 
-This page installs the static `barking-node` binary of a release as a systemd service on Linux, without Docker. The unit and the configuration it uses are in [`docs/deploy`](../../deploy/barking-node.service).
+This page installs the static `barking-node` binary of a release as a systemd service on Linux, without Docker. The unit is [`docs/deploy/barking-node.service`](../../deploy/barking-node.service), and the configuration it uses is [`docs/deploy/barking-node.toml`](../../deploy/barking-node.toml).
 
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited. Your relay will see the IP addresses of the clients that connect to it. See [Security](../security/index.md).

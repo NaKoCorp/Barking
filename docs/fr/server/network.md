@@ -6,7 +6,7 @@ description: Rejoindre la table de hachage de Barking avec une adresse publique,
 Un nœud doté d'une adresse publique rejoint la table de hachage que forment les relais. Les clients s'en servent pour trouver les nœuds responsables d'une boîte aux lettres, et ces nœuds se recopient les paquets. Cette page explique comment la rejoindre, ce que fait le nœud une fois dedans, et quoi ouvrir dans le pare-feu.
 
 > [!WARNING]
-> Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Un relais voit l'adresse IP des clients qui s'y connectent, et un relais responsable de la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. `barking-node` n'écrit aucune adresse IP dans ses journaux, mais personne ne peut vérifier ce que fait tourner le relais de quelqu'un d'autre. Voir [Sécurité](../security/index.md).
+> Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Un relais voit l'adresse IP des clients qui s'y connectent, et un relais responsable de la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Un client continue de demander chaque boîte quotidienne pendant 10 jours (les 8 jours précédents, le jour même et le lendemain) : un relais peut faire ces recoupements sur toute cette période. `barking-node` n'écrit aucune adresse IP dans ses journaux, mais personne ne peut vérifier ce que fait tourner le relais de quelqu'un d'autre. Voir [Sécurité](../security/index.md).
 
 ## Rejoindre la table de hachage
 

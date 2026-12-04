@@ -121,6 +121,8 @@ To check the installation: `systemd-analyze verify` prints nothing, `systemd-ana
 
 ## Top level
 
+Keys before any table.
+
 | Key | Default | What it sets |
 |---|---|---|
 | `listen` | `["[::]:4433"]` | UDP addresses for QUIC, as `ip:port` (no name resolution). `[::]` also accepts IPv4 on Linux when `net.ipv6.bindv6only=0`; otherwise list both families. Compose uses 4434. |

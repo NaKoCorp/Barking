@@ -34,7 +34,7 @@ To publish: the identifier above and the public address (host or IP) of the serv
 barking-node run [--config <CONFIG>]
 ```
 
-Fait tourner le nœud jusqu'à recevoir `SIGTERM` ou `SIGINT`. Lit la clé et ouvre la base dans `data_dir` ; recrée un `node.db` vide (mode `0600`) s'il manque, et migre une base d'une release plus ancienne. Écrit ses journaux sur la sortie d'erreur. Voir [Configuration](configuration.md) et [Exploiter](operate.md#journaux).
+Fait tourner le nœud jusqu'à recevoir `SIGTERM` ou `SIGINT`. Lit la clé et ouvre la base dans `data_dir` ; recrée un `node.db` vide (mode `0600`) s'il manque, et migre une base du schéma précédent. Écrit ses journaux sur la sortie d'erreur. Voir [Configuration](configuration.md) et [Exploiter](operate.md#journaux).
 
 | Option | Description |
 |---|---|

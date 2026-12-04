@@ -117,9 +117,9 @@ Pour vérifier l'installation : `systemd-analyze verify` n'affiche rien, `system
 
 ## Configuration
 
-`barking-push run --config <fichier>` lit un fichier TOML. Une clé inconnue arrête le relais au démarrage. Chaque fichier de clé doit être un fichier ordinaire en mode `0600` (aucun accès pour le groupe ni les autres), sinon le relais refuse de démarrer. Les deux titres suivants reprennent les noms de l'exemple de configuration ; le premier reste en anglais pour les tests de cohérence de la documentation.
+`barking-push run --config <fichier>` lit un fichier TOML. Une clé inconnue arrête le relais au démarrage. Chaque fichier de clé doit être un fichier ordinaire en mode `0600` (aucun accès pour le groupe ni les autres), sinon le relais refuse de démarrer.
 
-## Top level
+## Premier niveau
 
 Les clés placées avant toute table.
 

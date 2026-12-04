@@ -98,7 +98,7 @@ Period of the aggregated log line, in seconds. Default: `60`. See [Operate](oper
 
 ## [dht]
 
-The hash table between nodes (S/Kademlia). Without this table, or without `public_addr` in it, the table is disabled: the node stays a plain relay, answers `Unsupported` to table requests, and logs `[dht] without public_addr: table disabled, plain relay` at startup. Release builds of the client only use nodes that take part in the table. See [Network](network.md).
+The hash table between nodes (S/Kademlia). Without this table, or without `public_addr` in it, the table is disabled: the node stays a plain relay and answers `Unsupported` to table requests. When `[dht]` is present without `public_addr`, it also logs `[dht] without public_addr: table disabled, plain relay` at startup. Release builds of the client only use nodes that take part in the table. See [Network](network.md).
 
 ### `public_addr`
 
