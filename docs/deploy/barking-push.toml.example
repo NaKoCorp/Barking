@@ -19,6 +19,14 @@ seal_keys = [
   { id = 1, file = "/etc/barking-push/seal1.key" },
 ]
 
+# Simultaneous QUIC connections, in total (default 10000) and per IP address,
+# per /64 prefix for IPv6 (default 16).
+# max_connections = 10000
+# max_connections_per_ip = 16
+
+# Seconds between two counter reports in the log (default 60).
+# log_interval_secs = 60
+
 [apns]
 # The host root certificate store (ca-certificates) must be installed: APNs
 # TLS is verified against it and the relay refuses to start without roots.
@@ -33,11 +41,3 @@ key_file = "/etc/barking-push/apns.p8"
 # APNs endpoints (HTTPS only). Defaults shown; override for tests only.
 # production_url = "https://api.push.apple.com"
 # sandbox_url = "https://api.sandbox.push.apple.com"
-
-# Simultaneous QUIC connections, in total (default 10000) and per IP address,
-# per /64 prefix for IPv6 (default 16).
-# max_connections = 10000
-# max_connections_per_ip = 16
-
-# Seconds between two counter reports in the log (default 60).
-# log_interval_secs = 60

@@ -51,7 +51,8 @@ final class TourUITests: XCTestCase {
         let L = lang == "fr" ? Labels.fr : Labels.en
         let size = env["BARKING_TOUR_SIZE"].flatMap { $0.isEmpty ? nil : ["-UIPreferredContentSizeCategoryName", $0] } ?? []
         let app = XCUIApplication.fresh(language: lang, extra: [
-            "-BarkingUITestOpenCard", samCard, "-BarkingUITestFakeRoute", "-BarkingUITestNoAutoUnlock"] + size)
+            "-BarkingUITestOpenCard", samCard, "-BarkingUITestFakeRoute", "-BarkingUITestNoAutoUnlock"]
+            + size + Self.appearance(env))
         app.launch()
         let back = { app.navigationBars.buttons.firstMatch.tap() }
         // Cancels a confirmation dialog: its Cancel button, else a tap at
@@ -323,7 +324,8 @@ final class TourUITests: XCTestCase {
         let size = env["BARKING_TOUR_SIZE"].flatMap { $0.isEmpty ? nil : ["-UIPreferredContentSizeCategoryName", $0] } ?? []
         let body = fr ? Seeded.french
             : (notDelivered: Seeded.notDelivered, received: Seeded.received, onNetwork: Seeded.onNetwork, pending: Seeded.pending)
-        let app = XCUIApplication.seeded("deliveries", language: lang, extra: ["-BarkingUITestNoAutoUnlock"] + size)
+        let app = XCUIApplication.seeded("deliveries", language: lang,
+                                         extra: ["-BarkingUITestNoAutoUnlock"] + size + Self.appearance(env))
         app.launch()
         let close = { (marker: XCUIElement) in
             app.buttons[L.close].firstMatch.tap()
@@ -587,6 +589,13 @@ final class TourUITests: XCTestCase {
         shown.waitUntilStill()
         snap(app, "requests-add-\(notice)-\(scheme)", numbered: false)
         app.terminate()
+    }
+
+    /// TEST_RUNNER_BARKING_TOUR_APPEARANCE=light|dark forces the app's own
+    /// appearance in the numbered and delivery tours (documentation shots).
+    private static func appearance(_ env: [String: String]) -> [String] {
+        guard let scheme = env["BARKING_TOUR_APPEARANCE"], !scheme.isEmpty else { return [] }
+        return ["-barking.appearance", scheme]
     }
 
     private func snap(_ app: XCUIApplication, _ name: String, numbered: Bool = true) {

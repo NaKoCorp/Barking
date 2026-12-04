@@ -1,0 +1,59 @@
+---
+title: Réseau
+description: L'onglet Réseau de l'app iPhone, de l'état des relais et de Synchroniser aux paquets en attente, et comment ajouter, partager, retirer ou bloquer un relais.
+---
+
+L'onglet Réseau montre comment circulent vos messages : si un relais répond, ce qui attend de quitter cet iPhone, et quels relais l'app utilise. Les relais gardent vos messages scellés le temps que vos contacts viennent les chercher.
+
+> [!WARNING]
+> Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Les relais voient l'adresse IP des clients qui s'y connectent : un relais qui garde la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Un client continue de demander chaque boîte quotidienne pendant 10 jours. Voir [Limites](../start/limits.md#ce-que-voit-un-relais).
+
+![L'onglet Réseau : Internet injoignable, 4 paquets en attente, Synchroniser, et aucun relais avec + Ajouter un relais](../../assets/screens/fr/network-light.png)
+
+## État et synchronisation
+
+La carte **Internet** indique si un relais a répondu lors de la dernière synchronisation : **Joignable**, **Injoignable · rien n'est perdu**, **Pas encore synchronisé** ou **Vérification…**, avec l'heure de la dernière synchronisation.
+
+**Synchroniser** lance une synchronisation tout de suite : l'app dépose ce qui attend de partir, relève ce qui vous attend et envoie les accusés de réception. Elle se synchronise aussi d'elle-même tant qu'elle est ouverte. Les lignes sous le bouton résument ce que la synchronisation a fait.
+
+## En attente
+
+La ligne au-dessus de **Synchroniser** (**Rien en attente**, ou un nombre de paquets) ouvre **En attente** : tout ce qui se trouve encore sur cet iPhone.
+
+- **Vos messages** : chaque message, avec son destinataire, depuis combien de temps il attend et quand il expire. Faites-en glisser un, ou touchez **Sélectionner**, pour le supprimer, ou touchez **Tout annuler** pour tous. Supprimer un message ici l'annule : votre contact ne le recevra pas.
+- **Synchronisation** : les accusés de réception pour vos contacts, les copies et mises à jour pour vos autres appareils, votre carte pour vos contacts. Barking les envoie seul, et ils ne se suppriment pas d'ici.
+
+## Relais Internet
+
+La liste montre les relais utilisés. Touchez-en un pour voir qui l'héberge et comment il se comporte avec cet iPhone :
+
+- **Fiabilité** et **Latence**, mesurées par votre iPhone seul et envoyées à personne. Un relais qui échoue perd la confiance de votre iPhone, puis la regagne avec le temps. Vos messages sont toujours confiés à plusieurs relais à la fois.
+- **Origine** : l'hébergeur et le pays que déclare le relais, comparés à la propre liste d'adresses de l'app, sans rien demander à personne.
+- **Ce qu'il fait** : la place qui lui reste (**Remplissage**), combien de téléphones il peut encore réveiller (**Abonnements**), s'il joint son **Relais push**, et sa **Version**.
+- **Adresses** : ses adresses IPv4 et IPv6.
+
+Chaque lien **Qu'est-ce que ça veut dire ?** explique la valeur qui l'accompagne.
+
+### Ajouter un relais
+
+Touchez **+ Ajouter un relais**, puis indiquez l'**Identifiant** du relais (52 caractères) et son **Adresse** (`ip:port`), ou touchez **Scanner le code QR d'un relais** ou **Coller un lien de relais**. Touchez ensuite **Ajouter**. L'identifiant est ce qu'affiche `barking-node status` sur le relais (voir [Exploiter un relais](../server/operate.md)).
+
+Ouvrir un lien `barking://node#…` sur l'iPhone demande directement **Ajouter ce relais ?**.
+
+### Partager un relais
+
+Maintenez le doigt sur un relais de la liste pour **Partager ce relais**, qui partage son lien, ou **Afficher son code QR**. La page du relais propose aussi **Partager ce relais**. Un autre téléphone peut alors ajouter le même relais.
+
+### Retirer ou bloquer un relais
+
+En bas de la page d'un relais :
+
+- **Retirer** l'enlève de la liste. Un relais fourni avec l'app ne revient plus au lancement ; **Rétablir les nœuds par défaut** le fait revenir.
+- **Bloquer ce nœud** coupe aussitôt tout contact avec lui. Ce qu'il garde pour vous est récupéré via les autres copies, et les réveils posés chez lui s'arrêtent. Les relais bloqués sont listés sous **Nœuds bloqués**.
+
+Les deux actions demandent confirmation, et vous préviennent s'il resterait peu de relais utilisables. **Autres nœuds connus** liste les relais découverts sur le réseau que l'app n'utilise pas pour l'instant.
+
+## Pour la suite
+
+- [Faire tourner un relais](../server/index.md).
+- [Messages](messages.md#états-dacheminement) : ce que signifient les états d'acheminement.
