@@ -47,7 +47,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::contact::ContactCard;
 use crate::fragment::Reassembler;
 use crate::handshake::pqxdh::InitialMessage;
-use crate::handshake::{PrekeyBundle, PrekeySecrets};
+use crate::handshake::{PrekeyBundle, PrekeySecrets, VersionedBundle};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint, RecoveryPhrase,
     RescueKeys, RootIdentity, safety_number,
@@ -102,7 +102,18 @@ const META_DISPLAY_NAME: &str = "display_name";
 pub(super) const META_CARD_NODES: &str = "card_nodes";
 const META_PREKEYS: &str = "prekeys";
 const META_DEVICE_LIST: &str = "device_list";
+/// Key packets of my other devices as stored before versioned bundles
+/// (`Vec<PrekeyBundle>`): read only, for the sessions with a device that
+/// has not yet sent its versioned bundle. Never written any more.
 const META_LINKED_BUNDLES: &str = "linked_bundles";
+/// Versioned key packets of my other devices (`Vec<VersionedBundle>`):
+/// those my card carries.
+const META_LINKED_VBUNDLES: &str = "linked_vbundles";
+/// Generation and issue date `(gen, issued_at)` of this device's current
+/// key packet (`META_PREKEYS`), signed into its `VersionedBundle`. Absent
+/// on a database created before versioned bundles: `(0, 0)`. Read by the
+/// prekey ring (Task 7) when it takes over `META_PREKEYS`.
+pub(super) const META_PREKEYS_GEN: &str = "prekeys_gen";
 /// Last day (day number) on which this device polled its mailboxes.
 const META_LAST_POLLED: &str = "last_polled_day";
 /// Media settings register (`media.rs`): `(MediaSettings, at, author device)`.
@@ -387,9 +398,10 @@ pub struct Core {
     prekeys: PrekeySecrets,
     /// My signed device list (the most recent one I know).
     devices: DeviceList,
-    /// Key packets of my other devices (`link_device` on
-    /// the admin, link packet on a linked device).
-    linked_bundles: Vec<PrekeyBundle>,
+    /// Versioned key packets of my other devices (`link_device` on
+    /// the admin, link packet on a linked device). A device linked before
+    /// versioned bundles is absent until it sends one.
+    linked_bundles: Vec<VersionedBundle>,
     /// Awaiting link (`begin_link` without `finish_link`): `devices`
     /// is then a dummy list (see `link.rs`) and any operation that
     /// requires a linked device returns `CoreError::LinkPending`.
@@ -485,13 +497,14 @@ impl Core {
         // Version = timestamp (at least 1): a later recovery
         // replaces the contacts' known list, `link_device` stays monotonic.
         let devices = DeviceList::sign(&root, now.max(1), vec![cert])?;
-        let linked_bundles: Vec<PrekeyBundle> = Vec::new();
+        let linked_bundles: Vec<VersionedBundle> = Vec::new();
         store.transaction(|tx| {
             root_lock::store_seed(tx, &root.to_seed())?;
             let dev = Zeroizing::new(device.to_bytes().to_vec());
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &device_name)?;
             tx.put_meta(META_PREKEYS, &prekeys)?;
+            tx.put_meta(META_PREKEYS_GEN, &(0u64, now))?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
             if restoring {
                 tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
@@ -500,7 +513,7 @@ impl Core {
             // new or recovered identity has none (its restored contacts get
             // my certificate with their restore invitation), R53.
             tx.put_meta(rescue::META_RESCUE_ANNOUNCED, &true)?;
-            tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
+            tx.put_meta(META_LINKED_VBUNDLES, &linked_bundles)
         })?;
         Core::assemble(
             store,
@@ -519,7 +532,7 @@ impl Core {
         device: DeviceKeys,
         prekeys: PrekeySecrets,
         devices: DeviceList,
-        linked_bundles: Vec<PrekeyBundle>,
+        linked_bundles: Vec<VersionedBundle>,
         pending: bool,
     ) -> Result<Core> {
         let rescue = rescue_keys_of(root.as_ref())?;
@@ -596,7 +609,7 @@ impl Core {
                 .ok_or_else(|| CoreError::Store("device list missing".into()))?,
         };
         let linked_bundles = store
-            .get_meta::<Vec<PrekeyBundle>>(META_LINKED_BUNDLES)?
+            .get_meta::<Vec<VersionedBundle>>(META_LINKED_VBUNDLES)?
             .unwrap_or_default();
         Core::assemble(
             store,
@@ -615,7 +628,7 @@ impl Core {
     fn reload_own_devices(&mut self) -> Result<()> {
         if let Some(own) = OwnDevices::read(&self.store)? {
             self.devices = own.list;
-            self.linked_bundles = own.bundles;
+            self.linked_bundles = own.versioned;
         }
         Ok(())
     }
@@ -671,11 +684,16 @@ impl Core {
     /// linked devices and my node hints. Writes nothing.
     pub(super) fn sign_card(&self, display_name: &str) -> Result<ContactCard> {
         let root = self.admin_root()?;
-        let mut bundles = vec![self.prekeys.bundle(&self.device, false)];
+        let mut bundles = vec![self.own_bundle(&self.store)?];
         bundles.extend(
             self.linked_bundles
                 .iter()
-                .filter(|b| self.devices.certs.iter().any(|c| c.device == b.device))
+                .filter(|b| {
+                    self.devices
+                        .certs
+                        .iter()
+                        .any(|c| c.device == b.bundle.device)
+                })
                 .cloned(),
         );
         let nodes = self
@@ -683,6 +701,13 @@ impl Core {
             .get_meta::<Vec<Vec<u8>>>(META_CARD_NODES)?
             .unwrap_or_default();
         ContactCard::sign(root, display_name, self.devices.clone(), bundles, nodes)
+    }
+
+    /// This device's current key packet, versioned with the generation
+    /// and date recorded beside it (`META_PREKEYS_GEN`, `(0, 0)` when
+    /// absent) and signed by this device.
+    pub(super) fn own_bundle(&self, q: &impl Queries) -> Result<VersionedBundle> {
+        own_bundle(q, &self.device, &self.prekeys)
     }
 
     /// Sets the node hints carried by my contact card (opaque to the core:
@@ -720,10 +745,15 @@ impl Core {
 
     /// Changes my display name, carried by the cards the core signs
     /// itself (link packet, card update sent to
-    /// contacts). More than 64 bytes: `TooLarge`.
+    /// contacts). More than 64 bytes: `TooLarge`; a control, format or
+    /// default-ignorable character (`display_name_ok`): `Malformed("display
+    /// name")`.
     pub fn set_display_name(&mut self, name: &str) -> Result<()> {
         if name.len() > crate::identity::device::MAX_NAME_LEN {
             return Err(CoreError::TooLarge);
+        }
+        if !crate::contact::display_name_ok(name) {
+            return Err(CoreError::Malformed("display name"));
         }
         self.store.put_meta(META_DISPLAY_NAME, &name)
     }
@@ -1391,7 +1421,11 @@ fn log(
 /// pending.
 pub(super) struct OwnDevices {
     pub list: DeviceList,
+    /// Key packets to open a session with: the versioned ones, then, for a
+    /// device that has none yet, the one stored before versioned bundles.
     pub bundles: Vec<PrekeyBundle>,
+    /// Versioned key packets (`META_LINKED_VBUNDLES`): those my card carries.
+    pub versioned: Vec<VersionedBundle>,
 }
 
 impl OwnDevices {
@@ -1399,10 +1433,23 @@ impl OwnDevices {
         let Some(list) = q.get_meta::<DeviceList>(META_DEVICE_LIST)? else {
             return Ok(None);
         };
-        let bundles = q
+        let versioned = q
+            .get_meta::<Vec<VersionedBundle>>(META_LINKED_VBUNDLES)?
+            .unwrap_or_default();
+        let mut bundles: Vec<PrekeyBundle> = versioned.iter().map(|b| b.bundle.clone()).collect();
+        let legacy = q
             .get_meta::<Vec<PrekeyBundle>>(META_LINKED_BUNDLES)?
             .unwrap_or_default();
-        Ok(Some(OwnDevices { list, bundles }))
+        for b in legacy {
+            if !bundles.iter().any(|v| v.device == b.device) {
+                bundles.push(b);
+            }
+        }
+        Ok(Some(OwnDevices {
+            list,
+            bundles,
+            versioned,
+        }))
     }
 
     /// My other devices (all except `me`), with their key packet if known.
@@ -1419,8 +1466,29 @@ impl OwnDevices {
     }
 }
 
+/// The current key packet of `device` (secrets `prekeys`), versioned with
+/// the generation and date recorded beside it (`META_PREKEYS_GEN`, `(0, 0)`
+/// when absent) and signed by `device`.
+pub(super) fn own_bundle(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    prekeys: &PrekeySecrets,
+) -> Result<VersionedBundle> {
+    let (r#gen, issued_at) = q
+        .get_meta::<(u64, u64)>(META_PREKEYS_GEN)?
+        .unwrap_or((0, 0));
+    Ok(VersionedBundle::sign(
+        device,
+        prekeys.bundle(device, false),
+        r#gen,
+        issued_at,
+    ))
+}
+
+/// A card read from the database (`contacts`, `contact_requests`): v3, or
+/// v1/v2 written before versioned bundles (`decode_stored`).
 fn load_card(bytes: &[u8]) -> Result<ContactCard> {
-    ContactCard::decode(bytes).map_err(|_| CoreError::Store("unreadable stored card".into()))
+    ContactCard::decode_stored(bytes).map_err(|_| CoreError::Store("unreadable stored card".into()))
 }
 
 fn ser_state(state: &RatchetState) -> Result<Vec<u8>> {

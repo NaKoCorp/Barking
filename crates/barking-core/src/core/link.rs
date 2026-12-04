@@ -50,8 +50,8 @@ use super::contacts::{MAX_ALIAS_LEN, avatar_of_row, avatar_row, claimed_by_other
 use super::history::{self, HistoryArchive};
 use super::send::SealTime;
 use super::{
-    Core, META_DEVICE, META_DEVICE_LIST, META_DEVICE_NAME, META_DISPLAY_NAME, META_LINKED_BUNDLES,
-    META_PREKEYS, ensure_empty, log, sync,
+    Core, META_DEVICE, META_DEVICE_LIST, META_DEVICE_NAME, META_DISPLAY_NAME, META_LINKED_VBUNDLES,
+    META_PREKEYS, META_PREKEYS_GEN, ensure_empty, log, sync,
 };
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::crypto::aead::{xopen, xseal};
@@ -59,7 +59,7 @@ use crate::crypto::bytes64;
 use crate::crypto::kdf::{hmac_sha256, hmac_sha256_verify};
 use crate::crypto::labels;
 use crate::envelope::Body;
-use crate::handshake::{PrekeyBundle, PrekeySecrets};
+use crate::handshake::{PrekeySecrets, VersionedBundle};
 use crate::identity::device_list::MAX_DEVICES;
 use crate::identity::root::{Fingerprint, RootIdentity, RootPublic};
 use crate::identity::{
@@ -182,7 +182,9 @@ impl LinkOffer {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct LinkRequest {
     pub device: DevicePublic,
-    pub bundle: PrekeyBundle,
+    /// T's key packet, versioned and signed by T (generation 0, issued at
+    /// the request): the admin cannot sign it for T.
+    pub bundle: VersionedBundle,
     pub name: String,
     pub issued_at: u64,
     /// Proof of possession (`DeviceKeys::possession_proof`), bound to the
@@ -197,7 +199,7 @@ pub struct LinkRequest {
 #[derive(Serialize)]
 struct MacInput<'a> {
     device: &'a DevicePublic,
-    bundle: &'a PrekeyBundle,
+    bundle: &'a VersionedBundle,
     name: &'a str,
     issued_at: u64,
     #[serde(with = "bytes64")]
@@ -293,8 +295,8 @@ pub struct ContactSnapshot {
 struct LinkPlain {
     devices: DeviceList,
     card: ContactCard,
-    /// Key packets of my other devices (all except T).
-    own_bundles: Vec<PrekeyBundle>,
+    /// Versioned key packets of my other devices (all except T).
+    own_bundles: Vec<VersionedBundle>,
     contacts: Vec<ContactSnapshot>,
 }
 
@@ -440,7 +442,7 @@ pub(super) fn rebuild_card(
     q: &impl Queries,
     root: &RootIdentity,
     devices: &DeviceList,
-    bundles: Vec<PrekeyBundle>,
+    bundles: Vec<VersionedBundle>,
 ) -> Result<ContactCard> {
     let display_name = q.get_meta::<String>(META_DISPLAY_NAME)?.unwrap_or_default();
     let nodes = q
@@ -508,9 +510,11 @@ impl Core {
         // Proof of possession bound to the offer's root (error if the name
         // is too long), before any write.
         let device_sig = device.possession_proof(&offer.root, name, now)?;
+        // Generation 0 issued now: the value recorded beside the
+        // prekeys (`META_PREKEYS_GEN`) and signed into every card.
         let mut req = LinkRequest {
             device: device.public(),
-            bundle: prekeys.bundle(&device, false),
+            bundle: VersionedBundle::sign(&device, prekeys.bundle(&device, false), 0, now),
             name: name.to_owned(),
             issued_at: now,
             device_sig,
@@ -529,6 +533,7 @@ impl Core {
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &name)?;
             tx.put_meta(META_PREKEYS, &prekeys)?;
+            tx.put_meta(META_PREKEYS_GEN, &(0u64, now))?;
             tx.put_meta(META_PENDING_LINK, &pending)
         })?;
         let core = Core::assemble(
@@ -598,10 +603,10 @@ impl Core {
             return Err(CoreError::Malformed("device already linked"));
         }
         req.bundle.verify()?;
-        if req.bundle.device != device {
+        if req.bundle.bundle.device != device {
             return Err(CoreError::Malformed("key packet of another device"));
         }
-        if req.bundle.opk.is_some() {
+        if req.bundle.bundle.opk.is_some() {
             return Err(CoreError::Malformed("one-time key forbidden"));
         }
         if claimed_by_other(&self.store, None, &[device])? {
@@ -627,25 +632,25 @@ impl Core {
             return Err(CoreError::TooLarge);
         }
         let devices = DeviceList::sign(root, version, certs)?;
-        let mut linked: Vec<PrekeyBundle> = self
+        let mut linked: Vec<VersionedBundle> = self
             .linked_bundles
             .iter()
-            .filter(|b| b.device != device)
+            .filter(|b| b.bundle.device != device)
             .cloned()
             .collect();
         linked.push(req.bundle.clone());
 
         // Key packets of all my devices, then those T must keep.
-        let mut bundles = vec![self.prekeys.bundle(&self.device, false)];
+        let mut bundles = vec![self.own_bundle(&self.store)?];
         bundles.extend(
             linked
                 .iter()
-                .filter(|b| devices.certs.iter().any(|c| c.device == b.device))
+                .filter(|b| devices.certs.iter().any(|c| c.device == b.bundle.device))
                 .cloned(),
         );
-        let own_bundles: Vec<PrekeyBundle> = bundles
+        let own_bundles: Vec<VersionedBundle> = bundles
             .iter()
-            .filter(|b| b.device != device)
+            .filter(|b| b.bundle.device != device)
             .cloned()
             .collect();
         let card = rebuild_card(&self.store, root, &devices, bundles)?;
@@ -745,7 +750,7 @@ impl Core {
                 rng,
             )?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
-            tx.put_meta(META_LINKED_BUNDLES, &linked)?;
+            tx.put_meta(META_LINKED_VBUNDLES, &linked)?;
             tx.put_meta(META_OWN_CARD, &card)?;
             sync::purge_removed_own_sessions(tx, &devices)?;
             // The block registers, which the link bundle does not carry: queued
@@ -888,7 +893,7 @@ impl Core {
                 }
             }
             tx.put_meta(META_DEVICE_LIST, &plain.devices)?;
-            tx.put_meta(META_LINKED_BUNDLES, &plain.own_bundles)?;
+            tx.put_meta(META_LINKED_VBUNDLES, &plain.own_bundles)?;
             tx.put_meta(META_OWN_CARD, &plain.card)?;
             sync::purge_removed_own_sessions(tx, &plain.devices)?;
             // Link finished: the secret disappears from the database.
@@ -940,8 +945,9 @@ fn check_plain(plain: &LinkPlain, root: &RootPublic, me: &DevicePublic) -> Resul
         return Err(BAD_BUNDLE);
     }
     let mut seen = HashSet::new();
-    for b in &plain.own_bundles {
-        b.verify()?;
+    for vb in &plain.own_bundles {
+        vb.verify()?;
+        let b = &vb.bundle;
         if b.device == *me
             || b.opk.is_some()
             || !seen.insert(b.device.id())
@@ -1230,7 +1236,7 @@ mod tests {
         // for A's root, but C already claims this device.
         let mut req = LinkRequest {
             device: c.device.public(),
-            bundle: c.prekeys.bundle(&c.device, false),
+            bundle: VersionedBundle::sign(&c.device, c.prekeys.bundle(&c.device, false), 0, NOW),
             name: "t".into(),
             issued_at: NOW,
             device_sig: c.device.possession_proof(&offer.root, "t", NOW).unwrap(),
@@ -1326,7 +1332,7 @@ mod tests {
         bundle.sig = signer.sign(labels::PREKEYS, &bundle.signed_bytes());
         let mut req = LinkRequest {
             device,
-            bundle,
+            bundle: VersionedBundle::sign(signer, bundle, 0, NOW),
             name: "t".into(),
             issued_at: NOW,
             device_sig: signer.possession_proof(&offer.root, "t", NOW).unwrap(),

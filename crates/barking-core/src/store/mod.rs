@@ -1043,6 +1043,9 @@ impl Store {
         if stored.is_none_or(|v| v < 11) {
             schema::migrate_v10_to_v11(&self.conn).map_err(map_err)?;
         }
+        if stored.is_none_or(|v| v < 12) {
+            schema::migrate_v11_to_v12(&self.conn).map_err(map_err)?;
+        }
         Ok(())
     }
 
@@ -2489,7 +2492,7 @@ pub trait Queries {
             .map_err(map_err)?;
         let card_devices: Vec<DeviceId> = self
             .get_contact(fp)?
-            .and_then(|c| crate::contact::ContactCard::decode(&c.card).ok())
+            .and_then(|c| crate::contact::ContactCard::decode_stored(&c.card).ok())
             .map(|card| card.devices.certs.iter().map(|c| c.device.id()).collect())
             .unwrap_or_default();
         for device in card_devices {

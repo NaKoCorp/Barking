@@ -128,7 +128,7 @@ pub(super) fn seal_for(
                     _ => true,
                 })
                 .map(|c| {
-                    let bundle = card.bundles.iter().find(|b| b.device == c.device).cloned();
+                    let bundle = card.bundle_of(&c.device).map(|vb| vb.bundle.clone());
                     (c.device, bundle)
                 })
                 .collect();

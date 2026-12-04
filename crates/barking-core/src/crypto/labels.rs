@@ -57,6 +57,10 @@ pub const INITIAL_SEAL: &[u8] = b"barking/v0/initial-seal";
 /// Signature domain of the contact card by the root.
 pub const CONTACT_CARD: &[u8] = b"barking/v0/contact-card";
 
+/// Signature domain of a versioned key bundle by the device (spec §5.1):
+/// `gen (8 LE) || issued_at (8 LE) || PrekeyBundle::signed_bytes()`.
+pub const VERSIONED_BUNDLE: &[u8] = b"barking/v1/versioned-bundle";
+
 /// BLAKE3 context of the frame key: 8 bytes of the hash of the whole packet.
 pub use barking_packet::labels::FRAME_CONTEXT;
 

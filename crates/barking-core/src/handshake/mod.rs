@@ -3,6 +3,8 @@
 
 pub mod pqxdh;
 pub mod prekeys;
+pub mod versioned;
 
 pub use pqxdh::{InitialMessage, SessionSecrets, initiate, respond};
 pub use prekeys::{PQ_CT_LEN, PQ_EK_LEN, PrekeyBundle, PrekeySecrets};
+pub use versioned::VersionedBundle;

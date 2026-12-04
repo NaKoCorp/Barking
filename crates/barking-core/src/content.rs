@@ -1009,6 +1009,7 @@ mod tests {
         let cert = DeviceCertificate::issue(&root, &device, "phone", 1).unwrap();
         let list = DeviceList::sign(&root, 1, vec![cert]).unwrap();
         let bundle = crate::handshake::PrekeySecrets::generate(&mut rng, 0).bundle(&device, false);
+        let bundle = crate::handshake::VersionedBundle::sign(&device, bundle, 0, 1);
         ContactCard::sign(&root, "Alice", list, vec![bundle], Vec::new()).unwrap()
     }
 

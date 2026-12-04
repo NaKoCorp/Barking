@@ -1068,7 +1068,7 @@ fn revoked_device_refused_for_normal_and_initial() {
     let bob1_bundle = v2
         .bundles
         .iter()
-        .find(|b| b.device == bob1_cert.device)
+        .find(|b| b.bundle.device == bob1_cert.device)
         .unwrap()
         .clone();
     let v3 = DeviceList::sign(&root, v2.devices.version + 1, vec![bob1_cert]).unwrap();
@@ -1687,7 +1687,7 @@ fn retry_skips_a_device_removed_from_the_card() {
     let bob1_bundle = v2
         .bundles
         .iter()
-        .find(|b| b.device == bob1_cert.device)
+        .find(|b| b.bundle.device == bob1_cert.device)
         .unwrap()
         .clone();
     let v3 = DeviceList::sign(&root, v2.devices.version + 1, vec![bob1_cert]).unwrap();

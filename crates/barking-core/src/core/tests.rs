@@ -5,7 +5,7 @@ use super::*;
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UnknownPolicy};
 use crate::envelope::{Body, Envelope, SyncOp, Wire, parse_wire};
-use crate::handshake::PrekeyBundle;
+use crate::handshake::{PrekeyBundle, VersionedBundle};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, RootIdentity,
 };
@@ -427,7 +427,7 @@ fn mixed_card(
             b.device = device;
             b.sig = mkeys.sign(crate::crypto::labels::PREKEYS, &b.signed_bytes());
             b.verify().unwrap();
-            vec![b]
+            vec![VersionedBundle::sign(&mkeys, b, 0, NOW)]
         })
         .unwrap_or_default();
     let card = ContactCard::sign(&mroot, "Alice", list, bundles, Vec::new()).unwrap();
@@ -521,7 +521,7 @@ fn session_to_mixed_device_fails_at_its_real_owner() {
     let alice_card = alice.contact_card("Alice").unwrap();
     let card = mixed_card(
         &alice.device.public(),
-        Some(&alice_card.bundles[0]),
+        Some(&alice_card.bundles[0].bundle),
         &mut rng,
     );
     let mallory = carol
@@ -1279,21 +1279,21 @@ fn devices_packet(a: &mut Core, to: &Core, card: ContactCard, id: u8, rng: &mut 
 fn card_for(
     root: &RootIdentity,
     list: DeviceList,
-    all: &[PrekeyBundle],
+    all: &[VersionedBundle],
     skip: Option<&DevicePublic>,
 ) -> ContactCard {
     let bundles = all
         .iter()
-        .filter(|b| list.certs.iter().any(|c| c.device == b.device))
-        .filter(|b| Some(&b.device) != skip)
+        .filter(|b| list.certs.iter().any(|c| c.device == b.bundle.device))
+        .filter(|b| Some(&b.bundle.device) != skip)
         .cloned()
         .collect();
     ContactCard::sign(root, "", list, bundles, Vec::new()).unwrap()
 }
 
 /// Key packets of all of A's devices.
-fn all_bundles(a: &Core) -> Vec<PrekeyBundle> {
-    let mut all = vec![a.prekeys.bundle(&a.device, false)];
+fn all_bundles(a: &Core) -> Vec<VersionedBundle> {
+    let mut all = vec![a.own_bundle(&a.store).unwrap()];
     all.extend(a.linked_bundles.iter().cloned());
     all
 }
@@ -1354,7 +1354,7 @@ fn sync_devices_requires_newer_signed_list() {
     assert_eq!(stored(&t1), a.devices);
     // The key packets of my other devices come from the card, without mine.
     assert_eq!(t1.linked_bundles.len(), 2);
-    assert!(t1.linked_bundles.iter().all(|b| b.device != t1_dev));
+    assert!(t1.linked_bundles.iter().all(|b| b.bundle.device != t1_dev));
     let out = seal_body(
         &mut t1,
         &send::Target::OwnDevices,
@@ -1544,7 +1544,8 @@ fn max_card(n: usize, rng: &mut StdRng) -> ContactCard {
         let d = DeviceKeys::generate(rng);
         let name = format!("{i:0>64}");
         certs.push(DeviceCertificate::issue(&root, &d, &name, u64::MAX).unwrap());
-        bundles.push(crate::handshake::PrekeySecrets::generate(rng, 0).bundle(&d, false));
+        let b = crate::handshake::PrekeySecrets::generate(rng, 0).bundle(&d, false);
+        bundles.push(VersionedBundle::sign(&d, b, u64::MAX, u64::MAX));
     }
     let list = DeviceList::sign(&root, u64::MAX, certs).unwrap();
     let nodes =
@@ -1772,7 +1773,10 @@ fn trapped_card(b: &mut Core, trap: Trap, rng: &mut StdRng) -> (ContactCard, Dev
     let mut certs = b.devices.certs.clone();
     certs.push(cert);
     let list = DeviceList::sign(&bob_root, b.devices.version + 1, certs).unwrap();
-    let bundles = vec![b.prekeys.bundle(&b.device, false), bundle];
+    let bundles = vec![
+        b.own_bundle(&b.store).unwrap(),
+        VersionedBundle::sign(&keys, bundle, 0, NOW),
+    ];
     let card = ContactCard::sign(&bob_root, "Bob", list, bundles, Vec::new()).unwrap();
     b.root = Some(bob_root);
     (card, trap_id)
@@ -2003,7 +2007,7 @@ fn card_update_removing_sender_device() {
         root,
         "Alice",
         list,
-        vec![a.prekeys.bundle(&a.device, false)],
+        vec![a.own_bundle(&a.store).unwrap()],
         Vec::new(),
     )
     .unwrap();
@@ -2088,7 +2092,7 @@ fn card_update_same_version_divergent_list_refused() {
         .cloned()
         .collect();
     let list = DeviceList::sign(root, current.devices.version, certs).unwrap();
-    let bundles = vec![a.prekeys.bundle(&a.device, false)];
+    let bundles = vec![a.own_bundle(&a.store).unwrap()];
     let divergent = ContactCard::sign(root, "Alice", list, bundles, Vec::new()).unwrap();
     // Superseded but invalid card (altered signature): refused too.
     let mut forged = current.clone();
@@ -17120,4 +17124,95 @@ fn media_sent_counts_for_its_provider_and_unknown_source_counts_nothing() {
     let rows = p.a.media_usage(1).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].provider, rows[0].sent), (1, 1));
+}
+
+// --- Post-quantum task 6: versioned bundles of my own devices.
+
+#[test]
+fn new_device_signs_its_versioned_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = StdRng::seed_from_u64(78);
+    let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+    assert_eq!(
+        a.store.get_meta::<(u64, u64)>(META_PREKEYS_GEN).unwrap(),
+        Some((0, NOW))
+    );
+    let offer = a.link_offer(NOW, &mut rng).unwrap();
+    let at = NOW + 5;
+    let (mut t, req) =
+        Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", at, &mut rng).unwrap();
+    // Generation 0 issued at the request, signed by T, recorded beside its
+    // prekeys.
+    req.bundle.verify().unwrap();
+    assert_eq!((req.bundle.r#gen, req.bundle.issued_at), (0, at));
+    assert_eq!(req.bundle.bundle, t.prekeys.bundle(&t.device, false));
+    assert_eq!(
+        t.store.get_meta::<(u64, u64)>(META_PREKEYS_GEN).unwrap(),
+        Some((0, at))
+    );
+    let out = a.link_device(&req, false, at, &mut rng).unwrap();
+    // My card carries T's bundle as T signed it.
+    let card = a.contact_card("Alice").unwrap();
+    card.verify().unwrap();
+    assert_eq!(card.bundle_of(&t.device.public()), Some(&req.bundle));
+    assert_eq!(a.linked_bundles, vec![req.bundle.clone()]);
+    t.finish_link(&out.bundle, None, at).unwrap();
+    assert_eq!(t.linked_bundles, vec![a.own_bundle(&a.store).unwrap()]);
+    // Reopened, both read the same.
+    let t = Core::open(&dir.path().join("t"), &[2; 32], at).unwrap();
+    assert_eq!(t.linked_bundles, vec![a.own_bundle(&a.store).unwrap()]);
+}
+
+#[test]
+fn device_linked_before_versioning_left_out_of_card() {
+    let (_d, mut a, t, _rng) = linked();
+    // A's record of T as written before versioned bundles: a plain bundle.
+    let plain = t.prekeys.bundle(&t.device, false);
+    a.store.delete_meta(META_LINKED_VBUNDLES).unwrap();
+    a.store
+        .put_meta(META_LINKED_BUNDLES, &vec![plain.clone()])
+        .unwrap();
+    a.reload_own_devices().unwrap();
+    assert!(a.linked_bundles.is_empty());
+    // Left out of my card until it sends a versioned bundle of its own.
+    let card = a.contact_card("Alice").unwrap();
+    card.verify().unwrap();
+    assert_eq!(card.bundles, vec![a.own_bundle(&a.store).unwrap()]);
+    assert!(card.bundle_of(&t.device.public()).is_none());
+    // Still reachable from my other devices with its stored bundle.
+    let own = OwnDevices::read(&a.store).unwrap().unwrap();
+    assert_eq!(
+        own.others(&a.device.public()),
+        vec![(t.device.public(), Some(plain))]
+    );
+}
+
+#[test]
+fn converted_own_card_is_not_sent() {
+    let (_d, a, _t, _rng) = linked();
+    assert!(sync::own_card(&a.store).unwrap().is_some());
+    // A v1 card stored before versioned bundles: readable, but converted
+    // (unsigned bundles), so it counts as none.
+    let v1 = data_encoding::HEXLOWER
+        .decode(
+            include_str!("../../tests/data/legacy-1367dd8/card-v1.hex")
+                .trim()
+                .as_bytes(),
+        )
+        .unwrap();
+    assert!(ContactCard::decode_stored(&v1).is_ok());
+    a.store
+        .put_meta(link::META_OWN_CARD, &v1.as_slice())
+        .unwrap();
+    assert_eq!(sync::own_card(&a.store).unwrap(), None);
+}
+
+#[test]
+fn set_display_name_refuses_invisibles() {
+    let (_d, mut a) = party("a", 1);
+    let refused = Err(CoreError::Malformed("display name"));
+    assert_eq!(a.set_display_name("Mom\u{200B}"), refused);
+    assert_eq!(a.contact_card("a\nb").map(|_| ()), refused);
+    a.set_display_name("Zoé").unwrap();
+    assert_eq!(a.display_name().unwrap(), "Zoé");
 }

@@ -19,10 +19,10 @@ use rand_core::CryptoRng;
 use super::delivery;
 use super::link::{META_OWN_CARD, rebuild_card};
 use super::send::{SealTime, Target, seal_for};
-use super::{Core, META_DEVICE_LIST, META_LINKED_BUNDLES, OwnDevices, admin, log, sync};
+use super::{Core, META_DEVICE_LIST, META_LINKED_VBUNDLES, OwnDevices, admin, log, sync};
 use crate::contact::ContactCard;
 use crate::envelope::{self, Body};
-use crate::handshake::{PrekeyBundle, PrekeySecrets};
+use crate::handshake::{PrekeySecrets, VersionedBundle};
 use crate::identity::{DeviceId, DeviceKeys, DeviceList, RootIdentity};
 use crate::packet::{Packet, PacketId};
 use crate::store::{MessageId, Queries};
@@ -71,7 +71,7 @@ pub(super) struct Plan {
     /// Name of the removed device.
     name: String,
     devices: DeviceList,
-    linked: Vec<PrekeyBundle>,
+    linked: Vec<VersionedBundle>,
     card: ContactCard,
 }
 
@@ -82,7 +82,7 @@ pub(super) struct Removal {
     pub packets: Vec<Packet>,
     pub devices: DeviceList,
     /// Key packets of my other devices still listed.
-    pub linked: Vec<PrekeyBundle>,
+    pub linked: Vec<VersionedBundle>,
     /// Name of the removed device.
     pub name: String,
 }
@@ -95,7 +95,7 @@ pub(super) struct Removal {
 pub(super) fn plan(
     q: &impl Queries,
     me: &DeviceKeys,
-    my_bundle: PrekeyBundle,
+    my_bundle: VersionedBundle,
     root: &RootIdentity,
     target: DeviceId,
     now: u64,
@@ -122,10 +122,10 @@ pub(super) fn plan(
         .cloned()
         .collect();
     let devices = DeviceList::sign(root, version, certs)?;
-    let linked: Vec<PrekeyBundle> = own
-        .bundles
+    let linked: Vec<VersionedBundle> = own
+        .versioned
         .into_iter()
-        .filter(|b| devices.certs.iter().any(|c| c.device == b.device))
+        .filter(|b| devices.certs.iter().any(|c| c.device == b.bundle.device))
         .collect();
     let mut bundles = vec![my_bundle];
     bundles.extend(linked.iter().cloned());
@@ -178,7 +178,7 @@ pub(super) fn write(
         rng,
     )?;
     q.put_meta(META_DEVICE_LIST, &devices)?;
-    q.put_meta(META_LINKED_BUNDLES, &linked)?;
+    q.put_meta(META_LINKED_VBUNDLES, &linked)?;
     q.put_meta(META_OWN_CARD, &card)?;
     sync::purge_removed_own_sessions(q, &devices)?;
     log(
@@ -222,7 +222,8 @@ pub(super) fn on_remove_me(
         }
         return Ok(false);
     };
-    let plan = match plan(q, device, prekeys.bundle(device, false), root, sender, now) {
+    let my_bundle = super::own_bundle(q, device, prekeys)?;
+    let plan = match plan(q, device, my_bundle, root, sender, now) {
         Ok(plan) => plan,
         Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
         Err(_) => return Ok(false),
@@ -321,8 +322,8 @@ impl Core {
             ..
         } = self;
         let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
-        let my_bundle = prekeys.bundle(me, false);
         let removal = store.transaction(|tx| {
+            let my_bundle = super::own_bundle(tx, me, prekeys)?;
             let plan = plan(tx, me, my_bundle, root, device, now)?;
             write(tx, me, plan, now, rng)
         })?;

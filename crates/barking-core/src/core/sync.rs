@@ -21,11 +21,11 @@ use super::delivery;
 use super::link::META_OWN_CARD;
 use super::route::{self, RouteStep};
 use super::send::{SealTime, Target, seal_for};
-use super::{META_DEVICE_LIST, META_LINKED_BUNDLES, OwnDevices, contacts, load_card, log};
+use super::{META_DEVICE_LIST, META_LINKED_VBUNDLES, OwnDevices, contacts, load_card, log};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::content::{ExtContent, UNSEEN_CEILING_SECS};
 use crate::envelope::{self, Body, Envelope, SyncOp};
-use crate::handshake::PrekeyBundle;
+use crate::handshake::VersionedBundle;
 use crate::identity::{DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint};
 use crate::packet::Packet;
 use crate::store::{
@@ -166,15 +166,22 @@ pub(super) fn send_card_update(
 
 /// My stored card. The `own_card` entry of a home created by an earlier
 /// build holds the plain postcard of the old card: read the current form
-/// first, then `ContactCard::decode`; an unreadable entry counts as none
-/// (the callers must never fail because of it).
+/// first, then the bare card bytes, both with `ContactCard::decode_stored`.
+/// An unreadable entry counts as none (the callers must never fail because
+/// of it), and so does a card converted from v1/v2 (`decode_stored`, or
+/// the v12 migration): its bundles are unsigned, no contact would accept
+/// it, so the caller signs a fresh one or sends nothing.
 pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
+    #[derive(serde::Deserialize)]
+    struct Stored(#[serde(with = "crate::contact::stored_card")] ContactCard);
     let Some(raw) = q.get_meta_raw(META_OWN_CARD)? else {
         return Ok(None);
     };
-    Ok(postcard::from_bytes::<ContactCard>(&raw)
+    Ok(postcard::from_bytes::<Stored>(&raw)
+        .map(|s| s.0)
         .ok()
-        .or_else(|| ContactCard::decode(&raw).ok()))
+        .or_else(|| ContactCard::decode_stored(&raw).ok())
+        .filter(|card| !card.bundles.iter().any(VersionedBundle::is_legacy)))
 }
 
 /// Queues my current card (`CardUpdate`) for only the `devices`
@@ -605,14 +612,14 @@ pub(super) fn apply(
             if !devices_ok(q, &own.list, me, card)? {
                 return Ok(Err(R_DEVICES_REFUSED));
             }
-            let others: Vec<PrekeyBundle> = card
+            let others: Vec<VersionedBundle> = card
                 .bundles
                 .iter()
-                .filter(|b| b.device != *me)
+                .filter(|b| b.bundle.device != *me)
                 .cloned()
                 .collect();
             q.put_meta(META_DEVICE_LIST, &card.devices)?;
-            q.put_meta(META_LINKED_BUNDLES, &others)?;
+            q.put_meta(META_LINKED_VBUNDLES, &others)?;
             q.put_meta(META_OWN_CARD, card)?;
             purge_removed_own_sessions(q, &card.devices)?;
             Ok(Ok(Some(SyncKind::Devices)))
@@ -776,7 +783,7 @@ fn devices_ok(
     if !devices.supersedes(current)
         || card.verify().is_err()
         || !devices.certs.iter().any(|c| c.device == *me)
-        || !card.bundles.iter().any(|b| b.device == *me)
+        || card.bundle_of(me).is_none()
     {
         return Ok(false);
     }
