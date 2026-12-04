@@ -22,7 +22,7 @@ use super::send::{SealTime, Target, seal_for};
 use super::{Core, META_DEVICE_LIST, META_LINKED_BUNDLES, OwnDevices, admin, log, sync};
 use crate::contact::ContactCard;
 use crate::envelope::{self, Body};
-use crate::handshake::{PrekeySecrets, VersionedBundle};
+use crate::handshake::VersionedBundle;
 use crate::identity::{DeviceId, DeviceKeys, DeviceList, RootIdentity};
 use crate::packet::{Packet, PacketId};
 use crate::store::{MessageId, Queries};
@@ -200,21 +200,21 @@ pub(super) fn write(
 }
 
 /// `RemoveMe` from `sender`, one of my listed devices, received in the
-/// transaction `q`. On the administrator (`admin`: my root and key-packet
-/// secrets), removes it and logs `RemoveRequested`: `true`. Elsewhere, or
-/// when [`plan`] refuses the removal (a pending admin transfer), nothing:
+/// transaction `q`. On the administrator (`admin`: my root), removes it and
+/// logs `RemoveRequested`: `true`. Elsewhere, or when [`plan`] refuses the
+/// removal (a pending admin transfer), nothing:
 /// the caller acks it without effect, `false`. Storage errors and any
 /// failure of the write step propagate, aborting the receive transaction.
 pub(super) fn on_remove_me(
     q: &impl Queries,
     device: &DeviceKeys,
-    admin: Option<(&RootIdentity, &PrekeySecrets)>,
+    admin: Option<&RootIdentity>,
     sender: DeviceId,
     packet: Option<PacketId>,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<bool> {
-    let Some((root, prekeys)) = admin else {
+    let Some(root) = admin else {
         // The administrator with its root sealed and not unlocked yet
         // (security review M4): the request waits for `unlock_root`.
         if super::root_lock::holds_seed(q)? {
@@ -222,7 +222,7 @@ pub(super) fn on_remove_me(
         }
         return Ok(false);
     };
-    let my_bundle = super::own_bundle(q, device, prekeys)?;
+    let my_bundle = super::own_bundle(q, device)?;
     let plan = match plan(q, device, my_bundle, root, sender, now) {
         Ok(plan) => plan,
         Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
@@ -318,12 +318,11 @@ impl Core {
             store,
             device: me,
             root,
-            prekeys,
             ..
         } = self;
         let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         let removal = store.transaction(|tx| {
-            let my_bundle = super::own_bundle(tx, me, prekeys)?;
+            let my_bundle = super::own_bundle(tx, me)?;
             let plan = plan(tx, me, my_bundle, root, device, now)?;
             write(tx, me, plan, now, rng)
         })?;

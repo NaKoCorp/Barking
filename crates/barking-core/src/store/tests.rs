@@ -2244,3 +2244,58 @@ fn migrate_v10_to_v11_is_idempotent() {
     assert_eq!(media_blob(&store, 1), first);
     assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(11));
 }
+
+/// Another opening holds the write lock for `hold`, past `store`'s busy
+/// timeout (shortened to 1 ms).
+fn locked_for(
+    path: &std::path::Path,
+    store: &Store,
+    hold: std::time::Duration,
+) -> std::thread::JoinHandle<()> {
+    store
+        .conn
+        .busy_timeout(std::time::Duration::from_millis(1))
+        .unwrap();
+    let other = Store::open(path, &KEY).unwrap();
+    let (locked, wait) = std::sync::mpsc::channel();
+    let h = std::thread::spawn(move || {
+        let mut other = other;
+        other
+            .immediate_transaction(|tx| {
+                tx.put_meta("holder", &1u8)?;
+                locked.send(()).unwrap();
+                std::thread::sleep(hold);
+                Ok(())
+            })
+            .unwrap();
+    });
+    wait.recv().unwrap();
+    h
+}
+
+#[test]
+fn immediate_transaction_retries_on_busy() {
+    let (_d, path, mut store) = open_tmp();
+    let h = locked_for(&path, &store, std::time::Duration::from_millis(60));
+    // Begun while the other holds the lock: retried until it is released.
+    store
+        .immediate_transaction(|tx| tx.put_meta("writer", &2u8))
+        .unwrap();
+    h.join().unwrap();
+    assert_eq!(store.get_meta::<u8>("writer").unwrap(), Some(2));
+    assert_eq!(store.get_meta::<u8>("holder").unwrap(), Some(1));
+}
+
+#[test]
+fn immediate_transaction_gives_up_after_bounded_retries() {
+    let (_d, path, mut store) = open_tmp();
+    let h = locked_for(&path, &store, std::time::Duration::from_secs(3));
+    let mut ran = false;
+    let err = store.immediate_transaction(|_| {
+        ran = true;
+        Ok(())
+    });
+    assert!(matches!(err, Err(CoreError::Store(_))), "{err:?}");
+    assert!(!ran);
+    h.join().unwrap();
+}

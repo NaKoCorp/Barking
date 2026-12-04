@@ -40,8 +40,8 @@ use rusqlite::params;
 
 use super::log_limit::LogLimiter;
 use super::receive::{
-    R_BAD_CONTENT, R_HANDSHAKE, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNREADABLE, RxOut, quarantine,
-    trial_open,
+    PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNREADABLE, RxOut,
+    quarantine, trial_open,
 };
 use super::send::{SealTime, Target, seal_for};
 use super::{Core, ReceiveOutcome, contacts, delivery, load_card, log, requests, sync};
@@ -615,7 +615,7 @@ pub(super) fn rx_rescue(
     let env = match trial_open(
         q,
         &keys.device,
-        &keys.prekeys,
+        PrekeySource::Fixed(&keys.prekeys),
         packet,
         &init,
         &sender,
@@ -664,7 +664,7 @@ pub(super) fn rx_rescue(
         }
         RescueOutcome::Dropped(_) => ReceiveOutcome::Ignored,
     };
-    Ok((out, None))
+    Ok(out)
 }
 
 /// The text of the newest of `fresh` (messages of `fp` not received before

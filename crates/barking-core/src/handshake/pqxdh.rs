@@ -175,6 +175,9 @@ pub fn initiate(
 
 /// Responder side: reproduces the computation and consumes the one-time key used.
 ///
+/// `secrets` is the generation the Initial names: the caller picks it in its
+/// ring by `init.spk_id` and `init.pq_id` together (`PrekeyRing::find_mut`),
+/// and starts the responder ratchet from that generation's signed key.
 /// Unknown key identifier (signed, ML-KEM or one-time): `NoSession`.
 /// On failure, the one-time key is not consumed.
 pub fn respond(

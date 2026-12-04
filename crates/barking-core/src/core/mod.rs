@@ -47,7 +47,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::contact::ContactCard;
 use crate::fragment::Reassembler;
 use crate::handshake::pqxdh::InitialMessage;
-use crate::handshake::{PrekeyBundle, PrekeySecrets, VersionedBundle};
+use crate::handshake::ring::{self, PrekeyRing};
+use crate::handshake::{PrekeyBundle, VersionedBundle};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint, RecoveryPhrase,
     RescueKeys, RootIdentity, safety_number,
@@ -100,15 +101,9 @@ const META_DEVICE_NAME: &str = "device_name";
 const META_DISPLAY_NAME: &str = "display_name";
 /// Node hints carried by my contact card (`set_card_nodes`).
 pub(super) const META_CARD_NODES: &str = "card_nodes";
-const META_PREKEYS: &str = "prekeys";
 const META_DEVICE_LIST: &str = "device_list";
 /// Versioned key packets of my other devices (`Vec<VersionedBundle>`).
 const META_LINKED_BUNDLES: &str = "linked_bundles";
-/// Generation and issue date `(gen, issued_at)` of this device's current
-/// key packet (`META_PREKEYS`), signed into its `VersionedBundle`: written
-/// with the prekeys (`init`, `begin_link`), generation 0 issued then. Read
-/// by the prekey ring (Task 7) when it takes over `META_PREKEYS`.
-pub(super) const META_PREKEYS_GEN: &str = "prekeys_gen";
 /// Last day (day number) on which this device polled its mailboxes.
 const META_LAST_POLLED: &str = "last_polled_day";
 /// Media settings register (`media.rs`): `(MediaSettings, at, author device)`.
@@ -390,7 +385,6 @@ pub struct Core {
     /// (`assemble`, `reload_root`): absent with it.
     rescue: Option<RescueKeys>,
     device: DeviceKeys,
-    prekeys: PrekeySecrets,
     /// My signed device list (the most recent one I know).
     devices: DeviceList,
     /// Versioned key packets of my other devices (`link_device` on
@@ -485,8 +479,8 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<Core> {
         let device = DeviceKeys::generate(rng);
-        // No one-time key: cards are public and reused.
-        let prekeys = PrekeySecrets::generate(rng, 0);
+        // Generation 0 issued now (`ring::META_PREKEYS_V2`).
+        let key_ring = PrekeyRing::new(rng, now);
         let cert = DeviceCertificate::issue(&root, &device, device_name, now)?;
         // Version = timestamp (at least 1): a later recovery
         // replaces the contacts' known list, `link_device` stays monotonic.
@@ -497,8 +491,7 @@ impl Core {
             let dev = Zeroizing::new(device.to_bytes().to_vec());
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &device_name)?;
-            tx.put_meta(META_PREKEYS, &prekeys)?;
-            tx.put_meta(META_PREKEYS_GEN, &(0u64, now))?;
+            ring::create_ring(tx, &key_ring)?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
             if restoring {
                 tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
@@ -509,22 +502,13 @@ impl Core {
             tx.put_meta(rescue::META_RESCUE_ANNOUNCED, &true)?;
             tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
         })?;
-        Core::assemble(
-            store,
-            Some(root),
-            device,
-            prekeys,
-            devices,
-            linked_bundles,
-            false,
-        )
+        Core::assemble(store, Some(root), device, devices, linked_bundles, false)
     }
 
     fn assemble(
         store: Store,
         root: Option<RootIdentity>,
         device: DeviceKeys,
-        prekeys: PrekeySecrets,
         devices: DeviceList,
         linked_bundles: Vec<VersionedBundle>,
         pending: bool,
@@ -536,7 +520,6 @@ impl Core {
             root,
             rescue,
             device,
-            prekeys,
             devices,
             linked_bundles,
             pending,
@@ -591,9 +574,6 @@ impl Core {
         let device = DeviceKeys::from_bytes(&dev_bytes);
         // A sealed seed stays sealed until `unlock_root`.
         let root = root_lock::clear_seed(&store)?.map(|seed| RootIdentity::from_seed(&seed));
-        let prekeys = store
-            .get_meta::<PrekeySecrets>(META_PREKEYS)?
-            .ok_or_else(|| CoreError::Store("key packets missing".into()))?;
         // Device awaiting link: no signed list yet.
         let pending_root = link::pending_root(&store)?;
         let devices = match pending_root {
@@ -609,7 +589,6 @@ impl Core {
             store,
             root,
             device,
-            prekeys,
             devices,
             linked_bundles,
             pending_root.is_some(),
@@ -698,11 +677,10 @@ impl Core {
         ContactCard::sign(root, display_name, self.devices.clone(), bundles, nodes)
     }
 
-    /// This device's current key packet, versioned with the generation
-    /// and date recorded beside it (`META_PREKEYS_GEN`) and signed by this
-    /// device.
+    /// This device's current key packet: the current generation of the
+    /// ring as stored now, versioned and signed by this device.
     pub(super) fn own_bundle(&self, q: &impl Queries) -> Result<VersionedBundle> {
-        own_bundle(q, &self.device, &self.prekeys)
+        own_bundle(q, &self.device)
     }
 
     /// Sets the node hints carried by my contact card (opaque to the core:
@@ -1041,7 +1019,6 @@ impl Core {
             root,
             rescue,
             device,
-            prekeys,
             ..
         } = self;
         store.transaction(|tx| {
@@ -1050,9 +1027,8 @@ impl Core {
                 .get_meta::<Vec<DeviceId>>(remove::META_DEFERRED_REMOVALS)?
                 .unwrap_or_default();
             tx.delete_meta(remove::META_DEFERRED_REMOVALS)?;
-            let admin = root.as_ref().map(|r| (r, &*prekeys));
             for sender in waiting {
-                remove::on_remove_me(tx, device, admin, sender, None, now, rng)?;
+                remove::on_remove_me(tx, device, root.as_ref(), sender, None, now, rng)?;
             }
             Ok(())
         })?;
@@ -1448,23 +1424,11 @@ impl OwnDevices {
     }
 }
 
-/// The current key packet of `device` (secrets `prekeys`), versioned with
-/// the generation and date recorded beside it (`META_PREKEYS_GEN`) and
-/// signed by `device`.
-pub(super) fn own_bundle(
-    q: &impl Queries,
-    device: &DeviceKeys,
-    prekeys: &PrekeySecrets,
-) -> Result<VersionedBundle> {
-    let (r#gen, issued_at) = q
-        .get_meta::<(u64, u64)>(META_PREKEYS_GEN)?
-        .ok_or_else(|| CoreError::Store("key packet generation missing".into()))?;
-    Ok(VersionedBundle::sign(
-        device,
-        prekeys.bundle(device, false),
-        r#gen,
-        issued_at,
-    ))
+/// The current key packet of `device`: the current generation of the ring
+/// read in `q` (never a copy kept in memory), versioned and signed by
+/// `device`.
+pub(super) fn own_bundle(q: &impl Queries, device: &DeviceKeys) -> Result<VersionedBundle> {
+    Ok(ring::load_ring(q)?.current_bundle(device))
 }
 
 fn load_card(bytes: &[u8]) -> Result<ContactCard> {

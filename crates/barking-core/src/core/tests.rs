@@ -5,7 +5,7 @@ use super::*;
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UnknownPolicy};
 use crate::envelope::{Body, Envelope, SyncOp, Wire, parse_wire};
-use crate::handshake::{PrekeyBundle, VersionedBundle};
+use crate::handshake::{PrekeyBundle, PrekeySecrets, VersionedBundle};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, RootIdentity,
 };
@@ -13013,13 +13013,11 @@ fn open_packets_for(to: &Core, from: DeviceId, packets: &[Vec<u8>]) -> Vec<Vec<u
                 let Ok(init) = crate::envelope::open_initial(&to.device, &ek, &sealed_init) else {
                     continue;
                 };
-                let mut pk = to
-                    .store
-                    .get_meta::<PrekeySecrets>(META_PREKEYS)
-                    .unwrap()
-                    .unwrap();
-                let Ok(secrets) = crate::handshake::pqxdh::respond(&to.device, &mut pk, &init)
-                else {
+                let mut ring = crate::handshake::ring::load_ring(&to.store).unwrap();
+                let Some(pk) = ring.find_mut(init.spk_id, init.pq_id) else {
+                    continue;
+                };
+                let Ok(secrets) = crate::handshake::pqxdh::respond(&to.device, pk, &init) else {
                     continue;
                 };
                 let mut ratchet = RatchetState::init_responder(&secrets.sk, pk.spk());
@@ -17137,23 +17135,18 @@ fn new_device_signs_its_versioned_bundle() {
     let dir = tempfile::tempdir().unwrap();
     let mut rng = StdRng::seed_from_u64(78);
     let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
-    assert_eq!(
-        a.store.get_meta::<(u64, u64)>(META_PREKEYS_GEN).unwrap(),
-        Some((0, NOW))
-    );
+    let ring = crate::handshake::ring::load_ring(&a.store).unwrap();
+    assert_eq!((ring.current().r#gen, ring.current().issued_at), (0, NOW));
     let offer = a.link_offer(NOW, &mut rng).unwrap();
     let at = NOW + 5;
     let (mut t, req) =
         Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", at, &mut rng).unwrap();
-    // Generation 0 issued at the request, signed by T, recorded beside its
-    // prekeys.
+    // Generation 0 issued at the request, signed by T: its ring's current
+    // generation.
     req.bundle.verify().unwrap();
     assert_eq!((req.bundle.r#gen, req.bundle.issued_at), (0, at));
-    assert_eq!(req.bundle.bundle, t.prekeys.bundle(&t.device, false));
-    assert_eq!(
-        t.store.get_meta::<(u64, u64)>(META_PREKEYS_GEN).unwrap(),
-        Some((0, at))
-    );
+    let ring = crate::handshake::ring::load_ring(&t.store).unwrap();
+    assert_eq!(req.bundle, ring.current_bundle(&t.device));
     let out = a.link_device(&req, false, at, &mut rng).unwrap();
     // My card carries T's bundle as T signed it.
     let card = a.contact_card("Alice").unwrap();
@@ -17202,4 +17195,188 @@ fn set_display_name_refuses_invisibles() {
     assert_eq!(a.contact_card("a\nb").map(|_| ()), refused);
     a.set_display_name("Zoé").unwrap();
     assert_eq!(a.display_name().unwrap(), "Zoé");
+}
+
+// --- Post-quantum task 7: prekey generation ring, read in every transaction.
+
+mod prekey_ring {
+    use super::*;
+    use crate::handshake::ring::{KEEP_RETIRED_SECS, ROTATE_AFTER_SECS, load_ring, update_ring};
+
+    /// Rotates the stored ring of `store` once, dated `at` (due or not:
+    /// the current generation is dated far enough back).
+    fn rotate(store: &mut Store, at: u64, rng: &mut StdRng) {
+        let rotated = store
+            .immediate_transaction(|tx| {
+                update_ring(tx, |r| {
+                    let at = at.max(r.current().issued_at + ROTATE_AFTER_SECS);
+                    Ok(r.rotate_if_due(at, rng))
+                })
+            })
+            .unwrap();
+        assert!(rotated);
+    }
+
+    fn is_message(o: &ReceiveOutcome) -> bool {
+        matches!(o, ReceiveOutcome::Message { .. })
+    }
+
+    /// Alice, and Bob opened twice on the same database (`b`: the app,
+    /// `ext`: its notification extension), each knowing the other's card
+    /// as it is now.
+    fn alice_and_two_bobs() -> (TempDir, TempDir, Core, Core, Core, StdRng) {
+        let (da, a) = party("a", 1);
+        let (db, mut b) = party("b", 2);
+        let ext = Core::open(&db.path().join("db"), &[2; 32], NOW).unwrap();
+        let mut rng = StdRng::seed_from_u64(70);
+        b.add_contact(&a.contact_card("Alice").unwrap(), Some("a"), NOW, &mut rng)
+            .unwrap();
+        (da, db, a, b, ext, rng)
+    }
+
+    #[test]
+    fn new_identity_and_linked_device_publish_their_ring() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = StdRng::seed_from_u64(71);
+        let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+        let ring = load_ring(&a.store).unwrap();
+        assert_eq!((ring.current().r#gen, ring.current().issued_at), (0, NOW));
+        assert!(ring.retired().is_empty());
+        let card = a.contact_card("Alice").unwrap();
+        assert_eq!(
+            card.bundle_of(&a.device.public()),
+            Some(&ring.current_bundle(&a.device))
+        );
+        // No other copy of the secrets.
+        assert_eq!(a.store.get_meta_raw("prekeys").unwrap(), None);
+        assert_eq!(a.store.get_meta_raw("prekeys_gen").unwrap(), None);
+
+        let offer = a.link_offer(NOW, &mut rng).unwrap();
+        let at = NOW + 5;
+        let (t, req) =
+            Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", at, &mut rng).unwrap();
+        let ring = load_ring(&t.store).unwrap();
+        assert_eq!((ring.current().r#gen, ring.current().issued_at), (0, at));
+        assert_eq!(req.bundle, ring.current_bundle(&t.device));
+        a.link_device(&req, false, at, &mut rng).unwrap();
+        // After a rotation the card carries the new generation.
+        rotate(&mut a.store, NOW, &mut rng);
+        let card = a.contact_card("Alice").unwrap();
+        let mine = card.bundle_of(&a.device.public()).unwrap();
+        assert_eq!(mine.r#gen, 1);
+        assert_eq!(
+            mine,
+            &load_ring(&a.store).unwrap().current_bundle(&a.device)
+        );
+    }
+
+    #[test]
+    fn respond_with_retired_generation() {
+        let (_da, _db, mut a, mut b, _ext, mut rng) = alice_and_two_bobs();
+        // Alice holds Bob's generation 0; Bob rotates twice since.
+        a.add_contact(&b.contact_card("Bob").unwrap(), Some("b"), NOW, &mut rng)
+            .unwrap();
+        rotate(&mut b.store, NOW, &mut rng);
+        rotate(&mut b.store, NOW, &mut rng);
+        let p = a.send_text(&b.fingerprint(), "hi", NOW, &mut rng).unwrap();
+        let out = b.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap();
+        assert!(is_message(&out), "{out:?}");
+        // The session does not depend on the generation any more.
+        let ring = load_ring(&b.store).unwrap();
+        assert_eq!(ring.retired().len(), 2);
+        let q = b.send_text(&a.fingerprint(), "yo", NOW, &mut rng).unwrap();
+        assert!(is_message(
+            &a.receive(&q[0].encode(), "t", NOW, &mut rng).unwrap()
+        ));
+    }
+
+    /// Review Focus 1: the app rotates, the extension (opened before)
+    /// opens a first packet sealed to the new generation.
+    #[test]
+    fn extension_sees_generation_created_by_app() {
+        let (_da, _db, mut a, mut b, mut ext, mut rng) = alice_and_two_bobs();
+        rotate(&mut b.store, NOW, &mut rng);
+        let card = b.contact_card("Bob").unwrap();
+        assert_eq!(card.bundle_of(&b.device.public()).unwrap().r#gen, 1);
+        a.add_contact(&card, Some("b"), NOW, &mut rng).unwrap();
+        let p = a.send_text(&b.fingerprint(), "hi", NOW, &mut rng).unwrap();
+        let out = ext.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap();
+        assert!(is_message(&out), "{out:?}");
+        // The app reads the session the extension wrote.
+        let q = b.send_text(&a.fingerprint(), "yo", NOW, &mut rng).unwrap();
+        assert!(is_message(
+            &a.receive(&q[0].encode(), "t", NOW, &mut rng).unwrap()
+        ));
+    }
+
+    #[test]
+    fn concurrent_writer_not_lost() {
+        let (db, b) = party("b", 2);
+        drop(b);
+        let path = db.path().join("db");
+        let writers: Vec<_> = (0..2u64)
+            .map(|w| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut store = Store::open(&path, &[2; 32]).unwrap();
+                    let mut rng = StdRng::seed_from_u64(100 + w);
+                    for _ in 0..8 {
+                        store
+                            .immediate_transaction(|tx| {
+                                update_ring(tx, |r| {
+                                    let at = r.current().issued_at + ROTATE_AFTER_SECS;
+                                    // Leaves the other writer time to try.
+                                    std::thread::sleep(std::time::Duration::from_millis(3));
+                                    Ok(r.rotate_if_due(at, &mut rng))
+                                })
+                            })
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let store = Store::open(&path, &[2; 32]).unwrap();
+        // Sixteen rotations, none lost: one generation each.
+        assert_eq!(load_ring(&store).unwrap().current().r#gen, 16);
+    }
+
+    #[test]
+    fn destroyed_generation_gone_for_both_processes() {
+        let (_da, _db, mut a, mut b, mut ext, mut rng) = alice_and_two_bobs();
+        // Alice holds Bob's generation 0.
+        a.add_contact(&b.contact_card("Bob").unwrap(), Some("b"), NOW, &mut rng)
+            .unwrap();
+        let gen0 = {
+            let ring = load_ring(&ext.store).unwrap();
+            let s = &ring.current().secrets;
+            (s.spk_id(), s.pq_id())
+        };
+        rotate(&mut b.store, NOW, &mut rng);
+        let destroyed = b
+            .store
+            .immediate_transaction(|tx| {
+                update_ring(tx, |r| {
+                    Ok(r.expire(NOW + ROTATE_AFTER_SECS + KEEP_RETIRED_SECS))
+                })
+            })
+            .unwrap();
+        assert_eq!(destroyed, 1);
+        b.store.checkpoint_truncate().unwrap();
+        for c in [&b, &ext] {
+            assert!(load_ring(&c.store).unwrap().find(gen0.0, gen0.1).is_none());
+        }
+        let p = a.send_text(&b.fingerprint(), "hi", NOW, &mut rng).unwrap();
+        let bytes = p[0].encode();
+        assert_eq!(
+            reason(ext.receive(&bytes, "t", NOW, &mut rng).unwrap()),
+            R_HANDSHAKE
+        );
+        assert_eq!(
+            reason(b.receive(&bytes, "t", NOW, &mut rng).unwrap()),
+            R_HANDSHAKE
+        );
+    }
 }

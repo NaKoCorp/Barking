@@ -674,6 +674,21 @@ pub(crate) fn forget_reaction_tracking(
     Ok(())
 }
 
+/// Attempts at beginning an `IMMEDIATE` transaction on a busy database
+/// (`Store::immediate_transaction`), each after the busy timeout.
+const BEGIN_ATTEMPTS: u32 = 4;
+/// Pause before the second attempt, doubled before each next one.
+const BEGIN_FIRST_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The database is locked by another connection.
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(f.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
 pub(crate) fn map_err(e: rusqlite::Error) -> CoreError {
     if let rusqlite::Error::SqliteFailure(f, _) = &e
         && f.code == ErrorCode::NotADatabase
@@ -1055,9 +1070,31 @@ impl Store {
     }
 
     /// As `transaction`, holding the write lock from the start (`BEGIN
-    /// IMMEDIATE`): what `f` reads cannot change before it writes.
+    /// IMMEDIATE`): what `f` reads cannot change before it writes. Another
+    /// opening of the database (the app beside its extension) may hold the
+    /// lock past the busy timeout: the `BEGIN` is then tried again, at most
+    /// `BEGIN_ATTEMPTS` times with a doubling pause, before `f` runs.
     pub fn immediate_transaction<R>(&mut self, f: impl FnOnce(&Tx) -> Result<R>) -> Result<R> {
         self.transaction_with(rusqlite::TransactionBehavior::Immediate, f)
+    }
+
+    /// Begins a transaction; an `IMMEDIATE` one finding the database busy
+    /// is begun again (`immediate_transaction`).
+    fn begin(&self, behavior: rusqlite::TransactionBehavior) -> Result<rusqlite::Transaction<'_>> {
+        let retry = matches!(behavior, rusqlite::TransactionBehavior::Immediate);
+        let mut pause = BEGIN_FIRST_PAUSE;
+        let mut attempt = 1;
+        loop {
+            match rusqlite::Transaction::new_unchecked(&self.conn, behavior) {
+                Ok(txn) => return Ok(txn),
+                Err(e) if retry && attempt < BEGIN_ATTEMPTS && is_busy(&e) => {
+                    std::thread::sleep(pause);
+                    pause *= 2;
+                    attempt += 1;
+                }
+                Err(e) => return Err(map_err(e)),
+            }
+        }
     }
 
     fn transaction_with<R>(
@@ -1065,10 +1102,7 @@ impl Store {
         behavior: rusqlite::TransactionBehavior,
         f: impl FnOnce(&Tx) -> Result<R>,
     ) -> Result<R> {
-        let txn = self
-            .conn
-            .transaction_with_behavior(behavior)
-            .map_err(map_err)?;
+        let txn = self.begin(behavior)?;
         let tx = Tx {
             conn: &txn,
             noted: RefCell::new(Vec::new()),

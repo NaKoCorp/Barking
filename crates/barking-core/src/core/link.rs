@@ -51,7 +51,7 @@ use super::history::{self, HistoryArchive};
 use super::send::SealTime;
 use super::{
     Core, META_DEVICE, META_DEVICE_LIST, META_DEVICE_NAME, META_DISPLAY_NAME, META_LINKED_BUNDLES,
-    META_PREKEYS, META_PREKEYS_GEN, ensure_empty, log, sync,
+    ensure_empty, log, sync,
 };
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::crypto::aead::{xopen, xseal};
@@ -59,7 +59,8 @@ use crate::crypto::bytes64;
 use crate::crypto::kdf::{hmac_sha256, hmac_sha256_verify};
 use crate::crypto::labels;
 use crate::envelope::Body;
-use crate::handshake::{PrekeySecrets, VersionedBundle};
+use crate::handshake::VersionedBundle;
+use crate::handshake::ring::{self, PrekeyRing};
 use crate::identity::device_list::MAX_DEVICES;
 use crate::identity::root::{Fingerprint, RootIdentity, RootPublic};
 use crate::identity::{
@@ -509,15 +510,15 @@ impl Core {
             return Err(CoreError::Link("offer expired"));
         }
         let device = DeviceKeys::generate(rng);
-        let prekeys = PrekeySecrets::generate(rng, 0);
+        // Generation 0 issued now: the ring's current generation, as every
+        // card signed later carries it.
+        let key_ring = PrekeyRing::new(rng, now);
         // Proof of possession bound to the offer's root (error if the name
         // is too long), before any write.
         let device_sig = device.possession_proof(&offer.root, name, now)?;
-        // Generation 0 issued now: the value recorded beside the
-        // prekeys (`META_PREKEYS_GEN`) and signed into every card.
         let mut req = LinkRequest {
             device: device.public(),
-            bundle: VersionedBundle::sign(&device, prekeys.bundle(&device, false), 0, now),
+            bundle: key_ring.current_bundle(&device),
             name: name.to_owned(),
             issued_at: now,
             device_sig,
@@ -535,15 +536,13 @@ impl Core {
             let dev = Zeroizing::new(device.to_bytes().to_vec());
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &name)?;
-            tx.put_meta(META_PREKEYS, &prekeys)?;
-            tx.put_meta(META_PREKEYS_GEN, &(0u64, now))?;
+            ring::create_ring(tx, &key_ring)?;
             tx.put_meta(META_PENDING_LINK, &pending)
         })?;
         let core = Core::assemble(
             store,
             None,
             device,
-            prekeys,
             pending_devices(offer.root),
             Vec::new(),
             true,
@@ -1239,7 +1238,7 @@ mod tests {
         // for A's root, but C already claims this device.
         let mut req = LinkRequest {
             device: c.device.public(),
-            bundle: VersionedBundle::sign(&c.device, c.prekeys.bundle(&c.device, false), 0, NOW),
+            bundle: c.own_bundle(&c.store).unwrap(),
             name: "t".into(),
             issued_at: NOW,
             device_sig: c.device.possession_proof(&offer.root, "t", NOW).unwrap(),
@@ -1329,7 +1328,7 @@ mod tests {
         signer: &DeviceKeys,
         rng: &mut StdRng,
     ) -> LinkRequest {
-        let pre = PrekeySecrets::generate(rng, 0);
+        let pre = crate::handshake::PrekeySecrets::generate(rng, 0);
         let mut bundle = pre.bundle(signer, false);
         bundle.device = device;
         bundle.sig = signer.sign(labels::PREKEYS, &bundle.signed_bytes());

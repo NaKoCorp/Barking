@@ -14,8 +14,8 @@ use rusqlite::{OptionalExtension, params};
 
 use super::log_limit::{LogLimiter, log_limited};
 use super::receive::{
-    R_BAD_CONTENT, R_PENDING_REQUEST, R_REQUEST_FORGED, R_UNKNOWN_SENDER, R_UNREADABLE,
-    REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine, rx_packet, trial_open,
+    PrekeySource, R_BAD_CONTENT, R_PENDING_REQUEST, R_REQUEST_FORGED, R_UNKNOWN_SENDER,
+    R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine, rx_packet, trial_open,
 };
 use super::send::{SealTime, Target, seal_for};
 use super::{
@@ -25,7 +25,6 @@ use super::{
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MAX_REPLAYED, RescuedMessage};
 use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
-use crate::handshake::PrekeySecrets;
 use crate::handshake::pqxdh::InitialMessage;
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint, safety_number};
 use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId};
@@ -1045,7 +1044,6 @@ const R_REQUESTS_FULL: &str = "too many pending contact requests";
 /// A first packet from a device no contact lists, being handled.
 struct First<'a> {
     device: &'a DeviceKeys,
-    prekeys: &'a PrekeySecrets,
     packet: &'a Packet,
     init: &'a InitialMessage,
     /// The session its Initial opens.
@@ -1102,7 +1100,7 @@ impl First<'_> {
         let opened = trial_open(
             q,
             self.device,
-            self.prekeys,
+            PrekeySource::Ring,
             &packet,
             &init,
             peer,
@@ -1135,7 +1133,6 @@ pub(super) fn on_unknown_initial(
     q: &impl Queries,
     limiter: &mut LogLimiter,
     device: &DeviceKeys,
-    prekeys: &PrekeySecrets,
     packet: &Packet,
     init: &InitialMessage,
     msg: &RatchetMessage,
@@ -1144,7 +1141,6 @@ pub(super) fn on_unknown_initial(
 ) -> Result<RxOut> {
     let first = First {
         device,
-        prekeys,
         packet,
         init,
         session: session_id(&init.ek),
@@ -1170,7 +1166,7 @@ pub(super) fn on_unknown_initial(
     if held.as_ref().is_some_and(|p| p.message_id.is_some()) {
         return duplicate(q, limiter, packet, now);
     }
-    let env = match trial_open(q, device, prekeys, packet, init, &peer, msg, now)? {
+    let env = match trial_open(q, device, PrekeySource::Ring, packet, init, &peer, msg, now)? {
         Ok(env) => env,
         Err(reason) => return quarantine(q, limiter, packet, now, reason),
     };
@@ -1209,7 +1205,7 @@ fn duplicate(
             packet_id: packet.id,
         },
     )?;
-    Ok((ReceiveOutcome::Duplicate, None))
+    Ok(ReceiveOutcome::Duplicate)
 }
 
 /// Steps 3 and 4 of `on_unknown_initial`: a first packet that is not an
@@ -1231,7 +1227,7 @@ fn hold_message(
     };
     if q.block_state(fp)?.drops(env.sent_at) {
         q.mark_seen(first.packet.id, first.now)?;
-        return Ok((ReceiveOutcome::Ignored, None));
+        return Ok(ReceiveOutcome::Ignored);
     }
     if count_pending_for_fp(q, fp)? < MAX_PACKETS_PER_REQUEST {
         insert_pending_initial(q, &first.held(Some(fp), Some(message_id), false))?;
@@ -1314,7 +1310,7 @@ fn on_invitation(
         drop_queued_of_card(q, card, now)?;
     }
     if block.drops(env.sent_at) || get_refusal(q, fp)?.is_some_and(|at| env.sent_at <= at) {
-        return Ok((ReceiveOutcome::Ignored, None));
+        return Ok(ReceiveOutcome::Ignored);
     }
     let existing = get_request(q, fp)?;
     if existing.is_none() && count_requests(q)? >= MAX_PENDING_REQUESTS {
@@ -1328,7 +1324,7 @@ fn on_invitation(
                 reason: R_REQUESTS_FULL.to_owned(),
             },
         )?;
-        return Ok((ReceiveOutcome::Ignored, None));
+        return Ok(ReceiveOutcome::Ignored);
     }
     let message_id = MessageId(env.message_id);
     let new_invite = !list_pending_by_fp(q, fp)?
@@ -1375,14 +1371,11 @@ fn on_invitation(
             &TransparencyEvent::ContactRequestReceived { contact: fp },
         )?;
     }
-    Ok((
-        ReceiveOutcome::ContactRequest {
-            contact: fp,
-            resent,
-            notify,
-        },
-        None,
-    ))
+    Ok(ReceiveOutcome::ContactRequest {
+        contact: fp,
+        resent,
+        notify,
+    })
 }
 
 /// An invite from a device of a known contact that its card, as I know it,
@@ -1430,7 +1423,7 @@ fn on_contact_device(
     )?;
     sync::send_own_card(q, device, fp, &added, now, rng)?;
     if q.block_state(fp)?.drops(env.sent_at) {
-        return Ok((ReceiveOutcome::Ignored, None));
+        return Ok(ReceiveOutcome::Ignored);
     }
     hold_invitation(q, first, fp, peer, MessageId(env.message_id))?;
     quarantine(q, limiter, packet, now, R_PENDING_REQUEST)
@@ -1561,7 +1554,6 @@ pub(super) fn replay_held(
     let Core {
         store,
         device,
-        prekeys,
         root,
         log_limiter,
         ..
@@ -1570,16 +1562,15 @@ pub(super) fn replay_held(
         check: held.received_at,
         write: now,
     };
-    let (outcome, new_prekeys) = store.transaction(|tx| -> Result<RxOut> {
+    let outcome = store.immediate_transaction(|tx| -> Result<RxOut> {
         delete_pending(tx, held.packet_id)?;
         let Ok(packet) = Packet::decode(&held.bytes) else {
             let reason = R_UNREADABLE.to_owned();
-            return Ok((ReceiveOutcome::Quarantined { reason }, None));
+            return Ok(ReceiveOutcome::Quarantined { reason });
         };
         let rx = Rx {
             limiter: log_limiter,
             device,
-            prekeys,
             root: root.as_ref(),
             my_fp: &my_fp,
             // A held packet is never a rescue copy (those are not held).
@@ -1597,9 +1588,6 @@ pub(super) fn replay_held(
             rng,
         )
     })?;
-    if let Some(p) = new_prekeys {
-        *prekeys = p;
-    }
     // Only the first packets of contacts are held: never my own devices'
     // syncs, so a replay never moves the root, and the root and rescue keys
     // kept in memory need no reload here (Minor 1).

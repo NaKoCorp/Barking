@@ -8,15 +8,16 @@ use super::delivery;
 use super::log_limit::{LogLimiter, log_limited};
 use super::route::{self, RouteStep};
 use super::{
-    Core, MAX_AGE_SECS, MAX_FUTURE_SECS, META_PREKEYS, OwnDevices, ReceiveOutcome,
-    SEEN_RETENTION_SECS, admin, contacts, de_state, ephemeral, load_card, log, reactions, remove,
-    removed, requests, rescue, ser_state, session_ad, session_id, sync,
+    Core, MAX_AGE_SECS, MAX_FUTURE_SECS, OwnDevices, ReceiveOutcome, SEEN_RETENTION_SECS, admin,
+    contacts, de_state, ephemeral, load_card, log, reactions, remove, removed, requests, rescue,
+    ser_state, session_ad, session_id, sync,
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
 use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
 use crate::handshake::PrekeySecrets;
 use crate::handshake::pqxdh::{self, InitialMessage};
+use crate::handshake::ring::{load_ring, update_ring};
 use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
@@ -72,10 +73,28 @@ impl RxClock {
 /// Maximum number of sessions kept per remote device.
 const MAX_SESSIONS_PER_DEVICE: usize = 2;
 
-/// Output of a receive transaction: the result, and the new
-/// key-packet secrets if a session was opened (applied in
-/// memory only after the commit).
-pub(super) type RxOut = (ReceiveOutcome, Option<PrekeySecrets>);
+/// Output of a receive transaction. Nothing of the key packets is kept in
+/// memory: a session opened by the packet consumed them in the database
+/// (`commit_session`).
+pub(super) type RxOut = ReceiveOutcome;
+
+/// Where a responder session takes its key packet secrets from.
+#[derive(Clone, Copy)]
+pub(super) enum PrekeySource<'a> {
+    /// The generation of my ring, read in the transaction, that the Initial
+    /// names (`spk_id` and `pq_id` of one generation).
+    Ring,
+    /// Fixed secrets (my rescue keys), never consumed.
+    Fixed(&'a PrekeySecrets),
+}
+
+/// Key packet that a new responder session used: its generation's ids, and
+/// the one-time key to consume when the session is stored.
+struct UsedPrekeys {
+    spk_id: u32,
+    pq_id: u32,
+    opk_id: Option<u32>,
+}
 
 /// Session that authenticated the message.
 struct Opened {
@@ -83,7 +102,7 @@ struct Opened {
     ratchet: RatchetState,
     pt: Zeroizing<Vec<u8>>,
     /// Session opened by this packet, not yet stored.
-    new_session: Option<PrekeySecrets>,
+    new_session: Option<UsedPrekeys>,
     first_contact: bool,
 }
 
@@ -249,7 +268,6 @@ impl Core {
         let Core {
             store,
             device,
-            prekeys,
             root,
             rescue,
             log_limiter,
@@ -262,7 +280,9 @@ impl Core {
             .iter()
             .any(|d| intro_mailbox(&me, *d) == packet.mailbox);
 
-        let (outcome, new_prekeys) = store.transaction(|tx| -> Result<RxOut> {
+        // The write lock from the start: the ring read here (a first packet)
+        // cannot change before this transaction ends.
+        store.immediate_transaction(|tx| -> Result<RxOut> {
             let matching: Vec<SessionRow> = tx
                 .all_sessions()?
                 .into_iter()
@@ -283,12 +303,11 @@ impl Core {
                 })
             };
             if !to_intro && matching.is_empty() && rescue.is_none() {
-                return Ok((ReceiveOutcome::NotForUs, None));
+                return Ok(ReceiveOutcome::NotForUs);
             }
             let rx = Rx {
                 limiter: log_limiter,
                 device,
-                prekeys,
                 root: root.as_ref(),
                 my_fp: &my_fp,
                 rescue,
@@ -304,11 +323,7 @@ impl Core {
                 RxClock::live(now),
                 rng,
             )
-        })?;
-        if let Some(p) = new_prekeys {
-            *prekeys = p;
-        }
-        Ok(outcome)
+        })
     }
 }
 
@@ -316,7 +331,6 @@ impl Core {
 pub(super) struct Rx<'a> {
     pub limiter: &'a mut LogLimiter,
     pub device: &'a DeviceKeys,
-    pub prekeys: &'a PrekeySecrets,
     pub root: Option<&'a RootIdentity>,
     pub my_fp: &'a Fingerprint,
     /// My rescue keys, when the packet is in my rescue device's
@@ -364,7 +378,6 @@ pub(super) fn rx_packet(
     let Rx {
         limiter,
         device,
-        prekeys,
         root,
         my_fp,
         rescue,
@@ -385,7 +398,7 @@ pub(super) fn rx_packet(
                 packet_id: packet.id,
             },
         )?;
-        return Ok((repeat_outcome(tx, packet.id)?, None));
+        return repeat_outcome(tx, packet.id);
     }
     if let Some(keys) = rescue {
         return rescue::rx_rescue(tx, limiter, device, keys, packet, now, rng);
@@ -400,12 +413,12 @@ pub(super) fn rx_packet(
             Err(_) => Err(R_UNDECRYPTABLE),
             Ok(init) => match find_sender(tx, &init.ik, &public)? {
                 Ok((contact_fp, peer)) => {
-                    open_initial(tx, device, prekeys, &init, contact_fp, &peer, &msg, clock)?
+                    open_initial(tx, device, &init, contact_fp, &peer, &msg, clock)?
                 }
                 // A device no contact lists: maybe a contact request.
                 Err(R_UNKNOWN_SENDER) if !replay => {
                     return requests::on_unknown_initial(
-                        tx, limiter, device, prekeys, packet, &init, &msg, now, rng,
+                        tx, limiter, device, packet, &init, &msg, now, rng,
                     );
                 }
                 Err(reason) => Err(reason),
@@ -423,22 +436,13 @@ pub(super) fn rx_packet(
         Ok(o) => {
             let from = o.row.contact_fp;
             let out = accept(
-                tx,
-                limiter,
-                packet,
-                o,
-                device,
-                root.map(|r| (r, prekeys)),
-                my_fp,
-                transport,
-                clock,
-                rng,
+                tx, limiter, packet, o, device, root, my_fp, transport, clock, rng,
             )?;
             // The first authenticated packet of a contact (spec §7.2): it
             // gets my rescue certificate, once. Not for my own devices, nor
             // for a packet that was refused or already seen.
             let accepted = !matches!(
-                out.0,
+                out,
                 ReceiveOutcome::Quarantined { .. }
                     | ReceiveOutcome::Duplicate
                     | ReceiveOutcome::DuplicateMessage
@@ -481,8 +485,8 @@ fn accepted_days(now: u64) -> Vec<u32> {
     (first..=last).collect()
 }
 
-/// Copy of the key-packet secrets (round trip through the stored form):
-/// `respond` modifies it, and the original changes only after the commit.
+/// Copy of fixed key-packet secrets (round trip through the stored form):
+/// `respond` modifies it, and the original never changes.
 fn copy_prekeys(p: &PrekeySecrets) -> Result<PrekeySecrets> {
     let bytes = Zeroizing::new(
         postcard::to_allocvec(p).map_err(|_| CoreError::Store("serialization".into()))?,
@@ -534,7 +538,6 @@ fn find_sender(
 fn open_initial(
     q: &impl Queries,
     device: &DeviceKeys,
-    prekeys: &PrekeySecrets,
     init: &InitialMessage,
     contact_fp: Fingerprint,
     peer: &DevicePublic,
@@ -572,19 +575,29 @@ fn open_initial(
             Err(_) => Err(R_UNDECRYPTABLE),
         });
     }
-    open_new_session(device, prekeys, init, contact_fp, peer_id, sid, msg, clock)
+    open_new_session(
+        q,
+        device,
+        PrekeySource::Ring,
+        init,
+        contact_fp,
+        peer_id,
+        sid,
+        msg,
+        clock,
+    )
 }
 
 /// Trial opening of a first packet from `peer`, a device no contact lists
-/// (as its Initial names it): a responder session on a copy of the
-/// key-packet secrets, then the envelope and its checks (`check_envelope`).
-/// Nothing is written and nothing is marked seen: the session and the
-/// copy of the secrets are dropped. Refusal: `Ok(Err(reason))`.
+/// (as its Initial names it): a responder session on the key-packet secrets
+/// of `prekeys` as read now, then the envelope and its checks
+/// (`check_envelope`). Nothing is written and nothing is marked seen: the
+/// session and the secrets read are dropped. Refusal: `Ok(Err(reason))`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn trial_open(
     q: &impl Queries,
     device: &DeviceKeys,
-    prekeys: &PrekeySecrets,
+    prekeys: PrekeySource<'_>,
     packet: &Packet,
     init: &InitialMessage,
     peer: &DevicePublic,
@@ -595,7 +608,17 @@ pub(super) fn trial_open(
     let unknown = Fingerprint([0; 32]);
     let sid = session_id(&init.ek);
     let clock = RxClock::live(now);
-    let o = match open_new_session(device, prekeys, init, unknown, peer.id(), sid, msg, clock)? {
+    let o = match open_new_session(
+        q,
+        device,
+        prekeys,
+        init,
+        unknown,
+        peer.id(),
+        sid,
+        msg,
+        clock,
+    )? {
         Ok(o) => o,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -608,11 +631,16 @@ pub(super) fn trial_open(
     Ok(Ok(env))
 }
 
+/// New responder session, nothing written. From my ring (read in `q`): the
+/// generation, current or retired, whose `spk_id` and `pq_id` the Initial
+/// names, its signed key starting the ratchet; none: `R_HANDSHAKE`. A
+/// one-time key it uses is consumed only when the session is stored
+/// (`commit_session`).
 #[allow(clippy::too_many_arguments)]
-/// New responder session on a copy of the key-packet secrets.
 fn open_new_session(
+    q: &impl Queries,
     device: &DeviceKeys,
-    prekeys: &PrekeySecrets,
+    prekeys: PrekeySource<'_>,
     init: &InitialMessage,
     contact_fp: Fingerprint,
     peer_id: crate::identity::DeviceId,
@@ -620,8 +648,22 @@ fn open_new_session(
     msg: &RatchetMessage,
     clock: RxClock,
 ) -> Result<core::result::Result<Opened, &'static str>> {
-    let mut pk = copy_prekeys(prekeys)?;
-    let Ok(secrets) = pqxdh::respond(device, &mut pk, init) else {
+    let mut ring;
+    let mut fixed;
+    let pk = match prekeys {
+        PrekeySource::Ring => {
+            ring = load_ring(q)?;
+            match ring.find_mut(init.spk_id, init.pq_id) {
+                Some(pk) => pk,
+                None => return Ok(Err(R_HANDSHAKE)),
+            }
+        }
+        PrekeySource::Fixed(p) => {
+            fixed = copy_prekeys(p)?;
+            &mut fixed
+        }
+    };
+    let Ok(secrets) = pqxdh::respond(device, pk, init) else {
         return Ok(Err(R_HANDSHAKE));
     };
     let mut ratchet = RatchetState::init_responder(&secrets.sk, pk.spk());
@@ -647,7 +689,11 @@ fn open_new_session(
         row,
         ratchet,
         pt: Zeroizing::new(pt),
-        new_session: Some(pk),
+        new_session: Some(UsedPrekeys {
+            spk_id: init.spk_id,
+            pq_id: init.pq_id,
+            opk_id: init.opk_id,
+        }),
         first_contact: true,
     }))
 }
@@ -698,12 +744,9 @@ pub(super) fn quarantine(
             reason: reason.to_owned(),
         },
     )?;
-    Ok((
-        ReceiveOutcome::Quarantined {
-            reason: reason.to_owned(),
-        },
-        None,
-    ))
+    Ok(ReceiveOutcome::Quarantined {
+        reason: reason.to_owned(),
+    })
 }
 
 /// Message authenticated by a session: verifies the content, then records.
@@ -723,7 +766,7 @@ fn accept(
     packet: &Packet,
     o: Opened,
     device: &DeviceKeys,
-    admin: Option<(&RootIdentity, &PrekeySecrets)>,
+    admin: Option<&RootIdentity>,
     my_fp: &Fingerprint,
     transport: &str,
     clock: RxClock,
@@ -823,7 +866,7 @@ fn record_message(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
-    let (row, new_prekeys, first_contact) = commit_session(q, o, now)?;
+    let (row, first_contact) = commit_session(q, o, now)?;
     // Any message from the contact answers my invite (spec §6.2).
     requests::set_invite_accepted(q, row.contact_fp, now)?;
     // Before `insert_message` (unique packet identifier).
@@ -879,24 +922,21 @@ fn record_message(
     let ack = emit_ack(q, packet, env, now, rng)?;
     let alias = Core::alias_in(q, row.contact_fp)?;
     if !inserted {
-        return Ok((repeat_outcome(q, packet.id)?, new_prekeys));
+        return repeat_outcome(q, packet.id);
     }
     // An ephemeral born due (an earlier "seen" from another of my devices,
     // `pending_seen`, already ran out): never openable, so never notified.
     // Erased and tombstoned at once, as the sweep would; acked all the same.
     if ttl_secs.is_some() && ephemeral::erase_if_due(q, message_id, now)? {
-        return Ok((ReceiveOutcome::Ignored, new_prekeys));
+        return Ok(ReceiveOutcome::Ignored);
     }
-    Ok((
-        ReceiveOutcome::Message {
-            from: row.contact_fp,
-            alias,
-            text: preview.map_or(text, str::to_owned),
-            ack,
-            ephemeral: ttl_secs.is_some(),
-        },
-        new_prekeys,
-    ))
+    Ok(ReceiveOutcome::Message {
+        from: row.contact_fp,
+        alias,
+        text: preview.map_or(text, str::to_owned),
+        ack,
+        ephemeral: ttl_secs.is_some(),
+    })
 }
 
 /// The content of a `Body::Ext`, as received.
@@ -936,7 +976,7 @@ fn accept_ext(
     ext: &Ext<'_>,
     from_me: bool,
     device: &DeviceKeys,
-    admin: Option<(&RootIdentity, &PrekeySecrets)>,
+    admin: Option<&RootIdentity>,
     my_fp: &Fingerprint,
     transport: &str,
     now: u64,
@@ -1107,7 +1147,7 @@ fn accept_reaction(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
-    let (row, new_prekeys, first_contact) = commit_session(q, o, now)?;
+    let (row, first_contact) = commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     let from = row.contact_fp;
     requests::set_invite_accepted(q, from, now)?;
@@ -1126,7 +1166,7 @@ fn accept_reaction(
             },
         )?;
         emit_ack(q, packet, env, now, rng)?;
-        return Ok((ReceiveOutcome::Duplicate, new_prekeys));
+        return Ok(ReceiveOutcome::Duplicate);
     }
     log(
         q,
@@ -1143,18 +1183,15 @@ fn accept_reaction(
     let applied = reactions::apply(q, from, from.0, target, emojis, env.sent_at, env.message_id)?;
     emit_ack(q, packet, env, now, rng)?;
     let Some(added) = applied else {
-        return Ok((ReceiveOutcome::Ignored, new_prekeys));
+        return Ok(ReceiveOutcome::Ignored);
     };
     let alias = Core::alias_in(q, from)?;
-    Ok((
-        ReceiveOutcome::Reaction {
-            from,
-            alias,
-            target,
-            added,
-        },
-        new_prekeys,
-    ))
+    Ok(ReceiveOutcome::Reaction {
+        from,
+        alias,
+        target,
+        added,
+    })
 }
 
 /// An invite (`ContactRequest`) or a `RequestAccepted` from a contact:
@@ -1177,7 +1214,7 @@ fn accept_answer(
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
     let device = o.row.contact_device;
-    let (row, new_prekeys, first_contact) = commit_session(q, o, now)?;
+    let (row, first_contact) = commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     let from = row.contact_fp;
     requests::set_invite_accepted(q, from, now)?;
@@ -1212,7 +1249,7 @@ fn accept_answer(
         ReceiveOutcome::Ignored
     };
     emit_ack(q, packet, env, now, rng)?;
-    Ok((outcome, new_prekeys))
+    Ok(outcome)
 }
 
 /// Unknown kind of `Body::Ext`: see `accept_ext`.
@@ -1233,7 +1270,7 @@ fn accept_unknown(
     if !from_me && q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
         return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
     }
-    let (row, new_prekeys, _) = commit_session(q, o, now)?;
+    let (row, _) = commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     // For my own devices `row.contact_fp` is my fingerprint, as in `accept_sync`.
     let message_id = MessageId::incoming(&row.contact_fp, &env.message_id);
@@ -1251,7 +1288,7 @@ fn accept_unknown(
             },
         )?;
         emit_ack(q, packet, env, now, rng)?;
-        return Ok((repeat_outcome(q, packet.id)?, new_prekeys));
+        return repeat_outcome(q, packet.id);
     }
     log(
         q,
@@ -1288,16 +1325,13 @@ fn accept_unknown(
         } else {
             ReceiveOutcome::Ignored
         };
-        return Ok((outcome, new_prekeys));
+        return Ok(outcome);
     }
     let alias = Core::alias_in(q, row.contact_fp)?;
-    Ok((
-        ReceiveOutcome::NeedsUpdate {
-            from: row.contact_fp,
-            alias,
-        },
-        new_prekeys,
-    ))
+    Ok(ReceiveOutcome::NeedsUpdate {
+        from: row.contact_fp,
+        alias,
+    })
 }
 
 /// New card from a contact, authenticated by a session with one of its
@@ -1334,7 +1368,7 @@ fn accept_card_update(
         Ok(contacts::CardUpdate::Superseded) => None,
         Ok(contacts::CardUpdate::Newer(v)) => Some(v),
     };
-    let (_, new_prekeys, _) = commit_session(q, o, now)?;
+    commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     q.record_inbound(packet.id, MessageId::incoming(&fp, &env.message_id), fp)?;
     let Some(verified) = verified else {
@@ -1350,7 +1384,7 @@ fn accept_card_update(
             },
         )?;
         emit_ack(q, packet, env, now, rng)?;
-        return Ok((ReceiveOutcome::Duplicate, new_prekeys));
+        return Ok(ReceiveOutcome::Duplicate);
     };
     let (added, removed) =
         contacts::apply_card_update(q, device, &current, card, verified, now, rng)?;
@@ -1368,7 +1402,7 @@ fn accept_card_update(
     emit_ack(q, packet, env, now, rng)?;
     sync::send_own_card(q, device, fp, &added, now, rng)?;
     let alias = Core::alias_in(q, fp)?;
-    Ok((ReceiveOutcome::CardUpdated { from: fp, alias }, new_prekeys))
+    Ok(ReceiveOutcome::CardUpdated { from: fp, alias })
 }
 
 /// A card of my own identity relayed by a contact (`sync::notify_revoked` on
@@ -1394,12 +1428,12 @@ fn accept_own_card(
     }
     let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
     let removal = removed::is_removal(&own.list, &device.public(), card);
-    let (_, new_prekeys, _) = commit_session(q, o, now)?;
+    commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     q.record_inbound(packet.id, MessageId::incoming(&fp, &env.message_id), fp)?;
     if removal && removed::enter(q, device, card, now, rng)? {
         emit_ack(q, packet, env, now, rng)?;
-        return Ok((ReceiveOutcome::Removed, new_prekeys));
+        return Ok(ReceiveOutcome::Removed);
     }
     log_limited(
         q,
@@ -1411,7 +1445,7 @@ fn accept_own_card(
         },
     )?;
     emit_ack(q, packet, env, now, rng)?;
-    Ok((ReceiveOutcome::Duplicate, new_prekeys))
+    Ok(ReceiveOutcome::Duplicate)
 }
 
 /// Authenticated synchronization coming from one of my devices: applied with
@@ -1428,7 +1462,7 @@ fn accept_sync(
     o: Opened,
     env: &Envelope,
     device: &DeviceKeys,
-    admin: Option<(&RootIdentity, &PrekeySecrets)>,
+    admin: Option<&RootIdentity>,
     my_fp: &Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
@@ -1455,7 +1489,7 @@ fn accept_sync(
         }
     };
     let sender = o.row.contact_device;
-    let (_, new_prekeys, _) = commit_session(q, o, now)?;
+    commit_session(q, o, now)?;
     if !already
         && env.body == Body::RemoveMe
         && remove::on_remove_me(q, device, admin, sender, Some(packet.id), now, rng)?
@@ -1514,7 +1548,7 @@ fn accept_sync(
         },
         None => ReceiveOutcome::Duplicate,
     };
-    Ok((outcome, new_prekeys))
+    Ok(outcome)
 }
 
 /// Number of devices added and removed between two of my lists.
@@ -1531,14 +1565,9 @@ fn device_diff(old: &DeviceList, new: &DeviceList) -> (u32, u32) {
 }
 
 /// Records the session that authenticated the message: new session
-/// (key packets consumed, excess sessions deleted) or advanced state.
-/// Returns the written row, the new key-packet secrets and
-/// "first message of a session".
-fn commit_session(
-    q: &impl Queries,
-    o: Opened,
-    now: u64,
-) -> Result<(SessionRow, Option<PrekeySecrets>, bool)> {
+/// (one-time key consumed in my ring, excess sessions deleted) or advanced
+/// state. Returns the written row and "first message of a session".
+fn commit_session(q: &impl Queries, o: Opened, now: u64) -> Result<(SessionRow, bool)> {
     let Opened {
         mut row,
         ratchet,
@@ -1546,30 +1575,33 @@ fn commit_session(
         first_contact,
         ..
     } = o;
-    let new_prekeys = match new_session {
-        Some(pk) => {
-            prune_sessions(q, &row)?;
-            q.put_meta(META_PREKEYS, &pk)?;
-            log(
-                q,
-                now,
-                None,
-                &TransparencyEvent::SessionEstablished {
-                    contact: row.contact_fp,
-                    device: row.contact_device,
-                    initiator: false,
-                    post_quantum: true,
-                },
-            )?;
-            Some(pk)
+    if let Some(used) = new_session {
+        prune_sessions(q, &row)?;
+        if let Some(opk) = used.opk_id {
+            update_ring(q, |ring| {
+                if let Some(pk) = ring.find_mut(used.spk_id, used.pq_id) {
+                    pk.remove_opk(opk);
+                }
+                Ok(())
+            })?;
         }
-        None => None,
-    };
+        log(
+            q,
+            now,
+            None,
+            &TransparencyEvent::SessionEstablished {
+                contact: row.contact_fp,
+                device: row.contact_device,
+                initiator: false,
+                post_quantum: true,
+            },
+        )?;
+    }
     row.state = ser_state(&ratchet)?;
     row.pending_initial = None;
     row.last_rx = now;
     q.put_session(&row)?;
-    Ok((row, new_prekeys, first_contact))
+    Ok((row, first_contact))
 }
 
 /// Receipt ack of the packet, queued for sending (unless the packet has
