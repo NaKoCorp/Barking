@@ -98,7 +98,7 @@ You need a Mac with Xcode (the version in `.xcode-version` is the one the CI use
    scripts/build-xcframework.sh
    ```
 
-   Add `--release` for the Release configuration: it refuses a library built with the development profile. The simulator slice is for Apple silicon only.
+   Add `--release` for the Release configuration: it refuses a library built with the development profile. For the simulator, the library contains the arm64 architecture only (Apple silicon Macs).
 
 3. **Generate the Xcode project.**
 
