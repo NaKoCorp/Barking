@@ -419,6 +419,7 @@ name = "barking-proto"
 version = "0.11.0"
 dependencies = [
  "argon2",
+ "barking-hybrid",
  "barking-packet",
  "blake3",
  "chacha20poly1305",

@@ -252,13 +252,16 @@ async fn stolen_certificate_without_key_refused() {
             Some(self.0.clone())
         }
     }
-    let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_no_client_auth()
-    .with_cert_resolver(Arc::new(Fixed(certified)));
+    // Same key exchange group as the real node: only the signature differs.
+    let mut cfg =
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::CryptoProvider {
+            kx_groups: vec![tls::X25519MLKEM768],
+            ..rustls::crypto::ring::default_provider()
+        }))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Fixed(certified)));
     cfg.alpn_protocols = vec![barking_proto::ALPN.to_vec()];
     let qcfg = quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(cfg).unwrap(),
