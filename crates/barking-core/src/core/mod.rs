@@ -362,6 +362,19 @@ pub enum RootState {
     Unlocked,
 }
 
+/// What `Core::unlock_root` came to (spec PQ §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnlockOutcome {
+    /// The root is open (or held in clear).
+    Unlocked,
+    /// `k` is this device's v1 protection key: nothing was opened or
+    /// written. The platform creates a new key `k2` and calls again with it.
+    NeedsNewKey,
+    /// The seed (or the protection key alone) moved to v2: the platform
+    /// destroys `k`. The root is open.
+    Migrated,
+}
+
 /// Messaging core for one device.
 pub struct Core {
     store: Store,
@@ -936,7 +949,10 @@ impl Core {
         })
     }
 
-    /// Whether this device has a protection key (`protect_root`).
+    /// Whether this device has a protection key (`protect_root`): a v2 key,
+    /// or a v1 key sealing a seed (migrated at the next `unlock_root`). A
+    /// v1 key that seals nothing does not count: the platform gives the
+    /// device a new key.
     pub fn root_protected(&self) -> Result<bool> {
         root_lock::is_protected(&self.store)
     }
@@ -947,10 +963,13 @@ impl Core {
     /// called on every device, admin or not, as soon as the platform has the
     /// key. The root stays usable until `lock_root`. A device already
     /// protected: `Crypto` unless `k` opens its sealed seed (a key replaced
-    /// by the platform). The freed pages are overwritten (`secure_delete`)
+    /// by the platform). The seal is v2 (spec PQ §4); a seed still sealed v1
+    /// is refused (`Crypto`): it moves through `unlock_root` with a new key.
+    /// The freed pages are overwritten (`secure_delete`)
     /// and the write-ahead log truncated, so the clear seed is gone from disk.
     pub fn protect_root(&mut self, k: &[u8; 32]) -> Result<()> {
-        self.store.transaction(|tx| root_lock::protect(tx, k))?;
+        self.store
+            .immediate_transaction(|tx| root_lock::protect(tx, k))?;
         self.store.checkpoint_truncate()
     }
 
@@ -959,12 +978,37 @@ impl Core {
     /// backup keys are usable until `lock_root`. The removal requests
     /// received meanwhile are carried out. `Crypto` if `k` is not this
     /// device's key; `NotAdmin` on a device that does not hold the root.
-    pub fn unlock_root(&mut self, k: &[u8; 32], now: u64, rng: &mut impl CryptoRng) -> Result<()> {
-        let seed = root_lock::open_seed(&self.store, k)?.ok_or(CoreError::NotAdmin)?;
-        let root = RootIdentity::from_seed(&seed);
-        if self.devices.root != root.public() {
-            return Err(CoreError::Crypto);
+    ///
+    /// Migration (spec PQ §4): when `k` is this device's v1 key, without
+    /// `new_k2` nothing is written and the answer is `NeedsNewKey`; with
+    /// `new_k2` (a fresh key from the platform, never `k`) the seed moves
+    /// to v2 under it in one `IMMEDIATE` transaction: `Migrated`, and the
+    /// platform destroys `k`. A v1 seed written beside a v2 key is sealed
+    /// again v2 when `k` opens it (`Migrated` too).
+    pub fn unlock_root(
+        &mut self,
+        k: &[u8; 32],
+        new_k2: Option<&[u8; 32]>,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<UnlockOutcome> {
+        let mine = self.devices.root;
+        let opened = self.store.immediate_transaction(|tx| {
+            root_lock::unlock(tx, k, new_k2, |seed| {
+                RootIdentity::from_seed(seed).public() == mine
+            })
+        })?;
+        if opened.outcome == UnlockOutcome::Migrated {
+            // The v1 seal (breakable from its public key) gone from disk.
+            self.store.checkpoint_truncate()?;
         }
+        let Some(seed) = opened.seed else {
+            return match opened.outcome {
+                UnlockOutcome::Unlocked => Err(CoreError::NotAdmin),
+                outcome => Ok(outcome),
+            };
+        };
+        let root = RootIdentity::from_seed(&seed);
         self.rescue = rescue_keys_of(Some(&root))?;
         self.root = Some(root);
         let Core {
@@ -987,7 +1031,8 @@ impl Core {
             }
             Ok(())
         })?;
-        self.reload_own_devices()
+        self.reload_own_devices()?;
+        Ok(opened.outcome)
     }
 
     /// Seals the root again from the recovery `phrase`, to the new
@@ -1010,15 +1055,10 @@ impl Core {
             return Err(CoreError::NotAdmin);
         }
         let seed = root.to_seed();
-        self.store.transaction(|tx| {
-            tx.put_meta(
-                root_lock::META_ROOT_SEAL_PUB,
-                &root_lock::protection_public(k),
-            )?;
-            root_lock::store_seed(tx, &seed)
-        })?;
+        self.store
+            .immediate_transaction(|tx| root_lock::reseal(tx, &seed, k))?;
         self.store.checkpoint_truncate()?;
-        self.unlock_root(k, now, rng)
+        self.unlock_root(k, None, now, rng).map(|_| ())
     }
 
     /// Forgets the unlocked root (the app going to the background): what

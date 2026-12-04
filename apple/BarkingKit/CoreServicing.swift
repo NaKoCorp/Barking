@@ -122,7 +122,9 @@ public protocol DeviceHandle: AnyObject, Sendable {
 
     // Root protection (security review M4)
     func protectRoot(key: Data) throws -> RootState
-    func unlockRoot(key: Data) throws -> RootState
+    /// `NeedsNewKey`: `key` is the old (v1) key; again with a new key as
+    /// `newKey`, then `Migrated` (spec PQ §4).
+    func unlockRoot(key: Data, newKey: Data?) throws -> UnlockOutcome
     func lockRoot()
     func rootState() throws -> RootState
     func rootProtected() throws -> Bool

@@ -268,6 +268,7 @@ dependencies = [
 name = "barking-core"
 version = "0.11.0"
 dependencies = [
+ "barking-hybrid",
  "barking-packet",
  "bip39",
  "blake3",

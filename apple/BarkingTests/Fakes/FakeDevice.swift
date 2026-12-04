@@ -761,14 +761,20 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var root: RootState = .unprotected
     /// The protection key the seed is sealed to; nil: not protected.
     var rootKey: Data?
+    /// The seed is sealed v1 to `rootKey` (before the hybrid seal, spec PQ
+    /// §4): `unlockRoot` answers `needsNewKey` until given a new key.
+    var rootLegacy = false
     /// The phrase `resealRoot` accepts.
     var rootPhrase = "right phrase"
     /// Thrown by `protectRoot` when set.
     var protectRootError: Error?
     /// Thrown by `unlockRoot` when set, before the key is checked.
     var unlockRootError: Error?
+    /// Thrown by `unlockRoot` with a new key when set (the migration fails).
+    var migrateRootError: Error?
     private var _rootCalls: [String] = []
-    /// `protect`, `unlock`, `lock`, `reseal`, in order.
+    /// `protect`, `unlock`, `migrate` (unlock with a new key), `lock`,
+    /// `reseal`, in order.
     var rootCalls: [String] { lock.withLock { _rootCalls } }
     func protectRoot(key: Data) throws -> RootState {
         try lock.withLock {
@@ -779,13 +785,21 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             return root
         }
     }
-    func unlockRoot(key: Data) throws -> RootState {
+    func unlockRoot(key: Data, newKey: Data?) throws -> UnlockOutcome {
         try lock.withLock {
-            _rootCalls.append("unlock")
+            _rootCalls.append(newKey == nil ? "unlock" : "migrate")
             if let unlockRootError { throw unlockRootError }
-            guard key == rootKey else { throw BarkingError.Internal(detail: "cryptographic error") }
+            guard key == rootKey, key != newKey else { throw BarkingError.Internal(detail: "cryptographic error") }
+            if rootLegacy {
+                guard let newKey else { return .needsNewKey }
+                if let migrateRootError { throw migrateRootError }
+                rootKey = newKey
+                rootLegacy = false
+                if root == .locked { root = .unlocked }
+                return .migrated
+            }
             if root == .locked { root = .unlocked }
-            return root
+            return .unlocked
         }
     }
     func lockRoot() {
@@ -801,6 +815,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _rootCalls.append("reseal")
             guard phrase == rootPhrase else { throw BarkingError.InvalidInput(detail: "phrase") }
             rootKey = key
+            rootLegacy = false
             root = .unlocked
             return root
         }

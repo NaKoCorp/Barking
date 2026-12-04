@@ -153,6 +153,7 @@ public enum Wipe {
         do { try keys.deleteAll() } catch { failures.append(error) }
         // The seed it sealed goes with the database: the key opens nothing more.
         do { try paths.rootKey?.delete() } catch { failures.append(error) }
+        do { try paths.rootKey?.deleteLegacy() } catch { failures.append(error) }
 
         if let container = paths.container {
             let items = (try? fm.contentsOfDirectory(at: container, includingPropertiesForKeys: nil)) ?? []

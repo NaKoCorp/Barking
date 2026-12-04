@@ -7,11 +7,14 @@ import XCTest
 /// the key's provisioning, the unlock and the reseal, on a fake key store
 /// and a fake device.
 final class RootProtectionTests: XCTestCase {
-    /// The keychain item in memory: what is stored, and how each call went.
+    /// The keychain items in memory (the key and the legacy key): what is
+    /// stored, and how each call went.
     final class FakeRootKeys: RootKeyStoring, @unchecked Sendable {
         private let lock = NSLock()
         private var _stored: Data?
+        private var _legacy: Data?
         private var _reads = 0
+        private var _legacyReads = 0
         private var _creates = 0
         var canProtect = true
         /// Thrown by `read` when set (a cancelled Face ID).
@@ -19,10 +22,15 @@ final class RootProtectionTests: XCTestCase {
         /// `read` waits this long, as the prompt would.
         var readDelay: TimeInterval = 0
 
-        init(stored: Data? = nil) { _stored = stored }
+        init(stored: Data? = nil, legacy: Data? = nil) {
+            _stored = stored
+            _legacy = legacy
+        }
 
         var stored: Data? { lock.withLock { _stored } }
+        var legacy: Data? { lock.withLock { _legacy } }
         var reads: Int { lock.withLock { _reads } }
+        var legacyReads: Int { lock.withLock { _legacyReads } }
         var creates: Int { lock.withLock { _creates } }
 
         func create() throws -> Data {
@@ -42,6 +50,13 @@ final class RootProtectionTests: XCTestCase {
             return stored
         }
         func delete() throws { lock.withLock { _stored = nil } }
+        func legacyExists() throws -> Bool { legacy != nil }
+        func readLegacy(reason: String) throws -> Data? {
+            lock.withLock { _legacyReads += 1 }
+            if let readError { throw readError }
+            return legacy
+        }
+        func deleteLegacy() throws { lock.withLock { _legacy = nil } }
     }
 
     private func core(_ d: FakeDevice) -> CoreService { CoreService(device: d, runner: DirectRunner()) }
@@ -296,6 +311,88 @@ final class RootProtectionTests: XCTestCase {
         XCTAssertEqual(x, .unlocked)
         XCTAssertEqual(y, .unlocked)
         XCTAssertEqual(keys.reads, 1)
+    }
+
+    // MARK: Migration to the hybrid seal (spec PQ §4)
+
+    /// A device protected before the update: the legacy key opens the seed,
+    /// the core asks for a new key, the seed moves to it, then the legacy
+    /// key is deleted.
+    func testMigrationCreatesNewKeyAndDeletesOldOne() async {
+        let d = FakeDevice()
+        let old = Data(repeating: 1, count: 32)
+        d.rootKey = old
+        d.rootLegacy = true
+        d.root = .locked
+        let keys = FakeRootKeys(legacy: old)
+        let outcome = await RootGuard(keys: keys).unlock(core(d), reason: "r")
+        XCTAssertEqual(outcome, .unlocked)
+        XCTAssertEqual(d.rootCalls, ["unlock", "migrate"])
+        XCTAssertEqual(keys.creates, 1)
+        XCTAssertNotNil(keys.stored)
+        XCTAssertNotEqual(keys.stored, old)
+        XCTAssertEqual(d.rootKey, keys.stored)
+        XCTAssertFalse(d.rootLegacy)
+        XCTAssertNil(keys.legacy)
+        XCTAssertEqual(d.root, .unlocked)
+        // The next unlock reads the new key only.
+        d.root = .locked
+        let again = await RootGuard(keys: keys).unlock(core(d), reason: "r")
+        XCTAssertEqual(again, .unlocked)
+        XCTAssertEqual(keys.legacyReads, 1)
+        XCTAssertEqual(keys.reads, 1)
+    }
+
+    /// The migration fails: the legacy key stays (it still opens the seed)
+    /// and the next unlock finishes it.
+    func testMigrationCutShortKeepsOldKey() async {
+        let d = FakeDevice()
+        let old = Data(repeating: 1, count: 32)
+        d.rootKey = old
+        d.rootLegacy = true
+        d.root = .locked
+        d.migrateRootError = BarkingError.Storage(detail: "busy")
+        let keys = FakeRootKeys(legacy: old)
+        let failed = await RootGuard(keys: keys).unlock(core(d), reason: "r")
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(keys.legacy, old)
+        XCTAssertEqual(d.rootKey, old)
+        XCTAssertEqual(d.root, .locked)
+        let missing = await RootGuard(keys: keys).keyMissing(core(d))
+        XCTAssertFalse(missing)
+        d.migrateRootError = nil
+        let outcome = await RootGuard(keys: keys).unlock(core(d), reason: "r")
+        XCTAssertEqual(outcome, .unlocked)
+        XCTAssertEqual(keys.creates, 2)
+        XCTAssertEqual(d.rootKey, keys.stored)
+        XCTAssertNil(keys.legacy)
+    }
+
+    /// Cut short after the move, before the legacy key was deleted: the
+    /// legacy key opens nothing, the new one does; the legacy key goes.
+    func testLegacyKeyLeftAfterMigrationIsDeleted() async {
+        let d = FakeDevice()
+        let new = Data(repeating: 2, count: 32)
+        d.rootKey = new
+        d.root = .locked
+        let keys = FakeRootKeys(stored: new, legacy: Data(repeating: 1, count: 32))
+        let outcome = await RootGuard(keys: keys).unlock(core(d), reason: "r")
+        XCTAssertEqual(outcome, .unlocked)
+        XCTAssertNil(keys.legacy)
+        XCTAssertEqual(keys.stored, new)
+        XCTAssertEqual(keys.creates, 0)
+    }
+
+    /// A legacy key that seals nothing (a linked device, not counted as
+    /// protected): a new key protects it and the legacy one goes.
+    func testProvisionReplacesLegacyKey() async {
+        let d = FakeDevice()
+        d.root = RootState.none
+        let keys = FakeRootKeys(legacy: Data(repeating: 1, count: 32))
+        await RootGuard(keys: keys).provision(core(d))
+        XCTAssertEqual(d.rootCalls, ["protect"])
+        XCTAssertEqual(d.rootKey, keys.stored)
+        XCTAssertNil(keys.legacy)
     }
 
     // MARK: Reseal

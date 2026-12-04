@@ -59,7 +59,11 @@ public actor RootGuard {
         guard var key = try? keys.create() else { return try? await core.rootState() }
         defer { key.wipe() }
         do {
-            return try await core.protectRoot(key)
+            let state = try await core.protectRoot(key)
+            // A legacy key sealed nothing here (the core counts one that
+            // seals a seed as protected): it goes.
+            try? keys.deleteLegacy()
+            return state
         } catch {
             // Nothing was sealed: the next launch starts again.
             try? keys.delete()
@@ -81,11 +85,14 @@ public actor RootGuard {
     private func runUnlock(_ core: CoreService, reason: String) async -> Unlock {
         guard let state = try? await core.rootState() else { return .failed }
         guard state == RootState.locked else { return .notNeeded }
-        let keys = self.keys
-        // The read blocks while the prompt is up: off the actor.
-        let read = await Task.detached { () -> Result<Data?, any Error> in
-            Result { try keys.read(reason: reason) }
-        }.value
+        if (try? keys.legacyExists()) == true {
+            let outcome = await migrate(core, reason: reason)
+            // The legacy key opens nothing, and a new key is stored: the
+            // seed moved to it before the legacy key was deleted.
+            guard outcome == .keyMissing, (try? keys.exists()) == true else { return outcome }
+            try? keys.deleteLegacy()
+        }
+        let read = await readKey(reason: reason, legacy: false)
         switch read {
         case .failure(let error):
             return error is RootKey.Cancelled ? .cancelled : .failed
@@ -105,10 +112,58 @@ public actor RootGuard {
         }
     }
 
-    /// The root is sealed and its key gone (`keyMissing`, or no key stored).
+    /// Opens the root with the legacy key (spec PQ §4): the core answers
+    /// `needsNewKey`, a new key is stored, the seed moves to it in one
+    /// transaction, and only then is the legacy key deleted. Cut short
+    /// anywhere, the legacy key still opens the seed at the next unlock.
+    private func migrate(_ core: CoreService, reason: String) async -> Unlock {
+        let read = await readKey(reason: reason, legacy: true)
+        switch read {
+        case .failure(let error):
+            return error is RootKey.Cancelled ? .cancelled : .failed
+        case .success(nil):
+            return .keyMissing
+        case .success(var key?):
+            defer { key.wipe() }
+            do {
+                switch try await core.unlockRoot(key) {
+                case .unlocked:
+                    return .unlocked
+                case .migrated:
+                    // A seed sealed with the legacy key beside the new one,
+                    // sealed again to it: the legacy key opens nothing more.
+                    try? keys.deleteLegacy()
+                    return .unlocked
+                case .needsNewKey:
+                    guard var newKey = try? keys.create() else { return .failed }
+                    defer { newKey.wipe() }
+                    // Any error here keeps the legacy key: it opened the
+                    // seed a moment ago and still does.
+                    guard (try? await core.unlockRoot(key, newKey: newKey)) == .migrated else { return .failed }
+                    try? keys.deleteLegacy()
+                    return .unlocked
+                }
+            } catch BarkingError.Internal(let detail) where detail == Self.wrongKey {
+                return .keyMissing
+            } catch {
+                return .failed
+            }
+        }
+    }
+
+    /// Reads a key off the actor: the read blocks while the prompt is up.
+    private func readKey(reason: String, legacy: Bool) async -> Result<Data?, any Error> {
+        let keys = self.keys
+        return await Task.detached { () -> Result<Data?, any Error> in
+            Result { legacy ? try keys.readLegacy(reason: reason) : try keys.read(reason: reason) }
+        }.value
+    }
+
+    /// The root is sealed and its key gone (`keyMissing`, or no key stored,
+    /// legacy or not).
     public func keyMissing(_ core: CoreService) async -> Bool {
         guard (try? await core.rootState()) == RootState.locked else { return false }
-        return (try? keys.exists()) == false
+        return (try? keys.exists()) == false && (try? keys.legacyExists()) == false
     }
 
     /// Seals the root again from the 24-word `phrase` to a new key, when the
@@ -119,7 +174,10 @@ public actor RootGuard {
         var key = try keys.create()
         defer { key.wipe() }
         do {
-            return try await core.resealRoot(phrase: phrase, key: key)
+            let state = try await core.resealRoot(phrase: phrase, key: key)
+            // The seed is sealed to the new key alone.
+            try? keys.deleteLegacy()
+            return state
         } catch {
             try? keys.delete()
             throw error

@@ -1048,7 +1048,24 @@ impl Store {
 
     /// Runs `f` in a single transaction; `Err` => full rollback.
     pub fn transaction<R>(&mut self, f: impl FnOnce(&Tx) -> Result<R>) -> Result<R> {
-        let txn = self.conn.transaction().map_err(map_err)?;
+        self.transaction_with(rusqlite::TransactionBehavior::Deferred, f)
+    }
+
+    /// As `transaction`, holding the write lock from the start (`BEGIN
+    /// IMMEDIATE`): what `f` reads cannot change before it writes.
+    pub fn immediate_transaction<R>(&mut self, f: impl FnOnce(&Tx) -> Result<R>) -> Result<R> {
+        self.transaction_with(rusqlite::TransactionBehavior::Immediate, f)
+    }
+
+    fn transaction_with<R>(
+        &mut self,
+        behavior: rusqlite::TransactionBehavior,
+        f: impl FnOnce(&Tx) -> Result<R>,
+    ) -> Result<R> {
+        let txn = self
+            .conn
+            .transaction_with_behavior(behavior)
+            .map_err(map_err)?;
         let tx = Tx {
             conn: &txn,
             noted: RefCell::new(Vec::new()),

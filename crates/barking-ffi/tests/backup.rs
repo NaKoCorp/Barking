@@ -76,7 +76,7 @@ fn restore_without_a_pending_restore_reads_nothing() {
 /// answers `RootLocked`; the key unlocks it until `lock_root`.
 #[test]
 fn protected_root_needs_the_protection_key() {
-    use barking_ffi::{Device, RootState};
+    use barking_ffi::{Device, RootState, UnlockOutcome};
     let da = tempfile::tempdir().unwrap();
     let alice = device(&da, 1, "Alice");
     assert_eq!(alice.root_state().unwrap(), RootState::Unprotected);
@@ -87,7 +87,9 @@ fn protected_root_needs_the_protection_key() {
     );
     assert!(alice.root_protected().unwrap());
     // A key of the wrong size is refused.
-    assert!(alice.unlock_root(vec![7; 31]).is_err());
+    assert!(alice.unlock_root(vec![7; 31], None).is_err());
+    // A new key of the wrong size too.
+    assert!(alice.unlock_root(vec![7; 32], Some(vec![8; 31])).is_err());
 
     // Another opening, as the extension: locked.
     let other = Device::open(config(&da, 1)).unwrap();
@@ -99,9 +101,12 @@ fn protected_root_needs_the_protection_key() {
     ));
     assert!(matches!(other.link_offer(), Err(BarkingError::RootLocked)));
     // A wrong key does not open it.
-    assert!(other.unlock_root(vec![8; 32]).is_err());
+    assert!(other.unlock_root(vec![8; 32], None).is_err());
     assert_eq!(other.root_state().unwrap(), RootState::Locked);
-    assert_eq!(other.unlock_root(vec![7; 32]).unwrap(), RootState::Unlocked);
+    assert_eq!(
+        other.unlock_root(vec![7; 32], None).unwrap(),
+        UnlockOutcome::Unlocked
+    );
     assert_eq!(other.root_state().unwrap(), RootState::Unlocked);
     other.lock_root();
     assert_eq!(other.root_state().unwrap(), RootState::Locked);

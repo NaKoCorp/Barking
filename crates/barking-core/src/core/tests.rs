@@ -16899,10 +16899,10 @@ fn protected_root_is_sealed_and_locked_after_reopen() {
     assert_eq!(own_cert(&a), Some(cert));
     // A wrong key is refused, mine unlocks.
     assert_eq!(
-        a.unlock_root(&[1; 32], NOW, &mut rng),
+        a.unlock_root(&[1; 32], None, NOW, &mut rng),
         Err(CoreError::Crypto)
     );
-    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
+    a.unlock_root(&PROTECT, None, NOW, &mut rng).unwrap();
     assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
     assert!(!a.watched_rescue_mailboxes(NOW).is_empty());
     assert!(a.backup_due(NOW).unwrap().is_some());
@@ -16949,7 +16949,7 @@ fn transferred_root_is_sealed_on_a_protected_device() {
     assert!(t.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().is_none());
     assert_eq!(t.root_state().unwrap(), RootState::Locked);
     assert!(t.holds_root());
-    t.unlock_root(&[9; 32], NOW, &mut rng).unwrap();
+    t.unlock_root(&[9; 32], None, NOW, &mut rng).unwrap();
     assert_eq!(t.root_state().unwrap(), RootState::Unlocked);
     assert_eq!(a.root_state().unwrap(), RootState::None);
 }
@@ -16967,7 +16967,7 @@ fn remove_me_waits_for_the_unlock() {
     let packets = t.leave(NOW, &mut rng).unwrap();
     a.receive(&packets[0].encode(), "t", NOW, &mut rng).unwrap();
     assert_eq!(a.my_devices().len(), 2);
-    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
+    a.unlock_root(&PROTECT, None, NOW, &mut rng).unwrap();
     assert_eq!(a.my_devices().len(), 1);
 }
 
@@ -16993,10 +16993,10 @@ fn lost_protection_key_is_replaced_with_the_phrase() {
     assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
     a.lock_root().unwrap();
     assert_eq!(
-        a.unlock_root(&PROTECT, NOW, &mut rng),
+        a.unlock_root(&PROTECT, None, NOW, &mut rng),
         Err(CoreError::Crypto)
     );
-    a.unlock_root(&[5; 32], NOW, &mut rng).unwrap();
+    a.unlock_root(&[5; 32], None, NOW, &mut rng).unwrap();
 }
 
 /// A read that finds my last write missing from some nodes makes the backup
