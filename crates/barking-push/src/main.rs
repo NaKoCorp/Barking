@@ -200,3 +200,184 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod docs_tests {
+    //! Concordance between the binary and its documentation.
+    use clap::{Command, CommandFactory};
+
+    use super::Cli;
+
+    const LANGS: [&str; 2] = ["en", "fr"];
+    const REFERENCE: &str = "server";
+
+    fn doc(lang: &str, rel: &str) -> String {
+        let path = format!("{}/../../docs/{lang}/{rel}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+    }
+
+    /// Text under the heading line `### <path>`, up to the next `##` or `###` heading.
+    fn section(text: &str, path: &str) -> Option<String> {
+        let heading = format!("### {path}");
+        let mut lines = text.lines().skip_while(|l| l.trim_end() != heading);
+        lines.next()?;
+        let body: Vec<&str> = lines
+            .take_while(|l| !l.starts_with("## ") && !l.starts_with("### "))
+            .collect();
+        Some(body.join("\n"))
+    }
+
+    fn long_options(cmd: &Command, globals: bool) -> Vec<String> {
+        cmd.get_arguments()
+            .filter(|a| a.is_global_set() == globals)
+            .filter_map(|a| a.get_long())
+            .filter(|l| *l != "help" && *l != "version")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `--option` as a whole word: not a prefix of a longer option name.
+    fn mentions(body: &str, option: &str) -> bool {
+        let flag = format!("--{option}");
+        body.match_indices(&flag).any(|(i, _)| {
+            !body[i + flag.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+    }
+
+    /// Every documented command: the root (for its global options) and the leaves.
+    fn commands(cmd: &Command, path: &str, out: &mut Vec<(String, Vec<String>)>, root: bool) {
+        let subs: Vec<&Command> = cmd
+            .get_subcommands()
+            .filter(|c| c.get_name() != "help")
+            .collect();
+        if subs.is_empty() {
+            out.push((path.to_owned(), long_options(cmd, false)));
+            return;
+        }
+        if root {
+            let globals = long_options(cmd, true);
+            if !globals.is_empty() {
+                out.push((path.to_owned(), globals));
+            }
+        }
+        for sub in subs {
+            commands(sub, &format!("{path} {}", sub.get_name()), out, false);
+        }
+    }
+
+    fn all_commands() -> Vec<(String, Vec<String>)> {
+        let mut cli = Cli::command();
+        cli.build();
+        let mut out = Vec::new();
+        commands(&cli, cli.get_name(), &mut out, true);
+        out
+    }
+
+    #[test]
+    fn every_command_is_documented() {
+        for lang in LANGS {
+            let file = format!("{REFERENCE}/reference.md");
+            let text = doc(lang, &file);
+            for (path, _) in all_commands() {
+                assert!(
+                    section(&text, &path).is_some(),
+                    "undocumented in docs/{lang}/{file}: {path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_option_is_documented() {
+        for lang in LANGS {
+            let file = format!("{REFERENCE}/reference.md");
+            let text = doc(lang, &file);
+            for (path, options) in all_commands() {
+                let body = section(&text, &path).unwrap_or_default();
+                for option in options {
+                    assert!(
+                        mentions(&body, &option),
+                        "undocumented in docs/{lang}/{file}: {path} --{option}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Keys and tables of the example configuration, as `(table, key)`;
+    /// a table alone is `(table, "")`. Commented keys count; prose does not.
+    fn config_keys(example: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut table = String::new();
+        for line in example.lines() {
+            let rest = line.trim_start_matches('#').trim_start();
+            if let Some(name) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                    table = name.to_owned();
+                    out.push((table.clone(), String::new()));
+                }
+                continue;
+            }
+            let ident: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+                .collect();
+            if !ident.is_empty() && rest[ident.len()..].trim_start().starts_with('=') {
+                out.push((table.clone(), ident));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_config_key_is_documented() {
+        let example = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/deploy/barking-push.toml.example"
+        ))
+        .expect("example configuration");
+        let keys = config_keys(&example);
+        assert!(
+            !keys.is_empty(),
+            "no key found in barking-push.toml.example"
+        );
+        for lang in LANGS {
+            let file = "server/push.md";
+            let text = doc(lang, file);
+            for (table, key) in &keys {
+                let heading = if table.is_empty() {
+                    // Keys before any table, under a heading in the page's language.
+                    if lang == "fr" {
+                        "## Premier niveau"
+                    } else {
+                        "## Top level"
+                    }
+                    .to_owned()
+                } else {
+                    format!("[{table}]")
+                };
+                let body: Option<String> = {
+                    let mut lines = text
+                        .lines()
+                        .skip_while(|l| !(l.starts_with("## ") && l.contains(&heading)));
+                    lines.next().map(|_| {
+                        lines
+                            .take_while(|l| !l.starts_with("## "))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                };
+                let name = if key.is_empty() {
+                    format!("[{table}]")
+                } else {
+                    key.clone()
+                };
+                let found = body.is_some_and(|b| key.is_empty() || b.contains(&format!("`{key}`")));
+                assert!(found, "undocumented in docs/{lang}/{file}: {name}");
+            }
+        }
+    }
+}

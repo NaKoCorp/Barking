@@ -13,6 +13,7 @@ Post-quantum key agreement · Double Ratchet · self-hosted relays · built for 
 
 [Quick start](#-quick-start) ·
 [Features](#-features) ·
+[Documentation](#-documentation) ·
 [Run a relay](#-run-a-relay) ·
 [Verify a binary](#-verify-a-binary) ·
 [Roadmap](#-roadmap)
@@ -23,6 +24,19 @@ Post-quantum key agreement · Double Ratchet · self-hosted relays · built for 
 
 > [!WARNING]
 > Barking is a **prototype**. It has not been externally audited, relays can observe client IP addresses, and the public relay network is in beta: its first nodes are up (see the [live network map](https://www.nakocorp.com/en/network/)). Do not rely on it for sensitive communications.
+
+## 📖 Documentation
+
+The full documentation is at [nakocorp.com/en/docs](https://www.nakocorp.com/en/docs/) (French: [nakocorp.com/fr/docs](https://www.nakocorp.com/fr/docs/)). The same pages live in this repository.
+
+| Section | Site | Repository |
+|---|---|---|
+| Start | [nakocorp.com/en/docs/start](https://www.nakocorp.com/en/docs/start/) | [docs/en/start](docs/en/start/index.md) |
+| Command line | [nakocorp.com/en/docs/cli](https://www.nakocorp.com/en/docs/cli/) | [docs/en/cli](docs/en/cli/index.md) |
+| Server | [nakocorp.com/en/docs/server](https://www.nakocorp.com/en/docs/server/) | [docs/en/server](docs/en/server/index.md) |
+| iPhone app | [nakocorp.com/en/docs/app](https://www.nakocorp.com/en/docs/app/) | [docs/en/app](docs/en/app/index.md) |
+| Security | [nakocorp.com/en/docs/security](https://www.nakocorp.com/en/docs/security/) | [docs/en/security](docs/en/security/index.md) |
+| Contribute | [nakocorp.com/en/docs/contribute](https://www.nakocorp.com/en/docs/contribute/) | [docs/en/contribute](docs/en/contribute/index.md) |
 
 ## ✨ Features
 
@@ -77,46 +91,11 @@ The CLI asks for a passphrase and stores its data in `~/.barking` (use `--home <
 
 ## 🖧 Run a relay
 
-<details open>
-<summary><b>With Docker</b> (~5 MB image)</summary>
+Each release publishes the images `ghcr.io/nakocorp/barking-node` and `ghcr.io/nakocorp/barking-push` for `linux/amd64` and `linux/arm64`. Docker, Docker Compose and systemd setups, configuration, push relay and the [network map](https://www.nakocorp.com/en/network/) (`barking census`) are covered in the guide.
 
-Each release publishes the image `ghcr.io/nakocorp/barking-node` for `linux/amd64` and `linux/arm64`, with the tags `X.Y.Z`, `X.Y` and `latest` (and `ghcr.io/nakocorp/barking-push` for the push relay). It holds the static `barking-node` binary of the release alone on an empty base. The published versions are listed on the [releases page](https://github.com/NaKoCorp/Barking/releases). To check where an image comes from, see [docs/VERIFYING.md](docs/VERIFYING.md#container-images).
+Full guide: [nakocorp.com/en/docs/server](https://www.nakocorp.com/en/docs/server/) · [in this repo](docs/en/server/index.md)
 
-```sh
-docker run --rm -v barking-node:/var/lib/barking-node ghcr.io/nakocorp/barking-node:<version> init
-docker run -d --name barking-node -v barking-node:/var/lib/barking-node -p 4433:4433/udp ghcr.io/nakocorp/barking-node:<version>
-```
-
-To build the same image yourself, [`docker/node.Dockerfile`](docker/node.Dockerfile) takes a release directory as its build context and checks the binary against its `SHA256SUMS`:
-
-```sh
-docker build -f docker/node.Dockerfile --build-arg VERSION=<version> -t barking-node dist
-```
-
-To use a configuration file, mount it read-only and pass it to `run`:
-
-```sh
--v ./barking-node.toml:/etc/barking-node.toml:ro <image> run --config /etc/barking-node.toml
-```
-
-`docker exec barking-node /barking-node status` shows what the node holds.
-
-To run a node, or a node and the push relay, with Docker Compose on a Mac: see [`deploy/README.md`](deploy/README.md).
-
-</details>
-
-<details>
-<summary><b>With systemd</b></summary>
-
-See [`docs/deploy`](docs/deploy) for `barking-node.toml`, `barking-push.toml.example` and their systemd units.
-
-</details>
-
-Once `[dht] public_addr` is set, the relay joins the hash table and shows up on the [network map](https://www.nakocorp.com/en/network/) within the hour, by country and network operator, never by address. The map comes from `barking census`, which walks the table from the seeds in `BARKING_SEEDS` and writes the nodes that answered as JSON:
-
-```sh
-BARKING_SEEDS='<node-id>@<IP:port>' ./target/release/barking census --ipdb apple/Barking/Resources/ipdb.bin --out nodes.json
-```
+Example files: [docs/deploy](docs/deploy).
 
 ## 🧱 Repository layout
 
@@ -153,17 +132,14 @@ Pull request titles follow [Conventional Commits](https://www.conventionalcommit
 
 ## ✅ Verify a binary
 
-Releases are automatic. Merging the release pull request makes the CI build `barking-cli`, `barking-node` and `barking-push` twice for each target, compare the two builds byte by byte, attest the binaries and publish them with their `SHA256SUMS`. The same workflow then pushes the container images `ghcr.io/nakocorp/barking-node` and `ghcr.io/nakocorp/barking-push` (`linux/amd64` and `linux/arm64`; tags `X.Y.Z`, `X.Y` and `latest`).
+Releases are built twice per target, compared byte by byte, attested and published with their `SHA256SUMS`. No maintainer key signs a release: GitHub's attestations are the only root of trust, and the reproducible build is the counter-check.
 
 ```sh
 scripts/verify-release.sh <version>             # checksums and GitHub provenance attestations
 scripts/verify-release.sh <version> --rebuild   # and rebuild the binaries locally, then compare
 ```
 
-No maintainer key signs a release: GitHub's attestations are the only root of trust, and the reproducible build is the counter-check. Rebuild when you can.
-
-- 📖 [docs/VERIFYING.md](docs/VERIFYING.md): how to verify a release or an image, the trust model and its limits
-- 🏷️ [docs/RELEASING.md](docs/RELEASING.md): the maintainer's release procedure
+Full guide: [nakocorp.com/en/docs/security/verify](https://www.nakocorp.com/en/docs/security/verify/) · [in this repo](docs/en/security/verify.md). Maintainers: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## 🗺️ Roadmap
 
