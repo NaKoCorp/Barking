@@ -1,6 +1,6 @@
 ---
 title: Settings
-description: The Settings tab of the iPhone app, covering your name and code, contacts backup, app lock, erasing, blocked contacts, transparency and appearance.
+description: The Settings tab of the iPhone app, covering your name and code, media, contacts backup, app lock, erasing, blocked contacts, transparency and appearance.
 ---
 
 The Settings tab gathers what concerns you and this iPhone rather than one conversation. [Linked devices](devices.md) and [Notifications](notifications.md) have their own pages; **Network and relays** opens the [Network](network.md) tab.
@@ -19,6 +19,17 @@ The Settings tab gathers what concerns you and this iPhone rather than one conve
 - **Edit** changes your name. It travels in your contact card: your contacts see the new name once your card reaches them.
 - **Fingerprint** identifies you: a contact sees the same one when they add you.
 - **My code** is the QR code a contact scans to add you, with **Share my link**: see [Contacts](contacts.md).
+
+## Media
+
+**Media** turns on GIFs, stickers, clips and memes from Klipy. It is off by default, and the page says **Off, Barking never contacts Klipy**. Turning on **Use Klipy** first shows what Klipy receives: tap **Use Klipy** to turn it on, or **Not now** to leave it off. Turning it off takes effect at once. Read [what Klipy can learn](../security/index.md#gifs-stickers-clips-and-memes-iphone-off-by-default) before you turn it on.
+
+Once it is on, **In chats** holds two switches, both off by default:
+
+- **Load automatically**: each item in a conversation is requested from Klipy as soon as it shows. Off, you tap each one to load it.
+- **Play clips with sound**: clips start with sound. The ring/silent switch still mutes them.
+
+These settings apply to all your linked devices. **See what was sent in Transparency ›** opens the [Transparency](#transparency) page.
 
 ## Contacts backup
 

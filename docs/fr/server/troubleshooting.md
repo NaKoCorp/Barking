@@ -57,7 +57,7 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 ## Le nœud tourne mais personne ne le joint
 
 - **`[dht] without public_addr: table disabled, plain relay` dans le journal.** Le nœud est hors de la table de hachage, et les compilations release des clients ne s'en serviront pas. Renseignez `[dht] public_addr` : voir [Réseau](network.md#rejoindre-la-table-de-hachage).
-- **`table: 0 peers reached at startup`.** Le nœud ne connaît aucun autre nœud. Dans la release 0.10.0, la liste intégrée est vide : ajoutez une entrée `bootstrap`.
+- **`table: 0 peers reached at startup`.** Le nœud ne connaît aucun autre nœud. Dans cette release, la liste intégrée est vide : ajoutez une entrée `bootstrap`.
 - **Les clients n'arrivent pas à se connecter.** Vérifiez que l'UDP (pas le TCP) atteint le port depuis l'extérieur : redirection du routeur, pare-feu de la machine, interface de l'hébergeur, et règles IPv6 aussi. Voir [Ports et pare-feu](network.md#ports-et-pare-feu).
 - **`barking node add` échoue avec `could not prove its identity at this address`.** L'adresse ou l'identifiant donnés au client ne correspondent pas à ce nœud, ou le port est fermé.
 - **Beaucoup de refus `RateLimited` ou `NodeFull` dans la ligne de journal.** Une limite est atteinte. Voir [Ressources](operate.md#ressources).

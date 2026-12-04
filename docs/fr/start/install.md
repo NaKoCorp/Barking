@@ -5,6 +5,9 @@ description: Récupérer les binaires d'une release et les vérifier, les compil
 
 Barking fournit trois programmes : `barking` (le client en ligne de commande), `barking-node` (le nœud relais) et `barking-push` (le relais de réveil des iPhone). Choisissez la voie qui vous convient : un binaire publié, une compilation depuis les sources, ou une image de conteneur pour un relais.
 
+> [!WARNING]
+> Barking est un prototype. Il n'a fait l'objet d'aucun audit externe, et les relais voient l'adresse IP des clients qui s'y connectent. Voir [Limites](limits.md).
+
 ## Binaires des releases
 
 Chaque release de la [page des releases](https://github.com/NaKoCorp/Barking/releases) contient, pour chaque cible, `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>` et `barking-push-<version>-<cible>`, ainsi qu'un fichier `SHA256SUMS`.

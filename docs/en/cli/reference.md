@@ -3,7 +3,7 @@ title: Reference
 description: Every barking command and option, the environment variables, the data directory layout and the exit codes.
 ---
 
-This page lists every command of `barking` 0.10.0 with its synopsis and options. The guide pages explain when and why to use them. `barking <command> --help` prints the same synopses.
+This page lists every command of `barking` with its synopsis and options. The guide pages explain when and why to use them. `barking <command> --help` prints the same synopses.
 
 In synopses, `<CONTACT>` is a contact's alias or fingerprint (with or without dashes), and `<FINGERPRINT>` is the fingerprint of a contact request, with or without dashes, in any case.
 

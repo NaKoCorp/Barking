@@ -115,7 +115,7 @@ public_addr = ["203.0.113.7:4433", "[2001:db8::7]:4433"]
 
 Extra nodes to contact at startup, as `identifier@ip:port`. Default: none.
 
-The node tries them when fewer than 3 of the peers it saved answer, after the list built into the binary. In release 0.10.0 the built-in list is empty, so a new node needs at least one entry here to find the others.
+The node tries them when fewer than 3 of the peers it saved answer, after the list built into the binary. In this release the built-in list is empty, so a new node needs at least one entry here to find the others.
 
 ### `allow_private_addrs`
 

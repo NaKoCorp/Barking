@@ -3,7 +3,7 @@ title: Reference
 description: Every command and option of barking-node and barking-push, their files and exit codes.
 ---
 
-This page lists every command of `barking-node` and `barking-push` 0.10.0 with its synopsis and options. `<program> <command> --help` prints the same synopses; both programs also accept `--version` and `-V`.
+This page lists every command of `barking-node` and `barking-push` with its synopsis and options. `<program> <command> --help` prints the same synopses; both programs also accept `--version` and `-V`.
 
 ## barking-node
 

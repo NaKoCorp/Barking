@@ -21,7 +21,9 @@ The first time you open Barking, you choose how this iPhone gets an identity. Mo
 
 Your recovery phrase is 24 words. They alone let you get your identity back on a new phone, and whoever reads them can become you.
 
-![The recovery phrase screen, with 24 numbered words and the Print and Encrypted PDF buttons](../../assets/screens/en/phrase-light.png)
+![The recovery phrase screen, with 24 numbered words and the Print and Encrypted PDF buttons. The words belong to a throwaway demo identity.](../../assets/screens/en/phrase-light.png)
+
+The words belong to a throwaway demo identity.
 
 1. **Write the 24 words on paper, in order.** Keep the paper offline, somewhere safe. Never in a screenshot or a notes app.
 2. **Keep a second copy if you want one.** **Print** sends the page straight to a printer. **Encrypted PDF** makes a PDF protected by a password of at least 12 characters; **Suggest a strong password** proposes one. Both ask for Face ID or the passcode first. The PDF is only as safe as its password: keep the password apart from the file.
@@ -33,7 +35,9 @@ The phrase is shown only once: Barking does not keep the words. While the screen
 
 The app then asks for three of your words, one per row, to make sure your copy is right.
 
-![Check three words: three rows of words to pick from](../../assets/screens/en/phrase-check-light.png)
+![Check three words: three rows of words to pick from. The words belong to a throwaway demo identity.](../../assets/screens/en/phrase-check-light.png)
+
+The words belong to a throwaway demo identity.
 
 - **Confirm** checks your choice. If one word is wrong, the app says so: check your copy, or tap **See the 24 words again**.
 - **Later** skips the check. The Chats tab then shows **Recovery phrase not confirmed** with **Check now**. The app keeps the words in memory for this check only until it quits: then the banner goes, and the check is no longer possible. **Hide this reminder** erases the words from memory at once, so they can never be shown again.

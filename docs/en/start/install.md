@@ -5,6 +5,9 @@ description: Get the Barking binaries from a release and check them, build them 
 
 Barking ships three programs: `barking` (the command-line client), `barking-node` (the relay node) and `barking-push` (the wake-up relay for iPhones). Pick the way that suits you: a published binary, a build from source, or a container image for a relay.
 
+> [!WARNING]
+> Barking is a prototype. It has not been externally audited, and relays can see the IP addresses of the clients that connect to them. See [Limits](limits.md).
+
 ## Release binaries
 
 Each release on the [releases page](https://github.com/NaKoCorp/Barking/releases) carries, for each target, `barking-cli-<version>-<target>`, `barking-node-<version>-<target>` and `barking-push-<version>-<target>`, plus a `SHA256SUMS` file.

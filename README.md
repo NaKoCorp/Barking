@@ -33,8 +33,8 @@ The full documentation is at [nakocorp.com/en/docs](https://www.nakocorp.com/en/
 |---|---|---|
 | Start | [nakocorp.com/en/docs/start](https://www.nakocorp.com/en/docs/start/) | [docs/en/start](docs/en/start/index.md) |
 | Command line | [nakocorp.com/en/docs/cli](https://www.nakocorp.com/en/docs/cli/) | [docs/en/cli](docs/en/cli/index.md) |
-| Run a relay | [nakocorp.com/en/docs/server](https://www.nakocorp.com/en/docs/server/) | [docs/en/server](docs/en/server/index.md) |
-| iOS app | [nakocorp.com/en/docs/app](https://www.nakocorp.com/en/docs/app/) | [docs/en/app](docs/en/app/index.md) |
+| Server | [nakocorp.com/en/docs/server](https://www.nakocorp.com/en/docs/server/) | [docs/en/server](docs/en/server/index.md) |
+| iPhone app | [nakocorp.com/en/docs/app](https://www.nakocorp.com/en/docs/app/) | [docs/en/app](docs/en/app/index.md) |
 | Security | [nakocorp.com/en/docs/security](https://www.nakocorp.com/en/docs/security/) | [docs/en/security](docs/en/security/index.md) |
 | Contribute | [nakocorp.com/en/docs/contribute](https://www.nakocorp.com/en/docs/contribute/) | [docs/en/contribute](docs/en/contribute/index.md) |
 
@@ -94,6 +94,8 @@ The CLI asks for a passphrase and stores its data in `~/.barking` (use `--home <
 Each release publishes the images `ghcr.io/nakocorp/barking-node` and `ghcr.io/nakocorp/barking-push` for `linux/amd64` and `linux/arm64`. Docker, Docker Compose and systemd setups, configuration, push relay and the [network map](https://www.nakocorp.com/en/network/) (`barking census`) are covered in the guide.
 
 Full guide: [nakocorp.com/en/docs/server](https://www.nakocorp.com/en/docs/server/) · [in this repo](docs/en/server/index.md)
+
+Example files: [docs/deploy](docs/deploy).
 
 ## 🧱 Repository layout
 

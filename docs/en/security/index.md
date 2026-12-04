@@ -55,6 +55,15 @@ The relay software (`barking-node`) never writes an IP address to its logs. Some
 - The push relay sees your device's push token and when it is woken. It stores nothing and logs no address, mailbox or token.
 - Apple sees that your phone is woken, and when. The notification carries no message content: the phone fetches and decrypts the packet itself.
 
+## GIFs, stickers, clips and memes (iPhone, off by default)
+
+The app can show GIFs, stickers, clips and memes from Klipy, a US company. They stay off until you accept a warning in **Settings › Media**, and work only in builds that carry a Klipy key. Once on, the phone connects to Klipy directly: Klipy receives your IP address, your searches, and which items you send and show, and when. By matching these requests, Klipy can work out who you exchange them with. Your messages and contacts stay encrypted and are never sent to Klipy: a message with a GIF carries only the item's Klipy identifier and size, sealed like any other message.
+
+- **The setting is shared.** Turning it on or off applies to all your linked devices.
+- **Off means no contact.** While it is off, Barking never contacts Klipy, and a GIF you receive shows as a placeholder.
+- **Loading.** With **Load automatically** off (the default), each item in a conversation is requested only when you tap it.
+- **Transparency** counts, day by day, how many times this phone contacted Klipy, without what was searched or shown.
+
 ## The release pipeline
 
 No maintainer key signs a release. Binaries and images are built by the release workflow on GitHub, which attests them. GitHub is therefore the root of trust of the checksums and attestations, and the reproducible build is the counter-check: anyone can rebuild a release from its tag and must get the same bytes. See [Verify a release](verify.md).

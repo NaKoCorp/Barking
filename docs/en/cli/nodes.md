@@ -15,7 +15,7 @@ At the start of a sync, when fewer than 3 known relays answer, the client looks 
 1. **The saved view.** The relays it met in earlier syncs.
 2. **Your contacts' cards.** A card can carry up to three relays of its owner.
 3. **The nodes you added by hand** with `barking node add`.
-4. **The list built into the binary.** In release 0.10.0, this list is empty: no public relay is listed yet.
+4. **The list built into the binary.** In this release, this list is empty: no public relay is listed yet.
 
 Once one relay answers, lookups in the hash table bring the records of others. The client checks every record (signature, identity puzzle, a routable address) before it dials anything.
 

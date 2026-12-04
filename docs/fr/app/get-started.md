@@ -21,7 +21,9 @@ description: Créer votre identité dans l'app iPhone, noter votre phrase de ré
 
 Votre phrase de récupération compte 24 mots. Eux seuls permettent de retrouver votre identité sur un nouveau téléphone, et quiconque les lit peut se faire passer pour vous.
 
-![L'écran de la phrase de récupération, avec 24 mots numérotés et les boutons Imprimer et PDF chiffré](../../assets/screens/fr/phrase-light.png)
+![L'écran de la phrase de récupération, avec 24 mots numérotés et les boutons Imprimer et PDF chiffré. Les mots appartiennent à une identité de démonstration jetable.](../../assets/screens/fr/phrase-light.png)
+
+Les mots appartiennent à une identité de démonstration jetable.
 
 1. **Recopiez les 24 mots sur papier, dans l'ordre.** Gardez ce papier hors ligne, en lieu sûr. Jamais dans une capture d'écran ni dans une app de notes.
 2. **Faites une seconde copie si vous le souhaitez.** **Imprimer** envoie la page directement à une imprimante. **PDF chiffré** produit un PDF protégé par un mot de passe d'au moins 12 caractères ; **Proposer un mot de passe solide** en suggère un. Les deux demandent d'abord Face ID ou le code. Le PDF ne vaut que par son mot de passe : rangez le mot de passe à part du fichier.
@@ -33,7 +35,9 @@ La phrase ne s'affiche qu'une fois : Barking ne garde pas les mots. Pendant un e
 
 L'app vous demande ensuite trois de vos mots, un par ligne, pour s'assurer que votre copie est juste.
 
-![Vérifie trois mots : trois lignes de mots parmi lesquels choisir](../../assets/screens/fr/phrase-check-light.png)
+![Vérifie trois mots : trois lignes de mots parmi lesquels choisir. Les mots appartiennent à une identité de démonstration jetable.](../../assets/screens/fr/phrase-check-light.png)
+
+Les mots appartiennent à une identité de démonstration jetable.
 
 - **Confirmer** valide votre choix. Si un mot est faux, l'app vous le signale : reprenez votre copie, ou touchez **Revoir les 24 mots**.
 - **Plus tard** reporte la vérification. L'onglet Discussions affiche alors **Phrase de récupération non confirmée** avec **Vérifier**. L'app garde les mots en mémoire pour cette vérification jusqu'à ce qu'elle se ferme : le bandeau disparaît alors, et la vérification n'est plus possible. **Masquer ce rappel** efface tout de suite les mots de la mémoire : ils ne pourront plus jamais être affichés.

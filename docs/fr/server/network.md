@@ -19,7 +19,7 @@ Un nœud doté d'une adresse publique rejoint la table de hachage que forment le
 
    Une adresse IPv4, une adresse IPv6, ou une de chaque. Ce doit être une adresse IP (elle entre dans une fiche signée), et une adresse routable. Chaque famille doit avoir une adresse d'écoute qui la sert : sous Linux, `[::]` sert les deux. Voir [Configuration](configuration.md#dht).
 
-2. **Donnez-lui un point d'entrée.** Au démarrage, le nœud contacte les pairs qu'il a enregistrés. Quand moins de 3 répondent, il essaie la liste intégrée au binaire, puis les entrées `bootstrap` de la configuration. Dans la release 0.10.0, la liste intégrée est vide : un nouveau nœud doit donc connaître au moins un nœud.
+2. **Donnez-lui un point d'entrée.** Au démarrage, le nœud contacte les pairs qu'il a enregistrés. Quand moins de 3 répondent, il essaie la liste intégrée au binaire, puis les entrées `bootstrap` de la configuration. Dans cette release, la liste intégrée est vide : un nouveau nœud doit donc connaître au moins un nœud.
 
    ```toml
    [dht]

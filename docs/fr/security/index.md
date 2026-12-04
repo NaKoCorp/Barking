@@ -55,6 +55,15 @@ Le logiciel relais (`barking-node`) n'écrit jamais d'adresse IP dans ses journa
 - Le relais de push voit le jeton de notification de votre appareil et quand il est réveillé. Il ne stocke rien et n'écrit dans ses journaux ni adresse, ni boîte aux lettres, ni jeton.
 - Apple voit que votre téléphone est réveillé, et quand. La notification ne contient rien du message : le téléphone va chercher le paquet et le déchiffre lui-même.
 
+## GIF, stickers, clips et mèmes (iPhone, désactivés par défaut)
+
+L'app peut afficher des GIF, stickers, clips et mèmes de Klipy, une entreprise américaine. Ils restent désactivés tant que vous n'avez pas accepté un avertissement dans **Réglages › Médias**, et ne fonctionnent que dans les builds qui contiennent une clé Klipy. Une fois activés, le téléphone se connecte directement à Klipy : Klipy reçoit votre adresse IP, vos recherches, et les éléments que vous envoyez et affichez, et quand. En recoupant ces demandes, Klipy peut deviner avec qui vous les échangez. Vos messages et vos contacts restent chiffrés et ne sont jamais envoyés à Klipy : un message qui contient un GIF ne porte que l'identifiant Klipy de l'élément et sa taille, scellés comme tout autre message.
+
+- **Le réglage est partagé.** L'activer ou le désactiver vaut pour tous vos appareils liés.
+- **Désactivé, aucun contact.** Tant qu'il est désactivé, Barking ne contacte jamais Klipy, et un GIF reçu s'affiche comme un emplacement vide.
+- **Chargement.** Avec **Charger automatiquement** désactivé (le réglage par défaut), chaque élément d'une conversation n'est demandé que quand vous le touchez.
+- **Transparence** compte, jour par jour, combien de fois ce téléphone a contacté Klipy, sans ce qui a été cherché ou affiché.
+
 ## La chaîne de release
 
 Aucune clé de mainteneur ne signe une release. Binaires et images sont produits par le workflow de release sur GitHub, qui les atteste. GitHub est donc la racine de confiance des sommes de contrôle et des attestations, et la compilation reproductible sert de contre-vérification : n'importe qui peut recompiler une release depuis son tag et doit obtenir les mêmes octets. Voir [Vérifier une release](verify.md).

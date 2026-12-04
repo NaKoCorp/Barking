@@ -117,7 +117,7 @@ The key that locked your identity on this iPhone is gone, for example after its 
 
 ### What can others see?
 
-Your contacts see your name, your card and your messages. Relays see sealed packets, their size class, and the IP addresses of the clients that connect to them: a relay that holds a conversation's mailbox can link the address that deposits a packet to the one that fetches it. A client keeps asking for each daily mailbox for 10 days. If instant notifications are on, the push relay sees your iPhone's push token and when it is woken. Apple sees when your iPhone is woken. See [Limits](../start/limits.md), and Settings › Transparency in the app.
+Your contacts see your name, your card and your messages. Relays see sealed packets, their size class, and the IP addresses of the clients that connect to them: a relay that holds a conversation's mailbox can link the address that deposits a packet to the one that fetches it. A client keeps asking for each daily mailbox for 10 days. If instant notifications are on, the push relay sees your iPhone's push token and when it is woken. Apple sees when your iPhone is woken. If you turned on media in Settings › Media, Klipy sees your IP address, your searches, and which GIFs, stickers, clips and memes you send and show (see [Security](../security/index.md#gifs-stickers-clips-and-memes-iphone-off-by-default)). See [Limits](../start/limits.md), and Settings › Transparency in the app.
 
 ## Report a problem
 

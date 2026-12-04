@@ -1,6 +1,6 @@
 ---
 title: Réglages
-description: L'onglet Réglages de l'app iPhone, avec votre nom et votre code, la sauvegarde des contacts, le verrou, l'effacement, la transparence et l'apparence.
+description: L'onglet Réglages de l'app iPhone : votre nom et votre code, les médias, la sauvegarde des contacts, le verrou, l'effacement, la transparence et l'apparence.
 ---
 
 L'onglet Réglages rassemble ce qui vous concerne, vous et cet iPhone, plutôt qu'une conversation. [Appareils liés](devices.md) et [Notifications](notifications.md) ont leur propre page ; **Réseau et relais** ouvre l'onglet [Réseau](network.md).
@@ -19,6 +19,17 @@ L'onglet Réglages rassemble ce qui vous concerne, vous et cet iPhone, plutôt q
 - **Modifier** change votre nom. Il voyage dans votre carte de contact : vos contacts voient le nouveau nom quand votre carte leur parvient.
 - **Empreinte** vous identifie : un contact voit la même quand il vous ajoute.
 - **Mon code** est le code QR qu'un contact scanne pour vous ajouter, avec **Partager mon lien** : voir [Contacts](contacts.md).
+
+## Médias
+
+**Médias** active les GIF, stickers, clips et mèmes de Klipy. Ils sont désactivés par défaut, et la page indique **Désactivés, Barking ne contacte jamais Klipy**. Activer **Utiliser Klipy** montre d'abord ce que reçoit Klipy : touchez **Utiliser Klipy** pour l'activer, ou **Pas maintenant** pour en rester là. La désactivation est immédiate. Lisez [ce que Klipy peut apprendre](../security/index.md#gif-stickers-clips-et-mèmes-iphone-désactivés-par-défaut) avant de l'activer.
+
+Une fois activés, **Dans les discussions** contient deux interrupteurs, désactivés par défaut :
+
+- **Charger automatiquement** : chaque élément d'une conversation est demandé à Klipy dès qu'il s'affiche. Désactivé, vous touchez chacun pour le charger.
+- **Lire les clips avec le son** : les clips démarrent avec le son. Le bouton sonnerie/silencieux les coupe toujours.
+
+Ces réglages s'appliquent à tous vos appareils liés. **Voir ce qui a été envoyé dans Transparence ›** ouvre la page [Transparence](#transparence).
 
 ## Sauvegarde des contacts
 

@@ -1,6 +1,6 @@
 ---
 title: Messages
-description: Écrire, répondre, réagir et envoyer des messages éphémères dans l'app iPhone, lire les états d'acheminement, réessayer et supprimer un message.
+description: Écrire, répondre, réagir, envoyer des GIF et des messages éphémères dans l'app iPhone, lire les états d'acheminement, réessayer et supprimer un message.
 ---
 
 Un message que vous envoyez est scellé sur votre iPhone, déposé sur des relais, puis relevé par les appareils de votre contact, qui renvoient chacun un accusé de réception. L'app montre où en est chaque message sur ce trajet.
@@ -21,6 +21,12 @@ Maintenez le doigt sur un message pour ses actions :
 - **Copier** copie le texte.
 - **Détails** ouvre l'acheminement du message (voir plus bas).
 - **Supprimer** le retire (voir plus bas).
+
+## Envoyer un GIF, un sticker, un clip ou un mème
+
+Le visage souriant dans le champ (VoiceOver lit **GIF et stickers**) ouvre la feuille des médias : des onglets **GIF**, **Stickers**, **Clips** et **Mèmes**, et un seul champ de recherche. Touchez un élément pour le voir en grand avec son titre et ses tags, puis touchez **Envoyer**. Tant que les médias sont désactivés, l'onglet affiche à la place l'avertissement de Klipy, avec **Pas maintenant** et **Utiliser Klipy**. Un build sans clé Klipy affiche **Les GIF ne sont pas disponibles dans cette version**.
+
+Le message ne porte que l'identifiant Klipy de l'élément, chiffré comme du texte. Le téléphone de votre contact charge l'élément depuis Klipy s'il a activé les médias ; sinon il affiche **GIF · de Klipy, désactivés**, et le toucher ouvre l'avertissement. Klipy voit votre adresse IP et ce que vous envoyez et affichez : voir [Sécurité](../security/index.md#gif-stickers-clips-et-mèmes-iphone-désactivés-par-défaut) et [Réglages](settings.md#médias).
 
 ## Messages éphémères
 

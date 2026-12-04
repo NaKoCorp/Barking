@@ -117,7 +117,7 @@ La clé qui verrouillait votre identité sur cet iPhone a disparu, par exemple a
 
 ### Que voient les autres ?
 
-Vos contacts voient votre nom, votre carte et vos messages. Les relais voient des paquets scellés, leur classe de taille, et l'adresse IP des clients qui s'y connectent : un relais qui garde la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Un client continue de demander chaque boîte quotidienne pendant 10 jours. Si les notifications instantanées sont activées, le relais de push voit le jeton de push de votre iPhone et quand il est réveillé. Apple voit quand votre iPhone est réveillé. Voir [Limites](../start/limits.md), et Réglages › Transparence dans l'app.
+Vos contacts voient votre nom, votre carte et vos messages. Les relais voient des paquets scellés, leur classe de taille, et l'adresse IP des clients qui s'y connectent : un relais qui garde la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Un client continue de demander chaque boîte quotidienne pendant 10 jours. Si les notifications instantanées sont activées, le relais de push voit le jeton de push de votre iPhone et quand il est réveillé. Apple voit quand votre iPhone est réveillé. Si vous avez activé les médias dans Réglages › Médias, Klipy voit votre adresse IP, vos recherches, et les GIF, stickers, clips et mèmes que vous envoyez et affichez (voir [Sécurité](../security/index.md#gif-stickers-clips-et-mèmes-iphone-désactivés-par-défaut)). Voir [Limites](../start/limits.md), et Réglages › Transparence dans l'app.
 
 ## Signaler un problème
 

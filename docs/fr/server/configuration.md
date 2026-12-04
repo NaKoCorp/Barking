@@ -115,7 +115,7 @@ public_addr = ["203.0.113.7:4433", "[2001:db8::7]:4433"]
 
 Nœuds supplémentaires à contacter au démarrage, sous la forme `identifiant@ip:port`. Par défaut : aucun.
 
-Le nœud les essaie quand moins de 3 des pairs qu'il a enregistrés répondent, après la liste intégrée au binaire. Dans la release 0.10.0, la liste intégrée est vide : un nouveau nœud a donc besoin d'au moins une entrée ici pour trouver les autres.
+Le nœud les essaie quand moins de 3 des pairs qu'il a enregistrés répondent, après la liste intégrée au binaire. Dans cette release, la liste intégrée est vide : un nouveau nœud a donc besoin d'au moins une entrée ici pour trouver les autres.
 
 ### `allow_private_addrs`
 

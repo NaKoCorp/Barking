@@ -1,6 +1,6 @@
 ---
 title: Messages
-description: Write, reply, react and send disappearing messages in the iPhone app, read delivery states, retry, and delete a message.
+description: Write, reply, react, send GIFs and disappearing messages in the iPhone app, read delivery states, retry, and delete a message.
 ---
 
 A message you send is sealed on your iPhone, deposited on relays, and fetched by your contact's devices, each of which sends back a receipt. The app shows where each message is on that path.
@@ -21,6 +21,12 @@ Touch and hold a message for its actions:
 - **Copy** copies the text.
 - **Details** opens the delivery of the message (see below).
 - **Delete** removes it (see below).
+
+## Send a GIF, sticker, clip or meme
+
+The smiling face in the field (VoiceOver reads **GIFs and stickers**) opens the media sheet: tabs for **GIFs**, **Stickers**, **Clips** and **Memes**, and one search field. Tap an item to see it larger with its title and tags, then tap **Send**. While media are off, the tab shows Klipy's warning instead, with **Not now** and **Use Klipy**. A build without a Klipy key says **GIFs are unavailable in this version**.
+
+The message carries only Klipy's identifier for the item, encrypted like text. Your contact's phone loads the item from Klipy if they turned media on; otherwise it shows **GIF · from Klipy, off**, and a tap opens the warning. Klipy sees your IP address and what you send and show: see [Security](../security/index.md#gifs-stickers-clips-and-memes-iphone-off-by-default) and [Settings](settings.md#media).
 
 ## Disappearing messages
 

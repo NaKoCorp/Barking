@@ -38,6 +38,10 @@ Pour réveiller un iPhone à l'arrivée d'un message, l'app dépose un jeton de 
 
 L'app fonctionne sans notifications : elle récupère alors les messages quand elle est ouverte, et quand iOS lui accorde une actualisation en arrière-plan.
 
+## Ce que voit Klipy, si vous activez les médias
+
+- **Les GIF, stickers, clips et mèmes** (iPhone) viennent de Klipy et sont désactivés par défaut. Une fois activés, Klipy voit votre adresse IP, vos recherches, et les éléments que vous envoyez et affichez. Voir [Sécurité](../security/index.md#gif-stickers-clips-et-mèmes-iphone-désactivés-par-défaut).
+
 ## Ce qui manque
 
 - **Un audit de sécurité externe.**

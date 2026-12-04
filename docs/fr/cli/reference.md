@@ -3,7 +3,7 @@ title: Référence
 description: Chaque commande et chaque option de barking, les variables d'environnement, le contenu du répertoire de données et les codes de sortie.
 ---
 
-Cette page liste chaque commande de `barking` 0.10.0, avec son synopsis et ses options. Les pages de guide expliquent quand et pourquoi s'en servir. `barking <commande> --help` affiche les mêmes synopsis.
+Cette page liste chaque commande de `barking`, avec son synopsis et ses options. Les pages de guide expliquent quand et pourquoi s'en servir. `barking <commande> --help` affiche les mêmes synopsis.
 
 Dans les synopsis, `<CONTACT>` désigne l'alias ou l'empreinte d'un contact (avec ou sans tirets), et `<FINGERPRINT>` l'empreinte d'une demande de contact, avec ou sans tirets, en majuscules ou en minuscules.
 

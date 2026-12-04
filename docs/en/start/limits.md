@@ -38,6 +38,10 @@ To wake an iPhone when a message arrives, the app leaves a sealed wake-up token 
 
 The app works without notifications: it then fetches messages while it is open, and when iOS grants it a background refresh.
 
+## What Klipy sees, if you turn media on
+
+- **GIFs, stickers, clips and memes** (iPhone) come from Klipy and are off by default. Once you turn them on, Klipy sees your IP address, your searches, and which items you send and show. See [Security](../security/index.md#gifs-stickers-clips-and-memes-iphone-off-by-default).
+
 ## What is missing
 
 - **An external security audit.**

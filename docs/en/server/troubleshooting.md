@@ -57,7 +57,7 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 ## The node runs but nobody reaches it
 
 - **`[dht] without public_addr: table disabled, plain relay` in the log.** The node is outside the hash table, and release builds of the clients will not use it. Set `[dht] public_addr`: see [Network](network.md#join-the-hash-table).
-- **`table: 0 peers reached at startup`.** The node knows no other node. In release 0.10.0 the built-in list is empty: add a `bootstrap` entry.
+- **`table: 0 peers reached at startup`.** The node knows no other node. In this release the built-in list is empty: add a `bootstrap` entry.
 - **Clients cannot connect.** Check that UDP (not TCP) reaches the port from outside: the router's forwarding, the host's firewall, the provider's panel, and IPv6 rules too. See [Ports and firewall](network.md#ports-and-firewall).
 - **`barking node add` fails with `could not prove its identity at this address`.** The address or the identifier given to the client does not match this node, or the port is closed.
 - **Many `RateLimited` or `NodeFull` refusals in the log line.** A limit is reached. See [Resources](operate.md#resources).
