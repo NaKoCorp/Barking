@@ -17,7 +17,7 @@ Ce que vous écrivez est chiffré de bout en bout : seuls les appareils de votre
 Maintenez le doigt sur un message pour ses actions :
 
 - **Répondre** le cite au-dessus de votre prochain message. Sur une réponse, **Afficher l'original** ramène au message cité.
-- **Réagir** ajoute un emoji, 20 au plus sur un même message.
+- **Réagir** ajoute un emoji ; vous pouvez en mettre 20 au plus sur un même message.
 - **Copier** copie le texte.
 - **Détails** ouvre l'acheminement du message (voir plus bas).
 - **Supprimer** le retire (voir plus bas).

@@ -33,7 +33,7 @@ Il est scellé et enregistré sur votre iPhone, mais aucun relais ne l'a encore 
 
 ### Mon message indique Non distribué
 
-Aucun appareil de votre contact ne l'a confirmé avant son expiration, environ 7 jours après l'envoi. Son téléphone est peut-être resté hors ligne, ou il n'utilise plus Barking. Touchez **Réessayer** dans les actions du message pour l'envoyer à nouveau.
+Aucun appareil de votre contact ne l'a confirmé avant son expiration, environ 7 jours après l'envoi. Son téléphone est peut-être resté hors ligne, ou il n'utilise plus Barking. Si son détail indique qu'il n'a jamais quitté cet iPhone, aucun relais ne l'a accepté à temps : vérifiez l'onglet Réseau. Touchez **Réessayer** dans les actions du message pour l'envoyer à nouveau.
 
 ### Mon message indique En attente d'acceptation
 
@@ -117,7 +117,7 @@ La clé qui verrouillait votre identité sur cet iPhone a disparu, par exemple a
 
 ### Que voient les autres ?
 
-Vos contacts voient votre nom, votre carte et vos messages. Les relais voient des paquets scellés, leur classe de taille, et l'adresse IP des clients qui s'y connectent : un relais qui garde la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Apple voit quand votre iPhone est réveillé. Voir [Limites](../start/limits.md), et Réglages › Transparence dans l'app.
+Vos contacts voient votre nom, votre carte et vos messages. Les relais voient des paquets scellés, leur classe de taille, et l'adresse IP des clients qui s'y connectent : un relais qui garde la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Un client continue de demander chaque boîte quotidienne pendant 10 jours. Si les notifications instantanées sont activées, le relais de push voit le jeton de push de votre iPhone et quand il est réveillé. Apple voit quand votre iPhone est réveillé. Voir [Limites](../start/limits.md), et Réglages › Transparence dans l'app.
 
 ## Signaler un problème
 

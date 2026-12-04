@@ -33,7 +33,7 @@ It is sealed and saved on your iPhone, but no relay has accepted it yet. Same an
 
 ### My message says Not delivered
 
-None of your contact's devices confirmed it before it expired, about 7 days after you sent it. Their phone may have stayed offline, or they may have stopped using Barking. Tap **Retry** in the message's actions to send it again.
+None of your contact's devices confirmed it before it expired, about 7 days after you sent it. Their phone may have stayed offline, or they may have stopped using Barking. If its details say it never left this iPhone, no relay accepted it in time: check the Network tab. Tap **Retry** in the message's actions to send it again.
 
 ### My message says Awaiting acceptance
 
@@ -117,7 +117,7 @@ The key that locked your identity on this iPhone is gone, for example after its 
 
 ### What can others see?
 
-Your contacts see your name, your card and your messages. Relays see sealed packets, their size class, and the IP addresses of the clients that connect to them: a relay that holds a conversation's mailbox can link the address that deposits a packet to the one that fetches it. Apple sees when your iPhone is woken. See [Limits](../start/limits.md), and Settings › Transparency in the app.
+Your contacts see your name, your card and your messages. Relays see sealed packets, their size class, and the IP addresses of the clients that connect to them: a relay that holds a conversation's mailbox can link the address that deposits a packet to the one that fetches it. A client keeps asking for each daily mailbox for 10 days. If instant notifications are on, the push relay sees your iPhone's push token and when it is woken. Apple sees when your iPhone is woken. See [Limits](../start/limits.md), and Settings › Transparency in the app.
 
 ## Report a problem
 

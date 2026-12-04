@@ -12,7 +12,7 @@ docs/
   toc.yml                  order of the sections and pages, shared by both languages
   en/<section>/<page>.md   English
   fr/<section>/<page>.md   French, same paths
-  assets/screens/          screenshots of the app, <name>-light.png and <name>-dark.png
+  assets/screens/<lang>/   screenshots of the app, <name>-light.png and <name>-dark.png
   deploy/                  configuration examples and systemd units
 ```
 
@@ -59,10 +59,10 @@ GitHub does not show it. The site replaces it with the drawing of that name, in 
 
 ## Screenshots
 
-Screenshots of the app go in `docs/assets/screens/`, in two versions: `<name>-light.png` and `<name>-dark.png`. Link the light one, with an alternative text that says what the screen shows:
+Screenshots of the app go in `docs/assets/screens/<lang>/` (`en` or `fr`, each showing the app in that language), in two versions: `<name>-light.png` and `<name>-dark.png`. Link the light one, with an alternative text that says what the screen shows:
 
 ```text
-![The list of contacts, with one pending request at the top](../../assets/screens/contacts-light.png)
+![The list of contacts, with one pending request at the top](../../assets/screens/en/contacts-light.png)
 ```
 
 GitHub shows the light version. The site shows the one that matches the reader's theme. Both files must exist.
@@ -115,7 +115,7 @@ Write the French page in French, not as a word-for-word translation of the Engli
 - Address the reader as « vous », and use « » for quotes.
 - Keep the technical terms French developers use: relais, nœud, paquet, boîte aux lettres, empreinte, phrase de récupération, code de sécurité.
 - Command names, options, file names and configuration keys stay as they are.
-- When you name a button or a screen of the app, use its French label from [`apple/Barking/fr.lproj/Localizable.strings`](../../../apple/Barking/fr.lproj/Localizable.strings).
+- When you name a button or a screen of the app, use its French label from [`apple/Barking/fr.lproj/Localizable.strings`](../../../apple/Barking/fr.lproj/Localizable.strings). As house style, French pages quote it in bold with a straight apostrophe (`'`), even where the app shows a curly one.
 
 Both pages change in the same pull request.
 

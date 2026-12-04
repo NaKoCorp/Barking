@@ -12,7 +12,7 @@ docs/
   toc.yml                  ordre des sections et des pages, commun aux deux langues
   en/<section>/<page>.md   anglais
   fr/<section>/<page>.md   français, mêmes chemins
-  assets/screens/          captures de l'app, <nom>-light.png et <nom>-dark.png
+  assets/screens/<lang>/   captures de l'app, <nom>-light.png et <nom>-dark.png
   deploy/                  exemples de configuration et unités systemd
 ```
 
@@ -59,10 +59,10 @@ GitHub ne l'affiche pas. Le site la remplace par le dessin de ce nom, dans la la
 
 ## Captures d'écran
 
-Les captures de l'app vont dans `docs/assets/screens/`, en deux versions : `<nom>-light.png` et `<nom>-dark.png`. Faites le lien vers la version claire, avec un texte alternatif qui dit ce que montre l'écran :
+Les captures de l'app vont dans `docs/assets/screens/<lang>/` (`en` ou `fr`, chacune montrant l'app dans cette langue), en deux versions : `<nom>-light.png` et `<nom>-dark.png`. Faites le lien vers la version claire, avec un texte alternatif qui dit ce que montre l'écran :
 
 ```text
-![La liste des contacts, avec une demande en attente en haut](../../assets/screens/contacts-light.png)
+![La liste des contacts, avec une demande en attente en haut](../../assets/screens/fr/contacts-light.png)
 ```
 
 GitHub affiche la version claire. Le site affiche celle qui correspond au thème du lecteur. Les deux fichiers doivent exister.
@@ -115,7 +115,7 @@ Le site rend une telle liste sous forme de rail d'étapes numérotées.
 - Vouvoyez le lecteur, et utilisez les guillemets « ».
 - Gardez les termes techniques qu'emploient les développeurs francophones : relais, nœud, paquet, boîte aux lettres, empreinte, phrase de récupération, code de sécurité.
 - Les noms de commandes, les options, les noms de fichiers et les clés de configuration restent tels quels.
-- Quand vous nommez un bouton ou un écran de l'app, reprenez son libellé français dans [`apple/Barking/fr.lproj/Localizable.strings`](../../../apple/Barking/fr.lproj/Localizable.strings).
+- Quand vous nommez un bouton ou un écran de l'app, reprenez son libellé français dans [`apple/Barking/fr.lproj/Localizable.strings`](../../../apple/Barking/fr.lproj/Localizable.strings). Par convention maison, les pages françaises le citent en gras avec une apostrophe droite (`'`), même quand l'app affiche une apostrophe typographique.
 
 Les deux pages changent dans la même pull request.
 
@@ -142,7 +142,7 @@ broken link in en/cli/index.md: ../cli/nope.md
 Des tests Rust gardent aussi les pages de référence en phase avec les binaires :
 
 - chaque commande de `barking`, `node …` et `link …` compris, a un titre `### barking <commande>` dans `cli/reference.md`, et chacune de ses options longues apparaît sous ce titre ;
-- de même pour `barking-node` dans `server/reference.md`, et chaque clé de [`docs/deploy/barking-node.toml`](../../deploy/barking-node.toml), commentée ou non, apparaît entre accents graves dans `server/configuration.md`, sous `## Top level` ou sous le titre `##` qui nomme sa `[table]` ;
+- de même pour `barking-node` dans `server/reference.md`, et chaque clé de [`docs/deploy/barking-node.toml`](../../deploy/barking-node.toml), commentée ou non, apparaît entre accents graves dans `server/configuration.md`, sous `## Premier niveau` ou sous le titre `##` qui nomme sa `[table]` ;
 - de même pour `barking-push` : ses commandes et options dans `server/reference.md`, et les clés de [`docs/deploy/barking-push.toml.example`](../../deploy/barking-push.toml.example) dans `server/push.md`.
 
 Les deux langues sont vérifiées. Ces tests tournent avec les autres ; pour ne lancer qu'eux :

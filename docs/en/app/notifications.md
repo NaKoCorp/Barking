@@ -3,7 +3,7 @@ title: Notifications
 description: How a new message wakes your iPhone, what a notification shows, what the relay and Apple can see, and how messages arrive without notifications.
 ---
 
-Barking has no server that knows your phone. To wake your iPhone when a message arrives, the app leaves a sealed wake-up token on the relays that hold your mailboxes, and a push relay asks Apple to wake the phone. The phone then fetches and decrypts the message itself: the notification carries no content.
+Barking has no account server that knows who you are. To wake your iPhone when a message arrives, the app leaves a sealed wake-up token on the relays that hold your mailboxes, and a push relay asks Apple to wake the phone. The phone then fetches and decrypts the message itself: the notification carries no content.
 
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited. Relays can see the IP addresses of the clients that connect to them, and the push relay sees your device's push token. See [Limits](../start/limits.md#what-apple-sees-with-notifications).

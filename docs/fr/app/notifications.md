@@ -3,7 +3,7 @@ title: Notifications
 description: Comment un message réveille votre iPhone, ce qu'affiche une notification, ce que voient le relais et Apple, et l'arrivée des messages sans notifications.
 ---
 
-Barking n'a aucun serveur qui connaisse votre téléphone. Pour réveiller votre iPhone à l'arrivée d'un message, l'app dépose un jeton de réveil scellé sur les relais qui gardent vos boîtes aux lettres, et un relais de push demande à Apple de réveiller le téléphone. Le téléphone relève et déchiffre ensuite le message lui-même : la notification ne transporte aucun contenu.
+Barking n'a pas de serveur de comptes qui sache qui vous êtes. Pour réveiller votre iPhone à l'arrivée d'un message, l'app dépose un jeton de réveil scellé sur les relais qui gardent vos boîtes aux lettres, et un relais de push demande à Apple de réveiller le téléphone. Le téléphone relève et déchiffre ensuite le message lui-même : la notification ne transporte aucun contenu.
 
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Les relais voient l'adresse IP des clients qui s'y connectent, et le relais de push voit le jeton de push de votre appareil. Voir [Limites](../start/limits.md#ce-que-voit-apple-avec-les-notifications).

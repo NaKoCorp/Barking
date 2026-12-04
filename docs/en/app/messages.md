@@ -17,7 +17,7 @@ What you write is end-to-end encrypted: only your contact's devices and your own
 Touch and hold a message for its actions:
 
 - **Reply** quotes it above your next message. On a reply, **Show original** jumps to the quoted message.
-- **React** adds an emoji, up to 20 on one message.
+- **React** adds an emoji; you can add up to 20 on one message.
 - **Copy** copies the text.
 - **Details** opens the delivery of the message (see below).
 - **Delete** removes it (see below).
