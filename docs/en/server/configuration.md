@@ -1,0 +1,178 @@
+---
+title: Configuration
+description: Every key of barking-node.toml, with its default value, a value for small devices and what it changes.
+---
+
+`barking-node run --config <file>` reads a TOML file. Any key you leave out takes its default value; an unknown key, or a value out of range, stops the node at startup with an error that names the key. Without `--config`, the node runs with every default.
+
+The annotated example is [`docs/deploy/barking-node.toml`](../../deploy/barking-node.toml). Its values are the defaults, except where it says otherwise; lines that start with `#` are not read.
+
+> [!WARNING]
+> Barking is a prototype. It has not been externally audited. A relay sees the IP addresses of the clients that connect to it. See [Security](../security/index.md).
+
+"Small device" values come from the example file, for a Raspberry Pi with 1 GiB of memory and an SD card. A key without one keeps its default there too.
+
+## Top level
+
+These keys come before any `[table]` in the file.
+
+### `listen`
+
+UDP addresses the node listens on, for QUIC, as `ip:port`. Default: `["[::]:4433"]`.
+
+On Linux, `[::]` also accepts IPv4 when `net.ipv6.bindv6only=0`, the usual setting. Otherwise list both families: `listen = ["0.0.0.0:4433", "[::]:4433"]`. Each family published in `[dht] public_addr` needs a listen address that serves it. At least one address is required.
+
+### `data_dir`
+
+Directory of `node.key` (mode `0600`) and `node.db`, created by `barking-node init`. Default: `/var/lib/barking-node`.
+
+`run` and `init --config` read it from here. `status` and `peers` do not read the configuration: give them `--data-dir` if you changed it.
+
+### `storage_max_bytes`
+
+Cap on stored bytes, packets and acknowledgements together. Default: `1073741824` (1 GiB). Small device: `268435456` (256 MiB).
+
+When the node is full, it refuses new packets with `NodeFull`. As it fills up, the proof of work it asks of clients grows too. Must be at least 1.
+
+### `pow_bits`
+
+Base difficulty of the proof of work that a client attaches to each packet, in bits, from 1 to 24. Default: `18`.
+
+The node adds to this base according to the packet size, how many packets the mailbox already holds and how full the node is. Copies from other responsible nodes only need the base plus the size. A higher value makes each deposit cost clients more computing time.
+
+### `max_connections`
+
+Simultaneous connections, all peers together. Default: `1000`. Small device: `200`.
+
+When the table is full, the longest-idle connection of the most represented /48 (IPv6) or /24 (IPv4) gives up its place.
+
+### `max_connections_per_ip`
+
+Simultaneous connections per IPv4 address, or per /64 prefix in IPv6. Default: `8`.
+
+Behind Docker Desktop on a Mac, every peer may appear to come from the same address: this limit then applies to all of them together. See [Docker Compose](compose.md#hosting-on-a-mac).
+
+### `max_connections_per_ipv6_56`
+
+Simultaneous connections per IPv6 /56 prefix. Default: `32`.
+
+### `max_connections_per_ipv6_48`
+
+Simultaneous connections per IPv6 /48 prefix. Default: `64`.
+
+### `max_connections_per_ipv4_24`
+
+Simultaneous connections per IPv4 /24 block. Default: `32`.
+
+### `max_response_bytes_in_flight`
+
+Bytes of responses being sent, all peers together. Default: `67108864` (64 MiB). Small device: `16777216` (16 MiB).
+
+The memory actually used is about double this value. At least 1 MiB.
+
+### `max_response_bytes_per_ip`
+
+Bytes of responses being sent to one address (one /64 in IPv6). Default: `4194304` (4 MiB). Small device: `2097152` (2 MiB).
+
+At least 1 MiB, one page of a fetch.
+
+### `max_db_jobs`
+
+Database operations running or waiting, all peers together. Default: `64`. Small device: `16`.
+
+Beyond that, requests are refused with `RateLimited`. One IPv4 address or IPv6 /64 gets at most a sixteenth of this queue.
+
+### `max_db_jobs_per_prefix`
+
+Share of the database queue for one IPv6 /48 or IPv4 /24. Default: `max_db_jobs / 8` (so `8` with the default queue). Must be at least 1 when set.
+
+### `min_send_rate`
+
+Minimum throughput expected from a reader, in bytes per second. Default: `32768` (32 KiB/s).
+
+It sets how long the node waits for a slow reader: the write deadline of a response grows by its size divided by this rate, up to 60 seconds.
+
+### `log_interval_secs`
+
+Period of the aggregated log line, in seconds. Default: `60`. See [Operate](operate.md#logs).
+
+## [dht]
+
+The hash table between nodes (S/Kademlia). Without this table, or without `public_addr` in it, the table is disabled: the node stays a plain relay, answers `Unsupported` to table requests, and logs `[dht] without public_addr: table disabled, plain relay` at startup. Release builds of the client only use nodes that take part in the table. See [Network](network.md).
+
+### `public_addr`
+
+One or two public addresses of the node, as `ip:port` with the listen port: at most one IPv4 and one IPv6. Default: none (table disabled).
+
+They are published in the node's signed record, so they must be IP addresses, not DNS names. A private or otherwise non-routable address is refused unless `allow_private_addrs = true`; an IPv4 address written as IPv6 is refused too.
+
+```toml
+[dht]
+public_addr = ["203.0.113.7:4433", "[2001:db8::7]:4433"]
+```
+
+### `bootstrap`
+
+Extra nodes to contact at startup, as `identifier@ip:port`. Default: none.
+
+The node tries them when fewer than 3 of the peers it saved answer, after the list built into the binary. In release 0.10.0 the built-in list is empty, so a new node needs at least one entry here to find the others.
+
+### `allow_private_addrs`
+
+Accepts non-routable addresses: in `public_addr`, in peers' records, and for push relays in wake-ups and `probe_relays`. Default: `false`.
+
+For tests and closed local networks only. Release builds of the clients refuse such nodes anyway.
+
+### `replication_bytes_per_hour`
+
+Cap on what the node sends per hour when it copies packets to the other nodes responsible for the same mailboxes. Default: `536870912` (512 MiB). Small device: `134217728` (128 MiB).
+
+When the cap is reached, the copy pass stops and resumes at the next one. At most a fifth of it goes to the same node. Must be at least 1.
+
+## [wake]
+
+Wake-ups for iPhones. The node keeps wake subscriptions, at most 4 per mailbox, and when a message arrives in a subscribed mailbox it hands the sealed token to the push relay the subscription names, at most once a minute per subscription. The tokens are sealed for the push relay: the node learns no device. See [Push relay](push.md).
+
+### `enabled`
+
+Accepts subscriptions and sends wake-ups. Default: `true`.
+
+With `false`, the node refuses subscriptions, sends no wake-up, makes no `probe_relays` checks and reports no push link in `Info`.
+
+### `max_subscriptions`
+
+Cap on stored subscriptions, all mailboxes together. Default: `1000000`. Small device: `100000`.
+
+Once reached, a new subscription is refused with `NodeFull` while its mailbox still has free slots. Only a full mailbox is reclaimed: there, a subscription that carries a proof of ownership of the mailbox (possible for an introduction mailbox) evicts the oldest unproved one, else the oldest proved one, so the total does not grow.
+
+## [info]
+
+The node's public self-report, the `Info` request. Anyone can send it; the app shows the answer in its node list. A report holds the software version, the protocol and the uptime; how full the node is, in coarse tiers (low, medium, high, full) for storage and for wake subscriptions, never exact counts; the state of the link to a push relay the asker names; and the node's origin, when known. The report is computed in advance: answering it reads no database, and the node logs nothing about who asked.
+
+### `origin_lookup`
+
+Looks up the origin of the node: the autonomous system and the country of its own public address. Default: `true`.
+
+The lookup runs at startup, then 24 hours after a success or 1 hour after a failure, through Team Cymru's DNS service (`origin.asn.cymru.com` for IPv4, `origin6.asn.cymru.com` for IPv6, then `AS<n>.asn.cymru.com` for the operator's name). The query names contain the node's address, so the system resolver and Team Cymru see it. It is the address the node already publishes in its record. The answers are plain DNS, not authenticated: a resolver on the path can forge them, and the app then shows a mismatch with its own IP database.
+
+Without a public address in `[dht]`, nothing is looked up. With `false`, the report carries no origin.
+
+### `probe_relays`
+
+Push relays whose link the node checks and reports in `Info`, as `identifier@host:port`, an IPv6 address in brackets. Default: none, no check.
+
+Every 5 minutes, the node connects to each listed relay, checks its identity and closes the connection, without sending any wake-up; 8 relays are checked at once and a round is cut after 250 seconds. A push relay refuses connections while its own sends to Apple fail, so `Ok` means that the relay answers and its link to APNs works. A relay reads `Failing` only after it has answered once since the node started; any relay not listed reads `Unknown`.
+
+At most 32 entries and 4 hosts per identifier, tried in order. Hosts must be DNS names or routable addresses, unless `[dht] allow_private_addrs = true`. The identifier is the relay's node identifier (`barking-push keygen-node` prints it).
+
+```toml
+[info]
+probe_relays = ["<relay identifier>@push.example.org:4434"]
+```
+
+The list never comes from the subscriptions. `Info` is public: a state derived from them would tell anyone which relays this node's users subscribe through, and when they come or go. The list itself is visible from outside, since anyone can ask about a relay and see `Ok`, so list only relays you are willing to be seen checking. Expect outgoing QUIC connections (UDP) to those relays every 5 minutes.
+
+## Next
+
+- [Network](network.md), to join the hash table.
+- [Troubleshooting](troubleshooting.md#configuration-errors), for the messages a wrong value produces.

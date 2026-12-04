@@ -10,7 +10,7 @@ Barking est une messagerie open source, chiffrée de bout en bout, qui ne dépen
 
 ## Ce qu'est Barking
 
-- **Des conversations chiffrées à deux.** Chaque session s'ouvre par un accord de clés post-quantique (PQXDH, X25519 et ML-KEM-768), puis passe par un Double Ratchet. Un message texte fait au plus 4 000 octets en UTF-8.
+- **Des conversations chiffrées à deux.** Chaque session s'ouvre par un accord de clés post-quantique (PQXDH, X25519 et ML-KEM-768), puis passe par un Double Ratchet. Un message texte fait au plus 4 000 octets en UTF-8.
 - **Une identité qui vous appartient.** C'est une paire de clés tirée d'une phrase de récupération de 24 mots. Ni numéro de téléphone, ni adresse e-mail, ni compte sur un serveur.
 - **Des relais qui ne peuvent pas lire ce qu'ils transportent.** Un nœud relais (`barking-node`) conserve les paquets chiffrés jusqu'à ce que leur destinataire vienne les chercher ou qu'ils expirent. Les relais se trouvent entre eux par une table de hachage distribuée et se recopient les paquets.
 - **Plusieurs appareils par identité.** Jusqu'à huit appareils partagent une même identité et synchronisent contacts et messages.
