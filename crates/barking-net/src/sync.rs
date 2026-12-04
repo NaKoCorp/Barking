@@ -1969,8 +1969,14 @@ where
                     break None;
                 }
                 let collapse = push.collapse_for(mailbox, kind, day, &mut rand::rng());
-                let (sub, secret) =
-                    build_subscription(cfg, mailbox, day, kind, collapse, &mut rand::rng());
+                // TODO(pq-task-4): `None` only while `PushConfig` holds the
+                // X25519-only key: nothing is sent, no proof of work spent.
+                let Some((sub, secret)) =
+                    build_subscription(cfg, mailbox, day, kind, collapse, &mut rand::rng())
+                else {
+                    self.keep_conn(node, conn);
+                    break 'stage;
+                };
                 let request = self.dialer.subscribe(&mut conn, &sub, self.pow_left);
                 let Ok(reply) = tokio::time::timeout_at(self.deadline, request).await else {
                     break 'stage;

@@ -567,6 +567,8 @@ pub fn expires_day(day: u32, kind: SubKind) -> u32 {
 /// message sealed just before midnight expires a lifetime later, just
 /// before a midnight, and the node's purge that notices it may run just
 /// after; the subscriber must still be there to be woken.
+///
+/// TODO(pq-task-4): `None` while `PushConfig` holds the X25519-only key.
 pub fn build_subscription(
     cfg: &PushConfig,
     mailbox: MailboxId,
@@ -574,7 +576,7 @@ pub fn build_subscription(
     kind: SubKind,
     collapse: [u8; 16],
     rng: &mut impl CryptoRng,
-) -> (Subscription, [u8; 32]) {
+) -> Option<(Subscription, [u8; 32])> {
     let expires_day = expires_day(day, kind);
     let token = WakeToken {
         apns_token: cfg.apns_token.clone(),
@@ -586,13 +588,15 @@ pub fn build_subscription(
             SubKind::Acks => WakeReason::Receipt,
         },
     };
-    // Interim: `seal_public` is still the X25519-only key, which cannot seal a
-    // v3 token (hybrid key, `SEAL_PUBLIC_LEN` bytes). The subscription goes
-    // out with no token and nodes refuse it, until the configuration carries
-    // the hybrid key.
-    let sealed = <&[u8; SEAL_PUBLIC_LEN]>::try_from(cfg.seal_public.as_slice())
-        .map(|public| seal(public, cfg.seal_key_id, &token, rng))
-        .unwrap_or_default();
+    // TODO(pq-task-4): interim. `seal_public` is still the X25519-only key,
+    // which cannot seal a v3 token (hybrid key, `SEAL_PUBLIC_LEN` bytes): no
+    // subscription is built and the caller sends nothing (no proof of work
+    // spent). Task 4 gives `PushConfig` the hybrid key and removes this branch
+    // and the `Option`.
+    let Ok(public) = <&[u8; SEAL_PUBLIC_LEN]>::try_from(cfg.seal_public.as_slice()) else {
+        return None;
+    };
+    let sealed = seal(public, cfg.seal_key_id, &token, rng);
     let mut secret = [0u8; 32];
     rng.fill_bytes(&mut secret);
     let sub = Subscription {
@@ -603,7 +607,7 @@ pub fn build_subscription(
         expires_day,
         kind,
     };
-    (sub, secret)
+    Some((sub, secret))
 }
 
 #[cfg(test)]

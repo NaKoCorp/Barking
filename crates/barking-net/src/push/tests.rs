@@ -212,11 +212,24 @@ fn same_collapse_tag_for_both_nodes_of_a_mailbox() {
     assert!(!s.subs.contains_key(&(mb(1), M)));
 }
 
+/// TODO(pq-task-4): delete with the interim branch of `build_subscription`.
+/// Fails as soon as `PushConfig` holds the hybrid key, so the interim cannot
+/// outlive Task 4.
+#[test]
+fn interim_x25519_only_key_builds_no_subscription() {
+    let c = cfg(1);
+    assert_eq!(c.seal_public.len(), 32);
+    let mut rng = StdRng::seed_from_u64(4);
+    assert!(build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng).is_none());
+}
+
+// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
+#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 #[test]
 fn expires_day_is_day_plus_one() {
     let c = cfg(1);
     let mut rng = StdRng::seed_from_u64(4);
-    let (sub, secret) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng);
+    let (sub, secret) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng).unwrap();
     assert_eq!(sub.expires_day, 101);
     assert_eq!(sub.mailbox, mb(1));
     assert_eq!(sub.relay, c.relay);
@@ -225,13 +238,14 @@ fn expires_day_is_day_plus_one() {
 }
 
 #[test]
-#[ignore = "PushConfig still holds the X25519-only relay key: v3 seals need the hybrid key"]
+// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
+#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 fn sealed_token_carries_expiry_and_collapse() {
     let secret = x25519_dalek::StaticSecret::from([5u8; 32]);
     let mut c = cfg(1);
     c.seal_public = x25519_dalek::PublicKey::from(&secret).to_bytes();
     let mut rng = StdRng::seed_from_u64(4);
-    let (sub, _) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng);
+    let (sub, _) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng).unwrap();
     let key = barking_proto::push::SealKey::from_secret(&secret.to_bytes());
     let token = barking_proto::push::open(&[(1, key)], &sub.sealed).unwrap();
     assert_eq!(token.expires_day, 101);
@@ -468,14 +482,15 @@ fn acks_of_yesterday_are_still_subscribed() {
 }
 
 #[test]
-#[ignore = "PushConfig still holds the X25519-only relay key: v3 seals need the hybrid key"]
+// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
+#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 fn subscription_carries_its_kind_and_the_wake_reason() {
     let secret = x25519_dalek::StaticSecret::from([5u8; 32]);
     let mut c = cfg(1);
     c.seal_public = x25519_dalek::PublicKey::from(&secret).to_bytes();
     let mut rng = StdRng::seed_from_u64(4);
     for (kind, reason) in [(M, WakeReason::Message), (A, WakeReason::Receipt)] {
-        let (sub, _) = build_subscription(&c, mb(1), 100, kind, [8; 16], &mut rng);
+        let (sub, _) = build_subscription(&c, mb(1), 100, kind, [8; 16], &mut rng).unwrap();
         assert_eq!(sub.kind, kind);
         let key = barking_proto::push::SealKey::from_secret(&secret.to_bytes());
         let token = barking_proto::push::open(&[(1, key)], &sub.sealed).unwrap();

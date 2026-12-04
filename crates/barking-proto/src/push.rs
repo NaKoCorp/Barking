@@ -172,7 +172,8 @@ fn aead(
     Hkdf::<Sha256>::new(None, ikm)
         .expand(&info, key.as_mut())
         .expect("32 bytes is a valid HKDF-SHA256 output length");
-    ChaCha20Poly1305::new(&Key::from(*key))
+    // Borrowed, not copied: the key stays only in the zeroized buffer.
+    ChaCha20Poly1305::new(<&Key>::try_from(key.as_slice()).expect("32-byte key"))
 }
 
 /// True if clients can seal to `relay_public`: its ML-KEM encapsulation key

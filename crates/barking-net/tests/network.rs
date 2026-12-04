@@ -889,7 +889,8 @@ async fn slow_link_backlog_and_intro_progress() {
 // --- Wake-ups ---
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "PushConfig still holds the X25519-only relay key: v3 seals need the hybrid key"]
+// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
+#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn subscribed_device_gets_a_wake_for_a_new_message() {
     let _timing = TIMING.lock().await;
     capture_logs();

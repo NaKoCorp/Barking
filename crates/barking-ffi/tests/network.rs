@@ -163,7 +163,8 @@ fn bad_push_settings_are_invalid() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "PushConfig still holds the X25519-only relay key: v3 seals need the hybrid key"]
+// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
+#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn push_settings_subscribe_wake_and_cancel() {
     let _clock = NODE_CLOCK.read().await;
     let relay = FakeRelay::start().await;
