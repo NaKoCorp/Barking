@@ -1,0 +1,13 @@
+sections:
+  - id: start
+    pages: [index, concepts, install, limits]
+  - id: cli
+    pages: [index, first-conversation, identity, contacts, messages, devices, nodes, by-hand, census, reference]
+  - id: server
+    pages: [index, docker, compose, systemd, configuration, network, operate, push, troubleshooting, reference]
+  - id: app
+    pages: [index, get-started, contacts, verify, messages, devices, notifications, network, settings, recover, help]
+  - id: security
+    pages: [index, verify, report]
+  - id: contribute
+    pages: [index, develop, docs]

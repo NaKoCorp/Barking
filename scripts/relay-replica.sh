@@ -131,7 +131,7 @@ case "$version" in *[!0-9A-Za-z.-]*) usage_error "--version: invalid version $ve
 # --- checks (read only: nothing is changed on either server) --------------
 
 sums="$root/dist/SHA256SUMS"
-[ -f "$sums" ] || fail "no release in $root/dist (SHA256SUMS missing); see deploy/README.md"
+[ -f "$sums" ] || fail "no release in $root/dist (SHA256SUMS missing); see docs/en/server/compose.md"
 
 step "checking the target ($to)"
 target_arch="$(on_dst 'uname -m' </dev/null)" || fail "cannot run commands on $to over ssh"

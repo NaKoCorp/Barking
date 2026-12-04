@@ -110,7 +110,7 @@ fi
 
 arch="$(host_arch)"
 sums="$root/dist/SHA256SUMS"
-[ -f "$sums" ] || fail "no release in $root/dist (SHA256SUMS missing); see deploy/README.md"
+[ -f "$sums" ] || fail "no release in $root/dist (SHA256SUMS missing); see docs/en/server/compose.md"
 bins="node"
 [ "$relay" -eq 0 ] || bins="node push"
 for b in $bins; do
