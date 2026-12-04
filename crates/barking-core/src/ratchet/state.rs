@@ -1,7 +1,7 @@
 //! Double ratchet state (Signal's "header encryption" variant, §4).
 
 use super::header::{ENC_HEADER_LEN, Header, RatchetMessage};
-use super::{MAX_SKIP, MAX_SKIPPED_AGE_SECS, MAX_SKIPPED_TOTAL};
+use super::{MAX_HELD_INDEX, MAX_SKIP, MAX_SKIPPED_AGE_SECS, MAX_SKIPPED_TOTAL};
 use crate::crypto::aead::{open, seal};
 use crate::crypto::kdf::{hkdf_sha256, hmac_sha256};
 use crate::crypto::labels;
@@ -158,8 +158,10 @@ impl RatchetState {
     /// the signed key it starts from: the DH step that `msg`'s header
     /// announces is done (the signed key leaves `dhs`), and the key of `msg`
     /// is set aside as skipped (dated `now`), so that `decrypt` opens it
-    /// later from that key alone. Transactional: on failure, `self` is
-    /// unchanged. For a fresh responder state (`init_responder`) only.
+    /// later from that key alone. A header numbered past `MAX_HELD_INDEX` is
+    /// refused (`TooLarge`): it would set aside as many keys. Transactional:
+    /// on failure, `self` is unchanged. For a fresh responder state
+    /// (`init_responder`) only.
     pub fn hold_first(&mut self, msg: &RatchetMessage, now: u64) -> Result<()> {
         if msg.enc_header.len() != ENC_HEADER_LEN || self.hkr.is_some() {
             return Err(CoreError::Malformed("first message"));
@@ -168,6 +170,9 @@ impl RatchetState {
         let (header, dh_ratchet) = next.decrypt_header(&msg.enc_header)?;
         if !dh_ratchet {
             return Err(CoreError::Crypto);
+        }
+        if header.n > MAX_HELD_INDEX || header.pn > MAX_HELD_INDEX {
+            return Err(CoreError::TooLarge);
         }
         next.skip_message_keys(header.pn, now)?;
         next.receive_ratchet(&header)?;

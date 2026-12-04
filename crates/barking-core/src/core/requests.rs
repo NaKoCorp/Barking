@@ -1232,6 +1232,39 @@ pub(super) fn lists(card: &ContactCard, peer: &DevicePublic) -> bool {
     card.devices.certs.iter().any(|c| c.device == *peer)
 }
 
+/// When `card` supersedes the card of the stored request `row` (spec B7):
+/// what devices it no longer lists sealed is dropped for good, held first
+/// packets and rescued messages alike, before anything is counted against
+/// the request's caps or its message ids. Otherwise a revoked device's rows
+/// would take the slots (and claim the ids) of the genuine content, and be
+/// erased only at the acceptance (`rescue::record_held`).
+fn drop_unlisted_on_supersede(
+    q: &impl Queries,
+    row: &RequestRow,
+    card: &ContactCard,
+    now: u64,
+) -> Result<()> {
+    if !card.devices.supersedes(&load_card(&row.card)?.devices) {
+        return Ok(());
+    }
+    let listed = |id: &DeviceId| card.devices.certs.iter().any(|c| c.device.id() == *id);
+    let stale = list_pending_by_fp(q, row.fp)?
+        .into_iter()
+        .filter(|p| !listed(&p.sealer));
+    drop_for_good(q, stale, now)?;
+    for held in q.held_for(row.fp)? {
+        if !listed(&held.sealer) {
+            q.conn()
+                .execute(
+                    "DELETE FROM rescue_held WHERE message_id = ?1",
+                    params![held.id.0.as_slice()],
+                )
+                .map_err(map_err)?;
+        }
+    }
+    Ok(())
+}
+
 /// Spec B7 (F28, F36): once a request of `card`'s owner is stored, a card
 /// neither newer than the stored one nor equal to it must come from a
 /// device the stored card lists, or a revoked device could replay an old
@@ -1308,6 +1341,9 @@ fn on_invitation(
             },
         )?;
         return Ok(ReceiveOutcome::Ignored);
+    }
+    if let Some(row) = &existing {
+        drop_unlisted_on_supersede(q, row, card, now)?;
     }
     let message_id = MessageId(env.message_id);
     let new_invite = !list_pending_by_fp(q, fp)?
@@ -1462,6 +1498,9 @@ pub(super) fn hold_rescue(
     let existing = get_request(q, fp)?;
     if existing.is_none() && count_requests(q)? >= MAX_PENDING_REQUESTS {
         return Ok(None);
+    }
+    if let Some(row) = &existing {
+        drop_unlisted_on_supersede(q, row, card, now)?;
     }
     let held: Vec<MessageId> = q.held_for(fp)?.into_iter().map(|h| h.id).collect();
     let mut new: Vec<&RescuedMessage> = Vec::new();

@@ -17518,19 +17518,18 @@ mod held_first {
             .unwrap()
     }
 
-    /// `to` holds two rescued messages of `from`: "m1" sealed by a device
-    /// of an older card of `from` (revoked since), "m2" by its own device
-    /// with its current card.
+    /// `to` holds two rescued messages of `from`, both with an older card
+    /// of `from` (the request keeps it): "m1" sealed by a device of that
+    /// card revoked since, "m2" by `from`'s own device.
     fn revoked_then_genuine(to: &mut Core, from: &Core, now: u64, rng: &mut StdRng) {
         let revoked = DeviceKeys::generate(rng);
         let old = older_card_with(from, &revoked, rng);
         assert_eq!(
-            on_rescue_with(to, revoked.public(), old, 1, now, rng),
+            on_rescue_with(to, revoked.public(), old.clone(), 1, now, rng),
             rescue::RescueOutcome::Held(1)
         );
-        let card = from.current_card().unwrap();
         assert_eq!(
-            on_rescue_with(to, from.device.public(), card, 2, now, rng),
+            on_rescue_with(to, from.device.public(), old, 2, now, rng),
             rescue::RescueOutcome::Held(1)
         );
         assert_eq!(request_of(to, from.fingerprint()).unwrap().held, 2);
@@ -17556,10 +17555,22 @@ mod held_first {
         b.add_contact(&card, Some("alice"), NOW + 20, &mut rng)
             .unwrap();
         only_genuine_recorded(&b, fp);
-        // accept_request
+        // accept_request: the request takes Alice's current card first.
         let (_d2, mut b) = party("b", 33);
         revoked_then_genuine(&mut b, &alice, NOW + 10, &mut rng);
+        assert_eq!(
+            on_rescue_with(
+                &mut b,
+                alice.device.public(),
+                card.clone(),
+                3,
+                NOW + 15,
+                &mut rng
+            ),
+            rescue::RescueOutcome::Held(1)
+        );
         b.accept_request(&fp, None, NOW + 20, &mut rng).unwrap();
+        assert!(has_message(&b, &fp, "m3"));
         only_genuine_recorded(&b, fp);
         // Upsert from one of my devices
         let (_d3, mut b) = party("b", 34);
@@ -17661,6 +17672,105 @@ mod held_first {
         )
         .remove(0)
         .0
+    }
+
+    /// Review fix: a revoked device that filled a request with the old card
+    /// (rescued messages, held first packets) loses its rows as soon as the
+    /// newer card comes: the genuine content gets the slots and its ids.
+    #[test]
+    fn superseding_card_drops_rows_of_unlisted_devices() {
+        let mut rng = StdRng::seed_from_u64(95);
+        let (_da, alice) = party("a", 31);
+        let (_db, mut b) = party("b", 32);
+        let fp = alice.fingerprint();
+        let revoked = DeviceKeys::generate(&mut rng);
+        let old = older_card_with(&alice, &revoked, &mut rng);
+        let rescue = |b: &mut Core,
+                      sender: DevicePublic,
+                      card: ContactCard,
+                      ids: &[u8],
+                      rng: &mut StdRng| {
+            let Core { store, device, .. } = b;
+            store
+                .transaction(|tx| {
+                    rescue::on_rescue(
+                        tx,
+                        device,
+                        sender,
+                        card,
+                        ids.iter().map(|n| rescued_text(*n)).collect(),
+                        NOW,
+                        NOW + 10,
+                        rng,
+                    )
+                })
+                .unwrap()
+        };
+        // The revoked device fills the request, claiming id 5 too.
+        assert_eq!(
+            rescue(&mut b, revoked.public(), old, &[1, 2, 3, 5], &mut rng),
+            rescue::RescueOutcome::Held(4)
+        );
+        let card = alice.current_card().unwrap();
+        assert_eq!(
+            rescue(&mut b, alice.device.public(), card, &[5, 6, 7, 8], &mut rng),
+            rescue::RescueOutcome::Held(4)
+        );
+        b.accept_request(&fp, None, NOW + 20, &mut rng).unwrap();
+        for n in [5, 6, 7, 8] {
+            assert!(has_message(&b, &fp, &format!("m{n}")), "m{n}");
+        }
+        for n in [1, 2, 3] {
+            assert!(!has_message(&b, &fp, &format!("m{n}")), "m{n}");
+        }
+    }
+
+    #[test]
+    fn superseding_invite_drops_held_packets_of_unlisted_devices() {
+        let mut w = revoked_tablet();
+        let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW));
+        let to_bob = |pkts: Vec<Packet>| pkts.into_iter().find(|p| p.mailbox == intro).unwrap();
+        // Before any request: the tablet's invite with the old card, then
+        // three texts, fill the request.
+        let old = w.old.clone();
+        let invite = sealed_invite(&mut w.t, bob, old, 7, &mut w.rng);
+        request_outcome(w.b.receive(&invite.encode(), "t", NOW, &mut w.rng).unwrap());
+        for text in ["t1", "t2", "t3"] {
+            let p = to_bob(w.t.send_text(&bob, text, NOW, &mut w.rng).unwrap());
+            assert_eq!(
+                reason(w.b.receive(&p.encode(), "t", NOW, &mut w.rng).unwrap()),
+                R_PENDING_REQUEST
+            );
+        }
+        assert_eq!(
+            requests::count_pending_for_fp(&w.b.store, alice).unwrap(),
+            4
+        );
+        // Alice's invite with the newer card, then her text.
+        let genuine = to_bob(w.a.invite(&bob, NOW + 10, &mut w.rng).unwrap());
+        request_outcome(
+            w.b.receive(&genuine.encode(), "t", NOW + 10, &mut w.rng)
+                .unwrap(),
+        );
+        let text = to_bob(w.a.send_text(&bob, "a1", NOW + 10, &mut w.rng).unwrap());
+        assert_eq!(
+            reason(
+                w.b.receive(&text.encode(), "t", NOW + 10, &mut w.rng)
+                    .unwrap()
+            ),
+            R_PENDING_REQUEST
+        );
+        let sealers: Vec<DeviceId> = requests::list_pending_by_fp(&w.b.store, alice)
+            .unwrap()
+            .iter()
+            .map(|p| p.sealer)
+            .collect();
+        assert_eq!(sealers, vec![w.a.device.public().id(); 2]);
+        let accepted =
+            w.b.accept_request(&alice, None, NOW + 20, &mut w.rng)
+                .unwrap();
+        assert_eq!(replayed_texts(&accepted.replayed), ["a1"]);
     }
 
     /// F36: once a request exists, a copy with an older card from a device

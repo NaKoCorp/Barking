@@ -463,3 +463,23 @@ fn held_first_message_opens_without_the_signed_key() {
     assert!(again.hold_first(&m3, T0).is_err());
     assert_eq!(snapshot(&again), snapshot(&s));
 }
+
+#[test]
+fn held_first_message_numbered_too_far_refused() {
+    let mut rng = ChaCha20Rng::seed_from_u64(41);
+    let (mut a, b) = pair(&mut rng, &[42u8; 32]);
+    let msgs: Vec<_> = (0..=MAX_HELD_INDEX as usize + 1)
+        .map(|i| a.encrypt(&msg(i), AD, &mut rng).unwrap())
+        .collect();
+    // Up to `MAX_HELD_INDEX`: held, every earlier key set aside.
+    let mut held = b.clone();
+    held.hold_first(&msgs[MAX_HELD_INDEX as usize], T0).unwrap();
+    assert_eq!(held.mkskipped.len(), MAX_HELD_INDEX as usize + 1);
+    // One more: refused, unchanged.
+    let mut held = b.clone();
+    assert_eq!(
+        held.hold_first(&msgs[MAX_HELD_INDEX as usize + 1], T0),
+        Err(CoreError::TooLarge)
+    );
+    assert_eq!(snapshot(&held), snapshot(&b));
+}
