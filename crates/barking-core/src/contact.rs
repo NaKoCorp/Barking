@@ -207,8 +207,9 @@ fn signed_bytes_v3(
         .map_err(|_| CoreError::Malformed("card not serializable"))
 }
 
-/// Checks once the root signature holds: the device list, then one bundle
-/// at most per listed device, without one-time key.
+/// Checks once the root signature holds: the device list, then exactly one
+/// bundle per listed device (spec §5.4: a card carries the current
+/// generation of each of its devices), without one-time key.
 fn check_devices_and_bundles(devices: &DeviceList, bundles: &[VersionedBundle]) -> Result<()> {
     devices.verify()?;
     let known: HashSet<_> = devices.certs.iter().map(|c| c.device.id()).collect();
@@ -225,7 +226,25 @@ fn check_devices_and_bundles(devices: &DeviceList, bundles: &[VersionedBundle]) 
             return Err(CoreError::Malformed("one-time key forbidden"));
         }
     }
+    if seen.len() != known.len() {
+        return Err(CoreError::Malformed("device without key bundle"));
+    }
     Ok(())
+}
+
+/// Checks that `bundles` holds a key bundle for every device of `devices`,
+/// before a card is signed with them: `Malformed("device without key
+/// bundle")` otherwise, rather than a card that leaves a device out.
+pub(crate) fn require_bundles(devices: &DeviceList, bundles: &[VersionedBundle]) -> Result<()> {
+    if devices
+        .certs
+        .iter()
+        .all(|c| bundles.iter().any(|b| b.bundle.device == c.device))
+    {
+        Ok(())
+    } else {
+        Err(CoreError::Malformed("device without key bundle"))
+    }
 }
 
 impl ContactCard {
@@ -579,6 +598,33 @@ mod tests {
         assert!(b.bundle.opk.is_some());
         let c = ContactCard::sign(&f.root, "Alice", f.list.clone(), vec![b], Vec::new()).unwrap();
         assert!(c.verify().is_err());
+    }
+
+    #[test]
+    fn card_missing_device_bundle_fails_verify() {
+        let f = fixture();
+        let mut rng = StdRng::seed_from_u64(13);
+        let second = DeviceKeys::generate(&mut rng);
+        let mut certs = f.list.certs.clone();
+        certs.push(DeviceCertificate::issue(&f.root, &second, "tab", 1).unwrap());
+        let list = DeviceList::sign(&f.root, 2, certs).unwrap();
+        let missing = Err(CoreError::Malformed("device without key bundle"));
+        // Only the first device's bundle: refused, whoever signed it.
+        let one = vec![vbundle(&f, &f.dev, false)];
+        assert_eq!(require_bundles(&list, &one), missing);
+        let c = ContactCard::sign(&f.root, "Alice", list.clone(), one.clone(), Vec::new()).unwrap();
+        assert_eq!(c.verify(), missing);
+        assert_eq!(ContactCard::from_text(&c.to_text()).map(|_| ()), missing);
+        let none = ContactCard::sign(&f.root, "Alice", list.clone(), vec![], vec![]).unwrap();
+        assert_eq!(none.verify(), missing);
+        // Both: accepted.
+        let mut both = one;
+        both.push(vbundle(&f, &second, false));
+        require_bundles(&list, &both).unwrap();
+        ContactCard::sign(&f.root, "Alice", list, both, Vec::new())
+            .unwrap()
+            .verify()
+            .unwrap();
     }
 
     #[test]

@@ -421,15 +421,16 @@ fn mixed_card(
     };
     cert.verify().unwrap();
     let list = DeviceList::sign(&mroot, 1, vec![cert]).unwrap();
-    let bundles = bundle_of
-        .map(|b| {
-            let mut b = b.clone();
-            b.device = device;
-            b.sig = mkeys.sign(crate::crypto::labels::PREKEYS, &b.signed_bytes());
-            b.verify().unwrap();
-            vec![VersionedBundle::sign(&mkeys, b, 0, NOW)]
-        })
-        .unwrap_or_default();
+    // Her own key packet unless `bundle_of` lends one: a card carries one
+    // per device.
+    let mut b = match bundle_of {
+        Some(b) => b.clone(),
+        None => PrekeySecrets::generate(rng, 0).bundle(&mkeys, false),
+    };
+    b.device = device;
+    b.sig = mkeys.sign(crate::crypto::labels::PREKEYS, &b.signed_bytes());
+    b.verify().unwrap();
+    let bundles = vec![VersionedBundle::sign(&mkeys, b, 0, NOW)];
     let card = ContactCard::sign(&mroot, "Alice", list, bundles, Vec::new()).unwrap();
     card.verify().unwrap();
     card
@@ -1275,7 +1276,8 @@ fn devices_packet(a: &mut Core, to: &Core, card: ContactCard, id: u8, rng: &mut 
 }
 
 /// Card of `root` for `list`, with the key packets (among `all`) of the
-/// devices in the list, except `skip`.
+/// devices in the list, except `skip`: a card with a `skip` never verifies
+/// (one key packet per listed device), it stands for a forged one.
 fn card_for(
     root: &RootIdentity,
     list: DeviceList,
@@ -2533,7 +2535,9 @@ fn card_without(c: &Core, version: u64, rng: &mut StdRng) -> ContactCard {
     let other = DeviceKeys::generate(rng);
     let cert = DeviceCertificate::issue(root, &other, "n", NOW).unwrap();
     let list = DeviceList::sign(root, version, vec![cert]).unwrap();
-    ContactCard::sign(root, "", list, Vec::new(), Vec::new()).unwrap()
+    let b = PrekeySecrets::generate(rng, 0).bundle(&other, false);
+    let bundles = vec![VersionedBundle::sign(&other, b, 0, NOW)];
+    ContactCard::sign(root, "", list, bundles, Vec::new()).unwrap()
 }
 
 /// `from` seals `body` for every device of contact `to` (as a relay would).
@@ -2639,7 +2643,7 @@ fn stale_or_including_own_card_is_ignored() {
     let root = a.root.as_ref().unwrap();
     let mine = a.devices.certs.clone();
     let list = DeviceList::sign(root, NOW + 20, mine).unwrap();
-    let with_me = ContactCard::sign(root, "", list, Vec::new(), Vec::new()).unwrap();
+    let with_me = card_for(root, list, &all_bundles(&a), None);
     for card in [old, with_me] {
         let body = Body::CardUpdate(Box::new(card));
         let relayed = seal_to_contact(&mut b, a.fingerprint(), &body, &mut rng);
@@ -17161,6 +17165,33 @@ fn new_device_signs_its_versioned_bundle() {
     // Reopened, both read the same.
     let t = Core::open(&dir.path().join("t"), &[2; 32], at).unwrap();
     assert_eq!(t.linked_bundles, vec![a.own_bundle(&a.store).unwrap()]);
+}
+
+#[test]
+fn listed_device_without_bundle_is_never_left_out_of_my_card() {
+    let missing = Err(CoreError::Malformed("device without key bundle"));
+    let (dir, mut a, _t, mut rng) = linked();
+    // A's record of T's bundle lost: no card that silently drops T.
+    a.store
+        .put_meta(META_LINKED_BUNDLES, &Vec::<VersionedBundle>::new())
+        .unwrap();
+    a.reload_own_devices().unwrap();
+    assert_eq!(a.contact_card("Alice").map(|_| ()), missing);
+    // Nor when linking another device.
+    let offer = a.link_offer(NOW, &mut rng).unwrap();
+    let (_t2, req) = Core::begin_link(
+        &dir.path().join("t2"),
+        &[3; 32],
+        &offer,
+        "t2",
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(
+        a.link_device(&req, false, NOW, &mut rng).map(|_| ()),
+        missing
+    );
 }
 
 #[test]

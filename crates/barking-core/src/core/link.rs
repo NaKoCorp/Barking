@@ -437,13 +437,16 @@ pub(super) fn pending_root(q: &impl Queries) -> Result<Option<RootPublic>> {
 
 /// My card for a new device list (`link_device`, `remove_device`):
 /// `devices` and `bundles` signed by `root`, with my recorded display name
-/// (`contact_card`, `set_display_name`) and node hints.
+/// (`contact_card`, `set_display_name`) and node hints. A listed device
+/// without a bundle: `Malformed("device without key bundle")`, nothing
+/// signed.
 pub(super) fn rebuild_card(
     q: &impl Queries,
     root: &RootIdentity,
     devices: &DeviceList,
     bundles: Vec<VersionedBundle>,
 ) -> Result<ContactCard> {
+    crate::contact::require_bundles(devices, &bundles)?;
     let display_name = q.get_meta::<String>(META_DISPLAY_NAME)?.unwrap_or_default();
     let nodes = q
         .get_meta::<Vec<Vec<u8>>>(super::META_CARD_NODES)?

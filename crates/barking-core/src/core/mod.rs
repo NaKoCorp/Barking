@@ -690,6 +690,7 @@ impl Core {
                 })
                 .cloned(),
         );
+        crate::contact::require_bundles(&self.devices, &bundles)?;
         let nodes = self
             .store
             .get_meta::<Vec<Vec<u8>>>(META_CARD_NODES)?
