@@ -106,7 +106,7 @@ Chaque release publie aussi deux images, pour `linux/amd64` et `linux/arm64` :
 - `ghcr.io/nakocorp/barking-node`
 - `ghcr.io/nakocorp/barking-push`
 
-Elles portent les tags `X.Y.Z`, `X.Y` et `latest` ; une pré-release (`X.Y.Z-rc.N`) n'a que son tag exact. Une image ne contient que le binaire Linux statique de la release (`barking-push` contient en plus un bundle de certificats d'autorité, ou CA), sur une base vide, et tourne sous l'utilisateur non privilégié `65532`. Le workflow de release construit les images à partir des fichiers mêmes qu'il joint à la release, et la construction vérifie chaque binaire contre `SHA256SUMS`.
+Elles portent les tags `X.Y.Z`, `X.Y` et `latest` ; une pré-release (`X.Y.Z-rc.N`) n'a que son tag exact. Une image ne contient que le binaire Linux statique de la release (`barking-push` contient en plus les certificats racines des autorités de certification), sur une base vide, et tourne sous l'utilisateur non privilégié `65532`. Le workflow de release construit les images à partir des fichiers mêmes qu'il joint à la release, et la construction vérifie chaque binaire contre `SHA256SUMS`.
 
 Le workflow de release atteste chaque image, comme chaque binaire. Pour vérifier une image :
 

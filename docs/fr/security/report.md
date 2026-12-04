@@ -15,7 +15,7 @@ N'ouvrez pas d'issue publique. Passez par le signalement privé de vulnérabilit
 1. **Ouvrez l'onglet Security.** Rendez-vous dans l'[onglet Security](https://github.com/NaKoCorp/Barking/security) du dépôt.
 2. **Cliquez sur Report a vulnerability.** Décrivez le problème, comment le reproduire, et son impact.
 
-Vous devriez recevoir une réponse sous une semaine. Une fois le correctif prêt, le signalement est publié sous forme d'avis de sécurité GitHub, avec votre nom, sauf si vous préférez le contraire.
+Vous devriez recevoir une réponse sous une semaine. Une fois le correctif prêt, le signalement est publié sous forme d'avis de sécurité GitHub, en vous citant, sauf si vous préférez rester anonyme.
 
 ## Dans le périmètre
 

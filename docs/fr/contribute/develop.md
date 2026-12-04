@@ -98,7 +98,7 @@ Il vous faut un Mac avec Xcode (la version de `.xcode-version` est celle qu'util
    scripts/build-xcframework.sh
    ```
 
-   Ajoutez `--release` pour la configuration Release : elle refuse une bibliothèque compilée avec le profil de développement. La tranche simulateur ne vise que les Mac Apple silicon.
+   Ajoutez `--release` pour la configuration Release : elle refuse une bibliothèque compilée avec le profil de développement. Pour le simulateur, la bibliothèque ne contient que l'architecture arm64 (Mac Apple silicon).
 
 3. **Générez le projet Xcode.**
 

@@ -38,5 +38,5 @@ Barking is an open-source messenger with end-to-end encryption that does not dep
 - To get the binaries, check them or build them, go to [Install](install.md).
 - What Barking protects, and what it does not, is in [Limits](limits.md), then in [Security](../security/index.md).
 - To exchange a first message from the terminal, follow [Your first conversation](../cli/first-conversation.md).
-- To run a relay, start with [Run a relay](../server/index.md).
+- To run a relay, start with [the relay section](../server/index.md).
 - To use the iPhone app, see [The iPhone app](../app/index.md).

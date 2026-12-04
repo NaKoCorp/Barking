@@ -38,5 +38,5 @@ Barking est une messagerie open source, chiffrée de bout en bout, qui ne dépen
 - Pour obtenir les binaires, les vérifier ou les compiler, rendez-vous sur [Installer](install.md).
 - Ce que Barking protège, et ce qu'il ne protège pas, se trouve dans [Limites](limits.md), puis dans [Sécurité](../security/index.md).
 - Pour échanger un premier message depuis le terminal, suivez [Votre première conversation](../cli/first-conversation.md).
-- Pour faire tourner un relais, commencez par [Faire tourner un relais](../server/index.md).
+- Pour faire tourner un relais, commencez par [la section Serveur](../server/index.md).
 - Pour l'app iPhone, voir [L'app iPhone](../app/index.md).

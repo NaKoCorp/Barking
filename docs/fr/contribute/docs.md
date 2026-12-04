@@ -44,7 +44,7 @@ Le titre est court, avec une majuscule au premier mot seulement et sans point fi
 ## Liens
 
 - **Vers une autre page** : un chemin relatif vers son fichier `.md`, avec une ancre de titre facultative, par exemple `[la commande sync](../cli/reference.md#barking-sync)`. Le lien marche sur GitHub, et le site le réécrit vers la même page, dans la même version et la même langue. Un lien vers une page qui n'existe pas fait échouer la construction du site.
-- **Vers un titre** : les ancres sont celles de GitHub, c'est-à-dire le titre en minuscules, les espaces changées en tirets, la ponctuation retirée.
+- **Vers un titre** : les ancres sont celles de GitHub, c'est-à-dire le titre en minuscules, les espaces remplacés par des tirets, la ponctuation retirée.
 - **Vers un fichier du dépôt** : un chemin relatif depuis la page, par exemple `[compose.yaml](../../../deploy/compose.yaml)`. Le site en fait un lien vers le fichier sur GitHub.
 
 ## Figures

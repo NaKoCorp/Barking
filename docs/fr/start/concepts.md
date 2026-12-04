@@ -10,7 +10,7 @@ Barking s'appuie partout sur une poignée de notions : dans le client en ligne d
 
 <!-- figure: concepts-map -->
 
-En résumé : vous détenez une **identité**, que vous partagez sous forme de **carte de contact**. Un premier message arrive chez un nouveau contact comme une **invitation**. Ensuite, chaque message est scellé dans un **paquet** adressé à une **boîte aux lettres** que vous seuls, à deux, savez calculer. Les paquets attendent sur des **nœuds relais** qu'une **synchronisation** vienne les chercher, et des **accusés de réception** préviennent l'expéditeur qu'ils sont arrivés.
+En résumé : vous détenez une **identité**, que vous partagez sous forme de **carte de contact**. Un premier message arrive chez un nouveau contact comme une **invitation**. Ensuite, chaque message est scellé dans un **paquet** adressé à une **boîte aux lettres** que votre correspondant et vous êtes seuls à savoir calculer. Les paquets attendent sur des **nœuds relais** qu'une **synchronisation** vienne les chercher, et des **accusés de réception** préviennent l'expéditeur qu'ils sont arrivés.
 
 ## Identité
 
