@@ -50,9 +50,11 @@ pub const MAILBOX: &[u8] = b"barking/v0/mailbox";
 /// BLAKE3 context of the packet identifier derived from the acknowledgement secret.
 pub use barking_packet::labels::ACK_CONTEXT;
 
-/// Sealing of the initial message: `key(32) || nonce(12)` derived from
-/// `DH(e_seal, IK_B)`, with an ephemeral key specific to each Initial packet.
-pub const INITIAL_SEAL: &[u8] = b"barking/v0/initial-seal";
+/// Hybrid sealing of the initial message (spec §2): `key(32) || nonce(12) =
+/// HKDF-SHA256(salt empty, IKM = ss_mlkem || DH(e_seal, IK_B), info =
+/// INITIAL_SEAL || ek || kem_ct || IK_B)`, with an ephemeral key and an
+/// ML-KEM encapsulation specific to each Initial packet.
+pub const INITIAL_SEAL: &[u8] = b"barking/v2/initial-seal";
 
 /// Signature domain of the contact card by the root.
 pub const CONTACT_CARD: &[u8] = b"barking/v0/contact-card";

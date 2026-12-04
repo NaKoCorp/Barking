@@ -2,7 +2,8 @@
 //!
 //! Deterministic: fixed-seed generator, fixed clock. Alice and Bob are contacts of each
 //! other, the session is opened in both directions, then Alice prepares messages that Bob
-//! has not received yet: these (packets and frames) seed the corpus.
+//! has not received yet: these (packets and frames) seed the corpus, with a second Initial
+//! Bob never received (packets only).
 //!
 //! The setup is done only once; Bob's database is then frozen in a snapshot
 //! and restored before each input (`Fixture::fresh_bob`): every input starts from the same state, so
@@ -68,9 +69,17 @@ pub fn fixture() -> Fixture {
         .expect("Alice contact");
 
     // Alice -> Bob (Initial), then Bob -> Alice: the session is opened in both directions.
+    // Alice's second Initial, sent before Bob answers, never reaches him: it seeds the
+    // hybrid outer seal (`ek`, `kem_ct`, `sealed_init`, spec §2) opened with Bob's ML-KEM keys.
     let first = alice
         .send_text(&fp_b, "opening", NOW, &mut rng)
         .expect("send");
+    let initial: Vec<Vec<u8>> = alice
+        .send_text(&fp_b, "opening again", NOW, &mut rng)
+        .expect("send")
+        .iter()
+        .map(|p| p.encode())
+        .collect();
     for p in &first {
         bob.receive(&p.encode(), "fuzz", NOW, &mut rng)
             .expect("receive");
@@ -97,6 +106,8 @@ pub fn fixture() -> Fixture {
         .iter()
         .flat_map(|p| alice.frames(p, MTU).expect("splitting"))
         .collect();
+    // The Initial (tier L, some 180 frames) seeds the packet targets only.
+    packets.splice(0..0, initial);
 
     // Snapshot: Bob is closed (journal flushed) before the file is copied.
     drop(bob);

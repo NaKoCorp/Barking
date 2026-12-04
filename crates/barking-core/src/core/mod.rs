@@ -46,9 +46,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::contact::ContactCard;
 use crate::fragment::Reassembler;
+use crate::handshake::VersionedBundle;
 use crate::handshake::pqxdh::InitialMessage;
 use crate::handshake::ring::{self, PrekeyRing};
-use crate::handshake::{PrekeyBundle, VersionedBundle};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint, RecoveryPhrase,
     RescueKeys, RootIdentity, safety_number,
@@ -1406,8 +1406,9 @@ impl OwnDevices {
         Ok(Some(OwnDevices { list, bundles }))
     }
 
-    /// My other devices (all except `me`), with their key packet if known.
-    pub fn others(&self, me: &DevicePublic) -> Vec<(DevicePublic, Option<PrekeyBundle>)> {
+    /// My other devices (all except `me`), with their versioned key packet
+    /// if known.
+    pub fn others(&self, me: &DevicePublic) -> Vec<(DevicePublic, Option<VersionedBundle>)> {
         self.list
             .certs
             .iter()
@@ -1417,7 +1418,7 @@ impl OwnDevices {
                     .bundles
                     .iter()
                     .find(|b| b.bundle.device == c.device)
-                    .map(|b| b.bundle.clone());
+                    .cloned();
                 (c.device, bundle)
             })
             .collect()

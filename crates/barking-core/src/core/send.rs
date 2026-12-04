@@ -7,12 +7,12 @@ use zeroize::Zeroize;
 
 use super::media::MediaUse;
 use super::{
-    Core, MAX_AGE_SECS, OwnDevices, de_init, de_state, delivery, ephemeral, load_card, log, route,
-    ser_init, ser_state, session_ad, session_id, sync,
+    Core, MAX_AGE_SECS, OwnDevices, contacts, de_init, de_state, delivery, ephemeral, load_card,
+    log, route, ser_init, ser_state, session_ad, session_id, sync,
 };
 use crate::content::{self, ExtContent, MessageRef, SeenEntry};
 use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
-use crate::handshake::{PrekeyBundle, pqxdh};
+use crate::handshake::{PrekeyBundle, VersionedBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
 use crate::media::{MediaRef, MediaSource};
@@ -92,6 +92,50 @@ fn log_seal_skipped(
     )
 }
 
+/// Age past which a bundle is too old to open a session with (spec §2): 7
+/// days of rotation plus 30 days of retirement. A device compromised, then
+/// rotated, is not written to under keys only its thief may still hold.
+pub(super) const MAX_BUNDLE_AGE_SECS: u64 = 3_196_800;
+
+/// Is a bundle issued at `issued_at` too old to seal an Initial to at
+/// `now`? The rescue bundle (`issued_at` 0, never rotated) never is.
+pub(super) fn bundle_stale(issued_at: u64, now: u64) -> bool {
+    issued_at != 0 && issued_at < now.saturating_sub(MAX_BUNDLE_AGE_SECS)
+}
+
+/// Why nothing could be sealed for the contact `fp` at `now`: `StaleCard`
+/// if a device of its card has only a bundle too old (`bundle_stale`),
+/// otherwise `NoSession`.
+pub(super) fn nothing_sealed(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<CoreError> {
+    let Some(contact) = q.get_contact(fp)? else {
+        return Ok(CoreError::UnknownContact);
+    };
+    for cert in &load_card(&contact.card)?.devices.certs {
+        if contacts::effective_bundle(q, fp, cert.device.id())?
+            .is_some_and(|vb| bundle_stale(vb.issued_at, now))
+        {
+            return Ok(CoreError::StaleCard);
+        }
+    }
+    Ok(CoreError::NoSession)
+}
+
+/// A device's bundle as a send knows it: the key packet and its issue date
+/// (0 for the rescue bundle).
+struct PeerBundle {
+    bundle: PrekeyBundle,
+    issued_at: u64,
+}
+
+impl From<VersionedBundle> for PeerBundle {
+    fn from(vb: VersionedBundle) -> Self {
+        PeerBundle {
+            bundle: vb.bundle,
+            issued_at: vb.issued_at,
+        }
+    }
+}
+
 /// Encrypts `body` for each reachable device of `target`: one packet per
 /// device, all carrying `message_id`. Sessions (new or advanced),
 /// send queue and log are written to `q`; it is up to the caller
@@ -102,6 +146,15 @@ fn log_seal_skipped(
 /// itself): a booby-trapped card must make neither the send to its
 /// other devices nor the receipt that reveals it fail. Only
 /// storage errors are propagated.
+///
+/// The bundle of a device is its effective one: for a contact, the high
+/// mark (`contacts::effective_bundle`); for my devices, `linked_bundles`;
+/// for a rescue device, the bundle of its certificate. Every `Wire::Initial`
+/// is sealed to the ML-KEM key of that bundle, even when the PQXDH message
+/// inside, a `pending_initial` sent again, names an older generation. A
+/// device whose bundle is too old (`bundle_stale`) gets no Initial at all,
+/// neither a new session nor a pending one sent again: it is skipped and
+/// logged (`nothing_sealed` tells a caller with nothing sealed why).
 pub(super) fn seal_for(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -113,25 +166,23 @@ pub(super) fn seal_for(
 ) -> Result<Vec<(Packet, DeviceId)>> {
     let SealTime { now, sent_at } = time;
     let me = device.public();
-    let (fp, peers): (Fingerprint, Vec<(DevicePublic, Option<PrekeyBundle>)>) = match target {
+    let (fp, peers): (Fingerprint, Vec<(DevicePublic, Option<PeerBundle>)>) = match target {
         Target::Contact(fp) | Target::ContactDevices(fp, _) | Target::ContactAnew(fp) => {
             let contact = q.get_contact(*fp)?.ok_or(CoreError::UnknownContact)?;
-            // Card verified when added (`add_contact`): each key packet
-            // is tied to a device certified by the contact's root.
+            // Card verified when added (`add_contact`): its devices are
+            // certified by the contact's root, and so is each bundle kept
+            // for one of them.
             let card = load_card(&contact.card)?;
-            let peers = card
-                .devices
-                .certs
-                .iter()
-                .filter(|c| match target {
-                    Target::ContactDevices(_, only) => only.contains(&c.device.id()),
-                    _ => true,
-                })
-                .map(|c| {
-                    let bundle = card.bundle_of(&c.device).map(|vb| vb.bundle.clone());
-                    (c.device, bundle)
-                })
-                .collect();
+            let mut peers = Vec::new();
+            for c in card.devices.certs.iter().filter(|c| match target {
+                Target::ContactDevices(_, only) => only.contains(&c.device.id()),
+                _ => true,
+            }) {
+                let bundle = contacts::effective_bundle(q, *fp, c.device.id())?
+                    .filter(|vb| vb.bundle.device == c.device)
+                    .map(PeerBundle::from);
+                peers.push((c.device, bundle));
+            }
             (*fp, peers)
         }
         Target::OwnDevices | Target::OwnDevice(_) => {
@@ -140,14 +191,26 @@ pub(super) fn seal_for(
             if let Target::OwnDevice(only) = target {
                 others.retain(|(d, _)| d.id() == *only);
             }
+            let others = others
+                .into_iter()
+                .map(|(d, vb)| (d, vb.map(PeerBundle::from)))
+                .collect();
             (own.list.root.fingerprint(), others)
         }
         Target::Rescue(fp) => {
             // Verified against the contact's root when received
             // (`rescue::on_rescue_key`).
+            // Not versioned, never rotated: issue date 0, never stale
+            // (spec §5.8).
             let peers = q
                 .contact_rescue(*fp)?
-                .map(|cert| (*cert.device(), Some(cert.bundle.clone())))
+                .map(|cert| {
+                    let bundle = PeerBundle {
+                        bundle: cert.bundle.clone(),
+                        issued_at: 0,
+                    };
+                    (*cert.device(), Some(bundle))
+                })
                 .into_iter()
                 .collect();
             (*fp, peers)
@@ -168,6 +231,17 @@ pub(super) fn seal_for(
                 .into_iter()
                 .max_by_key(|s| (s.last_rx, s.created_at))
         };
+        // An Initial (new session, or none answered yet) needs the
+        // device's current bundle, fresh enough.
+        if chosen.as_ref().is_none_or(|r| r.pending_initial.is_some()) {
+            let Some(b) = &bundle else {
+                continue;
+            };
+            if bundle_stale(b.issued_at, now) {
+                log_seal_skipped(q, now, fp, peer_id)?;
+                continue;
+            }
+        }
         let (mut row, mut ratchet, init, opened_here) = match chosen {
             Some(row) => {
                 let ratchet = de_state(&row.state)?;
@@ -175,10 +249,10 @@ pub(super) fn seal_for(
                 (row, ratchet, init, false)
             }
             None => {
-                let Some(bundle) = bundle else {
+                let Some(PeerBundle { bundle, .. }) = &bundle else {
                     continue;
                 };
-                let opened = pqxdh::initiate(device, &bundle, rng).and_then(|(secrets, init)| {
+                let opened = pqxdh::initiate(device, bundle, rng).and_then(|(secrets, init)| {
                     let ratchet = RatchetState::init_initiator(&secrets.sk, bundle.spk, rng)?;
                     Ok((secrets, init, ratchet))
                 });
@@ -216,15 +290,13 @@ pub(super) fn seal_for(
             message_id: message_id.0,
             body: body.clone(),
         };
-        let packet = match envelope::seal(
-            &env,
-            &mut ratchet,
-            &row.ad,
-            init.as_ref().map(|i| (i, &peer.dh)),
-            mailbox,
-            now,
-            rng,
-        ) {
+        // The outer seal: the current bundle's ML-KEM key (checked above).
+        let seal_to = match (&init, &bundle) {
+            (Some(i), Some(b)) => Some((i, &peer.dh, b.bundle.pq_ek.as_slice())),
+            (Some(_), None) => continue,
+            (None, _) => None,
+        };
+        let packet = match envelope::seal(&env, &mut ratchet, &row.ad, seal_to, mailbox, now, rng) {
             Ok(p) => p,
             Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
             // Nothing was written for this device.
@@ -415,7 +487,7 @@ impl Core {
                 rng,
             )?;
             if sealed.is_empty() {
-                return Err(CoreError::NoSession);
+                return Err(nothing_sealed(tx, *to, now)?);
             }
             // Identifier drawn on 128 bits: a collision is a local failure.
             if !tx.insert_message_row(&MessageInsert {
@@ -675,19 +747,23 @@ impl Core {
             };
             let mut sent = 0u32;
             let mut changes = Vec::new();
-            let mut unreachable = false;
+            let mut unreachable = None;
             for row in rows {
                 match reseal(tx, device, row, now, rng) {
                     Ok((_, change)) => {
                         sent += 1;
                         changes.push(change);
                     }
-                    Err(CoreError::NoSession) => unreachable = true,
+                    Err(e @ (CoreError::NoSession | CoreError::StaleCard)) => {
+                        unreachable = Some(e);
+                    }
                     Err(e) => return Err(e),
                 }
             }
-            if sent == 0 && unreachable {
-                return Err(CoreError::NoSession);
+            if sent == 0
+                && let Some(e) = unreachable
+            {
+                return Err(e);
             }
             Ok((sent, changes))
         })?;
@@ -903,7 +979,7 @@ fn reseal(
         rng,
     )?;
     if sealed.is_empty() {
-        return Err(CoreError::NoSession);
+        return Err(nothing_sealed(q, contact, now)?);
     }
     for (packet, peer) in &sealed {
         for (old, _) in failed.iter().filter(|(_, d)| d == peer) {

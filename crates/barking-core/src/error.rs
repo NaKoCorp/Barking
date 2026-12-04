@@ -82,6 +82,11 @@ pub enum CoreError {
     /// device passcode). Added last.
     #[error("root key locked")]
     RootLocked,
+    /// The contact's key bundle is too old to open a session with (issued
+    /// more than 37 days ago, spec §2): the contact has to send a newer
+    /// card. Added last.
+    #[error("contact card too old")]
+    StaleCard,
 }
 
 impl From<barking_packet::PacketError> for CoreError {

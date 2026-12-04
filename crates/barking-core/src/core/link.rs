@@ -883,6 +883,7 @@ impl Core {
                 }
                 let bytes = card.encode();
                 tx.upsert_contact(fp, &bytes, alias, snap.verified)?;
+                super::contacts::keep_card_bundles(tx, fp, card)?;
                 if let Some(cert) = &snap.rescue_cert {
                     tx.put_contact_rescue(fp, cert, now)?;
                 }

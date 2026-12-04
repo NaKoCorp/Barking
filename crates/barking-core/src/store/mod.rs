@@ -2583,6 +2583,12 @@ pub trait Queries {
                 params![fp.0.as_slice()],
             )
             .map_err(map_err)?;
+        self.conn()
+            .execute(
+                "DELETE FROM contact_bundles WHERE contact_fp = ?1",
+                params![fp.0.as_slice()],
+            )
+            .map_err(map_err)?;
         self.delete_draft(fp)?;
         self.delete_contact_avatar(fp)?;
         self.delete_reactions_with(fp)?;

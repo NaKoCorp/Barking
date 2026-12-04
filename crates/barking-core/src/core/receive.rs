@@ -96,12 +96,15 @@ pub(super) enum PrekeySource<'a> {
 /// §5.5): the session secrets, and the responder ratchet with the DH step of
 /// the packet's message done and its key set aside (`hold_first`). Neither
 /// holds a key packet secret, so a held packet still opens once its
-/// generation is destroyed. Stored as postcard in the encrypted database, as
-/// the session states are.
+/// generation is destroyed. Nor does its replay need the ML-KEM key its
+/// outer seal was opened with on arrival: the initial message read then is
+/// kept too (`init`, wire bytes). Stored as postcard in the encrypted
+/// database, as the session states are.
 #[derive(Serialize, Deserialize)]
 pub(super) struct HeldResponder {
     secrets: SessionSecrets,
     ratchet: RatchetState,
+    init: Vec<u8>,
 }
 
 impl HeldResponder {
@@ -113,6 +116,11 @@ impl HeldResponder {
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
         postcard::from_bytes(bytes).map_err(|_| CoreError::Store("corrupted held state".into()))
+    }
+
+    /// The initial message the packet's outer seal held, read on arrival.
+    fn init(&self) -> Result<InitialMessage> {
+        InitialMessage::decode(&self.init)
     }
 }
 
@@ -436,9 +444,19 @@ pub(super) fn rx_packet(
         Err(_) => Err(R_UNREADABLE),
         Ok(Wire::Initial {
             ek,
+            kem_ct,
             sealed_init,
             msg,
-        }) if to_intro => match envelope::open_initial(device, &ek, &sealed_init) {
+        }) if to_intro => match match replay {
+            // Its outer seal was opened on arrival, with a key that may be
+            // destroyed by now (spec §5.5).
+            Some(held) => held.init(),
+            // My ML-KEM keys as read now, current then retired (spec §2).
+            None => {
+                let ring = load_ring(tx)?;
+                envelope::open_initial(device, ring.kem_keys(), &ek, &kem_ct, &sealed_init)
+            }
+        } {
             Err(_) => Err(R_UNDECRYPTABLE),
             Ok(init) => match find_sender(tx, &init.ik, &public)? {
                 Ok((contact_fp, peer)) => {
@@ -663,6 +681,7 @@ pub(super) fn trial_open(
     let held = HeldResponder {
         secrets,
         ratchet: held,
+        init: init.encode()?,
     };
     Ok(Ok((env, held)))
 }

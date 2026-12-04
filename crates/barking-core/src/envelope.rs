@@ -3,15 +3,17 @@
 //! The encrypted content carries no sender identity: the
 //! recipient obtains it from the session that decrypts (`Wire::Normal`) or
 //! from `InitialMessage::ik` (`Wire::Initial`). The initial message is
-//! itself sealed so that relays cannot see the sender's `ik`
-//! key.
+//! itself sealed, hybrid X25519 + ML-KEM-768 (spec §2), so that relays
+//! cannot see the sender's `ik` key, nor recover it later with a quantum
+//! computer.
 
 use core::fmt;
 
 use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 
-use x25519_dalek::{PublicKey, StaticSecret};
+use barking_hybrid::DecapsulationKey;
+use x25519_dalek::PublicKey;
 use zeroize::Zeroizing;
 
 use crate::contact::{ContactAvatar, ContactCard};
@@ -20,6 +22,7 @@ use crate::crypto::aead;
 use crate::crypto::kdf::hkdf_sha256;
 use crate::crypto::labels;
 use crate::handshake::pqxdh::InitialMessage;
+use crate::handshake::ring::MAX_KEM_KEYS;
 use crate::identity::{DeviceKeys, Fingerprint};
 use crate::mailbox::MailboxId;
 use crate::packet::{DEFAULT_HOPS, DEFAULT_TTL_SECS, Kind, OVERHEAD, Packet, Tier, ack};
@@ -186,8 +189,14 @@ impl fmt::Debug for Envelope {
 /// Payload of a message packet.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Wire {
+    /// First packets of a session: the PQXDH message sealed for the
+    /// recipient device (spec §2), hybrid X25519 + ML-KEM-768. No key
+    /// identifier in clear: the recipient tries its ML-KEM keys in turn.
     Initial {
+        /// Ephemeral X25519 key of the seal.
         ek: [u8; 32],
+        /// ML-KEM-768 ciphertext of the seal (1088 bytes).
+        kem_ct: Vec<u8>,
         sealed_init: Vec<u8>,
         msg: RatchetMessage,
     },
@@ -211,13 +220,13 @@ impl Body {
 }
 
 /// Upper bound of what the `Wire::Initial` payload (the heaviest) adds to
-/// the serialized envelope: tag, `ek` (32), sealed initial message
-/// (keys, identifiers, 1088-byte ML-KEM ciphertext, initiator's signing
-/// key, AEAD tag, lengths ≈ 1,220), encrypted header (80) and body tag
-/// (16), lengths included. Worst case 1,352 (5-byte identifiers, one-time
-/// key); 0.6.0's 1,340 plus the 32 bytes of `sig`. Verified by a test on
-/// real packets.
-pub const MAX_WIRE_OVERHEAD: usize = 1_372;
+/// the serialized envelope: tag, `ek` (32), seal ciphertext (1088 + 2-byte
+/// length), sealed initial message (keys, identifiers, 1088-byte PQXDH
+/// ML-KEM ciphertext, initiator's signing key, AEAD tag, lengths ≈ 1,220),
+/// encrypted header (80) and body tag (16), lengths included. Worst case
+/// 2,462 (5-byte identifiers, one-time key): the X25519-only seal's 1,372
+/// plus the 1,090 bytes of `kem_ct`. Verified by a test on real packets.
+pub const MAX_WIRE_OVERHEAD: usize = 2_462;
 
 /// Does the content fit in a single packet (L tier), whatever the
 /// session (opening included)? Computed without writing or advancing anything:
@@ -245,10 +254,21 @@ fn nonzero_dh(dh: [u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     Ok(dh)
 }
 
-/// `key(32) || nonce(12) = HKDF(None, dh, INITIAL_SEAL)`.
-fn initial_key(dh: &[u8; 32]) -> Result<(Zeroizing<[u8; 32]>, [u8; 12])> {
+/// `key(32) || nonce(12) = HKDF(None, ikm, INITIAL_SEAL || ek || kem_ct ||
+/// ik_b)`, `ikm = ss_mlkem || dh` (spec §2, step 3).
+fn initial_key(
+    ikm: &[u8; 64],
+    ek: &[u8; 32],
+    kem_ct: &[u8],
+    ik_b: &[u8; 32],
+) -> Result<(Zeroizing<[u8; 32]>, [u8; 12])> {
+    let mut info = Vec::with_capacity(labels::INITIAL_SEAL.len() + 64 + kem_ct.len());
+    info.extend_from_slice(labels::INITIAL_SEAL);
+    info.extend_from_slice(ek);
+    info.extend_from_slice(kem_ct);
+    info.extend_from_slice(ik_b);
     let mut okm = Zeroizing::new([0u8; 44]);
-    hkdf_sha256(None, dh, labels::INITIAL_SEAL, okm.as_mut())?;
+    hkdf_sha256(None, ikm, &info, okm.as_mut())?;
     let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&okm[..32]);
     let mut nonce = [0u8; 12];
@@ -256,37 +276,53 @@ fn initial_key(dh: &[u8; 32]) -> Result<(Zeroizing<[u8; 32]>, [u8; 12])> {
     Ok((key, nonce))
 }
 
-/// Seals `init` for `ik_b` with a fresh ephemeral key; returns `(ek, sealed_init)`.
+/// AEAD associated data of the seal: `ek || kem_ct`.
+fn initial_ad(ek: &[u8; 32], kem_ct: &[u8]) -> Vec<u8> {
+    let mut ad = Vec::with_capacity(32 + kem_ct.len());
+    ad.extend_from_slice(ek);
+    ad.extend_from_slice(kem_ct);
+    ad
+}
+
+/// The outer seal of an Initial: `ek`, `kem_ct`, `sealed_init`.
+type SealedInit = ([u8; 32], Vec<u8>, Vec<u8>);
+
+/// Seals `init` for the device whose X25519 identity key is `ik_b` and whose
+/// current ML-KEM encapsulation key is `pq_ek`, with a fresh ephemeral key
+/// and encapsulation; returns `(ek, kem_ct, sealed_init)`.
 fn seal_initial(
     init: &InitialMessage,
     ik_b: &[u8; 32],
+    pq_ek: &[u8],
     rng: &mut impl CryptoRng,
-) -> Result<([u8; 32], Vec<u8>)> {
-    seal_initial_bytes(&init.encode()?, ik_b, rng)
+) -> Result<SealedInit> {
+    seal_initial_bytes(&init.encode()?, ik_b, pq_ek, rng)
 }
 
-/// Seals the bytes `pt` of an initial message for `ik_b` (tests: a form
-/// that `InitialMessage::encode` no longer writes).
+/// Seals the bytes `pt` of an initial message for `ik_b` and `pq_ek`
+/// (tests: a form that `InitialMessage::encode` no longer writes). A
+/// low-order `ik_b` (all-zero DH) or an invalid `pq_ek`: `Crypto`.
 pub(crate) fn seal_initial_bytes(
     pt: &[u8],
     ik_b: &[u8; 32],
+    pq_ek: &[u8],
     rng: &mut impl CryptoRng,
-) -> Result<([u8; 32], Vec<u8>)> {
-    let mut e_bytes = Zeroizing::new([0u8; 32]);
-    rng.fill_bytes(e_bytes.as_mut());
-    let e_seal = StaticSecret::from(*e_bytes);
-    let ek = PublicKey::from(&e_seal).to_bytes();
-    let dh = nonzero_dh(e_seal.diffie_hellman(&PublicKey::from(*ik_b)).to_bytes())?;
-    let (key, nonce) = initial_key(&dh)?;
-    // Each ephemeral key is new: the (key, nonce) pair is never reused.
-    Ok((ek, aead::seal(&key, &nonce, &ek, pt)))
+) -> Result<SealedInit> {
+    let enc = barking_hybrid::encapsulate(ik_b, pq_ek, rng).map_err(|_| CoreError::Crypto)?;
+    let (key, nonce) = initial_key(&enc.ikm, &enc.eph, &enc.kem_ct, ik_b)?;
+    // Each ephemeral key and encapsulation is new: the (key, nonce) pair
+    // is never reused.
+    let sealed = aead::seal(&key, &nonce, &initial_ad(&enc.eph, &enc.kem_ct), pt);
+    Ok((enc.eph, enc.kem_ct, sealed))
 }
 
 /// Encrypts `env` in the `ratchet` session and wraps it in a message packet.
 ///
-/// With `initial = Some((init, ik_b))`, the packet is a `Wire::Initial`: the
-/// PQXDH message is sealed for the recipient's X25519 identity key `ik_b`.
-/// On error, `ratchet` has not advanced.
+/// With `initial = Some((init, ik_b, pq_ek))`, the packet is a
+/// `Wire::Initial`: the PQXDH message is sealed for the recipient's X25519
+/// identity key `ik_b` and the ML-KEM key `pq_ek` of its current bundle
+/// (whatever generation `init` itself names). On error, `ratchet` has not
+/// advanced.
 ///
 /// The plaintext is padded with zeros so that the payload always fills its
 /// tier (`tier.size() - OVERHEAD` bytes): neither the clear `payload_len`
@@ -296,7 +332,7 @@ pub fn seal(
     env: &Envelope,
     ratchet: &mut RatchetState,
     ad: &[u8],
-    initial: Option<(&InitialMessage, &[u8; 32])>,
+    initial: Option<(&InitialMessage, &[u8; 32], &[u8])>,
     mailbox: MailboxId,
     now: u64,
     rng: &mut impl CryptoRng,
@@ -306,7 +342,7 @@ pub fn seal(
     let base = postcard::experimental::serialized_size(env)
         .map_err(|_| CoreError::Malformed("envelope"))?;
     let sealed = initial
-        .map(|(init, ik_b)| seal_initial(init, ik_b, rng))
+        .map(|(init, ik_b, pq_ek)| seal_initial(init, ik_b, pq_ek, rng))
         .transpose()?;
     // Tier chosen on the unpadded size.
     let unpadded = wire_len(sealed.as_ref(), base)?;
@@ -330,8 +366,9 @@ pub fn seal(
     let mut next = ratchet.clone();
     let msg = next.encrypt(&pt, ad, rng)?;
     let wire = match sealed {
-        Some((ek, sealed_init)) => Wire::Initial {
+        Some((ek, kem_ct, sealed_init)) => Wire::Initial {
             ek,
+            kem_ct,
             sealed_init,
             msg,
         },
@@ -358,7 +395,7 @@ pub fn seal(
 /// `Normal`). Measured on a zeroed stand-in: the ratchet message has a
 /// fixed-size encrypted header and a body `BODY_TAG_LEN` longer than the
 /// plaintext.
-fn wire_len(sealed: Option<&([u8; 32], Vec<u8>)>, pt_len: usize) -> Result<usize> {
+fn wire_len(sealed: Option<&SealedInit>, pt_len: usize) -> Result<usize> {
     let ct_len = pt_len
         .checked_add(BODY_TAG_LEN)
         .ok_or(CoreError::TooLarge)?;
@@ -367,8 +404,9 @@ fn wire_len(sealed: Option<&([u8; 32], Vec<u8>)>, pt_len: usize) -> Result<usize
         ct: vec![0; ct_len],
     };
     let wire = match sealed {
-        Some((ek, sealed_init)) => Wire::Initial {
+        Some((ek, kem_ct, sealed_init)) => Wire::Initial {
             ek: *ek,
+            kem_ct: kem_ct.clone(),
             sealed_init: sealed_init.clone(),
             msg,
         },
@@ -403,13 +441,35 @@ pub fn parse_wire(payload: &[u8]) -> Result<Wire> {
     Ok(wire)
 }
 
-/// Opens the initial message sealed for `me` with the ephemeral key `ek`.
-pub fn open_initial(me: &DeviceKeys, ek: &[u8; 32], sealed_init: &[u8]) -> Result<InitialMessage> {
+/// Opens the initial message sealed for `me` (spec §2): the X25519 half
+/// with `me`'s identity key and `ek`, the ML-KEM half with each of
+/// `kem_keys` in turn (current then retired, newest first), at most
+/// `MAX_KEM_KEYS` of them. ML-KEM rejects implicitly: the AEAD decides.
+/// No key opens it, or a malformed seal: `Crypto`.
+pub fn open_initial<'a>(
+    me: &DeviceKeys,
+    kem_keys: impl IntoIterator<Item = &'a DecapsulationKey>,
+    ek: &[u8; 32],
+    kem_ct: &[u8],
+    sealed_init: &[u8],
+) -> Result<InitialMessage> {
+    if kem_ct.len() != barking_hybrid::MLKEM_CT_LEN {
+        return Err(CoreError::Crypto);
+    }
     let dh = nonzero_dh(me.dh(&PublicKey::from(*ek)))?;
-    let (key, nonce) = initial_key(&dh)?;
-    let pt = Zeroizing::new(aead::open(&key, &nonce, ek, sealed_init)?);
-    // Without `sig`: refused (`Malformed`).
-    InitialMessage::decode(&pt)
+    let ik_b = me.public().dh;
+    let ad = initial_ad(ek, kem_ct);
+    for dk in kem_keys.into_iter().take(MAX_KEM_KEYS) {
+        let ikm = barking_hybrid::decapsulate(&dh, dk, kem_ct).map_err(|_| CoreError::Crypto)?;
+        let (key, nonce) = initial_key(&ikm, ek, kem_ct, &ik_b)?;
+        if let Ok(pt) = aead::open(&key, &nonce, &ad, sealed_init) {
+            let pt = Zeroizing::new(pt);
+            // Authenticated: its content decides. Without `sig`: refused
+            // (`Malformed`).
+            return InitialMessage::decode(&pt);
+        }
+    }
+    Err(CoreError::Crypto)
 }
 
 /// Decrypts `msg` in the `ratchet` session and decodes the envelope.
@@ -451,6 +511,9 @@ mod tests {
     use crate::content::{ExtContent, MessageRef};
     use crate::handshake::pqxdh::{SessionSecrets, initiate, respond};
     use crate::handshake::prekeys::PrekeySecrets;
+    use crate::handshake::ring::{
+        KEEP_RETIRED_SECS, MAX_KEM_KEYS, MAX_RETIRED, PrekeyRing, ROTATE_AFTER_SECS,
+    };
     use crate::identity::RootIdentity;
     use crate::packet::{DEFAULT_TTL_SECS, OVERHEAD};
     use crate::store::MessageId;
@@ -470,6 +533,10 @@ mod tests {
         b: RatchetState,
         sa: SessionSecrets,
         init: InitialMessage,
+        /// Bob's key packet secrets (the ML-KEM key of the outer seal).
+        bob_pre: PrekeySecrets,
+        /// Bob's ML-KEM encapsulation key, from his bundle.
+        pq_ek: Vec<u8>,
     }
 
     /// Opens a real PQXDH session between Alice and Bob, then the two ratchets.
@@ -493,6 +560,8 @@ mod tests {
             b,
             sa,
             init,
+            bob_pre: pre,
+            pq_ek: bundle.pq_ek,
         }
     }
 
@@ -513,16 +582,31 @@ mod tests {
     fn send_initial(s: &mut Setup, e: &Envelope) -> Packet {
         let ik_b = s.bob.public().dh;
         let ad = s.sa.ad.clone();
+        let pq_ek = s.pq_ek.clone();
         seal(
             e,
             &mut s.a,
             &ad,
-            Some((&s.init, &ik_b)),
+            Some((&s.init, &ik_b, &pq_ek)),
             MB,
             NOW,
             &mut s.rng,
         )
         .unwrap()
+    }
+
+    /// The outer seal of an Initial packet: `(ek, kem_ct, sealed_init)`.
+    fn outer(p: &Packet) -> SealedInit {
+        let Wire::Initial {
+            ek,
+            kem_ct,
+            sealed_init,
+            ..
+        } = parse_wire(&p.payload).unwrap()
+        else {
+            panic!("Initial expected");
+        };
+        (ek, kem_ct, sealed_init)
     }
 
     #[test]
@@ -571,49 +655,224 @@ mod tests {
         let decoded = Packet::decode(&p.encode()).unwrap();
         let Wire::Initial {
             ek,
+            kem_ct,
             sealed_init,
             msg,
         } = parse_wire(&decoded.payload).unwrap()
         else {
             panic!("Initial expected");
         };
-        // The sealing uses its own ephemeral key, distinct from that of the PQXDH.
+        // The sealing uses its own ephemeral key and its own encapsulation,
+        // distinct from those of the PQXDH.
         assert_ne!(ek, s.init.ek);
-        let init = open_initial(&s.bob, &ek, &sealed_init).unwrap();
+        assert_eq!(kem_ct.len(), barking_hybrid::MLKEM_CT_LEN);
+        assert_ne!(kem_ct, s.init.kem_ct);
+        let init = open_initial(&s.bob, [s.bob_pre.pq_dk()], &ek, &kem_ct, &sealed_init).unwrap();
         assert_eq!(init, s.init);
         let ad = s.sa.ad.clone();
         assert_eq!(open(&msg, &mut s.b, &ad, NOW).unwrap(), e);
     }
 
     #[test]
-    fn open_initial_rejects_wrong_key_and_tamper() {
+    fn open_initial_rejects_tamper() {
         let mut s = setup(3);
         let e = env(&mut s.rng, "x");
         let p = send_initial(&mut s, &e);
-        let Wire::Initial {
-            ek, sealed_init, ..
-        } = parse_wire(&p.payload).unwrap()
-        else {
-            panic!("Initial expected");
-        };
-        // Wrong recipient.
+        let (ek, kem_ct, sealed_init) = outer(&p);
+        let dk = s.bob_pre.pq_dk();
         assert_eq!(
-            open_initial(&s.alice, &ek, &sealed_init),
+            open_initial(&s.bob, [dk], &ek, &kem_ct, &sealed_init).unwrap(),
+            s.init
+        );
+        // Wrong recipient: X25519 half or ML-KEM half alone is not enough.
+        assert_eq!(
+            open_initial(&s.alice, [dk], &ek, &kem_ct, &sealed_init),
             Err(CoreError::Crypto)
         );
-        // Tampering with the seal or the ephemeral key (associated data).
-        let mut bad = sealed_init.clone();
-        bad[0] ^= 1;
-        assert_eq!(open_initial(&s.bob, &ek, &bad), Err(CoreError::Crypto));
+        let other = PrekeySecrets::generate(&mut s.rng, 0);
+        assert_eq!(
+            open_initial(&s.bob, [other.pq_dk()], &ek, &kem_ct, &sealed_init),
+            Err(CoreError::Crypto)
+        );
+        // Each part of the seal is bound: the ephemeral key, the ML-KEM
+        // ciphertext (associated data and KDF info) and the sealed message.
         let mut bad_ek = ek;
         bad_ek[0] ^= 1;
-        assert!(open_initial(&s.bob, &bad_ek, &sealed_init).is_err());
-        // Weak-order point: all-zero DH output rejected.
         assert_eq!(
-            open_initial(&s.bob, &[0u8; 32], &sealed_init),
+            open_initial(&s.bob, [dk], &bad_ek, &kem_ct, &sealed_init),
             Err(CoreError::Crypto)
         );
-        assert_eq!(open_initial(&s.bob, &ek, &[]), Err(CoreError::Crypto));
+        for i in [0, 543, kem_ct.len() - 1] {
+            let mut bad = kem_ct.clone();
+            bad[i] ^= 1;
+            assert_eq!(
+                open_initial(&s.bob, [dk], &ek, &bad, &sealed_init),
+                Err(CoreError::Crypto),
+                "kem_ct byte {i}"
+            );
+        }
+        for i in [0, sealed_init.len() / 2, sealed_init.len() - 1] {
+            let mut bad = sealed_init.clone();
+            bad[i] ^= 1;
+            assert_eq!(
+                open_initial(&s.bob, [dk], &ek, &kem_ct, &bad),
+                Err(CoreError::Crypto),
+                "sealed_init byte {i}"
+            );
+        }
+        // Truncated or lengthened ciphertext, empty seal, no key at all.
+        assert_eq!(
+            open_initial(&s.bob, [dk], &ek, &kem_ct[1..], &sealed_init),
+            Err(CoreError::Crypto)
+        );
+        let mut longer = kem_ct.clone();
+        longer.push(0);
+        assert_eq!(
+            open_initial(&s.bob, [dk], &ek, &longer, &sealed_init),
+            Err(CoreError::Crypto)
+        );
+        assert_eq!(
+            open_initial(&s.bob, [dk], &ek, &kem_ct, &[]),
+            Err(CoreError::Crypto)
+        );
+        assert_eq!(
+            open_initial(&s.bob, [], &ek, &kem_ct, &sealed_init),
+            Err(CoreError::Crypto)
+        );
+        // Weak-order point: all-zero DH output rejected.
+        assert_eq!(
+            open_initial(&s.bob, [dk], &[0u8; 32], &kem_ct, &sealed_init),
+            Err(CoreError::Crypto)
+        );
+    }
+
+    /// Bob's ring, and an Initial sealed by Alice to the generation current
+    /// at `T`; returns the ring and the outer seal.
+    fn sealed_to_ring(seed: u64) -> (Setup, PrekeyRing, SealedInit) {
+        let mut s = setup(seed);
+        let ring = PrekeyRing::new(&mut s.rng, T);
+        let bundle = ring.current_bundle(&s.bob).bundle;
+        let ik_b = s.bob.public().dh;
+        let (ek, kem_ct, sealed_init) =
+            seal_initial(&s.init, &ik_b, &bundle.pq_ek, &mut s.rng).unwrap();
+        (s, ring, (ek, kem_ct, sealed_init))
+    }
+
+    const T: u64 = 1_800_000_000;
+
+    #[test]
+    fn open_initial_with_retired_key() {
+        let (mut s, mut ring, (ek, kem_ct, sealed_init)) = sealed_to_ring(30);
+        // Five rotations later the generation sealed to is the oldest
+        // retired one kept, the sixth key tried.
+        for i in 1..=MAX_RETIRED as u64 {
+            assert!(ring.rotate_if_due(T + i * ROTATE_AFTER_SECS, &mut s.rng));
+        }
+        assert_eq!(ring.kem_keys().len(), MAX_KEM_KEYS);
+        let init = open_initial(&s.bob, ring.kem_keys(), &ek, &kem_ct, &sealed_init).unwrap();
+        assert_eq!(init, s.init);
+        // Only the first `MAX_KEM_KEYS` keys are tried: one more key in
+        // front pushes the right one out.
+        let extra = PrekeySecrets::generate(&mut s.rng, 0);
+        let keys = core::iter::once(extra.pq_dk()).chain(ring.kem_keys());
+        assert_eq!(
+            open_initial(&s.bob, keys, &ek, &kem_ct, &sealed_init),
+            Err(CoreError::Crypto)
+        );
+    }
+
+    #[test]
+    fn open_initial_fails_after_destruction() {
+        let (mut s, mut ring, (ek, kem_ct, sealed_init)) = sealed_to_ring(31);
+        assert!(ring.rotate_if_due(T + ROTATE_AFTER_SECS, &mut s.rng));
+        assert!(open_initial(&s.bob, ring.kem_keys(), &ek, &kem_ct, &sealed_init).is_ok());
+        // Destroyed 30 days after its retirement: the seal no longer opens.
+        assert_eq!(ring.expire(T + ROTATE_AFTER_SECS + KEEP_RETIRED_SECS), 1);
+        assert_eq!(
+            open_initial(&s.bob, ring.kem_keys(), &ek, &kem_ct, &sealed_init),
+            Err(CoreError::Crypto)
+        );
+        // Same once pushed out by rotations (at most `MAX_RETIRED` kept).
+        let (mut s, mut ring, (ek, kem_ct, sealed_init)) = sealed_to_ring(32);
+        for i in 1..=(MAX_RETIRED as u64 + 1) {
+            assert!(ring.rotate_if_due(T + i * ROTATE_AFTER_SECS, &mut s.rng));
+        }
+        assert_eq!(
+            open_initial(&s.bob, ring.kem_keys(), &ek, &kem_ct, &sealed_init),
+            Err(CoreError::Crypto)
+        );
+    }
+
+    #[test]
+    fn wire_initial_golden_has_no_pq_id() {
+        // Layout of `Wire::Initial`: variant 0, `ek`, `kem_ct` (length
+        // 1088 = varint c0 08), `sealed_init`, then the ratchet message.
+        // Nothing else: no ML-KEM key identifier in clear.
+        let wire = Wire::Initial {
+            ek: [0xe1; 32],
+            kem_ct: vec![0xc7; barking_hybrid::MLKEM_CT_LEN],
+            sealed_init: vec![0x5e; 3],
+            msg: RatchetMessage {
+                enc_header: vec![0xaa; 2],
+                ct: vec![0xbb; 1],
+            },
+        };
+        let mut want = vec![0x00];
+        want.extend([0xe1; 32]);
+        want.extend([0xc0, 0x08]);
+        want.extend([0xc7; 1088]);
+        want.extend([0x03, 0x5e, 0x5e, 0x5e]);
+        want.extend([0x02, 0xaa, 0xaa, 0x01, 0xbb]);
+        assert_eq!(postcard::to_allocvec(&wire).unwrap(), want);
+        assert_eq!(parse_wire(&want).unwrap(), wire);
+
+        // Key and nonce: HKDF-SHA256, empty salt, IKM = ss || dh, info =
+        // label || ek || kem_ct || ik_B; frozen.
+        let ikm = [0x11; 64];
+        let ek = [0x22; 32];
+        let kem_ct = [0x33; 1088];
+        let ik_b = [0x44; 32];
+        let (key, nonce) = initial_key(&ikm, &ek, &kem_ct, &ik_b).unwrap();
+        let mut info = b"barking/v2/initial-seal".to_vec();
+        info.extend_from_slice(&ek);
+        info.extend_from_slice(&kem_ct);
+        info.extend_from_slice(&ik_b);
+        let mut okm = [0u8; 44];
+        hkdf::Hkdf::<sha2::Sha256>::new(None, &ikm)
+            .expand(&info, &mut okm)
+            .unwrap();
+        assert_eq!(key.as_slice(), &okm[..32]);
+        assert_eq!(nonce.as_slice(), &okm[32..]);
+        assert_eq!(
+            hex(&okm),
+            "c291c6a9a2dd79f4726fa297b98dc6ef331641f42521d119446d3261815f5909867ea05a83b28e98462dfdb6"
+        );
+
+        // A real packet: the outer seal is to Bob's encapsulation key, and
+        // neither the PQXDH identifiers nor its ciphertext appear in clear.
+        let mut s = setup(33);
+        s.init.pq_id = 0xa1b2_c3d4;
+        s.init.spk_id = 0x0f1e_2d3c;
+        let e = env(&mut s.rng, "x");
+        let p = send_initial(&mut s, &e);
+        let bytes = p.encode();
+        assert!(!contains(&bytes, &s.init.pq_id.to_le_bytes()));
+        assert!(!contains(&bytes, &s.init.spk_id.to_le_bytes()));
+        assert!(!contains(&bytes, &s.init.kem_ct[..32]));
+        let (ek, kem_ct, sealed_init) = outer(&p);
+        // AD = ek || kem_ct: the AEAD opens with exactly that.
+        let x_dh = s.bob.dh(&PublicKey::from(ek));
+        let ikm = barking_hybrid::decapsulate(&x_dh, s.bob_pre.pq_dk(), &kem_ct).unwrap();
+        let (key, nonce) = initial_key(&ikm, &ek, &kem_ct, &s.bob.public().dh).unwrap();
+        let mut ad = ek.to_vec();
+        ad.extend_from_slice(&kem_ct);
+        let pt = aead::open(&key, &nonce, &ad, &sealed_init).unwrap();
+        assert_eq!(InitialMessage::decode(&pt).unwrap(), s.init);
+        assert!(aead::open(&key, &nonce, &ek, &sealed_init).is_err());
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
     #[test]
@@ -622,11 +881,24 @@ mod tests {
         let e = env(&mut s.rng, "x");
         let ad = s.sa.ad.clone();
         let snapshot = postcard::to_allocvec(&s.a).unwrap();
+        let pq_ek = s.pq_ek.clone();
         let r = seal(
             &e,
             &mut s.a,
             &ad,
-            Some((&s.init, &[0u8; 32])),
+            Some((&s.init, &[0u8; 32], &pq_ek)),
+            MB,
+            NOW,
+            &mut s.rng,
+        );
+        assert_eq!(r, Err(CoreError::Crypto));
+        // An ML-KEM key of the wrong size: refused the same way.
+        let bob = s.bob.public().dh;
+        let r = seal(
+            &e,
+            &mut s.a,
+            &ad,
+            Some((&s.init, &bob, &pq_ek[1..])),
             MB,
             NOW,
             &mut s.rng,
@@ -1031,11 +1303,13 @@ mod tests {
         #[test]
         fn proptest_open_initial_never_panics(
             ek in any::<[u8; 32]>(),
+            kem_ct in proptest::collection::vec(any::<u8>(), 1086..1090),
             sealed in proptest::collection::vec(any::<u8>(), 0..300),
         ) {
             let mut rng = ChaCha20Rng::seed_from_u64(0);
             let me = DeviceKeys::generate(&mut rng);
-            prop_assert!(open_initial(&me, &ek, &sealed).is_err());
+            let pre = PrekeySecrets::generate(&mut rng, 0);
+            prop_assert!(open_initial(&me, [pre.pq_dk()], &ek, &kem_ct, &sealed).is_err());
         }
     }
 }

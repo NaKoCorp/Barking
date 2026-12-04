@@ -599,16 +599,19 @@ pub(super) fn rx_rescue(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
-    let (ek, sealed_init, msg) = match parse_wire(&packet.payload) {
+    let (ek, kem_ct, sealed_init, msg) = match parse_wire(&packet.payload) {
         Err(_) => return quarantine(q, limiter, packet, now, R_UNREADABLE),
         Ok(Wire::Initial {
             ek,
+            kem_ct,
             sealed_init,
             msg,
-        }) => (ek, sealed_init, msg),
+        }) => (ek, kem_ct, sealed_init, msg),
         Ok(_) => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
     };
-    let Ok(init) = envelope::open_initial(&keys.device, &ek, &sealed_init) else {
+    // The rescue bundle's fixed ML-KEM key (spec §5.8): never rotated.
+    let kem = [keys.prekeys.pq_dk()];
+    let Ok(init) = envelope::open_initial(&keys.device, kem, &ek, &kem_ct, &sealed_init) else {
         return quarantine(q, limiter, packet, now, R_UNDECRYPTABLE);
     };
     // The sealing device names itself: the card has to list it.

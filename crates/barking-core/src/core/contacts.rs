@@ -3,14 +3,18 @@
 use std::collections::HashSet;
 
 use rand_core::CryptoRng;
+use rusqlite::OptionalExtension;
 
 use super::send::SealTime;
 use super::{Core, OwnDevices, backup, load_card, log, requests, send, sync};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::envelope::{MAX_TEXT_LEN, SyncOp};
+use crate::handshake::VersionedBundle;
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::packet::Packet;
-use crate::store::{AvatarKind, BlockState, ContactClock, ContactRow, Queries};
+use crate::store::{
+    AvatarKind, BlockState, ContactClock, ContactRow, Queries, arr, map_err, to_i64,
+};
 use crate::transparency::{RequestResolution, TransparencyEvent};
 use crate::{CoreError, Result};
 
@@ -493,6 +497,7 @@ pub(super) fn add_in(
         verified = false;
     }
     q.upsert_contact(fp, &c.bytes, &stored_alias, verified)?;
+    keep_card_bundles(q, fp, card)?;
     backup::mark_dirty(q, now)?;
     Ok((fp, replaced))
 }
@@ -578,6 +583,7 @@ pub(super) fn upsert_in(
         None => verified,
     };
     q.upsert_contact(fp, &bytes, alias, verified)?;
+    keep_card_bundles(q, fp, &load_card(&bytes)?)?;
     backup::mark_dirty(q, now)?;
     requests::resolve_request(q, fp, RequestResolution::AddedDirectly, now)?;
     requests::attach_queued_to_contact(q, fp)?;
@@ -676,6 +682,7 @@ pub(super) fn apply_card_update(
         q.delete_sessions_for_device(c.fp, *id)?;
     }
     q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified)?;
+    keep_card_bundles(q, c.fp, card)?;
     // Not a backup change: a contact free to send card updates could
     // otherwise trigger my backup writes at will and match their timing to
     // my slot. The new card goes with the next write (one of my own
@@ -683,6 +690,89 @@ pub(super) fn apply_card_update(
     send::resend_unreceived(q, device, c.fp, &verified.added, now, rng)?;
     let removed = u32::try_from(c.revoked.len()).unwrap_or(u32::MAX);
     Ok((verified.added, removed))
+}
+
+/// The bundle a send to `device` of the contact `fp` uses (spec §5.3): the
+/// high mark kept for it in `contact_bundles`, the `VersionedBundle` of
+/// greatest `gen` accepted. `None`: no bundle known for that device.
+pub(super) fn effective_bundle(
+    q: &impl Queries,
+    fp: Fingerprint,
+    device: DeviceId,
+) -> Result<Option<VersionedBundle>> {
+    let row: Option<Vec<u8>> = q
+        .conn()
+        .query_row(
+            "SELECT bundle FROM contact_bundles WHERE contact_fp = ?1 AND device_id = ?2",
+            rusqlite::params![fp.0.as_slice(), device.0.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    row.map(|b| {
+        postcard::from_bytes(&b).map_err(|_| CoreError::Store("unreadable stored bundle".into()))
+    })
+    .transpose()
+}
+
+/// Keeps the bundles of the verified card `card` of `fp`, just stored, as
+/// the high marks of its devices: a bundle replaces the kept one only with
+/// a greater `gen`; the marks of devices the card no longer lists are
+/// dropped.
+///
+/// Interim entry point (task 9): `observe_bundle` (task 11) takes its place
+/// on every path that brings a bundle.
+pub(super) fn keep_card_bundles(
+    q: &impl Queries,
+    fp: Fingerprint,
+    card: &ContactCard,
+) -> Result<()> {
+    let listed: Vec<DeviceId> = card.devices.certs.iter().map(|c| c.device.id()).collect();
+    let kept: Vec<DeviceId> = {
+        let mut stmt = q
+            .conn()
+            .prepare("SELECT device_id FROM contact_bundles WHERE contact_fp = ?1")
+            .map_err(map_err)?;
+        let rows: Vec<Vec<u8>> = stmt
+            .query_map(rusqlite::params![fp.0.as_slice()], |r| r.get(0))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?;
+        rows.into_iter()
+            .map(|d| Ok(DeviceId(arr(d)?)))
+            .collect::<Result<_>>()?
+    };
+    for gone in kept.iter().filter(|d| !listed.contains(d)) {
+        q.conn()
+            .execute(
+                "DELETE FROM contact_bundles WHERE contact_fp = ?1 AND device_id = ?2",
+                rusqlite::params![fp.0.as_slice(), gone.0.as_slice()],
+            )
+            .map_err(map_err)?;
+    }
+    for cert in &card.devices.certs {
+        let Some(vb) = card.bundle_of(&cert.device) else {
+            continue;
+        };
+        let bytes =
+            postcard::to_allocvec(vb).map_err(|_| CoreError::Store("serialization".into()))?;
+        q.conn()
+            .execute(
+                "INSERT INTO contact_bundles (contact_fp, device_id, gen, bundle) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT (contact_fp, device_id) DO UPDATE \
+                 SET gen = excluded.gen, bundle = excluded.bundle \
+                 WHERE excluded.gen > contact_bundles.gen",
+                rusqlite::params![
+                    fp.0.as_slice(),
+                    cert.device.id().0.as_slice(),
+                    to_i64(vb.r#gen),
+                    bytes
+                ],
+            )
+            .map_err(map_err)?;
+    }
+    Ok(())
 }
 
 /// Deletes a known contact from `q` (see `remove_contact`).
