@@ -6,7 +6,9 @@ use std::panic::UnwindSafe;
 
 use barking_net::push::{Preview, PushConfig, PushPrefs, PushState, expires_day};
 use barking_proto::NodeId;
-use barking_proto::push::{ApnsEnv, MAX_APNS_TOKEN, RelayRef, SubKind};
+use barking_proto::push::{
+    ApnsEnv, MAX_APNS_TOKEN, RelayRef, SEAL_PUBLIC_LEN, SubKind, relay_public_ok,
+};
 
 use crate::device::Device;
 use crate::{BarkingError, guard};
@@ -19,9 +21,13 @@ pub struct PushSettings {
     pub relay_port: u16,
     /// Node identifier of the relay (52-character base32).
     pub relay_id: String,
-    /// Identifier of the relay's sealing key.
+    /// Identifier of the relay's sealing key (`seal_key_id` of the relay's
+    /// config). v3 key ids must not reuse v2 ids: the id alone tells the
+    /// relay which key, and so which seal version, a token was sealed to.
     pub seal_key_id: u8,
-    /// X25519 public sealing key of the relay (32 bytes).
+    /// Hybrid public sealing key of the relay (`x25519_pub || mlkem_ek`,
+    /// 1216 bytes), as `barking-push seal-public` prints it. Checked with
+    /// `relay_public_ok`: a key clients cannot seal to is refused.
     pub seal_public: Vec<u8>,
     /// APNs device token.
     pub apns_token: Vec<u8>,
@@ -49,10 +55,15 @@ impl TryFrom<PushSettings> for PushConfig {
                 "relay address: a DNS name or a public IP, and a port, expected",
             ));
         }
-        let seal_public: [u8; 32] = s
-            .seal_public
-            .try_into()
-            .map_err(|_| BarkingError::invalid("sealing key: 32 bytes expected"))?;
+        let seal_public: Box<[u8; SEAL_PUBLIC_LEN]> =
+            s.seal_public.into_boxed_slice().try_into().map_err(|_| {
+                BarkingError::invalid(format!("sealing key: {SEAL_PUBLIC_LEN} bytes expected"))
+            })?;
+        if !relay_public_ok(&seal_public) {
+            return Err(BarkingError::invalid(
+                "sealing key: not a valid hybrid relay key",
+            ));
+        }
         if s.apns_token.is_empty() || s.apns_token.len() > MAX_APNS_TOKEN {
             return Err(BarkingError::invalid(format!(
                 "APNs token: 1 to {MAX_APNS_TOKEN} bytes expected"
@@ -256,6 +267,53 @@ mod tests {
             collapse: [0; 16],
             nodes: nodes.iter().map(|&n| (NodeId([n; 32]), [0; 32])).collect(),
         }
+    }
+
+    fn settings(seal_public: Vec<u8>) -> PushSettings {
+        PushSettings {
+            relay_host: "relay.example.org".into(),
+            relay_port: 443,
+            relay_id: NodeId([3; 32]).to_string(),
+            seal_key_id: 3,
+            seal_public,
+            apns_token: vec![9; 32],
+            sandbox: true,
+        }
+    }
+
+    fn hybrid_public() -> Vec<u8> {
+        barking_proto::push::SealKey::from_secret(&[7; 32])
+            .public()
+            .to_vec()
+    }
+
+    #[test]
+    fn accepts_the_hybrid_seal_public() {
+        let cfg = PushConfig::try_from(settings(hybrid_public())).unwrap();
+        assert_eq!(cfg.seal_public.to_vec(), hybrid_public());
+        assert_eq!(cfg.seal_key_id, 3);
+    }
+
+    #[test]
+    fn rejects_32_byte_seal_public() {
+        // The X25519-only key of seal v2.
+        let err = PushConfig::try_from(settings(vec![0x5E; 32])).unwrap_err();
+        assert!(matches!(err, BarkingError::InvalidInput { .. }), "{err:?}");
+        for len in [0, 1215, 1217] {
+            assert!(PushConfig::try_from(settings(vec![7; len])).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_an_unusable_seal_public() {
+        // 1216 bytes, but an ML-KEM part that does not decode: `seal` would
+        // panic on it.
+        let err = PushConfig::try_from(settings(vec![0xff; 1216])).unwrap_err();
+        assert!(matches!(err, BarkingError::InvalidInput { .. }), "{err:?}");
+        // A low-order X25519 part (zero), with a valid ML-KEM part.
+        let mut low = hybrid_public();
+        low[..32].fill(0);
+        assert!(PushConfig::try_from(settings(low)).is_err());
     }
 
     #[test]

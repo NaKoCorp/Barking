@@ -100,7 +100,9 @@ fn push_settings(relay_id: String, port: u16) -> PushSettings {
         relay_port: port,
         relay_id,
         seal_key_id: 1,
-        seal_public: vec![0x5E; 32],
+        seal_public: barking_proto::push::SealKey::from_secret(&[0x5E; 32])
+            .public()
+            .to_vec(),
         apns_token: vec![0xB0; 32],
         sandbox: true,
     }
@@ -163,8 +165,6 @@ fn bad_push_settings_are_invalid() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn push_settings_subscribe_wake_and_cancel() {
     let _clock = NODE_CLOCK.read().await;
     let relay = FakeRelay::start().await;

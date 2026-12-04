@@ -70,7 +70,7 @@ fn cfg() -> PushConfig {
             port: 443,
             id: id_of(9),
         },
-        seal_public: [7; 32],
+        seal_public: Box::new(*barking_proto::push::SealKey::from_secret(&[7; 32]).public()),
         seal_key_id: 1,
         apns_token: vec![1; 32],
         env: ApnsEnv::Sandbox,

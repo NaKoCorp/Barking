@@ -17,7 +17,7 @@ use barking_packet::{DEFAULT_TTL_SECS, MailboxId};
 use barking_proto::NodeId;
 use barking_proto::push::{
     ApnsEnv, RelayRef, SEAL_PUBLIC_LEN, SubKind, Subscription, WakeReason, WakeToken, cancel_hash,
-    seal,
+    relay_public_ok, seal,
 };
 use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
@@ -44,32 +44,91 @@ const FORMAT: u8 = 2;
 const FORMAT_1: u8 = 1;
 
 /// What the relay and the sealing key are, and the device token to wake.
+///
+/// `seal_public` is the relay's hybrid sealing key (`x25519_pub || mlkem_ek`,
+/// `SEAL_PUBLIC_LEN` bytes). Build one from outside input only after
+/// `relay_public_ok`: `build_subscription` seals to it and `seal` panics on
+/// a key that fails it. `seal_key_id` names that key at the relay; v3 key ids
+/// must not reuse v2 ids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushConfig {
     pub relay: RelayRef,
-    pub seal_public: [u8; 32],
+    #[serde(with = "seal_public_bytes")]
+    pub seal_public: Box<[u8; SEAL_PUBLIC_LEN]>,
     pub seal_key_id: u8,
     pub apns_token: Vec<u8>,
     pub env: ApnsEnv,
+}
+
+/// Serde has no `[u8; 1216]` impl: a tuple of `SEAL_PUBLIC_LEN` bytes, which
+/// postcard writes without a length prefix.
+mod seal_public_bytes {
+    use std::fmt;
+
+    use barking_proto::push::SEAL_PUBLIC_LEN;
+    use serde::de::{Error, SeqAccess, Visitor};
+    use serde::ser::SerializeTuple;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        bytes: &[u8; SEAL_PUBLIC_LEN],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut t = s.serialize_tuple(SEAL_PUBLIC_LEN)?;
+        for b in bytes {
+            t.serialize_element(b)?;
+        }
+        t.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Box<[u8; SEAL_PUBLIC_LEN]>, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Box<[u8; SEAL_PUBLIC_LEN]>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "{SEAL_PUBLIC_LEN} bytes")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Box::new([0u8; SEAL_PUBLIC_LEN]);
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = seq
+                        .next_element()?
+                        .ok_or_else(|| A::Error::invalid_length(i, &self))?;
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_tuple(SEAL_PUBLIC_LEN, V)
+    }
 }
 
 /// Key of the configuration in the core's database.
 pub const PUSH_CONFIG_KEY: &str = "push-config";
 /// Version of the stored configuration. Frozen: any change to `PushConfig`
 /// must bump it and migrate (`push_config_golden_bytes` holds its bytes).
-const CONFIG_FORMAT: u8 = 1;
+/// Format 1 held the X25519-only sealing key, which cannot seal a v3 token:
+/// it reads as push off (`push_config_format_1_reads_as_off`), and the app
+/// sets the configuration again at its next launch.
+const CONFIG_FORMAT: u8 = 2;
 
 impl PushConfig {
     /// Reads the configuration the app set (`None`: push off). An unreadable
-    /// one reads as push off: the next sync cancels what it held, the app
-    /// sets it again at its next launch.
+    /// one, of an older format, or whose sealing key fails `relay_public_ok`
+    /// reads as push off: the next sync cancels what it held, the app sets it
+    /// again at its next launch.
     pub fn load(core: &Core) -> Result<Option<PushConfig>, CoreError> {
         let bytes = core.transport_state(PUSH_CONFIG_KEY)?.unwrap_or_default();
         if bytes.is_empty() {
             return Ok(None);
         }
         let cfg = match bytes.split_first() {
-            Some((&CONFIG_FORMAT, rest)) => postcard::from_bytes(rest).ok(),
+            Some((&CONFIG_FORMAT, rest)) => postcard::from_bytes::<PushConfig>(rest)
+                .ok()
+                .filter(|cfg| relay_public_ok(&cfg.seal_public)),
             _ => None,
         };
         if cfg.is_none() {
@@ -568,7 +627,7 @@ pub fn expires_day(day: u32, kind: SubKind) -> u32 {
 /// before a midnight, and the node's purge that notices it may run just
 /// after; the subscriber must still be there to be woken.
 ///
-/// TODO(pq-task-4): `None` while `PushConfig` holds the X25519-only key.
+/// Panics if `cfg.seal_public` fails `relay_public_ok` (see `PushConfig`).
 pub fn build_subscription(
     cfg: &PushConfig,
     mailbox: MailboxId,
@@ -576,7 +635,7 @@ pub fn build_subscription(
     kind: SubKind,
     collapse: [u8; 16],
     rng: &mut impl CryptoRng,
-) -> Option<(Subscription, [u8; 32])> {
+) -> (Subscription, [u8; 32]) {
     let expires_day = expires_day(day, kind);
     let token = WakeToken {
         apns_token: cfg.apns_token.clone(),
@@ -588,15 +647,7 @@ pub fn build_subscription(
             SubKind::Acks => WakeReason::Receipt,
         },
     };
-    // TODO(pq-task-4): interim. `seal_public` is still the X25519-only key,
-    // which cannot seal a v3 token (hybrid key, `SEAL_PUBLIC_LEN` bytes): no
-    // subscription is built and the caller sends nothing (no proof of work
-    // spent). Task 4 gives `PushConfig` the hybrid key and removes this branch
-    // and the `Option`.
-    let Ok(public) = <&[u8; SEAL_PUBLIC_LEN]>::try_from(cfg.seal_public.as_slice()) else {
-        return None;
-    };
-    let sealed = seal(public, cfg.seal_key_id, &token, rng);
+    let sealed = seal(&cfg.seal_public, cfg.seal_key_id, &token, rng);
     let mut secret = [0u8; 32];
     rng.fill_bytes(&mut secret);
     let sub = Subscription {
@@ -607,7 +658,7 @@ pub fn build_subscription(
         expires_day,
         kind,
     };
-    Some((sub, secret))
+    (sub, secret)
 }
 
 #[cfg(test)]

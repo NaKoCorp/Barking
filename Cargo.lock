@@ -370,7 +370,6 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "webpki-roots",
- "x25519-dalek",
 ]
 
 [[package]]

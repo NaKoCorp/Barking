@@ -2576,7 +2576,7 @@ fn push_config() -> PushConfig {
             port: 4433,
             id: id_of(10),
         },
-        seal_public: [9; 32],
+        seal_public: Box::new(*barking_proto::push::SealKey::from_secret(&[9; 32]).public()),
         seal_key_id: 1,
         apns_token: vec![0xAB; 32],
         env: ApnsEnv::Sandbox,
@@ -2634,8 +2634,6 @@ fn horizon(core: &Core) -> Vec<(MailboxId, u32)> {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn wake_subscriptions_prefer_v4_responsibles() {
     // A receipt lives 7 days: only protocol 4 nodes ever hold it, so only
     // they can wake for it. The three best-ranked responsibles of the
@@ -2665,8 +2663,6 @@ async fn wake_subscriptions_prefer_v4_responsibles() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn message_wake_subscriptions_prefer_v4_responsibles() {
     // Today's own mailbox, fetched by the sync: its three best-ranked
     // responsibles speak 3.
@@ -2695,8 +2691,6 @@ async fn message_wake_subscriptions_prefer_v4_responsibles() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn push_stage_runs_after_maintenance_and_saves_state() {
     let (_dir, mut core, net) = setup();
     let report = sync(&mut core, &net, push_opts()).await;
@@ -2746,8 +2740,6 @@ async fn push_stage_runs_after_maintenance_and_saves_state() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn push_stage_subscribes_awaited_ack_mailboxes() {
     let (_dir, mut core, ack) = subject_with_ack(NOW);
     let mut net = setup_with(&mut core);
@@ -2814,8 +2806,6 @@ async fn no_push_config_sends_nothing_when_state_empty() {
 /// config still stored: the sync's effective config is none, so the held
 /// subscriptions are cancelled and none is created.
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn full_sync_with_instant_off_cancels_subscriptions() {
     let (_dir, mut core, net) = setup();
     PushConfig::store(&mut core, Some(&push_config())).unwrap();
@@ -2864,8 +2854,6 @@ async fn push_off_unsubscribes_everything() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn unsupported_node_is_noted_and_skipped() {
     // No node announces wake support: nothing is sent, every node the plan
     // picked is left out.
@@ -2905,8 +2893,6 @@ async fn unsupported_node_is_noted_and_skipped() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn rate_limited_stops_the_stage() {
     let (_dir, mut core, mut net) = setup();
     for n in 0..NODES {
@@ -2921,8 +2907,6 @@ async fn rate_limited_stops_the_stage() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn pow_budget_exhausted_stops_the_stage() {
     let (_dir, mut core, mut net) = setup();
     // Enough for the first copy and two subscriptions, not more.
@@ -2990,8 +2974,6 @@ fn recordless_view(core: &mut Core, net: &Net, extra: u8) {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn cold_start_view_without_records_skips_the_stage_but_push_off_cancels() {
     let (_dir, mut core, net) = setup();
     let first = sync(&mut core, &net, push_opts()).await;
@@ -3034,8 +3016,6 @@ async fn cold_start_view_without_records_skips_the_stage_but_push_off_cancels() 
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn token_change_unsubscribes_then_resubscribes_in_one_sync() {
     let (_dir, mut core, net) = setup();
     let first = sync(&mut core, &net, push_opts()).await;
@@ -3076,8 +3056,6 @@ async fn token_change_unsubscribes_then_resubscribes_in_one_sync() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn unreached_unsubscribe_is_kept_and_retried() {
     let (_dir, mut core, mut net) = setup();
     let first = sync(&mut core, &net, push_opts()).await;
@@ -3152,8 +3130,6 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn push_stage_leaves_scores_and_log_alone() {
     let (_dir, mut core, mut net) = setup();
     // Some nodes unreachable, others refusing: nothing of it is scored.
@@ -3181,8 +3157,6 @@ async fn push_stage_leaves_scores_and_log_alone() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn failed_node_is_skipped_for_the_rest_of_the_stage() {
     let (_dir, mut core, mut net) = setup();
     let wanted = horizon(&core);
@@ -3200,8 +3174,6 @@ async fn failed_node_is_skipped_for_the_rest_of_the_stage() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn full_refusals_fall_through_to_the_next_responsible() {
     let (_dir, mut core, mut net) = setup();
     let wanted = horizon(&core);
@@ -3272,8 +3244,6 @@ fn subscribes_owned(calls: &[Call]) -> Vec<(NodeId, MailboxId)> {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn owned_retry_on_full_intro_mailbox() {
     let (_dir, mut core, mut net) = setup();
     let intro = today_intro(&core);
@@ -3295,8 +3265,6 @@ async fn owned_retry_on_full_intro_mailbox() {
 /// subscription, plain or proved, ever names them, so no node is shown the
 /// rescue device's keys.
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn rescue_mailboxes_get_no_wake_subscription() {
     let (_dir, mut core, mut net) = setup();
     let rescue: HashSet<MailboxId> = core
@@ -3328,8 +3296,6 @@ async fn rescue_mailboxes_get_no_wake_subscription() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn no_owned_retry_on_session_mailbox() {
     let (_dir, mut core, mut net) = setup();
     let today = barking_core::mailbox::day_of(NOW);
@@ -3358,8 +3324,6 @@ async fn no_owned_retry_on_session_mailbox() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn no_owned_retry_on_v2_node() {
     let (_dir, mut core, mut net) = setup();
     let intro = today_intro(&core);
@@ -3385,8 +3349,6 @@ async fn no_owned_retry_on_v2_node() {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn owned_retry_once_per_node() {
     let (_dir, mut core, mut net) = setup();
     let intro = today_intro(&core);
@@ -4828,8 +4790,6 @@ fn infos(calls: &[Call]) -> Vec<(NodeId, Option<NodeId>)> {
 }
 
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn sync_records_latency_and_refreshes_stale_info() {
     // Control: the same sync, nodes without `Info`.
     let (_dir, mut core, net) = setup();
@@ -4903,8 +4863,6 @@ async fn sync_records_latency_and_refreshes_stale_info() {
 /// Push on: a node that holds none of my subscriptions is never told the
 /// relay that rings this device; one that holds one is asked about it.
 #[tokio::test(start_paused = true)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn info_names_the_relay_only_to_subscribed_nodes() {
     let (_dir, mut core, mut net) = setup();
     with_cached_info(&mut core, &mut net, 25 * 3_600);

@@ -4,12 +4,15 @@ DEVELOPMENT_TEAM = ABCDE12345
 // Optional: the wake-up relay (barking-push). Without it, push stays off.
 // The host is a DNS name (nodes refuse a private IP literal; on a local
 // network, the Mac's `.local` name). Identifier: `barking-push keygen-node`;
-// sealing key: `barking-push keygen-seal` (public half, 64 hex characters).
+// sealing key: `barking-push seal-keygen`, then `barking-push seal-public`
+// (hybrid public key, 2432 hex characters). A 64-character key of the
+// previous seal leaves push off. The seal id is the key's id at the relay:
+// v3 key ids must not reuse v2 ids.
 // BARKING_RELAY_HOST = relay.example.org
 // BARKING_RELAY_PORT = 4434
 // BARKING_RELAY_ID = <52-character base32 node identifier>
-// BARKING_RELAY_SEAL_ID = 1
-// BARKING_RELAY_SEAL_PUBLIC = <64 hex characters>
+// BARKING_RELAY_SEAL_ID = 3
+// BARKING_RELAY_SEAL_PUBLIC = <2432 hex characters>
 
 // Optional: nodes the app adds at start, so that a new install reaches the
 // network (Release builds have no screen to add one). Entries

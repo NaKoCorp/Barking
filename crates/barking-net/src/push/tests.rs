@@ -1,6 +1,8 @@
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
+use barking_proto::push::{SealKey, open};
+
 use super::*;
 use crate::test_support::{id_of, subject};
 
@@ -11,6 +13,10 @@ const A: SubKind = SubKind::Acks;
 fn today() -> u32 {
     day_of(NOW)
 }
+
+/// The relay's sealing key of `cfg`, from a test-only secret.
+static SEAL_KEY: std::sync::LazyLock<SealKey> =
+    std::sync::LazyLock::new(|| SealKey::from_secret(&[5; 32]));
 
 fn mb(n: u8) -> MailboxId {
     MailboxId([n; 16])
@@ -23,7 +29,7 @@ fn cfg(token: u8) -> PushConfig {
             port: 443,
             id: id_of(9),
         },
-        seal_public: [7; 32],
+        seal_public: Box::new(*SEAL_KEY.public()),
         seal_key_id: 1,
         apns_token: vec![token; 32],
         env: ApnsEnv::Sandbox,
@@ -212,42 +218,25 @@ fn same_collapse_tag_for_both_nodes_of_a_mailbox() {
     assert!(!s.subs.contains_key(&(mb(1), M)));
 }
 
-/// TODO(pq-task-4): delete with the interim branch of `build_subscription`.
-/// Fails as soon as `PushConfig` holds the hybrid key, so the interim cannot
-/// outlive Task 4.
-#[test]
-fn interim_x25519_only_key_builds_no_subscription() {
-    let c = cfg(1);
-    assert_eq!(c.seal_public.len(), 32);
-    let mut rng = StdRng::seed_from_u64(4);
-    assert!(build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng).is_none());
-}
-
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 #[test]
 fn expires_day_is_day_plus_one() {
     let c = cfg(1);
     let mut rng = StdRng::seed_from_u64(4);
-    let (sub, secret) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng).unwrap();
+    let (sub, secret) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng);
     assert_eq!(sub.expires_day, 101);
     assert_eq!(sub.mailbox, mb(1));
     assert_eq!(sub.relay, c.relay);
     assert_eq!(sub.cancel_hash, cancel_hash(&secret));
+    assert!(!sub.sealed.is_empty());
     assert!(sub.sealed.len() <= barking_proto::push::MAX_SEALED);
 }
 
 #[test]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 fn sealed_token_carries_expiry_and_collapse() {
-    let secret = x25519_dalek::StaticSecret::from([5u8; 32]);
-    let mut c = cfg(1);
-    c.seal_public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+    let c = cfg(1);
     let mut rng = StdRng::seed_from_u64(4);
-    let (sub, _) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng).unwrap();
-    let key = barking_proto::push::SealKey::from_secret(&secret.to_bytes());
-    let token = barking_proto::push::open(&[(1, key)], &sub.sealed).unwrap();
+    let (sub, _) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng);
+    let token = open(&[(1, SEAL_KEY.clone())], &sub.sealed).unwrap();
     assert_eq!(token.expires_day, 101);
     assert_eq!(token.collapse, [8; 16]);
     assert_eq!(token.apns_token, c.apns_token);
@@ -482,18 +471,13 @@ fn acks_of_yesterday_are_still_subscribed() {
 }
 
 #[test]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 fn subscription_carries_its_kind_and_the_wake_reason() {
-    let secret = x25519_dalek::StaticSecret::from([5u8; 32]);
-    let mut c = cfg(1);
-    c.seal_public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+    let c = cfg(1);
     let mut rng = StdRng::seed_from_u64(4);
     for (kind, reason) in [(M, WakeReason::Message), (A, WakeReason::Receipt)] {
-        let (sub, _) = build_subscription(&c, mb(1), 100, kind, [8; 16], &mut rng).unwrap();
+        let (sub, _) = build_subscription(&c, mb(1), 100, kind, [8; 16], &mut rng);
         assert_eq!(sub.kind, kind);
-        let key = barking_proto::push::SealKey::from_secret(&secret.to_bytes());
-        let token = barking_proto::push::open(&[(1, key)], &sub.sealed).unwrap();
+        let token = open(&[(1, SEAL_KEY.clone())], &sub.sealed).unwrap();
         assert_eq!(token.reason, reason);
         // Acks outlive the message lifetime by a day: the expiry purge may
         // run past the next midnight.
@@ -562,18 +546,69 @@ fn push_config_load_store_and_clear() {
     assert_eq!(PushConfig::load(&core).unwrap(), None);
 }
 
-const PUSH_CONFIG_GOLDEN: &str = "011172656c61792e6578616d706c652e6f7267bb03f5954b3061ca9baf0b2000d6b900dcc5584bd887d0a41ce6d21290fd2df2733a07070707070707070707070707070707070707070707070707070707070707070120040404040404040404040404040404040404040404040404040404040404040400";
+/// Format 1 of the configuration (an X25519-only sealing key of 32 bytes):
+/// `cfg(4)` with `seal_public` [7; 32], as format 1 stored it.
+const PUSH_CONFIG_V1: &str = "011172656c61792e6578616d706c652e6f7267bb03f5954b3061ca9baf0b2000d6b900dcc5584bd887d0a41ce6d21290fd2df2733a07070707070707070707070707070707070707070707070707070707070707070120040404040404040404040404040404040404040404040404040404040404040400";
+
+/// `cfg(4)` with `seal_public` [7; 1216] (a well-formed hybrid key): format
+/// 2, then the relay, the key as 1216 bytes without a length prefix, the key
+/// id, the APNs token and the environment.
+fn push_config_golden() -> String {
+    [
+        "02",
+        "1172656c61792e6578616d706c652e6f7267bb03",
+        "f5954b3061ca9baf0b2000d6b900dcc5584bd887d0a41ce6d21290fd2df2733a",
+        &"07".repeat(SEAL_PUBLIC_LEN),
+        "01",
+        "200404040404040404040404040404040404040404040404040404040404040404",
+        "00",
+    ]
+    .concat()
+}
 
 #[test]
 fn push_config_golden_bytes() {
     let (_dir, mut core) = subject(NOW);
-    PushConfig::store(&mut core, Some(&cfg(4))).unwrap();
+    let c = PushConfig {
+        seal_public: Box::new([7; SEAL_PUBLIC_LEN]),
+        ..cfg(4)
+    };
+    assert!(barking_proto::push::relay_public_ok(&c.seal_public));
+    PushConfig::store(&mut core, Some(&c)).unwrap();
     let bytes = core.transport_state(PUSH_CONFIG_KEY).unwrap().unwrap();
     assert_eq!(
         hex(&bytes),
-        PUSH_CONFIG_GOLDEN,
+        push_config_golden(),
         "the stored push config changed: bump its format and migrate"
     );
+    assert_eq!(PushConfig::load(&core).unwrap(), Some(c));
+}
+
+/// Format 1 held the X25519-only key, which cannot seal a v3 token: it
+/// reads as push off, and the app sets the configuration again at launch.
+#[test]
+fn push_config_format_1_reads_as_off() {
+    let (_dir, mut core) = subject(NOW);
+    let v1 = (0..PUSH_CONFIG_V1.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&PUSH_CONFIG_V1[i..i + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    core.set_transport_state(PUSH_CONFIG_KEY, &v1).unwrap();
+    assert_eq!(PushConfig::load(&core).unwrap(), None);
+}
+
+/// A stored key clients cannot seal to (here, an ML-KEM part that does not
+/// decode) reads as push off: `seal` is never handed it.
+#[test]
+fn push_config_with_an_unusable_key_reads_as_off() {
+    let (_dir, mut core) = subject(NOW);
+    let bad = PushConfig {
+        seal_public: Box::new([0xff; SEAL_PUBLIC_LEN]),
+        ..cfg(4)
+    };
+    assert!(!barking_proto::push::relay_public_ok(&bad.seal_public));
+    PushConfig::store(&mut core, Some(&bad)).unwrap();
+    assert_eq!(PushConfig::load(&core).unwrap(), None);
 }
 
 fn wake_prefs() -> PushPrefs {

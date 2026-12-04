@@ -32,7 +32,6 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use x25519_dalek::{PublicKey, StaticSecret};
 
 /// Nodes of the test network.
 const NODES: usize = 8;
@@ -889,8 +888,6 @@ async fn slow_link_backlog_and_intro_progress() {
 // --- Wake-ups ---
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// TODO(pq-task-4): un-ignore once PushConfig carries the 1216-byte hybrid key.
-#[ignore = "TODO(pq-task-4): Task 4 must give PushConfig the hybrid relay key; v3 seals cannot use the X25519-only key"]
 async fn subscribed_device_gets_a_wake_for_a_new_message() {
     let _timing = TIMING.lock().await;
     capture_logs();
@@ -906,12 +903,12 @@ async fn subscribed_device_gets_a_wake_for_a_new_message() {
 
     // Bob's device subscribes for wake-ups. Nodes refuse a literal private
     // address for the relay: it is named, and resolves to 127.0.0.1.
-    let seal_secret = StaticSecret::from([0x5E; 32]);
+    let seal_secret = [0x5E; 32];
     let mut relay_ref = relay.relay_ref();
     relay_ref.host = "localhost".to_string();
     let cfg = PushConfig {
         relay: relay_ref,
-        seal_public: PublicKey::from(&seal_secret).to_bytes(),
+        seal_public: Box::new(*SealKey::from_secret(&seal_secret).public()),
         seal_key_id: SEAL_KEY_ID,
         apns_token: APNS_TOKEN.to_vec(),
         env: ApnsEnv::Sandbox,
@@ -960,7 +957,7 @@ async fn subscribed_device_gets_a_wake_for_a_new_message() {
         t0.elapsed()
     );
     let token = open(
-        &[(SEAL_KEY_ID, SealKey::from_secret(&seal_secret.to_bytes()))],
+        &[(SEAL_KEY_ID, SealKey::from_secret(&seal_secret))],
         &relay.received()[0],
     )
     .expect("a token sealed for the device's key");
