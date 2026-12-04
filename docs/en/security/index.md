@@ -57,7 +57,7 @@ The relay software (`barking-node`) never writes an IP address to its logs. Some
 
 ## GIFs, stickers, clips and memes (iPhone, off by default)
 
-The app can show GIFs, stickers, clips and memes from Klipy, a US company. They stay off until you accept a warning in **Settings › Media**, and work only in builds that carry a Klipy key. Once on, the phone connects to Klipy directly: Klipy receives your IP address, your searches, and which items you send and show, and when. By matching these requests, Klipy can work out who you exchange them with. Your messages and contacts stay encrypted and are never sent to Klipy: a message with a GIF carries only the item's Klipy identifier and size, sealed like any other message.
+The app can show GIFs, stickers, clips and memes from Klipy, a US company. They stay off until you accept a warning in **Settings › Media**, and work only in builds that carry a Klipy key. Once on, the phone connects to Klipy directly: Klipy receives your IP address, which reveals your approximate location, your searches, and which items you send and show, and when. By matching these requests, Klipy can work out who you exchange them with. Your messages and contacts stay encrypted and are never sent to Klipy: a message with a GIF carries only the item's Klipy identifier and size, sealed like any other message. Barking does not control what Klipy does with this data.
 
 - **The setting is shared.** Turning it on or off applies to all your linked devices.
 - **Off means no contact.** While it is off, Barking never contacts Klipy, and a GIF you receive shows as a placeholder.

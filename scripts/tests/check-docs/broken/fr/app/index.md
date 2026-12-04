@@ -1,6 +1,6 @@
 ---
 title: Index
-description: About it
+description: Page: sommaire
 ---
 
 ok

@@ -25,9 +25,10 @@ for line in \
   "missing fr/cli/sync.md" \
   "not in toc.yml: en/cli/extra.md" \
   "broken link in en/cli/index.md: ../cli/nope.md" \
-  "no description: fr/app/help.md"; do
+  "no description: fr/app/help.md" \
+  "bad frontmatter: fr/app/index.md"; do
   printf '%s\n' "$out" | grep -qxF "$line" || fail "broken/ lacks the line '$line' in: $out"
 done
-[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" -eq 4 ] || fail "broken/ should print exactly 4 lines: $out"
+[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" -eq 5 ] || fail "broken/ should print exactly 5 lines: $out"
 
 echo "check-docs: ok"

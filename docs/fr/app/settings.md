@@ -1,6 +1,6 @@
 ---
 title: Réglages
-description: L'onglet Réglages de l'app iPhone : votre nom et votre code, les médias, la sauvegarde des contacts, le verrou, l'effacement, la transparence et l'apparence.
+description: L'onglet Réglages de l'app iPhone, avec votre nom et votre code, les médias, la sauvegarde des contacts, le verrou, l'effacement, la transparence et l'apparence.
 ---
 
 L'onglet Réglages rassemble ce qui vous concerne, vous et cet iPhone, plutôt qu'une conversation. [Appareils liés](devices.md) et [Notifications](notifications.md) ont leur propre page ; **Réseau et relais** ouvre l'onglet [Réseau](network.md).

@@ -4,6 +4,7 @@
 #   - every page of toc.yml exists in both languages        (missing fr/cli/sync.md)
 #   - no page outside toc.yml                               (not in toc.yml: en/cli/extra.md)
 #   - frontmatter with a title and a description            (no description: fr/app/help.md)
+#   - no ": " in an unquoted title or description        (bad frontmatter: fr/app/index.md)
 #   - relative links (.md or any file) resolve              (broken link in en/cli/index.md: ../x.md)
 #     (links inside fenced code blocks and inline code spans are ignored)
 # Only en/ and fr/ count; the rest of docs/ (deploy, assets, ...) is ignored.
@@ -62,6 +63,14 @@ while IFS= read -r f; do
     inside && $0 == "---" { exit }
     inside { k = $0; sub(/:.*$/, "", k); v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); if (v != "") print k }
   ' "$docs/$f")"
+  # A title or description value with ": " breaks YAML unless the whole value is quoted.
+  bad="$(awk '
+    NR == 1 { if ($0 != "---") exit; inside = 1; next }
+    inside && $0 == "---" { exit }
+    inside && /^(title|description):/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v)
+      if (v ~ /: / && v !~ /^".*"$/ && v !~ /^\x27.*\x27$/) { print "bad"; exit } }
+  ' "$docs/$f")"
+  [ -z "$bad" ] || problem "bad frontmatter: $f"
   printf '%s\n' "$keys" | grep -qx title || problem "no title: $f"
   printf '%s\n' "$keys" | grep -qx description || problem "no description: $f"
 
