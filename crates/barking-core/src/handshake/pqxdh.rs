@@ -20,7 +20,7 @@ const KM_MAX: usize = 32 * 6;
 /// reproduce the computation.
 ///
 /// Not serde: the wire form is written and read by [`InitialMessage::encode`]
-/// and [`InitialMessage::decode`] only (0.6.0 form followed by `sig`).
+/// and [`InitialMessage::decode`] only.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct InitialMessage {
     /// X25519 identity key of the initiating device (`DevicePublic.dh`).
@@ -34,85 +34,69 @@ pub struct InitialMessage {
     pub kem_ct: Vec<u8>,
     /// Ed25519 signing key of the initiating device (`DevicePublic.sig`):
     /// with `ik`, the responder knows the initiator's `DeviceId` without its
-    /// card. `None` only for a message written by 0.6.0 (which did not carry it).
-    pub sig: Option<[u8; 32]>,
+    /// card. Always present: an Initial without it is refused.
+    pub sig: [u8; 32],
 }
 
-/// 0.6.0 wire form of [`InitialMessage`] (without `sig`).
+/// Wire form of [`InitialMessage`]: the fields in order (postcard
+/// concatenates struct fields: no tag, no length).
 #[derive(Serialize, Deserialize)]
-struct InitialV1 {
+struct InitialWire {
     ik: [u8; 32],
     ek: [u8; 32],
     spk_id: u32,
     pq_id: u32,
     opk_id: Option<u32>,
     kem_ct: Vec<u8>,
-}
-
-/// Current wire form: the 0.6.0 bytes followed by the 32 bytes of `sig`
-/// (postcard concatenates struct fields: no tag, no length).
-#[derive(Serialize, Deserialize)]
-struct InitialV2 {
-    v1: InitialV1,
     sig: [u8; 32],
 }
 
 impl InitialMessage {
-    /// The initiating device, when the message names its signing key.
-    pub fn initiator(&self) -> Option<DevicePublic> {
-        self.sig.map(|sig| DevicePublic { sig, dh: self.ik })
+    /// The initiating device.
+    pub fn initiator(&self) -> DevicePublic {
+        DevicePublic {
+            sig: self.sig,
+            dh: self.ik,
+        }
     }
 
-    /// Wire bytes: [`InitialV2`] with `sig`, the 0.6.0 form without
-    /// (a `pending_initial` stored by 0.6.0 is written back unchanged).
+    /// Wire bytes ([`InitialWire`]).
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let v1 = InitialV1 {
+        postcard::to_allocvec(&InitialWire {
             ik: self.ik,
             ek: self.ek,
             spk_id: self.spk_id,
             pq_id: self.pq_id,
             opk_id: self.opk_id,
             kem_ct: self.kem_ct.clone(),
-        };
-        let bytes = match self.sig {
-            Some(sig) => postcard::to_allocvec(&InitialV2 { v1, sig }),
-            None => postcard::to_allocvec(&v1),
-        };
-        bytes.map_err(|_| CoreError::Malformed("initial message"))
+            sig: self.sig,
+        })
+        .map_err(|_| CoreError::Malformed("initial message"))
     }
 
-    /// Reads [`InitialV2`], else the 0.6.0 form (`sig: None`). Any other
-    /// remainder is refused. The two forms cannot be confused: `kem_ct` is
-    /// length-prefixed, so they differ by exactly 32 bytes.
+    /// Reads [`InitialWire`]. Any remainder is refused, and so is a message
+    /// without `sig` (too short).
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        if let Ok((v2, rest)) = postcard::take_from_bytes::<InitialV2>(bytes)
-            && rest.is_empty()
-        {
-            return Ok(Self::from_v1(v2.v1, Some(v2.sig)));
-        }
-        let (v1, rest) = postcard::take_from_bytes::<InitialV1>(bytes)
+        let (w, rest) = postcard::take_from_bytes::<InitialWire>(bytes)
             .map_err(|_| CoreError::Malformed("initial message"))?;
         if !rest.is_empty() {
             return Err(CoreError::Malformed("extra bytes in the initial message"));
         }
-        Ok(Self::from_v1(v1, None))
-    }
-
-    fn from_v1(v1: InitialV1, sig: Option<[u8; 32]>) -> Self {
-        Self {
-            ik: v1.ik,
-            ek: v1.ek,
-            spk_id: v1.spk_id,
-            pq_id: v1.pq_id,
-            opk_id: v1.opk_id,
-            kem_ct: v1.kem_ct,
-            sig,
-        }
+        Ok(Self {
+            ik: w.ik,
+            ek: w.ek,
+            spk_id: w.spk_id,
+            pq_id: w.pq_id,
+            opk_id: w.opk_id,
+            kem_ct: w.kem_ct,
+            sig: w.sig,
+        })
     }
 }
 
-/// Secrets resulting from the handshake, shared by both sides.
-#[derive(Zeroize, ZeroizeOnDrop)]
+/// Secrets resulting from the handshake, shared by both sides. Serde: a
+/// held first packet keeps them (with the ratchet, never the key packets).
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct SessionSecrets {
     pub sk: [u8; 32],
     pub mailbox_secret: [u8; 32],
@@ -168,7 +152,7 @@ pub fn initiate(
         pq_id: bundle.pq_id,
         opk_id: bundle.opk.map(|(id, _)| id),
         kem_ct: ct.to_vec(),
-        sig: Some(me_pub.sig),
+        sig: me_pub.sig,
     };
     Ok((secrets, init))
 }
@@ -537,10 +521,11 @@ mod tests {
         assert_eq!(format!("{sa:?}"), "SessionSecrets(<secret>)");
     }
 
-    /// The 0.6.0 wire form, copied here so that the test does not depend
-    /// on the production helper.
+    /// The wire form without `sig` (the form an Initial had before it
+    /// named its signing key), written here so that the test does not
+    /// depend on production code.
     #[derive(Serialize)]
-    struct Legacy<'a> {
+    struct WithoutSig<'a> {
         ik: [u8; 32],
         ek: [u8; 32],
         spk_id: u32,
@@ -549,8 +534,8 @@ mod tests {
         kem_ct: &'a [u8],
     }
 
-    fn legacy_bytes(init: &InitialMessage) -> Vec<u8> {
-        postcard::to_allocvec(&Legacy {
+    fn without_sig(init: &InitialMessage) -> Vec<u8> {
+        postcard::to_allocvec(&WithoutSig {
             ik: init.ik,
             ek: init.ek,
             spk_id: init.spk_id,
@@ -568,11 +553,11 @@ mod tests {
         let b = bob(&mut rng);
         for with_opk in [false, true] {
             let (_, init) = initiate(&alice, &b.pre.bundle(&b.dev, with_opk), &mut rng).unwrap();
-            assert_eq!(init.sig, Some(alice.public().sig));
-            assert_eq!(init.initiator(), Some(alice.public()));
+            assert_eq!(init.sig, alice.public().sig);
+            assert_eq!(init.initiator(), alice.public());
             let bytes = init.encode().unwrap();
-            // The 0.6.0 bytes followed by the 32 bytes of `sig`, no Option tag.
-            let mut expected = legacy_bytes(&init);
+            // The fields without `sig`, then its 32 bytes: no Option tag.
+            let mut expected = without_sig(&init);
             expected.extend_from_slice(&alice.public().sig);
             assert_eq!(bytes, expected);
             assert_eq!(InitialMessage::decode(&bytes).unwrap(), init);
@@ -580,17 +565,15 @@ mod tests {
     }
 
     #[test]
-    fn initial_without_sig_still_decodes() {
+    fn initial_without_sig_refused() {
         let mut rng = StdRng::seed_from_u64(18);
         let alice = DeviceKeys::generate(&mut rng);
         let b = bob(&mut rng);
         let (_, init) = initiate(&alice, &b.pre.bundle(&b.dev, true), &mut rng).unwrap();
-        let old = InitialMessage::decode(&legacy_bytes(&init)).unwrap();
-        assert_eq!(old.sig, None);
-        assert_eq!(old.initiator(), None);
-        assert_eq!(InitialMessage { sig: None, ..init }, old);
-        // Without `sig`, the 0.6.0 form is written back unchanged.
-        assert_eq!(old.encode().unwrap(), legacy_bytes(&old));
+        assert_eq!(
+            InitialMessage::decode(&without_sig(&init)),
+            Err(CoreError::Malformed("initial message"))
+        );
     }
 
     #[test]
@@ -605,12 +588,12 @@ mod tests {
             InitialMessage::decode(&bytes),
             Err(CoreError::Malformed("extra bytes in the initial message"))
         );
-        // A partial `sig` (V1 + 1..31 bytes) is refused too.
-        let mut partial = legacy_bytes(&init);
+        // A partial `sig` (1..31 bytes) is refused too.
+        let mut partial = without_sig(&init);
         partial.extend_from_slice(&[7; 31]);
         assert_eq!(
             InitialMessage::decode(&partial),
-            Err(CoreError::Malformed("extra bytes in the initial message"))
+            Err(CoreError::Malformed("initial message"))
         );
         assert_eq!(
             InitialMessage::decode(&bytes[..10]),

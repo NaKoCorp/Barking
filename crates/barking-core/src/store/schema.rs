@@ -678,7 +678,11 @@ pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
 /// Tables of v12 (versioned bundles, spec §5.3): for each `(contact,
 /// device)`, the high mark, the `VersionedBundle` (postcard) of greatest
 /// `gen` accepted; and the bundles set aside because dated too far in the
-/// future, to evaluate again later.
+/// future, to evaluate again later. The held first packets and rescued
+/// messages are made anew (nothing carried over): each names the device
+/// that sealed it (`sealer`, spec B7), and a held first packet keeps its
+/// responder state (`state`, spec §5.5) and the id of its content, read on
+/// arrival (`message_id`).
 const SCHEMA_V12_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS contact_bundles (
     contact_fp BLOB NOT NULL,
@@ -693,6 +697,21 @@ CREATE TABLE IF NOT EXISTS deferred_bundles (
     bundle BLOB NOT NULL,
     received_at INTEGER NOT NULL
 );
+DROP TABLE IF EXISTS pending_initials;
+CREATE TABLE pending_initials (
+    packet_id BLOB PRIMARY KEY NOT NULL, ik BLOB NOT NULL, fp BLOB,
+    session_id BLOB NOT NULL, message_id BLOB NOT NULL, bytes BLOB NOT NULL,
+    received_at INTEGER NOT NULL, invite INTEGER NOT NULL,
+    sealer BLOB NOT NULL /* DeviceId */,
+    state BLOB NOT NULL /* HeldResponder */);
+CREATE INDEX pending_initials_ik ON pending_initials(ik);
+CREATE INDEX pending_initials_fp ON pending_initials(fp);
+DROP TABLE IF EXISTS rescue_held;
+CREATE TABLE rescue_held (
+    message_id BLOB PRIMARY KEY NOT NULL, fp BLOB NOT NULL,
+    sent_at INTEGER NOT NULL, body BLOB NOT NULL,
+    received_at INTEGER NOT NULL,
+    sealer BLOB NOT NULL /* DeviceId */);
 ";
 
 /// Migrates a v11 database to v12 in a single transaction (DDL only): the

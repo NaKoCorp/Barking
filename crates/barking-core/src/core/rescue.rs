@@ -40,8 +40,8 @@ use rusqlite::params;
 
 use super::log_limit::LogLimiter;
 use super::receive::{
-    PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNREADABLE, RxOut,
-    quarantine, trial_open,
+    PrekeySource, R_BAD_CONTENT, R_REQUEST_FORGED, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNREADABLE,
+    RxOut, quarantine, trial_open,
 };
 use super::send::{SealTime, Target, seal_for};
 use super::{Core, ReceiveOutcome, contacts, delivery, load_card, log, requests, sync};
@@ -581,7 +581,10 @@ pub enum DropReason {
 /// An authenticated copy is marked seen whatever `on_rescue` decides: nodes
 /// keep it until it expires, and it must not be taken in (nor answered)
 /// again on every poll. Its identifier is bound to its content
-/// (`check_envelope`), so marking it hides no other packet.
+/// (`check_envelope`), so marking it hides no other packet. Except (spec
+/// B7, F36): a copy whose card is older than that of a request already
+/// stored, from a device the stored card does not list, is quarantined
+/// (`R_REQUEST_FORGED`) before anything is written.
 ///
 /// Outcome: `Rescued` for a contact's copy, `ContactRequest` for one that
 /// went to a request (`notify` when that request's notification date moved),
@@ -608,11 +611,9 @@ pub(super) fn rx_rescue(
     let Ok(init) = envelope::open_initial(&keys.device, &ek, &sealed_init) else {
         return quarantine(q, limiter, packet, now, R_UNDECRYPTABLE);
     };
-    // The sealing device must name itself: the card has to list it.
-    let Some(sender) = init.initiator() else {
-        return quarantine(q, limiter, packet, now, R_HANDSHAKE);
-    };
-    let env = match trial_open(
+    // The sealing device names itself: the card has to list it.
+    let sender = init.initiator();
+    let (env, _) = match trial_open(
         q,
         &keys.device,
         PrekeySource::Fixed(&keys.prekeys),
@@ -633,6 +634,9 @@ pub(super) fn rx_rescue(
         },
         _ => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
     };
+    if requests::old_card_from_unlisted(q, &card, &sender)? {
+        return quarantine(q, limiter, packet, now, R_REQUEST_FORGED);
+    }
     // Marked seen whatever comes next, a copy dropped for `Caps` included:
     // it is never reconsidered when room frees up (the sender's next copy,
     // a week later at most, may be).
@@ -695,8 +699,10 @@ fn newest_recorded(
 /// `messages`, sealed at `sent_at` by the device `sender`. In this order:
 ///
 /// 1. checks: `card` is signed by its root and lists `sender`; from someone
-///    who is not a contact it must also pass `check_card`. Otherwise
-///    `Forged`;
+///    who is not a contact it must also pass `check_card`, and with a
+///    request already stored, a card older than the stored one must come
+///    from a device the stored card lists (`old_card_from_unlisted`, spec
+///    B7). Otherwise `Forged`;
 /// 2. a blocked sender (`drops(sent_at)`, as an invite) is `Blocked`; one
 ///    removed (`contact_clock.removed`, not a contact, not blocked) is
 ///    `Removed`;
@@ -748,6 +754,9 @@ pub(super) fn on_rescue(
             Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
             Err(_) => return Ok(RescueOutcome::Dropped(Forged)),
         }
+        if requests::old_card_from_unlisted(q, &card, &sender)? {
+            return Ok(RescueOutcome::Dropped(Forged));
+        }
     }
     let block = q.block_state(fp)?;
     if block.drops(sent_at) {
@@ -763,7 +772,7 @@ pub(super) fn on_rescue(
         Some(current) => {
             record_from_contact(q, device, &current, &card, &sender, &messages, now, rng)?
         }
-        None => match requests::hold_rescue(q, &card, &messages, now)? {
+        None => match requests::hold_rescue(q, &card, sender.id(), &messages, now)? {
             Some(held) => RescueOutcome::Held(held),
             None => RescueOutcome::Dropped(Caps),
         },
@@ -902,16 +911,31 @@ pub(super) fn record_rescued(
     Ok(inserted)
 }
 
-/// Records the rescued messages held for `fp`, now a contact, in its
-/// conversation (`record_rescued`: received, dated when sent), then drops
-/// them, in the caller's transaction (spec §7.7, step 2). A held body that
-/// cannot be read back is dropped with the others. Returns the envelope
-/// identifiers of every message read back, already in the conversation or
-/// not, oldest first: the ones `REQUEST_ACCEPTED` lists, as for a copy from
-/// a contact.
-pub(super) fn record_held(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Vec<MessageId>> {
+/// Records the rescued messages held for `fp`, now a contact whose final
+/// card is `card`, in its conversation (`record_rescued`: received, dated
+/// when sent), then drops them, in the caller's transaction (spec §7.7,
+/// step 2). Only a message whose copy was sealed by a device `card` lists
+/// is recorded (spec B7, F8: a device revoked since sealed the others); a
+/// held body that cannot be read back is dropped with the others. Returns
+/// the envelope identifiers of every message recorded or already in the
+/// conversation, oldest first: the ones `REQUEST_ACCEPTED` lists, as for a
+/// copy from a contact.
+pub(super) fn record_held(
+    q: &impl Queries,
+    fp: Fingerprint,
+    card: &ContactCard,
+    now: u64,
+) -> Result<Vec<MessageId>> {
     let mut ids = Vec::new();
     for held in q.held_for(fp)? {
+        if !card
+            .devices
+            .certs
+            .iter()
+            .any(|c| c.device.id() == held.sealer)
+        {
+            continue;
+        }
         let Ok(body) = postcard::from_bytes::<RescuedBody>(&held.body) else {
             continue;
         };

@@ -2,6 +2,7 @@
 //! because of their content. `Err` is reserved for local failures (storage).
 
 use rand_core::CryptoRng;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::delivery;
@@ -16,7 +17,7 @@ use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
 use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
 use crate::handshake::PrekeySecrets;
-use crate::handshake::pqxdh::{self, InitialMessage};
+use crate::handshake::pqxdh::{self, InitialMessage, SessionSecrets};
 use crate::handshake::ring::{load_ring, update_ring};
 use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
@@ -86,6 +87,33 @@ pub(super) enum PrekeySource<'a> {
     Ring,
     /// Fixed secrets (my rescue keys), never consumed.
     Fixed(&'a PrekeySecrets),
+    /// No key packet: the responder state kept with a held first packet
+    /// when it arrived (spec §5.5).
+    Held(&'a HeldResponder),
+}
+
+/// What a held first packet keeps of its handshake, run on arrival (spec
+/// §5.5): the session secrets, and the responder ratchet with the DH step of
+/// the packet's message done and its key set aside (`hold_first`). Neither
+/// holds a key packet secret, so a held packet still opens once its
+/// generation is destroyed. Stored as postcard in the encrypted database, as
+/// the session states are.
+#[derive(Serialize, Deserialize)]
+pub(super) struct HeldResponder {
+    secrets: SessionSecrets,
+    ratchet: RatchetState,
+}
+
+impl HeldResponder {
+    pub(super) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+        postcard::to_allocvec(self)
+            .map(Zeroizing::new)
+            .map_err(|_| CoreError::Store("serialization".into()))
+    }
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
+        postcard::from_bytes(bytes).map_err(|_| CoreError::Store("corrupted held state".into()))
+    }
 }
 
 /// Key packet that a new responder session used: its generation's ids, and
@@ -318,7 +346,7 @@ impl Core {
                 packet,
                 to_intro,
                 matching,
-                false,
+                None,
                 transport,
                 RxClock::live(now),
                 rng,
@@ -355,10 +383,11 @@ pub(super) fn moves_root(outcome: &ReceiveOutcome) -> bool {
 /// `matching`: the sessions whose mailbox it is in), in the receive
 /// transaction: deduplicated, opened, then accepted or quarantined.
 ///
-/// A held first packet replayed (`replay`, spec §7.3) comes here with
-/// `to_intro` and no session, past the mailbox match: its sender is a
-/// contact by now, and a device no contact lists is quarantined rather than
-/// held again.
+/// A held first packet replayed (`replay`: the responder state kept with it,
+/// spec §7.3 and §5.5) comes here with `to_intro` and no session, past the
+/// mailbox match: its sender is a contact by now, and a device no contact
+/// lists is quarantined rather than held again. A new session starts from
+/// that state, never from my key packets.
 ///
 /// A packet in my rescue device's introduction mailbox (`me.rescue`) is
 /// opened with the rescue keys instead (`rescue::rx_rescue`): no session is
@@ -370,7 +399,7 @@ pub(super) fn rx_packet(
     packet: &Packet,
     to_intro: bool,
     mut matching: Vec<SessionRow>,
-    replay: bool,
+    replay: Option<&HeldResponder>,
     transport: &str,
     clock: RxClock,
     rng: &mut impl CryptoRng,
@@ -413,10 +442,11 @@ pub(super) fn rx_packet(
             Err(_) => Err(R_UNDECRYPTABLE),
             Ok(init) => match find_sender(tx, &init.ik, &public)? {
                 Ok((contact_fp, peer)) => {
-                    open_initial(tx, device, &init, contact_fp, &peer, &msg, clock)?
+                    let source = replay.map_or(PrekeySource::Ring, PrekeySource::Held);
+                    open_initial(tx, device, source, &init, contact_fp, &peer, &msg, clock)?
                 }
                 // A device no contact lists: maybe a contact request.
-                Err(R_UNKNOWN_SENDER) if !replay => {
+                Err(R_UNKNOWN_SENDER) if replay.is_none() => {
                     return requests::on_unknown_initial(
                         tx, limiter, device, packet, &init, &msg, now, rng,
                     );
@@ -531,22 +561,22 @@ fn find_sender(
 
 /// `Wire::Initial` from `peer`, a device of `contact_fp` (a contact, or my
 /// own fingerprint for my other devices) found by `find_sender`: decrypts in
-/// the existing session (Initial resent) or in a new responder session.
-/// Nothing is written here. A device no contact lists goes to
-/// `requests::on_unknown_initial` instead.
+/// the existing session (Initial resent) or in a new responder session
+/// started from `source`. Nothing is written here. A device no contact
+/// lists goes to `requests::on_unknown_initial` instead.
 #[allow(clippy::too_many_arguments)]
 fn open_initial(
     q: &impl Queries,
     device: &DeviceKeys,
+    source: PrekeySource<'_>,
     init: &InitialMessage,
     contact_fp: Fingerprint,
     peer: &DevicePublic,
     msg: &RatchetMessage,
     clock: RxClock,
 ) -> Result<core::result::Result<Opened, &'static str>> {
-    // A signing key named by the Initial must be that of the device found
-    // (`None`: written by 0.6.0, which did not carry it).
-    if init.sig.is_some_and(|sig| sig != peer.sig) {
+    // The signing key the Initial names must be that of the device found.
+    if init.sig != peer.sig {
         return Ok(Err(R_HANDSHAKE));
     }
     let peer_id = peer.id();
@@ -576,15 +606,7 @@ fn open_initial(
         });
     }
     open_new_session(
-        q,
-        device,
-        PrekeySource::Ring,
-        init,
-        contact_fp,
-        peer_id,
-        sid,
-        msg,
-        clock,
+        q, device, source, init, contact_fp, peer_id, sid, msg, clock,
     )
 }
 
@@ -592,7 +614,9 @@ fn open_initial(
 /// (as its Initial names it): a responder session on the key-packet secrets
 /// of `prekeys` as read now, then the envelope and its checks
 /// (`check_envelope`). Nothing is written and nothing is marked seen: the
-/// session and the secrets read are dropped. Refusal: `Ok(Err(reason))`.
+/// session and the secrets read are dropped. Authenticated: the envelope,
+/// and the responder state to keep if the packet is held (`HeldResponder`).
+/// Refusal (`respond` failing included): `Ok(Err(reason))`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn trial_open(
     q: &impl Queries,
@@ -603,22 +627,30 @@ pub(super) fn trial_open(
     peer: &DevicePublic,
     msg: &RatchetMessage,
     now: u64,
-) -> Result<core::result::Result<Envelope, &'static str>> {
+) -> Result<core::result::Result<(Envelope, HeldResponder), &'static str>> {
     // The sender's fingerprint is not known yet: the row, dropped, gets none.
     let unknown = Fingerprint([0; 32]);
     let sid = session_id(&init.ek);
     let clock = RxClock::live(now);
-    let o = match open_new_session(
-        q,
+    let (secrets, ratchet) = match responder_start(q, device, prekeys, init)? {
+        Ok(start) => start,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let mut held = ratchet.clone();
+    if held.hold_first(msg, now).is_err() {
+        return Ok(Err(R_UNDECRYPTABLE));
+    }
+    let o = match open_responder(
         device,
-        prekeys,
+        &secrets,
+        ratchet,
         init,
         unknown,
         peer.id(),
         sid,
         msg,
         clock,
-    )? {
+    ) {
         Ok(o) => o,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -628,26 +660,24 @@ pub(super) fn trial_open(
     if let Err(reason) = check_envelope(q, packet, &env, now)? {
         return Ok(Err(reason));
     }
-    Ok(Ok(env))
+    let held = HeldResponder {
+        secrets,
+        ratchet: held,
+    };
+    Ok(Ok((env, held)))
 }
 
-/// New responder session, nothing written. From my ring (read in `q`): the
-/// generation, current or retired, whose `spk_id` and `pq_id` the Initial
-/// names, its signed key starting the ratchet; none: `R_HANDSHAKE`. A
-/// one-time key it uses is consumed only when the session is stored
-/// (`commit_session`).
-#[allow(clippy::too_many_arguments)]
-fn open_new_session(
+/// Start of a responder session: the session secrets and the ratchet. From
+/// my ring (read in `q`): `respond` on the generation, current or retired,
+/// whose `spk_id` and `pq_id` the Initial names, its signed key starting
+/// the ratchet; none: `R_HANDSHAKE`. From fixed secrets: the same on a
+/// copy. From a held state: that state, no key packet involved.
+fn responder_start(
     q: &impl Queries,
     device: &DeviceKeys,
     prekeys: PrekeySource<'_>,
     init: &InitialMessage,
-    contact_fp: Fingerprint,
-    peer_id: crate::identity::DeviceId,
-    sid: [u8; 16],
-    msg: &RatchetMessage,
-    clock: RxClock,
-) -> Result<core::result::Result<Opened, &'static str>> {
+) -> Result<core::result::Result<(SessionSecrets, RatchetState), &'static str>> {
     let mut ring;
     let mut fixed;
     let pk = match prekeys {
@@ -662,17 +692,58 @@ fn open_new_session(
             fixed = copy_prekeys(p)?;
             &mut fixed
         }
+        PrekeySource::Held(h) => return Ok(Ok((h.secrets.clone(), h.ratchet.clone()))),
     };
     let Ok(secrets) = pqxdh::respond(device, pk, init) else {
         return Ok(Err(R_HANDSHAKE));
     };
-    let mut ratchet = RatchetState::init_responder(&secrets.sk, pk.spk());
+    let ratchet = RatchetState::init_responder(&secrets.sk, pk.spk());
+    Ok(Ok((secrets, ratchet)))
+}
+
+/// New responder session, nothing written (`responder_start`, then the
+/// message). A one-time key it uses is consumed only when the session is
+/// stored (`commit_session`).
+#[allow(clippy::too_many_arguments)]
+fn open_new_session(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    prekeys: PrekeySource<'_>,
+    init: &InitialMessage,
+    contact_fp: Fingerprint,
+    peer_id: crate::identity::DeviceId,
+    sid: [u8; 16],
+    msg: &RatchetMessage,
+    clock: RxClock,
+) -> Result<core::result::Result<Opened, &'static str>> {
+    let (secrets, ratchet) = match responder_start(q, device, prekeys, init)? {
+        Ok(start) => start,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    Ok(open_responder(
+        device, &secrets, ratchet, init, contact_fp, peer_id, sid, msg, clock,
+    ))
+}
+
+/// Decrypts `msg` in the responder session `secrets` and `ratchet` start.
+#[allow(clippy::too_many_arguments)]
+fn open_responder(
+    device: &DeviceKeys,
+    secrets: &SessionSecrets,
+    mut ratchet: RatchetState,
+    init: &InitialMessage,
+    contact_fp: Fingerprint,
+    peer_id: crate::identity::DeviceId,
+    sid: [u8; 16],
+    msg: &RatchetMessage,
+    clock: RxClock,
+) -> core::result::Result<Opened, &'static str> {
     let ad = session_ad(&secrets.ad, &peer_id, &device.public().id());
     if !ratchet.could_open(msg) {
-        return Ok(Err(R_UNDECRYPTABLE));
+        return Err(R_UNDECRYPTABLE);
     }
     let Ok(pt) = ratchet.decrypt(msg, &ad, clock.check) else {
-        return Ok(Err(R_UNDECRYPTABLE));
+        return Err(R_UNDECRYPTABLE);
     };
     let row = SessionRow {
         contact_device: peer_id,
@@ -685,7 +756,7 @@ fn open_new_session(
         last_rx: clock.write,
         created_at: clock.write,
     };
-    Ok(Ok(Opened {
+    Ok(Opened {
         row,
         ratchet,
         pt: Zeroizing::new(pt),
@@ -695,7 +766,7 @@ fn open_new_session(
             opk_id: init.opk_id,
         }),
         first_contact: true,
-    }))
+    })
 }
 
 /// `Wire::Normal`: tries each session with a matching candidate mailbox.

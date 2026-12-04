@@ -262,15 +262,24 @@ fn seal_initial(
     ik_b: &[u8; 32],
     rng: &mut impl CryptoRng,
 ) -> Result<([u8; 32], Vec<u8>)> {
+    seal_initial_bytes(&init.encode()?, ik_b, rng)
+}
+
+/// Seals the bytes `pt` of an initial message for `ik_b` (tests: a form
+/// that `InitialMessage::encode` no longer writes).
+pub(crate) fn seal_initial_bytes(
+    pt: &[u8],
+    ik_b: &[u8; 32],
+    rng: &mut impl CryptoRng,
+) -> Result<([u8; 32], Vec<u8>)> {
     let mut e_bytes = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(e_bytes.as_mut());
     let e_seal = StaticSecret::from(*e_bytes);
     let ek = PublicKey::from(&e_seal).to_bytes();
     let dh = nonzero_dh(e_seal.diffie_hellman(&PublicKey::from(*ik_b)).to_bytes())?;
     let (key, nonce) = initial_key(&dh)?;
-    let pt = init.encode()?;
     // Each ephemeral key is new: the (key, nonce) pair is never reused.
-    Ok((ek, aead::seal(&key, &nonce, &ek, &pt)))
+    Ok((ek, aead::seal(&key, &nonce, &ek, pt)))
 }
 
 /// Encrypts `env` in the `ratchet` session and wraps it in a message packet.
@@ -399,7 +408,7 @@ pub fn open_initial(me: &DeviceKeys, ek: &[u8; 32], sealed_init: &[u8]) -> Resul
     let dh = nonzero_dh(me.dh(&PublicKey::from(*ek)))?;
     let (key, nonce) = initial_key(&dh)?;
     let pt = Zeroizing::new(aead::open(&key, &nonce, ek, sealed_init)?);
-    // Both forms: with `sig`, or that of 0.6.0 (`sig: None`).
+    // Without `sig`: refused (`Malformed`).
     InitialMessage::decode(&pt)
 }
 

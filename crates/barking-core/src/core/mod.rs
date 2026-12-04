@@ -1449,7 +1449,6 @@ fn ser_init(init: &InitialMessage) -> Result<Vec<u8>> {
         .map_err(|_| CoreError::Store("serialization".into()))
 }
 
-/// Also reads a `pending_initial` stored by 0.6.0 (`sig: None`).
 fn de_init(bytes: &[u8]) -> Result<InitialMessage> {
     InitialMessage::decode(bytes).map_err(|_| CoreError::Store("corrupted session".into()))
 }

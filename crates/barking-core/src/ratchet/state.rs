@@ -154,6 +154,30 @@ impl RatchetState {
         Ok(pt)
     }
 
+    /// Responder state of a first message held to be opened later, without
+    /// the signed key it starts from: the DH step that `msg`'s header
+    /// announces is done (the signed key leaves `dhs`), and the key of `msg`
+    /// is set aside as skipped (dated `now`), so that `decrypt` opens it
+    /// later from that key alone. Transactional: on failure, `self` is
+    /// unchanged. For a fresh responder state (`init_responder`) only.
+    pub fn hold_first(&mut self, msg: &RatchetMessage, now: u64) -> Result<()> {
+        if msg.enc_header.len() != ENC_HEADER_LEN || self.hkr.is_some() {
+            return Err(CoreError::Malformed("first message"));
+        }
+        let mut next = self.clone();
+        let (header, dh_ratchet) = next.decrypt_header(&msg.enc_header)?;
+        if !dh_ratchet {
+            return Err(CoreError::Crypto);
+        }
+        next.skip_message_keys(header.pn, now)?;
+        next.receive_ratchet(&header)?;
+        let until = header.n.checked_add(1).ok_or(CoreError::TooLarge)?;
+        next.skip_message_keys(until, now)?;
+        // The old state, with the signed key, is erased on drop.
+        *self = next;
+        Ok(())
+    }
+
     /// Cheap pre-check: the encrypted header has the right size and
     /// opens with a skipped header key, `hkr` or `nhkr` (mirror of the
     /// header checks of `decrypt`, without the purge by date: `decrypt`

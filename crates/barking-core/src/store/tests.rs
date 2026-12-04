@@ -2090,30 +2090,25 @@ fn held_messages_round_trip() {
     let (_d, _p, store) = open_tmp();
     let fp = Fingerprint([5; 32]);
     let other = Fingerprint([6; 32]);
+    let row = |id: u8, sent_at: u64, body: &[u8], sealer: u8| HeldRow {
+        id: MessageId([id; 16]),
+        sent_at,
+        body: body.to_vec(),
+        sealer: DeviceId([sealer; 16]),
+    };
     store
-        .hold_rescued(fp, MessageId([2; 16]), 200, b"second", 300)
+        .hold_rescued(fp, &row(2, 200, b"second", 7), 300)
         .unwrap();
     store
-        .hold_rescued(fp, MessageId([1; 16]), 100, b"first", 300)
+        .hold_rescued(fp, &row(1, 100, b"first", 8), 300)
         .unwrap();
     store
-        .hold_rescued(other, MessageId([3; 16]), 50, b"other", 300)
+        .hold_rescued(other, &row(3, 50, b"other", 7), 300)
         .unwrap();
     let held = store.held_for(fp).unwrap();
     assert_eq!(
         held,
-        vec![
-            HeldRow {
-                id: MessageId([1; 16]),
-                sent_at: 100,
-                body: b"first".to_vec()
-            },
-            HeldRow {
-                id: MessageId([2; 16]),
-                sent_at: 200,
-                body: b"second".to_vec()
-            },
-        ]
+        vec![row(1, 100, b"first", 8), row(2, 200, b"second", 7)]
     );
     store.drop_held(fp).unwrap();
     assert!(store.held_for(fp).unwrap().is_empty());

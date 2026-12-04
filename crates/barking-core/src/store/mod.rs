@@ -758,6 +758,8 @@ pub struct HeldRow {
     pub sent_at: u64,
     /// The message, as handed to `hold_rescued`.
     pub body: Vec<u8>,
+    /// The device that sealed the rescue copy that carried it.
+    pub sealer: DeviceId,
 }
 
 /// A stored route step, joined to its packet's delivery (see
@@ -2088,26 +2090,21 @@ pub trait Queries {
         raw.into_iter().map(MessageStatus::from_i64).collect()
     }
 
-    /// Holds a rescued message from `fp` until the contact is added back.
-    /// A message already held is kept as is.
-    fn hold_rescued(
-        &self,
-        fp: Fingerprint,
-        id: MessageId,
-        sent_at: u64,
-        body: &[u8],
-        received_at: u64,
-    ) -> Result<()> {
+    /// Holds a rescued message from `fp`, carried by a copy that `sealer`
+    /// sealed, until the contact is added back. A message already held is
+    /// kept as is.
+    fn hold_rescued(&self, fp: Fingerprint, held: &HeldRow, received_at: u64) -> Result<()> {
         self.conn()
             .execute(
-                "INSERT OR IGNORE INTO rescue_held(message_id, fp, sent_at, body, received_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR IGNORE INTO rescue_held(message_id, fp, sent_at, body, received_at, \
+                 sealer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
-                    id.0.as_slice(),
+                    held.id.0.as_slice(),
                     fp.0.as_slice(),
-                    to_i64(sent_at),
-                    body,
-                    to_i64(received_at)
+                    to_i64(held.sent_at),
+                    held.body,
+                    to_i64(received_at),
+                    held.sealer.0.as_slice()
                 ],
             )
             .map_err(map_err)?;
@@ -2119,7 +2116,7 @@ pub trait Queries {
         let mut stmt = self
             .conn()
             .prepare(
-                "SELECT message_id, sent_at, body FROM rescue_held WHERE fp = ?1 \
+                "SELECT message_id, sent_at, body, sealer FROM rescue_held WHERE fp = ?1 \
                  ORDER BY sent_at, rowid",
             )
             .map_err(map_err)?;
@@ -2129,13 +2126,14 @@ pub trait Queries {
                     r.get::<_, Vec<u8>>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
                 ))
             })
             .map_err(map_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_err)?;
         raw.into_iter()
-            .map(|(id, at, body)| {
+            .map(|(id, at, body, sealer)| {
                 Ok(HeldRow {
                     id: MessageId(
                         id.try_into()
@@ -2143,6 +2141,11 @@ pub trait Queries {
                     ),
                     sent_at: to_u64(at),
                     body,
+                    sealer: DeviceId(
+                        sealer
+                            .try_into()
+                            .map_err(|_| CoreError::Store("corrupted held sealer".into()))?,
+                    ),
                 })
             })
             .collect()

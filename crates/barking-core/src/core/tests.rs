@@ -324,29 +324,6 @@ fn alice_opened_to_bob() -> (TempDir, Core, TempDir, Core, StdRng) {
 }
 
 #[test]
-fn stored_v1_pending_initial_still_reads() {
-    let (_da, mut a, _db, mut b, mut rng) = alice_opened_to_bob();
-    let mut row = best_session(&a);
-    let stored = row.pending_initial.clone().unwrap();
-    let init = de_init(&stored).unwrap();
-    assert_eq!(init.sig, Some(a.device.public().sig));
-    // A row written by 0.6.0: the same bytes without the trailing `sig`.
-    let v1 = stored[..stored.len() - 32].to_vec();
-    let old = de_init(&v1).unwrap();
-    assert_eq!(old.sig, None);
-    assert_eq!(old.ek, init.ek);
-    assert_eq!(old.kem_ct, init.kem_ct);
-    // The legacy row still sends, and Bob (who knows Alice) opens it.
-    row.pending_initial = Some(v1);
-    a.store.put_session(&row).unwrap();
-    let p = a.send_text(&b.fingerprint(), "y", NOW, &mut rng).unwrap();
-    assert!(matches!(
-        b.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap(),
-        ReceiveOutcome::Message { .. }
-    ));
-}
-
-#[test]
 fn known_sender_with_wrong_sig_refused() {
     let (_da, mut a, _db, mut b, mut rng) = alice_opened_to_bob();
     // Alice's Initial now names another signing key than the one of her
@@ -354,7 +331,7 @@ fn known_sender_with_wrong_sig_refused() {
     let mut row = best_session(&a);
     let mut init = de_init(row.pending_initial.as_deref().unwrap()).unwrap();
     let other = DeviceKeys::generate(&mut rng).public().sig;
-    init.sig = Some(other);
+    init.sig = other;
     row.pending_initial = Some(ser_init(&init).unwrap());
     a.store.put_session(&row).unwrap();
     let p = a.send_text(&b.fingerprint(), "y", NOW, &mut rng).unwrap();
@@ -9761,19 +9738,20 @@ fn resend_from_another_session_replaces_its_packets() {
     assert_eq!(held_messages(&b, alice), 0);
 }
 
-/// A text in Alice's pending session to Bob, sealed with an Initial without
-/// her signing key (as 0.6.0 wrote it).
-fn unsigned_initial(a: &Core, b: &Core, rng: &mut StdRng) -> Packet {
-    unsigned_initial_as(a, b, a.device.public().dh, 4, rng)
-}
-
-/// As `unsigned_initial`, with the Initial naming the identity key `ik`
-/// (another device's to forge it) and the envelope secret `[secret; 16]`.
-fn unsigned_initial_as(a: &Core, b: &Core, ik: [u8; 32], secret: u8, rng: &mut StdRng) -> Packet {
+/// A text in `a`'s pending session to Bob whose Initial names the device
+/// `claimed` (another device's keys, to forge it), with the envelope secret
+/// `[secret; 16]`.
+fn initial_claiming(
+    a: &Core,
+    b: &Core,
+    claimed: DevicePublic,
+    secret: u8,
+    rng: &mut StdRng,
+) -> Packet {
     let row = best_session(a);
     let mut init = de_init(row.pending_initial.as_deref().unwrap()).unwrap();
-    init.sig = None;
-    init.ik = ik;
+    init.sig = claimed.sig;
+    init.ik = claimed.dh;
     let mut ratchet = de_state(&row.state).unwrap();
     let env = Envelope {
         sent_at: NOW,
@@ -9792,64 +9770,6 @@ fn unsigned_initial_as(a: &Core, b: &Core, ik: [u8; 32], secret: u8, rng: &mut S
         rng,
     )
     .unwrap()
-}
-
-#[test]
-fn unsigned_initial_is_held_without_trial() {
-    // An Initial without the signing key (written by 0.6.0): held as it is,
-    // in the queue of unknown senders, with no envelope read.
-    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
-    let bob = b.fingerprint();
-    a.send_text(&bob, "x", NOW, &mut rng).unwrap();
-    let p = unsigned_initial(&a, &b, &mut rng);
-    let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
-    assert_eq!(reason(got), R_UNKNOWN_SENDER);
-    let held = requests::list_pending_by_ik(&b.store, &a.device.public().dh).unwrap();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0].message_id, None);
-    // Held once.
-    let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
-    assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
-}
-
-#[test]
-fn unsigned_initial_does_not_squat_a_packet_id() {
-    // An unauthenticated packet carrying the id of a real invite, received
-    // first, does not make the invite pass for a duplicate.
-    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
-    let alice = a.fingerprint();
-    let invite = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    let mut squat = unsigned_initial(&a, &b, &mut rng);
-    squat.id = invite.id;
-    let got = b.receive(&squat.encode(), "t", NOW, &mut rng).unwrap();
-    assert_eq!(reason(got), R_UNKNOWN_SENDER);
-    let got = b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap();
-    assert_eq!(request_outcome(got), (alice, false, true));
-    let held = requests::list_pending_by_fp(&b.store, alice).unwrap();
-    assert_eq!(held.len(), 1);
-    assert!(held[0].invite);
-    assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
-}
-
-#[test]
-fn legacy_pending_initial_is_sealed_with_my_signing_key() {
-    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
-    let bob = b.fingerprint();
-    a.send_text(&bob, "x", NOW, &mut rng).unwrap();
-    // The row as 0.6.0 stored it: no signing key.
-    let mut row = best_session(&a);
-    let stored = row.pending_initial.clone().unwrap();
-    row.pending_initial = Some(stored[..stored.len() - 32].to_vec());
-    a.store.put_session(&row).unwrap();
-    let p = a.send_text(&bob, "y", NOW, &mut rng).unwrap();
-    let Wire::Initial {
-        ek, sealed_init, ..
-    } = parse_wire(&p[0].payload).unwrap()
-    else {
-        panic!("Initial expected");
-    };
-    let init = crate::envelope::open_initial(&b.device, &ek, &sealed_init).unwrap();
-    assert_eq!(init.sig, Some(a.device.public().sig));
 }
 
 #[test]
@@ -10007,7 +9927,7 @@ fn mallory_toward(b: &Core, rng: &mut StdRng) -> (TempDir, Core) {
 }
 
 #[test]
-fn forged_unsigned_initial_cannot_join_a_request() {
+fn forged_initial_cannot_join_a_request() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let alice = a.fingerprint();
     let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
@@ -10015,16 +9935,14 @@ fn forged_unsigned_initial_cannot_join_a_request() {
     let mut row = requests::get_request(&b.store, alice).unwrap().unwrap();
     row.unseen = false;
     requests::upsert_request(&b.store, &row).unwrap();
+    // Mallory's Initials name Alice's device, which they cannot prove.
     let (_dm, m) = mallory_toward(&b, &mut rng);
-    let alice_ik = a.device.public().dh;
     for secret in 1..=4 {
-        let forged = unsigned_initial_as(&m, &b, alice_ik, secret, &mut rng);
+        let forged = initial_claiming(&m, &b, a.device.public(), secret, &mut rng);
         let got = b
             .receive(&forged.encode(), "t", NOW + 60, &mut rng)
             .unwrap();
-        let r = reason(got);
-        assert_ne!(r, R_PENDING_REQUEST);
-        assert_ne!(r, R_UNKNOWN_SENDER);
+        assert_eq!(reason(got), R_UNDECRYPTABLE);
     }
     // No slot taken, the request untouched.
     assert_eq!(held_messages(&b, alice), 0);
@@ -10036,57 +9954,27 @@ fn forged_unsigned_initial_cannot_join_a_request() {
 }
 
 #[test]
-fn forged_queued_initial_is_not_attached() {
+fn forged_initial_is_never_queued() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
-    let alice = a.fingerprint();
-    // Before any invite: no card to check them against, both are queued.
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    // Before any invite: the forged one is refused, the genuine one queued.
     let (_dm, m) = mallory_toward(&b, &mut rng);
-    let forged = unsigned_initial_as(&m, &b, a.device.public().dh, 1, &mut rng);
+    let forged = initial_claiming(&m, &b, a.device.public(), 1, &mut rng);
     let got = b.receive(&forged.encode(), "t", NOW, &mut rng).unwrap();
-    assert_eq!(reason(got), R_UNKNOWN_SENDER);
-    let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    let genuine = unsigned_initial_as(&a, &b, a.device.public().dh, 2, &mut rng);
+    assert_eq!(reason(got), R_UNDECRYPTABLE);
+    let genuine = a.send_text(&bob, "un", NOW, &mut rng).unwrap().remove(0);
     let got = b.receive(&genuine.encode(), "t", NOW, &mut rng).unwrap();
     assert_eq!(reason(got), R_UNKNOWN_SENDER);
-    assert_eq!(requests::count_unknown(&b.store).unwrap(), 2);
-    // The invite comes: only the genuine one joins the request.
+    assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
+    // The invite comes: the genuine one joins the request.
+    let p = invite_one(&mut a, bob, NOW, &mut rng);
     request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
     let held = requests::list_pending_by_fp(&b.store, alice).unwrap();
     let messages: Vec<_> = held.iter().filter(|h| !h.invite).collect();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].packet_id, genuine.id);
-    assert_eq!(messages[0].message_id, Some(MessageId([2; 16])));
+    assert_eq!(messages[0].sealer, a.device.public().id());
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
-}
-
-#[test]
-fn unsigned_message_from_the_requester_is_held() {
-    // A 0.6.0-style Initial (no signing key) from the requester's device:
-    // authenticated as the device its card lists, then held.
-    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
-    let alice = a.fingerprint();
-    let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
-    let genuine = unsigned_initial(&a, &b, &mut rng);
-    let got = b
-        .receive(&genuine.encode(), "t", NOW + 60, &mut rng)
-        .unwrap();
-    assert_eq!(reason(got), R_PENDING_REQUEST);
-    let held = requests::list_pending_by_fp(&b.store, alice).unwrap();
-    let message = held.iter().find(|h| !h.invite).unwrap();
-    assert_eq!(message.packet_id, genuine.id);
-    assert_eq!(message.message_id, Some(MessageId([4; 16])));
-    assert_eq!(
-        requests::get_request(&b.store, alice)
-            .unwrap()
-            .unwrap()
-            .last_seen,
-        NOW + 60
-    );
-    let got = b
-        .receive(&genuine.encode(), "t", NOW + 60, &mut rng)
-        .unwrap();
-    assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
 }
 
 // --- Contact requests, task 6: accepting, replaying, resolving by an add.
@@ -10603,10 +10491,12 @@ fn unknown_packet(id: u8, received_at: u64) -> requests::PendingInitial {
         ik: [id; 32],
         fp: None,
         session_id: [id; 16],
-        message_id: Some(MessageId([id; 16])),
+        message_id: MessageId([id; 16]),
         bytes: vec![id; 5],
         received_at,
         invite: false,
+        sealer: DeviceId([id; 16]),
+        state: vec![id; 3],
     }
 }
 
@@ -11068,8 +10958,9 @@ fn corrupt_held_row(c: &Core, fp: Fingerprint) {
         .conn()
         .execute(
             "INSERT INTO pending_initials
-                (packet_id, ik, fp, session_id, message_id, bytes, received_at, invite)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 0)",
+                (packet_id, ik, fp, session_id, message_id, bytes, received_at, invite,
+                 sealer, state)
+             VALUES (?1, ?2, ?3, ?4, ?1, ?5, ?6, 0, ?1, x'00')",
             rusqlite::params![
                 vec![0xcc_u8; 16],
                 vec![1_u8, 2, 3],
@@ -11175,15 +11066,15 @@ fn acceptance_learned_from_an_ack_survives_a_resend() {
 // --- Contact requests, fix pass 2: unreadable held rows.
 
 /// A row of the queue of unknown senders with the identity key `ik` that
-/// cannot be read back (`session_id` of 3 bytes), its content read
-/// (`message_id` set).
+/// cannot be read back (`session_id` of 3 bytes).
 fn corrupt_queued_row(c: &Core, ik: [u8; 32]) {
     c.store
         .conn()
         .execute(
             "INSERT INTO pending_initials
-                (packet_id, ik, fp, session_id, message_id, bytes, received_at, invite)
-             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, 0)",
+                (packet_id, ik, fp, session_id, message_id, bytes, received_at, invite,
+                 sealer, state)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, 0, ?1, x'00')",
             rusqlite::params![
                 vec![0xdd_u8; 16],
                 ik.to_vec(),
@@ -17377,6 +17268,476 @@ mod prekey_ring {
         assert_eq!(
             reason(b.receive(&bytes, "t", NOW, &mut rng).unwrap()),
             R_HANDSHAKE
+        );
+    }
+}
+
+/// Held first packets keep their responder state, never key packets (spec
+/// §5.5); held copies from a revoked device (spec B7).
+mod held_first {
+    use super::*;
+    use crate::handshake::ring::{KEEP_RETIRED_SECS, MAX_RETIRED, load_ring, update_ring};
+    use crate::store::ContactClock;
+
+    const DAY: u64 = 86_400;
+
+    /// The foreground maintenance of `c`'s ring at `at`: a rotation when
+    /// due, then the destruction of what is past its keep.
+    fn maintain(c: &mut Core, at: u64, rng: &mut StdRng) -> u32 {
+        c.store
+            .immediate_transaction(|tx| {
+                update_ring(tx, |r| {
+                    r.rotate_if_due(at, rng);
+                    Ok(r.expire(at))
+                })
+            })
+            .unwrap()
+    }
+
+    fn held_states(c: &Core) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut stmt = c
+            .store
+            .conn()
+            .prepare("SELECT state, bytes FROM pending_initials ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn contains(blob: &[u8], part: &[u8]) -> bool {
+        blob.windows(part.len()).any(|w| w == part)
+    }
+
+    #[test]
+    fn held_request_opens_after_generation_destroyed() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let (alice, bob) = (a.fingerprint(), b.fingerprint());
+        // Alice holds Bob's generation 0.
+        let gen0 = {
+            let ring = load_ring(&b.store).unwrap();
+            (
+                ring.current().secrets.spk_id(),
+                ring.current().secrets.pq_id(),
+            )
+        };
+        for week in 1..=4 {
+            maintain(&mut b, NOW + week * 7 * DAY, &mut rng);
+        }
+        // J0: the request arrives, sealed to generation 0 (retired at J7).
+        let j0 = NOW + 30 * DAY;
+        let invite = invite_one(&mut a, bob, j0, &mut rng);
+        let text = a.send_text(&bob, "tard", j0, &mut rng).unwrap();
+        request_outcome(b.receive(&invite.encode(), "t", j0, &mut rng).unwrap());
+        assert_eq!(
+            reason(b.receive(&text[0].encode(), "t", j0, &mut rng).unwrap()),
+            R_PENDING_REQUEST
+        );
+        // Rotations go on; generation 0 is destroyed 30 days after its
+        // retirement, the request still pending.
+        maintain(&mut b, NOW + 35 * DAY, &mut rng);
+        assert_eq!(maintain(&mut b, NOW + 37 * DAY, &mut rng), 1);
+        maintain(&mut b, NOW + 42 * DAY, &mut rng);
+        maintain(&mut b, NOW + 49 * DAY, &mut rng);
+        assert!(load_ring(&b.store).unwrap().find(gen0.0, gen0.1).is_none());
+        // J29: accepted, the held packets open.
+        let accepted = b
+            .accept_request(&alice, None, j0 + 29 * DAY, &mut rng)
+            .unwrap();
+        assert_eq!(replayed_texts(&accepted.replayed), ["tard"]);
+        assert_eq!(count_table(&b, "pending_initials"), 0);
+        let q = b.send_text(&alice, "vu", j0 + 29 * DAY, &mut rng).unwrap();
+        assert!(matches!(
+            a.receive(&q[0].encode(), "t", j0 + 29 * DAY, &mut rng)
+                .unwrap(),
+            ReceiveOutcome::Message { .. }
+        ));
+    }
+
+    #[test]
+    fn held_state_contains_no_prekey() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let bob = b.fingerprint();
+        let (spk, stored) = {
+            let ring = load_ring(&b.store).unwrap();
+            let secrets = &ring.current().secrets;
+            (
+                secrets.spk().to_bytes(),
+                postcard::to_allocvec(secrets).unwrap(),
+            )
+        };
+        let invite = invite_one(&mut a, bob, NOW, &mut rng);
+        let text = a.send_text(&bob, "un", NOW, &mut rng).unwrap();
+        request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+        b.receive(&text[0].encode(), "t", NOW, &mut rng).unwrap();
+        let rows = held_states(&b);
+        assert_eq!(rows.len(), 2);
+        for (state, bytes) in &rows {
+            assert!(!state.is_empty());
+            for blob in [state, bytes] {
+                assert!(!contains(blob, &spk));
+                for part in stored.as_chunks::<32>().0 {
+                    assert!(!contains(blob, part));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refused_request_erases_held_state() {
+        let (_da, a, _db, mut b, mut rng) = bob_with_request(NOW);
+        let alice = a.fingerprint();
+        assert_eq!(held_states(&b).len(), 3);
+        b.refuse_request(&alice, NOW + 10, &mut rng).unwrap();
+        assert_eq!(count_table(&b, "pending_initials"), 0);
+        // Expired: the same.
+        let (_da, _a, _db, mut b, _rng) = bob_with_request(NOW);
+        assert_eq!(held_states(&b).len(), 3);
+        b.mark_polled(NOW + requests::REQUEST_RETENTION_SECS + 1)
+            .unwrap();
+        assert!(b.requests().unwrap().is_empty());
+        assert_eq!(count_table(&b, "pending_initials"), 0);
+    }
+
+    #[test]
+    fn initial_without_sig_refused() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let bob = b.fingerprint();
+        let mut p = a.send_text(&bob, "x", NOW, &mut rng).unwrap().remove(0);
+        let Wire::Initial {
+            ek,
+            sealed_init,
+            msg,
+            ..
+        } = parse_wire(&p.payload).unwrap()
+        else {
+            panic!("Initial expected");
+        };
+        let init = crate::envelope::open_initial(&b.device, &ek, &sealed_init).unwrap();
+        // The same Initial without its trailing `sig`, sealed again.
+        let bytes = init.encode().unwrap();
+        let (ek, sealed_init) = crate::envelope::seal_initial_bytes(
+            &bytes[..bytes.len() - 32],
+            &b.device.public().dh,
+            &mut rng,
+        )
+        .unwrap();
+        p.payload = postcard::to_allocvec(&Wire::Initial {
+            ek,
+            sealed_init,
+            msg,
+        })
+        .unwrap();
+        let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+        assert_eq!(reason(got), R_UNDECRYPTABLE);
+        assert_eq!(count_table(&b, "pending_initials"), 0);
+        assert!(b.requests().unwrap().is_empty());
+    }
+
+    /// Review Focus 3: a request a week for ten weeks never keeps more
+    /// than `MAX_RETIRED` generations, none past `KEEP_RETIRED_SECS`.
+    #[test]
+    fn request_flood_does_not_keep_keys() {
+        let (_db, mut b) = party("b", 2);
+        let bob = b.fingerprint();
+        let mut rng = StdRng::seed_from_u64(90);
+        let mut senders = Vec::new();
+        for week in 0..10u8 {
+            let at = NOW + u64::from(week) * 7 * DAY;
+            maintain(&mut b, at, &mut rng);
+            let (d, mut s) = party("s", 40 + week);
+            s.contact_card("S").unwrap();
+            s.add_contact(&b.contact_card("Bob").unwrap(), None, at, &mut rng)
+                .unwrap();
+            let p = invite_one(&mut s, bob, at, &mut rng);
+            request_outcome(b.receive(&p.encode(), "t", at, &mut rng).unwrap());
+            let ring = load_ring(&b.store).unwrap();
+            assert!(ring.retired().len() <= MAX_RETIRED);
+            assert!(
+                ring.retired()
+                    .iter()
+                    .all(|(_, retired_at)| at - retired_at <= KEEP_RETIRED_SECS)
+            );
+            senders.push((d, s));
+        }
+        assert_eq!(load_ring(&b.store).unwrap().current().r#gen, 9);
+        // The oldest request still pending opens, whatever its generation.
+        let last = NOW + 9 * 7 * DAY;
+        let (_, oldest) = &senders[5];
+        let accepted = b
+            .accept_request(&oldest.fingerprint(), None, last, &mut rng)
+            .unwrap();
+        assert!(
+            accepted
+                .replayed
+                .iter()
+                .all(|o| !matches!(o, ReceiveOutcome::Quarantined { .. })),
+            "{:?}",
+            accepted.replayed
+        );
+        assert!(b.store.get_contact(oldest.fingerprint()).unwrap().is_some());
+        assert_eq!(b.store.all_sessions().unwrap().len(), 1);
+    }
+
+    /// A card of `c` older than its current one that also lists `extra`.
+    fn older_card_with(c: &Core, extra: &DeviceKeys, rng: &mut StdRng) -> ContactCard {
+        let root = c.root.as_ref().unwrap();
+        let current = c.current_card().unwrap();
+        let mut certs = current.devices.certs.clone();
+        certs.push(DeviceCertificate::issue(root, extra, "old", NOW).unwrap());
+        let list = DeviceList::sign(root, current.devices.version - 1, certs).unwrap();
+        let mut bundles = current.bundles.clone();
+        let b = PrekeySecrets::generate(rng, 0).bundle(extra, false);
+        bundles.push(VersionedBundle::sign(extra, b, 0, NOW));
+        ContactCard::sign(root, &current.display_name, list, bundles, Vec::new()).unwrap()
+    }
+
+    fn on_rescue_with(
+        to: &mut Core,
+        sender: DevicePublic,
+        card: ContactCard,
+        message: u8,
+        now: u64,
+        rng: &mut StdRng,
+    ) -> rescue::RescueOutcome {
+        let Core { store, device, .. } = to;
+        store
+            .transaction(|tx| {
+                rescue::on_rescue(
+                    tx,
+                    device,
+                    sender,
+                    card,
+                    vec![rescued_text(message)],
+                    NOW,
+                    now,
+                    rng,
+                )
+            })
+            .unwrap()
+    }
+
+    /// `to` holds two rescued messages of `from`: "m1" sealed by a device
+    /// of an older card of `from` (revoked since), "m2" by its own device
+    /// with its current card.
+    fn revoked_then_genuine(to: &mut Core, from: &Core, now: u64, rng: &mut StdRng) {
+        let revoked = DeviceKeys::generate(rng);
+        let old = older_card_with(from, &revoked, rng);
+        assert_eq!(
+            on_rescue_with(to, revoked.public(), old, 1, now, rng),
+            rescue::RescueOutcome::Held(1)
+        );
+        let card = from.current_card().unwrap();
+        assert_eq!(
+            on_rescue_with(to, from.device.public(), card, 2, now, rng),
+            rescue::RescueOutcome::Held(1)
+        );
+        assert_eq!(request_of(to, from.fingerprint()).unwrap().held, 2);
+    }
+
+    fn only_genuine_recorded(c: &Core, from: Fingerprint) {
+        assert!(has_message(c, &from, "m2"));
+        assert!(!has_message(c, &from, "m1"));
+        assert_eq!(count_table(c, "rescue_held"), 0);
+    }
+
+    /// F8: what a device absent from the contact's final card sealed is
+    /// never recorded, whatever adds the contact.
+    #[test]
+    fn revoked_device_rescue_copy_not_recorded() {
+        let mut rng = StdRng::seed_from_u64(93);
+        let (_da, alice) = party("a", 31);
+        let fp = alice.fingerprint();
+        let card = alice.current_card().unwrap();
+        // add_contact
+        let (_d1, mut b) = party("b", 32);
+        revoked_then_genuine(&mut b, &alice, NOW + 10, &mut rng);
+        b.add_contact(&card, Some("alice"), NOW + 20, &mut rng)
+            .unwrap();
+        only_genuine_recorded(&b, fp);
+        // accept_request
+        let (_d2, mut b) = party("b", 33);
+        revoked_then_genuine(&mut b, &alice, NOW + 10, &mut rng);
+        b.accept_request(&fp, None, NOW + 20, &mut rng).unwrap();
+        only_genuine_recorded(&b, fp);
+        // Upsert from one of my devices
+        let (_d3, mut b) = party("b", 34);
+        revoked_then_genuine(&mut b, &alice, NOW + 10, &mut rng);
+        let clock = ContactClock {
+            at: NOW + 20,
+            removed: false,
+            writer: DeviceId([9; 16]),
+        };
+        let Core { store, device, .. } = &mut b;
+        store
+            .transaction(|tx| {
+                contacts::upsert_in(tx, device, &card, "", false, &clock, NOW + 20, &mut rng)
+            })
+            .unwrap();
+        only_genuine_recorded(&b, fp);
+        // apply_backup
+        let mut w = backup_world();
+        let bob = w.bob.fingerprint();
+        w.a.enable_backup(NOW, &mut w.rng).unwrap();
+        let written = write_backup(&mut w.a, NOW, &mut w.rng);
+        let at = NOW + 100;
+        let mut r = w.recover_alice("r", at);
+        revoked_then_genuine(&mut r, &w.bob, at, &mut w.rng);
+        r.finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            at + 2,
+            &mut w.rng,
+        )
+        .unwrap();
+        assert!(r.store.get_contact(bob).unwrap().is_some());
+        only_genuine_recorded(&r, bob);
+    }
+
+    /// Alice, with a tablet linked then removed (its card before the
+    /// removal kept), and Bob, who does not know her: Alice and the tablet
+    /// both hold his card and his rescue certificate.
+    struct Revoked {
+        _dir: TempDir,
+        a: Core,
+        t: Core,
+        b: Core,
+        old: ContactCard,
+        rng: StdRng,
+    }
+
+    fn revoked_tablet() -> Revoked {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = StdRng::seed_from_u64(94);
+        let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+        let (b, _) = Core::create(&dir.path().join("b"), &[4; 32], "b", NOW, &mut rng).unwrap();
+        let offer = a.link_offer(NOW, &mut rng).unwrap();
+        let (mut t, req) =
+            Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", NOW, &mut rng).unwrap();
+        let out = a.link_device(&req, false, NOW, &mut rng).unwrap();
+        t.finish_link(&out.bundle, None, NOW).unwrap();
+        let bob_card = b.contact_card("Bob").unwrap();
+        let cert = own_cert(&b).unwrap();
+        for c in [&mut a, &mut t] {
+            c.add_contact(&bob_card, Some("bob"), NOW, &mut rng)
+                .unwrap();
+            c.store
+                .put_contact_rescue(b.fingerprint(), &cert, NOW)
+                .unwrap();
+        }
+        let old = a.current_card().unwrap();
+        assert_eq!(old.devices.certs.len(), 2);
+        a.remove_device(t.device.public().id(), NOW + 5, &mut rng)
+            .unwrap();
+        assert_eq!(a.current_card().unwrap().devices.certs.len(), 1);
+        Revoked {
+            _dir: dir,
+            a,
+            t,
+            b,
+            old,
+            rng,
+        }
+    }
+
+    fn rescue_copy(
+        from: &mut Core,
+        to: Fingerprint,
+        card: ContactCard,
+        n: u8,
+        rng: &mut StdRng,
+    ) -> Packet {
+        let body = ExtContent::Rescue {
+            card: Box::new(card),
+            messages: vec![rescued_text(n)],
+        }
+        .to_body();
+        seal_body(
+            from,
+            &send::Target::Rescue(to),
+            &body,
+            MessageId([n + 100; 16]),
+            rng,
+        )
+        .remove(0)
+        .0
+    }
+
+    /// F36: once a request exists, a copy with an older card from a device
+    /// the stored card does not list is quarantined, nothing written.
+    #[test]
+    fn old_card_rescue_copy_quarantined_when_request_exists() {
+        let mut w = revoked_tablet();
+        let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+        let card = w.a.current_card().unwrap();
+        let genuine = rescue_copy(&mut w.a, bob, card, 1, &mut w.rng);
+        let got =
+            w.b.receive(&genuine.encode(), "t", NOW + 10, &mut w.rng)
+                .unwrap();
+        assert!(
+            matches!(got, ReceiveOutcome::ContactRequest { .. }),
+            "{got:?}"
+        );
+        let row = requests::get_request(&w.b.store, alice).unwrap().unwrap();
+        let held = w.b.store.held_for(alice).unwrap();
+        assert_eq!(held.len(), 1);
+        let old = w.old.clone();
+        let forged = rescue_copy(&mut w.t, bob, old, 2, &mut w.rng);
+        let got =
+            w.b.receive(&forged.encode(), "t", NOW + 20, &mut w.rng)
+                .unwrap();
+        assert_eq!(reason(got), R_REQUEST_FORGED);
+        assert_eq!(
+            requests::get_request(&w.b.store, alice).unwrap().unwrap(),
+            row
+        );
+        assert_eq!(w.b.store.held_for(alice).unwrap(), held);
+        assert_eq!(rescue_logged(&w.b).len(), 1);
+        // Directly: dropped as forged.
+        let sender = w.t.device.public();
+        assert_eq!(
+            on_rescue_with(&mut w.b, sender, w.old.clone(), 3, NOW + 30, &mut w.rng),
+            rescue::RescueOutcome::Dropped(rescue::DropReason::Forged)
+        );
+        assert_eq!(w.b.store.held_for(alice).unwrap(), held);
+    }
+
+    /// F28: an invitation with an older card from a revoked device leaves
+    /// the genuine request and its held invitation as they were.
+    #[test]
+    fn old_card_invite_from_revoked_device_keeps_genuine_invite() {
+        let mut w = revoked_tablet();
+        let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW + 10));
+        let invite =
+            w.a.invite(&bob, NOW + 10, &mut w.rng)
+                .unwrap()
+                .into_iter()
+                .find(|p| p.mailbox == intro)
+                .unwrap();
+        request_outcome(
+            w.b.receive(&invite.encode(), "t", NOW + 10, &mut w.rng)
+                .unwrap(),
+        );
+        let row = requests::get_request(&w.b.store, alice).unwrap().unwrap();
+        let held = requests::list_pending_by_fp(&w.b.store, alice).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].packet_id, invite.id);
+        let old = w.old.clone();
+        let forged = sealed_invite(&mut w.t, bob, old, 7, &mut w.rng);
+        let got =
+            w.b.receive(&forged.encode(), "t", NOW + 3_600, &mut w.rng)
+                .unwrap();
+        assert_eq!(reason(got), R_REQUEST_FORGED);
+        let after = requests::get_request(&w.b.store, alice).unwrap().unwrap();
+        assert_eq!(after, row);
+        assert_eq!(
+            (after.invite_count, after.last_seen, after.last_notified),
+            (row.invite_count, row.last_seen, row.last_notified)
+        );
+        assert_eq!(
+            requests::list_pending_by_fp(&w.b.store, alice).unwrap(),
+            held
         );
     }
 }
