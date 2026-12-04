@@ -1479,7 +1479,6 @@ mod docs_tests {
     }
 
     #[test]
-    #[ignore = "until the docs land"]
     fn every_command_is_documented() {
         for lang in LANGS {
             let file = format!("{REFERENCE}/reference.md");
@@ -1494,7 +1493,6 @@ mod docs_tests {
     }
 
     #[test]
-    #[ignore = "until the docs land"]
     fn every_option_is_documented() {
         for lang in LANGS {
             let file = format!("{REFERENCE}/reference.md");
