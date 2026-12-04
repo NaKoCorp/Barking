@@ -198,7 +198,7 @@ recompiler_localement() { # $1 = repository root, $2 = version, $3 = output dire
     || erreur "tag v$version not found in this clone (git fetch --tags)"
   for chemin in scripts/repro-build.sh scripts/release-lib.sh docker/repro.Dockerfile .xcode-version rust-toolchain.toml; do
     git -C "$racine" cat-file -e "v$version:$chemin" 2>/dev/null \
-      || erreur "tag v$version does not contain $chemin: its build environment is not recorded (version predating this procedure). Rebuild by hand from the tag (see docs/VERIFYING.md)."
+      || erreur "tag v$version does not contain $chemin: its build environment is not recorded (version predating this procedure). Rebuild by hand from the tag (see docs/en/security/verify.md)."
   done
   mkdir -p "$env" "$out"
   git -C "$racine" archive --format=tar "v$version" scripts docker .xcode-version rust-toolchain.toml \

@@ -62,7 +62,7 @@ GitHub ne l'affiche pas. Le site la remplace par le dessin de ce nom, dans la la
 Les captures de l'app vont dans `docs/assets/screens/<lang>/` (`en` ou `fr`, chacune montrant l'app dans cette langue), en deux versions : `<nom>-light.png` et `<nom>-dark.png`. Faites le lien vers la version claire, avec un texte alternatif qui dit ce que montre l'écran :
 
 ```text
-![La liste des contacts, avec une demande en attente en haut](../../assets/screens/fr/contacts-light.png)
+![L'écran d'ajout d'un contact, avec le champ de la carte de contact](../../assets/screens/fr/add-contact-light.png)
 ```
 
 GitHub affiche la version claire. Le site affiche celle qui correspond au thème du lecteur. Les deux fichiers doivent exister.
@@ -115,7 +115,7 @@ Le site rend une telle liste sous forme de rail d'étapes numérotées.
 - Vouvoyez le lecteur, et utilisez les guillemets « ».
 - Gardez les termes techniques qu'emploient les développeurs francophones : relais, nœud, paquet, boîte aux lettres, empreinte, phrase de récupération, code de sécurité.
 - Les noms de commandes, les options, les noms de fichiers et les clés de configuration restent tels quels.
-- Quand vous nommez un bouton ou un écran de l'app, reprenez son libellé français dans [`apple/Barking/fr.lproj/Localizable.strings`](../../../apple/Barking/fr.lproj/Localizable.strings). Par convention maison, les pages françaises le citent en gras avec une apostrophe droite (`'`), même quand l'app affiche une apostrophe typographique.
+- Quand vous nommez un bouton ou un écran de l'app, reprenez son libellé français dans [`apple/Barking/fr.lproj/Localizable.strings`](../../../apple/Barking/fr.lproj/Localizable.strings). Par convention maison, les pages françaises citent les libellés de bouton en gras avec une apostrophe droite (`'`), même quand l'app affiche une apostrophe typographique. Les titres d'écran se citent entre « ».
 
 Les deux pages changent dans la même pull request.
 
