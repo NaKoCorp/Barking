@@ -23,8 +23,9 @@ pub const MAX_PAGE_ITEMS: usize = 1024;
 /// At most this many records in a `Nodes` response.
 pub const MAX_NODES_PER_RESPONSE: usize = 20;
 
-/// At most this many sealed tokens in a `Wake` request.
-pub const MAX_WAKE_ITEMS: usize = 100;
+/// At most this many sealed tokens in a `Wake` request: 40 tokens of
+/// `push::MAX_SEALED` bytes fit a 64 KiB request frame.
+pub const MAX_WAKE_ITEMS: usize = 40;
 
 /// At most this many fingerprints in a `Holdings` page.
 pub const MAX_HOLDINGS_PER_PAGE: usize = 1024;

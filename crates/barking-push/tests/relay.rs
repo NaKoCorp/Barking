@@ -4,12 +4,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_proto::client::{Client, ClientError};
-use barking_proto::push::{ApnsEnv, WakeReason, WakeToken, seal};
+use barking_proto::push::{ApnsEnv, SealKey, WakeReason, WakeToken, seal};
 use barking_proto::{ErrorReason, MAX_WAKE_ITEMS, NodeId, Request, Response};
 use barking_push::{ConnLimits, PushOutcome, Pusher, RelayStats, bind, serve};
 use ed25519_dalek::SigningKey;
 use tokio::sync::{Notify, watch};
-use x25519_dalek::{PublicKey, StaticSecret};
 
 /// A key that solves the node puzzle (first key of the node test harness).
 const SEED: [u8; 32] = [
@@ -39,7 +38,7 @@ struct Relay {
     id: NodeId,
     pusher: Arc<Recorder>,
     stats: Arc<RelayStats>,
-    secret: StaticSecret,
+    key: SealKey,
     stop: watch::Sender<bool>,
 }
 
@@ -76,14 +75,14 @@ async fn start_with<P: Pusher>(
     let id = NodeId::from_public_key(&key.verifying_key());
     let endpoints = bind(&["127.0.0.1:0".to_string()], &key).unwrap();
     let addr = endpoints[0].local_addr().unwrap();
-    let secret = StaticSecret::from([7u8; 32]);
+    let key = SealKey::from_secret(&[7u8; 32]);
     let pusher = recorder;
     let stats = Arc::new(RelayStats::default());
     let (stop, rx) = watch::channel(false);
     tokio::spawn(serve(
         endpoints,
         id,
-        vec![(3, secret.clone())],
+        vec![(3, key.clone())],
         served,
         stats.clone(),
         limits,
@@ -94,19 +93,14 @@ async fn start_with<P: Pusher>(
         id,
         pusher,
         stats,
-        secret,
+        key,
         stop,
     }
 }
 
 impl Relay {
     fn sealed(&self, t: &WakeToken) -> Vec<u8> {
-        seal(
-            PublicKey::from(&self.secret).as_bytes(),
-            3,
-            t,
-            &mut rand::rng(),
-        )
+        seal(self.key.public(), 3, t, &mut rand::rng())
     }
 
     async fn wait_pushed(&self, n: usize) {
@@ -163,18 +157,13 @@ async fn invalid_expired_and_unknown_key_are_counted() {
 
     let expired = relay.sealed(&token(2, today().saturating_sub(1)));
     let unknown_key = seal(
-        PublicKey::from(&relay.secret).as_bytes(),
+        relay.key.public(),
         9, // no such key id
         &token(3, today() + 1),
         &mut rand::rng(),
     );
-    let other = StaticSecret::from([8u8; 32]);
-    let wrong_key = seal(
-        PublicKey::from(&other).as_bytes(),
-        3,
-        &token(4, today() + 1),
-        &mut rand::rng(),
-    );
+    let other = SealKey::from_secret(&[8u8; 32]);
+    let wrong_key = seal(other.public(), 3, &token(4, today() + 1), &mut rand::rng());
     let garbage = vec![0xAB; 50];
     for item in [expired, unknown_key, wrong_key, garbage] {
         session.wake(vec![item]).await.unwrap();
@@ -186,7 +175,7 @@ async fn invalid_expired_and_unknown_key_are_counted() {
 }
 
 #[tokio::test]
-async fn more_than_100_items_is_malformed() {
+async fn more_than_max_wake_items_is_malformed() {
     let relay = start(ConnLimits::default()).await;
     let session = Client::connect(relay.addr, relay.id).await.unwrap();
     let item = relay.sealed(&token(5, today() + 1));
@@ -202,15 +191,15 @@ async fn more_than_100_items_is_malformed() {
 }
 
 #[tokio::test]
-async fn exactly_100_items_is_accepted() {
+async fn exactly_max_wake_items_is_accepted() {
     let relay = start(ConnLimits::default()).await;
     let session = Client::connect(relay.addr, relay.id).await.unwrap();
     let item = relay.sealed(&token(5, today() + 1));
-    assert_eq!(MAX_WAKE_ITEMS, 100);
+    assert_eq!(MAX_WAKE_ITEMS, 40);
     session.wake(vec![item; MAX_WAKE_ITEMS]).await.unwrap();
     relay.wait_pushed(6).await; // the bucket of 6; the rest is limited
     let s = relay.stats.snapshot();
-    assert_eq!((s.wakes_in, s.limited), (100, 94));
+    assert_eq!((s.wakes_in, s.limited), (40, 34));
     let _ = relay.stop.send(true);
 }
 
@@ -420,7 +409,7 @@ async fn one_peer_cannot_exceed_its_intake_budget() {
     // Junk is opened (and fails) only within the peer's budget: 400 in a
     // burst, 200 more per second.
     let junk = vec![0xAB; 50];
-    for _ in 0..10 {
+    for _ in 0..1000 / MAX_WAKE_ITEMS {
         session
             .wake(vec![junk.clone(); MAX_WAKE_ITEMS])
             .await

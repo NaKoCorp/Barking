@@ -1,4 +1,4 @@
-//! `barking-push`: `run`, `keygen-seal`, `keygen-node`.
+//! `barking-push`: `run`, `seal-keygen`, `seal-public`, `keygen-node`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use barking_proto::push::SealKey;
 use barking_proto::{NodeId, generate_node_key};
 use barking_push::config::{self, RelayConfig};
 use barking_push::{ApnsPusher, ConnLimits, RelayStats, bind, report_loop, serve};
@@ -19,7 +20,6 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, registry};
-use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -40,14 +40,16 @@ enum Cmd {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Writes a new X25519 seal key (raw 32 bytes, mode 0600); prints its id
-    /// and public key (hex), to be published for clients.
-    KeygenSeal {
+    /// Writes a new hybrid seal key file (`BKPS3` + 32-byte secret, mode
+    /// 0600); prints its public key (hex), to be published for clients.
+    SealKeygen {
         #[arg(long)]
         out: PathBuf,
-        /// Key identifier (0 to 255), unique among the configured keys.
+    },
+    /// Prints the public key (hex, 1216 bytes) of a seal key file.
+    SealPublic {
         #[arg(long)]
-        id: u8,
+        key: PathBuf,
     },
     /// Writes a new relay identity (node key format, mode 0600); prints the
     /// NodeId.
@@ -74,18 +76,23 @@ fn create_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     res
 }
 
-fn keygen_seal(out: &Path, id: u8) -> Result<(), BoxError> {
-    let mut raw = Zeroizing::new([0u8; 32]);
-    rand::rng().fill_bytes(raw.as_mut_slice());
-    let secret = StaticSecret::from(*raw);
-    create_private(out, raw.as_slice())?;
-    let public = PublicKey::from(&secret);
-    println!("id         : {id}");
-    println!(
-        "public key : {}",
-        data_encoding::HEXLOWER.encode(public.as_bytes())
-    );
+fn seal_keygen(out: &Path) -> Result<(), BoxError> {
+    let mut file = Zeroizing::new(Vec::with_capacity(config::SEAL_KEY_MAGIC.len() + 32));
+    file.extend_from_slice(config::SEAL_KEY_MAGIC);
+    file.resize(config::SEAL_KEY_MAGIC.len() + 32, 0);
+    rand::rng().fill_bytes(&mut file[config::SEAL_KEY_MAGIC.len()..]);
+    create_private(out, &file)?;
+    print_seal_public(&config::load_seal_key(out)?);
     Ok(())
+}
+
+fn seal_public(key: &Path) -> Result<(), BoxError> {
+    print_seal_public(&config::load_seal_key(key)?);
+    Ok(())
+}
+
+fn print_seal_public(key: &SealKey) {
+    println!("{}", data_encoding::HEXLOWER.encode(key.public()));
 }
 
 /// Writes the key (base32 text, like `barking-node`'s node.key) to a
@@ -189,7 +196,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.cmd {
         Cmd::Run { config } => run(&config),
-        Cmd::KeygenSeal { out, id } => keygen_seal(&out, id),
+        Cmd::SealKeygen { out } => seal_keygen(&out),
+        Cmd::SealPublic { key } => seal_public(&key),
         Cmd::KeygenNode { out } => keygen_node(&out),
     };
     match r {

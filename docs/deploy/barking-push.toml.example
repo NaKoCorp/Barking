@@ -10,13 +10,20 @@ listen = ["[::]:4433"]
 # `barking-push keygen-node --out <file>`, which prints the NodeId to publish.
 node_key_file = "/etc/barking-push/node.key"
 
-# X25519 keys clients seal device tokens to: one key, or two during a
-# rotation (the new one and the previous one). Each file holds the raw 32-byte
-# secret (mode 0600). Created by
-# `barking-push keygen-seal --out <file> --id <n>`, which prints the id and the
-# public key (hex) to publish. Ids must be distinct.
+# Hybrid keys (X25519 + ML-KEM-768) clients seal device tokens to: one key,
+# or two during a rotation (the new one and the previous one). Ids must be
+# distinct. Each file is a v3 key: `BKPS3` followed by a 32-byte secret,
+# mode 0600. Created by `barking-push seal-keygen --out <file>`; publish the
+# public key (hex, 1216 bytes) that `barking-push seal-public --key <file>`
+# prints (the app's BarkingRelaySealPublic), with its id.
+#
+# Upgrading from v2 keys (raw 32-byte files, refused at startup): generate new
+# v3 keys, never derive them from the v2 files (their X25519 public keys were
+# published). Give the new keys ids no v2 key used (e.g. v2 had 1 and 2: use
+# 3 and 4), so the key id alone tells v2 and v3 apart, then destroy the v2
+# files (`shred -u`) and their backups.
 seal_keys = [
-  { id = 1, file = "/etc/barking-push/seal1.key" },
+  { id = 3, file = "/etc/barking-push/seal3.key" },
 ]
 
 # Simultaneous QUIC connections, in total (default 10000) and per IP address,

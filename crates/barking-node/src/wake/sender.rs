@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn batches_of_100_per_relay() {
+    async fn batches_of_max_wake_items_per_relay() {
         let fake = Fake::new(0, false);
         let stats = Arc::new(ServerStats::default());
         let sender = WakeSender::spawn(fake.clone(), stats.clone());
@@ -801,7 +801,8 @@ mod tests {
         let sizes = |r: &RelayRef| -> Vec<usize> {
             calls.iter().filter(|c| &c.1 == r).map(|c| c.2).collect()
         };
-        assert_eq!(sizes(&a), vec![100, 100, 50]);
+        assert_eq!(MAX_WAKE_ITEMS, 40);
+        assert_eq!(sizes(&a), vec![40, 40, 40, 40, 40, 40, 10]);
         assert_eq!(sizes(&b), vec![30]);
         assert_eq!(stats.wake_sent(), 280);
     }
@@ -813,18 +814,18 @@ mod tests {
         sender.enqueue(orders(&relay("a.example"), 200));
         tokio::time::sleep(Duration::from_secs(30)).await;
         let calls = fake.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 200 / MAX_WAKE_ITEMS);
         assert_eq!(calls[0].0, Duration::ZERO, "one full batch goes at once");
-        // Cumulative items sent by time t never exceed 50 * t + 100.
+        // Cumulative items sent by time t never exceed 50 * t + one batch.
         let mut sent = 0;
         for (t, _, n) in calls.iter() {
             sent += n;
             assert!(
-                sent as f64 <= 50.0 * t.as_secs_f64() + 100.0,
+                sent as f64 <= 50.0 * t.as_secs_f64() + MAX_WAKE_ITEMS as f64,
                 "{sent} at {t:?}"
             );
         }
-        assert!(calls[1].0 >= Duration::from_secs(2), "{:?}", calls[1].0);
+        assert!(calls[1].0 >= Duration::from_millis(800), "{:?}", calls[1].0);
     }
 
     #[tokio::test(start_paused = true)]

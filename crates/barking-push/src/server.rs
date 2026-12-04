@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use barking_proto::client::MIN_PROTOCOL_VERSION;
 use barking_proto::frame::{self, FrameError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
-use barking_proto::push::{ApnsEnv, WakeToken, open};
+use barking_proto::push::{ApnsEnv, SealKey, WakeToken, open};
 use barking_proto::{
     ErrorReason, Limits, MAX_WAKE_ITEMS, NodeId, PROTOCOL_VERSION, Request, Response, tls,
     versions_overlap,
@@ -21,7 +21,6 @@ use ed25519_dalek::SigningKey;
 use quinn::{Endpoint, Incoming, RecvStream, SendStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::time::timeout;
-use x25519_dalek::StaticSecret;
 
 use crate::health::{ApnsHealth, PROBE_EVERY};
 use crate::limit::{IntakeBudget, TokenLimiter};
@@ -176,7 +175,7 @@ fn group(ip: IpAddr) -> IpAddr {
 
 struct Shared<P> {
     node_id: NodeId,
-    keys: Vec<(u8, StaticSecret)>,
+    keys: Vec<(u8, SealKey)>,
     pusher: Arc<P>,
     stats: Arc<RelayStats>,
     limiter: Mutex<TokenLimiter>,
@@ -241,7 +240,7 @@ fn today() -> u64 {
 pub async fn serve<P: Pusher>(
     endpoints: Vec<Endpoint>,
     node_id: NodeId,
-    keys: Vec<(u8, StaticSecret)>,
+    keys: Vec<(u8, SealKey)>,
     pusher: Arc<P>,
     stats: Arc<RelayStats>,
     limits: ConnLimits,
@@ -267,7 +266,7 @@ pub async fn serve<P: Pusher>(
 async fn serve_inner<P: Pusher>(
     endpoints: Vec<Endpoint>,
     node_id: NodeId,
-    keys: Vec<(u8, StaticSecret)>,
+    keys: Vec<(u8, SealKey)>,
     pusher: Arc<P>,
     stats: Arc<RelayStats>,
     limits: ConnLimits,
@@ -588,7 +587,6 @@ mod tests {
 
     use barking_proto::client::{Client, ClientError};
     use barking_proto::push::{WakeReason, seal};
-    use x25519_dalek::PublicKey;
 
     use super::*;
 
@@ -668,7 +666,7 @@ mod tests {
         addr: SocketAddr,
         id: NodeId,
         stats: Arc<RelayStats>,
-        secret: StaticSecret,
+        key: SealKey,
         stop: watch::Sender<bool>,
         done: tokio::task::JoinHandle<()>,
     }
@@ -682,13 +680,13 @@ mod tests {
         let id = NodeId::from_public_key(&key.verifying_key());
         let endpoints = bind(&["127.0.0.1:0".to_string()], &key).unwrap();
         let addr = endpoints[0].local_addr().unwrap();
-        let secret = StaticSecret::from([7u8; 32]);
+        let key = SealKey::from_secret(&[7u8; 32]);
         let stats = Arc::new(RelayStats::default());
         let (stop, rx) = watch::channel(false);
         let done = tokio::spawn(serve_inner(
             endpoints,
             id,
-            vec![(3, secret.clone())],
+            vec![(3, key.clone())],
             pusher,
             stats.clone(),
             ConnLimits::default(),
@@ -700,7 +698,7 @@ mod tests {
             addr,
             id,
             stats,
-            secret,
+            key,
             stop,
             done,
         }
@@ -718,12 +716,7 @@ mod tests {
 
     impl Relay {
         fn sealed(&self, t: &WakeToken) -> Vec<u8> {
-            seal(
-                PublicKey::from(&self.secret).as_bytes(),
-                3,
-                t,
-                &mut rand::rng(),
-            )
+            seal(self.key.public(), 3, t, &mut rand::rng())
         }
 
         /// Five pushes failing on the relay side, one `Wake` each, then waits

@@ -4,16 +4,22 @@
 //! symbolic link, no other type) with no permission for group or others.
 //! The node key is the Ed25519 secret, in the node's text format (unpadded
 //! base32 of the 32 bytes, one line).
-//! Seal keys are raw 32-byte X25519 secrets.
+//! Seal key files (v3) are `b"BKPS3"` followed by a 32-byte secret, from
+//! which the hybrid sealing key derives one-way (`SealKey::from_secret`).
+//! A raw 32-byte file is a v2 X25519 key, whose public key was published:
+//! it is refused, never reused.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use barking_proto::push::SealKey;
 use ed25519_dalek::SigningKey;
 use serde::Deserialize;
-use x25519_dalek::StaticSecret;
 use zeroize::Zeroizing;
+
+/// Header of a v3 seal key file.
+pub const SEAL_KEY_MAGIC: &[u8; 5] = b"BKPS3";
 
 pub const DEFAULT_APNS_PRODUCTION_URL: &str = "https://api.push.apple.com";
 pub const DEFAULT_APNS_SANDBOX_URL: &str = "https://api.sandbox.push.apple.com";
@@ -38,7 +44,7 @@ pub struct RelayConfig {
     pub listen: Vec<String>,
     /// Ed25519 identity of the relay (satisfies the node puzzle).
     pub node_key_file: PathBuf,
-    /// X25519 keys clients seal tokens to; several allow rotation.
+    /// Hybrid keys clients seal tokens to; two allow rotation.
     pub seal_keys: Vec<SealKeyFile>,
     pub apns: ApnsConfig,
     #[serde(default = "default_max_connections")]
@@ -166,21 +172,36 @@ pub fn load_apns_key(path: &Path) -> Result<p256::ecdsa::SigningKey> {
         .map_err(|_| Error::Key("APNs key unreadable".into()))
 }
 
+/// Loads one v3 seal key file (`SEAL_KEY_MAGIC || secret (32)`).
+pub fn load_seal_key(path: &Path) -> Result<SealKey> {
+    let bytes = read_secret(path)?;
+    if bytes.len() == 32 {
+        return Err(Error::Key(
+            "seal key v2 refused: generate a new v3 key".into(),
+        ));
+    }
+    let secret: Zeroizing<[u8; 32]> = Zeroizing::new(
+        bytes
+            .strip_prefix(SEAL_KEY_MAGIC.as_slice())
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| {
+                Error::Key(format!(
+                    "{}: seal key must be BKPS3 followed by 32 bytes",
+                    path.display()
+                ))
+            })?,
+    );
+    Ok(SealKey::from_secret(&secret))
+}
+
 /// Loads the seal keys; ids must be distinct.
-pub fn load_seal_keys(files: &[SealKeyFile]) -> Result<Vec<(u8, StaticSecret)>> {
-    let mut out: Vec<(u8, StaticSecret)> = Vec::with_capacity(files.len());
+pub fn load_seal_keys(files: &[SealKeyFile]) -> Result<Vec<(u8, SealKey)>> {
+    let mut out: Vec<(u8, SealKey)> = Vec::with_capacity(files.len());
     for f in files {
         if out.iter().any(|(id, _)| *id == f.id) {
             return Err(Error::Config(format!("duplicate seal key id {}", f.id)));
         }
-        let bytes = read_secret(&f.file)?;
-        let raw: Zeroizing<[u8; 32]> = Zeroizing::new(
-            bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::Key("seal key must be 32 raw bytes".into()))?,
-        );
-        out.push((f.id, StaticSecret::from(*raw)));
+        out.push((f.id, load_seal_key(&f.file)?));
     }
     Ok(out)
 }
@@ -284,18 +305,108 @@ key_file = "/etc/barking-push/apns.p8"
         assert!(load_node_key(&short).is_err());
         assert!(load_seal_keys(&[SealKeyFile { id: 1, file: short }]).is_err());
 
+        let v3 = dir.path().join("seal.key");
+        write(&v3, &seal_key_bytes(&seed), 0o600);
         let files = [
             SealKeyFile {
                 id: 1,
-                file: raw.clone(),
+                file: v3.clone(),
             },
             SealKeyFile {
                 id: 1,
-                file: raw.clone(),
+                file: v3.clone(),
             },
         ];
         assert!(load_seal_keys(&files).is_err());
         let keys = load_seal_keys(&files[..1]).unwrap();
         assert_eq!(keys[0].0, 1);
+
+        let open_seal = dir.path().join("open-seal.key");
+        write(&open_seal, &seal_key_bytes(&seed), 0o640);
+        assert!(
+            load_seal_keys(&[SealKeyFile {
+                id: 1,
+                file: open_seal
+            }])
+            .is_err()
+        );
+        let link_seal = dir.path().join("link-seal.key");
+        symlink(&v3, &link_seal).unwrap();
+        assert!(
+            load_seal_keys(&[SealKeyFile {
+                id: 1,
+                file: link_seal
+            }])
+            .is_err()
+        );
+    }
+
+    fn seal_key_bytes(secret: &[u8; 32]) -> Vec<u8> {
+        let mut bytes = b"BKPS3".to_vec();
+        bytes.extend_from_slice(secret);
+        bytes
+    }
+
+    #[test]
+    fn load_seal_keys_v3_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.key");
+        let b = dir.path().join("b.key");
+        write(&a, &seal_key_bytes(&[3; 32]), 0o600);
+        write(&b, &seal_key_bytes(&[4; 32]), 0o600);
+        assert_eq!(SEAL_KEY_MAGIC, b"BKPS3");
+        let keys = load_seal_keys(&[
+            SealKeyFile {
+                id: 7,
+                file: a.clone(),
+            },
+            SealKeyFile { id: 8, file: b },
+        ])
+        .unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].0, 7);
+        assert_eq!(keys[0].1.public(), SealKey::from_secret(&[3; 32]).public());
+        assert_eq!(keys[1].0, 8);
+        assert_eq!(keys[1].1.public(), SealKey::from_secret(&[4; 32]).public());
+        assert_eq!(
+            load_seal_key(&a).unwrap().public(),
+            SealKey::from_secret(&[3; 32]).public()
+        );
+
+        let mut wrong_magic = seal_key_bytes(&[3; 32]);
+        wrong_magic[4] = b'2';
+        let mut trailing = seal_key_bytes(&[3; 32]);
+        trailing.push(0);
+        let short = seal_key_bytes(&[3; 32])[..36].to_vec();
+        for (name, bytes) in [
+            ("magic", wrong_magic),
+            ("trailing", trailing),
+            ("short", short),
+        ] {
+            let path = dir.path().join(name);
+            write(&path, &bytes, 0o600);
+            assert!(
+                matches!(
+                    load_seal_keys(&[SealKeyFile { id: 1, file: path }]),
+                    Err(Error::Key(_))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_seal_keys_rejects_raw_32_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("v2.key");
+        write(&raw, &[9u8; 32], 0o600);
+        match load_seal_keys(&[SealKeyFile {
+            id: 1,
+            file: raw.clone(),
+        }]) {
+            Err(Error::Key(m)) => assert_eq!(m, "seal key v2 refused: generate a new v3 key"),
+            other => panic!("{:?}", other.map(|k| k.len())),
+        }
+        assert!(matches!(load_seal_key(&raw), Err(Error::Key(_))));
     }
 }

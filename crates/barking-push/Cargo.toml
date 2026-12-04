@@ -31,7 +31,6 @@ serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
-x25519-dalek.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros", "rt-multi-thread", "signal", "net"] }
 

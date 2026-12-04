@@ -398,7 +398,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -468,7 +467,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "x25519-dalek",
  "zeroize",
 ]
 

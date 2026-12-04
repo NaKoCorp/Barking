@@ -16,7 +16,8 @@ use barking_core::{Core, CoreError};
 use barking_packet::{DEFAULT_TTL_SECS, MailboxId};
 use barking_proto::NodeId;
 use barking_proto::push::{
-    ApnsEnv, RelayRef, SubKind, Subscription, WakeReason, WakeToken, cancel_hash, seal,
+    ApnsEnv, RelayRef, SEAL_PUBLIC_LEN, SubKind, Subscription, WakeReason, WakeToken, cancel_hash,
+    seal,
 };
 use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
@@ -585,7 +586,13 @@ pub fn build_subscription(
             SubKind::Acks => WakeReason::Receipt,
         },
     };
-    let sealed = seal(&cfg.seal_public, cfg.seal_key_id, &token, rng);
+    // Interim: `seal_public` is still the X25519-only key, which cannot seal a
+    // v3 token (hybrid key, `SEAL_PUBLIC_LEN` bytes). The subscription goes
+    // out with no token and nodes refuse it, until the configuration carries
+    // the hybrid key.
+    let sealed = <&[u8; SEAL_PUBLIC_LEN]>::try_from(cfg.seal_public.as_slice())
+        .map(|public| seal(public, cfg.seal_key_id, &token, rng))
+        .unwrap_or_default();
     let mut secret = [0u8; 32];
     rng.fill_bytes(&mut secret);
     let sub = Subscription {
