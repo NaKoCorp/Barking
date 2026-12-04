@@ -18,6 +18,12 @@ esac
   echo "usage: scripts/check.sh [--full]" >&2
   exit 2
 }
+# Documentation tree (docs/en and docs/fr against docs/toc.yml); skipped while
+# the pages are not written. Its own host test always runs.
+if [ -d docs/en ]; then
+  scripts/check-docs.sh
+fi
+scripts/tests/check-docs.sh
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 # cargo-nextest runs the test binaries in parallel (cargo test runs them one

@@ -22,7 +22,7 @@ pull request (Conventional Commits title) ──squash──▶ main
 
 - The right to merge into `main`.
 - `gh` 2.68.0 or newer, logged in (`gh auth login`), to follow the workflows and to run the final check.
-- For the final check with a rebuild: Docker, and for the macOS target an Apple Silicon Mac with `rustup` and exactly the Xcode and SDK given in `.xcode-version` (otherwise that target is skipped, see [VERIFYING.md](VERIFYING.md)).
+- For the final check with a rebuild: Docker, and for the macOS target an Apple Silicon Mac with `rustup` and exactly the Xcode and SDK given in `.xcode-version` (otherwise that target is skipped, see [the verification guide](en/security/verify.md)).
 
 There is no signing key and no secret to keep on a maintainer machine.
 
@@ -44,7 +44,7 @@ The workflows rely on these settings. The first six must be in place before the 
 
         gh api -X PUT repos/NaKoCorp/Barking/immutable-releases
 
-The independent rebuilds are collected in the `barking-rebuilds` repository (entry format in [VERIFYING.md](VERIFYING.md)), which is yet to be created.
+The independent rebuilds are collected in the `barking-rebuilds` repository (entry format in [the verification guide](en/security/verify.md)), which is yet to be created.
 
 ## How a release happens
 
@@ -88,7 +88,7 @@ Image tags: `X.Y.Z`, `X.Y` and `latest`. A pre-release (`X.Y.Z-rc.N`) only gets 
 
 ### 5. Final check
 
-As any user would (it is the same command as in [VERIFYING.md](VERIFYING.md)), from an up-to-date clone that contains the tag:
+As any user would (it is the same command as in [the verification guide](en/security/verify.md)), from an up-to-date clone that contains the tag:
 
     git fetch --tags
     scripts/verify-release.sh <version> --rebuild
