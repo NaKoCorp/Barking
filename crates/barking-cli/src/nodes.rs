@@ -1,31 +1,15 @@
 //! `barking node`: the nodes added by hand live in the network view
 //! (`barking_net::View`), kept in the core's encrypted database. This module
-//! is a thin layer around `View::add_manual` and `View::remove_manual`, and
-//! migrates the old plaintext files:
-//!
-//! - `nodes.toml` (the node list of the first network client): its nodes
-//!   enter the view as added by hand, then the file is erased;
-//! - `sync_state.toml` and `fetch_cursors.toml` (fetch positions and
-//!   deposits of an even older client): moved to the old sync state key,
-//!   which `NetState::load` migrates in turn, then erased.
+//! is a thin layer around `View::add_manual` and `View::remove_manual`.
 
-use std::fs;
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
 
 use barking_core::Core;
-use barking_net::state::{LEGACY_STATE_KEY, LegacyState, STATE_KEY};
 use barking_net::{DialError, Dialer, NetState, QuicDialer};
 use barking_proto::{ErrorReason, NodeId, RecordPolicy};
-use serde::Deserialize;
 
 use super::{CliError, CliResult, NodeCommand, fail, now, open_core};
-
-/// The old plaintext node list.
-const NODES_FILE: &str = "nodes.toml";
-/// Older plaintext sync state files.
-const LEGACY_FILES: [&str; 2] = ["sync_state.toml", "fetch_cursors.toml"];
 
 /// Accept non-routable node addresses (test builds only: the test nodes
 /// listen on 127.0.0.1). A release build never reads the variable.
@@ -50,88 +34,12 @@ fn parse_id(raw: &str) -> CliResult<NodeId> {
     Ok(id)
 }
 
-#[derive(Deserialize)]
-struct OldNode {
-    addr: SocketAddr,
-    id: String,
-}
-
-#[derive(Deserialize)]
-struct OldNodesFile {
-    #[serde(default, rename = "node")]
-    nodes: Vec<OldNode>,
-}
-
-/// Opens the core and migrates the old plaintext files into it.
+/// Opens the core.
 pub fn open(home: &Path) -> CliResult<Core> {
     if !home.is_dir() {
         return fail("No identity in this directory: run `barking init`");
     }
-    let mut core = open_core(home)?;
-    migrate_sync_files(home, &mut core)?;
-    migrate_nodes_file(home, &mut core)?;
-    Ok(core)
-}
-
-/// Moves an old plaintext sync state to the old state key, unless the
-/// database already has a state, then erases the files.
-fn migrate_sync_files(home: &Path, core: &mut Core) -> CliResult<()> {
-    let mut has_state = core.transport_state(STATE_KEY)?.is_some()
-        || core.transport_state(LEGACY_STATE_KEY)?.is_some();
-    for name in LEGACY_FILES {
-        let path = home.join(name);
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        if !has_state && toml::from_str::<LegacyState>(&text).is_ok() {
-            core.set_transport_state(LEGACY_STATE_KEY, text.as_bytes())?;
-            has_state = true;
-        }
-        wipe(&path);
-    }
-    Ok(())
-}
-
-/// Adds the nodes of `nodes.toml` to the view as added by hand, saves, then
-/// erases the file. A file that cannot be read is left in place. A leftover
-/// temporary file of the old writer (`nodes.toml.tmp`) is erased too.
-fn migrate_nodes_file(home: &Path, core: &mut Core) -> CliResult<()> {
-    wipe(&home.join(format!("{NODES_FILE}.tmp")));
-    let path = home.join(NODES_FILE);
-    let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return fail(format!("{NODES_FILE} cannot be read: fix it or delete it")),
-    };
-    let unreadable = || CliError(format!("{NODES_FILE} is unreadable: fix it or delete it"));
-    let file: OldNodesFile = toml::from_str(&text).map_err(|_| unreadable())?;
-    let nodes = file
-        .nodes
-        .into_iter()
-        .map(|n| Ok((parse_id(&n.id).map_err(|_| unreadable())?, n.addr)))
-        .collect::<CliResult<Vec<_>>>()?;
-    let t = now();
-    let mut state = load_state(core, t)?;
-    for (id, addr) in nodes {
-        state.view.add_manual(id, addr, t);
-    }
-    save_state(core, &state)?;
-    wipe(&path);
-    Ok(())
-}
-
-/// Overwrites a file with zeros then erases it. Best effort: errors are
-/// ignored, and on copy-on-write or journaling file systems the old blocks
-/// may survive the overwrite.
-fn wipe(path: &Path) {
-    if let Ok(meta) = fs::metadata(path)
-        && let Ok(mut f) = fs::OpenOptions::new().write(true).open(path)
-    {
-        let len = usize::try_from(meta.len()).unwrap_or(0);
-        let _ = f.write_all(&vec![0u8; len]);
-        let _ = f.sync_all();
-    }
-    let _ = fs::remove_file(path);
+    open_core(home)
 }
 
 fn load_state(core: &mut Core, now: u64) -> CliResult<NetState> {

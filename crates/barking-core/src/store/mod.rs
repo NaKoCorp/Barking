@@ -207,18 +207,9 @@ impl Drop for SessionRow {
 pub struct MessageId(pub [u8; 16]);
 
 impl MessageId {
-    /// Identifier derived from a packet identifier: messages migrated from v1.
-    #[must_use]
-    pub fn legacy_from_packet(packet_id: PacketId) -> MessageId {
-        let full = blake3::derive_key(schema::LEGACY_MESSAGE_ID_CONTEXT, &packet_id.0);
-        let mut id = [0u8; 16];
-        id.copy_from_slice(&full[..16]);
-        MessageId(id)
-    }
-
     /// Stored identifier of a message received from `sender` with envelope
     /// identifier `envelope_id` (chosen by the sender): see
-    /// `schema::SCHEMA_V2_TABLES`. Two packets of the same message (resend) have
+    /// `schema::SCHEMA`. Two packets of the same message (resend) have
     /// the same stored identifier; two senders, never.
     #[must_use]
     pub fn incoming(sender: &Fingerprint, envelope_id: &[u8; 16]) -> MessageId {
@@ -810,7 +801,8 @@ impl Store {
     }
 
     /// The end of `open`, once the key is set: checks it, turns
-    /// `secure_delete` on and brings the schema up to date.
+    /// `secure_delete` on and creates the schema in a new database (an
+    /// older one is refused, `IncompatibleStore`).
     fn keyed(conn: Connection) -> Result<Store> {
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
             r.get::<_, i64>(0)
@@ -855,7 +847,8 @@ impl Store {
     /// Opens the existing database for reading only, beside another
     /// opening that may be writing it (a sync of the same process): a
     /// read-only connection, no schema step. The schema must already be
-    /// current (the other opening applied it): `Store` otherwise.
+    /// current (the other opening created it): `IncompatibleStore` for a
+    /// database of an earlier version, `Store` otherwise.
     pub fn open_read(path: &Path, key: &[u8; 32]) -> Result<Store> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -874,15 +867,26 @@ impl Store {
             conn,
             noted: RefCell::new(Vec::new()),
         };
-        if store.get_meta::<u32>("schema_version")? != Some(schema::SCHEMA_VERSION) {
-            return Err(CoreError::Store("database schema not current".into()));
+        match store.get_meta::<u32>("schema_version")? {
+            Some(schema::SCHEMA_VERSION) => Ok(store),
+            Some(v) if v < schema::SCHEMA_VERSION => Err(CoreError::IncompatibleStore),
+            _ => Err(CoreError::Store("database schema not current".into())),
         }
-        Ok(store)
     }
 
+    /// A new (empty) database gets the whole schema. Any other must be at
+    /// `SCHEMA_VERSION`: nothing is migrated (blank slate, spec PQ
+    /// "Contraintes"), so one of an earlier version, or holding tables
+    /// without a version, is refused with `IncompatibleStore`, and one newer
+    /// than the code with `Store`. Nothing is written to a refused database.
     fn apply_schema(&self) -> Result<()> {
-        // Version already written: a database newer than the code is rejected
-        // before any write.
+        let objects: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .map_err(map_err)?;
+        if objects == 0 {
+            return schema::create(&self.conn).map_err(map_err);
+        }
         let has_meta: bool = self
             .conn
             .query_row(
@@ -892,181 +896,17 @@ impl Store {
             )
             .map_err(map_err)?;
         let stored = if has_meta {
-            self.get_meta::<u32>("schema_version")?
+            self.get_meta::<u32>("schema_version").ok().flatten()
         } else {
             None
         };
-        if stored.is_some_and(|v| v > schema::SCHEMA_VERSION) {
-            return Err(CoreError::Store(
+        match stored {
+            Some(schema::SCHEMA_VERSION) => Ok(()),
+            Some(v) if v > schema::SCHEMA_VERSION => Err(CoreError::Store(
                 "database newer than this version of Barking".into(),
-            ));
+            )),
+            _ => Err(CoreError::IncompatibleStore),
         }
-        // A new database (or v1 without version) goes through the v1 schema, then
-        // the migration: a single path for all databases to migrate.
-        if stored.is_none_or(|v| v < 2) {
-            self.conn
-                .execute_batch(schema::SCHEMA_V1_LEGACY)
-                .map_err(map_err)?;
-        }
-        // `class` column of the log, added to the v1 schema after the fact: a
-        // database created before it receives it here (idempotent); its existing entries
-        // are classed as regular.
-        let has_class: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('transparency') \
-                 WHERE name = 'class'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_class {
-            self.conn
-                .execute_batch(schema::TRANSPARENCY_ADD_CLASS)
-                .map_err(map_err)?;
-        }
-        schema::ensure_log_columns(&self.conn).map_err(map_err)?;
-        if stored.is_none_or(|v| v < 2) {
-            schema::migrate_v1_to_v2(&self.conn).map_err(map_err)?;
-        }
-        let has_verified_at: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('contacts') WHERE name = 'verified_at'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_verified_at {
-            self.conn
-                .execute_batch(schema::CONTACTS_ADD_VERIFIED_AT)
-                .map_err(map_err)?;
-        }
-        self.conn
-            .execute_batch(schema::SCHEMA_V2_INBOUND)
-            .map_err(map_err)?;
-        let has_own: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('deliveries') WHERE name = 'own'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_own {
-            self.conn
-                .execute_batch(schema::DELIVERIES_ADD_OWN)
-                .map_err(map_err)?;
-        }
-        let has_writer: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('contact_clock') \
-                 WHERE name = 'writer'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_writer {
-            self.conn
-                .execute_batch(schema::CONTACT_CLOCK_ADD_WRITER)
-                .map_err(map_err)?;
-        }
-        self.conn
-            .execute_batch(schema::TRANSPARENCY_INDEXES)
-            .map_err(map_err)?;
-        self.conn
-            .execute_batch(schema::ROUTE_STEPS)
-            .map_err(map_err)?;
-        self.conn
-            .execute_batch(schema::CONTACT_BLOCKS)
-            .map_err(map_err)?;
-        self.conn.execute_batch(schema::DRAFTS).map_err(map_err)?;
-        // Last: the backfill reads `deliveries.own` and `route_steps`.
-        if stored.is_none_or(|v| v < 3) {
-            schema::migrate_v2_to_v3(&self.conn).map_err(map_err)?;
-        }
-        // `outbox.deposit_tried_at`, added to v3 before its release: a
-        // development database already at v3 receives it here (idempotent).
-        let has_tried: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('outbox') \
-                 WHERE name = 'deposit_tried_at'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_tried {
-            self.conn
-                .execute_batch(schema::OUTBOX_ADD_DEPOSIT_TRIED_AT)
-                .map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 4) {
-            schema::migrate_v3_to_v4(&self.conn).map_err(map_err)?;
-        }
-        // `inbound.contact_fp`, added to v4 before its release (idempotent).
-        let has_inbound_contact: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('inbound') \
-                 WHERE name = 'contact_fp'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_inbound_contact {
-            self.conn
-                .execute_batch(schema::INBOUND_ADD_CONTACT_FP)
-                .map_err(map_err)?;
-        }
-        // `reaction_sends.superseded`, added to v4 before its release
-        // (idempotent).
-        let has_superseded: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('reaction_sends') \
-                 WHERE name = 'superseded'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_superseded {
-            self.conn
-                .execute_batch(schema::REACTION_SENDS_ADD_SUPERSEDED)
-                .map_err(map_err)?;
-        }
-        // `reaction_sends_target`, added to v4 before its release
-        // (idempotent).
-        self.conn
-            .execute_batch(schema::REACTION_SENDS_TARGET_INDEX)
-            .map_err(map_err)?;
-        if stored.is_none_or(|v| v < 5) {
-            schema::migrate_v4_to_v5(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 6) {
-            schema::migrate_v5_to_v6(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 7) {
-            schema::migrate_v6_to_v7(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 8) {
-            schema::migrate_v7_to_v8(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 9) {
-            schema::migrate_v8_to_v9(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 10) {
-            schema::migrate_v9_to_v10(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 11) {
-            schema::migrate_v10_to_v11(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 12) {
-            schema::migrate_v11_to_v12(&self.conn).map_err(map_err)?;
-        }
-        schema::ensure_request_columns(&self.conn).map_err(map_err)?;
-        Ok(())
     }
 
     /// Runs `f` in a single transaction; `Err` => full rollback.

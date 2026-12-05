@@ -534,7 +534,7 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func setInviteNotifications(on: Bool) throws { throw Never() }
     func deviceChanges(since: UInt64) throws -> [DeviceChange] { throw Never() }
     func protectRoot(key: Data) throws -> RootState { throw Never() }
-    func unlockRoot(key: Data, newKey: Data?) throws -> UnlockOutcome { throw Never() }
+    func unlockRoot(key: Data) throws { throw Never() }
     func lockRoot() {}
     func rootState() throws -> RootState { RootState.none }
     func rootProtected() throws -> Bool { false }

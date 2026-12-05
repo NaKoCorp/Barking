@@ -34,18 +34,11 @@ pub const PUSH_STATE_KEY: &str = "push";
 /// How long a node that did not wake is left out of the plan.
 pub const NO_WAKE_SECS: u64 = 86_400;
 
-/// Version of the encoding. Format 1 (no kind: every subscription was a
-/// `Messages` one) still reads, as `Messages`; format 2 (a collapse label per
-/// mailbox, no label key) still reads, the labels dropped and a fresh label
-/// key made. They are written back as the current format on the next save.
-/// Any other value reads as an unreadable state. Frozen: any change to
-/// `Stored` must bump `FORMAT` and migrate the older formats
-/// (`push_state_golden_bytes` holds the bytes of format 3,
-/// `push_state_format_2_reads_without_labels` those of format 2,
-/// `push_state_format_1_reads_as_messages` those of format 1).
+/// Version of the encoding. Only this format reads: any other value (the
+/// formats 1 and 2 of earlier versions included) reads as no state. Frozen:
+/// any change to `Stored` must bump `FORMAT` (`push_state_golden_bytes`
+/// holds its bytes).
 const FORMAT: u8 = 3;
-const FORMAT_2: u8 = 2;
-const FORMAT_1: u8 = 1;
 /// Domain of the APNs collapse label (see `PushState::collapse_for`).
 const COLLAPSE_DOMAIN: &[u8] = b"barking/v1/apns-collapse";
 
@@ -115,15 +108,15 @@ mod seal_public_bytes {
 /// Key of the configuration in the core's database.
 pub const PUSH_CONFIG_KEY: &str = "push-config";
 /// Version of the stored configuration. Frozen: any change to `PushConfig`
-/// must bump it and migrate (`push_config_golden_bytes` holds its bytes).
-/// Format 1 held the X25519-only sealing key, which cannot seal a v3 token:
-/// it reads as push off (`push_config_format_1_reads_as_off`), and the app
-/// sets the configuration again at its next launch.
+/// must bump it (`push_config_golden_bytes` holds its bytes). Only this
+/// format reads: any other reads as push off
+/// (`push_config_unknown_format_is_absent`), and the app sets the
+/// configuration again at its next launch.
 const CONFIG_FORMAT: u8 = 2;
 
 impl PushConfig {
     /// Reads the configuration the app set (`None`: push off). An unreadable
-    /// one, of an older format, or whose sealing key fails `relay_public_ok`
+    /// one, of another format, or whose sealing key fails `relay_public_ok`
     /// reads as push off: the next sync cancels what it held, the app sets it
     /// again at its next launch.
     pub fn load(core: &Core) -> Result<Option<PushConfig>, CoreError> {
@@ -195,36 +188,16 @@ impl Default for PushPrefs {
     }
 }
 
-/// Format 1 of the preferences: no `invites` (read as on).
-#[derive(Deserialize)]
-struct PushPrefsV1 {
-    instant: bool,
-    preview: Preview,
-    last_wake: Option<u64>,
-}
-
-impl From<PushPrefsV1> for PushPrefs {
-    fn from(p: PushPrefsV1) -> Self {
-        PushPrefs {
-            instant: p.instant,
-            preview: p.preview,
-            last_wake: p.last_wake,
-            invites: true,
-        }
-    }
-}
-
 /// Key of the preferences in the core's database.
 pub const PUSH_PREFS_KEY: &str = "push-prefs";
 /// Version of the stored preferences. Frozen: any change to `PushPrefs` must
-/// bump it and migrate (`push_prefs_golden_bytes` holds its bytes). Format 1
-/// (no `invites`) still reads, with `invites` on; it is written back as the
-/// current format on the next store.
+/// bump it (`push_prefs_golden_bytes` holds its bytes). Only this format
+/// reads: any other reads as the defaults.
 const PREFS_FORMAT: u8 = 2;
-const PREFS_FORMAT_1: u8 = 1;
 
 impl PushPrefs {
-    /// Reads the preferences; absent or unreadable ones read as the defaults.
+    /// Reads the preferences; absent, unreadable or of another format, they
+    /// read as the defaults.
     pub fn load(core: &Core) -> Result<PushPrefs, CoreError> {
         let bytes = core.transport_state(PUSH_PREFS_KEY)?.unwrap_or_default();
         if bytes.is_empty() {
@@ -232,9 +205,6 @@ impl PushPrefs {
         }
         let prefs = match bytes.split_first() {
             Some((&PREFS_FORMAT, rest)) => postcard::from_bytes(rest).ok(),
-            Some((&PREFS_FORMAT_1, rest)) => postcard::from_bytes::<PushPrefsV1>(rest)
-                .ok()
-                .map(PushPrefs::from),
             _ => None,
         };
         Ok(prefs.unwrap_or_else(|| {
@@ -302,28 +272,6 @@ struct Stored {
     no_wake: Vec<(NodeId, u64)>,
 }
 
-/// Format 2: mailbox, kind, day, collapse label, nodes.
-type StoredBox2 = (MailboxId, SubKind, u32, [u8; 16], Vec<(NodeId, [u8; 32])>);
-
-#[derive(Deserialize)]
-struct Stored2 {
-    format: u8,
-    config_hash: Option<[u8; 32]>,
-    subs: Vec<StoredBox2>,
-    no_wake: Vec<(NodeId, u64)>,
-}
-
-/// Format 1: mailbox, day, collapse label, nodes (all `Messages`).
-type StoredBox1 = (MailboxId, u32, [u8; 16], Vec<(NodeId, [u8; 32])>);
-
-#[derive(Deserialize)]
-struct Stored1 {
-    format: u8,
-    config_hash: Option<[u8; 32]>,
-    subs: Vec<StoredBox1>,
-    no_wake: Vec<(NodeId, u64)>,
-}
-
 /// What a run has to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PushPlan {
@@ -380,57 +328,23 @@ impl PushState {
         postcard::to_allocvec(&stored).expect("a push state always encodes")
     }
 
-    /// Rebuilds a state from `encode` output; `None` if unreadable.
-    /// Format 1 reads with every entry as `Messages`; formats 1 and 2 read
-    /// with a fresh label key.
+    /// Rebuilds a state from `encode` output; `None` if unreadable or of
+    /// another format.
     pub fn decode(bytes: &[u8]) -> Option<PushState> {
         // `format` comes first, and postcard writes a `u8` as one byte.
-        let (config_hash, label_key, subs, no_wake): (_, _, Vec<StoredBox>, _) =
-            match *bytes.first()? {
-                FORMAT => {
-                    let s: Stored = postcard::from_bytes(bytes).ok()?;
-                    (s.config_hash, s.label_key, s.subs, s.no_wake)
-                }
-                FORMAT_2 => {
-                    let s: Stored2 = postcard::from_bytes(bytes).ok()?;
-                    debug_assert_eq!(s.format, FORMAT_2);
-                    let subs = s
-                        .subs
-                        .into_iter()
-                        .map(|(m, kind, day, _, nodes)| (m, kind, day, nodes))
-                        .collect();
-                    (
-                        s.config_hash,
-                        PushState::default().label_key,
-                        subs,
-                        s.no_wake,
-                    )
-                }
-                FORMAT_1 => {
-                    let s: Stored1 = postcard::from_bytes(bytes).ok()?;
-                    debug_assert_eq!(s.format, FORMAT_1);
-                    let subs = s
-                        .subs
-                        .into_iter()
-                        .map(|(m, day, _, nodes)| (m, SubKind::Messages, day, nodes))
-                        .collect();
-                    (
-                        s.config_hash,
-                        PushState::default().label_key,
-                        subs,
-                        s.no_wake,
-                    )
-                }
-                _ => return None,
-            };
+        if *bytes.first()? != FORMAT {
+            return None;
+        }
+        let s: Stored = postcard::from_bytes(bytes).ok()?;
         Some(PushState {
-            config_hash,
-            label_key,
-            subs: subs
+            config_hash: s.config_hash,
+            label_key: s.label_key,
+            subs: s
+                .subs
                 .into_iter()
                 .map(|(m, kind, day, nodes)| ((m, kind), BoxSubs { day, nodes }))
                 .collect(),
-            no_wake: no_wake.into_iter().collect(),
+            no_wake: s.no_wake.into_iter().collect(),
         })
     }
 

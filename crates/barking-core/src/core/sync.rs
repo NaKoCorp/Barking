@@ -188,17 +188,13 @@ pub(super) fn seal_rowless(
     Ok(out)
 }
 
-/// My stored card. The `own_card` entry of a home created by an earlier
-/// build holds the plain postcard of the old card: read the current form
-/// first, then `ContactCard::decode`; an unreadable entry counts as none
-/// (the callers must never fail because of it).
+/// My stored card. An unreadable entry counts as none (the callers must
+/// never fail because of it).
 pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
     let Some(raw) = q.get_meta_raw(META_OWN_CARD)? else {
         return Ok(None);
     };
-    Ok(postcard::from_bytes::<ContactCard>(&raw)
-        .ok()
-        .or_else(|| ContactCard::decode(&raw).ok()))
+    Ok(postcard::from_bytes::<ContactCard>(&raw).ok())
 }
 
 /// Queues my current card (`CardUpdate`) for only the `devices`

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
-use barking_core::core::{InviteOutcome, MediaUse, UnlockOutcome as CoreOutcome};
+use barking_core::core::{InviteOutcome, MediaUse};
 use barking_core::identity::Fingerprint;
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
@@ -187,33 +187,6 @@ pub enum RootState {
     Locked,
     /// Sealed, unlocked until `lock_root`.
     Unlocked,
-}
-
-/// What `Device::unlock_root` came to (spec PQ §4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum UnlockOutcome {
-    /// The root is open, or there is nothing to open here (`root_state`
-    /// says which).
-    Unlocked,
-    /// The key is this device's old (v1) protection key: nothing was
-    /// opened or written. The app creates a new key and calls again with
-    /// it as `new_key`.
-    NeedsNewKey,
-    /// The root moved to the new key (or, without `new_key`, the seed
-    /// sealed v1 beside it was sealed again to it): the app deletes the old
-    /// key. The root is open.
-    Migrated,
-}
-
-impl From<barking_core::core::UnlockOutcome> for UnlockOutcome {
-    fn from(o: barking_core::core::UnlockOutcome) -> Self {
-        use barking_core::core::UnlockOutcome as O;
-        match o {
-            O::Unlocked => UnlockOutcome::Unlocked,
-            O::NeedsNewKey => UnlockOutcome::NeedsNewKey,
-            O::Migrated => UnlockOutcome::Migrated,
-        }
-    }
 }
 
 impl From<barking_core::core::RootState> for RootState {
@@ -443,16 +416,15 @@ impl Device {
 impl Device {
     /// Unlocks the root of `core` with the protection key kept in memory,
     /// if any. A key that no longer opens it (the seed went to another
-    /// device, or was sealed again) is forgotten, as is an old (v1) key:
-    /// the app migrates it (`unlock_root` with a new key).
+    /// device, or was sealed again) is forgotten.
     fn unlock_with_key(&self, core: &mut Core) -> Result<(), BarkingError> {
         let mut slot = self.root_key.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(k) = slot.as_ref() else {
             return Ok(());
         };
-        match core.unlock_root(k, None, now(), &mut rand::rng()) {
-            Ok(CoreOutcome::Unlocked) | Err(CoreError::NotAdmin) => Ok(()),
-            Ok(CoreOutcome::NeedsNewKey | CoreOutcome::Migrated) | Err(CoreError::Crypto) => {
+        match core.unlock_root(k, now(), &mut rand::rng()) {
+            Ok(()) | Err(CoreError::NotAdmin) => Ok(()),
+            Err(CoreError::Crypto) => {
                 *slot = None;
                 Ok(())
             }
@@ -484,37 +456,17 @@ impl Device {
     /// Unlocks the root with the protection key read after Face ID (or the
     /// passcode): kept in memory until `lock_root`, so that the operations
     /// that need the root (backup, rescue mailbox, linking) run. `Internal`
-    /// if `key` does not open the seed.
-    ///
-    /// Migration (spec PQ §4): `NeedsNewKey` when `key` is the old (v1)
-    /// key, nothing written; the app then creates a new key behind Face ID
-    /// and calls again with it as `new_key` (never `key` itself): the seed
-    /// moves to it in one transaction, `Migrated`, and the app deletes the
-    /// old key. The key kept in memory is the one that opens the seed now.
-    pub fn unlock_root(
-        &self,
-        key: Vec<u8>,
-        new_key: Option<Vec<u8>>,
-    ) -> Result<UnlockOutcome, BarkingError> {
+    /// if `key` does not open the seed. Nothing to open (no root here, or
+    /// held unprotected) is not an error.
+    pub fn unlock_root(&self, key: Vec<u8>) -> Result<(), BarkingError> {
         guard(move || {
             let k = protection_key(key)?;
-            let k2 = new_key.map(protection_key).transpose()?;
-            let outcome = self.with_core(|core| {
-                match core.unlock_root(&k, k2.as_deref(), now(), &mut rand::rng()) {
-                    Ok(outcome) => Ok(outcome),
-                    Err(CoreError::NotAdmin) => Ok(CoreOutcome::Unlocked),
-                    Err(e) => Err(e.into()),
-                }
+            self.with_core(|core| match core.unlock_root(&k, now(), &mut rand::rng()) {
+                Ok(()) | Err(CoreError::NotAdmin) => Ok(()),
+                Err(e) => Err(e.into()),
             })?;
-            let kept = match outcome {
-                CoreOutcome::Unlocked => Some(k),
-                CoreOutcome::NeedsNewKey => None,
-                // Without a new key, `key` (v1) sealed the seed again to
-                // the v2 key: it opens nothing any more.
-                CoreOutcome::Migrated => k2,
-            };
-            *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = kept;
-            Ok(outcome.into())
+            *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(k);
+            Ok(())
         })
     }
 

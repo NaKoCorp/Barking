@@ -400,7 +400,7 @@ const FORMAT_2_HEX: &str = "0201abababababababababababababababababababababababab
 
 const FORMAT_3_HEX: &str = "0301abababababababababababababababababababababababababababababababab5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a020101010101010101010101010101010100a09c010203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c01010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
 
-/// What an older format reads as: the state without a label key of its own.
+/// `s` with the label key of `back` (a fresh state draws its own).
 fn with_key(mut s: PushState, back: &PushState) -> PushState {
     s.label_key = back.label_key;
     s
@@ -424,58 +424,20 @@ fn push_state_golden_bytes() {
     assert_eq!(back, golden_state_2());
 }
 
+/// Blank slate: only the current format reads. The bytes formats 1 and
+/// 2 wrote (a collapse label per mailbox, no label key) read as no state:
+/// the next sync starts from an empty one.
 #[test]
-fn push_state_format_2_reads_without_labels() {
-    let bytes = data_encoding::HEXLOWER
-        .decode(FORMAT_2_HEX.as_bytes())
-        .unwrap();
-    let back = PushState::decode(&bytes).expect("format 2 still reads");
-    // Subscriptions of both kinds kept; the per-mailbox labels are gone and
-    // the device has a label key of its own.
-    assert_eq!(back, with_key(golden_state_2(), &back));
-    assert_ne!(back.label_key, [0u8; 32]);
-    let (_dir, mut core) = subject(NOW);
-    core.set_transport_state(PUSH_STATE_KEY, &bytes).unwrap();
-    let loaded = PushState::load(&core).unwrap();
-    loaded.save(&mut core).unwrap();
-    let saved = core.transport_state(PUSH_STATE_KEY).unwrap().unwrap();
-    assert_eq!(saved[0], FORMAT);
-    assert_eq!(PushState::decode(&saved), Some(loaded));
-}
-
-#[test]
-fn push_state_format_1_reads_as_messages() {
-    let bytes = data_encoding::HEXLOWER
-        .decode(FORMAT_1_HEX.as_bytes())
-        .unwrap();
-    // Every subscription of format 1 was a `Messages` one: none is lost.
-    let back = PushState::decode(&bytes).expect("format 1 still reads");
-    assert_eq!(back, with_key(golden_state(), &back));
-    assert_eq!(back.subs.len(), 1);
-    assert!(back.subs.keys().all(|(_, kind)| *kind == M));
-    // Read through the core's database too, and written back as the
-    // current format.
-    let (_dir, mut core) = subject(NOW);
-    core.set_transport_state(PUSH_STATE_KEY, &bytes).unwrap();
-    let loaded = PushState::load(&core).unwrap();
-    assert_eq!(loaded, with_key(golden_state(), &loaded));
-    loaded.save(&mut core).unwrap();
-    let saved = core.transport_state(PUSH_STATE_KEY).unwrap().unwrap();
-    assert_eq!(saved[0], FORMAT);
-    assert_eq!(PushState::decode(&saved), Some(loaded.clone()));
-    // The plan keeps the old subscriptions where they are.
-    let c = cfg(1);
-    let mut st = loaded;
-    st.config_hash = Some(PushState::config_hash_of(&c));
-    let wanted = [(MailboxId([1; 16]), 20_000, M)];
-    let plan = plan_push(
-        &st,
-        Some(&c),
-        &wanted,
-        |_| vec![NodeId([3; 32]), NodeId([5; 32])],
-        20_000 * 86_400,
-    );
-    assert_eq!(plan, PushPlan::default());
+fn push_state_old_formats_are_absent() {
+    for old in [FORMAT_1_HEX, FORMAT_2_HEX] {
+        let bytes = data_encoding::HEXLOWER.decode(old.as_bytes()).unwrap();
+        assert_eq!(PushState::decode(&bytes), None);
+        let (_dir, mut core) = subject(NOW);
+        core.set_transport_state(PUSH_STATE_KEY, &bytes).unwrap();
+        let loaded = PushState::load(&core).unwrap();
+        assert!(loaded.subs.is_empty());
+        assert_eq!(loaded.config_hash, None);
+    }
 }
 
 #[test]
@@ -660,17 +622,28 @@ fn push_config_golden_bytes() {
     assert_eq!(PushConfig::load(&core).unwrap(), Some(c));
 }
 
-/// Format 1 held the X25519-only key, which cannot seal a v3 token: it
-/// reads as push off, and the app sets the configuration again at launch.
+/// Blank slate: only the current format reads. Format 1 (an X25519-only
+/// key) and a format byte this version does not know read as push off; the
+/// app sets the configuration again at launch.
 #[test]
-fn push_config_format_1_reads_as_off() {
+fn push_config_unknown_format_is_absent() {
     let (_dir, mut core) = subject(NOW);
-    let v1 = (0..PUSH_CONFIG_V1.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&PUSH_CONFIG_V1[i..i + 2], 16).unwrap())
-        .collect::<Vec<_>>();
+    let v1 = data_encoding::HEXLOWER
+        .decode(PUSH_CONFIG_V1.as_bytes())
+        .unwrap();
     core.set_transport_state(PUSH_CONFIG_KEY, &v1).unwrap();
     assert_eq!(PushConfig::load(&core).unwrap(), None);
+    let mut other = data_encoding::HEXLOWER
+        .decode(push_config_golden().as_bytes())
+        .unwrap();
+    for format in [0u8, 1, 3, 0xff] {
+        other[0] = format;
+        core.set_transport_state(PUSH_CONFIG_KEY, &other).unwrap();
+        assert_eq!(PushConfig::load(&core).unwrap(), None, "format {format}");
+    }
+    other[0] = 2;
+    core.set_transport_state(PUSH_CONFIG_KEY, &other).unwrap();
+    assert!(PushConfig::load(&core).unwrap().is_some());
 }
 
 /// A stored key clients cannot seal to (here, an ML-KEM part that does not
@@ -742,19 +715,14 @@ fn push_prefs_golden_bytes() {
     );
 }
 
-/// Format 1 had no `invites`: it reads with invitation notifications on.
+/// Blank slate: format 1 (no `invites`) reads as no preferences, the
+/// defaults.
 #[test]
-fn push_prefs_v1_reads_with_invites_on() {
+fn push_prefs_old_format_is_absent() {
     let (_dir, mut core) = subject(NOW);
     let v1 = [0x01, 0x00, 0x01, 0x01, 0xe0, 0x8a, 0xdb, 0xc8, 0x06];
     core.set_transport_state(PUSH_PREFS_KEY, &v1).unwrap();
-    assert_eq!(
-        PushPrefs::load(&core).unwrap(),
-        PushPrefs {
-            invites: true,
-            ..wake_prefs()
-        }
-    );
+    assert_eq!(PushPrefs::load(&core).unwrap(), PushPrefs::default());
 }
 
 #[test]

@@ -141,11 +141,8 @@ public actor CoreService {
         try await rawCall("root-protect") { try $0.protectRoot(key: key) }
     }
     /// Opens the root with `key`, kept in memory until `lockRoot`.
-    /// `needsNewKey` for the old (v1) key: called again with a new key as
-    /// `newKey`, the seed moves to it (`migrated`) and the key kept in
-    /// memory is the new one (spec PQ §4).
-    public func unlockRoot(_ key: Data, newKey: Data? = nil) async throws -> UnlockOutcome {
-        try await rawCall("root-unlock") { try $0.unlockRoot(key: key, newKey: newKey) }
+    public func unlockRoot(_ key: Data) async throws {
+        try await rawCall("root-unlock") { try $0.unlockRoot(key: key) }
     }
     /// Seals the root again from the 24 words to a new `key` (the old one is gone).
     public func resealRoot(phrase: String, key: Data) async throws -> RootState {

@@ -876,7 +876,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return try contacts().map { DeviceChange(contact: $0.fingerprint, at: at) }
     }
     func protectRoot(key: Data) throws -> RootState { try device.protectRoot(key: key) }
-    func unlockRoot(key: Data, newKey: Data?) throws -> UnlockOutcome { try device.unlockRoot(key: key, newKey: newKey) }
+    func unlockRoot(key: Data) throws { try device.unlockRoot(key: key) }
     func lockRoot() { device.lockRoot() }
     func rootState() throws -> RootState { try device.rootState() }
     func rootProtected() throws -> Bool { try device.rootProtected() }

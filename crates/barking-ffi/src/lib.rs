@@ -32,8 +32,7 @@ pub use delivery::{
     PendingPackets, PendingSync, ReactionDelivery, RelayHop,
 };
 pub use device::{
-    Contact, CreatedDevice, Device, DeviceConfig, Message, RootState, UnlockOutcome, create_device,
-    device_exists,
+    Contact, CreatedDevice, Device, DeviceConfig, Message, RootState, create_device, device_exists,
 };
 pub use error::{BarkingError, LinkReason, MediaErrorKind};
 pub use identity::{

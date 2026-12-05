@@ -2446,14 +2446,18 @@ fn card_nodes_survive_card_update_and_reload() {
     assert_eq!(*back, card);
 }
 
+/// An `own_card` entry this version cannot read (the bare encoding of a
+/// card, or garbage) counts as none, never as an error: no older form is
+/// read (blank slate).
 #[test]
-fn own_card_meta_in_old_form_is_still_read() {
+fn own_card_meta_unreadable_is_absent() {
     let (_d, a, _t, _b, _v1, _rng) = alice_tablet_bob();
     let card = a
         .store
         .get_meta::<ContactCard>(link::META_OWN_CARD)
         .unwrap()
         .unwrap();
+    assert_eq!(sync::own_card(&a.store).unwrap(), Some(card.clone()));
     let write = |bytes: &[u8]| {
         a.store
             .conn()
@@ -2463,17 +2467,10 @@ fn own_card_meta_in_old_form_is_still_read() {
             )
             .unwrap();
     };
-    // Plain postcard of the card, as written by the previous build.
-    write(&card.encode());
-    assert!(
-        a.store
-            .get_meta::<ContactCard>(link::META_OWN_CARD)
-            .is_err()
-    );
-    assert_eq!(sync::own_card(&a.store).unwrap(), Some(card.clone()));
-    // Unreadable: treated as absent, never an error.
-    write(&[0xff; 9]);
-    assert_eq!(sync::own_card(&a.store).unwrap(), None);
+    for bytes in [card.encode(), vec![0xff; 9]] {
+        write(&bytes);
+        assert_eq!(sync::own_card(&a.store).unwrap(), None);
+    }
 }
 
 // --- Push: own mailboxes.
@@ -17649,10 +17646,10 @@ fn protected_root_is_sealed_and_locked_after_reopen() {
     assert_eq!(own_cert(&a), Some(cert));
     // A wrong key is refused, mine unlocks.
     assert_eq!(
-        a.unlock_root(&[1; 32], None, NOW, &mut rng),
+        a.unlock_root(&[1; 32], NOW, &mut rng),
         Err(CoreError::Crypto)
     );
-    a.unlock_root(&PROTECT, None, NOW, &mut rng).unwrap();
+    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
     assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
     assert!(!a.watched_rescue_mailboxes(NOW).is_empty());
     assert!(a.backup_due(NOW).unwrap().is_some());
@@ -17699,7 +17696,7 @@ fn transferred_root_is_sealed_on_a_protected_device() {
     assert!(t.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().is_none());
     assert_eq!(t.root_state().unwrap(), RootState::Locked);
     assert!(t.holds_root());
-    t.unlock_root(&[9; 32], None, NOW, &mut rng).unwrap();
+    t.unlock_root(&[9; 32], NOW, &mut rng).unwrap();
     assert_eq!(t.root_state().unwrap(), RootState::Unlocked);
     assert_eq!(a.root_state().unwrap(), RootState::None);
 }
@@ -17717,7 +17714,7 @@ fn remove_me_waits_for_the_unlock() {
     let packets = t.leave(NOW, &mut rng).unwrap();
     a.receive(&packets[0].encode(), "t", NOW, &mut rng).unwrap();
     assert_eq!(a.my_devices().len(), 2);
-    a.unlock_root(&PROTECT, None, NOW, &mut rng).unwrap();
+    a.unlock_root(&PROTECT, NOW, &mut rng).unwrap();
     assert_eq!(a.my_devices().len(), 1);
 }
 
@@ -17743,10 +17740,10 @@ fn lost_protection_key_is_replaced_with_the_phrase() {
     assert_eq!(a.root_state().unwrap(), RootState::Unlocked);
     a.lock_root().unwrap();
     assert_eq!(
-        a.unlock_root(&PROTECT, None, NOW, &mut rng),
+        a.unlock_root(&PROTECT, NOW, &mut rng),
         Err(CoreError::Crypto)
     );
-    a.unlock_root(&[5; 32], None, NOW, &mut rng).unwrap();
+    a.unlock_root(&[5; 32], NOW, &mut rng).unwrap();
 }
 
 /// A read that finds my last write missing from some nodes makes the backup

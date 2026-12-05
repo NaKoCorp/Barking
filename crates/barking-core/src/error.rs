@@ -91,6 +91,11 @@ pub enum CoreError {
     /// contact `by` (spec B4): the app names that contact. Added last.
     #[error("device already associated with another contact")]
     DeviceTaken { by: crate::identity::Fingerprint },
+    /// The database was written by an earlier version of Barking: nothing
+    /// is migrated (blank slate), it is refused untouched. The app erases
+    /// it and starts onboarding again. Added last.
+    #[error("database written by an earlier version")]
+    IncompatibleStore,
 }
 
 impl From<barking_packet::PacketError> for CoreError {

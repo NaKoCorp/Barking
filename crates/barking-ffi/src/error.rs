@@ -101,6 +101,11 @@ pub enum BarkingError {
     /// Added last.
     #[error("device already belongs to another contact")]
     DeviceTaken { name: String, fingerprint: String },
+    /// The database was written by an earlier version of Barking and is not
+    /// read (no migration): the app erases it, as a wipe does, and starts
+    /// onboarding again. Added last.
+    #[error("database from an earlier version")]
+    IncompatibleStore,
 }
 
 /// Why a media call failed (spec GIF §6.6, §7; spec media §6.4).
@@ -231,6 +236,7 @@ impl From<CoreError> for BarkingError {
             CoreError::RestorePending => BarkingError::RestorePending,
             CoreError::RootLocked => BarkingError::RootLocked,
             CoreError::StaleCard => BarkingError::StaleCard,
+            CoreError::IncompatibleStore => BarkingError::IncompatibleStore,
             // The name needs the store: `device::device_taken` fills it in
             // where a card is added.
             CoreError::DeviceTaken { by } => BarkingError::DeviceTaken {
@@ -283,6 +289,16 @@ mod tests {
             BarkingError::LinkRefused {
                 reason: LinkReason::NotAdmin
             }
+        ));
+    }
+
+    /// A database of an earlier version keeps its own variant: the app
+    /// erases it and starts onboarding again.
+    #[test]
+    fn incompatible_store_keeps_its_own_variant() {
+        assert!(matches!(
+            BarkingError::from(CoreError::IncompatibleStore),
+            BarkingError::IncompatibleStore
         ));
     }
 
