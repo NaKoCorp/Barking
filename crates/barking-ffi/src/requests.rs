@@ -2,11 +2,13 @@
 //! senders (accept, refuse, block, hide), and the invite I send to a contact
 //! who has not added me yet.
 
+use barking_core::contact::is_default_ignorable;
 use barking_core::identity::root::Fingerprint;
 use barking_core::{
     ContactRequest, ContactSummary, CoreError, InviteState, RequestOverflow as CoreOverflow,
     parse_fingerprint,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::device::{Device, device_taken, now};
 use crate::{BarkingError, guard};
@@ -130,15 +132,19 @@ fn name_clash(name: &str, contacts: &[ContactSummary]) -> bool {
         })
 }
 
-/// A name as it reads: lowercased, without the invisible direction marks
-/// (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and without the
-/// spaces around it, so that "Alice " or "\u{202E}Alice" passes for no
-/// one else than "Alice".
+/// A name as it reads (spec B9, F17): NFKC, without any
+/// `Default_Ignorable_Code_Point` (zero-width characters, joiners and
+/// variation selectors, bidi controls, BOM), lowercased, without the
+/// Unicode spaces around it. "Mom\u{200B}", "\u{202E}Mom" and "Zoe\u{301}"
+/// pass for no one else than "Mom" and "Zo\u{e9}".
 fn comparable(name: &str) -> String {
-    let bidi = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    name.chars()
-        .filter(|c| !bidi(*c))
-        .collect::<String>()
+    let strip = |s: &str| {
+        s.chars()
+            .filter(|c| !is_default_ignorable(*c))
+            .collect::<String>()
+    };
+    // Stripped on both sides of NFKC: a compatibility mapping can yield one.
+    strip(&strip(name).nfkc().collect::<String>())
         .trim()
         .to_lowercase()
 }
@@ -305,6 +311,25 @@ mod tests {
             verified: false,
             blocked: false,
         }
+    }
+
+    #[test]
+    fn clash_despite_zero_width() {
+        assert!(name_clash("Mom\u{200B}", &[contact("Mom", None)]));
+        assert!(name_clash("Mom\u{200D}\u{FE0F}", &[contact("Mom", None)]));
+        assert!(name_clash("M\u{200B}om", &[contact("Bob", Some("mom"))]));
+    }
+
+    #[test]
+    fn clash_despite_nfd() {
+        assert!(name_clash("Zoe\u{301}", &[contact("Zo\u{e9}", None)]));
+        assert!(name_clash("\u{FF2D}om", &[contact("Mom", None)]));
+    }
+
+    #[test]
+    fn clash_despite_word_joiner_and_bom() {
+        assert!(name_clash("\u{FEFF}Mom\u{2060}", &[contact("Mom", None)]));
+        assert!(name_clash("Mom\u{00A0}\u{3000}", &[contact("Mom", None)]));
     }
 
     /// Spaces around the name and invisible direction marks do not hide a

@@ -325,6 +325,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uniffi",
  "url",
  "zeroize",

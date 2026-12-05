@@ -97,6 +97,12 @@ const FORMAT: [(u32, u32); 21] = [
     (0xE0020, 0xE007F),
 ];
 
+/// Is `c` a `Default_Ignorable_Code_Point` (zero-width, joiners, variation
+/// selectors, bidi marks, tags...)? Names are compared without them.
+pub fn is_default_ignorable(c: char) -> bool {
+    in_table(&DEFAULT_IGNORABLE, c)
+}
+
 fn in_table(table: &[(u32, u32)], c: char) -> bool {
     let c = u32::from(c);
     table.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))

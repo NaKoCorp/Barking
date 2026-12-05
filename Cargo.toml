@@ -67,6 +67,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "registry"] }
 toml = "1.2.1"
 # Grapheme segmentation (emoji validation); no dependencies.
+unicode-normalization = { version = "0.1.26", default-features = false, features = ["std"] }
 unicode-segmentation = "1.13"
 url = "2.5.9"
 # Swift and Kotlin bindings of barking-ffi.
