@@ -118,7 +118,7 @@ final class LockControllerTests: XCTestCase {
 
     /// Final review 5: reloading after a wipe reads the settings, it never
     /// writes one back into the emptied group defaults.
-    func testReloadAfterAWipeWritesNothingBack() {
+    func testReloadAfterAWipeWritesNothingBack() async {
         defaults.set(300.0, forKey: "barking.lock.delay")
         let lock = LockController(lock: AppLock(defaults: defaults))
         XCTAssertEqual(lock.delay, 300)
@@ -129,7 +129,78 @@ final class LockControllerTests: XCTestCase {
         XCTAssertEqual(lock.delay, 0)
         XCTAssertEqual(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("barking.lock.") }, [])
         // A change from Settings is still saved.
-        lock.delay = 60
+        let changed = await lock.setDelay(60, owner: { _ in true })
+        XCTAssertTrue(changed)
         XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 60)
+    }
+
+    // MARK: Lock delay (F29)
+
+    /// A longer delay loosens the lock: the owner is asked, with the reason
+    /// that names it, before anything is saved.
+    func testLengtheningDelayRequiresOwner() async {
+        defaults.set(60.0, forKey: "barking.lock.delay")
+        let lock = LockController(lock: AppLock(defaults: defaults))
+        var reasons: [String] = []
+        let changed = await lock.setDelay(3600, owner: { reasons.append($0); return true })
+        XCTAssertTrue(changed)
+        XCTAssertEqual(reasons, [SensitiveAction.lengthenLockDelay.reason()])
+        XCTAssertEqual(lock.delay, 3600)
+        XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 3600)
+    }
+
+    /// A shorter delay (or the same) tightens it: nothing is asked.
+    func testShorteningDelayDoesNot() async {
+        defaults.set(300.0, forKey: "barking.lock.delay")
+        let lock = LockController(lock: AppLock(defaults: defaults))
+        var asked = false
+        let changed = await lock.setDelay(60, owner: { _ in asked = true; return false })
+        XCTAssertTrue(changed)
+        XCTAssertFalse(asked)
+        XCTAssertEqual(lock.delay, 60)
+        XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 60)
+        // Through the picker's binding too: saved at once.
+        lock.delay = 0
+        XCTAssertEqual(lock.delay, 0)
+        XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 0)
+    }
+
+    /// Face ID cancelled: the picker shows the stored value, nothing is saved.
+    func testRefusedDelayKeepsStoredValue() async {
+        defaults.set(0.0, forKey: "barking.lock.delay")
+        let lock = LockController(lock: AppLock(defaults: defaults))
+        let changed = await lock.setDelay(3600, owner: { _ in false })
+        XCTAssertFalse(changed)
+        XCTAssertEqual(lock.delay, 0)
+        XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 0)
+    }
+
+    /// F9: the system clock changed while the app was open: it locks.
+    func testSignificantTimeChangeLocks() {
+        defaults.set(3600.0, forKey: "barking.lock.delay")
+        let lock = LockController(lock: AppLock(defaults: defaults))
+        lock.unlock()
+        XCTAssertFalse(lock.locked)
+        lock.significantTimeChange()
+        XCTAssertTrue(lock.locked)
+        XCTAssertTrue(defaults.bool(forKey: "barking.lock.locked"))
+    }
+
+    func testSignificantTimeChangeWithTheLockOffDoesNothing() {
+        defaults.set(false, forKey: "barking.lock.enabled")
+        let lock = LockController(lock: AppLock(defaults: defaults))
+        lock.significantTimeChange()
+        XCTAssertFalse(lock.locked)
+    }
+
+    /// F9 end to end: back from the background with the clock set back a day.
+    func testClockSetBackLocksOnReturn() {
+        defaults.set(3600.0, forKey: "barking.lock.delay")
+        let lock = LockController(lock: AppLock(defaults: defaults))
+        lock.unlock()
+        let t = Date(timeIntervalSince1970: 1_000_000)
+        lock.phaseChanged(to: .background, now: t, uptimeNs: 9_000_000_000_000)
+        lock.phaseChanged(to: .active, now: t.addingTimeInterval(-86_400), uptimeNs: 9_000_000_000_000 + 5_000_000_000)
+        XCTAssertTrue(lock.locked)
     }
 }

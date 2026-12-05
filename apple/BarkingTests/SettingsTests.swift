@@ -110,13 +110,51 @@ final class SettingsModelTests: XCTestCase {
 final class LinkModelTests: XCTestCase {
     func testFullFlowAgainstFake() async {
         let core = CoreService(device: FakeDevice(), runner: DirectRunner())
-        let m = LinkModel(core: core, inspect: { _ in "tablet" })
+        let m = LinkModel(core: core, inspect: { _ in "tablet" }, owner: { _ in true })
         await m.start()
         guard case .offer = m.state else { return XCTFail("\(m.state)") }
         await m.scannedRequest(Data([1]))
         XCTAssertEqual(m.state, .confirm(name: "tablet"))
         await m.accept(history: true)
         guard case .share = m.state else { return XCTFail("\(m.state)") }
+    }
+
+    /// F2: the owner is asked, with the reason that names the action, before
+    /// the first code shows; once is enough for the whole flow.
+    func testLinkStartRequiresOwner() async {
+        let d = FakeDevice()
+        var reasons: [String] = []
+        let m = LinkModel(core: CoreService(device: d, runner: DirectRunner()), inspect: { _ in "tablet" },
+                          owner: { reasons.append($0); return true })
+        await m.start()
+        XCTAssertEqual(reasons, [SensitiveAction.link.reason()])
+        guard case .offer = m.state else { return XCTFail("\(m.state)") }
+        await m.scannedRequest(Data([1]))
+        await m.accept(history: true)
+        XCTAssertEqual(reasons.count, 1)
+        XCTAssertEqual(d.linkCalls, 1)
+    }
+
+    /// F2: Face ID refused: no code, no message, the sheet closes.
+    func testLinkRefusedShowsNoCode() async {
+        let m = LinkModel(core: CoreService(device: FakeDevice(), runner: DirectRunner()), inspect: { _ in "tablet" },
+                          owner: { _ in false })
+        await m.start()
+        XCTAssertEqual(m.state, .cancelled)
+    }
+
+    /// A flow that reaches the confirmation without a confirmed start asks
+    /// again before linking, and links nothing on a refusal.
+    func testLinkAcceptChecksAgainWithoutAConfirmedStart() async {
+        let d = FakeDevice()
+        var reasons: [String] = []
+        let m = LinkModel(core: CoreService(device: d, runner: DirectRunner()), inspect: { _ in "tablet" },
+                          owner: { reasons.append($0); return false })
+        await m.scannedRequest(Data([1]))
+        await m.accept(history: true)
+        XCTAssertEqual(reasons, [SensitiveAction.link.reason()])
+        XCTAssertEqual(d.linkCalls, 0)
+        XCTAssertEqual(m.state, .confirm(name: "tablet"))
     }
 
     func testExpiredShowsExpiredText() {
@@ -141,7 +179,7 @@ final class LinkModelTests: XCTestCase {
         let me = MyDeviceInfo(id: "a", name: "a", issuedAt: 1, thisDevice: true, admin: true)
         let tablet = MyDeviceInfo(id: "t", name: "t", issuedAt: 2, thisDevice: false, admin: false)
         d.devicesList = [me, tablet]
-        let m = DevicesModel(core: CoreService(device: d, runner: DirectRunner()))
+        let m = DevicesModel(core: CoreService(device: d, runner: DirectRunner()), owner: { _ in true })
         await m.load()
         XCTAssertFalse(m.canTransfer(to: me))
         XCTAssertTrue(m.canTransfer(to: tablet))
@@ -150,6 +188,28 @@ final class LinkModelTests: XCTestCase {
         XCTAssertEqual(m.pendingTarget, "t")
         XCTAssertFalse(m.canTransfer(to: tablet))
         XCTAssertFalse(m.canLink)
+    }
+
+    /// F12: "Make admin" sends the root: the owner is asked first, with the
+    /// reason that names it; a refusal sends nothing and shows nothing.
+    func testTransferRequiresOwner() async {
+        let d = FakeDevice()
+        let me = MyDeviceInfo(id: "a", name: "a", issuedAt: 1, thisDevice: true, admin: true)
+        let tablet = MyDeviceInfo(id: "t", name: "t", issuedAt: 2, thisDevice: false, admin: false)
+        d.devicesList = [me, tablet]
+        var reasons: [String] = []
+        var allow = false
+        let m = DevicesModel(core: CoreService(device: d, runner: DirectRunner()),
+                             owner: { reasons.append($0); return allow })
+        await m.load()
+        await m.transfer(to: tablet)
+        XCTAssertEqual(reasons, [SensitiveAction.transferAdmin.reason()])
+        XCTAssertEqual(d.transferredTo, [])
+        XCTAssertFalse(m.transferFailed)
+        XCTAssertNil(m.pendingTarget)
+        allow = true
+        await m.transfer(to: tablet)
+        XCTAssertEqual(d.transferredTo, ["t"])
     }
 
     func testNonAdminCannotTransfer() async {
@@ -203,7 +263,7 @@ final class DevicesModelTests: XCTestCase {
 
     private func model(_ d: FakeDevice, owner: Bool = true, wipes: WipeRecorder = WipeRecorder()) -> DevicesModel {
         DevicesModel(core: CoreService(device: d, runner: DirectRunner()),
-                     owner: { owner }, wipe: { try await wipes.wipe($0) })
+                     owner: { _ in owner }, wipe: { try await wipes.wipe($0) })
     }
 
     private var linkedMe: MyDeviceInfo { MyDeviceInfo(id: "t", name: "iPad", issuedAt: 2, thisDevice: true, admin: false) }
@@ -217,7 +277,7 @@ final class DevicesModelTests: XCTestCase {
         d.depositFails = true
         let core = CoreService(device: d, runner: DirectRunner())
         let wipes = WipeRecorder()
-        let m = DevicesModel(core: core, owner: { true }, wipe: { try await wipes.wipe($0) })
+        let m = DevicesModel(core: core, owner: { _ in true }, wipe: { try await wipes.wipe($0) })
         await m.load()
         let inFlight = Task { await core.sync(reason: .timer) }
         try await Task.sleep(for: .milliseconds(50))
@@ -235,7 +295,7 @@ final class DevicesModelTests: XCTestCase {
         d.syncDelay = 0.3
         let core = CoreService(device: d, runner: DirectRunner())
         let wipes = WipeRecorder()
-        let m = DevicesModel(core: core, owner: { true }, wipe: { try await wipes.wipe($0) })
+        let m = DevicesModel(core: core, owner: { _ in true }, wipe: { try await wipes.wipe($0) })
         await m.load()
         let inFlight = Task { await core.sync(reason: .timer) }
         try await Task.sleep(for: .milliseconds(50))

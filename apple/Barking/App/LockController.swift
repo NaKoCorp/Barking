@@ -15,12 +15,15 @@ final class LockController {
     private(set) var phase: ScenePhase = .active
     /// What Settings shows; `reload` sets it without writing it back.
     private var storedDelay: TimeInterval
-    /// Set from Settings: saved for the extension.
+    /// Face ID for a longer delay is up: the picker waits for it.
+    private var askingDelay = false
+    /// Set from Settings' picker: see `setDelay`. A shorter delay is saved
+    /// at once; until a longer one is confirmed the getter keeps the stored
+    /// one, so the picker shows it.
     var delay: TimeInterval {
         get { storedDelay }
         set {
-            storedDelay = newValue
-            lock.delay = newValue
+            if newValue <= storedDelay { save(newValue) } else { Task { await setDelay(newValue) } }
         }
     }
 
@@ -45,7 +48,7 @@ final class LockController {
     func setEnabled(
         _ on: Bool,
         canEnable: () -> Bool = { AppLock.canEnable() },
-        owner: () async -> Bool = { await Owner.check(reason: String(localized: "Change the lock")) }
+        owner: () async -> Bool = { await SensitiveAction.confirm(.changeLock) }
     ) async -> Change {
         if on, !canEnable() { return .noPasscode }
         guard await owner() else { return .denied }
@@ -55,17 +58,48 @@ final class LockController {
         return .changed
     }
 
+    /// A longer delay loosens the lock (F29): only the owner may, and a
+    /// refusal saves nothing and shows nothing (the picker keeps the stored
+    /// value). A shorter one is saved at once. Returns whether it was saved.
+    @discardableResult
+    func setDelay(_ value: TimeInterval, owner: (String) async -> Bool = Owner.check) async -> Bool {
+        guard value != storedDelay else { return true }
+        if value > storedDelay {
+            guard !askingDelay else { return false }
+            askingDelay = true
+            defer { askingDelay = false }
+            guard await SensitiveAction.confirm(.lengthenLockDelay, owner: owner) else {
+                // Redraws the picker on the value it had.
+                storedDelay = lock.delay
+                return false
+            }
+        }
+        save(value)
+        return true
+    }
+
+    private func save(_ value: TimeInterval) {
+        storedDelay = value
+        lock.delay = value
+    }
+
     /// The cover goes up whenever the lock is on and the app is not active
     /// (the app switcher shows it), whatever the delay, and stays while locked.
     var covered: Bool { locked || (enabled && phase != .active) }
 
-    func phaseChanged(to phase: ScenePhase, now: Date = Date()) {
+    func phaseChanged(to phase: ScenePhase, now: Date = Date(), uptimeNs: UInt64 = AppLock.uptimeNs()) {
         self.phase = phase
         switch phase {
-        case .background: lock.didEnterBackground(at: now)
-        case .active: if lock.didBecomeActive(at: now) { locked = true }
+        case .background: lock.didEnterBackground(at: now, uptimeNs: uptimeNs)
+        case .active: if lock.didBecomeActive(at: now, uptimeNs: uptimeNs) { locked = true }
         default: break
         }
+    }
+
+    /// The system's clock changed (`significantTimeChangeNotification`): the
+    /// time away cannot be trusted, the app locks at once (F9).
+    func significantTimeChange() {
+        if lock.lockNow() { locked = true }
     }
 
     /// Asks for the owner once the lock screen is up; "Unlock" asks again.

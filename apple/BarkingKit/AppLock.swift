@@ -5,6 +5,11 @@ import LocalAuthentication
 /// so that the notification extension can read it. The app is locked at a
 /// cold start, and once the delay has run out when it comes back from the
 /// background.
+///
+/// Time away is measured on the monotonic clock (spec B10, F9), which the
+/// iPhone's Date & Time setting does not move: a wall clock set back, or a
+/// monotonic clock behind the stored one (a restart), counts as the delay
+/// run out.
 public final class AppLock: @unchecked Sendable {
     /// What the picker offers, in seconds: immediately, 1 min, 5 min, 1 h.
     public static let delays: [TimeInterval] = [0, 60, 300, 3600]
@@ -13,12 +18,19 @@ public final class AppLock: @unchecked Sendable {
         static let enabled = "barking.lock.enabled"
         static let delay = "barking.lock.delay"
         static let backgroundAt = "barking.lock.backgroundAt"
+        /// `uptimeNs()` when the app left, next to `backgroundAt`.
+        static let backgroundUptimeNs = "barking.lock.backgroundUptimeNs"
         static let locked = "barking.lock.locked"
-        /// The app is open (in the foreground, or in the background within
-        /// its delay) until this instant; the extension reads nothing else
-        /// but this and `locked`, so a crash cannot leave it open for good.
-        static let openUntil = "barking.lock.openUntil"
+        /// The last time the app in the foreground said it is open, on both
+        /// clocks; the word holds `leaseDuration`, so a crash cannot leave it
+        /// open for good.
+        static let leaseAt = "barking.lock.leaseAt"
+        static let leaseUptimeNs = "barking.lock.leaseUptimeNs"
     }
+
+    /// Nanoseconds since the phone started, sleep included, the same in every
+    /// process: `clock_gettime_nsec_np(CLOCK_MONOTONIC)` on Darwin.
+    public static func uptimeNs() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
 
     private let defaults: UserDefaults
     private let state = NSLock()
@@ -63,62 +75,99 @@ public final class AppLock: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Key.delay) }
     }
 
-    public func didEnterBackground(at date: Date) {
+    /// The app left: the extension says "New message" once the delay has
+    /// run out, on the same rule as the app.
+    public func didEnterBackground(at date: Date, uptimeNs: UInt64 = AppLock.uptimeNs()) {
         defaults.set(date.timeIntervalSince1970, forKey: Key.backgroundAt)
-        // Open for the delay only: past it, the extension says "New message".
-        defaults.set(date.addingTimeInterval(delay).timeIntervalSince1970, forKey: Key.openUntil)
+        defaults.set(NSNumber(value: uptimeNs), forKey: Key.backgroundUptimeNs)
     }
 
     /// The app is open and says so for `leaseDuration` more.
-    public func refreshLease(at date: Date) {
-        defaults.set(date.addingTimeInterval(Self.leaseDuration).timeIntervalSince1970, forKey: Key.openUntil)
+    public func refreshLease(at date: Date, uptimeNs: UInt64 = AppLock.uptimeNs()) {
+        defaults.set(date.timeIntervalSince1970, forKey: Key.leaseAt)
+        defaults.set(NSNumber(value: uptimeNs), forKey: Key.leaseUptimeNs)
     }
 
-    public func needsUnlock(at date: Date) -> Bool {
+    public func needsUnlock(at date: Date, uptimeNs: UInt64 = AppLock.uptimeNs()) -> Bool {
         guard enabled else { return false }
         if !state.withLock({ open }) { return true }
-        return Self.elapsed(defaults: defaults, at: date)
+        return Self.elapsed(defaults: defaults, now: date, uptimeNs: uptimeNs)
     }
 
     /// The app is active again: locks it if the delay has run out, else
     /// forgets the time spent away. Returns whether it is now locked.
     @discardableResult
-    public func didBecomeActive(at date: Date) -> Bool {
-        if needsUnlock(at: date) {
+    public func didBecomeActive(at date: Date, uptimeNs: UInt64 = AppLock.uptimeNs()) -> Bool {
+        if needsUnlock(at: date, uptimeNs: uptimeNs) {
             state.withLock { open = false }
             defaults.set(true, forKey: Key.locked)
             return true
         }
-        defaults.removeObject(forKey: Key.backgroundAt)
-        refreshLease(at: date)
+        clearBackground()
+        refreshLease(at: date, uptimeNs: uptimeNs)
         return false
     }
 
-    public func unlocked() {
+    /// The system's clock changed (`significantTimeChangeNotification`): no
+    /// time measured so far can be trusted, the app locks at once. Returns
+    /// whether it is now locked (never with the lock off).
+    @discardableResult
+    public func lockNow() -> Bool {
+        guard enabled else { return false }
+        state.withLock { open = false }
+        defaults.set(true, forKey: Key.locked)
+        return true
+    }
+
+    public func unlocked(at date: Date = Date(), uptimeNs: UInt64 = AppLock.uptimeNs()) {
         state.withLock { open = true }
         clear()
-        refreshLease(at: Date())
+        refreshLease(at: date, uptimeNs: uptimeNs)
     }
 
     private func clear() {
         defaults.set(false, forKey: Key.locked)
-        defaults.removeObject(forKey: Key.backgroundAt)
+        clearBackground()
     }
 
-    private static func elapsed(defaults: UserDefaults, at date: Date) -> Bool {
+    private func clearBackground() {
+        defaults.removeObject(forKey: Key.backgroundAt)
+        defaults.removeObject(forKey: Key.backgroundUptimeNs)
+    }
+
+    /// The app has been away for its delay: false while it has not left.
+    static func elapsed(defaults: UserDefaults, now: Date, uptimeNs: UInt64) -> Bool {
         guard defaults.object(forKey: Key.backgroundAt) != nil else { return false }
-        let left = Date(timeIntervalSince1970: defaults.double(forKey: Key.backgroundAt))
-        return date >= left.addingTimeInterval(defaults.double(forKey: Key.delay))
+        return passed(defaults.double(forKey: Key.delay), since: defaults.double(forKey: Key.backgroundAt),
+                      uptimeNs: defaults.object(forKey: Key.backgroundUptimeNs) as? NSNumber,
+                      now: now, nowUptimeNs: uptimeNs)
+    }
+
+    /// `duration` has passed since an instant stored on both clocks. Measured
+    /// on the monotonic clock; a monotonic time behind the stored one (the
+    /// phone restarted), a wall clock behind the stored one (set back) or a
+    /// missing monotonic time all count as passed.
+    private static func passed(_ duration: TimeInterval, since wall: Double, uptimeNs stored: NSNumber?,
+                               now: Date, nowUptimeNs: UInt64) -> Bool {
+        guard let stored = stored?.uint64Value, nowUptimeNs >= stored else { return true }
+        if now.timeIntervalSince1970 < wall { return true }
+        return Double(nowUptimeNs - stored) >= duration * 1_000_000_000
     }
 
     /// What the extension asks: the lock is on and the app is not known to
-    /// be open: it is locked, or its lease has run out (the delay passed in
-    /// the background, or the app died while open).
-    public static func isLocked(defaults: UserDefaults, at date: Date = Date()) -> Bool {
+    /// be open: it is locked, its delay in the background has run out, or
+    /// its lease has (the app died while open). Same clocks as the app.
+    public static func isLocked(defaults: UserDefaults, at date: Date = Date(),
+                                uptimeNs: UInt64 = AppLock.uptimeNs()) -> Bool {
         guard defaults.bool(forKey: Key.enabled) else { return false }
         if defaults.bool(forKey: Key.locked) { return true }
-        let until = defaults.object(forKey: Key.openUntil) as? Double ?? 0
-        return date.timeIntervalSince1970 >= until
+        if defaults.object(forKey: Key.backgroundAt) != nil {
+            return elapsed(defaults: defaults, now: date, uptimeNs: uptimeNs)
+        }
+        guard defaults.object(forKey: Key.leaseAt) != nil else { return true }
+        return passed(leaseDuration, since: defaults.double(forKey: Key.leaseAt),
+                      uptimeNs: defaults.object(forKey: Key.leaseUptimeNs) as? NSNumber,
+                      now: date, nowUptimeNs: uptimeNs)
     }
 
     /// Without the group's defaults the lock cannot be read: locked.

@@ -19,7 +19,7 @@ struct LinkNewDeviceView: View {
             // button are taller than the sheet.
             Group {
                 switch model.state {
-                case .idle:
+                case .idle, .cancelled:
                     ProgressView().frame(maxWidth: .infinity)
                 case .offer(let offer):
                     if scanning {
@@ -54,6 +54,8 @@ struct LinkNewDeviceView: View {
         }
         .presentationBackground(Color.surface)
         .task { await model.start() }
+        // Face ID refused: back to the devices, no message (spec B11).
+        .onChange(of: model.state) { _, state in if state == .cancelled { onDone() } }
         .onDisappear { model.cleanup() }
     }
 }

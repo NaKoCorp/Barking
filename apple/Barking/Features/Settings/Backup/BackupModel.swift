@@ -41,7 +41,7 @@ final class BackupModel {
     static let nodeCount = 5
 
     private let core: CoreService
-    /// Nil: `Owner.check` with the reason of each action.
+    /// Nil: `SensitiveAction.confirm(.backup)` with the reason of each step.
     private let owner: (@MainActor () async -> Bool)?
     private(set) var status: BackupStatus?
     /// A call is running: the buttons wait.
@@ -227,7 +227,7 @@ final class BackupModel {
         asking = true
         defer { asking = false }
         if let owner { return await owner() }
-        return await Owner.check(reason: reason)
+        return await SensitiveAction.confirm(.backup, reason: reason)
     }
 
     // MARK: Texts

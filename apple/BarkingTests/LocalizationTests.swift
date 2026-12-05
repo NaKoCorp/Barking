@@ -78,6 +78,27 @@ final class LocalizationTests: XCTestCase {
     }
 
     /// Spec B11: the device conflict (B4), the name quoted by `DeclaredName`.
+    /// Spec B11: the Face ID prompts name the action, in both languages.
+    func testSensitiveActionReasons() throws {
+        let fr = try XCTUnwrap(Bundle.main.path(forResource: "fr", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let en = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let expected: [(SensitiveAction, String, String)] = [
+            (.link, "Lier un nouvel appareil", "Link a new device"),
+            (.transferAdmin, "Rendre cet appareil admin", "Make this device admin"),
+            (.lengthenLockDelay, "Allonger le délai de verrouillage", "Lengthen the lock delay"),
+        ]
+        for (action, french, english) in expected {
+            XCTAssertEqual(action.reason(bundle: fr), french)
+            XCTAssertEqual(action.reason(bundle: en), english)
+        }
+        // The other actions keep the reasons they had.
+        XCTAssertEqual(SensitiveAction.exportPhrase.reason(bundle: fr), "Exporter ta phrase de récupération")
+        XCTAssertEqual(SensitiveAction.changeLock.reason(bundle: fr), "Modifier le verrouillage")
+        for action in [SensitiveAction.removeDevice, .disconnect, .handOver, .backup] {
+            XCTAssertEqual(action.reason(bundle: fr), "Confirme que c’est toi")
+        }
+    }
+
     func testDeviceTakenStringInFrench() throws {
         let fr = try XCTUnwrap(table("fr"))
         XCTAssertEqual(fr["This device already belongs to %@."] as? String,

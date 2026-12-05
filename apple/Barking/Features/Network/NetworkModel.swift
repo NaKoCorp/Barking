@@ -309,7 +309,8 @@ final class DevicesModel {
     }
 
     private let core: CoreService
-    private let owner: () async -> Bool
+    /// Asks the owner with a reason (`SensitiveAction`); replaced in tests.
+    private let owner: (String) async -> Bool
     private let wipe: (CoreService) async throws -> Void
     private(set) var devices: [MyDeviceInfo] = []
     /// The device a root key transfer awaits the ack of.
@@ -321,7 +322,7 @@ final class DevicesModel {
     private(set) var departure: Departure = .idle
 
     init(core: CoreService,
-         owner: @escaping () async -> Bool = { await Owner.check() },
+         owner: @escaping (String) async -> Bool = Owner.check,
          wipe: @escaping (CoreService) async throws -> Void = { try await Wipe.run(closing: $0) }) {
         self.core = core
         self.owner = owner
@@ -360,7 +361,10 @@ final class DevicesModel {
         }
     }
 
+    /// Sends the root to `device` (F12): the owner first; a refusal sends
+    /// and shows nothing.
     func transfer(to device: MyDeviceInfo) async {
+        guard await SensitiveAction.confirm(.transferAdmin, owner: owner) else { return }
         transferFailed = false
         do {
             try await core.transferAdmin(to: device.id)
@@ -373,7 +377,7 @@ final class DevicesModel {
     }
 
     func remove(_ device: MyDeviceInfo) async {
-        guard await owner() else { return }
+        guard await SensitiveAction.confirm(.removeDevice, owner: owner) else { return }
         removeFailed = false
         do {
             try await core.removeDevice(device.id)
@@ -387,7 +391,7 @@ final class DevicesModel {
     /// "Disconnect this device", once confirmed, for `.leave` and `.erase`
     /// (`.handOver` goes through `handOver(to:)`).
     func disconnect() async {
-        guard departure == .idle, await owner() else { return }
+        guard departure == .idle, await SensitiveAction.confirm(.disconnect, owner: owner) else { return }
         switch disconnectPlan {
         case .erase:
             await finish()
@@ -406,7 +410,7 @@ final class DevicesModel {
 
     /// The administrator leaves through `device`.
     func handOver(to device: MyDeviceInfo) async {
-        guard departure == .idle, await owner() else { return }
+        guard departure == .idle, await SensitiveAction.confirm(.handOver, owner: owner) else { return }
         transferFailed = false
         do {
             try await core.transferAndLeave(to: device.id)

@@ -226,6 +226,9 @@
 "Barking is locked" = "Barking est verrouillé";
 "Unlock" = "Déverrouiller";
 "Unlock Barking" = "Déverrouiller Barking";
+/* Face ID prompts of the sensitive actions (spec B11); "Link a new device" is shared with the button. */
+"Make this device admin" = "Rendre cet appareil admin";
+"Lengthen the lock delay" = "Allonger le délai de verrouillage";
 
 /* Message path screen and route badges (block 2b §4.2). */
 "Internet relay · %@" = "Relais internet · %@";
