@@ -64,24 +64,29 @@ pub fn bucket_index(own: &NodeId, other: &NodeId) -> Option<usize> {
 pub enum Prefix {
     V4([u8; 3]),
     V6([u8; 6]),
+    /// Every IPv6 address carrying an IPv4: one shared block, so that such
+    /// records, which `NodeRecord::verify` refuses, can never spread over
+    /// distinct blocks and slip past the diversity caps.
+    Embedded,
 }
 
 /// Blocks of a record: a dual-stack node counts in both. An IPv6 address
 /// carrying an IPv4 (`barking_proto::embeds_ipv4`: 6to4, Teredo, NAT64...)
-/// counts in no block: it would escape the /24 grouping of its IPv4. Such a
-/// record does not pass `NodeRecord::verify`; this guards the callers that
-/// group before verifying.
+/// counts in the single `Prefix::Embedded` block, never in its own /48:
+/// callers that group a record before verifying it stay bounded.
 pub fn prefixes(record: &NodeRecord) -> Vec<Prefix> {
     let mut out = Vec::with_capacity(2);
     if let Some(a) = record.v4 {
         let o = a.ip().octets();
         out.push(Prefix::V4([o[0], o[1], o[2]]));
     }
-    if let Some(a) = record.v6
-        && !barking_proto::embeds_ipv4(a.ip())
-    {
-        let o = a.ip().octets();
-        out.push(Prefix::V6([o[0], o[1], o[2], o[3], o[4], o[5]]));
+    if let Some(a) = record.v6 {
+        if barking_proto::embeds_ipv4(a.ip()) {
+            out.push(Prefix::Embedded);
+        } else {
+            let o = a.ip().octets();
+            out.push(Prefix::V6([o[0], o[1], o[2], o[3], o[4], o[5]]));
+        }
     }
     out
 }
@@ -101,7 +106,7 @@ mod tests {
             "[::ffff:10.0.0.1]:1",
         ] {
             let rec = NodeRecord::sign(&key, None, Some(a.parse().unwrap()), 0);
-            assert!(prefixes(&rec).is_empty(), "{a}");
+            assert_eq!(prefixes(&rec), vec![Prefix::Embedded], "{a}");
         }
         let rec = NodeRecord::sign(&key, None, Some("[2a01:4f8::1]:1".parse().unwrap()), 0);
         assert_eq!(

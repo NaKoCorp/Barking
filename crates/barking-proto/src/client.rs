@@ -104,11 +104,18 @@ pub fn page_timeout(bytes: u32) -> Duration {
 /// size is its tier's, so nothing shorter is genuine.
 pub const MIN_PACKET_BYTES: usize = 245;
 
-/// True if `item` is a genuine packet: at least `MIN_PACKET_BYTES` and
-/// decoding as one. (The `Wire` payload inside is sealed: a client cannot
-/// read it here, the packet envelope is what it can check.)
-fn is_packet(item: &[u8]) -> bool {
-    item.len() >= MIN_PACKET_BYTES && barking_packet::Packet::decode(item).is_ok()
+/// True if `item` is a genuine packet of this pickup: at least
+/// `MIN_PACKET_BYTES`, decoding as one, addressed to one of the requested
+/// `mailboxes`, and not expired (an ack is kept `ACK_GRACE_SECS` past its
+/// expiry). Returns its id. (The `Wire` payload inside is sealed: a client
+/// cannot read it here, the packet envelope is what it can check.)
+fn packet_id(item: &[u8], mailboxes: &[MailboxId], now: u64) -> Option<barking_packet::PacketId> {
+    if item.len() < MIN_PACKET_BYTES {
+        return None;
+    }
+    let p = barking_packet::Packet::decode(item).ok()?;
+    let live = u64::from(p.expires_at).saturating_add(barking_packet::ACK_GRACE_SECS) >= now;
+    (live && mailboxes.contains(&p.mailbox)).then_some(p.id)
 }
 
 /// True if a page asked at `asked` bytes, holding `items` items of `bytes`
@@ -1056,6 +1063,9 @@ impl Session {
         // may come from an honest node (the item that ended the page deleted
         // in between, by an ack), two make the call paced.
         let mut cut_early_pages = 0u32;
+        // Ids taken in this call: the node serves each packet once.
+        let mut seen_ids: std::collections::HashSet<barking_packet::PacketId> =
+            std::collections::HashSet::new();
         let node_cap = |paced: bool, client: FetchStop| {
             if paced { FetchStop::Paced } else { client }
         };
@@ -1067,7 +1077,8 @@ impl Session {
             let mut continued: Option<(u32, usize, usize)> = None;
             loop {
                 if pages >= MAX_FETCH_PAGES {
-                    self.stop = node_cap(paced, FetchStop::ClientLimit);
+                    // Reached through the node's continuations: its doing.
+                    self.stop = FetchStop::Paced;
                     return Ok(out);
                 }
                 if tokio::time::Instant::now() >= deadline {
@@ -1145,10 +1156,31 @@ impl Session {
                 // doing: stop here, graded `Paced`, without taking the page
                 // (junk would otherwise fill the client caps and hide the
                 // loss from the audit).
-                if items.iter().any(|i| !is_packet(i)) {
+                // Also a violation: an id seen twice in this call.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let mut page_ids = Vec::with_capacity(items.len());
+                for i in &items {
+                    match packet_id(i, chunk, now) {
+                        Some(id) if !seen_ids.contains(&id) => {
+                            if page_ids.contains(&id) {
+                                page_ids.clear();
+                                break;
+                            }
+                            page_ids.push(id);
+                        }
+                        _ => {
+                            page_ids.clear();
+                            break;
+                        }
+                    }
+                }
+                if page_ids.len() != items.len() {
                     self.stop = FetchStop::Paced;
                     return Ok(out);
                 }
+                seen_ids.extend(page_ids);
                 let page_bytes = items
                     .iter()
                     .map(Vec::len)
@@ -1168,7 +1200,14 @@ impl Session {
                 let over_bytes = bytes.saturating_add(page_bytes) > max_bytes;
                 if !out.is_empty() && (over_items || over_bytes) {
                     // Page left: resume at `cursor` next time.
-                    self.stop = node_cap(paced, FetchStop::ClientLimit);
+                    // The item cap is reached through the node's own
+                    // continuations, never graded as a client choice; only
+                    // the caller's byte budget is.
+                    self.stop = if over_items {
+                        FetchStop::Paced
+                    } else {
+                        node_cap(paced, FetchStop::ClientLimit)
+                    };
                     return Ok(out);
                 }
                 // Pages too small to measure more than the round trip
