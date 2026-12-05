@@ -327,7 +327,8 @@ fn alice_opened_to_bob() -> (TempDir, Core, TempDir, Core, StdRng) {
 fn known_sender_with_wrong_sig_refused() {
     let (_da, mut a, _db, mut b, mut rng) = alice_opened_to_bob();
     // Alice's Initial now names another signing key than the one of her
-    // device in Bob's copy of her card.
+    // device in Bob's copy of her card: another device (spec B4), which no
+    // contact lists, and whose opening fails (the session binds both keys).
     let mut row = best_session(&a);
     let mut init = de_init(row.pending_initial.as_deref().unwrap()).unwrap();
     let other = DeviceKeys::generate(&mut rng).public().sig;
@@ -341,9 +342,11 @@ fn known_sender_with_wrong_sig_refused() {
     ));
     assert_eq!(
         reason(b.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap()),
-        R_HANDSHAKE
+        R_UNDECRYPTABLE
     );
     assert!(b.store.all_sessions().unwrap().is_empty());
+    assert_eq!(count_table(&b, "pending_initials"), 0);
+    assert!(b.requests().unwrap().is_empty());
 }
 
 #[test]
@@ -414,34 +417,10 @@ fn mixed_card(
 }
 
 #[test]
-fn card_sharing_a_contacts_dh_key_rejected() {
-    let mut p = pair();
-    let alice_dev = p.a.device.public();
-    let card = mixed_card(&alice_dev, None, &mut p.rng);
-    assert_eq!(
-        p.b.add_contact(&card, Some("mallory"), NOW, &mut p.rng),
-        Err(CoreError::Malformed(
-            "device already associated with another contact"
-        ))
-    );
-    // Nor under Alice's alias (simulated key change).
-    assert!(
-        p.b.add_contact(&card, Some("alice"), NOW, &mut p.rng)
-            .is_err()
-    );
-    assert_eq!(p.b.contacts().unwrap().len(), 1);
-    // Nor my own key.
-    let mine = mixed_card(&p.b.device.public(), None, &mut p.rng);
-    assert!(
-        p.b.add_contact(&mine, Some("moi"), NOW, &mut p.rng)
-            .is_err()
-    );
-}
-
-#[test]
-fn ambiguous_sender_never_misattributed() {
-    // Defense in depth: even if Mallory's card had been stored
-    // (add verification bypassed), Alice's Initial is not attributed to Mallory.
+fn mixed_card_never_takes_a_senders_initial() {
+    // Mallory's card lists Alice's X25519 key with her own signing key
+    // (spec B4: a stored card, whatever its alias): Alice's Initial names
+    // Alice's full device, and goes to Alice.
     let (_da, mut a) = party("a", 1);
     let (_db, mut b) = party("b", 2);
     a.add_contact(
@@ -467,10 +446,10 @@ fn ambiguous_sender_never_misattributed() {
     let p = a
         .send_text(&b.fingerprint(), "from Alice", NOW, &mut rng)
         .unwrap();
-    assert_eq!(
-        reason(b.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap()),
-        "ambiguous sender"
-    );
+    match b.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap() {
+        ReceiveOutcome::Message { from, .. } => assert_eq!(from, a.fingerprint()),
+        other => panic!("Message expected, got {other:?}"),
+    }
     assert!(
         b.messages_with(&card.fingerprint(), NOW)
             .unwrap()
@@ -1059,18 +1038,43 @@ fn own_devices_open_sessions() {
 
 #[test]
 fn contact_claiming_own_device_refused() {
-    let (_d, mut a, mut t, mut rng) = linked();
+    let (d, mut a, mut t, mut rng) = linked();
     let t_dev = t.device.public();
     let a_dev = a.device.public();
     // Read from the database: true on A as on T.
     assert!(contacts::claimed_by_other(&a.store, None, &[t_dev]).unwrap());
     assert!(contacts::claimed_by_other(&t.store, None, &[a_dev]).unwrap());
-    let card = mixed_card(&t_dev, None, &mut rng);
-    assert!(a.add_contact(&card, Some("faux"), NOW, &mut rng).is_err());
-    let card = mixed_card(&a_dev, None, &mut rng);
-    assert!(t.add_contact(&card, Some("faux"), NOW, &mut rng).is_err());
+    // My very device, its possession proven for another identity.
+    let (mut m, _) = Core::create(&d.path().join("m"), &[5; 32], "m", NOW, &mut rng).unwrap();
+    let t_bundle = t.own_bundle(&t.store).unwrap();
+    let card = device_identity::card_listing(&mut m, t_dev, &t.device, t_bundle);
+    assert_eq!(
+        a.add_contact(&card, Some("faux"), NOW, &mut rng),
+        Err(CoreError::Malformed("card claiming one of my devices"))
+    );
+    assert_eq!(
+        t.add_contact(&card, Some("faux"), NOW, &mut rng),
+        Err(CoreError::Malformed("card claiming one of my devices"))
+    );
     assert!(a.contacts().unwrap().is_empty());
     assert!(t.contacts().unwrap().is_empty());
+    // Only my X25519 key, with another signing key: another device
+    // (spec B4), which does not lock anyone out.
+    let mixed = mixed_card(&t_dev, None, &mut rng);
+    assert!(
+        !contacts::claimed_by_other(
+            &a.store,
+            None,
+            &mixed
+                .devices
+                .certs
+                .iter()
+                .map(|c| c.device)
+                .collect::<Vec<_>>()
+        )
+        .unwrap()
+    );
+    a.add_contact(&mixed, Some("faux"), NOW, &mut rng).unwrap();
 }
 
 #[test]
@@ -11624,23 +11628,24 @@ fn acceptance_learned_from_an_ack_survives_a_resend() {
 
 // --- Contact requests, fix pass 2: unreadable held rows.
 
-/// A row of the queue of unknown senders with the identity key `ik` that
-/// cannot be read back (`session_id` of 3 bytes).
-fn corrupt_queued_row(c: &Core, ik: [u8; 32]) {
+/// A row of the queue of unknown senders sealed by `device` that cannot
+/// be read back (`session_id` of 3 bytes).
+fn corrupt_queued_row(c: &Core, device: DevicePublic) {
     c.store
         .conn()
         .execute(
             "INSERT INTO pending_initials
                 (packet_id, ik, fp, session_id, message_id, bytes, received_at, invite,
                  sealer, state)
-             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, 0, ?1, x'00')",
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, 0, ?7, x'00')",
             rusqlite::params![
                 vec![0xdd_u8; 16],
-                ik.to_vec(),
+                device.dh.to_vec(),
                 vec![1_u8, 2, 3],
                 vec![0xee_u8; 16],
                 vec![0_u8; 5],
                 i64::try_from(NOW).unwrap(),
+                device.id().0.to_vec(),
             ],
         )
         .unwrap();
@@ -11651,7 +11656,7 @@ fn corrupt_queued_row(c: &Core, ik: [u8; 32]) {
 fn bob_with_unreadable_rows() -> (TempDir, Core, TempDir, Core, StdRng) {
     let (da, a, db, b, rng) = bob_with_request(NOW);
     corrupt_held_row(&b, a.fingerprint());
-    corrupt_queued_row(&b, a.device.public().dh);
+    corrupt_queued_row(&b, a.device.public());
     (da, a, db, b, rng)
 }
 
@@ -11700,7 +11705,7 @@ fn blocked_sender_invitation_drops_an_unreadable_queued_row() {
         .unwrap();
     b.block_contact(&alice, NOW, &mut rng).unwrap();
     b.remove_contact(&alice, NOW, &mut rng).unwrap();
-    corrupt_queued_row(&b, a.device.public().dh);
+    corrupt_queued_row(&b, a.device.public());
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
     let got = invite.deliver(&mut b, NOW, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
@@ -20232,5 +20237,254 @@ mod maintain {
         assert_eq!(p.a.maintain_prekeys(late, &mut p.rng).unwrap().destroyed, 1);
         assert_eq!(p.b.maintain_prekeys(late, &mut p.rng).unwrap().destroyed, 1);
         talk(&mut p, late);
+    }
+}
+
+/// A device is its full `DeviceId (sig, dh)`, never its X25519 key alone
+/// (spec B4; F3, F31, F48).
+mod device_identity {
+    use super::*;
+    use crate::crypto::labels;
+
+    /// `m`'s card with one more device, `extra`, whose proof of possession
+    /// `proof_by` signs (its signing key must be `extra.sig`), with the key
+    /// packet `bundle` for it.
+    pub(super) fn card_listing(
+        m: &mut Core,
+        extra: DevicePublic,
+        proof_by: &DeviceKeys,
+        bundle: VersionedBundle,
+    ) -> ContactCard {
+        let root = m.root.take().unwrap();
+        let bytes = postcard::to_allocvec(&(root.public(), extra, "tel", NOW)).unwrap();
+        let proof = proof_by.sign(labels::DEVICE_POSSESSION, &bytes);
+        let cert = DeviceCertificate::issue_with_proof(&root, extra, "tel", NOW, proof).unwrap();
+        let mut certs = m.devices.certs.clone();
+        certs.push(cert);
+        let list = DeviceList::sign(&root, m.devices.version + 1, certs).unwrap();
+        let bundles = vec![m.own_bundle(&m.store).unwrap(), bundle];
+        let card = ContactCard::sign(&root, "Mallory", list, bundles, Vec::new()).unwrap();
+        card.verify().unwrap();
+        m.root = Some(root);
+        card
+    }
+
+    /// Mallory's card listing, besides her own device, a device of hers
+    /// that pairs her signing key with `victim`'s X25519 key.
+    fn mixed_with(m: &mut Core, victim: &DevicePublic, rng: &mut StdRng) -> ContactCard {
+        let keys = DeviceKeys::generate(rng);
+        let extra = DevicePublic {
+            sig: keys.public().sig,
+            dh: victim.dh,
+        };
+        let mut b = PrekeySecrets::generate(rng, 0).bundle(&keys, false);
+        b.device = extra;
+        b.sig = keys.sign(labels::PREKEYS, &b.signed_bytes());
+        card_listing(m, extra, &keys, VersionedBundle::sign(&keys, b, 0, NOW))
+    }
+
+    #[test]
+    fn card_listing_third_party_dh_does_not_lock_them_out() {
+        let (_db, mut b) = party("b", 2);
+        let (_dv, mut v) = party("v", 3);
+        let mut rng = StdRng::seed_from_u64(20);
+        let bob = b.fingerprint();
+        let victor = v.fingerprint();
+        // Mallory, already a contact of Bob's, lists Victor's X25519 key.
+        let mallory = mixed_card(&v.device.public(), None, &mut rng);
+        b.add_contact(&mallory, Some("mallory"), NOW, &mut rng)
+            .unwrap();
+        // Victor's own card is still added.
+        b.add_contact(
+            &v.contact_card("Victor").unwrap(),
+            Some("victor"),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        // Victor's Initials reach Bob as Victor's.
+        v.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), NOW, &mut rng)
+            .unwrap();
+        let p = v.send_text(&bob, "from Victor", NOW, &mut rng).unwrap();
+        assert!(matches!(
+            b.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap(),
+            ReceiveOutcome::Message { .. }
+        ));
+        assert_eq!(texts_with(&b, victor, NOW), ["from Victor"]);
+        assert!(texts_with(&b, mallory.fingerprint(), NOW).is_empty());
+
+        // The other order: Victor a contact first, then Mallory's card.
+        let (_dc, mut c) = party("c", 4);
+        c.add_contact(
+            &v.contact_card("Victor").unwrap(),
+            Some("victor"),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        let mallory = mixed_card(&v.device.public(), None, &mut rng);
+        c.add_contact(&mallory, Some("mallory"), NOW, &mut rng)
+            .unwrap();
+        v.add_contact(
+            &c.contact_card("Carol").unwrap(),
+            Some("carol"),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        let p = v
+            .send_text(&c.fingerprint(), "to Carol", NOW, &mut rng)
+            .unwrap();
+        assert!(matches!(
+            c.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap(),
+            ReceiveOutcome::Message { .. }
+        ));
+        assert_eq!(texts_with(&c, victor, NOW), ["to Carol"]);
+        assert!(texts_with(&c, mallory.fingerprint(), NOW).is_empty());
+    }
+
+    /// Victor wrote to Bob without an invite (his packet waits in the
+    /// queue of unknown senders); Mallory's request card lists his X25519
+    /// key. Returns Bob, Victor, Victor's queued packet and Mallory's
+    /// fingerprint, her request pending at Bob.
+    fn victim_queued_and_mixed_request(
+        rng: &mut StdRng,
+    ) -> ((TempDir, Core), (TempDir, Core), Packet, Fingerprint) {
+        let (db, mut b) = party("b", 2);
+        let (dv, mut v) = party("v", 3);
+        let (_dm, mut m) = party("m", 5);
+        let bob = b.fingerprint();
+        v.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), NOW, rng)
+            .unwrap();
+        let queued = v.send_text(&bob, "queued", NOW, rng).unwrap().remove(0);
+        assert_eq!(
+            reason(b.receive(&queued.encode(), "t", NOW, rng).unwrap()),
+            R_UNKNOWN_SENDER
+        );
+        assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
+        m.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), NOW, rng)
+            .unwrap();
+        let card = mixed_with(&mut m, &v.device.public(), rng);
+        let invite = sealed_invite(&mut m, bob, card, 1, rng);
+        let (mallory, _, _) = request_outcome(invite.deliver(&mut b, NOW + 1, rng));
+        assert_eq!(mallory, m.fingerprint());
+        // Her request did not take Victor's packet.
+        assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
+        ((db, b), (dv, v), queued, mallory)
+    }
+
+    #[test]
+    fn refused_request_does_not_drop_victims_queue() {
+        let mut rng = StdRng::seed_from_u64(21);
+        let ((_db, mut b), (_dv, v), queued, mallory) = victim_queued_and_mixed_request(&mut rng);
+        b.refuse_request(&mallory, NOW + 2, &mut rng).unwrap();
+        assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
+        assert!(!b.store.is_seen(queued.id).unwrap());
+        // Victor's card replays his packet.
+        let victor = v.fingerprint();
+        b.add_contact(&v.contact_card("Victor").unwrap(), None, NOW + 3, &mut rng)
+            .unwrap();
+        assert_eq!(texts_with(&b, victor, NOW + 3), ["queued"]);
+    }
+
+    #[test]
+    fn blocked_request_does_not_drop_victims_queue() {
+        let mut rng = StdRng::seed_from_u64(22);
+        let ((_db, mut b), (_dv, v), queued, mallory) = victim_queued_and_mixed_request(&mut rng);
+        b.block_request(&mallory, NOW + 2, &mut rng).unwrap();
+        assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
+        assert!(!b.store.is_seen(queued.id).unwrap());
+        let victor = v.fingerprint();
+        b.add_contact(&v.contact_card("Victor").unwrap(), None, NOW + 3, &mut rng)
+            .unwrap();
+        assert_eq!(texts_with(&b, victor, NOW + 3), ["queued"]);
+    }
+
+    #[test]
+    fn accepted_mixed_request_does_not_take_victims_queue() {
+        let mut rng = StdRng::seed_from_u64(23);
+        let ((_db, mut b), (_dv, v), queued, mallory) = victim_queued_and_mixed_request(&mut rng);
+        b.accept_request(&mallory, None, NOW + 2, &mut rng).unwrap();
+        // Victor's packet stays his: not attached to Mallory, nor lost.
+        assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
+        assert!(!b.store.is_seen(queued.id).unwrap());
+        let victor = v.fingerprint();
+        b.add_contact(&v.contact_card("Victor").unwrap(), None, NOW + 3, &mut rng)
+            .unwrap();
+        assert_eq!(texts_with(&b, victor, NOW + 3), ["queued"]);
+        assert!(texts_with(&b, mallory, NOW + 3).is_empty());
+    }
+
+    #[test]
+    fn same_device_under_two_contacts_is_ambiguous() {
+        // Defense in depth: a card listing Alice's very device stored
+        // under another contact (checks bypassed): her Initial is
+        // attributed to neither.
+        let (_da, mut a) = party("a", 1);
+        let (_db, mut b) = party("b", 2);
+        let (_dm, mut m) = party("m", 5);
+        let mut rng = StdRng::seed_from_u64(25);
+        a.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+            .unwrap();
+        b.add_contact(&a.contact_card("Alice").unwrap(), None, NOW, &mut rng)
+            .unwrap();
+        let bundle = a.own_bundle(&a.store).unwrap();
+        let card = card_listing(&mut m, a.device.public(), &a.device, bundle);
+        b.store
+            .upsert_contact(card.fingerprint(), &card.encode(), "mallory", false)
+            .unwrap();
+        let p = a
+            .send_text(&b.fingerprint(), "from Alice", NOW, &mut rng)
+            .unwrap();
+        assert_eq!(
+            reason(b.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap()),
+            R_AMBIGUOUS_SENDER
+        );
+        assert!(texts_with(&b, a.fingerprint(), NOW).is_empty());
+        assert!(texts_with(&b, card.fingerprint(), NOW).is_empty());
+    }
+
+    #[test]
+    fn same_device_id_still_conflicts_and_names_holder() {
+        // Victor's very device, its possession proven for a second identity
+        // (the same device holding two accounts): a real conflict.
+        let (_db, mut b) = party("b", 2);
+        let (_dv, v) = party("v", 3);
+        let (_dm, mut m) = party("m", 5);
+        let mut rng = StdRng::seed_from_u64(24);
+        let victor = v.fingerprint();
+        b.add_contact(
+            &v.contact_card("Victor").unwrap(),
+            Some("victor"),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        let card = card_listing(
+            &mut m,
+            v.device.public(),
+            &v.device,
+            v.own_bundle(&v.store).unwrap(),
+        );
+        assert_eq!(
+            b.add_contact(&card, Some("mallory"), NOW, &mut rng),
+            Err(CoreError::DeviceTaken { by: victor })
+        );
+        assert_eq!(b.contacts().unwrap().len(), 1);
+        // The same through a request that would be accepted.
+        let (_dc, mut c) = party("c", 4);
+        let carol = c.fingerprint();
+        m.add_contact(&c.contact_card("Carol").unwrap(), None, NOW, &mut rng)
+            .unwrap();
+        let invite = sealed_invite(&mut m, carol, card.clone(), 1, &mut rng);
+        let (mallory, _, _) = request_outcome(invite.deliver(&mut c, NOW, &mut rng));
+        c.add_contact(&v.contact_card("Victor").unwrap(), None, NOW + 1, &mut rng)
+            .unwrap();
+        assert_eq!(
+            c.accept_request(&mallory, None, NOW + 2, &mut rng).err(),
+            Some(CoreError::DeviceTaken { by: victor })
+        );
+        assert!(c.store.get_contact(mallory).unwrap().is_none());
+        assert!(requests::get_request(&c.store, mallory).unwrap().is_some());
     }
 }

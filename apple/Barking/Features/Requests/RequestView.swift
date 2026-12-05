@@ -151,6 +151,11 @@ struct RequestView: View {
                 Banner(kind: .warning, title: "This card is too old. Ask for a new one.")
                     .accessibilityIdentifier("request.staleCard")
             }
+            if case .deviceTaken(let name, let fingerprint) = model.error {
+                Banner(kind: .danger,
+                       title: "This device already belongs to \(DeclaredName.quoted(name, fingerprint: fingerprint)).")
+                    .accessibilityIdentifier("request.deviceTaken")
+            }
         }
     }
 

@@ -112,6 +112,19 @@ final class AddContactModelTests: XCTestCase {
         XCTAssertEqual(m.inviteResult, .staleCard)
     }
 
+    /// A device of the card already belongs to a contact (spec B4): the
+    /// page says whose, and stays on the card.
+    func testDeviceTakenNamesTheHolder() async throws {
+        let d = FakeDevice()
+        d.addError = .DeviceTaken(name: "Léa", fingerprint: "abcdefgh12345678")
+        let m = try await previewing(d)
+        let ok = await m.add(alias: "")
+        XCTAssertFalse(ok)
+        XCTAssertNil(m.added)
+        XCTAssertNotNil(m.preview)
+        XCTAssertEqual(m.error, .deviceTaken(name: "Léa", fingerprint: "abcdefgh12345678"))
+    }
+
     func testOwnCardShowsOwnCard() async throws {
         let me = try tempDevice()
         let m = AddContactModel(core: CoreService(device: me, runner: DirectRunner()))

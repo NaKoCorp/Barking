@@ -390,6 +390,7 @@
 "Deletion failed. Nothing has changed." = "Suppression impossible. Rien n’a changé.";
 "%@ has no reachable device left. The message can’t be sent again." = "%@ n’a plus d’appareil joignable. Le message ne peut pas être renvoyé.";
 "This card is too old. Ask for a new one." = "Carte trop ancienne. Demande-en une nouvelle.";
+"This device already belongs to %@." = "Cet appareil appartient déjà à %@.";
 "This card lets people reach you for about a month." = "Cette carte permet de t’écrire pendant environ un mois.";
 "You can react with 20 emoji at most on one message." = "Tu peux réagir avec 20 émojis au plus sur un message.";
 "Reaction not saved. Try again." = "Réaction non enregistrée. Réessaie.";

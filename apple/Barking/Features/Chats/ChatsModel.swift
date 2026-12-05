@@ -184,6 +184,9 @@ final class AddContactModel {
         case notACard, ownCard, blocked, failed
         /// A `barking1:` card (the old format): refused, a new one is needed.
         case staleCard
+        /// A device of the card already belongs to this contact (spec B4):
+        /// its declared name and fingerprint, for `DeclaredName.quoted`.
+        case deviceTaken(name: String, fingerprint: String)
     }
     /// What came of the invitation sent with the add (design decision 5).
     /// `failed`: any other error; the add stands and the page says so.
@@ -294,6 +297,9 @@ final class AddContactModel {
             return true
         } catch BarkingError.ContactBlocked {
             self.error = .blocked
+            return false
+        } catch BarkingError.DeviceTaken(let name, let fingerprint) {
+            self.error = .deviceTaken(name: name, fingerprint: fingerprint)
             return false
         } catch {
             self.error = .failed

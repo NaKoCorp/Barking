@@ -3,9 +3,9 @@
 //! who has not added me yet.
 
 use barking_core::identity::root::Fingerprint;
-use barking_core::{ContactRequest, ContactSummary, InviteState, parse_fingerprint};
+use barking_core::{ContactRequest, ContactSummary, CoreError, InviteState, parse_fingerprint};
 
-use crate::device::{Device, now};
+use crate::device::{Device, device_taken, now};
 use crate::{BarkingError, guard};
 
 /// A pending request, as shown to the user.
@@ -181,8 +181,12 @@ impl Device {
         guard(|| {
             let fp = request_fp(&fingerprint)?;
             self.with_core(|core| {
-                let accepted =
-                    core.accept_request(&fp, alias.as_deref(), now(), &mut rand::rng())?;
+                let accepted = core
+                    .accept_request(&fp, alias.as_deref(), now(), &mut rand::rng())
+                    .map_err(|e| match e {
+                        CoreError::DeviceTaken { by } => device_taken(core, by),
+                        other => other.into(),
+                    })?;
                 Ok(accepted.contact.to_string())
             })
         })

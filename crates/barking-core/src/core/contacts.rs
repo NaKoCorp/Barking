@@ -433,13 +433,12 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
         .map(|c| c.issued_at)
         .max()
         .unwrap_or(0);
-    // A device (identifier, signing key or X25519 key) belongs to
-    // a single contact only: otherwise a contact could get itself attributed
-    // another's messages.
-    if claimed_by_contact(q, Some(fp), &claimed)? {
-        return Err(CoreError::Malformed(
-            "device already associated with another contact",
-        ));
+    // A device (its full `DeviceId`) belongs to a single contact only:
+    // otherwise a contact could get itself attributed another's messages.
+    // Its X25519 key alone proves nothing (spec B4): two contacts listing
+    // the same `dh` with different signing keys do not exclude each other.
+    if let Some(by) = contact_claiming(q, Some(fp), &claimed)? {
+        return Err(CoreError::DeviceTaken { by });
     }
     let old = q.get_contact(fp)?;
     let mut revoked = Vec::new();
@@ -1384,9 +1383,11 @@ pub(super) fn set_alias_in(
     Ok(alias.to_owned())
 }
 
-/// Do two devices share an identifier or a public key?
+/// Are two devices the same device? A device is its full `DeviceId`
+/// `(sig, dh)`, never its X25519 key alone (spec B4): a certificate proves
+/// the signing key only, so a card can list anyone's `dh`.
 pub(super) fn overlaps(a: &DevicePublic, b: &DevicePublic) -> bool {
-    a.id() == b.id() || a.dh == b.dh || a.sig == b.sig
+    a.id() == b.id()
 }
 
 /// True if a contact other than `except`, or if my own device list
@@ -1416,6 +1417,15 @@ pub(super) fn claimed_by_contact(
     except: Option<Fingerprint>,
     devices: &[DevicePublic],
 ) -> Result<bool> {
+    Ok(contact_claiming(q, except, devices)?.is_some())
+}
+
+/// The contact other than `except` whose card lists one of these devices.
+fn contact_claiming(
+    q: &impl Queries,
+    except: Option<Fingerprint>,
+    devices: &[DevicePublic],
+) -> Result<Option<Fingerprint>> {
     for row in q.list_contacts()? {
         if Some(row.fp) == except {
             continue;
@@ -1427,10 +1437,10 @@ pub(super) fn claimed_by_contact(
             .iter()
             .any(|c| devices.iter().any(|d| overlaps(d, &c.device)))
         {
-            return Ok(true);
+            return Ok(Some(row.fp));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Inverse of `Display` for `Fingerprint`: lowercase base32, groups separated by `-`.

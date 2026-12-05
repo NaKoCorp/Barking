@@ -15,6 +15,10 @@ final class RequestModel {
         /// The contact is added, but their card is too old to answer them:
         /// only a new card helps. The request is gone from the core.
         case staleCard
+        /// A device of the card already belongs to this contact (spec B4):
+        /// nothing was accepted. Its declared name and fingerprint, for
+        /// `DeclaredName.quoted`.
+        case deviceTaken(name: String, fingerprint: String)
     }
 
     let fingerprint: String
@@ -144,6 +148,7 @@ final class RequestModel {
         switch error as? BarkingError {
         case .NotFound: vanished = true
         case .InvalidInput(let detail) where aliasTaken && detail == "alias taken": self.error = .aliasTaken
+        case .DeviceTaken(let name, let fingerprint): self.error = .deviceTaken(name: name, fingerprint: fingerprint)
         default: self.error = .failed
         }
     }

@@ -77,6 +77,13 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Spec B11: the device conflict (B4), the name quoted by `DeclaredName`.
+    func testDeviceTakenStringInFrench() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        XCTAssertEqual(fr["This device already belongs to %@."] as? String,
+                       "Cet appareil appartient déjà à %@.")
+    }
+
     func testTransparencyStringsInFrench() throws {
         let fr = try XCTUnwrap(table("fr"))
         for key in ["Transparency", "Everything", "Keys and devices", "Change the lock",

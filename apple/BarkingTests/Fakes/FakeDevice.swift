@@ -90,9 +90,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var addDelay: TimeInterval = 0
     private var _addCalls = 0
     var addCalls: Int { lock.withLock { _addCalls } }
+    /// What `addContactBytes` throws, if anything.
+    var addError: BarkingError?
     func addContactBytes(card: Data, alias: String?) throws -> String {
         Thread.sleep(forTimeInterval: addDelay)
         lock.withLock { _addCalls += 1 }
+        if let addError { throw addError }
         return "fp-new"
     }
     func addContact(card: String, alias: String?) throws -> String { "fp-new" }

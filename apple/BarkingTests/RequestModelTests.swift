@@ -89,6 +89,20 @@ final class RequestModelTests: XCTestCase {
         XCTAssertFalse(m.isWorking)
     }
 
+    /// A device of the requester's card already belongs to a contact (spec
+    /// B4): nothing is accepted, the page names that contact and stays.
+    func testAcceptDeviceTakenNamesTheHolder() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.load()
+        d.acceptError = .DeviceTaken(name: "Léa", fingerprint: "abcdefgh12345678")
+        let contact = await m.accept(alias: "")
+        XCTAssertNil(contact)
+        XCTAssertEqual(m.error, .deviceTaken(name: "Léa", fingerprint: "abcdefgh12345678"))
+        XCTAssertTrue(m.canAct)
+        XCTAssertFalse(m.vanished)
+    }
+
     func testVanishedRequestDismisses() async {
         let d = FakeDevice()
         let m = make(d)

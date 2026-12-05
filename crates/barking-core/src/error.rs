@@ -87,6 +87,10 @@ pub enum CoreError {
     /// card. Added last.
     #[error("contact card too old")]
     StaleCard,
+    /// A device of the card (its full `DeviceId`) already belongs to the
+    /// contact `by` (spec B4): the app names that contact. Added last.
+    #[error("device already associated with another contact")]
+    DeviceTaken { by: crate::identity::Fingerprint },
 }
 
 impl From<barking_packet::PacketError> for CoreError {

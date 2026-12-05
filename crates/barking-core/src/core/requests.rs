@@ -363,7 +363,7 @@ pub(super) fn close_request(
     let Some(row) = get_request(q, fp)? else {
         return Ok(false);
     };
-    drop_rows_for_good(q, "fp = ?1", &fp.0, now)?;
+    drop_rows_for_good(q, "fp = ?1", &[&fp.0.as_slice()], now)?;
     if let Ok(card) = load_card(&row.card) {
         drop_queued_of_card(q, &card, now)?;
     }
@@ -378,21 +378,33 @@ pub(super) fn close_request(
 }
 
 /// Drops for good (`drop_rows_for_good`) the packets of the queue of
-/// unknown senders whose initial message names one of the devices `card`
-/// lists.
+/// unknown senders sealed by one of the devices `card` lists: the full
+/// device (`sealer`, authenticated on arrival), never its X25519 key alone,
+/// which a card may list for anyone (spec B4, F48).
 fn drop_queued_of_card(q: &impl Queries, card: &ContactCard, now: u64) -> Result<()> {
     for c in &card.devices.certs {
-        drop_rows_for_good(q, "ik = ?1 AND fp IS NULL", &c.device.dh, now)?;
+        let (dh, id) = (c.device.dh, c.device.id());
+        drop_rows_for_good(
+            q,
+            "ik = ?1 AND sealer = ?2 AND fp IS NULL",
+            &[&dh.as_slice(), &id.0.as_slice()],
+            now,
+        )?;
     }
     Ok(())
 }
 
-/// `drop_for_good` of the held rows that `filter` selects (`key` is its
-/// `?1`), read tolerantly: only the packet id is needed, to mark it seen,
-/// and a row that cannot be read back is deleted with the others instead of
-/// failing the caller (a purge in `Core::open` would otherwise fail on
-/// every launch).
-fn drop_rows_for_good(q: &impl Queries, filter: &str, key: &[u8], now: u64) -> Result<()> {
+/// `drop_for_good` of the held rows that `filter` selects (`args` are its
+/// parameters), read tolerantly: only the packet id is needed, to mark it
+/// seen, and a row that cannot be read back is deleted with the others
+/// instead of failing the caller (a purge in `Core::open` would otherwise
+/// fail on every launch).
+fn drop_rows_for_good(
+    q: &impl Queries,
+    filter: &str,
+    args: &[&dyn rusqlite::ToSql],
+    now: u64,
+) -> Result<()> {
     let seen: Vec<Vec<u8>> = {
         let mut stmt = q
             .conn()
@@ -402,7 +414,7 @@ fn drop_rows_for_good(q: &impl Queries, filter: &str, key: &[u8], now: u64) -> R
             ))
             .map_err(map_err)?;
         let rows = stmt
-            .query_map(params![key], |r| r.get::<_, Vec<u8>>(0))
+            .query_map(args, |r| r.get::<_, Vec<u8>>(0))
             .map_err(map_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_err)?
     };
@@ -412,7 +424,7 @@ fn drop_rows_for_good(q: &impl Queries, filter: &str, key: &[u8], now: u64) -> R
     q.conn()
         .execute(
             &format!("DELETE FROM pending_initials WHERE {filter}"),
-            params![key],
+            args,
         )
         .map_err(map_err)?;
     Ok(())
@@ -504,11 +516,12 @@ pub(super) fn purge_requests(q: &impl Queries, now: u64) -> Result<()> {
 }
 
 /// Attaches to `fp`, a contact, the packets of the queue of unknown senders
-/// whose initial message names one of the devices its stored card lists
-/// (spec §7.3, step 3: "the request and the queue of unknown senders for
-/// these keys"), to be replayed with the request's. The replay
-/// authenticates each one; one that fails is quarantined and dropped.
-/// Returns how many were attached.
+/// sealed by one of the devices its stored card lists (spec §7.3, step 3:
+/// "the request and the queue of unknown senders for these keys"), to be
+/// replayed with the request's. A device is its full `DeviceId` (`sealer`),
+/// never its X25519 key alone (spec B4). The replay authenticates each
+/// one; one that fails is quarantined and dropped. Returns how many were
+/// attached.
 pub(super) fn attach_queued_to_contact(q: &impl Queries, fp: Fingerprint) -> Result<usize> {
     let Some(contact) = q.get_contact(fp)? else {
         return Ok(0);
@@ -519,8 +532,13 @@ pub(super) fn attach_queued_to_contact(q: &impl Queries, fp: Fingerprint) -> Res
         n += q
             .conn()
             .execute(
-                "UPDATE pending_initials SET fp = ?1 WHERE fp IS NULL AND ik = ?2",
-                params![fp.0.as_slice(), c.device.dh.as_slice()],
+                "UPDATE pending_initials SET fp = ?1
+                 WHERE fp IS NULL AND ik = ?2 AND sealer = ?3",
+                params![
+                    fp.0.as_slice(),
+                    c.device.dh.as_slice(),
+                    c.device.id().0.as_slice()
+                ],
             )
             .map_err(map_err)?;
     }

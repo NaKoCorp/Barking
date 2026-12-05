@@ -478,7 +478,7 @@ pub(super) fn rx_packet(
             }
         } {
             Err(_) => Err(R_UNDECRYPTABLE),
-            Ok(init) => match find_sender(tx, &init.ik, &public)? {
+            Ok(init) => match find_sender(tx, &init.ik, &init.sig, &public)? {
                 Ok((contact_fp, peer)) => {
                     let source = replay.map_or(PrekeySource::Ring, PrekeySource::Held);
                     open_initial(tx, device, source, &init, contact_fp, &peer, &msg, clock)?
@@ -580,22 +580,25 @@ fn copy_prekeys(p: &PrekeySecrets) -> Result<PrekeySecrets> {
 }
 
 /// Device of a known contact, or one of my other devices (returned with
-/// my own fingerprint), whose identity X25519 key is `ik`. This device
-/// (`me`) is never a sender.
+/// my own fingerprint), that is the device `(sig, dh)` an Initial names
+/// (spec B4: never its X25519 key alone, which any card may list). This
+/// device (`me`) is never a sender.
 ///
 /// Requires a unique match: if two contacts (or a contact and one of
-/// my devices) claimed the same key (`add_contact` and
+/// my devices) claimed the same device (`add_contact` and
 /// `claimed_by_other` forbid it), the sender would be ambiguous and the packet
 /// refused rather than attributed to the first one found.
 fn find_sender(
     q: &impl Queries,
-    ik: &[u8; 32],
+    dh: &[u8; 32],
+    sig: &[u8; 32],
     me: &DevicePublic,
 ) -> Result<core::result::Result<(Fingerprint, DevicePublic), &'static str>> {
+    let named = |d: &DevicePublic| d.dh == *dh && d.sig == *sig;
     let mut found = None;
     if let Some(own) = OwnDevices::read(q)? {
         let my_fp = own.list.root.fingerprint();
-        for (d, _) in own.others(me).into_iter().filter(|(d, _)| d.dh == *ik) {
+        for (d, _) in own.others(me).into_iter().filter(|(d, _)| named(d)) {
             if found.is_some() {
                 return Ok(Err(R_AMBIGUOUS_SENDER));
             }
@@ -604,7 +607,7 @@ fn find_sender(
     }
     for row in q.list_contacts()? {
         let card = load_card(&row.card)?;
-        for c in card.devices.certs.iter().filter(|c| c.device.dh == *ik) {
+        for c in card.devices.certs.iter().filter(|c| named(&c.device)) {
             if found.is_some() {
                 return Ok(Err(R_AMBIGUOUS_SENDER));
             }
@@ -630,8 +633,9 @@ fn open_initial(
     msg: &RatchetMessage,
     clock: RxClock,
 ) -> Result<core::result::Result<Opened, &'static str>> {
-    // The signing key the Initial names must be that of the device found.
-    if init.sig != peer.sig {
+    // The device the Initial names must be the device found
+    // (`find_sender` matches both keys; kept as a guard).
+    if init.sig != peer.sig || init.ik != peer.dh {
         return Ok(Err(R_HANDSHAKE));
     }
     let peer_id = peer.id();

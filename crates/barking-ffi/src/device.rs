@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
 use barking_core::core::{InviteOutcome, MediaUse, UnlockOutcome as CoreOutcome};
+use barking_core::identity::Fingerprint;
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
 use barking_net::geo::IpDb;
@@ -612,7 +613,10 @@ impl Device {
             self.with_core(|core| {
                 let fp = core
                     .add_contact(&card, alias.as_deref(), now(), &mut rand::rng())
-                    .map_err(card_error)?;
+                    .map_err(|e| match e {
+                        CoreError::DeviceTaken { by } => device_taken(core, by),
+                        other => card_error(other),
+                    })?;
                 Ok(fp.to_string())
             })
         })
@@ -700,6 +704,21 @@ impl Device {
 }
 
 /// A card that does not decode or verify is the caller's input.
+/// `DeviceTaken` naming `by`, the contact that holds the device, with
+/// its declared name (spec B4, B11).
+pub(crate) fn device_taken(core: &Core, by: Fingerprint) -> BarkingError {
+    let name = core
+        .contacts()
+        .ok()
+        .and_then(|all| all.into_iter().find(|c| c.fingerprint == by))
+        .map(|c| c.display_name)
+        .unwrap_or_default();
+    BarkingError::DeviceTaken {
+        name,
+        fingerprint: by.to_string(),
+    }
+}
+
 fn card_error(e: CoreError) -> BarkingError {
     match e {
         CoreError::InvalidSignature | CoreError::Malformed(_) | CoreError::TooLarge => {
@@ -777,5 +796,22 @@ mod tests {
     fn debug_never_prints_the_key() {
         let shown = format!("{:?}", config(vec![0xAB; 32]));
         assert!(!shown.contains("171"), "{shown}");
+    }
+
+    /// A device conflict names the contact holding the device by its
+    /// declared name, not its alias (spec B4, B11).
+    #[test]
+    fn device_taken_carries_the_declared_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let rng = &mut rand::rng();
+        let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", now(), rng).unwrap();
+        let (b, _) = Core::create(&dir.path().join("b"), &[2; 32], "b", now(), rng).unwrap();
+        let card = b.contact_card("Bob").unwrap();
+        let fp = a.add_contact(&card, Some("bobby"), now(), rng).unwrap();
+        assert!(matches!(
+            device_taken(&a, fp),
+            BarkingError::DeviceTaken { name, fingerprint }
+                if name == "Bob" && fingerprint == fp.to_string()
+        ));
     }
 }

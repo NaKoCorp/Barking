@@ -102,6 +102,13 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Do two of my own devices share an identifier or a public key? Only
+/// for my device list, where every key is mine: between contacts a device
+/// is its full `DeviceId` (`contacts::overlaps`).
+fn shares_key(a: &DevicePublic, b: &DevicePublic) -> bool {
+    a.id() == b.id() || a.dh == b.dh || a.sig == b.sig
+}
+
 /// Maximum size of a link bundle at generation.
 fn bundle_max() -> usize {
     #[cfg(test)]
@@ -598,13 +605,15 @@ impl Core {
         }
         let device = req.device;
         // No key (identifier, signature, X25519) of one of my devices,
-        // myself included: an already linked device is not linked a second time.
+        // myself included: an already linked device is not linked a second
+        // time. Stricter than `overlaps` (contacts): all these devices are
+        // mine, none can list a stranger's key.
         if self
             .devices
             .certs
             .iter()
-            .any(|c| overlaps(&c.device, &device))
-            || overlaps(&self.device.public(), &device)
+            .any(|c| shares_key(&c.device, &device))
+            || shares_key(&self.device.public(), &device)
         {
             return Err(CoreError::Malformed("device already linked"));
         }

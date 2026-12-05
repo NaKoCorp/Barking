@@ -86,6 +86,8 @@ struct AddContactView: View {
         case .ownCard: "This is your own card"
         case .blocked: "You blocked this person. Unblock them in Settings › Blocked contacts first."
         case .failed: "Something went wrong. Your data is safe."
+        case .deviceTaken(let name, let fingerprint):
+            "This device already belongs to \(DeclaredName.quoted(name, fingerprint: fingerprint))."
         }
         return Text(text).font(.bBodySmall).foregroundStyle(Color.danger).frame(maxWidth: .infinity, alignment: .leading)
     }
