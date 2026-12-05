@@ -145,9 +145,14 @@ struct ConversationView: View {
             if bannersHeight <= cap {
                 banners
             } else {
+                // Says it scrolls: the indicator stays and flashes on arrival,
+                // and a hairline closes the half so a cut line reads as more.
                 ScrollView { banners.padding(.bottom, 8) }
                     .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.visible)
+                    .scrollIndicatorsFlash(onAppear: true)
                     .frame(height: cap)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Color.border).frame(height: 1) }
                     .accessibilityIdentifier("conversation.banners")
             }
         }
@@ -610,6 +615,8 @@ struct ConversationView: View {
                 if saved {
                     Button { sheetOf = SheetTarget(id: item.id) } label: { Label("Details", systemImage: "info.circle") }
                     Divider()
+                    // iOS draws a destructive menu row in its own red and ignores a
+                    // tint: the design system allows it in system menus and dialogs.
                     Button(role: .destructive) { confirm(item) } label: { Label("Delete", systemImage: "trash") }
                 }
             }
@@ -715,13 +722,15 @@ struct ConversationView: View {
                 .disabled(full && !chosen)
                 .accessibilityHint(full && !chosen ? Text("20 reactions at most on a message.") : Text(verbatim: ""))
             }
-            Button { reactingTo = SheetTarget(id: item.id) } label: {
-                Label("More emoji", systemImage: "plus")
-            }
-            .disabled(full)
-            .accessibilityHint(full ? Text("20 reactions at most on a message.") : Text(verbatim: ""))
         }
         .controlGroupStyle(.palette)
+        // A menu row of its own: as a seventh item of the palette it sat past
+        // the row's edge, where nobody finds it.
+        Button { reactingTo = SheetTarget(id: item.id) } label: {
+            Label("More emoji", systemImage: "face.smiling")
+        }
+        .disabled(full)
+        .accessibilityHint(full ? Text("20 reactions at most on a message.") : Text(verbatim: ""))
     }
 
     private func react(_ emoji: String, on id: Int64) {
@@ -838,6 +847,7 @@ struct ComposerView: View {
     /// The media icon: the same whether media are on or off (spec §9.1).
     var onMedia: () -> Void = {}
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     /// The field's capsule: its padding, which the media icon's 44 pt
     /// target overlaps instead of growing the field.
@@ -892,6 +902,12 @@ struct ComposerView: View {
     private var field: some View {
         let spill = (Field.target - Field.icon) / 2
         // The spacing is the spill: the target stops where the text does.
+        // Centred on the last line: its height follows the text size (the
+        // field's `body`), so at accessibility sizes the icon no longer sits
+        // under the text. `dynamicType` re-reads it when the size changes.
+        _ = dynamicType
+        let line = UIFont.preferredFont(forTextStyle: .body).lineHeight
+        let bottom = Field.vertical + max(0, (line - Field.icon) / 2)
         return HStack(alignment: .bottom, spacing: spill) {
             // Padded itself, so a tap anywhere left of the icon focuses it.
             TextField("Message", text: $model.draft, axis: .vertical)
@@ -905,7 +921,7 @@ struct ComposerView: View {
             }
             .buttonStyle(.plain)
             .padding(-spill)
-            .padding(.bottom, Field.vertical)
+            .padding(.bottom, bottom)
             .accessibilityLabel(Text("GIFs and stickers"))
             .accessibilityIdentifier("composer.media")
         }
