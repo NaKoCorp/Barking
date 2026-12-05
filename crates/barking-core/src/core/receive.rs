@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::delivery;
-use super::log_limit::{LogLimiter, log_limited};
+use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::route::{self, RouteStep};
 use super::send::SealTime;
 use super::{
@@ -1530,16 +1530,16 @@ fn accept_card_update(
     };
     let (added, removed) =
         contacts::apply_card_update(q, device, &current, card, verified, now, rng)?;
-    log(
+    log_per_contact(
         q,
-        now,
-        Some(packet.id),
+        fp,
         &TransparencyEvent::ContactCardUpdated {
             contact: fp,
             alias: current.alias.clone(),
             added: u32::try_from(added.len()).unwrap_or(u32::MAX),
             removed,
         },
+        now,
     )?;
     emit_ack(q, packet, env, now, rng)?;
     sync::send_own_card(q, device, fp, &added, now, rng)?;
@@ -1592,14 +1592,14 @@ fn accept_bundle_update(
     let outcome = match seen {
         contacts::Observed::Accepted | contacts::Observed::Deferred => {
             if seen == contacts::Observed::Accepted {
-                log(
+                log_per_contact(
                     q,
-                    now,
-                    Some(packet.id),
+                    fp,
                     &TransparencyEvent::BundleUpdated {
                         contact: fp,
                         device: sender,
                     },
+                    now,
                 )?;
             }
             let op = SyncOp::ContactBundle {
@@ -1732,7 +1732,23 @@ fn accept_sync(
     q.mark_seen(packet.id, now)?;
     q.record_inbound(packet.id, sync_id, *my_fp)?;
     route::record(q, packet.id, RouteStep::Opened, now, None)?;
+    // A new bundle of the sending device is no change of my list: logged
+    // as such, at most once per type and hour like a contact's (spec B5).
+    let own_bundle = matches!(
+        &env.body,
+        Body::Ext { kind, data, .. }
+            if matches!(ExtContent::decode(*kind, data), Ok(Some(ExtContent::BundleUpdate { .. })))
+    );
     match kind {
+        Some(_) if own_bundle => log_per_contact(
+            q,
+            *my_fp,
+            &TransparencyEvent::BundleUpdated {
+                contact: *my_fp,
+                device: sender,
+            },
+            now,
+        )?,
         Some(kind) => log(
             q,
             now,
@@ -1809,16 +1825,16 @@ fn commit_session(q: &impl Queries, o: Opened, now: u64) -> Result<(SessionRow, 
                 Ok(())
             })?;
         }
-        log(
+        log_per_contact(
             q,
-            now,
-            None,
+            row.contact_fp,
             &TransparencyEvent::SessionEstablished {
                 contact: row.contact_fp,
                 device: row.contact_device,
                 initiator: false,
                 post_quantum: true,
             },
+            now,
         )?;
     }
     row.state = ser_state(&ratchet)?;

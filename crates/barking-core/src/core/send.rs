@@ -5,6 +5,7 @@ use rand_core::CryptoRng;
 use rusqlite::params;
 use zeroize::Zeroize;
 
+use super::log_limit::log_per_contact;
 use super::media::MediaUse;
 use super::{
     Core, MAX_AGE_SECS, OwnDevices, contacts, de_init, de_state, delivery, ephemeral, load_card,
@@ -430,16 +431,16 @@ pub(super) fn seal_split(
         // Session opened by this sealing: logged once sealed. A rescue
         // session is dropped right away: neither logged nor written.
         if opened_here && !rescue {
-            log(
+            log_per_contact(
                 q,
-                now,
-                None,
+                fp,
                 &TransparencyEvent::SessionEstablished {
                     contact: fp,
                     device: peer_id,
                     initiator: true,
                     post_quantum: true,
                 },
+                now,
             )?;
         }
         if !rescue {

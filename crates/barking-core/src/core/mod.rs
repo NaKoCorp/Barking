@@ -57,7 +57,7 @@ use crate::identity::{
 use crate::mailbox::{MailboxId, day_of, intro_mailbox, session_mailbox};
 use crate::packet::{DEFAULT_TTL_SECS, Kind, Packet, PacketId};
 use crate::ratchet::RatchetState;
-use crate::store::{EventClass, MessageId, MessageRow, MessageStatus, Queries, Store};
+use crate::store::{MessageId, MessageRow, MessageStatus, Queries, Store};
 use crate::transparency::TransparencyEvent;
 use crate::{CoreError, Result};
 
@@ -1192,6 +1192,25 @@ impl Core {
             .collect()
     }
 
+    /// Entries of type `kind` (`TransparencyEvent::kind`) dated `since` or
+    /// later, oldest first.
+    ///
+    /// Read by type, never through the window of the newest rows: a
+    /// contact's routine noise cannot push a proof out of it (spec B5). A
+    /// proof (`LogClass::Proof`) stays until it is 30 days old; a security
+    /// entry within its own cap.
+    pub fn events_of_kind(&self, kind: u32, since: u64) -> Result<Vec<(u64, TransparencyEvent)>> {
+        self.store
+            .events_of_kind(kind, since)?
+            .into_iter()
+            .map(|(at, bytes)| {
+                postcard::from_bytes(&bytes)
+                    .map(|e| (at, e))
+                    .map_err(|_| CoreError::Store("unreadable event".into()))
+            })
+            .collect()
+    }
+
     /// A page of the log, newest first: up to `limit` events older than the
     /// event `before` (none: from the newest), with their ids. Paging by id
     /// keeps a page stable while events are appended or purged.
@@ -1389,13 +1408,24 @@ fn log(
     packet: Option<PacketId>,
     event: &TransparencyEvent,
 ) -> Result<()> {
+    log_about(q, at, packet, None, event)
+}
+
+/// `log`, the entry filed under `contact` (the contact that triggered it,
+/// `log_limit::log_per_contact`).
+fn log_about(
+    q: &impl Queries,
+    at: u64,
+    packet: Option<PacketId>,
+    contact: Option<Fingerprint>,
+    event: &TransparencyEvent,
+) -> Result<()> {
     let bytes = postcard::to_allocvec(event).map_err(|_| CoreError::Store("event".into()))?;
-    let class = if event.is_security() {
-        EventClass::Security
-    } else {
-        EventClass::Routine
-    };
-    q.append_event(at, packet, class, &bytes)
+    // The variant index heads the postcard form (`TransparencyEvent::kind`).
+    let kind = postcard::take_from_bytes::<u32>(&bytes)
+        .ok()
+        .map(|(k, _)| k);
+    q.append_event_as(at, packet, event.class(), kind, contact, &bytes)
 }
 
 /// My devices as stored: my signed list and the key packets

@@ -399,8 +399,6 @@ impl Core {
 pub(super) struct Checked {
     fp: Fingerprint,
     bytes: Vec<u8>,
-    /// Log timestamp: the list's (no clock here).
-    at: u64,
     /// Devices removed relative to the known card.
     revoked: Vec<DeviceId>,
     old: Option<ContactRow>,
@@ -426,13 +424,6 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
         return Err(CoreError::Malformed("card claiming one of my devices"));
     }
     let bytes = card.encode();
-    let at = card
-        .devices
-        .certs
-        .iter()
-        .map(|c| c.issued_at)
-        .max()
-        .unwrap_or(0);
     // A device (its full `DeviceId`) belongs to a single contact only:
     // otherwise a contact could get itself attributed another's messages.
     // Its X25519 key alone proves nothing (spec B4): two contacts listing
@@ -464,7 +455,6 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
     Ok(Checked {
         fp,
         bytes,
-        at,
         revoked,
         old,
     })
@@ -513,9 +503,11 @@ pub(super) fn add_in(
         && let Some(other) = q.find_contact_by_alias(a)?
         && other.fp != fp
     {
+        // Dated by my clock, never by the card's (spec B5): its owner
+        // chooses the dates of its certificates.
         log(
             q,
-            c.at,
+            now,
             None,
             &TransparencyEvent::ContactKeyChanged {
                 alias: a.to_owned(),
@@ -587,7 +579,7 @@ pub(super) fn upsert_in(
             // add (`add_in`).
             log(
                 q,
-                clock.at,
+                now,
                 None,
                 &TransparencyEvent::ContactKeyChanged {
                     alias: alias.to_owned(),

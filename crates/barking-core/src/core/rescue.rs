@@ -41,7 +41,7 @@
 use rand_core::CryptoRng;
 use rusqlite::params;
 
-use super::log_limit::{LogLimiter, log_limited};
+use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use zeroize::Zeroizing;
 
 use super::receive::{
@@ -1063,16 +1063,16 @@ fn record_from_contact(
         Ok(contacts::CardUpdate::Newer(verified)) => {
             let (added, removed) =
                 contacts::apply_card_update(q, device, current, card, verified, now, rng)?;
-            log(
+            log_per_contact(
                 q,
-                now,
-                None,
+                fp,
                 &TransparencyEvent::ContactCardUpdated {
                     contact: fp,
                     alias: current.alias.clone(),
                     added: u32::try_from(added.len()).unwrap_or(u32::MAX),
                     removed,
                 },
+                now,
             )?;
             sync::send_own_card(q, device, fp, &added, now, rng)?;
         }

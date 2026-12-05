@@ -16,7 +16,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::log_limit::{LogLimiter, log_limited};
+use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::receive::{
     HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_PENDING_REQUEST, R_REQUEST_FORGED,
     R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine,
@@ -1710,16 +1710,16 @@ fn on_contact_device(
     }
     let (added, removed) =
         contacts::apply_card_update(q, device, current, card, verified, now, rng)?;
-    log(
+    log_per_contact(
         q,
-        now,
-        Some(packet.id),
+        fp,
         &TransparencyEvent::ContactCardUpdated {
             contact: fp,
             alias: current.alias.clone(),
             added: u32::try_from(added.len()).unwrap_or(u32::MAX),
             removed,
         },
+        now,
     )?;
     sync::send_own_card(q, device, fp, &added, now, rng)?;
     if q.block_state(fp)?.drops(sent.at) {

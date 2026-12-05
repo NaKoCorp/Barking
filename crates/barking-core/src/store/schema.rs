@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS transparency (
     at INTEGER NOT NULL,
     packet_id BLOB,
     event BLOB NOT NULL,
-    -- 0: regular, 1: security (see `EventClass`).
+    -- 0: regular, 1: security, 2: proof (see `LogClass`).
     class INTEGER NOT NULL DEFAULT 0
 );
 ";
@@ -675,6 +675,22 @@ pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// Columns of v12 in the log: each entry names its type (`kind`,
+/// `TransparencyEvent::kind`) and, when a contact triggered it, that
+/// contact (`contact`); `count` is how many such events it stands for
+/// (spec B5: one line per contact, type and hour).
+const V12_TRANSPARENCY_COLUMNS: [(&str, &str); 3] = [
+    ("contact", "BLOB"),
+    ("kind", "INTEGER"),
+    ("count", "INTEGER NOT NULL DEFAULT 1"),
+];
+
+/// Indexes of the v12 log columns: read by type, throttled per contact.
+const V12_TRANSPARENCY_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS transparency_kind ON transparency(kind, at);
+CREATE INDEX IF NOT EXISTS transparency_contact ON transparency(contact, kind, at);
+";
+
 /// Tables of v12 (versioned bundles, spec §5.3): for each `(contact,
 /// device)`, the high mark, the `VersionedBundle` (postcard) of greatest
 /// `gen` accepted (`removed_at`: the contact was deleted then; its marks
@@ -748,6 +764,14 @@ pub fn migrate_v11_to_v12(conn: &Connection) -> rusqlite::Result<()> {
     tx.execute_batch(SCHEMA_V12_TABLES)?;
     set_version(&tx, 12)?;
     tx.commit()
+}
+
+/// The v12 log columns and their indexes, added at every open if missing
+/// (idempotent, like `class`): a log table created before them gets them,
+/// its rows of no type and about no contact.
+pub fn ensure_log_columns(conn: &Connection) -> rusqlite::Result<()> {
+    add_missing_columns(conn, "transparency", &V12_TRANSPARENCY_COLUMNS)?;
+    conn.execute_batch(V12_TRANSPARENCY_INDEXES)
 }
 
 /// Adds each of `columns` to `table` unless it is already there.

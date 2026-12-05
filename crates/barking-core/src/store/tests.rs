@@ -124,10 +124,10 @@ fn contacts_sessions_messages_events() {
     assert_eq!(m[0].direction, Direction::Out);
 
     store
-        .append_event(10, Some(pid), EventClass::Routine, b"ev1")
+        .append_event(10, Some(pid), LogClass::Routine, b"ev1")
         .unwrap();
     store
-        .append_event(11, None, EventClass::Routine, b"ev2")
+        .append_event(11, None, LogClass::Routine, b"ev2")
         .unwrap();
     assert_eq!(
         store.events(10).unwrap(),
@@ -233,9 +233,9 @@ fn transparency_page_filters_and_pages() {
     let (_d, _p, store) = open_tmp();
     for i in 0..250u32 {
         let class = if i % 25 == 0 {
-            EventClass::Security
+            LogClass::Security
         } else {
-            EventClass::Routine
+            LogClass::Routine
         };
         store
             .append_event(u64::from(i), None, class, &i.to_be_bytes())
@@ -270,14 +270,14 @@ fn transparency_paging_is_stable_while_the_log_moves() {
     let (_d, _p, store) = open_tmp();
     for i in 0..30u32 {
         store
-            .append_event(u64::from(i), None, EventClass::Routine, &i.to_be_bytes())
+            .append_event(u64::from(i), None, LogClass::Routine, &i.to_be_bytes())
             .unwrap();
     }
     let p1 = store.transparency_page(10, None, false).unwrap();
     // 5 new events arrive while the user scrolls.
     for i in 30..35u32 {
         store
-            .append_event(u64::from(i), None, EventClass::Routine, &i.to_be_bytes())
+            .append_event(u64::from(i), None, LogClass::Routine, &i.to_be_bytes())
             .unwrap();
     }
     let p2 = store.transparency_page(10, Some(p1[9].0), false).unwrap();
@@ -304,7 +304,7 @@ fn recent_events_newest_window_in_order() {
     let (_d, _p, store) = open_tmp();
     for i in 0..5u8 {
         store
-            .append_event(u64::from(i), None, EventClass::Routine, &[i])
+            .append_event(u64::from(i), None, LogClass::Routine, &[i])
             .unwrap();
     }
     assert_eq!(
@@ -397,7 +397,7 @@ fn message_row_debug_hides_body() {
 }
 
 /// Number of rows of the given class.
-fn count_class(store: &Store, class: EventClass) -> i64 {
+fn count_class(store: &Store, class: LogClass) -> i64 {
     store
         .conn()
         .query_row(
@@ -415,7 +415,7 @@ fn log_keeps_at_most_max_rows() {
     store
         .transaction(|tx| {
             for i in 0..10_050u32 {
-                tx.append_event(t, None, EventClass::Routine, &i.to_be_bytes())?;
+                tx.append_event(t, None, LogClass::Routine, &i.to_be_bytes())?;
             }
             Ok(())
         })
@@ -429,8 +429,8 @@ fn log_keeps_at_most_max_rows() {
 #[test]
 fn log_row_cap_boundary() {
     for (class, cap) in [
-        (EventClass::Routine, LOG_MAX_ROWS),
-        (EventClass::Security, LOG_MAX_SECURITY_ROWS),
+        (LogClass::Routine, LOG_MAX_ROWS),
+        (LogClass::Security, LOG_MAX_SECURITY_ROWS),
     ] {
         let (_d, _p, mut store) = open_tmp();
         let t = 1_000_000_000u64;
@@ -458,27 +458,40 @@ fn log_row_cap_boundary() {
 }
 
 #[test]
+fn log_proof_class_has_no_row_cap() {
+    let (_d, _p, mut store) = open_tmp();
+    let t = 1_000_000_000u64;
+    let n = u32::try_from(LOG_MAX_SECURITY_ROWS).unwrap() + 50;
+    store
+        .transaction(|tx| {
+            for i in 0..n {
+                tx.append_event(t, None, LogClass::Proof, &i.to_be_bytes())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count_class(&store, LogClass::Proof), i64::from(n));
+}
+
+#[test]
 fn log_cap_spares_security_events() {
     let (_d, _p, mut store) = open_tmp();
     let t = 1_000_000_000u64;
     store
-        .append_event(t, None, EventClass::Security, b"cle changee")
+        .append_event(t, None, LogClass::Security, b"cle changee")
         .unwrap();
     store
         .transaction(|tx| {
             for i in 0..10_050u32 {
-                tx.append_event(t + 1, None, EventClass::Routine, &i.to_be_bytes())?;
+                tx.append_event(t + 1, None, LogClass::Routine, &i.to_be_bytes())?;
             }
             Ok(())
         })
         .unwrap();
     let rows = store.events(20_000).unwrap();
     assert_eq!(rows[0], (t, b"cle changee".to_vec()));
-    assert_eq!(
-        count_class(&store, EventClass::Routine),
-        LOG_MAX_ROWS as i64
-    );
-    assert_eq!(count_class(&store, EventClass::Security), 1);
+    assert_eq!(count_class(&store, LogClass::Routine), LOG_MAX_ROWS as i64);
+    assert_eq!(count_class(&store, LogClass::Security), 1);
 }
 
 #[test]
@@ -486,24 +499,24 @@ fn log_age_boundary_30_days() {
     let (_d, _p, store) = open_tmp();
     let t = 1_000_000_000u64;
     let day = 86_400u64;
-    for class in [EventClass::Routine, EventClass::Security] {
+    for class in [LogClass::Routine, LogClass::Security, LogClass::Proof] {
         store.append_event(t, None, class, b"old").unwrap();
     }
     // Clock advancing by at most one day per event: no clamping.
     for d in 1..30 {
         store
-            .append_event(t + d * day, None, EventClass::Routine, b"day")
+            .append_event(t + d * day, None, LogClass::Routine, b"day")
             .unwrap();
     }
     // Exactly 30 days: kept.
     store
-        .append_event(t + 30 * day, None, EventClass::Routine, b"j30")
+        .append_event(t + 30 * day, None, LogClass::Routine, b"j30")
         .unwrap();
     let rows = store.events(100).unwrap();
-    assert_eq!(rows.iter().filter(|r| r.1 == b"old").count(), 2);
-    // 30 days and 1 s: deleted, security included.
+    assert_eq!(rows.iter().filter(|r| r.1 == b"old").count(), 3);
+    // 30 days and 1 s: deleted, security and proofs included.
     store
-        .append_event(t + 30 * day + 1, None, EventClass::Routine, b"j30+1")
+        .append_event(t + 30 * day + 1, None, LogClass::Routine, b"j30+1")
         .unwrap();
     let rows = store.events(100).unwrap();
     assert!(rows.iter().all(|r| r.1 != b"old"), "{rows:?}");
@@ -515,14 +528,14 @@ fn log_far_future_event_does_not_wipe() {
     let (_d, _p, store) = open_tmp();
     let t = 1_000_000_000u64;
     store
-        .append_event(t, None, EventClass::Security, b"a")
+        .append_event(t, None, LogClass::Security, b"a")
         .unwrap();
     store
-        .append_event(t + 10, None, EventClass::Routine, b"b")
+        .append_event(t + 10, None, LogClass::Routine, b"b")
         .unwrap();
     // Misadjusted local clock: 10 years ahead.
     store
-        .append_event(t + 3_650 * 86_400, None, EventClass::Routine, b"future")
+        .append_event(t + 3_650 * 86_400, None, LogClass::Routine, b"future")
         .unwrap();
     assert_eq!(store.events(10).unwrap().len(), 3);
 }
@@ -535,9 +548,9 @@ fn log_survives_repeated_far_future_events() {
         .transaction(|tx| {
             for i in 0..100u32 {
                 let class = if i % 10 == 0 {
-                    EventClass::Security
+                    LogClass::Security
                 } else {
-                    EventClass::Routine
+                    LogClass::Routine
                 };
                 tx.append_event(t, None, class, &i.to_be_bytes())?;
             }
@@ -548,11 +561,11 @@ fn log_survives_repeated_far_future_events() {
     let future = t + 3_650 * 86_400;
     for _ in 0..5 {
         store
-            .append_event(future, None, EventClass::Routine, b"future")
+            .append_event(future, None, LogClass::Routine, b"future")
             .unwrap();
     }
     assert_eq!(store.events(1_000).unwrap().len(), 105);
-    assert_eq!(count_class(&store, EventClass::Security), 10);
+    assert_eq!(count_class(&store, LogClass::Security), 10);
 }
 
 #[test]
@@ -561,7 +574,7 @@ fn log_still_purges_with_normal_clock() {
     let t = 1_000_000_000u64;
     for d in 0..=40u64 {
         store
-            .append_event(t + d * 86_400, None, EventClass::Routine, &d.to_be_bytes())
+            .append_event(t + d * 86_400, None, LogClass::Routine, &d.to_be_bytes())
             .unwrap();
     }
     let rows = store.events(100).unwrap();
@@ -576,13 +589,13 @@ fn log_sparse_retention_lags_then_catches_up() {
     let t = 1_000_000_000u64;
     let day = 86_400u64;
     store
-        .append_event(t, None, EventClass::Routine, b"old")
+        .append_event(t, None, LogClass::Routine, b"old")
         .unwrap();
     // One event every 10 days: the purge clock only advances by
     // 2 days per event, the entry older than 30 days is still there.
     for k in 1..=4u64 {
         store
-            .append_event(t + 10 * k * day, None, EventClass::Routine, b"rare")
+            .append_event(t + 10 * k * day, None, LogClass::Routine, b"rare")
             .unwrap();
     }
     let rows = store.events(100).unwrap();
@@ -591,7 +604,7 @@ fn log_sparse_retention_lags_then_catches_up() {
     let mut purged_on = None;
     for d in 41..=80u64 {
         store
-            .append_event(t + d * day, None, EventClass::Routine, b"day")
+            .append_event(t + d * day, None, LogClass::Routine, b"day")
             .unwrap();
         if purged_on.is_none() && !store.events(100).unwrap().iter().any(|r| r.1 == b"old") {
             purged_on = Some(d);
@@ -610,16 +623,16 @@ fn log_clock_set_back_after_future_still_records() {
     let (_d, _p, store) = open_tmp();
     let t = 1_000_000_000u64;
     store
-        .append_event(t, None, EventClass::Security, b"a")
+        .append_event(t, None, LogClass::Security, b"a")
         .unwrap();
     for _ in 0..3 {
         store
-            .append_event(t + 3_650 * 86_400, None, EventClass::Routine, b"future")
+            .append_event(t + 3_650 * 86_400, None, LogClass::Routine, b"future")
             .unwrap();
     }
     // Clock corrected: new entries are not purged right away.
     store
-        .append_event(t + 60, None, EventClass::Routine, b"now")
+        .append_event(t + 60, None, LogClass::Routine, b"now")
         .unwrap();
     let rows = store.events(10).unwrap();
     assert_eq!(rows.len(), 5);
@@ -641,11 +654,11 @@ fn log_class_column_added_to_old_database() {
         .unwrap();
     drop(store);
     let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(count_class(&store, EventClass::Routine), 1);
+    assert_eq!(count_class(&store, LogClass::Routine), 1);
     store
-        .append_event(6, None, EventClass::Security, b"s")
+        .append_event(6, None, LogClass::Security, b"s")
         .unwrap();
-    assert_eq!(count_class(&store, EventClass::Security), 1);
+    assert_eq!(count_class(&store, LogClass::Security), 1);
     // Reopening: the migration is idempotent.
     drop(store);
     let store = Store::open(&path, &KEY).unwrap();
@@ -657,13 +670,13 @@ fn log_purge_tolerates_clock_behind() {
     let (_d, _p, store) = open_tmp();
     let t = 1_000_000_000u64;
     store
-        .append_event(t, None, EventClass::Routine, b"a")
+        .append_event(t, None, LogClass::Routine, b"a")
         .unwrap();
     store
-        .append_event(t - 86_400, None, EventClass::Routine, b"b")
+        .append_event(t - 86_400, None, LogClass::Routine, b"b")
         .unwrap();
     store
-        .append_event(0, None, EventClass::Routine, b"c")
+        .append_event(0, None, LogClass::Routine, b"c")
         .unwrap();
     assert_eq!(store.events(10).unwrap().len(), 3);
 }
@@ -795,7 +808,7 @@ fn migration_from_pre_1a_database() {
     let path = dir.path().join("v1-pre-1a.sqlite");
     let fp = Fingerprint([4; 32]);
     let pre_1a = schema::SCHEMA_V1_LEGACY.replace(
-        ",\n    -- 0: regular, 1: security (see `EventClass`).\n    \
+        ",\n    -- 0: regular, 1: security, 2: proof (see `LogClass`).\n    \
          class INTEGER NOT NULL DEFAULT 0",
         "",
     );
@@ -832,11 +845,11 @@ fn migration_from_pre_1a_database() {
     );
     // Old log kept, classed as regular; the new tables work.
     assert_eq!(store.events(10).unwrap(), vec![(7, vec![2])]);
-    assert_eq!(count_class(&store, EventClass::Routine), 1);
+    assert_eq!(count_class(&store, LogClass::Routine), 1);
     store
-        .append_event(8, None, EventClass::Security, b"s")
+        .append_event(8, None, LogClass::Security, b"s")
         .unwrap();
-    assert_eq!(count_class(&store, EventClass::Security), 1);
+    assert_eq!(count_class(&store, LogClass::Security), 1);
     store
         .record_inbound(PacketId([9; 16]), m[0].message_id, Fingerprint([0; 32]))
         .unwrap();

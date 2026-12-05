@@ -2110,12 +2110,13 @@ fn card_update_removing_sender_device() {
     ));
     assert_eq!(stored_card(&b, alice), card);
     assert!(b.store.sessions_for(alice, t_id).unwrap().is_empty());
+    // Same hour as T's addition: counted on its line, devices summed.
     assert!(
         count_events(&b, |e| *e
             == TransparencyEvent::ContactCardUpdated {
                 contact: alice,
                 alias: "alice".into(),
-                added: 0,
+                added: 1,
                 removed: 1
             })
             == 1
@@ -19640,6 +19641,19 @@ mod bundle_observe {
                 .iter()
                 .any(|b| b.bundle.device.id() == t2_dev && b.r#gen == 1)
         );
+        // Logged as what it is, a new bundle of my device, not a new list.
+        let own_update = TransparencyEvent::BundleUpdated {
+            contact: t1.fingerprint(),
+            device: t2_dev,
+        };
+        let log = t1.transparency_log(100).unwrap();
+        let at_update = log.iter().rposition(|(_, e)| *e == own_update).unwrap();
+        assert!(!log[at_update..].iter().any(|(_, e)| matches!(
+            e,
+            TransparencyEvent::SyncApplied {
+                kind: SyncKind::Devices
+            }
+        )));
         deliver_all(&mut t1, &out.packets, at, &mut rng);
         assert_eq!(t1.my_devices().len(), 4);
         assert_eq!(own_mark(&t1, t2_dev), Some(1));
@@ -20488,3 +20502,5 @@ mod device_identity {
         assert!(requests::get_request(&c.store, mallory).unwrap().is_some());
     }
 }
+
+mod transparency;

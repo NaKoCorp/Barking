@@ -731,18 +731,11 @@ const META_LOG_PURGE_CLOCK: &str = "transparency_purge_clock";
 /// Maximum number of regular entries kept in the transparency log.
 pub const LOG_MAX_ROWS: u64 = 10_000;
 /// Maximum number of security entries kept, a separate cap: regular
-/// entries (which a third party can trigger) never evict them.
+/// entries (which a third party can trigger) never evict them. Proofs
+/// (`LogClass::Proof`) have no cap at all.
 pub const LOG_MAX_SECURITY_ROWS: u64 = 10_000;
 
-/// Class of a log entry (column `class`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventClass {
-    /// Regular entry, subject to the `LOG_MAX_ROWS` cap.
-    Routine = 0,
-    /// Security proof (established session, changed contact key), subject
-    /// to the separate `LOG_MAX_SECURITY_ROWS` cap.
-    Security = 1,
-}
+pub use crate::transparency::LogClass;
 
 pub(crate) fn to_i64(v: u64) -> i64 {
     // Unix seconds fit comfortably in an i64.
@@ -932,6 +925,7 @@ impl Store {
                 .execute_batch(schema::TRANSPARENCY_ADD_CLASS)
                 .map_err(map_err)?;
         }
+        schema::ensure_log_columns(&self.conn).map_err(map_err)?;
         if stored.is_none_or(|v| v < 2) {
             schema::migrate_v1_to_v2(&self.conn).map_err(map_err)?;
         }
@@ -2680,7 +2674,7 @@ pub trait Queries {
 
     /// A page of the log, newest first: up to `limit` rows older than the
     /// row id `before` (none: from the newest), as (id, at, event).
-    /// `security_only` keeps the security class only.
+    /// `security_only` keeps the security and proof classes only.
     fn transparency_page(
         &self,
         limit: usize,
@@ -2691,7 +2685,7 @@ pub trait Queries {
             .conn()
             .prepare(
                 "SELECT id, at, event FROM transparency \
-                 WHERE id < ?1 AND (?2 = 0 OR class = 1) ORDER BY id DESC LIMIT ?3",
+                 WHERE id < ?1 AND (?2 = 0 OR class >= 1) ORDER BY id DESC LIMIT ?3",
             )
             .map_err(map_err)?;
         let rows = stmt
@@ -2718,12 +2712,27 @@ pub trait Queries {
             .collect())
     }
 
-    /// Appends a transparency event (postcard, opaque here).
+    /// Appends a transparency event (postcard, opaque here), of no type
+    /// and about no contact.
     fn append_event(
         &self,
         at: u64,
         packet_id: Option<PacketId>,
-        class: EventClass,
+        class: LogClass,
+        event: &[u8],
+    ) -> Result<()> {
+        self.append_event_as(at, packet_id, class, None, None, event)
+    }
+
+    /// Appends a transparency event (postcard, opaque here) of type `kind`,
+    /// triggered by `contact` if any.
+    fn append_event_as(
+        &self,
+        at: u64,
+        packet_id: Option<PacketId>,
+        class: LogClass,
+        kind: Option<u32>,
+        contact: Option<Fingerprint>,
         event: &[u8],
     ) -> Result<()> {
         // Monotonic purge clock, stored in `meta` (same transaction):
@@ -2753,34 +2762,40 @@ pub trait Queries {
         if previous != Some(clock) {
             self.put_meta(META_LOG_PURGE_CLOCK, &clock)?;
         }
-        // Purge time: never after `at` either, so that a clock
-        // set back to the right time after an advance does not immediately purge the
-        // new entries.
-        let purge_at = at.min(clock);
+        // A date before the purge clock (spec B5) is brought up to it: no
+        // date, wherever it came from, can make the next purge delete the
+        // entry. A clock set back after an advance thus never purges the
+        // new entries right away either.
+        let at = at.max(clock);
         self.conn()
             .execute(
-                "INSERT INTO transparency(at, packet_id, event, class) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO transparency(at, packet_id, event, class, kind, contact) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     to_i64(at),
                     packet_id.map(|p| p.0.to_vec()),
                     event,
-                    class as i64
+                    class as i64,
+                    kind,
+                    contact.map(|c| c.0.to_vec())
                 ],
             )
             .map_err(map_err)?;
         // Bounded purge, on the same connection (hence in the same transaction).
         // The age applies to all classes, and to the route steps.
-        let oldest = to_i64(purge_at.saturating_sub(LOG_MAX_AGE_SECS));
+        let oldest = to_i64(clock.saturating_sub(LOG_MAX_AGE_SECS));
         self.conn()
             .execute("DELETE FROM transparency WHERE at < ?1", params![oldest])
             .map_err(map_err)?;
         self.conn()
             .execute("DELETE FROM route_steps WHERE at < ?1", params![oldest])
             .map_err(map_err)?;
-        // Per-class cap: only the class of the added entry has grown.
+        // Per-class cap: only the class of the added entry has grown. The
+        // proof class has none: only its age purges it.
         let cap = match class {
-            EventClass::Routine => LOG_MAX_ROWS,
-            EventClass::Security => LOG_MAX_SECURITY_ROWS,
+            LogClass::Routine => LOG_MAX_ROWS,
+            LogClass::Security => LOG_MAX_SECURITY_ROWS,
+            LogClass::Proof => return Ok(()),
         };
         self.conn()
             .execute(
@@ -2791,6 +2806,53 @@ pub trait Queries {
             )
             .map_err(map_err)?;
         Ok(())
+    }
+
+    /// The newest entry of type `kind` about `contact` dated after
+    /// `after`, as (id, event).
+    fn latest_event_about(
+        &self,
+        contact: Fingerprint,
+        kind: u32,
+        after: u64,
+    ) -> Result<Option<(i64, Vec<u8>)>> {
+        self.conn()
+            .query_row(
+                "SELECT id, event FROM transparency WHERE contact = ?1 AND kind = ?2 \
+                 AND at > ?3 ORDER BY id DESC LIMIT 1",
+                params![contact.0.as_slice(), kind, to_i64(after)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// Counts one more event on the entry `id`, which now reads `event`.
+    fn bump_event(&self, id: i64, event: &[u8]) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE transparency SET count = count + 1, event = ?2 WHERE id = ?1",
+                params![id, event],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// The entries of type `kind` dated `since` or later, of every class,
+    /// oldest first, as (at, event).
+    fn events_of_kind(&self, kind: u32, since: u64) -> Result<Vec<(u64, Vec<u8>)>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT at, event FROM transparency WHERE kind = ?1 AND at >= ?2 ORDER BY id")
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![kind, to_i64(since)], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_err)?;
+        Ok(rows.into_iter().map(|(a, e)| (to_u64(a), e)).collect())
     }
 
     /// Appends a route step of the packet `packet_id` (`step`: `RouteStep`
