@@ -49,8 +49,8 @@ const STREAM_REFUSED: u32 = 1;
 const CLOSE_UNAVAILABLE: u32 = 2;
 /// Application close code of a connection over its lifetime, or over a cap
 /// found after the handshake.
-const CLOSE_LIFETIME: u32 = 3;
-const CLOSE_CAPS: u32 = 4;
+pub const CLOSE_LIFETIME: u32 = 3;
+pub const CLOSE_CAPS: u32 = 4;
 
 /// Result of one push to APNs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,16 +148,44 @@ struct Conns {
     state: Mutex<ConnState>,
 }
 
+/// What a slot's connection is, as far as the relay knows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Handshaking: the node is not known yet.
+    Pending,
+    /// Settled, no node certificate.
+    Anonymous,
+    /// Settled, with a node certificate.
+    Node,
+}
+
 #[derive(Default)]
 struct ConnState {
-    total: u32,
+    pending: u32,
+    anonymous: u32,
+    nodes: u32,
     per_group: HashMap<Group, u32>,
+}
+
+impl ConnState {
+    fn total(&self) -> u32 {
+        self.pending + self.anonymous + self.nodes
+    }
+
+    fn count(&mut self, kind: Kind) -> &mut u32 {
+        match kind {
+            Kind::Pending => &mut self.pending,
+            Kind::Anonymous => &mut self.anonymous,
+            Kind::Node => &mut self.nodes,
+        }
+    }
 }
 
 /// A connection slot, released on drop.
 struct ConnSlot {
     conns: Arc<Conns>,
     groups: Vec<Group>,
+    kind: Kind,
 }
 
 impl Conns {
@@ -179,24 +207,28 @@ impl Conns {
         }
     }
 
-    /// Connections without a node certificate stop at this total: the rest
+    /// Connections without a node certificate stop at this count: the rest
     /// of `max_connections` is reserved for the ones that have one.
-    fn unauthenticated_ceiling(&self) -> u32 {
+    fn anonymous_ceiling(&self) -> u32 {
         let kept = u64::from(self.limits.max_connections) * (100 - RESERVED_PERCENT) / 100;
         u32::try_from(kept).expect("under max_connections")
     }
 
-    /// Takes a slot in every group of `groups`, or none: refused when the
-    /// global cap or any group's cap is reached, and, unless
-    /// `authenticated`, when only the reserve is left.
-    fn try_acquire(self: &Arc<Self>, groups: &[Group], authenticated: bool) -> Option<ConnSlot> {
+    /// Handshakes in progress stop at this count (a tenth of
+    /// `max_connections`, half the reserve): a flood of stalled handshakes
+    /// cannot take the room the node connections settle into.
+    fn pending_ceiling(&self) -> u32 {
+        (self.limits.max_connections / 10).max(1)
+    }
+
+    fn acquire(self: &Arc<Self>, groups: &[Group], kind: Kind) -> Option<ConnSlot> {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let ceiling = if authenticated {
-            self.limits.max_connections
-        } else {
-            self.unauthenticated_ceiling()
+        let ceiling = match kind {
+            Kind::Pending => self.pending_ceiling(),
+            Kind::Anonymous => self.anonymous_ceiling(),
+            Kind::Node => self.limits.max_connections,
         };
-        if st.total >= ceiling {
+        if st.total() >= self.limits.max_connections || *st.count(kind) >= ceiling {
             return None;
         }
         if groups
@@ -208,36 +240,64 @@ impl Conns {
         for g in groups {
             *st.per_group.entry(*g).or_insert(0) += 1;
         }
-        st.total += 1;
+        *st.count(kind) += 1;
         Some(ConnSlot {
             conns: self.clone(),
             groups: groups.to_vec(),
+            kind,
         })
+    }
+
+    /// A slot for a peer whose kind is known: an anonymous one stops at 80 %
+    /// of `max_connections`, a node's at the cap. Refused too when the
+    /// global cap or any group's cap is reached.
+    fn try_acquire(self: &Arc<Self>, groups: &[Group], authenticated: bool) -> Option<ConnSlot> {
+        let kind = if authenticated {
+            Kind::Node
+        } else {
+            Kind::Anonymous
+        };
+        self.acquire(groups, kind)
+    }
+
+    /// A slot for a handshake: counted apart, settled by `ConnSlot::settle`.
+    fn try_acquire_pending(self: &Arc<Self>, groups: &[Group]) -> Option<ConnSlot> {
+        self.acquire(groups, Kind::Pending)
     }
 }
 
 impl ConnSlot {
-    /// Settles a slot taken at accept, once the handshake shows who the peer
-    /// is. With a node certificate: the node's own group is added, `false`
-    /// if it is full. Without: `false` if the connection sits in the
-    /// reserved part of `max_connections`. The caller closes the connection
-    /// on `false`.
+    /// Settles a handshake slot once the handshake shows who the peer is.
+    /// With a node certificate: the node's own group is added, `false` if it
+    /// is full. Without: `false` if the anonymous ceiling is reached. The
+    /// caller closes the connection on `false`.
     fn settle(&mut self, node: Option<NodeId>) -> bool {
+        debug_assert!(self.kind == Kind::Pending);
         let conns = self.conns.clone();
         let mut st = conns.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match node {
+        let (kind, group) = match node {
             Some(id) => {
                 let g = Group::Node(id);
-                let n = st.per_group.entry(g).or_insert(0);
-                if *n >= CONNS_PER_NODE {
+                if st.per_group.get(&g).copied().unwrap_or(0) >= conns.group_cap(&g) {
                     return false;
                 }
-                *n += 1;
-                self.groups.push(g);
-                true
+                (Kind::Node, Some(g))
             }
-            None => st.total <= conns.unauthenticated_ceiling(),
+            None => {
+                if st.anonymous >= conns.anonymous_ceiling() {
+                    return false;
+                }
+                (Kind::Anonymous, None)
+            }
+        };
+        st.pending -= 1;
+        *st.count(kind) += 1;
+        if let Some(g) = group {
+            *st.per_group.entry(g).or_insert(0) += 1;
+            self.groups.push(g);
         }
+        self.kind = kind;
+        true
     }
 }
 
@@ -248,7 +308,8 @@ impl Drop for ConnSlot {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        st.total = st.total.saturating_sub(1);
+        let n = st.count(self.kind);
+        *n = n.saturating_sub(1);
         for g in &self.groups {
             if let Some(n) = st.per_group.get_mut(g) {
                 *n -= 1;
@@ -489,10 +550,10 @@ async fn accept_loop<P: Pusher>(ep: Endpoint, shared: Arc<Shared<P>>, conns: Arc
             continue;
         }
         // Refused before any handshake work if an address cap is reached.
-        // The node is unknown until the handshake: the slot is taken as a
-        // node's, and `connection` settles it.
+        // The node is unknown until the handshake: the slot is a pending
+        // one, counted apart, and `connection` settles it.
         let addr_groups = groups(incoming.remote_address().ip(), None);
-        let Some(slot) = conns.try_acquire(&addr_groups, true) else {
+        let Some(slot) = conns.try_acquire_pending(&addr_groups) else {
             incoming.refuse();
             continue;
         };
@@ -1315,7 +1376,7 @@ mod tests {
         let mut held = Vec::new();
         for i in 0..20u8 {
             let g = groups(IpAddr::from([10, i, 0, 1]), None);
-            let mut slot = conns.try_acquire(&g, true).unwrap();
+            let mut slot = conns.try_acquire_pending(&g).unwrap();
             if slot.settle(Some(node)) {
                 held.push(slot);
             }
@@ -1323,7 +1384,7 @@ mod tests {
         assert_eq!(held.len(), CONNS_PER_NODE as usize);
         drop(held);
         let g = groups(IpAddr::from([10, 99, 0, 1]), None);
-        let mut slot = conns.try_acquire(&g, true).unwrap();
+        let mut slot = conns.try_acquire_pending(&g).unwrap();
         assert!(slot.settle(Some(node)), "released slots are counted back");
     }
 
@@ -1344,14 +1405,57 @@ mod tests {
         let n2 = conns.try_acquire(&at(9), true);
         assert!(n1.is_some() && n2.is_some());
         assert!(conns.try_acquire(&at(10), true).is_none(), "global cap");
-        // After the handshake, an anonymous connection that sits in the
-        // reserve is turned away; one under the ceiling is kept.
         drop((n1, n2));
-        let mut in_reserve = conns.try_acquire(&at(11), true).unwrap();
-        assert!(!in_reserve.settle(None));
+        // Through a handshake: an anonymous peer is turned away at the
+        // ceiling, a node settles in the reserve.
+        let mut anon_hs = conns.try_acquire_pending(&at(11)).unwrap();
+        assert!(!anon_hs.settle(None));
+        drop(anon_hs);
+        let mut node_hs = conns.try_acquire_pending(&at(12)).unwrap();
+        assert!(node_hs.settle(Some(NodeId([1; 32]))));
         drop(anon);
-        let mut free = conns.try_acquire(&at(12), true).unwrap();
+        let mut free = conns.try_acquire_pending(&at(13)).unwrap();
         assert!(free.settle(None));
+    }
+
+    /// Stalled handshakes are counted apart: with the anonymous ceiling
+    /// reached, they take at most a tenth of the slots, so the rest stays
+    /// for node connections.
+    #[test]
+    fn pending_handshakes_cannot_crowd_out_nodes() {
+        let limits = ConnLimits {
+            max_connections: 100,
+            max_connections_per_ip: 16,
+        };
+        let conns = Conns::new(limits, MAX_CONN_LIFETIME);
+        let at = |i: u8| groups(IpAddr::from([10, i, 0, 1]), None);
+        let anon: Vec<_> = (0..80)
+            .map(|i| {
+                let mut s = conns.try_acquire_pending(&at(i)).unwrap();
+                assert!(s.settle(None));
+                s
+            })
+            .collect();
+        let mut pending: Vec<_> = (80..200)
+            .filter_map(|i| conns.try_acquire_pending(&at(i)))
+            .collect();
+        assert_eq!(pending.len(), 10, "stalled handshakes are capped");
+        // One of them times out: a node handshakes in the room it left and
+        // settles into the reserve.
+        pending.pop();
+        let mut node = conns.try_acquire_pending(&at(250)).unwrap();
+        assert!(node.settle(Some(NodeId([5; 32]))));
+        // The node-only part really is there: ten nodes beyond the
+        // anonymous ones are admitted while handshakes still stall.
+        drop(pending);
+        let nodes: Vec<_> = (0..9u8)
+            .map(|i| {
+                let mut s = conns.try_acquire_pending(&at(100 + i)).unwrap();
+                assert!(s.settle(Some(NodeId([i; 32]))));
+                s
+            })
+            .collect();
+        drop((anon, nodes, node));
     }
 
     #[test]
@@ -1359,21 +1463,21 @@ mod tests {
         let dbg = format!("{:?}", transport_config());
         let req = MAX_REQUEST_BYTES;
         assert!(
-            dbg.contains(&format!("stream_receive_window: {}", 2 * req)),
+            dbg.contains(&format!("stream_receive_window: {},", 2 * req)),
             "{dbg}"
         );
         assert!(
             dbg.contains(&format!(
-                "receive_window: {}",
+                " receive_window: {},",
                 MAX_STREAMS as usize * 2 * req
             )),
             "{dbg}"
         );
         assert!(
-            dbg.contains(&format!("send_window: {}", 4 * MAX_RESPONSE_BYTES)),
+            dbg.contains(&format!(" send_window: {},", 4 * MAX_RESPONSE_BYTES)),
             "{dbg}"
         );
-        assert!(dbg.contains("datagram_receive_buffer_size: None"), "{dbg}");
+        assert!(dbg.contains("datagram_receive_buffer_size: None,"), "{dbg}");
     }
 
     /// F25: the relay advertises no datagram frame.

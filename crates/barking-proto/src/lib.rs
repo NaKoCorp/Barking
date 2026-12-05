@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod frame;
+#[cfg(feature = "server")]
 pub mod logging;
 pub mod msg;
 pub mod node_id;

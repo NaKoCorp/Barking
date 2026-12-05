@@ -495,3 +495,77 @@ async fn same_sealed_token_replayed_within_60s_pushed_once() {
     assert_eq!(relay.pusher.got.lock().unwrap().len(), 1);
     let _ = relay.stop.send(true);
 }
+
+/// What the relay answers a connection it closes after the handshake: the
+/// application close code.
+async fn close_code(conn: &quinn::Connection) -> u32 {
+    let e = tokio::time::timeout(Duration::from_secs(10), conn.closed())
+        .await
+        .expect("closed in time");
+    match e {
+        quinn::ConnectionError::ApplicationClosed(c) => {
+            u32::try_from(c.error_code.into_inner()).expect("small code")
+        }
+        other => panic!("not an application close: {other:?}"),
+    }
+}
+
+/// The 16-per-node cap is applied once the handshake has shown the node:
+/// real connections, the 17th is closed with `CLOSE_CAPS`.
+#[tokio::test]
+async fn node_connection_cap_applies_after_handshake() {
+    let relay = start(ConnLimits {
+        max_connections: 1_000,
+        max_connections_per_ip: 100,
+    })
+    .await;
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        held.push(relay.node_session().await);
+    }
+    let identity = tls::NodeIdentity::new(&SigningKey::from_bytes(&SEED));
+    let r = Client::connect_as(relay.addr, relay.id, &identity).await;
+    assert!(r.is_err(), "the 17th connection of a node is closed");
+    // The held ones are untouched, and a freed slot is usable again.
+    held[0]
+        .wake(vec![relay.sealed(&token(1, today() + 1))])
+        .await
+        .unwrap();
+    held.pop();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if Client::connect_as(relay.addr, relay.id, &identity)
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "slot never freed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = relay.stop.send(true);
+}
+
+/// An anonymous connection beyond 80 % of `max_connections` is closed after
+/// its handshake with `CLOSE_CAPS`, while a node still gets in.
+#[tokio::test]
+async fn anonymous_in_reserve_is_closed_after_handshake() {
+    let relay = start(ConnLimits {
+        max_connections: 10,
+        max_connections_per_ip: 100,
+    })
+    .await;
+    let mut anon = Vec::new();
+    for _ in 0..8 {
+        anon.push(Client::connect(relay.addr, relay.id).await.unwrap());
+    }
+    let (_ep, conn) = barking_proto::client::open_connection(relay.addr, relay.id)
+        .await
+        .unwrap();
+    assert_eq!(close_code(&conn).await, barking_push::server::CLOSE_CAPS);
+    let node = relay.node_session().await;
+    node.wake(vec![relay.sealed(&token(2, today() + 1))])
+        .await
+        .unwrap();
+    let _ = relay.stop.send(true);
+}
