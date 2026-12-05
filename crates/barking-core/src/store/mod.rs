@@ -675,10 +675,15 @@ pub(crate) fn forget_reaction_tracking(
 }
 
 /// Attempts at beginning an `IMMEDIATE` transaction on a busy database
-/// (`Store::immediate_transaction`), each after the busy timeout.
+/// (`Store::immediate_transaction`), each after `BEGIN_BUSY_TIMEOUT`.
 const BEGIN_ATTEMPTS: u32 = 4;
 /// Pause before the second attempt, doubled before each next one.
 const BEGIN_FIRST_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+/// Busy timeout of each attempt at beginning an `IMMEDIATE` transaction,
+/// in place of the connection's (5 s) when that one is longer: about 1.8 s
+/// in all before giving up, short enough for the foreground key
+/// maintenance. The other opening's writes are short.
+const BEGIN_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// The database is locked by another connection.
 fn is_busy(e: &rusqlite::Error) -> bool {
@@ -839,7 +844,10 @@ impl Store {
 
     /// Flushes and empties the write-ahead log, if the database uses one,
     /// so that a page overwritten since (`secure_delete`) leaves no copy
-    /// there. Nothing to do in the default rollback journal mode.
+    /// there. Nothing to do in the rollback journal mode the store runs in
+    /// (`DELETE`: the journal, holding the pages as they were before a
+    /// transaction, is deleted at its commit); kept after each erasure of
+    /// secrets so that a move to WAL cannot leave copies behind.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         self.conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
@@ -1074,8 +1082,9 @@ impl Store {
     /// As `transaction`, holding the write lock from the start (`BEGIN
     /// IMMEDIATE`): what `f` reads cannot change before it writes. Another
     /// opening of the database (the app beside its extension) may hold the
-    /// lock past the busy timeout: the `BEGIN` is then tried again, at most
-    /// `BEGIN_ATTEMPTS` times with a doubling pause, before `f` runs.
+    /// lock: each `BEGIN` waits `BEGIN_BUSY_TIMEOUT` at most and is tried
+    /// again, at most `BEGIN_ATTEMPTS` times with a doubling pause, before
+    /// `f` runs (about 1.8 s in all).
     pub fn immediate_transaction<R>(&mut self, f: impl FnOnce(&Tx) -> Result<R>) -> Result<R> {
         self.transaction_with(rusqlite::TransactionBehavior::Immediate, f)
     }
@@ -1083,20 +1092,39 @@ impl Store {
     /// Begins a transaction; an `IMMEDIATE` one finding the database busy
     /// is begun again (`immediate_transaction`).
     fn begin(&self, behavior: rusqlite::TransactionBehavior) -> Result<rusqlite::Transaction<'_>> {
-        let retry = matches!(behavior, rusqlite::TransactionBehavior::Immediate);
+        if !matches!(behavior, rusqlite::TransactionBehavior::Immediate) {
+            return rusqlite::Transaction::new_unchecked(&self.conn, behavior).map_err(map_err);
+        }
+        // Each attempt waits `BEGIN_BUSY_TIMEOUT` at most; the connection's
+        // own timeout is back for the statements of the transaction (its
+        // commit may wait for readers).
+        let timeout_ms: i64 = self
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .map_err(map_err)?;
+        let timeout = std::time::Duration::from_millis(to_u64(timeout_ms));
+        let shortened = timeout > BEGIN_BUSY_TIMEOUT;
+        if shortened {
+            self.conn
+                .busy_timeout(BEGIN_BUSY_TIMEOUT)
+                .map_err(map_err)?;
+        }
         let mut pause = BEGIN_FIRST_PAUSE;
         let mut attempt = 1;
-        loop {
+        let begun = loop {
             match rusqlite::Transaction::new_unchecked(&self.conn, behavior) {
-                Ok(txn) => return Ok(txn),
-                Err(e) if retry && attempt < BEGIN_ATTEMPTS && is_busy(&e) => {
+                Err(e) if attempt < BEGIN_ATTEMPTS && is_busy(&e) => {
                     std::thread::sleep(pause);
                     pause *= 2;
                     attempt += 1;
                 }
-                Err(e) => return Err(map_err(e)),
+                other => break other.map_err(map_err),
             }
+        };
+        if shortened {
+            self.conn.busy_timeout(timeout).map_err(map_err)?;
         }
+        begun
     }
 
     fn transaction_with<R>(

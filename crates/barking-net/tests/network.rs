@@ -1183,3 +1183,91 @@ async fn ack_on_a_holder_other_than_the_senders_best_is_never_not_delivered() {
     assert!(r.failed.is_empty(), "{r:?}");
     stop_all(nodes).await;
 }
+
+// --- Key rotation (spec PQ §5.6) ---
+
+/// Alice rotates her keys; her `BundleUpdate` reaches Bob's phone after its
+/// random delay and is passed on to his tablet, which holds no session with
+/// her; once her old generation is destroyed (and its bundle too old to
+/// write to), the tablet still opens a session with her, to the new bundle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn end_to_end_rotation() {
+    use barking_core::core::MAX_BUNDLE_UPDATE_DELAY_SECS;
+    use barking_core::handshake::ring::{KEEP_RETIRED_SECS, ROTATE_AFTER_SECS};
+
+    let _timing = TIMING.lock().await;
+    capture_logs();
+    let _reset = ClockReset;
+    let nodes = network_with(0..NODES, |spec| spec.purge_interval = Some(TICK)).await;
+    let boot = seed(&nodes[0]);
+    let (mut alice, mut bob, _fb, fa) = acquainted();
+    let rng = &mut rand::rng();
+    let t0 = now();
+    // Bob links a tablet: it learns Alice's card from the link, no session.
+    let offer = bob.core.link_offer(t0, rng).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (mut core, req) = Core::begin_link(
+        &home.path().join("core.db"),
+        &[3; 32],
+        &offer,
+        "bob-tablet",
+        t0,
+        rng,
+    )
+    .unwrap();
+    let linked = bob.core.link_device(&req, false, t0, rng).unwrap();
+    core.finish_link(&linked.bundle, None, t0).unwrap();
+    let mut tablet = Client { home, core };
+    warm_up(&mut alice, boot).await;
+    warm_up(&mut bob, boot).await;
+    warm_up(&mut tablet, boot).await;
+    // Alice gets Bob's card with the tablet.
+    sync_on(&mut bob, boot).await;
+    sync_on(&mut alice, boot).await;
+
+    // A week later, Alice comes to the front: a rotation.
+    let t1 = t0 + ROTATE_AFTER_SECS + 60;
+    nodes_at(t1).await;
+    let out = alice.core.maintain_prekeys(t1, rng).unwrap();
+    assert!(out.rotated, "{out:?}");
+
+    // Past the longest delay, her update leaves; Bob's phone takes it in
+    // and passes it on to the tablet.
+    let t2 = t1 + MAX_BUNDLE_UPDATE_DELAY_SECS + 60;
+    let offset = nodes_at(t2).await;
+    let out = alice.core.maintain_prekeys(now() + offset, rng).unwrap();
+    assert!(!out.rotated, "{out:?}");
+    sync_later(&mut alice, boot, offset).await;
+    let r = sync_later(&mut bob, boot, offset).await;
+    assert!(
+        r.received
+            .iter()
+            .any(|o| matches!(o, ReceiveOutcome::Ignored)),
+        "{:?}",
+        r.received
+    );
+    sync_later(&mut bob, boot, offset).await;
+    let r = sync_later(&mut tablet, boot, offset).await;
+    assert!(!r.received.is_empty(), "{r:?}");
+
+    // Thirty days after the rotation Alice destroys generation 0; the
+    // tablet's first message goes to generation 1.
+    let t3 = t1 + KEEP_RETIRED_SECS;
+    let offset = nodes_at(t3).await;
+    let out = alice.core.maintain_prekeys(now() + offset, rng).unwrap();
+    assert!(out.destroyed >= 1, "{out:?}");
+    tablet
+        .core
+        .send_text(&fa, "from the tablet", now() + offset, rng)
+        .unwrap();
+    sync_later(&mut tablet, boot, offset).await;
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        got.extend(texts(&sync_later(&mut alice, boot, offset).await));
+        if !got.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(got, ["from the tablet"]);
+    stop_all(nodes).await;
+}

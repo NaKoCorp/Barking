@@ -137,30 +137,46 @@ pub(super) fn send_card_update(
     }
     let mut out = Vec::new();
     for row in q.list_contacts()? {
-        let mut id = [0u8; 16];
-        rng.fill_bytes(&mut id);
-        let message_id = MessageId(id);
-        let target = Target::Contact(row.fp);
-        let sealed = seal_for(
+        out.extend(seal_rowless(
             q,
             device,
-            &target,
+            &Target::Contact(row.fp),
             &body,
-            message_id,
-            SealTime::at(now),
+            now,
             rng,
+        )?);
+    }
+    Ok(out)
+}
+
+/// Seals `body` for `target` under a fresh identifier and queues each
+/// packet as a delivery without a message row (a card, a key bundle):
+/// its ack only clears it. A copy for one of my devices counts as such
+/// (`own`).
+pub(super) fn seal_rowless(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    target: &Target,
+    body: &Body,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Packet>> {
+    let mut id = [0u8; 16];
+    rng.fill_bytes(&mut id);
+    let message_id = MessageId(id);
+    let own = matches!(target, Target::OwnDevices | Target::OwnDevice(_));
+    let sealed = seal_for(q, device, target, body, message_id, SealTime::at(now), rng)?;
+    let mut out = Vec::with_capacity(sealed.len());
+    for (packet, peer) in sealed {
+        q.add_delivery(
+            message_id,
+            packet.id,
+            peer,
+            own,
+            now,
+            delivery::packet_size(&packet),
         )?;
-        for (packet, peer) in sealed {
-            q.add_delivery(
-                message_id,
-                packet.id,
-                peer,
-                false,
-                now,
-                delivery::packet_size(&packet),
-            )?;
-            out.push(packet);
-        }
+        out.push(packet);
     }
     Ok(out)
 }

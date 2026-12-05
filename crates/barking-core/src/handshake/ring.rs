@@ -407,4 +407,106 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(load_ring(&store).unwrap().current().r#gen, 2);
     }
+
+    /// The secret bytes of `g` as stored: its signed X25519 key and the
+    /// seed of its ML-KEM key.
+    fn secret_parts(g: &Generation) -> [Vec<u8>; 2] {
+        [
+            g.secrets.spk().to_bytes().to_vec(),
+            g.secrets.pq_dk().to_seed().unwrap().to_vec(),
+        ]
+    }
+
+    fn holds(bytes: &[u8], part: &[u8]) -> bool {
+        bytes.windows(part.len()).any(|w| w == part)
+    }
+
+    struct Destroyed {
+        gen0: [Vec<u8>; 2],
+        current: [Vec<u8>; 2],
+        before: Vec<u8>,
+        after: Vec<u8>,
+    }
+
+    /// An unencrypted store at `path` (`secure_delete` as given) whose
+    /// generation 0 is rotated out, then destroyed as a maintenance after a
+    /// long absence does it (a rotation and `expire` in one write).
+    /// Returns generation 0's secrets, the current generation's, and the
+    /// raw file before the destruction and after the store is closed.
+    fn destroy_gen0(path: &std::path::Path, secure_delete: bool) -> Destroyed {
+        let mut store = Store::open_unencrypted(path).unwrap();
+        if !secure_delete {
+            store
+                .conn()
+                .execute_batch("PRAGMA secure_delete = OFF;")
+                .unwrap();
+        }
+        let (ring, mut rng) = ring_at(T);
+        let gen0 = secret_parts(ring.current());
+        create_ring(&store, &ring).unwrap();
+        // A row written after it: the ring, growing, is not rewritten in
+        // place, and its old copy is freed.
+        store.put_meta("after", &[1u8; 64].to_vec()).unwrap();
+        let r1 = T + ROTATE_AFTER_SECS;
+        store
+            .immediate_transaction(|tx| update_ring(tx, |r| Ok(r.rotate_if_due(r1, &mut rng))))
+            .unwrap();
+        let before = std::fs::read(path).unwrap();
+        let late = r1 + KEEP_RETIRED_SECS;
+        let destroyed = store
+            .immediate_transaction(|tx| {
+                update_ring(tx, |r| {
+                    assert!(r.rotate_if_due(late, &mut rng));
+                    Ok(r.expire(late))
+                })
+            })
+            .unwrap();
+        assert_eq!(destroyed, 1);
+        store.checkpoint_truncate().unwrap();
+        let current = secret_parts(load_ring(&store).unwrap().current());
+        drop(store);
+        let mut journal = path.as_os_str().to_owned();
+        journal.push("-journal");
+        assert!(
+            !std::path::Path::new(&journal).exists(),
+            "no rollback journal left"
+        );
+        Destroyed {
+            gen0,
+            current,
+            before,
+            after: std::fs::read(path).unwrap(),
+        }
+    }
+
+    /// A destroyed generation leaves its secrets in no page of the
+    /// database, free pages included, and no rollback journal behind.
+    /// Read through an unencrypted test store (`Store::open_unencrypted`:
+    /// the production opening with `secure_delete`, only the key step left
+    /// out; the bundled SQLCipher has no `sqlite_dbpage`), whose raw file is
+    /// every page in clear. Positive controls: the secrets are there before,
+    /// the current ones after; with `secure_delete = OFF` a freed copy
+    /// still holds them, which shows the scan sees freed pages.
+    #[test]
+    fn destroyed_generation_absent_from_decrypted_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = destroy_gen0(&dir.path().join("plain.sqlite"), true);
+        assert!(
+            d.gen0.iter().all(|p| holds(&d.before, p)),
+            "positive control"
+        );
+        assert!(
+            d.current.iter().all(|p| holds(&d.after, p)),
+            "the scan sees the ring"
+        );
+        assert!(
+            !d.gen0.iter().any(|p| holds(&d.after, p)),
+            "destroyed secret left in the pages"
+        );
+        let c = destroy_gen0(&dir.path().join("control.sqlite"), false);
+        assert!(
+            c.gen0.iter().all(|p| holds(&c.after, p)),
+            "without secure_delete the freed copy keeps the secrets"
+        );
+    }
 }

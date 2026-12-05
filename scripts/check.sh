@@ -25,6 +25,12 @@ if [ -d docs/en ]; then
 fi
 scripts/tests/check-docs.sh
 cargo fmt --check
+# Only the app in the foreground rotates its key packets (spec PQ §5.2): the
+# notification extension never calls the key maintenance.
+if grep -rn maintainPrekeys apple/NotificationService; then
+  echo "error: the notification extension calls maintainPrekeys" >&2
+  exit 1
+fi
 cargo clippy --all-targets --locked -- -D warnings
 # cargo-nextest runs the test binaries in parallel (cargo test runs them one
 # after the other); without it, fall back to the complete cargo test.

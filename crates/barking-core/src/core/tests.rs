@@ -19740,6 +19740,19 @@ mod bundle_observe {
             o,
             ReceiveOutcome::Message { text, .. } if text == "while away"
         )));
+        // The same bundle again, as a `SyncOp::ContactBundle` from another
+        // device of Alice's that got it too: stale now, nothing resent.
+        let queued = w.a.pending_outbox(late).unwrap();
+        let card = stored_card(&w.a, bob);
+        let again = {
+            let Core { store, device, .. } = &mut w.a;
+            crate::core::contacts::observe_and_resend(
+                store, device, bob, &card, &vb, late, &mut w.rng,
+            )
+            .unwrap()
+        };
+        assert_eq!(again, Observed::Stale);
+        assert_eq!(w.a.pending_outbox(late).unwrap(), queued);
     }
 
     /// Spec B6: a blocked contact's bundle update is applied, never acked.
@@ -19759,5 +19772,332 @@ mod bundle_observe {
         ));
         assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
         assert_eq!(acks_queued(&mut p.a, at), acks);
+    }
+}
+
+/// Weekly rotation from the foreground app and the spread-out
+/// `BundleUpdate` (spec PQ §5.2, §5.6, B6).
+mod maintain {
+    use super::*;
+    use crate::core::contacts::effective_bundle;
+    use crate::core::rotation::MAX_BUNDLE_UPDATE_DELAY_SECS;
+    use crate::handshake::ring::{KEEP_RETIRED_SECS, ROTATE_AFTER_SECS, load_ring};
+
+    const DAY: u64 = 86_400;
+    const WEEK: u64 = ROTATE_AFTER_SECS;
+
+    /// `a` and `x` know each other's card and have each answered the
+    /// other: a session both ways.
+    fn acquaint(a: &mut Core, x: &mut Core, rng: &mut StdRng) {
+        a.add_contact(&x.contact_card("X").unwrap(), None, NOW, rng)
+            .unwrap();
+        x.add_contact(&a.contact_card("A").unwrap(), None, NOW, rng)
+            .unwrap();
+        let (fa, fx) = (a.fingerprint(), x.fingerprint());
+        for p in a.send_text(&fx, "hi", NOW, rng).unwrap() {
+            x.receive(&p.encode(), "t", NOW, rng).unwrap();
+        }
+        for p in x.send_text(&fa, "yo", NOW, rng).unwrap() {
+            a.receive(&p.encode(), "t", NOW, rng).unwrap();
+        }
+    }
+
+    /// The `BundleUpdate`s waiting in `c`: (recipient fp, device, gen,
+    /// not before), ordered by device.
+    fn waiting(c: &Core) -> Vec<(Fingerprint, DeviceId, u64, u64)> {
+        let mut stmt = c
+            .store
+            .conn()
+            .prepare(
+                "SELECT contact_fp, device_id, gen, not_before FROM bundle_sends \
+                 ORDER BY device_id",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                Fingerprint(r.get::<_, Vec<u8>>(0)?.try_into().unwrap()),
+                DeviceId(r.get::<_, Vec<u8>>(1)?.try_into().unwrap()),
+                r.get::<_, i64>(2)? as u64,
+                r.get::<_, i64>(3)? as u64,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    /// Packets `c` queued for the device `dev`, whatever they carry.
+    fn deliveries_to(c: &Core, dev: DeviceId) -> i64 {
+        c.store
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM deliveries WHERE device = ?1",
+                [dev.0.as_slice()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn mark(c: &Core, fp: Fingerprint, dev: DeviceId) -> Option<u64> {
+        effective_bundle(&c.store, fp, dev)
+            .unwrap()
+            .map(|vb| vb.r#gen)
+    }
+
+    fn bundle_logs(c: &Core) -> usize {
+        c.transparency_log(10_000)
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, TransparencyEvent::BundleUpdated { .. }))
+            .count()
+    }
+
+    fn dev(c: &Core) -> DeviceId {
+        c.device.public().id()
+    }
+
+    /// Hands `from`'s whole send queue to `to` at `at`: the outcomes.
+    fn deliver_outbox(from: &mut Core, to: &mut Core, at: u64, rng: &mut StdRng) {
+        for bytes in from.pending_outbox(at).unwrap() {
+            to.receive(&bytes, "t", at, rng).unwrap();
+        }
+    }
+
+    #[test]
+    fn maintain_rotates_and_queues_jittered_updates() {
+        let (_d, mut a, t, mut rng) = linked();
+        let (_db, mut b) = party("b", 2);
+        let (_dc, mut c) = party("c", 3);
+        let (_dd, mut d) = party("d", 4);
+        let (_de, e) = party("e", 5);
+        for x in [&mut b, &mut c, &mut d] {
+            acquaint(&mut a, x, &mut rng);
+        }
+        // A contact without a session: it learns the bundle otherwise.
+        a.add_contact(&e.contact_card("E").unwrap(), None, NOW, &mut rng)
+            .unwrap();
+        let t1 = NOW + WEEK;
+        let out = a
+            .maintain_prekeys(t1, &mut StdRng::seed_from_u64(9))
+            .unwrap();
+        assert_eq!(
+            out,
+            MaintainOutcome {
+                rotated: true,
+                destroyed: 0
+            }
+        );
+        assert_eq!(load_ring(&a.store).unwrap().current().r#gen, 1);
+        let rows = waiting(&a);
+        let mut expected = vec![
+            (b.fingerprint(), dev(&b)),
+            (c.fingerprint(), dev(&c)),
+            (d.fingerprint(), dev(&d)),
+            (a.fingerprint(), dev(&t)),
+        ];
+        expected.sort_by_key(|(_, dv)| dv.0);
+        assert_eq!(
+            rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(rows.iter().all(|r| r.2 == 1));
+        let mut delays: Vec<u64> = rows.iter().map(|r| r.3 - t1).collect();
+        assert!(delays.iter().all(|s| *s <= MAX_BUNDLE_UPDATE_DELAY_SECS));
+        delays.sort_unstable();
+        delays.dedup();
+        assert_eq!(delays.len(), 4, "independent delays");
+        // Nothing leaves before its own date.
+        let first = rows.iter().map(|r| r.3).min().unwrap();
+        let before: Vec<i64> = expected
+            .iter()
+            .map(|(_, dv)| deliveries_to(&a, *dv))
+            .collect();
+        a.send_due_bundle_updates(first - 1, &mut rng).unwrap();
+        assert_eq!(waiting(&a).len(), 4);
+        let at = t1 + MAX_BUNDLE_UPDATE_DELAY_SECS;
+        a.send_due_bundle_updates(at, &mut rng).unwrap();
+        assert!(waiting(&a).is_empty());
+        for ((_, dv), n) in expected.iter().zip(before) {
+            assert!(deliveries_to(&a, *dv) > n, "nothing for {dv:?}");
+        }
+        assert_eq!(deliveries_to(&a, dev(&e)), 0);
+        // Taken in by the recipient.
+        assert_eq!(mark(&b, a.fingerprint(), dev(&a)), Some(0));
+        deliver_outbox(&mut a, &mut b, at, &mut rng);
+        assert_eq!(mark(&b, a.fingerprint(), dev(&a)), Some(1));
+    }
+
+    #[test]
+    fn maintain_after_ninety_days_offline() {
+        let mut p = pair();
+        let mut rng = StdRng::seed_from_u64(5);
+        let bob = p.b.device.public().id();
+        let w2 = NOW + 2 * WEEK;
+        assert!(p.a.maintain_prekeys(NOW + WEEK, &mut rng).unwrap().rotated);
+        assert!(p.a.maintain_prekeys(w2, &mut rng).unwrap().rotated);
+        p.a.send_due_bundle_updates(w2 + MAX_BUNDLE_UPDATE_DELAY_SECS, &mut rng)
+            .unwrap();
+        assert!(waiting(&p.a).is_empty());
+        let back = w2 + 90 * DAY;
+        let sent = deliveries_to(&p.a, bob);
+        let out = p.a.maintain_prekeys(back, &mut rng).unwrap();
+        assert_eq!(
+            out,
+            MaintainOutcome {
+                rotated: true,
+                destroyed: 2
+            }
+        );
+        let ring = load_ring(&p.a.store).unwrap();
+        assert_eq!(ring.current().r#gen, 3);
+        assert_eq!(ring.retired().len(), 1);
+        // One rotation however late, and one update queued.
+        let out = p.a.maintain_prekeys(back + 1, &mut rng).unwrap();
+        assert_eq!(out, MaintainOutcome::default());
+        let rows = waiting(&p.a);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].1, rows[0].2), (bob, 3));
+        p.a.send_due_bundle_updates(back + MAX_BUNDLE_UPDATE_DELAY_SECS, &mut rng)
+            .unwrap();
+        assert_eq!(deliveries_to(&p.a, bob), sent + 1);
+    }
+
+    #[test]
+    fn maintain_noop_before_seven_days() {
+        let mut p = pair();
+        let at = NOW + WEEK - 1;
+        let queued = p.a.pending_outbox(at).unwrap();
+        let out = p.a.maintain_prekeys(at, &mut p.rng).unwrap();
+        assert_eq!(out, MaintainOutcome::default());
+        let ring = load_ring(&p.a.store).unwrap();
+        assert_eq!(ring.current().r#gen, 0);
+        assert!(ring.retired().is_empty());
+        assert!(waiting(&p.a).is_empty());
+        assert_eq!(p.a.pending_outbox(at).unwrap(), queued);
+    }
+
+    #[test]
+    fn superseded_update_not_sent() {
+        let mut p = pair();
+        let mut rng = StdRng::seed_from_u64(6);
+        let (alice, a_dev) = (p.a.fingerprint(), dev(&p.a));
+        p.a.maintain_prekeys(NOW + WEEK, &mut rng).unwrap();
+        assert_eq!(waiting(&p.a)[0].2, 1);
+        // No sync before the next rotation: generation 2 replaces it.
+        let w2 = NOW + 2 * WEEK;
+        p.a.maintain_prekeys(w2, &mut rng).unwrap();
+        let rows = waiting(&p.a);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].2, 2);
+        assert!(rows[0].3 >= w2);
+        let at = w2 + MAX_BUNDLE_UPDATE_DELAY_SECS;
+        p.a.send_due_bundle_updates(at, &mut rng).unwrap();
+        let logs = bundle_logs(&p.b);
+        deliver_outbox(&mut p.a, &mut p.b, at, &mut rng);
+        assert_eq!(mark(&p.b, alice, a_dev), Some(2));
+        assert_eq!(bundle_logs(&p.b), logs + 1, "generation 1 never sent");
+    }
+
+    /// Spec B6 (F27).
+    #[test]
+    fn blocked_contact_gets_no_bundle_update() {
+        let (_da, mut a) = party("a", 1);
+        let (_db, mut b) = party("b", 2);
+        let (_dc, mut c) = party("c", 3);
+        let (_dd, mut d) = party("d", 4);
+        let mut rng = StdRng::seed_from_u64(7);
+        for x in [&mut b, &mut c, &mut d] {
+            acquaint(&mut a, x, &mut rng);
+        }
+        a.block_contact(&c.fingerprint(), NOW, &mut rng).unwrap();
+        let t1 = NOW + WEEK;
+        a.maintain_prekeys(t1, &mut rng).unwrap();
+        let mut recipients: Vec<DeviceId> = waiting(&a).iter().map(|r| r.1).collect();
+        recipients.sort_by_key(|dv| dv.0);
+        let mut expected = vec![dev(&b), dev(&d)];
+        expected.sort_by_key(|dv| dv.0);
+        assert_eq!(recipients, expected);
+        // Blocked while its update waits: it never leaves.
+        a.block_contact(&d.fingerprint(), t1, &mut rng).unwrap();
+        let (to_b, to_c, to_d) = (
+            deliveries_to(&a, dev(&b)),
+            deliveries_to(&a, dev(&c)),
+            deliveries_to(&a, dev(&d)),
+        );
+        a.send_due_bundle_updates(t1 + MAX_BUNDLE_UPDATE_DELAY_SECS, &mut rng)
+            .unwrap();
+        assert!(waiting(&a).is_empty());
+        assert_eq!(deliveries_to(&a, dev(&b)), to_b + 1);
+        assert_eq!(deliveries_to(&a, dev(&c)), to_c);
+        assert_eq!(deliveries_to(&a, dev(&d)), to_d);
+    }
+
+    /// Spec B6: at unblock, my current card and bundle go to the contact.
+    #[test]
+    fn unblock_sends_current_card_and_bundle() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let (a_dev, b_dev) = (dev(&p.a), dev(&p.b));
+        p.a.block_contact(&bob, NOW, &mut p.rng).unwrap();
+        let t1 = NOW + WEEK;
+        assert!(p.a.maintain_prekeys(t1, &mut p.rng).unwrap().rotated);
+        assert!(waiting(&p.a).is_empty());
+        let queued = p.a.pending_outbox(t1).unwrap();
+        let sent = deliveries_to(&p.a, b_dev);
+        p.a.unblock_contact(&bob, t1, &mut p.rng).unwrap();
+        assert_eq!(deliveries_to(&p.a, b_dev), sent + 2, "card and bundle");
+        // Queued card first: handed over the other way round, the update
+        // brings the bundle (`Ignored`), then the card signed anew with
+        // the same list is acked as known (`Duplicate`).
+        let outcomes: Vec<ReceiveOutcome> =
+            p.a.pending_outbox(t1)
+                .unwrap()
+                .iter()
+                .filter(|b| !queued.contains(b))
+                .rev()
+                .map(|b| p.b.receive(b, "t", t1, &mut p.rng).unwrap())
+                .collect();
+        assert!(
+            matches!(
+                outcomes.as_slice(),
+                [ReceiveOutcome::Ignored, ReceiveOutcome::Duplicate]
+            ),
+            "{outcomes:?}"
+        );
+        assert_eq!(mark(&p.b, alice, a_dev), Some(1));
+    }
+
+    #[test]
+    fn existing_session_survives_rotation() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let talk = |p: &mut Pair, at: u64| {
+            for (from_a, text) in [(true, "from a"), (false, "from b")] {
+                let (from, to, fp) = if from_a {
+                    (&mut p.a, &mut p.b, bob)
+                } else {
+                    (&mut p.b, &mut p.a, alice)
+                };
+                let sent = from.send_text(&fp, text, at, &mut p.rng).unwrap();
+                assert_eq!(sent.len(), 1);
+                assert!(matches!(
+                    parse_wire(&sent[0].payload).unwrap(),
+                    Wire::Normal { .. }
+                ));
+                assert!(matches!(
+                    to.receive(&sent[0].encode(), "t", at, &mut p.rng).unwrap(),
+                    ReceiveOutcome::Message { .. }
+                ));
+            }
+        };
+        let t1 = NOW + WEEK;
+        assert!(p.a.maintain_prekeys(t1, &mut p.rng).unwrap().rotated);
+        assert!(p.b.maintain_prekeys(t1, &mut p.rng).unwrap().rotated);
+        talk(&mut p, t1);
+        // Generation 0 destroyed on both sides: the sessions do not need it.
+        let late = t1 + KEEP_RETIRED_SECS;
+        assert_eq!(p.a.maintain_prekeys(late, &mut p.rng).unwrap().destroyed, 1);
+        assert_eq!(p.b.maintain_prekeys(late, &mut p.rng).unwrap().destroyed, 1);
+        talk(&mut p, late);
     }
 }

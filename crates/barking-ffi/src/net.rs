@@ -182,7 +182,9 @@ fn backup_time(deadline: Duration) -> Option<Duration> {
 /// What a full sync queues once its deposits are done (spec §7.2, §7.5,
 /// §8.5): my rescue certificate for the contacts that never got it, the
 /// rescue copies due, and the restore invitations due; then the key bundles
-/// set aside are observed again (`Core::recheck_bundles`). They leave with the
+/// set aside are observed again (`Core::recheck_bundles`) and the key bundle
+/// updates whose random delay is over are sealed
+/// (`Core::send_due_bundle_updates`, spec PQ §5.6). They leave with the
 /// next sync's deposits; a rescue copy is decided after this sync's fetch,
 /// so a receipt it brought cancels it, and only after a complete one
 /// (`fetched_all`, Minor 7): a receipt still on a node would be missed. An
@@ -200,6 +202,9 @@ fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
     }
     if let Err(e) = core.recheck_bundles(now, rng) {
         tracing::warn!("key bundles not rechecked: {e}");
+    }
+    if let Err(e) = core.send_due_bundle_updates(now, rng) {
+        tracing::warn!("key bundle updates not queued: {e}");
     }
 }
 
@@ -651,6 +656,29 @@ impl Device {
                     queue_after_deposits(core, now(), report.fetched_all);
                     Ok(summary(core, report, expired))
                 })
+            })
+        })
+    }
+
+    /// Key maintenance of the app coming to the front, before its sync
+    /// (spec PQ §5.2): a rotation of this device's key packets when due
+    /// (every 7 days), the destruction of the retired ones past their keep,
+    /// and the queueing of the new bundle for my contacts and my other
+    /// devices, each after a random delay. Only the app in the foreground
+    /// calls it, never the notification extension (CI check in
+    /// `scripts/check.sh`).
+    pub fn maintain_prekeys(&self) -> Result<(), BarkingError> {
+        guard(|| {
+            self.with_core(|core| {
+                let out = core.maintain_prekeys(now(), &mut rand::rng())?;
+                if out.rotated || out.destroyed > 0 {
+                    tracing::info!(
+                        rotated = out.rotated,
+                        destroyed = out.destroyed,
+                        "key packets maintained"
+                    );
+                }
+                Ok(())
             })
         })
     }
@@ -1139,6 +1167,25 @@ mod tests {
         let mut a = alice_owes_bob_a_rescue(&dir);
         queue_after_deposits(&mut a, at, true);
         assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 0);
+    }
+
+    /// The key bundle updates whose delay is over leave with the sync's
+    /// queue (spec PQ §5.6), not only at the next return to the front.
+    #[test]
+    fn due_bundle_updates_are_queued_after_deposits() {
+        use rand::SeedableRng;
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = alice_owes_bob_a_rescue(&dir);
+        let t1 = T + barking_core::handshake::ring::ROTATE_AFTER_SECS;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+        assert!(a.maintain_prekeys(t1, &mut rng).unwrap().rotated);
+        let at = t1 + barking_core::core::MAX_BUNDLE_UPDATE_DELAY_SECS;
+        // What the other steps queue, out of the way first.
+        a.announce_rescue_keys(at, &mut rng).unwrap();
+        a.send_restore_invites(at, &mut rng).unwrap();
+        let before = a.pending_outbox(at).unwrap().len();
+        queue_after_deposits(&mut a, at, false);
+        assert_eq!(a.pending_outbox(at).unwrap().len(), before + 1);
     }
 
     /// A clean, complete sync that brought `received`.

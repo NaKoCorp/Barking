@@ -535,6 +535,14 @@ public actor CoreService {
 
     // MARK: Network
 
+    /// Key maintenance of the app coming to the front (spec PQ §5.2), before
+    /// its sync: a rotation of this device's key packets when due. Never
+    /// retried and never a prompt; a failure waits for the next return to
+    /// the front. The notification extension never calls it.
+    public func maintainPrekeys() async {
+        _ = try? await rawCall("maintain-prekeys") { try $0.maintainPrekeys() }
+    }
+
     /// One sync at a time: a request during a full sync gets that sync's
     /// outcome. During a quick sync it waits for it, then runs its own: a
     /// quick sync deposits no message (a send would wait for the next timer).

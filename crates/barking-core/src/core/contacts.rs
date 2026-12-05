@@ -6,7 +6,7 @@ use rand_core::CryptoRng;
 use rusqlite::OptionalExtension;
 
 use super::send::SealTime;
-use super::{Core, OwnDevices, backup, load_card, log, requests, send, sync};
+use super::{Core, OwnDevices, backup, load_card, log, requests, rotation, send, sync};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::envelope::{MAX_TEXT_LEN, SyncOp};
 use crate::handshake::VersionedBundle;
@@ -272,6 +272,13 @@ impl Core {
     /// have been deleted since). The messages it sent while blocked stay
     /// dropped, even those fetched only now. Never blocked: no effect.
     /// Synchronized with my other devices.
+    ///
+    /// Nothing went to it while blocked (spec B6): my current card goes to
+    /// it at once, signed now when this device holds the root unlocked,
+    /// otherwise the one stored at my last list change (none on an account
+    /// that never linked a device: the contact holds the card I gave it),
+    /// and this device's current bundle to its devices I hold a session
+    /// with (`rotation::send_current_to`).
     pub fn unblock_contact(
         &mut self,
         contact: &Fingerprint,
@@ -279,12 +286,23 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
         self.ensure_active()?;
+        // Signed before the transaction (it reads the store). No root, or a
+        // card that cannot be signed: the stored one.
+        let fresh = self
+            .display_name()
+            .and_then(|name| self.sign_card(&name))
+            .ok();
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
             if !tx.block_state(*contact)?.blocked {
                 return Ok(());
             }
-            set_block_in(tx, device, *contact, false, now, rng)
+            set_block_in(tx, device, *contact, false, now, rng)?;
+            let card = match fresh {
+                Some(card) => Some(card),
+                None => sync::own_card(tx)?,
+            };
+            rotation::send_current_to(tx, device, *contact, card.as_ref(), now, rng)
         })
     }
 
@@ -1256,10 +1274,12 @@ pub(super) fn merge_block(
 
 /// What a block of `fp` erases, whichever path set it (local, synced,
 /// restored): its draft, the reactions with it and their packets, the
-/// ephemeral `seen` copies waiting, and its pending request with every
-/// packet and rescued message held for it.
+/// ephemeral `seen` copies waiting, my key bundle updates waiting for it
+/// (spec B6), and its pending request with every packet and rescued
+/// message held for it.
 pub(super) fn on_blocked(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
     q.delete_draft(fp)?;
+    rotation::drop_waiting(q, fp)?;
     q.delete_reactions_with(fp)?;
     q.drop_reaction_packets_with(fp)?;
     q.delete_pending_seen_with(fp)?;

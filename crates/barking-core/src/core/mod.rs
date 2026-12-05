@@ -31,6 +31,7 @@ mod removed;
 mod requests;
 mod rescue;
 mod root_lock;
+mod rotation;
 mod route;
 mod send;
 mod sync;
@@ -90,6 +91,7 @@ pub use requests::{
     Accepted, ContactRequest, InviteOutcome, InviteState, R_AWAITING_CARD, R_CARD_MISMATCH,
 };
 pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
+pub use rotation::{MAX_BUNDLE_UPDATE_DELAY_SECS, MaintainOutcome};
 pub use route::{RouteEntry, RouteStep};
 
 use log_limit::LogLimiter;

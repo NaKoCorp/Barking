@@ -405,8 +405,9 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// Every `setPush` call, in order (`nil`: push off).
     var pushSettings: [PushSettings?] { lock.withLock { _pushSettings } }
     private var _order: [String] = []
-    /// `setPush` and `sync` calls interleaved, in call order.
+    /// `setPush`, `maintainPrekeys` and `sync` calls interleaved, in call order.
     var order: [String] { lock.withLock { _order } }
+    func maintainPrekeys() throws { lock.withLock { _order.append("maintainPrekeys") } }
     func setPush(settings: PushSettings?) throws {
         lock.withLock { _pushSettings.append(settings); _order.append("setPush") }
     }

@@ -688,7 +688,10 @@ pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
 /// arrival (`message_id`); an invite whose card has not followed yet keeps
 /// the hash it announced (`card_hash`, spec "Tailles"). A rescue copy
 /// opened by its first packet keeps its responder state until its card and
-/// messages follow (`rescue_copies`).
+/// messages follow (`rescue_copies`). A `BundleUpdate` waiting for its
+/// recipient's random delay (spec §5.6) is one row per recipient device
+/// (`bundle_sends`, `contact_fp` my own fingerprint for one of my devices):
+/// a newer rotation replaces it, so a superseded update never leaves.
 const SCHEMA_V12_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS contact_bundles (
     contact_fp BLOB NOT NULL,
@@ -722,6 +725,13 @@ CREATE TABLE rescue_held (
     sent_at INTEGER NOT NULL, body BLOB NOT NULL,
     received_at INTEGER NOT NULL,
     sealer BLOB NOT NULL /* DeviceId */);
+CREATE TABLE IF NOT EXISTS bundle_sends (
+    contact_fp BLOB NOT NULL,
+    device_id BLOB NOT NULL,
+    gen INTEGER NOT NULL,
+    not_before INTEGER NOT NULL,
+    PRIMARY KEY (contact_fp, device_id)
+);
 CREATE TABLE IF NOT EXISTS rescue_copies (
     packet_id BLOB PRIMARY KEY NOT NULL /* the copy's first packet */,
     card_hash BLOB NOT NULL, card BLOB,

@@ -38,6 +38,10 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func keyChanges(since: UInt64) throws -> [KeyChange]
     func transparencyLog(limit: UInt32, before: Int64?, securityOnly: Bool) throws -> [LogEntry]
     func contactDevices(contact: String) throws -> [MyDeviceInfo]
+    /// Key maintenance of the app coming to the front, before its sync:
+    /// rotation when due, then the new bundle queued for my contacts. Never
+    /// from the notification extension.
+    func maintainPrekeys() throws
     func sync(deadlineMs: UInt64) throws -> SyncSummary
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary
     /// After a recovery: reads the contacts back from the backup, within `deadlineMs`.

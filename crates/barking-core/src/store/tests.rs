@@ -2294,3 +2294,36 @@ fn immediate_transaction_gives_up_after_bounded_retries() {
     assert!(!ran);
     h.join().unwrap();
 }
+
+/// The foreground key maintenance waits a few seconds at most for a write
+/// lock held by another opening, not the connection's busy timeout (5 s)
+/// at each attempt; the connection keeps that timeout afterwards.
+#[test]
+fn immediate_transaction_gives_up_within_seconds() {
+    let (_d, path, mut store) = open_tmp();
+    let other = Store::open(&path, &KEY).unwrap();
+    let (locked, wait) = std::sync::mpsc::channel();
+    let h = std::thread::spawn(move || {
+        let mut other = other;
+        other
+            .immediate_transaction(|tx| {
+                tx.put_meta("holder", &1u8)?;
+                locked.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                Ok(())
+            })
+            .unwrap();
+    });
+    wait.recv().unwrap();
+    let started = std::time::Instant::now();
+    let err = store.immediate_transaction(|tx| tx.put_meta("writer", &2u8));
+    let took = started.elapsed();
+    assert!(matches!(err, Err(CoreError::Store(_))), "{err:?}");
+    assert!(took < std::time::Duration::from_millis(2_500), "{took:?}");
+    h.join().unwrap();
+    let timeout: i64 = store
+        .conn()
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(timeout, 5_000);
+}

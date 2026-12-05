@@ -752,6 +752,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }
+    func maintainPrekeys() throws { try device.maintainPrekeys() }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
         seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
