@@ -203,8 +203,10 @@ fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
     if let Err(e) = core.recheck_bundles(now, rng) {
         tracing::warn!("key bundles not rechecked: {e}");
     }
-    if let Err(e) = core.send_due_bundle_updates(now, rng) {
-        tracing::warn!("key bundle updates not queued: {e}");
+    match core.send_due_bundle_updates(now, rng) {
+        Ok(0) => {}
+        Ok(dropped) => tracing::warn!(dropped, "key bundle updates dropped"),
+        Err(e) => tracing::warn!("key bundle updates not queued: {e}"),
     }
 }
 

@@ -982,6 +982,14 @@ fn linked() -> (TempDir, Core, Core, StdRng) {
     (dir, a, t, rng)
 }
 
+/// Makes `card` the card `c` sends as its own: stored, and the root locked
+/// so that `current_card` does not sign a fresh one in its place.
+fn use_stored_card(c: &mut Core, card: &ContactCard) {
+    c.store.put_meta(link::META_OWN_CARD, card).unwrap();
+    c.protect_root(&[9; 32]).unwrap();
+    c.lock_root().unwrap();
+}
+
 /// Seals `body` for `target` from `from`, in one transaction.
 fn seal_body(
     from: &mut Core,
@@ -1602,7 +1610,7 @@ fn max_card_invitation_fits() {
     // Sealed for real: an Initial then the card, both in Bob's
     // introduction mailbox.
     let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
-    a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+    use_stored_card(&mut a, &card);
     let out = a.invite(&b.fingerprint(), NOW, &mut rng).unwrap();
     assert_eq!(out.len(), 3);
     assert!(matches!(
@@ -9817,7 +9825,7 @@ fn invitation_is_always_three_packets() {
         let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
         if big {
             let card = max_card(crate::identity::device_list::MAX_DEVICES, &mut rng);
-            a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+            use_stored_card(&mut a, &card);
         }
         let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
         assert!(matches!(
@@ -14486,7 +14494,7 @@ fn rescue_degrades_to_fit_tier_l() {
         let bob = p.b.fingerprint();
         if big_card {
             let card = max_card(crate::identity::device_list::MAX_DEVICES, &mut p.rng);
-            p.a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+            use_stored_card(&mut p.a, &card);
         }
         let mut ids = Vec::new();
         for (n, text) in texts.iter().enumerate() {
@@ -14546,7 +14554,7 @@ fn max_card_rescue_fits() {
     .to_body();
     assert!(crate::envelope::fits_normal(&card_body));
     // A copy with that card is sealed and opens, card and all.
-    p.a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+    use_stored_card(&mut p.a, &card);
     deposited_text(&mut p, "lost", NOW);
     assert_eq!(
         p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
@@ -20065,6 +20073,72 @@ mod maintain {
             "{outcomes:?}"
         );
         assert_eq!(mark(&p.b, alice, a_dev), Some(1));
+    }
+
+    /// The `gen` of this device's bundle in the card `c` stores as its own.
+    fn stored_own_gen(c: &Core) -> Option<u64> {
+        sync::own_card(&c.store)
+            .unwrap()
+            .and_then(|card| card.bundle_of(&c.device.public()).map(|b| b.r#gen))
+    }
+
+    /// Review ruling 1: a rotation with the root at hand signs my card anew
+    /// and stores it; with the root locked the stored card is the current
+    /// one, and the maintenance still succeeds.
+    #[test]
+    fn rotation_refreshes_stored_card_when_unlocked() {
+        let mut p = pair();
+        assert!(
+            p.a.maintain_prekeys(NOW + WEEK, &mut p.rng)
+                .unwrap()
+                .rotated
+        );
+        assert_eq!(stored_own_gen(&p.a), Some(1));
+        let card = p.a.current_card().unwrap();
+        assert_eq!(card.bundle_of(&p.a.device.public()).unwrap().r#gen, 1);
+    }
+
+    #[test]
+    fn locked_root_current_card_is_the_stored_one() {
+        let mut p = pair();
+        p.a.current_card().unwrap();
+        assert_eq!(stored_own_gen(&p.a), Some(0));
+        p.a.protect_root(&[9; 32]).unwrap();
+        p.a.lock_root().unwrap();
+        assert!(
+            p.a.maintain_prekeys(NOW + WEEK, &mut p.rng)
+                .unwrap()
+                .rotated
+        );
+        assert_eq!(stored_own_gen(&p.a), Some(0));
+        let card = p.a.current_card().unwrap();
+        assert_eq!(card.bundle_of(&p.a.device.public()).unwrap().r#gen, 0);
+    }
+
+    /// Review ruling 3: a row that cannot be sent is dropped alone; the
+    /// others still leave.
+    #[test]
+    fn failing_row_does_not_block_the_others() {
+        let mut p = pair();
+        let b_dev = dev(&p.b);
+        let t1 = NOW + WEEK;
+        p.a.maintain_prekeys(t1, &mut p.rng).unwrap();
+        // Unreadable, and due first.
+        p.a.store
+            .conn()
+            .execute(
+                "INSERT INTO bundle_sends(contact_fp, device_id, gen, not_before) \
+                 VALUES (x'010203', x'0405', 1, 0)",
+                [],
+            )
+            .unwrap();
+        let sent = deliveries_to(&p.a, b_dev);
+        let dropped =
+            p.a.send_due_bundle_updates(t1 + MAX_BUNDLE_UPDATE_DELAY_SECS, &mut p.rng)
+                .unwrap();
+        assert_eq!(dropped, 1);
+        assert_eq!(deliveries_to(&p.a, b_dev), sent + 1);
+        assert!(waiting(&p.a).is_empty());
     }
 
     #[test]

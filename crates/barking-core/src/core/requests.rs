@@ -2511,13 +2511,23 @@ impl Core {
         Ok(())
     }
 
-    /// My current card: the stored one (`own_card`, kept by the link and
-    /// device list changes), otherwise, on an account never linked, the
-    /// card signed now under my display name, as `contact_card` gives it.
+    /// My current card: signed now under my display name, as
+    /// `contact_card` gives it, when this device holds the root unlocked,
+    /// and then stored as my own card (`META_OWN_CARD`), so that it carries
+    /// the current generation of each of my devices' bundles. Without the
+    /// root (`RootLocked`, `NotAdmin`): the stored one (kept by the link,
+    /// device list changes and the last signature here), that error if
+    /// none is stored. Any other signing error is returned.
     pub(super) fn current_card(&self) -> Result<ContactCard> {
-        match sync::own_card(&self.store)? {
-            Some(card) => Ok(card),
-            None => self.sign_card(&self.display_name()?),
+        match self.sign_card(&self.display_name()?) {
+            Ok(card) => {
+                self.store.put_meta(super::link::META_OWN_CARD, &card)?;
+                Ok(card)
+            }
+            Err(e @ (CoreError::RootLocked | CoreError::NotAdmin)) => {
+                sync::own_card(&self.store)?.ok_or(e)
+            }
+            Err(e) => Err(e),
         }
     }
 }

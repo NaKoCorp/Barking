@@ -274,11 +274,10 @@ impl Core {
     /// Synchronized with my other devices.
     ///
     /// Nothing went to it while blocked (spec B6): my current card goes to
-    /// it at once, signed now when this device holds the root unlocked,
-    /// otherwise the one stored at my last list change (none on an account
-    /// that never linked a device: the contact holds the card I gave it),
-    /// and this device's current bundle to its devices I hold a session
-    /// with (`rotation::send_current_to`).
+    /// it at once (`current_card`: signed now when this device holds the
+    /// root unlocked, otherwise the stored one, if any), and this device's
+    /// current bundle to its devices I hold a session with
+    /// (`rotation::send_current_to`).
     pub fn unblock_contact(
         &mut self,
         contact: &Fingerprint,
@@ -286,22 +285,19 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
         self.ensure_active()?;
-        // Signed before the transaction (it reads the store). No root, or a
-        // card that cannot be signed: the stored one.
-        let fresh = self
-            .display_name()
-            .and_then(|name| self.sign_card(&name))
-            .ok();
+        // Before the transaction (it reads and writes the store). Without
+        // the root and without a stored card: no card, the bundle only.
+        let card = match self.current_card() {
+            Ok(card) => Some(card),
+            Err(CoreError::RootLocked | CoreError::NotAdmin) => None,
+            Err(e) => return Err(e),
+        };
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
             if !tx.block_state(*contact)?.blocked {
                 return Ok(());
             }
             set_block_in(tx, device, *contact, false, now, rng)?;
-            let card = match fresh {
-                Some(card) => Some(card),
-                None => sync::own_card(tx)?,
-            };
             rotation::send_current_to(tx, device, *contact, card.as_ref(), now, rng)
         })
     }

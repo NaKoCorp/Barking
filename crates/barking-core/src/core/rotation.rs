@@ -14,13 +14,13 @@ use rusqlite::params;
 
 use super::send::Target;
 use super::{Core, OwnDevices, own_bundle, sync};
-use crate::Result;
 use crate::contact::ContactCard;
 use crate::content::ExtContent;
 use crate::envelope::{self, Body};
 use crate::handshake::ring::update_ring;
 use crate::identity::{DeviceId, DeviceKeys, Fingerprint};
 use crate::store::{Queries, arr, map_err, to_i64};
+use crate::{CoreError, Result};
 
 /// Longest random delay before a `BundleUpdate` leaves for one recipient
 /// (72 hours, spec §5.6); each recipient draws its own, uniform over
@@ -84,6 +84,15 @@ impl Core {
         if outcome.destroyed > 0 {
             self.store.checkpoint_truncate()?;
         }
+        if outcome.rotated {
+            // My stored card carries the new generation when the root is
+            // at hand (`current_card` signs and stores it); locked, the
+            // next signature does.
+            match self.current_card() {
+                Ok(_) | Err(CoreError::RootLocked | CoreError::NotAdmin) => {}
+                Err(e) => return Err(e),
+            }
+        }
         self.recheck_bundles(now, rng)?;
         self.send_due_bundle_updates(now, rng)?;
         Ok(outcome)
@@ -93,12 +102,15 @@ impl Core {
     /// maintenance and after each sync's deposits): this device's current
     /// bundle, for the device of the row, into the normal send queue. A row
     /// whose contact is now blocked or gone, or whose device left my list
-    /// or the contact's card, is dropped unsent. Does nothing on a core
-    /// opened for reading.
-    pub fn send_due_bundle_updates(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<()> {
+    /// or the contact's card, is dropped unsent. Each row on its own: one
+    /// that fails (unreadable, or its sealing fails) is dropped alone,
+    /// what it wrote undone, and the others still leave; the next rotation
+    /// queues its device again. Returns the number of rows so dropped, for
+    /// the caller to log. Does nothing on a core opened for reading.
+    pub fn send_due_bundle_updates(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<u32> {
         self.ensure_active()?;
         if self.store.is_read_only() {
-            return Ok(());
+            return Ok(0);
         }
         let me = self.fingerprint();
         let Core { store, device, .. } = self;
@@ -179,14 +191,15 @@ fn session_peers(q: &impl Queries) -> Result<Vec<(Fingerprint, DeviceId)>> {
 }
 
 /// Seals the rows due at `now` (`Core::send_due_bundle_updates`), each
-/// deleted.
+/// deleted, each under its own savepoint: a row that fails is undone and
+/// counted (the returned number).
 fn send_due(
     q: &impl Queries,
     device: &DeviceKeys,
     me: Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
-) -> Result<()> {
+) -> Result<u32> {
     let due: Vec<(Vec<u8>, Vec<u8>)> = {
         let mut stmt = q
             .conn()
@@ -201,7 +214,7 @@ fn send_due(
             .map_err(map_err)?
     };
     if due.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     q.conn()
         .execute(
@@ -210,18 +223,45 @@ fn send_due(
         )
         .map_err(map_err)?;
     let body = bundle_update_body(q, device)?;
+    let mut dropped = 0u32;
     for (fp, dev) in due {
-        let (fp, dev) = (Fingerprint(arr(fp)?), DeviceId(arr(dev)?));
-        let target = if fp == me {
-            Target::OwnDevice(dev)
-        } else if q.get_contact(fp)?.is_none() || q.block_state(fp)?.blocked {
-            continue;
-        } else {
-            Target::ContactDevices(fp, vec![dev])
+        q.conn()
+            .execute_batch("SAVEPOINT bundle_row")
+            .map_err(map_err)?;
+        let end = match send_row(q, device, me, fp, dev, &body, now, rng) {
+            Ok(()) => "RELEASE bundle_row",
+            Err(_) => {
+                dropped = dropped.saturating_add(1);
+                "ROLLBACK TO bundle_row; RELEASE bundle_row"
+            }
         };
-        sync::seal_rowless(q, device, &target, &body, now, rng)?;
+        q.conn().execute_batch(end).map_err(map_err)?;
     }
-    Ok(())
+    Ok(dropped)
+}
+
+/// One due row of `send_due`: `body` sealed for its device, unless its
+/// contact is now blocked or gone.
+#[allow(clippy::too_many_arguments)]
+fn send_row(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    me: Fingerprint,
+    fp: Vec<u8>,
+    dev: Vec<u8>,
+    body: &Body,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<()> {
+    let (fp, dev) = (Fingerprint(arr(fp)?), DeviceId(arr(dev)?));
+    let target = if fp == me {
+        Target::OwnDevice(dev)
+    } else if q.get_contact(fp)?.is_none() || q.block_state(fp)?.blocked {
+        return Ok(());
+    } else {
+        Target::ContactDevices(fp, vec![dev])
+    };
+    sync::seal_rowless(q, device, &target, body, now, rng).map(drop)
 }
 
 /// The `BundleUpdate` of this device's current bundle.

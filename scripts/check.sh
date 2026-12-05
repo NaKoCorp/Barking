@@ -26,7 +26,12 @@ fi
 scripts/tests/check-docs.sh
 cargo fmt --check
 # Only the app in the foreground rotates its key packets (spec PQ §5.2): the
-# notification extension never calls the key maintenance.
+# notification extension never calls the key maintenance. The directory must
+# exist: a moved extension would make the grep pass on nothing.
+[ -d apple/NotificationService ] || {
+  echo "error: apple/NotificationService is missing (update this check)" >&2
+  exit 1
+}
 if grep -rn maintainPrekeys apple/NotificationService; then
   echo "error: the notification extension calls maintainPrekeys" >&2
   exit 1

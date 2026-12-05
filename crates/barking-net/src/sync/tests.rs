@@ -1592,7 +1592,10 @@ async fn listed_messages_resent_on_a_new_card_never_leave() {
         );
     }
     // What is queued now: the receipts, and Alice's card for the new
-    // device (it awaits the next sync). A resent copy, cancelled, is gone.
+    // device (it awaits the next sync), plus her stored card for the device
+    // her contact's card added (`send_own_card`: since `current_card` stores
+    // what it signs, a single-device account has one too). A resent copy,
+    // cancelled, is gone.
     let after: HashMap<[u8; 32], Kind> = alice
         .pending_outbox(NOW)
         .unwrap()
@@ -1604,7 +1607,7 @@ async fn listed_messages_resent_on_a_new_card_never_leave() {
         .filter(|(h, k)| **k == Kind::Message && !before.contains(*h))
         .map(|(h, _)| h)
         .collect();
-    assert_eq!(new_contents.len(), 1, "Alice's card only");
+    assert_eq!(new_contents.len(), 2, "Alice's card only, twice");
     let calls = net.calls();
     let intro_fetch = fetches_of(&calls, &intro)[0].0;
     let mut late = 0;
