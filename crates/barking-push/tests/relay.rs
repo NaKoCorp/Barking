@@ -524,8 +524,25 @@ async fn node_connection_cap_applies_after_handshake() {
         held.push(relay.node_session().await);
     }
     let identity = tls::NodeIdentity::new(&SigningKey::from_bytes(&SEED));
-    let r = Client::connect_as(relay.addr, relay.id, &identity).await;
-    assert!(r.is_err(), "the 17th connection of a node is closed");
+    let ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls::node_client_config_for(
+        relay.id, &identity,
+    ))
+    .unwrap();
+    let conn = ep
+        .connect_with(
+            quinn::ClientConfig::new(Arc::new(crypto)),
+            relay.addr,
+            tls::CERT_NAME,
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        close_code(&conn).await,
+        barking_push::server::CLOSE_CAPS,
+        "the 17th connection of a node is closed"
+    );
     // The held ones are untouched, and a freed slot is usable again.
     held[0]
         .wake(vec![relay.sealed(&token(1, today() + 1))])

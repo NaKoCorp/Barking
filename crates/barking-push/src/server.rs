@@ -165,6 +165,7 @@ struct ConnState {
     anonymous: u32,
     nodes: u32,
     per_group: HashMap<Group, u32>,
+    pending_per_group: HashMap<Group, u32>,
 }
 
 impl ConnState {
@@ -221,6 +222,18 @@ impl Conns {
         (self.limits.max_connections / 10).max(1)
     }
 
+    /// The most handshakes in progress of one group, lower than the settled
+    /// caps: a handshake costs the relay before it shows who the peer is.
+    fn pending_group_cap(g: &Group) -> u32 {
+        match g {
+            Group::V4(_) | Group::V6Net64(_) => 4,
+            Group::V4Net24(_) | Group::V6Net56(_) => 16,
+            Group::V6Net48(_) => 32,
+            // Not known before the handshake.
+            Group::Node(_) => 0,
+        }
+    }
+
     fn acquire(self: &Arc<Self>, groups: &[Group], kind: Kind) -> Option<ConnSlot> {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let ceiling = match kind {
@@ -231,14 +244,35 @@ impl Conns {
         if st.total() >= self.limits.max_connections || *st.count(kind) >= ceiling {
             return None;
         }
-        if groups
-            .iter()
-            .any(|g| st.per_group.get(g).copied().unwrap_or(0) >= self.group_cap(g))
-        {
+        // A handshake is counted in its own per-group map, with lower caps;
+        // it takes its place among the settled ones in `settle`.
+        let pending = kind == Kind::Pending;
+        let map = if pending {
+            &st.pending_per_group
+        } else {
+            &st.per_group
+        };
+        let full = |g: &Group| {
+            let n = map.get(g).copied().unwrap_or(0);
+            if pending {
+                // Its own lower cap, and the settled cap counting the
+                // connections already settled (refused at accept, as before).
+                n >= Self::pending_group_cap(g)
+                    || n + st.per_group.get(g).copied().unwrap_or(0) >= self.group_cap(g)
+            } else {
+                n >= self.group_cap(g)
+            }
+        };
+        if groups.iter().any(full) {
             return None;
         }
+        let map = if pending {
+            &mut st.pending_per_group
+        } else {
+            &mut st.per_group
+        };
         for g in groups {
-            *st.per_group.entry(*g).or_insert(0) += 1;
+            *map.entry(*g).or_insert(0) += 1;
         }
         *st.count(kind) += 1;
         Some(ConnSlot {
@@ -277,6 +311,14 @@ impl ConnSlot {
         debug_assert!(self.kind == Kind::Pending);
         let conns = self.conns.clone();
         let mut st = conns.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // The settled caps of the address groups apply from here on.
+        if self
+            .groups
+            .iter()
+            .any(|g| st.per_group.get(g).copied().unwrap_or(0) >= conns.group_cap(g))
+        {
+            return false;
+        }
         let (kind, group) = match node {
             Some(id) => {
                 let g = Group::Node(id);
@@ -292,6 +334,10 @@ impl ConnSlot {
                 (Kind::Anonymous, None)
             }
         };
+        release(&mut st.pending_per_group, &self.groups);
+        for g in &self.groups {
+            *st.per_group.entry(*g).or_insert(0) += 1;
+        }
         st.pending -= 1;
         *st.count(kind) += 1;
         if let Some(g) = group {
@@ -300,6 +346,18 @@ impl ConnSlot {
         }
         self.kind = kind;
         true
+    }
+}
+
+/// Takes one count off each of `groups`.
+fn release(map: &mut HashMap<Group, u32>, groups: &[Group]) {
+    for g in groups {
+        if let Some(n) = map.get_mut(g) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(g);
+            }
+        }
     }
 }
 
@@ -312,13 +370,10 @@ impl Drop for ConnSlot {
             .unwrap_or_else(PoisonError::into_inner);
         let n = st.count(self.kind);
         *n = n.saturating_sub(1);
-        for g in &self.groups {
-            if let Some(n) = st.per_group.get_mut(g) {
-                *n -= 1;
-                if *n == 0 {
-                    st.per_group.remove(g);
-                }
-            }
+        if self.kind == Kind::Pending {
+            release(&mut st.pending_per_group, &self.groups);
+        } else {
+            release(&mut st.per_group, &self.groups);
         }
     }
 }
@@ -1458,6 +1513,38 @@ mod tests {
             })
             .collect();
         drop((anon, nodes, node));
+    }
+
+    /// A few /48s cannot fill the pending ceiling: handshakes in progress
+    /// have their own, lower, group caps.
+    #[test]
+    fn few_48s_cannot_fill_pending() {
+        let conns = Conns::new(ConnLimits::default(), MAX_CONN_LIFETIME);
+        assert_eq!(conns.pending_ceiling(), 1_000);
+        let mut pending = Vec::new();
+        for net in 0..4u16 {
+            for i in 0..1_000u16 {
+                let b = (i % 8) << 8 | (i / 8);
+                if let Some(s) = conns.try_acquire_pending(&groups(v6(net, b, 0, 0), None)) {
+                    pending.push(s);
+                }
+            }
+        }
+        assert!(pending.len() <= 4 * 32, "{}", pending.len());
+        // Each /64 holds 4 at once.
+        let one_64: Vec<_> = (0..10)
+            .filter_map(|_| conns.try_acquire_pending(&groups(v6(9, 0, 0, 0), None)))
+            .collect();
+        assert_eq!(one_64.len(), 4);
+        // A node from a fresh address still gets in.
+        let mut node = conns
+            .try_acquire_pending(&groups(v6(77, 0, 0, 0), None))
+            .unwrap();
+        assert!(node.settle(Some(NodeId([4; 32]))));
+        // Pending slots released on settle and drop free their groups again.
+        drop(pending);
+        drop(one_64);
+        assert!(conns.state.lock().unwrap().pending_per_group.is_empty());
     }
 
     #[test]
