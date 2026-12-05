@@ -10157,7 +10157,7 @@ fn notification_at_most_once_per_24h() {
 
 #[test]
 fn caps_drop_newest() {
-    // A full list of requests: a new sender is dropped.
+    // A full list of requests, all opened (spec B8): a new sender is dropped.
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     for n in 0..requests::MAX_PENDING_REQUESTS {
@@ -10173,7 +10173,7 @@ fn caps_drop_newest() {
                 last_seen: NOW,
                 invite_count: 1,
                 hidden: false,
-                unseen: true,
+                unseen: false,
                 last_notified: None,
             },
         )
@@ -20500,6 +20500,262 @@ mod device_identity {
         );
         assert!(c.store.get_contact(mallory).unwrap().is_none());
         assert!(requests::get_request(&c.store, mallory).unwrap().is_some());
+    }
+}
+
+/// Spec B6 and B8 (F20, F22, F27): a blocked contact gets nothing from a
+/// card it sends, my new card skips it, and a full list of requests makes
+/// room for a new sender and says so.
+mod blocked_and_full {
+    use super::*;
+    use crate::core::requests::{RequestOverflow, RequestRow};
+
+    /// Alice (A, T1, T2 linked) and Bob, contacts of each other. Bob
+    /// stored the card `[A, T1]` of version `base`, sent her a text
+    /// (sessions with A and T1), then blocked her, and keeps a card of his
+    /// own (`current_card`). Also returns the root and Alice's three
+    /// devices' certificates and bundles, to sign her later cards.
+    struct Blocked {
+        _d: TempDir,
+        _db: TempDir,
+        a: Core,
+        b: Core,
+        certs: Vec<DeviceCertificate>,
+        bundles: Vec<VersionedBundle>,
+        rng: StdRng,
+    }
+
+    impl Blocked {
+        fn card(&mut self, version: u64, which: &[usize]) -> ContactCard {
+            let root = self.a.root.take().unwrap();
+            let certs = which.iter().map(|&i| self.certs[i].clone()).collect();
+            let list = DeviceList::sign(&root, version, certs).unwrap();
+            let card = card_for(&root, list, &self.bundles, None);
+            self.a.root = Some(root);
+            card
+        }
+    }
+
+    fn blocked() -> Blocked {
+        let (d, a, t1, t2, mut rng) = linked_twice();
+        let (db, b) = party("b", 5);
+        let alice = a.fingerprint();
+        let ids = [a.device.public(), t1.device.public(), t2.device.public()];
+        let certs: Vec<DeviceCertificate> = ids
+            .iter()
+            .map(|id| {
+                a.devices
+                    .certs
+                    .iter()
+                    .find(|c| c.device == *id)
+                    .unwrap()
+                    .clone()
+            })
+            .collect();
+        let bundles = all_bundles(&a);
+        let mut w = Blocked {
+            _d: d,
+            _db: db,
+            a,
+            b,
+            certs,
+            bundles,
+            rng: StdRng::seed_from_u64(0),
+        };
+        let first = w.card(100, &[0, 1]);
+        w.b.add_contact(&first, Some("alice"), NOW, &mut rng)
+            .unwrap();
+        w.a.add_contact(
+            &w.b.contact_card("Bob").unwrap(),
+            Some("bob"),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        w.b.send_text(&alice, "hi", NOW, &mut rng).unwrap();
+        let t1_id = t1.device.public().id();
+        assert!(!w.b.store.sessions_for(alice, t1_id).unwrap().is_empty());
+        w.b.block_contact(&alice, NOW, &mut rng).unwrap();
+        w.b.current_card().unwrap();
+        assert!(sync::own_card(&w.b.store).unwrap().is_some());
+        w.rng = rng;
+        w
+    }
+
+    /// F20: no card from a blocked contact, newer, known or of my own, is
+    /// acked, and none makes me send anything to it (my card to its new
+    /// device, its card to its revoked one).
+    #[test]
+    fn blocked_card_update_not_acked() {
+        let mut w = blocked();
+        let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+        let queued = w.b.pending_outbox(NOW).unwrap();
+        // A newer card adding T2: applied.
+        let added = w.card(101, &[0, 1, 2]);
+        let p = card_update(&mut w.a, bob, added.clone(), &mut w.rng);
+        assert!(matches!(
+            w.b.receive(&p.encode(), "t", NOW, &mut w.rng).unwrap(),
+            ReceiveOutcome::CardUpdated { .. }
+        ));
+        assert_eq!(stored_card(&w.b, alice), added);
+        assert_eq!(w.b.pending_outbox(NOW).unwrap(), queued, "added device");
+        // A newer card dropping T1: applied.
+        let dropped = w.card(102, &[0, 2]);
+        let p = card_update(&mut w.a, bob, dropped.clone(), &mut w.rng);
+        assert!(matches!(
+            w.b.receive(&p.encode(), "t", NOW, &mut w.rng).unwrap(),
+            ReceiveOutcome::CardUpdated { .. }
+        ));
+        assert_eq!(stored_card(&w.b, alice), dropped);
+        assert_eq!(w.b.pending_outbox(NOW).unwrap(), queued, "revoked device");
+        // The same card again, then my own card relayed: no ack.
+        let mine = w.b.contact_card("Bob").unwrap();
+        for (card, why) in [(dropped, "known card"), (mine, "my own card")] {
+            let p = card_update(&mut w.a, bob, card, &mut w.rng);
+            assert!(
+                matches!(
+                    w.b.receive(&p.encode(), "t", NOW, &mut w.rng).unwrap(),
+                    ReceiveOutcome::Duplicate
+                ),
+                "{why}"
+            );
+            assert_eq!(w.b.pending_outbox(NOW).unwrap(), queued, "{why}");
+        }
+    }
+
+    /// F27: linking a device sends my new card to my contacts, the blocked
+    /// one apart.
+    #[test]
+    fn card_update_skips_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = StdRng::seed_from_u64(78);
+        let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+        let (mut b, _) = Core::create(&dir.path().join("b"), &[4; 32], "b", NOW, &mut rng).unwrap();
+        let (mut c, _) = Core::create(&dir.path().join("c"), &[5; 32], "c", NOW, &mut rng).unwrap();
+        let card = a.contact_card("Alice").unwrap();
+        for x in [&mut b, &mut c] {
+            x.add_contact(&card, Some("alice"), NOW, &mut rng).unwrap();
+            a.add_contact(&x.contact_card("X").unwrap(), None, NOW, &mut rng)
+                .unwrap();
+        }
+        a.block_contact(&c.fingerprint(), NOW, &mut rng).unwrap();
+        let offer = a.link_offer(NOW, &mut rng).unwrap();
+        let (mut t, req) =
+            Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", NOW, &mut rng).unwrap();
+        let out = a.link_device(&req, false, NOW, &mut rng).unwrap();
+        t.finish_link(&out.bundle, None, NOW).unwrap();
+        assert_eq!(out.packets.len(), 1, "Bob's only");
+        assert!(matches!(
+            b.receive(&out.packets[0].encode(), "t", NOW, &mut rng)
+                .unwrap(),
+            ReceiveOutcome::CardUpdated { .. }
+        ));
+    }
+
+    /// A request row that no packet backs, for `n`.
+    fn row(n: u32, last_seen: u64, hidden: bool, unseen: bool) -> RequestRow {
+        let mut fp = [0xee; 32];
+        fp[..4].copy_from_slice(&n.to_be_bytes());
+        RequestRow {
+            fp: Fingerprint(fp),
+            card: vec![1],
+            display_name: format!("r{n}"),
+            first_seen: last_seen,
+            last_seen,
+            invite_count: 1,
+            hidden,
+            unseen,
+            last_notified: None,
+        }
+    }
+
+    fn fill(c: &Core, rows: impl Fn(u32) -> RequestRow) {
+        for n in 0..requests::MAX_PENDING_REQUESTS {
+            requests::upsert_request(&c.store, &rows(n)).unwrap();
+        }
+    }
+
+    fn has(c: &Core, r: &RequestRow) -> bool {
+        requests::get_request(&c.store, r.fp).unwrap().is_some()
+    }
+
+    /// Someone new who knows Bob's card and invites him.
+    fn stranger(b: &Core, name: &str, seed: u8, rng: &mut StdRng) -> (TempDir, Core) {
+        let (d, mut x) = party(name, seed);
+        x.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, rng)
+            .unwrap();
+        (d, x)
+    }
+
+    fn overflow(evicted: u32, ignored: u32) -> RequestOverflow {
+        RequestOverflow { evicted, ignored }
+    }
+
+    /// F22: the list full of requests never opened, a new sender's request
+    /// takes the place of the oldest of them, hidden ones first; an opened
+    /// one stays, however old.
+    #[test]
+    fn full_list_evicts_oldest_unopened() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let (alice, bob) = (a.fingerprint(), b.fingerprint());
+        // 0: opened, the oldest; 1..48: visible, never opened; 48, 49:
+        // hidden, never opened, the newest.
+        let at = |n: u32| NOW - 1_000 + u64::from(n);
+        let rows = |n: u32| row(n, at(n), n >= 48, n != 0);
+        fill(&b, rows);
+        let got = invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
+        assert_eq!(request_outcome(got).0, alice);
+        let shown = b.requests().unwrap();
+        assert!(shown.iter().any(|r| r.fingerprint == alice && !r.hidden));
+        assert_eq!(requests::count_requests(&b.store).unwrap(), 50);
+        assert!(!has(&b, &rows(48)) && has(&b, &rows(49)));
+        assert_eq!(b.request_overflow().unwrap(), overflow(1, 0));
+        // The other hidden one, then the oldest visible never opened.
+        let (_dc, mut c) = stranger(&b, "c", 3, &mut rng);
+        request_outcome(invite_one(&mut c, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng));
+        assert!(!has(&b, &rows(49)) && has(&b, &rows(1)));
+        let (_dd, mut d) = stranger(&b, "d", 4, &mut rng);
+        request_outcome(invite_one(&mut d, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng));
+        assert!(!has(&b, &rows(1)) && has(&b, &rows(0)) && has(&b, &rows(2)));
+        assert_eq!(requests::count_requests(&b.store).unwrap(), 50);
+        assert_eq!(b.request_overflow().unwrap(), overflow(3, 0));
+    }
+
+    /// F22: every request opened, a new sender is ignored, and counted.
+    #[test]
+    fn full_list_of_opened_ignores_and_counts() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let (alice, bob) = (a.fingerprint(), b.fingerprint());
+        fill(&b, |n| {
+            row(n, NOW - 1_000 + u64::from(n), n % 2 == 0, false)
+        });
+        let got = invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
+        assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+        assert!(requests::get_request(&b.store, alice).unwrap().is_none());
+        assert_eq!(requests::count_requests(&b.store).unwrap(), 50);
+        assert_eq!(b.request_overflow().unwrap(), overflow(0, 1));
+        let (_dc, mut c) = stranger(&b, "c", 3, &mut rng);
+        let got = invite_one(&mut c, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
+        assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+        assert_eq!(b.request_overflow().unwrap(), overflow(0, 2));
+    }
+
+    /// The Invitations screen opened: both counts go back to zero.
+    #[test]
+    fn overflow_ack_resets() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let bob = b.fingerprint();
+        assert_eq!(b.request_overflow().unwrap(), overflow(0, 0));
+        // One never opened: Alice takes its place; Carol finds no room.
+        fill(&b, |n| row(n, NOW - 1_000, false, n == 7));
+        request_outcome(invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng));
+        let (_dc, mut c) = stranger(&b, "c", 3, &mut rng);
+        b.mark_requests_seen().unwrap();
+        let got = invite_one(&mut c, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
+        assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+        assert_eq!(b.request_overflow().unwrap(), overflow(1, 1));
+        b.ack_request_overflow().unwrap();
+        assert_eq!(b.request_overflow().unwrap(), overflow(0, 0));
     }
 }
 

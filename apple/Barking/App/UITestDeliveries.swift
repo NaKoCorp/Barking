@@ -855,6 +855,13 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         if !faked { try device.markRequestsSeen() }
     }
+    func requestOverflow() throws -> RequestOverflow {
+        if lock.withLock({ fakeRequests }) != nil { return RequestOverflow(evicted: 0, ignored: 0) }
+        return try device.requestOverflow()
+    }
+    func ackRequestOverflow() throws {
+        if lock.withLock({ fakeRequests }) == nil { try device.ackRequestOverflow() }
+    }
     func invite(contact: String) throws {
         if let inviteFailure { throw inviteFailure }
         try device.invite(contact: contact)

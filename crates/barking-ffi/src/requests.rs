@@ -3,7 +3,10 @@
 //! who has not added me yet.
 
 use barking_core::identity::root::Fingerprint;
-use barking_core::{ContactRequest, ContactSummary, CoreError, InviteState, parse_fingerprint};
+use barking_core::{
+    ContactRequest, ContactSummary, CoreError, InviteState, RequestOverflow as CoreOverflow,
+    parse_fingerprint,
+};
 
 use crate::device::{Device, device_taken, now};
 use crate::{BarkingError, guard};
@@ -34,6 +37,24 @@ pub struct ContactRequestInfo {
     /// Messages of its rescue copies held until the request is accepted.
     #[uniffi(default = 0)]
     pub held_count: u32,
+}
+
+/// What a full list of requests did to new senders since the Invitations
+/// screen was last opened (spec B8): requests never opened removed to make
+/// room, invitations ignored for lack of room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RequestOverflow {
+    pub evicted: u32,
+    pub ignored: u32,
+}
+
+impl From<CoreOverflow> for RequestOverflow {
+    fn from(o: CoreOverflow) -> Self {
+        Self {
+            evicted: o.evicted,
+            ignored: o.ignored,
+        }
+    }
 }
 
 /// State of the invite I sent to a contact.
@@ -231,6 +252,17 @@ impl Device {
     /// The user opened the list of requests: none is `unseen` any more.
     pub fn mark_requests_seen(&self) -> Result<(), BarkingError> {
         guard(|| self.with_core(|core| Ok(core.mark_requests_seen()?)))
+    }
+
+    /// What a full list of requests did since `ack_request_overflow`.
+    pub fn request_overflow(&self) -> Result<RequestOverflow, BarkingError> {
+        guard(|| self.with_core_read(|core| Ok(core.request_overflow()?.into())))
+    }
+
+    /// The Invitations screen showed the counts of `request_overflow`:
+    /// both go back to zero.
+    pub fn ack_request_overflow(&self) -> Result<(), BarkingError> {
+        guard(|| self.with_core(|core| Ok(core.ack_request_overflow()?)))
     }
 
     /// Invites a contact who has not added me yet, or again one who

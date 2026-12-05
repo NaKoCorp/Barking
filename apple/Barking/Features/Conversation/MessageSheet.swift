@@ -527,6 +527,8 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func blockRequest(fingerprint: String) throws { throw Never() }
     func setRequestHidden(fingerprint: String, hidden: Bool) throws { throw Never() }
     func markRequestsSeen() throws { throw Never() }
+    func requestOverflow() throws -> RequestOverflow { throw Never() }
+    func ackRequestOverflow() throws { throw Never() }
     func invite(contact: String) throws { throw Never() }
     func inviteStatus(contact: String) throws -> InviteStatus { throw Never() }
     func setInviteNotifications(on: Bool) throws { throw Never() }

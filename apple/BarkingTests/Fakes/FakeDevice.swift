@@ -738,6 +738,22 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _seenMarks += 1
         }
     }
+    /// The counts `requestOverflow` returns, zeroed by `ackRequestOverflow`.
+    var overflow: RequestOverflow {
+        get { lock.withLock { _overflow } }
+        set { lock.withLock { _overflow = newValue } }
+    }
+    private var _overflow = RequestOverflow(evicted: 0, ignored: 0)
+    /// How many times `ackRequestOverflow` ran.
+    var overflowAcks: Int { lock.withLock { _overflowAcks } }
+    private var _overflowAcks = 0
+    func requestOverflow() throws -> RequestOverflow { overflow }
+    func ackRequestOverflow() throws {
+        lock.withLock {
+            _overflow = RequestOverflow(evicted: 0, ignored: 0)
+            _overflowAcks += 1
+        }
+    }
     /// Run after a successful `invite`: a test records the invitation the
     /// way the core would (its contact's line, its status).
     var onInvite: ((String) -> Void)?

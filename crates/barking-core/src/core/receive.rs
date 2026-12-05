@@ -1479,9 +1479,10 @@ fn accept_unknown(
 /// the sender's if it is removed), in the
 /// receive transaction. A card with the same root already known or older
 /// (superseded): duplicate, acked; other root or other fingerprint: refusal.
+/// From a blocked contact: applied the same, never acked (spec B6).
 ///
 /// New devices of the contact: my current card is sent to them
-/// (`sync::send_own_card`, crossed linkings).
+/// (`sync::send_own_card`, crossed linkings), unless it is blocked.
 #[allow(clippy::too_many_arguments)]
 fn accept_card_update(
     q: &impl Queries,
@@ -1506,6 +1507,9 @@ fn accept_card_update(
         Ok(contacts::CardUpdate::Superseded) => None,
         Ok(contacts::CardUpdate::Newer(v)) => Some(v),
     };
+    // Applied, never acked (spec B6): the sender must not learn that it
+    // got through, nor when.
+    let blocked = q.block_state(fp)?.drops(env.sent_at);
     commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     q.record_inbound(packet.id, MessageId::incoming(&fp, &env.message_id), fp)?;
@@ -1525,7 +1529,9 @@ fn accept_card_update(
                 packet_id: packet.id,
             },
         )?;
-        emit_ack(q, packet, env, now, rng)?;
+        if !blocked {
+            emit_ack(q, packet, env, now, rng)?;
+        }
         return Ok(ReceiveOutcome::Duplicate);
     };
     let (added, removed) =
@@ -1541,7 +1547,9 @@ fn accept_card_update(
         },
         now,
     )?;
-    emit_ack(q, packet, env, now, rng)?;
+    if !blocked {
+        emit_ack(q, packet, env, now, rng)?;
+    }
     sync::send_own_card(q, device, fp, &added, now, rng)?;
     let alias = Core::alias_in(q, fp)?;
     Ok(ReceiveOutcome::CardUpdated { from: fp, alias })
@@ -1633,6 +1641,7 @@ fn accept_bundle_update(
 /// its side): a valid card whose newer list no longer contains this device
 /// removes it (`removed.rs`); any other valid card (older, already known,
 /// containing me) is acked without effect; an invalid one is quarantined.
+/// Relayed by a blocked contact: applied the same, never acked (spec B6).
 #[allow(clippy::too_many_arguments)]
 fn accept_own_card(
     q: &impl Queries,
@@ -1652,11 +1661,15 @@ fn accept_own_card(
     }
     let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
     let removal = removed::is_removal(&own.list, &device.public(), card);
+    // From a blocked contact: applied, never acked (spec B6).
+    let blocked = q.block_state(fp)?.drops(env.sent_at);
     commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     q.record_inbound(packet.id, MessageId::incoming(&fp, &env.message_id), fp)?;
     if removal && removed::enter(q, device, card, now, rng)? {
-        emit_ack(q, packet, env, now, rng)?;
+        if !blocked {
+            emit_ack(q, packet, env, now, rng)?;
+        }
         return Ok(ReceiveOutcome::Removed);
     }
     log_limited(
@@ -1668,7 +1681,9 @@ fn accept_own_card(
             packet_id: packet.id,
         },
     )?;
-    emit_ack(q, packet, env, now, rng)?;
+    if !blocked {
+        emit_ack(q, packet, env, now, rng)?;
+    }
     Ok(ReceiveOutcome::Duplicate)
 }
 

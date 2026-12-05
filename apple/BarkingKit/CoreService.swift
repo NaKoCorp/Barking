@@ -339,6 +339,15 @@ public actor CoreService {
         try await call("requests-seen") { try $0.markRequestsSeen() }
         publish(.contacts)
     }
+    /// What a full list of requests did since the Invitations screen was
+    /// last opened (spec B8).
+    public func requestOverflow() async throws -> RequestOverflow {
+        try await call("request-overflow") { try $0.requestOverflow() }
+    }
+    /// The Invitations screen showed the counts: both go back to zero.
+    public func ackRequestOverflow() async throws {
+        try await call("request-overflow-ack") { try $0.ackRequestOverflow() }
+    }
     /// Invites a contact who has not added me yet; within 24 hours of the
     /// last one: `BarkingError.TooSoon(retryAt:)`.
     public func invite(_ contact: String) async throws {

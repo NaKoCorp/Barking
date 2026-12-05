@@ -118,7 +118,7 @@ pub(super) fn seal_sync_chunks<T: Clone>(
 }
 
 /// Queues my new card (`CardUpdate`) for each reachable device
-/// of each of my contacts, one delivery per packet (without a message
+/// of each of my contacts not blocked, one delivery per packet (without a message
 /// row, under a fresh identifier per contact). Size checked before
 /// any sealing (`fits_normal`): a card too large for a `Normal` packet
 /// (impossible with the device cap) makes the call fail (`TooLarge`)
@@ -135,8 +135,15 @@ pub(super) fn send_card_update(
     if !envelope::fits_normal(&body) {
         return Err(CoreError::TooLarge);
     }
+    // Nothing goes to a blocked contact (spec B6): it gets my current card
+    // when unblocked (`unblock_contact`).
+    let blocked = q.blocked_fingerprints()?;
     let mut out = Vec::new();
-    for row in q.list_contacts()? {
+    for row in q
+        .list_contacts()?
+        .into_iter()
+        .filter(|r| !blocked.contains(&r.fp))
+    {
         out.extend(seal_rowless(
             q,
             device,
@@ -204,7 +211,8 @@ pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
 ///
 /// Without a stored card (no linking on this account: my contacts have the
 /// card I gave them) or a card too large for a packet, nothing
-/// is sent: the receipt must never fail because of it.
+/// is sent: the receipt must never fail because of it. Nor to a blocked
+/// contact (spec B6).
 pub(super) fn send_own_card(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -213,7 +221,7 @@ pub(super) fn send_own_card(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<()> {
-    if devices.is_empty() {
+    if devices.is_empty() || q.block_state(fp)?.blocked {
         return Ok(());
     }
     let Some(card) = own_card(q)? else {
@@ -254,7 +262,8 @@ pub(super) fn send_own_card(
 /// those sessions: the only way a device removed by a recovery learns it
 /// (`removed.rs` on its side). Read against the stored (old) card, which
 /// still lists them. No session is opened for it; a card too large for a
-/// packet is not sent. Delivery without a message row.
+/// packet is not sent, nor anything to a blocked contact (spec B6).
+/// Delivery without a message row.
 pub(super) fn notify_revoked(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -264,6 +273,9 @@ pub(super) fn notify_revoked(
     rng: &mut impl CryptoRng,
 ) -> Result<()> {
     let fp = card.fingerprint();
+    if q.block_state(fp)?.blocked {
+        return Ok(());
+    }
     let mut reachable = Vec::new();
     for id in revoked {
         if !q.sessions_for(fp, *id)?.is_empty() {

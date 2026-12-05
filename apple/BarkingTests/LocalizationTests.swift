@@ -218,6 +218,30 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Spec B11: the full list line of the Invitations screen, a plural in
+    /// both languages, without exclamation mark, the French in « tu ».
+    func testRequestOverflowStrings() throws {
+        let keys = ["The list is full. %lld unopened invitations were removed.",
+                    "The list is full. %lld new invitations were ignored. Remove some to receive more."]
+        for lang in ["en", "fr"] {
+            let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
+            for key in keys {
+                let rule = try XCTUnwrap((d[key] as? NSDictionary)?["n"] as? NSDictionary, "\(lang) \(key)")
+                for form in ["one", "other"] {
+                    let text = try XCTUnwrap(rule[form] as? String, "\(lang) \(key) \(form)")
+                    XCTAssertTrue(text.contains("%lld"), "\(lang) \(key) \(form)")
+                    XCTAssertFalse(text.contains("!"), "\(lang) \(key) \(form)")
+                    XCTAssertTrue(text.hasSuffix("."), "\(lang) \(key) \(form)")
+                    if lang == "fr" { XCTAssertFalse(text.contains("Retirez"), "tutoiement: \(form)") }
+                }
+            }
+        }
+        let fr = try XCTUnwrap(table("fr", "Localizable", "stringsdict"))
+        let ignored = (fr[keys[1]] as? NSDictionary)?["n"] as? NSDictionary
+        XCTAssertEqual(ignored?["other"] as? String,
+                       "La liste est pleine. %lld nouvelles invitations ont été ignorées. Retire-en pour en recevoir d’autres.")
+    }
+
     /// The request page (Copie table), with the keys it reuses.
     func testRequestPageStrings() throws {
         let fr = try XCTUnwrap(table("fr"))

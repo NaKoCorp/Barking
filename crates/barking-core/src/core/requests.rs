@@ -10,7 +10,8 @@
 //! packet was authenticated on arrival as sealed by the device its Initial
 //! names (`sealer`), and keeps the responder state of that opening, never a
 //! key packet (spec §5.5). When a limit is reached the new item is
-//! dropped: nothing is ever evicted.
+//! dropped, except a new sender's invitation in a full list of requests,
+//! which takes the place of the oldest request never opened (spec B8).
 
 use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
@@ -38,7 +39,8 @@ use crate::store::{ContactRow, HeldRow, MessageId, Queries, arr, map_err, to_i64
 use crate::transparency::{RequestResolution, SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
 
-/// Requests kept at most (visible or hidden); a new sender beyond it is dropped.
+/// Requests kept at most (visible or hidden); a new sender beyond it takes
+/// the place of the oldest never opened, or is dropped (spec B8).
 pub(super) const MAX_PENDING_REQUESTS: u32 = 50;
 /// First packets kept at most for one request; a new one beyond it is dropped.
 pub(super) const MAX_PACKETS_PER_REQUEST: u32 = 4;
@@ -126,6 +128,19 @@ pub(super) fn invite_outcome_key(fp: Fingerprint) -> String {
 pub(super) fn record_invite_needed(q: &impl Queries, fp: Fingerprint) -> Result<()> {
     q.put_meta(&invite_outcome_key(fp), &false)
 }
+
+/// What a full list of requests did to new senders since the user last
+/// opened the Invitations screen (spec B8): requests never opened removed to
+/// make room, and invitations ignored for lack of room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RequestOverflow {
+    pub evicted: u32,
+    pub ignored: u32,
+}
+
+/// `meta` keys of the two counts of `RequestOverflow` (`u32`).
+const META_REQUESTS_EVICTED: &str = "requests_evicted";
+const META_REQUESTS_IGNORED: &str = "requests_ignored";
 
 /// A `contact_requests` row, with the card bytes and the device-local
 /// `last_notified` that `ContactRequest` does not expose.
@@ -614,6 +629,29 @@ pub(super) fn list_requests(q: &impl Queries) -> Result<Vec<ContactRequest>> {
         });
     }
     Ok(out)
+}
+
+/// The request a full list gives up for a new sender (spec B8): the oldest
+/// (`last_seen`) of those never opened (`unseen`), hidden ones first. None
+/// when every request was opened.
+fn oldest_unopened(q: &impl Queries) -> Result<Option<Fingerprint>> {
+    q.conn()
+        .query_row(
+            "SELECT fp FROM contact_requests WHERE unseen = 1
+             ORDER BY hidden DESC, last_seen ASC, fp LIMIT 1",
+            [],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+        .map_err(map_err)?
+        .map(|fp| Ok(Fingerprint(arr(fp)?)))
+        .transpose()
+}
+
+/// One more for the `RequestOverflow` count kept under `key`.
+fn count_overflow(q: &impl Queries, key: &str) -> Result<()> {
+    let n: u32 = q.get_meta(key)?.unwrap_or(0);
+    q.put_meta(key, &n.saturating_add(1))
 }
 
 /// Number of requests, hidden ones included.
@@ -1572,8 +1610,10 @@ pub(super) fn old_card_from_unlisted(
 /// (`old_card_from_unlisted`): otherwise `R_REQUEST_FORGED`, before any
 /// write. A blocked fingerprint, or an
 /// invite sealed before the last refusal, is dropped (`Ignored`), and a
-/// blocked sender's packets in the queue of unknown senders with it; so is a
-/// new sender while `MAX_PENDING_REQUESTS` requests are kept. The request
+/// blocked sender's packets in the queue of unknown senders with it. A new
+/// sender while `MAX_PENDING_REQUESTS` requests are kept takes the place of
+/// the oldest never opened (`oldest_unopened`, closed as `Expired`), or is
+/// dropped when all were opened; both counted (`RequestOverflow`). The request
 /// keeps the newest card, counts the distinct invites (envelope message
 /// id) and notifies at most once per `NOTIFY_INTERVAL_SECS`. A card of a
 /// known contact goes to `on_contact_device` instead.
@@ -1611,17 +1651,25 @@ fn on_invitation(
     }
     let existing = get_request(q, fp)?;
     if existing.is_none() && count_requests(q)? >= MAX_PENDING_REQUESTS {
-        log_limited(
-            q,
-            limiter,
-            now,
-            Some(packet.id),
-            &TransparencyEvent::DecryptFailed {
-                packet_id: packet.id,
-                reason: R_REQUESTS_FULL.to_owned(),
-            },
-        )?;
-        return Ok(ReceiveOutcome::Ignored);
+        // Spec B8: room made by the oldest request never opened, otherwise
+        // the invitation is ignored; either way counted for the user.
+        if let Some(oldest) = oldest_unopened(q)? {
+            close_request(q, oldest, RequestResolution::Expired, now)?;
+            count_overflow(q, META_REQUESTS_EVICTED)?;
+        } else {
+            count_overflow(q, META_REQUESTS_IGNORED)?;
+            log_limited(
+                q,
+                limiter,
+                now,
+                Some(packet.id),
+                &TransparencyEvent::DecryptFailed {
+                    packet_id: packet.id,
+                    reason: R_REQUESTS_FULL.to_owned(),
+                },
+            )?;
+            return Ok(ReceiveOutcome::Ignored);
+        }
     }
     if let Some(row) = &existing {
         drop_unlisted_on_supersede(q, row, card, now)?;
@@ -2527,6 +2575,26 @@ impl Core {
             )
             .map_err(map_err)?;
         Ok(())
+    }
+
+    /// What a full list of requests did since the counts were last
+    /// acknowledged (`ack_request_overflow`).
+    pub fn request_overflow(&self) -> Result<RequestOverflow> {
+        Ok(RequestOverflow {
+            evicted: self.store.get_meta(META_REQUESTS_EVICTED)?.unwrap_or(0),
+            ignored: self.store.get_meta(META_REQUESTS_IGNORED)?.unwrap_or(0),
+        })
+    }
+
+    /// The user opened the Invitations screen and was told: both counts of
+    /// `request_overflow` go back to zero.
+    pub fn ack_request_overflow(&mut self) -> Result<()> {
+        self.ensure_active()?;
+        self.store.transaction(|tx| {
+            tx.delete_meta(META_REQUESTS_EVICTED)?;
+            tx.delete_meta(META_REQUESTS_IGNORED)?;
+            Ok(())
+        })
     }
 
     /// My current card: signed now under my display name, as

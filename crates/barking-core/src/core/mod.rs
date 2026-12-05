@@ -89,6 +89,7 @@ pub use remove::LeaveState;
 pub use removed::Removed;
 pub use requests::{
     Accepted, ContactRequest, InviteOutcome, InviteState, R_AWAITING_CARD, R_CARD_MISMATCH,
+    RequestOverflow,
 };
 pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
 pub use rotation::{MAX_BUNDLE_UPDATE_DELAY_SECS, MaintainOutcome};

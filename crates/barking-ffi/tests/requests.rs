@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use barking_core::{Core, parse_fingerprint};
-use barking_ffi::{BarkingError, ContactRequestInfo, Device, InviteStatus};
+use barking_ffi::{BarkingError, ContactRequestInfo, Device, InviteStatus, RequestOverflow};
 use common::{config, device};
 
 fn now() -> u64 {
@@ -179,6 +179,20 @@ fn hide_and_seen_flags() {
     assert!(only_request(&s.bob).hidden);
     s.bob.mark_requests_seen().unwrap();
     assert!(!only_request(&s.bob).unseen);
+}
+
+/// Spec B8: nothing to tell while the list never filled up, and the
+/// acknowledgement leaves it so (the core counts are tested in barking-core).
+#[test]
+fn request_overflow_starts_empty_and_acks() {
+    let s = alice_invited_bob();
+    let none = RequestOverflow {
+        evicted: 0,
+        ignored: 0,
+    };
+    assert_eq!(s.bob.request_overflow().unwrap(), none);
+    s.bob.ack_request_overflow().unwrap();
+    assert_eq!(s.bob.request_overflow().unwrap(), none);
 }
 
 #[test]
