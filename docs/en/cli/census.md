@@ -35,6 +35,7 @@ The walk keeps at most 512 node identifiers, and stops at the deadline. Either w
 
 A census of a single test relay:
 
+<!-- x-release-please-start-version -->
 ```json
 {
   "schema": 1,
@@ -51,7 +52,7 @@ A census of a single test relay:
       "asn": null,
       "as_name": null,
       "origin": "unverifiable",
-      "software": "0.10.0",
+      "software": "0.11.0",
       "protocol": 6,
       "uptime_secs": 0,
       "storage": "low",
@@ -60,6 +61,7 @@ A census of a single test relay:
   ]
 }
 ```
+<!-- x-release-please-end -->
 
 | Field | Meaning |
 |---|---|

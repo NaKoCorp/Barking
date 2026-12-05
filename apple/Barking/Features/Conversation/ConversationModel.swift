@@ -72,6 +72,9 @@ final class ConversationModel {
         case deleteFailed
         /// A retry found no device of the contact to seal for (§9).
         case noReachableDevice(name: String)
+        /// The contact's card is too old to write to them: nothing was sent.
+        /// Stays until the next action; only a new card helps.
+        case staleCard
         /// A reaction was refused: 20 emoji of mine on the message at most.
         case reactionTooMany
         /// A reaction was not saved (the emoji or the message is gone, or the core failed).
@@ -97,6 +100,8 @@ final class ConversationModel {
             case .noReachableDevice(let name):
                 String(localized: "\(name) has no reachable device left. The message can’t be sent again.",
                        bundle: bundle, locale: locale)
+            case .staleCard:
+                String(localized: "This card is too old. Ask for a new one.", bundle: bundle, locale: locale)
             case .reactionTooMany:
                 String(localized: "You can react with 20 emoji at most on one message.", bundle: bundle, locale: locale)
             case .reactionFailed:
@@ -375,6 +380,8 @@ final class ConversationModel {
         } catch let e as BarkingError where e.isCardTooLarge {
             cardTooLarge = true
             notice = .inviteTooLarge
+        } catch BarkingError.StaleCard {
+            notice = .staleCard
         } catch {
             notice = .inviteFailed
         }
@@ -706,7 +713,11 @@ final class ConversationModel {
             }
         } catch {
             draft = text
-            sendError = "Not sent. Try again in a moment."
+            if case .StaleCard? = error as? BarkingError {
+                sendError = Self.staleCardText
+            } else {
+                sendError = "Not sent. Try again in a moment."
+            }
             // A disappear during the send skipped its save: store it now.
             await persistDraft()
             // The reload drops the bubble.
@@ -752,11 +763,17 @@ final class ConversationModel {
         } catch BarkingError.NotFound {
             notice = .contactRemoved
             return false
+        } catch BarkingError.StaleCard {
+            sendError = Self.staleCardText
+            return false
         } catch {
             sendError = "Not sent. Try again in a moment."
             return false
         }
     }
+
+    /// Said where a send fails on a card too old (a key of `Localizable.strings`).
+    static let staleCardText = "This card is too old. Ask for a new one."
 
     /// The removed-device banner's title (Settings, Chats), localized by the view.
     static let deviceRemovedText = "This device was removed from your account"
@@ -800,6 +817,8 @@ final class ConversationModel {
             notice = .reactionTooMany
         } catch BarkingError.NotFound {
             notice = .contactRemoved
+        } catch BarkingError.StaleCard {
+            notice = .staleCard
         } catch {
             notice = .reactionFailed
         }
@@ -833,6 +852,8 @@ final class ConversationModel {
         } catch BarkingError.NoSession {
             // Every device of the contact left their card.
             notice = .noReachableDevice(name: name)
+        } catch BarkingError.StaleCard {
+            notice = .staleCard
         } catch {
             // NothingToRetry: it left or was received meanwhile; the row
             // below shows where it is.
@@ -850,6 +871,8 @@ final class ConversationModel {
         notice = nil
         do {
             try await core.retryReactions(id, contact: contact)
+        } catch BarkingError.StaleCard {
+            notice = .staleCard
         } catch {
             notice = .reactionResendFailed
         }

@@ -23,21 +23,21 @@ final class FailureNotifierTests: XCTestCase {
     }
 
     func testNoNotificationInForeground() async {
-        await FailureNotifier(center: center).post(failed(("ann", 1)), appActive: true)
+        await FailureNotifier(center: center).post(failed(("ann", 1)), appActive: true, privacy: .open)
         XCTAssertTrue(center.requests.isEmpty)
     }
 
     func testNothingWithoutAuthorizationOrFailures() async {
         center.authorized = false
-        await FailureNotifier(center: center).post(failed(("ann", 1)), appActive: false)
+        await FailureNotifier(center: center).post(failed(("ann", 1)), appActive: false, privacy: .open)
         center.authorized = true
-        await FailureNotifier(center: center).post([], appActive: false)
+        await FailureNotifier(center: center).post([], appActive: false, privacy: .open)
         XCTAssertTrue(center.requests.isEmpty)
     }
 
     func testOnePerContactWithPluralText() async {
         await FailureNotifier(center: center)
-            .post(failed(("ann", 5), ("bob", 7), ("ann", 3), ("ann", 4), ("ann", 3)), appActive: false)
+            .post(failed(("ann", 5), ("bob", 7), ("ann", 3), ("ann", 4), ("ann", 3)), appActive: false, privacy: .open)
         let byThread = Dictionary(uniqueKeysWithValues: center.requests.map { ($0.content.threadIdentifier, $0.content) })
         XCTAssertEqual(center.requests.count, 2)
         XCTAssertEqual(byThread["ann"]?.body, "3 messages couldn’t be delivered.")
@@ -45,7 +45,7 @@ final class FailureNotifierTests: XCTestCase {
     }
 
     func testThreadAndUserInfoPointAtTheFirstFailedMessage() async throws {
-        await FailureNotifier(center: center).post(failed(("ann", 9), ("ann", 4)), appActive: false)
+        await FailureNotifier(center: center).post(failed(("ann", 9), ("ann", 4)), appActive: false, privacy: .open)
         let content = try XCTUnwrap(center.requests.first).content
         XCTAssertEqual(content.threadIdentifier, "ann")
         XCTAssertEqual(content.userInfo["contact"] as? String, "ann")
@@ -53,7 +53,7 @@ final class FailureNotifierTests: XCTestCase {
     }
 
     func testTextHasNoNameNorBody() async throws {
-        await FailureNotifier(center: center).post(failed(("aabbccddeeff", 1)), appActive: false)
+        await FailureNotifier(center: center).post(failed(("aabbccddeeff", 1)), appActive: false, privacy: .open)
         let content = try XCTUnwrap(center.requests.first).content
         XCTAssertEqual(content.title, "")
         XCTAssertEqual(content.subtitle, "")
@@ -63,7 +63,7 @@ final class FailureNotifierTests: XCTestCase {
 
     func testFrenchText() async throws {
         let notifier = FailureNotifier(center: center, bundle: try french())
-        await notifier.post(failed(("ann", 1), ("bob", 2), ("bob", 3)), appActive: false)
+        await notifier.post(failed(("ann", 1), ("bob", 2), ("bob", 3)), appActive: false, privacy: .open)
         let bodies = Dictionary(uniqueKeysWithValues: center.requests.map { ($0.content.threadIdentifier, $0.content.body) })
         XCTAssertEqual(bodies["ann"], "Un message n’a pas pu être distribué.")
         XCTAssertEqual(bodies["bob"], "2 messages n’ont pas pu être distribués.")
@@ -74,7 +74,7 @@ final class FailureNotifierTests: XCTestCase {
     private func core(_ device: FakeDevice, active: Bool) -> CoreService {
         let center = self.center
         return CoreService(device: device, runner: DirectRunner(), onFailed: {
-            await FailureNotifier(center: center).post($0, appActive: active)
+            await FailureNotifier(center: center).post($0, appActive: active, privacy: .open)
         })
     }
 
@@ -105,7 +105,7 @@ final class FailureNotifierTests: XCTestCase {
 
     @MainActor
     func testTapOpensTheConversationOnTheFirstUndeliveredMessage() async throws {
-        await FailureNotifier(center: center).post(failed(("ann", 8), ("ann", 6)), appActive: false)
+        await FailureNotifier(center: center).post(failed(("ann", 8), ("ann", 6)), appActive: false, privacy: .open)
         let userInfo = try XCTUnwrap(center.requests.first).content.userInfo
         let router = AppRouter(start: .ready(CoreService(device: FakeDevice(), runner: DirectRunner())))
         XCTAssertTrue(router.open(notification: userInfo))
@@ -161,9 +161,42 @@ final class FailureNotifierTests: XCTestCase {
     func testTheExtensionPostsTheFailuresOfItsQuickSync() {
         let summary = SyncSummary(itemsReceived: 1, sent: 0, newMessages: [], networkUp: true, error: nil,
                                   deliveryChanges: failed(("ann", 2)), failed: failed(("ann", 2), ("bob", 3)))
-        FailureNotifier(center: center).postFromExtension(summary)
+        FailureNotifier(center: center).postFromExtension(summary, privacy: .open)
         XCTAssertEqual(center.requests.map(\.content.threadIdentifier).sorted(), ["ann", "bob"])
-        FailureNotifier(center: center).postFromExtension(nil)
+        FailureNotifier(center: center).postFromExtension(nil, privacy: .open)
         XCTAssertEqual(center.requests.count, 2)
+    }
+
+    func testFailureNoticeUngroupedWhenLocked() async {
+        await FailureNotifier(center: center)
+            .post(failed(("ann", 1), ("bob", 2)), appActive: false, privacy: NotificationPrivacy(locked: true, generic: false))
+        XCTAssertEqual(center.requests.count, 2)
+        for r in center.requests {
+            XCTAssertEqual(r.content.threadIdentifier, "")
+            XCTAssertNil(r.content.userInfo[FailureNotifier.contactKey])
+            XCTAssertNil(r.content.userInfo[FailureNotifier.messageIdKey])
+            XCTAssertFalse(r.identifier.contains("ann") || r.identifier.contains("bob"))
+        }
+    }
+
+    func testFailureNoticeUngroupedWhenGeneric() async {
+        await FailureNotifier(center: center)
+            .post(failed(("ann", 1)), appActive: false, privacy: NotificationPrivacy(locked: false, generic: true))
+        let c = center.requests.first?.content
+        XCTAssertEqual(c?.threadIdentifier, "")
+        XCTAssertTrue(c?.userInfo.isEmpty ?? false)
+    }
+
+    func testFailureNoticeGroupedWhenOpenAndNamed() async {
+        await FailureNotifier(center: center).post(failed(("ann", 7)), appActive: false, privacy: .open)
+        let c = center.requests.first?.content
+        XCTAssertEqual(c?.threadIdentifier, "ann")
+        XCTAssertEqual(c?.userInfo[FailureNotifier.contactKey] as? String, "ann")
+        XCTAssertEqual((c?.userInfo[FailureNotifier.messageIdKey] as? NSNumber)?.int64Value, 7)
+    }
+
+    func testAHiddenFailureNoticeOpensNothingOnTap() {
+        let hidden = UNMutableNotificationContent()
+        XCTAssertNil(AppDelegate.target(of: hidden))
     }
 }

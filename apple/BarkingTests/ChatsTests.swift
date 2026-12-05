@@ -80,9 +80,49 @@ final class QRPayloadTests: XCTestCase {
 final class AddContactModelTests: XCTestCase {
     func testForeignLinkShowsNotACard() async throws {
         let m = AddContactModel(core: CoreService(device: try tempDevice(), runner: DirectRunner()))
-        await m.opened(link: "barking1:garbage")
+        await m.opened(link: "barking2:garbage")
         XCTAssertEqual(m.error, .notACard)
         XCTAssertNil(m.preview)
+    }
+
+    /// A `barking1:` card (old format), as a link, bare text or a QR text,
+    /// says the card is too old rather than "not a Barking card".
+    func testOldFormatCardShowsStaleCard() async throws {
+        let m = AddContactModel(core: CoreService(device: try tempDevice(), runner: DirectRunner()))
+        await m.opened(link: "barking1:AAAA")
+        XCTAssertEqual(m.error, .staleCard)
+        XCTAssertNil(m.preview)
+        await m.scannedText("WIFI:S:home;;")
+        XCTAssertEqual(m.error, .notACard)
+        await m.scannedText("barking://card#barking1:AAAA")
+        XCTAssertEqual(m.error, .staleCard)
+        await m.scanned(Data("barking://card#barking1:AAAA".utf8))
+        XCTAssertEqual(m.error, .staleCard)
+    }
+
+    /// The invitation sent with the add meets a card too old: the add
+    /// stands and the page says the card is too old.
+    func testInviteStaleCardKeepsAddAndSaysSo() async throws {
+        let d = FakeDevice()
+        d.inviteError = .StaleCard
+        let m = try await previewing(d)
+        let ok = await m.add(alias: "")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(m.added, "fp-new")
+        XCTAssertEqual(m.inviteResult, .staleCard)
+    }
+
+    /// A device of the card already belongs to a contact (spec B4): the
+    /// page says whose, and stays on the card.
+    func testDeviceTakenNamesTheHolder() async throws {
+        let d = FakeDevice()
+        d.addError = .DeviceTaken(name: "Léa", fingerprint: "abcdefgh12345678")
+        let m = try await previewing(d)
+        let ok = await m.add(alias: "")
+        XCTAssertFalse(ok)
+        XCTAssertNil(m.added)
+        XCTAssertNotNil(m.preview)
+        XCTAssertEqual(m.error, .deviceTaken(name: "Léa", fingerprint: "abcdefgh12345678"))
     }
 
     func testOwnCardShowsOwnCard() async throws {

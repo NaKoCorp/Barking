@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use barking_core::Core;
 use barking_core::core::{
-    R_AMBIGUOUS_SENDER, R_BAD_CONTENT, R_BLOCKED, R_HANDSHAKE, R_ID_MISMATCH, R_ID_REUSED,
-    R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNKNOWN_SENDER,
-    R_UNREADABLE,
+    R_AMBIGUOUS_SENDER, R_AWAITING_CARD, R_BAD_CONTENT, R_BLOCKED, R_CARD_MISMATCH, R_HANDSHAKE,
+    R_ID_MISMATCH, R_ID_REUSED, R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE,
+    R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE,
 };
 use barking_core::fragment::{REASON_BAD_HASH, REASON_CONTRADICTORY};
 use barking_core::identity::root::Fingerprint;
@@ -44,7 +44,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 39;
+const VARIANTS: usize = 41;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -89,6 +89,8 @@ const KEYS: [&str; VARIANTS] = [
     "log.rescue_received",
     "log.backup_written",
     "log.backup_deleted",
+    "log.bundle_updated",
+    "log.card_skipped",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -135,6 +137,8 @@ fn index(e: &TransparencyEvent) -> usize {
         E::RescueReceived { .. } => 36,
         E::BackupWritten { .. } => 37,
         E::BackupDeleted => 38,
+        E::BundleUpdated { .. } => 39,
+        E::CardSkipped { .. } => 40,
     }
 }
 
@@ -185,6 +189,7 @@ const TOKENS: &[&str] = &[
     "request_blocked",
     "request_expired",
     "request_added_directly",
+    "request_evicted",
     "sync_gif_settings",
     "gif_on",
     "gif_off",
@@ -240,7 +245,11 @@ fn reason_token(r: &str) -> String {
         R_ID_REUSED => "reason_id_reused",
         R_BLOCKED => "reason_blocked",
         R_REQUEST_FORGED => "reason_request_forged",
-        R_PENDING_REQUEST => "reason_pending_request",
+        // An invite waiting for its card is a pending request; a card
+        // that does not match its first packet, a forged one (no new
+        // wording before the interface task).
+        R_PENDING_REQUEST | R_AWAITING_CARD => "reason_pending_request",
+        R_CARD_MISMATCH => "reason_request_forged",
         REASON_BAD_HASH => "reason_bad_hash",
         REASON_CONTRADICTORY => "reason_contradictory",
         _ => "reason_unknown",
@@ -255,6 +264,7 @@ fn resolution_token(how: RequestResolution) -> String {
         RequestResolution::Blocked => "request_blocked",
         RequestResolution::Expired => "request_expired",
         RequestResolution::AddedDirectly => "request_added_directly",
+        RequestResolution::Evicted => "request_evicted",
     })
 }
 
@@ -433,6 +443,8 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
             vec![(size_bucket / 1024).to_string(), nodes.to_string()],
         ),
         E::BackupDeleted => ("node", Vec::new()),
+        E::BundleUpdated { contact, device } => ("session", vec![name(contact), hex4(&device.0)]),
+        E::CardSkipped { contact } => ("session", vec![name(contact)]),
         E::RescueReceived { from, outcome } => {
             let how = if *outcome == RESCUE_HELD {
                 "rescue_held"
@@ -674,6 +686,11 @@ mod tests {
                 nodes: 5,
             },
             E::BackupDeleted,
+            E::BundleUpdated {
+                contact: fp(8),
+                device: dev,
+            },
+            E::CardSkipped { contact: fp(9) },
         ]
     }
 
@@ -753,6 +770,8 @@ mod tests {
             R_BLOCKED,
             R_REQUEST_FORGED,
             R_PENDING_REQUEST,
+            R_AWAITING_CARD,
+            R_CARD_MISMATCH,
             REASON_BAD_HASH,
             REASON_CONTRADICTORY,
         ] {

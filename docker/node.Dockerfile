@@ -1,12 +1,14 @@
 # Runtime image of barking-node: the static musl binary of a release, alone
 # on an empty base (no shell, no libc, no package). The build context is a
 # release directory (binaries and SHA256SUMS, see scripts/repro-build.sh):
-#   docker build -f docker/node.Dockerfile --build-arg VERSION=0.1.0 -t barking-node dist
+# x-release-please-start-version
+#   docker build -f docker/node.Dockerfile --build-arg VERSION=0.11.0 -t barking-node dist
 # The binary of the target architecture is checked against SHA256SUMS. For
 # several architectures at once (no emulation needed), the release directory
 # holds the binary of each of them:
 #   docker buildx build --platform linux/amd64,linux/arm64 -f docker/node.Dockerfile \
-#     --build-arg VERSION=0.1.0 dist
+#     --build-arg VERSION=0.11.0 dist
+# x-release-please-end
 
 # Preparation only (checksum, tree, ownership); nothing of it is kept. It runs
 # on the build platform, whatever the target: it only copies the binary of

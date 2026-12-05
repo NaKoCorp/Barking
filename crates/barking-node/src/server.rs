@@ -939,6 +939,8 @@ pub async fn run(
     transport
         .max_concurrent_bidi_streams(config.max_streams.into())
         .max_concurrent_uni_streams(0u32.into())
+        // No datagram is ever used: none is advertised, none is buffered.
+        .datagram_receive_buffer_size(None)
         .stream_receive_window(STREAM_WINDOW.into())
         // Memory held per connection is bounded: 256 KiB on receive, 2 MiB of
         // responses awaiting acknowledgement.
@@ -1005,7 +1007,10 @@ pub async fn run(
     let writer = Writer::spawn(store, policy, MAX_BATCH)?;
     let wake_sender = config.wake.enabled.then(|| {
         WakeSender::spawn(
-            QuicWakeTransport::new(config.wake_allow_private),
+            QuicWakeTransport::new(
+                config.wake_allow_private,
+                tls::NodeIdentity::new(&config.key),
+            ),
             Arc::clone(&config.stats),
         )
     });
@@ -1086,7 +1091,10 @@ pub async fn run(
         if config.wake.enabled && !config.probe_relays.is_empty() {
             tasks.spawn(wake::probe::probe_loop(
                 Arc::clone(&info),
-                QuicWakeTransport::new(config.wake_allow_private),
+                QuicWakeTransport::new(
+                    config.wake_allow_private,
+                    tls::NodeIdentity::new(&config.key),
+                ),
                 config.probe_relays.clone(),
                 stop_rx.clone(),
             ));

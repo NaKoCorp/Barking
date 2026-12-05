@@ -35,6 +35,7 @@ Le parcours retient au plus 512 identifiants de nœuds et s'arrête à l'échéa
 
 Le recensement d'un seul relais de test :
 
+<!-- x-release-please-start-version -->
 ```json
 {
   "schema": 1,
@@ -51,7 +52,7 @@ Le recensement d'un seul relais de test :
       "asn": null,
       "as_name": null,
       "origin": "unverifiable",
-      "software": "0.10.0",
+      "software": "0.11.0",
       "protocol": 6,
       "uptime_secs": 0,
       "storage": "low",
@@ -60,6 +61,7 @@ Le recensement d'un seul relais de test :
   ]
 }
 ```
+<!-- x-release-please-end -->
 
 | Champ | Signification |
 |---|---|

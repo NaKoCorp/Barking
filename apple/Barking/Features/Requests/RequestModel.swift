@@ -12,6 +12,13 @@ final class RequestModel {
         case aliasTaken
         /// The core wrote nothing.
         case failed
+        /// The contact is added, but their card is too old to answer them:
+        /// only a new card helps. The request is gone from the core.
+        case staleCard
+        /// A device of the card already belongs to this contact (spec B4):
+        /// nothing was accepted. Its declared name and fingerprint, for
+        /// `DeclaredName.quoted`.
+        case deviceTaken(name: String, fingerprint: String)
     }
 
     let fingerprint: String
@@ -39,6 +46,14 @@ final class RequestModel {
 
     /// The declared name equals the alias or the name of one of my contacts.
     var nameClash: Bool { request?.nameClash ?? false }
+
+    /// The page opened (from Chats, Invitations or a notification): the
+    /// request is no longer "never opened", so a full list never gives it up
+    /// (spec B8); then the read.
+    func open() async {
+        try? await core.markRequestOpened(fingerprint)
+        await load()
+    }
 
     /// Only a read that succeeds and lacks the request closes the page: a
     /// failed read keeps what is shown. Skipped while a call runs (its own
@@ -76,11 +91,22 @@ final class RequestModel {
             let contact = try await core.acceptRequest(fingerprint, alias: trimmed.isEmpty ? nil : trimmed)
             resolved = true
             return contact
+        } catch BarkingError.StaleCard {
+            // The contact is added all the same: the lists read the store
+            // again (`.contacts`), not an accepted payload that never came.
+            // The page stays, with the text, until the user leaves it.
+            resolved = true
+            error = .staleCard
+            return nil
         } catch {
             fail(error, aliasTaken: true)
             return nil
         }
     }
+
+    /// The buttons work: no call runs, and the request is not already
+    /// accepted (a card too old leaves it accepted, the page only says so).
+    var canAct: Bool { !isWorking && error != .staleCard }
 
     /// The alias was edited: "already used" no longer speaks of it.
     func aliasEdited() {
@@ -130,6 +156,7 @@ final class RequestModel {
         switch error as? BarkingError {
         case .NotFound: vanished = true
         case .InvalidInput(let detail) where aliasTaken && detail == "alias taken": self.error = .aliasTaken
+        case .DeviceTaken(let name, let fingerprint): self.error = .deviceTaken(name: name, fingerprint: fingerprint)
         default: self.error = .failed
         }
     }

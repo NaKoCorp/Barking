@@ -22,6 +22,8 @@ extension Color {
     static let warnBg = Color("warnBg")
     static let warnBorder = Color("warnBorder")
     static let warnFg = Color("warnFg")
+    /// Bold lead-in and links inside a warning (`warn-strong`).
+    static let warnStrong = Color("warnStrong")
     static let danger = Color("danger")
     static let switchOff = Color("switchOff")
     static let transportNet = Color("transportNet")

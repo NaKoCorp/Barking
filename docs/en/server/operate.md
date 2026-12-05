@@ -18,9 +18,10 @@ barking-node status --data-dir /var/lib/barking-node
 
 On a node that has just started, outside the hash table:
 
+<!-- x-release-please-start-version -->
 ```text
 identifier  : HJ2O4BA72MDYWEZJGM3S4HLF76NDYPWABDEEBNRBYUJ3B6PIPYQQ
-version     : 0.10.0 (protocol 6)
+version     : 0.11.0 (protocol 6)
 packets     : 0
 acks        : 0
 bytes       : 0
@@ -29,6 +30,7 @@ buckets     : 0 non-empty
 responsible : table empty or disabled
 replicated  : 0 bytes in the last hour
 ```
+<!-- x-release-please-end -->
 
 | Line | Meaning |
 |---|---|
@@ -88,6 +90,8 @@ What the logs never contain: IP addresses, mailboxes, packet identifiers, tokens
 3. **Check the log.** `node <identifier> started` with the same identifier, then the periodic counters.
 
 The key and the database are kept. A database of the previous schema is migrated when the node starts; until then, `status` and `peers` stop with `incompatible database (schema_version 4)`.
+
+Releases with post-quantum transport connect only with the hybrid TLS group `X25519MLKEM768`: they neither reach nor accept nodes, relays and clients of earlier releases. When you move to such a release from an earlier one, update your nodes and push relays together, and expect clients of earlier releases to lose them.
 
 ## Back up
 

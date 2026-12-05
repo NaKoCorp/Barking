@@ -106,11 +106,11 @@ impl DeviceKeys {
         self.signing.sign(&labelled(label, msg)).to_bytes()
     }
 
-    /// Signs the 32 bytes `msg` as they are, without the `labelled` prefix.
-    /// Reserved for messages already domain-separated by a `derive_key`
-    /// context, derived inside this crate.
-    pub(crate) fn sign_raw(&self, msg: &[u8; 32]) -> [u8; 64] {
-        self.signing.sign(msg).to_bytes()
+    /// Signs `msg` with the signing key blinded for `day`: the blinded key
+    /// and the signature (`barking_packet::sign_blinded`). Reserved for
+    /// owner messages derived inside this crate.
+    pub(crate) fn sign_blinded(&self, day: u32, msg: &[u8; 32]) -> ([u8; 32], [u8; 64]) {
+        barking_packet::sign_blinded(&self.signing, day, msg)
     }
 
     /// X25519 shared secret with a remote public key.

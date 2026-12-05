@@ -34,7 +34,7 @@ struct PhraseExportButtons: View {
 
     /// The phrase is already on screen: the check only guards its copies.
     static func owner() async -> Bool {
-        await Owner.check(reason: String(localized: "Export your recovery phrase"))
+        await SensitiveAction.confirm(.exportPhrase)
     }
 
     /// Straight to the printer: the page stays in memory.

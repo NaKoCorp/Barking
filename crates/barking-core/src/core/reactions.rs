@@ -29,7 +29,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
 use super::delivery;
-use super::send::{SealTime, Target, quote_ref, seal_for};
+use super::send::{SealTime, Target, nothing_sealed, quote_ref, refuse_if_stale, seal_for};
 use super::{Core, MAX_AGE_SECS, sync};
 use crate::content::{ExtContent, MessageRef};
 use crate::emoji;
@@ -82,7 +82,9 @@ impl Core {
     /// device of the contact and a `SyncReaction` for each other device of
     /// mine, dated `clock`, under the tie as message identifier, one
     /// delivery per packet without a message row. A contact device without
-    /// a session is skipped: the local write stays, without error.
+    /// a session is skipped: the local write stays, without error. If no
+    /// device of the contact was sealed for because its card is too old
+    /// (spec §2): `StaleCard`, and nothing is written.
     ///
     /// The tracking of my earlier sends on this target to this contact is
     /// forgotten first (their queued packets still leave): only this send
@@ -151,6 +153,11 @@ impl Core {
                 params![row.message_id.0.as_slice(), to.0.as_slice()],
             )?;
             let (mut out, own) = seal_set(tx, device, &seal, (true, true), rng)?;
+            // Nothing for the contact because its card is too old: refused
+            // (rolled back) rather than kept as a send that went nowhere.
+            if out.is_empty() {
+                refuse_if_stale(tx, to, now)?;
+            }
             out.extend(own);
             Ok(out)
         })
@@ -308,8 +315,8 @@ impl Core {
     /// current set is sealed for each current device of the contact. My
     /// other devices get it again too if the last copy for them never left
     /// (`Pending` or `NotDelivered`). If no device of the contact can be
-    /// sealed for, `NoSession` and nothing changes: the failed send and its
-    /// state stay. The change is noted for `take_delivery_changes`; the
+    /// sealed for, `NoSession` (`StaleCard` for a card too old) and nothing
+    /// changes: the failed send and its state stay. The change is noted for `take_delivery_changes`; the
     /// sealings are logged as every sealing.
     pub fn retry_reactions(
         &mut self,
@@ -370,7 +377,7 @@ impl Core {
             let (mut out, _) = seal_set(tx, device, &seal, (true, false), rng)?;
             if out.is_empty() {
                 // Rolls the transaction back: the failed send stays.
-                return Err(CoreError::NoSession);
+                return Err(nothing_sealed(tx, to, now)?);
             }
             let (_, own) = seal_set(tx, device, &seal, (false, own_again), rng)?;
             tx.put_reaction_if_newer(&ReactionRow { clock, tie, ..mine })?;

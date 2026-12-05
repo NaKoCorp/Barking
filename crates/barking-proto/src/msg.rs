@@ -23,8 +23,9 @@ pub const MAX_PAGE_ITEMS: usize = 1024;
 /// At most this many records in a `Nodes` response.
 pub const MAX_NODES_PER_RESPONSE: usize = 20;
 
-/// At most this many sealed tokens in a `Wake` request.
-pub const MAX_WAKE_ITEMS: usize = 100;
+/// At most this many sealed tokens in a `Wake` request: 40 tokens of
+/// `push::MAX_SEALED` bytes fit a 64 KiB request frame.
+pub const MAX_WAKE_ITEMS: usize = 40;
 
 /// At most this many fingerprints in a `Holdings` page.
 pub const MAX_HOLDINGS_PER_PAGE: usize = 1024;
@@ -549,10 +550,9 @@ mod tests {
         );
         assert_eq!(first(&Request::Wake { items: vec![] }), find_value + 3);
         let owner = crate::push::OwnerProof {
-            sig: [1; 32],
-            dh: [2; 32],
             day: 7,
-            signature: [3; 64],
+            blinded: [1; 32],
+            sig: [3; 64],
         };
         let owned = Request::SubscribeOwned {
             sub: sub2,
@@ -620,10 +620,9 @@ mod tests {
             },
             pow: 0,
             owner: crate::push::OwnerProof {
-                sig: [0; 32],
-                dh: [0; 32],
                 day: 0,
-                signature: [0; 64],
+                blinded: [0; 32],
+                sig: [0; 64],
             },
         })
         .unwrap()[0];

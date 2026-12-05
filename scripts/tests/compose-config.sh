@@ -59,11 +59,13 @@ expect "networks.default.enable_ipv6 with BARKING_IPV6=true" \
   "$(docker compose --env-file "$tmp/v6.env" -f "$compose_file" config --format json | field networks.default.enable_ipv6)" true
 expect "volumes" "$(dc --profile relay config --volumes | sort | tr '\n' ' ')" "node-data relay-secrets "
 
-if (unset BARKING_VERSION; docker compose --env-file "$tmp/empty.env" -f "$compose_file" config >/dev/null 2>&1); then
-  ko "missing BARKING_VERSION is refused"
-else
-  ok "missing BARKING_VERSION is refused"
-fi
+# Without BARKING_VERSION, the release version of the checkout (release-please
+# keeps compose.yaml in step with .release-please-manifest.json).
+release="$(sed -n 's/^ *"\." *: *"\([^"]*\)".*/\1/p' "$racine/.release-please-manifest.json")"
+default_json="$(unset BARKING_VERSION; docker compose --env-file "$tmp/empty.env" -f "$compose_file" --profile relay config --format json)"
+expect "default node image is the release version" "$(printf '%s' "$default_json" | field services.node.image)" "\"barking-node:$release\""
+expect "default relay image is the release version" "$(printf '%s' "$default_json" | field services.relay.image)" "\"barking-push:$release\""
+expect "default build arg is the release version" "$(printf '%s' "$default_json" | field services.node.build.args.VERSION)" "\"$release\""
 
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all compose checks passed"

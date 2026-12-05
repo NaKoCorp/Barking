@@ -100,7 +100,9 @@ fn push_settings(relay_id: String, port: u16) -> PushSettings {
         relay_port: port,
         relay_id,
         seal_key_id: 1,
-        seal_public: vec![0x5E; 32],
+        seal_public: barking_proto::push::SealKey::from_secret(&[0x5E; 32])
+            .public()
+            .to_vec(),
         apns_token: vec![0xB0; 32],
         sandbox: true,
     }

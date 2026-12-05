@@ -112,14 +112,22 @@ final class AppRouter {
     }
 
     /// No identity: onboarding; a pending link: the waiting screen; an error
-    /// opening: a retry screen, never onboarding (spec, review I6).
-    static func initialState(opening: () throws -> (any DeviceHandle)?, runner: any CallRunner) -> State {
+    /// opening: a retry screen, never onboarding (spec, review I6). A
+    /// database written by an earlier version (`IncompatibleStore`, blank
+    /// slate: nothing is migrated) is treated as absent: erased by `wipe`,
+    /// the one wipe, then onboarding; a wipe that cannot finish shows the
+    /// erase screen.
+    static func initialState(opening: () throws -> (any DeviceHandle)?, runner: any CallRunner,
+                             wipe: () throws -> Void = { try DeviceFactory.resetIdentity() }) -> State {
         do {
             guard let device = try opening() else { return .onboarding }
             let core = CoreService.app(device, runner: runner)
             return (try? device.isPendingLink()) == true ? .linking(core) : .ready(core)
         } catch is KeyStore.Unavailable {
             return .unreadable
+        } catch BarkingError.IncompatibleStore {
+            do { try wipe() } catch { return .wipeFailed }
+            return .onboarding
         } catch {
             return .failed
         }
@@ -169,9 +177,11 @@ final class AppRouter {
             state = unfinished
             return
         }
-        state = Self.initialState(
+        let next = Self.initialState(
             opening: { try DeviceFactory.openExisting(lockTimeoutMs: Budget.appLockMs) },
             runner: AppCallRunner())
+        // An older database erased on the way: the lock settings went with it.
+        if case .onboarding = next { restartOnboarding() } else { state = next }
     }
 
     /// Back to the welcome screen after a wipe: the lock settings went with

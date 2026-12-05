@@ -25,6 +25,25 @@ public struct SystemNotificationCenter: NotificationPosting {
     }
 }
 
+/// What the lock screen may learn from a failure notice: the app is locked,
+/// or the preview is Generic (`PushPreview.generic`). Either way the notice
+/// carries nothing that designates a contact, like `NotificationContent.apply`.
+public struct NotificationPrivacy: Sendable, Equatable {
+    public let locked: Bool
+    public let generic: Bool
+
+    public init(locked: Bool, generic: Bool) {
+        self.locked = locked
+        self.generic = generic
+    }
+
+    /// No contact may show: no thread, no fingerprint.
+    public var hidesContact: Bool { locked || generic }
+
+    /// Neither locked nor Generic: the notice groups by contact.
+    public static let open = NotificationPrivacy(locked: false, generic: false)
+}
+
 /// Tells the user, while the app is not in front, that sent messages are
 /// confirmed not delivered (spec Lot M §15.6). One notification per contact,
 /// worded without a name or any content: it shows on the lock screen.
@@ -46,8 +65,10 @@ public struct FailureNotifier: Sendable {
     public final class Marker {}
 
     /// Nothing when the app is active (it shows the failure itself) or when
-    /// notifications are not allowed.
-    public func post(_ notices: [DeliveryChange], appActive: Bool) async {
+    /// notifications are not allowed. While the app is locked or the preview
+    /// is Generic (`privacy`), a notice has no thread and no fingerprint in
+    /// its `userInfo`: a tap opens the chat list (spec B10).
+    public func post(_ notices: [DeliveryChange], appActive: Bool, privacy: NotificationPrivacy) async {
         guard !appActive, !notices.isEmpty, await center.isAuthorized() else { return }
         var byContact: [String: [Int64]] = [:]
         for n in notices { byContact[n.contact, default: []].append(n.messageId) }
@@ -56,11 +77,19 @@ public struct FailureNotifier: Sendable {
             let first = ids.min()!
             let content = UNMutableNotificationContent()
             content.body = body(count: ids.count)
-            content.threadIdentifier = contact
             content.sound = .default
-            content.userInfo = [Self.contactKey: contact, Self.messageIdKey: first]
-            // Same failure, same request: a repeat replaces, never doubles.
-            let request = UNNotificationRequest(identifier: "failure.\(contact).\(first)", content: content, trigger: nil)
+            let identifier: String
+            if privacy.hidesContact {
+                content.threadIdentifier = ""
+                identifier = "failure.\(UUID().uuidString)"
+            } else {
+                content.threadIdentifier = contact
+                content.userInfo = [Self.contactKey: contact, Self.messageIdKey: first]
+                identifier = "failure.\(contact).\(first)"
+            }
+            // Same failure, same request: a repeat replaces, never doubles
+            // (hidden: the request id names no one, so a repeat may double).
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
             try? await center.add(request)
         }
     }
@@ -68,10 +97,10 @@ public struct FailureNotifier: Sendable {
     /// For the notification service extension, which is synchronous: posts
     /// the failures its quick sync found, as notices of their own (never in
     /// the alert being delivered), waiting at most `timeout` seconds.
-    public func postFromExtension(_ summary: SyncSummary?, timeout: TimeInterval = 5) {
+    public func postFromExtension(_ summary: SyncSummary?, privacy: NotificationPrivacy, timeout: TimeInterval = 5) {
         guard let failed = summary?.failed, !failed.isEmpty else { return }
         let done = DispatchSemaphore(value: 0)
-        Task { await post(failed, appActive: false); done.signal() }
+        Task { await post(failed, appActive: false, privacy: privacy); done.signal() }
         _ = done.wait(timeout: .now() + timeout)
     }
 

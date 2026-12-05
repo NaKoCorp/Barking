@@ -258,7 +258,7 @@ struct DevicesView: View {
             }
             departureRow
             if model.canLink {
-                PrimaryButton("Link a new device") { linking = true }
+                PrimaryButton("Link a new device") { Task { if await model.confirmLink() { linking = true } } }
             } else if model.pendingTarget != nil, model.departure == .idle {
                 Text("The admin key is on its way to your other device.").font(.bBody).foregroundStyle(Color.fgMuted)
             } else if !model.removed, model.departure == .idle {
@@ -306,7 +306,7 @@ struct DevicesView: View {
         }
         .sheet(isPresented: $choosingSuccessor) { successorSheet }
         .sheet(isPresented: $linking, onDismiss: { Task { await model.load() } }) {
-            LinkNewDeviceView(core: core) { linking = false }
+            LinkNewDeviceView(core: core, confirmed: true) { linking = false }
         }
         .task { await model.load() }
         .task(id: model.departure) {

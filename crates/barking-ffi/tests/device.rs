@@ -191,3 +191,13 @@ fn at_without_database_is_not_found() {
         Err(BarkingError::NotFound)
     ));
 }
+
+/// The foreground key maintenance (spec PQ §5.2): nothing due on a new
+/// identity, and it may run at every return to the front.
+#[test]
+fn maintain_prekeys_runs_at_foreground() {
+    let dir = tempfile::tempdir().unwrap();
+    let created = Device::create(config(&dir, 7), "iphone".into()).unwrap();
+    created.device.maintain_prekeys().unwrap();
+    created.device.maintain_prekeys().unwrap();
+}

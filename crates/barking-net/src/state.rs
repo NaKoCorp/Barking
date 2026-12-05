@@ -3,45 +3,33 @@
 //! dates of the fallback lookups and the count of syncs in which a node never
 //! let its session fetch complete. Encoded with postcard in the core's
 //! encrypted database (`Core::transport_state("net")`), never in the clear.
-//!
-//! The old synchronization (`barking-cli`, key `"netsync"`) kept positions
-//! and deposits per node in TOML; [`NetState::load`] migrates them, then
-//! erases that key. Its format lives here ([`LegacyState`]); the CLI uses it
-//! to move even older plaintext files to that key before loading.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
 use barking_core::{Core, CoreError};
-use barking_packet::{MailboxId, Packet};
+use barking_packet::MailboxId;
 use barking_proto::client::{FETCH_PAGE_SIZES, FetchResume};
-use barking_proto::pow::content_hash;
 use barking_proto::{MIN_PAGE_BYTES, NodeId, NodeInfoReport, NodeOrigin};
 use serde::{Deserialize, Serialize};
 
 use crate::discover::FallbackLog;
-use crate::plan::{Ledger, REDEPOSIT_AFTER_SECS};
+use crate::plan::Ledger;
 use crate::view::{View, hour};
 
 /// Key of the state in the core's database.
 pub const STATE_KEY: &str = "net";
-/// Key of the old synchronization's state, migrated then erased.
-pub const LEGACY_STATE_KEY: &str = "netsync";
 /// Nodes that failed in a sync that ended as network down are ranked last
 /// for this long.
 pub const DOWN_FAILED_SECS: u64 = 86_400;
 /// Latency samples kept per node (the last ones).
 pub const LATENCY_SAMPLES: usize = 8;
-/// Version of the encoding written. Format 1 (`StoredV1`) still reads and is
-/// migrated; any other value reads as an unreadable state. Both layouts are
-/// frozen, as are the nested view and ledger encodings: any change to them
-/// must bump `FORMAT` and migrate the older formats
-/// (`format_1_bytes_are_frozen` and `format_2_bytes_are_frozen` hold their
-/// bytes).
+/// Version of the encoding. Only this format reads: any other value (format
+/// 1 of earlier versions included) reads as an unreadable state. The layout
+/// is frozen, as are the nested view and ledger encodings: any change to them
+/// must bump `FORMAT` (`format_2_bytes_are_frozen` holds its bytes).
 const FORMAT: u8 = 2;
-/// Format 1, as first released: `StoredV1`.
-const FORMAT_1: u8 = 1;
 
 /// Everything the network client keeps between synchronizations.
 #[derive(Clone, Debug)]
@@ -114,8 +102,7 @@ pub enum StateError {
     Encode,
 }
 
-/// Stored form, format 2: format 1's fields unchanged, then the new tables.
-/// The view and the ledger are nested encodings so that their own `restore`
+/// Stored form. The view and the ledger are nested encodings so that their own `restore`
 /// checks them again on load.
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -135,46 +122,6 @@ struct Stored {
     blocked: Vec<(NodeId, BlockedEntry)>,
     defaults: Vec<NodeId>,
     dismissed_defaults: Vec<NodeId>,
-}
-
-/// Stored form, format 1, as first released: read only, to migrate. Frozen.
-#[derive(Serialize, Deserialize)]
-struct StoredV1 {
-    format: u8,
-    view: Vec<u8>,
-    ledger: Vec<u8>,
-    positions: Vec<(NodeId, MailboxId, u64)>,
-    fallbacks: FallbackLog,
-    unaudited: Vec<(NodeId, u32)>,
-    audited_at: Vec<(NodeId, MailboxId, u64)>,
-    reread_at: Vec<(NodeId, MailboxId, u64)>,
-    crosscheck_at: Vec<(NodeId, MailboxId, u64)>,
-    down_failed: Vec<(NodeId, u64)>,
-    page_bytes: Vec<(NodeId, u32)>,
-}
-
-impl From<StoredV1> for Stored {
-    /// Format 1 migrated: every field kept, the new tables empty.
-    fn from(v1: StoredV1) -> Stored {
-        Stored {
-            format: FORMAT,
-            view: v1.view,
-            ledger: v1.ledger,
-            positions: v1.positions,
-            fallbacks: v1.fallbacks,
-            unaudited: v1.unaudited,
-            audited_at: v1.audited_at,
-            reread_at: v1.reread_at,
-            crosscheck_at: v1.crosscheck_at,
-            down_failed: v1.down_failed,
-            page_bytes: v1.page_bytes,
-            info: Vec::new(),
-            latency: Vec::new(),
-            blocked: Vec::new(),
-            defaults: Vec::new(),
-            dismissed_defaults: Vec::new(),
-        }
-    }
 }
 
 impl NetState {
@@ -199,8 +146,7 @@ impl NetState {
         }
     }
 
-    /// Reads the state, migrating the old synchronization's state if there
-    /// is one (it is then erased). An unreadable state gives an empty one,
+    /// Reads the state. An unreadable state gives an empty one,
     /// with a warning that carries no data. Only a database error fails:
     /// starting empty would then overwrite a good state.
     pub fn load(core: &mut Core, now: u64, allow_private: bool) -> Result<NetState, StateError> {
@@ -216,7 +162,7 @@ impl NetState {
         allow_private: bool,
     ) -> Result<(NetState, bool), StateError> {
         let mut reset = false;
-        let mut state = match core.transport_state(STATE_KEY)? {
+        let state = match core.transport_state(STATE_KEY)? {
             Some(bytes) => NetState::decode(&bytes, now, allow_private).unwrap_or_else(|| {
                 tracing::warn!("unreadable network state: starting from an empty one");
                 reset = true;
@@ -224,7 +170,6 @@ impl NetState {
             }),
             None => NetState::new(allow_private),
         };
-        state.migrate_legacy(core, now)?;
         Ok((state, reset))
     }
 
@@ -306,37 +251,15 @@ impl NetState {
         })
     }
 
-    /// Encoding under format 1 (the new tables dropped), for the migration
-    /// tests.
-    #[cfg(test)]
-    pub(crate) fn encode_format_1(&self) -> Result<Vec<u8>, StateError> {
-        let s = self.stored()?;
-        let v1 = StoredV1 {
-            format: FORMAT_1,
-            view: s.view,
-            ledger: s.ledger,
-            positions: s.positions,
-            fallbacks: s.fallbacks,
-            unaudited: s.unaudited,
-            audited_at: s.audited_at,
-            reread_at: s.reread_at,
-            crosscheck_at: s.crosscheck_at,
-            down_failed: s.down_failed,
-            page_bytes: s.page_bytes,
-        };
-        postcard::to_allocvec(&v1).map_err(|_| StateError::Encode)
-    }
-
     /// Rebuilds a state from `encode` output, under the current policy (see
-    /// `View::restore`, `Ledger::restore`). Format 1 is migrated. `None` if
-    /// unreadable.
+    /// `View::restore`, `Ledger::restore`). `None` if unreadable or of
+    /// another format.
     pub fn decode(bytes: &[u8], now: u64, allow_private: bool) -> Option<NetState> {
         // The format is the first byte: postcard writes a `u8` as is.
-        let stored: Stored = match *bytes.first()? {
-            FORMAT_1 => postcard::from_bytes::<StoredV1>(bytes).ok()?.into(),
-            FORMAT => postcard::from_bytes(bytes).ok()?,
-            _ => return None,
-        };
+        if *bytes.first()? != FORMAT {
+            return None;
+        }
+        let stored: Stored = postcard::from_bytes(bytes).ok()?;
         let mut fallbacks = stored.fallbacks;
         fallbacks.prune(now);
         let now_hour = hour(now);
@@ -566,63 +489,6 @@ impl NetState {
     pub fn note_audit(&mut self, node: &NodeId, mailbox: &MailboxId, now: u64) {
         self.audited_at.insert((*node, *mailbox), hour(now));
     }
-
-    /// Takes over the old synchronization's positions and deposit delays,
-    /// keyed by node id (the addresses were in the CLI's `nodes.toml`, which
-    /// the CLI migrates into the view as nodes added by hand). Saves the
-    /// state, then erases the old key by writing an empty state.
-    fn migrate_legacy(&mut self, core: &mut Core, now: u64) -> Result<(), StateError> {
-        let bytes = match core.transport_state(LEGACY_STATE_KEY)? {
-            Some(b) if !b.is_empty() => b,
-            _ => return Ok(()),
-        };
-        let legacy = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|t| toml::from_str::<LegacyState>(t).ok());
-        match legacy {
-            Some(legacy) => {
-                let outbox = core.pending_outbox(now)?;
-                self.absorb_legacy(legacy, &outbox, now);
-            }
-            None => tracing::warn!("unreadable old sync state: dropped"),
-        }
-        self.save(core)?;
-        Ok(core.set_transport_state(LEGACY_STATE_KEY, &[])?)
-    }
-
-    fn absorb_legacy(&mut self, legacy: LegacyState, outbox: &[Vec<u8>], now: u64) {
-        let by_id: HashMap<[u8; 16], [u8; 32]> = outbox
-            .iter()
-            .filter_map(|b| Some((Packet::decode(b).ok()?.id.0, content_hash(b))))
-            .collect();
-        let max_until = now.saturating_add(REDEPOSIT_AFTER_SECS);
-        for node in legacy.nodes {
-            let Ok(id) = node.id.trim().to_ascii_uppercase().parse::<NodeId>() else {
-                continue;
-            };
-            let seen = to_resume(&node.sessions)
-                .seen
-                .into_iter()
-                .chain(to_resume(&node.intro).seen);
-            for (m, s) in seen {
-                if s > 0 {
-                    self.positions.entry((id, MailboxId(m))).or_insert(s);
-                }
-            }
-            for d in node.deposited {
-                let hash = data_encoding::HEXLOWER
-                    .decode(d.id.as_bytes())
-                    .ok()
-                    .and_then(|b| <[u8; 16]>::try_from(b.as_slice()).ok())
-                    .and_then(|pid| by_id.get(&pid));
-                if let Some(&hash) = hash
-                    && d.until > now
-                {
-                    self.ledger.hold_off(hash, id, d.until.min(max_until));
-                }
-            }
-        }
-    }
 }
 
 /// Dates rounded to the hour, those from the future brought back to now.
@@ -630,55 +496,6 @@ fn dates(v: Vec<(NodeId, MailboxId, u64)>, now: u64) -> HashMap<(NodeId, Mailbox
     v.into_iter()
         .map(|(n, m, t)| ((n, m), hour(t).min(hour(now))))
         .collect()
-}
-
-/// Position of a mailbox on a node, as the old synchronization stored it
-/// (see `FetchResume`): mailbox in lowercase hex.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Seen {
-    pub mailbox: String,
-    pub seq: u64,
-}
-
-/// Packet deposited (accepted, refused or deferred) on a node by the old
-/// synchronization: no new deposit before `until`. Packet id in lowercase hex.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Deposited {
-    pub id: String,
-    #[serde(alias = "at")]
-    pub until: u64,
-}
-
-/// What the old synchronization kept per node (identifier in base32).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LegacyNode {
-    pub id: String,
-    #[serde(default)]
-    pub sessions: Vec<Seen>,
-    #[serde(default)]
-    pub intro: Vec<Seen>,
-    #[serde(default)]
-    pub deposited: Vec<Deposited>,
-}
-
-/// The old synchronization's state (TOML).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LegacyState {
-    #[serde(default, rename = "node")]
-    pub nodes: Vec<LegacyNode>,
-}
-
-/// Fetch positions from their stored form; malformed entries are skipped.
-pub fn to_resume(seen: &[Seen]) -> FetchResume {
-    let mut r = FetchResume::default();
-    for s in seen {
-        if let Ok(b) = data_encoding::HEXLOWER.decode(s.mailbox.as_bytes())
-            && let Ok(k) = <[u8; 16]>::try_from(b.as_slice())
-        {
-            r.seen.insert(k, s.seq);
-        }
-    }
-    r
 }
 
 #[cfg(test)]

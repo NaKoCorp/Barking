@@ -11,7 +11,8 @@
 //!   that solves the puzzle), which the server accepts without requiring it.
 //!
 //! Cryptographic provider: `ring` (no aws-lc: no cmake or NASM, simpler musl
-//! and reproducible build). The same provider serves the client and
+//! and reproducible build), with a single key exchange group,
+//! `X25519MLKEM768` (see `hybrid`). The same provider serves the client and
 //! the node.
 
 use std::sync::Arc;
@@ -28,6 +29,10 @@ use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 use zeroize::Zeroizing;
 
 use crate::{ALPN, NodeId};
+
+mod hybrid;
+
+pub use hybrid::X25519MLKEM768;
 
 /// DER header of an Ed25519 PKCS#8 v1 private key (RFC 8410), followed by the seed.
 const PKCS8_ED25519_PREFIX: [u8; 16] = [
@@ -46,8 +51,13 @@ static ED25519_ONLY: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     mapping: &[(SignatureScheme::ED25519, &[webpki::ring::ED25519])],
 };
 
+/// `ring` provider negotiating `X25519MLKEM768` only: a peer that does not
+/// offer it fails the handshake (no classical fallback).
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(CryptoProvider {
+        kx_groups: vec![X25519MLKEM768],
+        ..rustls::crypto::ring::default_provider()
+    })
 }
 
 /// Node private key encoded as PKCS#8 v1 (DER).
@@ -372,6 +382,73 @@ mod tests {
                 .verify_client_cert(&cert, &[], UnixTime::now())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn provider_offers_only_hybrid() {
+        let groups: Vec<_> = provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, vec![rustls::NamedGroup::X25519MLKEM768]);
+        assert_eq!(u16::from(rustls::NamedGroup::X25519MLKEM768), 0x11ec);
+    }
+
+    /// QUIC node on localhost answering one handshake; returns its address
+    /// and the server side outcome of that handshake.
+    fn serve_one(
+        key: &SigningKey,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<Result<quinn::Connection, quinn::ConnectionError>>,
+    ) {
+        let addr: std::net::SocketAddr = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        let server = quinn::Endpoint::server(quinn_server_config(key), addr).unwrap();
+        let addr = server.local_addr().unwrap();
+        let handshake = tokio::spawn(async move {
+            let incoming = server.accept().await.expect("one incoming connection");
+            incoming.await
+        });
+        (addr, handshake)
+    }
+
+    #[tokio::test]
+    async fn quic_handshake_hybrid() {
+        let key = puzzle_key();
+        let id = NodeId::from_public_key(&key.verifying_key());
+        let (addr, server) = serve_one(&key);
+        // The ClientHello carries a 1216-byte key share: it spans several
+        // QUIC Initial packets.
+        let (_endpoint, conn) = crate::client::open_connection(addr, id).await.unwrap();
+        let accepted = server.await.unwrap().unwrap();
+        assert_eq!(peer_node_id(&accepted), None);
+        conn.close(0u32.into(), b"");
+    }
+
+    #[tokio::test]
+    async fn quic_handshake_x25519_only_client_fails() {
+        let key = puzzle_key();
+        let id = NodeId::from_public_key(&key.verifying_key());
+        let (addr, server) = serve_one(&key);
+        let mut classic = rustls::crypto::ring::default_provider();
+        classic.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
+        let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(classic))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedNode { expected: id }))
+            .with_no_client_auth();
+        cfg.alpn_protocols = vec![ALPN.to_vec()];
+        cfg.enable_sni = false;
+        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(cfg).unwrap();
+        let bind: std::net::SocketAddr = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        let mut endpoint = quinn::Endpoint::client(bind).unwrap();
+        endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            endpoint.connect(addr, CERT_NAME).unwrap(),
+        )
+        .await
+        .expect("handshake settles");
+        assert!(outcome.is_err());
+        assert!(server.await.unwrap().is_err());
     }
 
     #[test]

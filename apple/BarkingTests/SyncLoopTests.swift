@@ -1,4 +1,4 @@
-import BarkingKit
+@testable import BarkingKit
 import SwiftUI
 import XCTest
 @testable import Barking
@@ -110,6 +110,20 @@ final class SyncLoopTests: XCTestCase {
         let events = await clock.events
         // The background's last sync has no guard: it starts no run.
         XCTAssertEqual(events, ["apply", "sync(launch)", "sync(background)", "apply", "sync(foreground)"])
+        loop.stop()
+    }
+
+    /// Spec PQ §5.2: the app coming to the front maintains its keys after
+    /// the push guard and before its sync (the extension never runs this).
+    func testForegroundMaintainsKeysBeforeSync() async {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner())
+        let push = PushToken()
+        push.authorization = { .denied }
+        let loop = SyncLoop(core: core, push: push)
+        loop.scenePhaseChanged(to: .active)
+        await until({ d.syncCalls == 1 }, "launch sync")
+        XCTAssertEqual(d.order, ["setPush", "maintainPrekeys", "sync"])
         loop.stop()
     }
 

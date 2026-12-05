@@ -4,7 +4,7 @@ use barking_core::contact::ContactCard;
 use barking_core::core::{ContactAvatar as CoreAvatar, MAX_AVATAR_PHOTO_LEN};
 use barking_core::{CoreError, parse_fingerprint};
 
-use crate::device::{Device, now};
+use crate::device::{Device, device_taken, now};
 use crate::{BarkingError, guard};
 
 /// What a scanned or opened card says, before adding it.
@@ -112,6 +112,7 @@ impl Device {
                         CoreError::InvalidSignature
                         | CoreError::Malformed(_)
                         | CoreError::TooLarge => not_a_card(e),
+                        CoreError::DeviceTaken { by } => device_taken(core, by),
                         other => other.into(),
                     })?;
                 Ok(fp.to_string())

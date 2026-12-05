@@ -62,7 +62,7 @@ Prints the fingerprint of the identity.
 barking card --display-name <NAME>
 ```
 
-Prints your contact card (`barking1:…`) and stores the display name, which your next invitations carry. See [Identity](identity.md#show-your-contact-card).
+Prints your contact card (`barking2:…`) and stores the display name, which your next invitations carry. See [Identity](identity.md#show-your-contact-card).
 
 | Option | Description |
 |---|---|
@@ -231,7 +231,7 @@ Writes every packet still in the send queue (waiting for its receipt or to be se
 barking sync
 ```
 
-Deposits the pending packets on relays, fetches your mailboxes and processes what was received. At most 3 minutes. See [Messages](messages.md#sync-with-relays).
+Renews this device's keys when due (every 7 days) and destroys retired ones, then deposits the pending packets on relays, fetches your mailboxes and processes what was received, and queues the key updates due for your contacts and devices. At most 3 minutes. See [Messages](messages.md#sync-with-relays).
 
 ### barking log
 
@@ -367,7 +367,7 @@ Walks the network from the seeds of `BARKING_SEEDS` and writes the nodes that an
 
 When `barking` creates the directory, it sets its permissions to `0700`. If it already exists and is open to other users, `init`, `recover` and `link request` print `Warning: the data directory is accessible to other users: restrict it (chmod 700)`. Link files (`link offer`, `link request`, `link accept`) are written with permissions `0600`. Packet files are written with your default permissions.
 
-Older versions kept some network state in plain files (`nodes.toml`, `sync_state.toml`, `fetch_cursors.toml`). The first `sync` or `node` command moves their content into the database, then overwrites and deletes them.
+A database written by an earlier release is not migrated: commands stop with `Error: database written by an earlier version`. Create a new identity in another directory, or recover yours from its phrase there.
 
 ## Exit codes
 

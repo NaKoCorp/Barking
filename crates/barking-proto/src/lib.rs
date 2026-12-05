@@ -1,8 +1,11 @@
 //! Client-to-node protocol: messages, frames, deposit proof of work,
 //! node identity, pinned TLS and QUIC client.
 
+pub mod addr;
 pub mod client;
 pub mod frame;
+#[cfg(feature = "server")]
+pub mod logging;
 pub mod msg;
 pub mod node_id;
 pub mod pow;
@@ -11,13 +14,14 @@ pub mod record;
 pub mod slot;
 pub mod tls;
 
+pub use addr::embeds_ipv4;
 pub use msg::{
     ACK_CURSOR_BASE, ErrorReason, FillTier, Limits, MAX_AS_NAME_LEN, MAX_HOLDINGS_PER_PAGE,
     MAX_NODES_PER_RESPONSE, MAX_PAGE_ITEMS, MAX_SOFTWARE_LEN, MAX_WAKE_ITEMS, MIN_PAGE_BYTES,
     NodeInfoReport, NodeOrigin, PushLink, Request, Response,
 };
 pub use node_id::{NodeId, generate_node_key};
-pub use record::{NodeRecord, RecordError, RecordPolicy, embeds_ipv4, routable};
+pub use record::{NodeRecord, RecordError, RecordPolicy, routable};
 pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart, SlotRead};
 
 /// Protocol version. 4: messages may live `P4_LIFETIME_SECS` (7 days).

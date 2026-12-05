@@ -106,7 +106,8 @@ final class ReviewFixTests: XCTestCase {
         _ = await (r1, r2)
         XCTAssertEqual(d.retried, [7])
 
-        let link = LinkModel(core: CoreService(device: d, runner: DirectRunner()), inspect: { _ in "tablet" })
+        let link = LinkModel(core: CoreService(device: d, runner: DirectRunner()), inspect: { _ in "tablet" },
+                             owner: { _ in true })
         await link.start()
         await link.scannedRequest(Data([1]))
         async let a1: Void = link.accept(history: false)

@@ -19,7 +19,9 @@ final class RootProtectionTests: XCTestCase {
         /// `read` waits this long, as the prompt would.
         var readDelay: TimeInterval = 0
 
-        init(stored: Data? = nil) { _stored = stored }
+        init(stored: Data? = nil) {
+            _stored = stored
+        }
 
         var stored: Data? { lock.withLock { _stored } }
         var reads: Int { lock.withLock { _reads } }

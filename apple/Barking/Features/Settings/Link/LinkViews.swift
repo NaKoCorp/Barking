@@ -8,9 +8,10 @@ struct LinkNewDeviceView: View {
     @State private var history = true
     @State private var scanning = false
 
-    init(core: CoreService, onDone: @escaping () -> Void) {
+    /// `confirmed`: the owner was checked on the way in, for the first code.
+    init(core: CoreService, confirmed: Bool = false, onDone: @escaping () -> Void) {
         self.onDone = onDone
-        _model = State(initialValue: LinkModel(core: core))
+        _model = State(initialValue: LinkModel(core: core, confirmed: confirmed))
     }
 
     var body: some View {
@@ -19,7 +20,7 @@ struct LinkNewDeviceView: View {
             // button are taller than the sheet.
             Group {
                 switch model.state {
-                case .idle:
+                case .idle, .cancelled:
                     ProgressView().frame(maxWidth: .infinity)
                 case .offer(let offer):
                     if scanning {
@@ -54,6 +55,8 @@ struct LinkNewDeviceView: View {
         }
         .presentationBackground(Color.surface)
         .task { await model.start() }
+        // Face ID refused: back to the devices, no message (spec B11).
+        .onChange(of: model.state) { _, state in if state == .cancelled { onDone() } }
         .onDisappear { model.cleanup() }
     }
 }

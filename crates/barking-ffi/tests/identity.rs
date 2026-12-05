@@ -260,3 +260,31 @@ async fn admin_transfers_and_leaves_via_ffi() {
     .unwrap();
     stop_all(nodes).await;
 }
+
+/// Blank slate: a database written by an earlier version (here, its
+/// version set back to 11) does not open, with its own error, for the app
+/// to erase it and start onboarding again. Nothing in it is touched.
+#[test]
+fn old_database_is_incompatible() {
+    use barking_core::store::{Queries, Store};
+    let d = tempfile::tempdir().unwrap();
+    drop(device(&d, 1, "Alice"));
+    let path = d.path().join("barking.db");
+    Store::open(&path, &[1; 32])
+        .unwrap()
+        .put_meta("schema_version", &11u32)
+        .unwrap();
+    assert!(matches!(
+        Device::open(config(&d, 1)),
+        Err(BarkingError::IncompatibleStore)
+    ));
+    let at = Device::at(config(&d, 1)).unwrap();
+    assert!(matches!(
+        at.fingerprint(),
+        Err(BarkingError::IncompatibleStore)
+    ));
+    assert!(matches!(
+        Device::open(config(&d, 1)),
+        Err(BarkingError::IncompatibleStore)
+    ));
+}

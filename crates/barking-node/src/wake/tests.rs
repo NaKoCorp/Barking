@@ -3,7 +3,7 @@ use crate::rules::{self, Policy};
 use barking_packet::{DEFAULT_HOPS, Kind, Packet, PacketId, Tier, ack};
 use barking_proto::node_id::NodeId;
 use barking_proto::push::{OwnerProof, SubKind, owner_message};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 
 const NOW: u64 = 1_800_000_000;
 const BITS: u8 = 1;
@@ -627,37 +627,25 @@ fn has_subscriptions_reads_the_table() {
     assert!(has_subscriptions(&store).unwrap());
 }
 
-const DH: [u8; 32] = [0x44; 32];
-
 fn device() -> SigningKey {
     SigningKey::from_bytes(&[0x21; 32])
 }
 
 /// A message subscription on the intro mailbox of `dev` for `day`, with the
-/// owner proof signed by `dev`.
-fn owned_sub_on(
-    dev: &SigningKey,
-    dh: [u8; 32],
-    cancel: u8,
-    day: u32,
-) -> (Subscription, OwnerProof) {
-    let sig = dev.verifying_key().to_bytes();
+/// owner proof signed by `dev`'s key blinded for `day`.
+fn owned_sub_on(dev: &SigningKey, cancel: u8, day: u32) -> (Subscription, OwnerProof) {
+    let blinded = barking_packet::blind_public(&dev.verifying_key().to_bytes(), day).unwrap();
     let sb = Subscription {
-        mailbox: barking_packet::intro_mailbox(&sig, &dh, day),
+        mailbox: barking_packet::intro_mailbox_blinded(&blinded, day),
         ..raw_sub(0, cancel)
     };
-    let signature = dev.sign(&owner_message(&sb, day)).to_bytes();
-    let owner = OwnerProof {
-        sig,
-        dh,
-        day,
-        signature,
-    };
+    let (_, sig) = barking_packet::sign_blinded(dev, day, &owner_message(&sb, day, &blinded));
+    let owner = OwnerProof { day, blinded, sig };
     (sb, owner)
 }
 
-fn owned_sub(dev: &SigningKey, dh: [u8; 32], cancel: u8) -> (Subscription, OwnerProof) {
-    owned_sub_on(dev, dh, cancel, today())
+fn owned_sub(dev: &SigningKey, cancel: u8) -> (Subscription, OwnerProof) {
+    owned_sub_on(dev, cancel, today())
 }
 
 fn try_owned(
@@ -703,7 +691,7 @@ fn rows_in(s: &NodeStore, mailbox: &MailboxId) -> i64 {
 fn owned_takes_oldest_third_party_slot() {
     let mut s = store();
     let cfg = WakeConfig::default();
-    let (sb, owner) = owned_sub(&device(), DH, 9);
+    let (sb, owner) = owned_sub(&device(), 9);
     for c in 1..=4 {
         assert_eq!(
             try_subscribe(&mut s, &cfg, &third_party(sb.mailbox, c)),
@@ -721,7 +709,7 @@ fn owned_takes_oldest_third_party_slot() {
 fn owned_eviction_prefers_unowned_rows() {
     let mut s = store();
     let cfg = WakeConfig::default();
-    let (first, first_owner) = owned_sub(&device(), DH, 1);
+    let (first, first_owner) = owned_sub(&device(), 1);
     assert_eq!(try_owned(&mut s, &cfg, &first, &first_owner), Ok(()));
     for c in 2..=4 {
         assert_eq!(
@@ -729,7 +717,7 @@ fn owned_eviction_prefers_unowned_rows() {
             Ok(())
         );
     }
-    let (sb, owner) = owned_sub(&device(), DH, 9);
+    let (sb, owner) = owned_sub(&device(), 9);
     assert_eq!(try_owned(&mut s, &cfg, &sb, &owner), Ok(()));
     // The oldest unproved row goes, not the older proved one.
     assert_eq!(owned_of(&s, 1), Some(1));
@@ -742,10 +730,10 @@ fn owned_evicts_oldest_owned_when_all_owned() {
     let mut s = store();
     let cfg = WakeConfig::default();
     for c in 1..=4 {
-        let (sb, owner) = owned_sub(&device(), DH, c);
+        let (sb, owner) = owned_sub(&device(), c);
         assert_eq!(try_owned(&mut s, &cfg, &sb, &owner), Ok(()));
     }
-    let (sb, owner) = owned_sub(&device(), DH, 5);
+    let (sb, owner) = owned_sub(&device(), 5);
     assert_eq!(try_owned(&mut s, &cfg, &sb, &owner), Ok(()));
     assert_eq!(owned_of(&s, 1), None);
     assert_eq!(owned_of(&s, 5), Some(1));
@@ -756,7 +744,7 @@ fn owned_evicts_oldest_owned_when_all_owned() {
 fn unowned_cannot_replace_owned_row() {
     let mut s = store();
     let cfg = WakeConfig::default();
-    let (sb, owner) = owned_sub(&device(), DH, 7);
+    let (sb, owner) = owned_sub(&device(), 7);
     assert_eq!(try_owned(&mut s, &cfg, &sb, &owner), Ok(()));
     let hijack = Subscription {
         sealed: vec![0x66; 80],
@@ -778,7 +766,7 @@ fn unowned_cannot_replace_owned_row() {
 fn owned_replacement_keeps_the_row_proved() {
     let mut s = store();
     let cfg = WakeConfig::default();
-    let (sb, owner) = owned_sub(&device(), DH, 7);
+    let (sb, owner) = owned_sub(&device(), 7);
     assert_eq!(try_subscribe(&mut s, &cfg, &sb), Ok(()));
     assert_eq!(owned_of(&s, 7), Some(0));
     // A proved replacement marks an unproved row as proved.
@@ -790,7 +778,7 @@ fn owned_replacement_keeps_the_row_proved() {
 fn unowned_still_refused_when_full() {
     let mut s = store();
     let cfg = WakeConfig::default();
-    let (sb, _) = owned_sub(&device(), DH, 9);
+    let (sb, _) = owned_sub(&device(), 9);
     for c in 1..=4 {
         assert_eq!(
             try_subscribe(&mut s, &cfg, &third_party(sb.mailbox, c)),
@@ -807,7 +795,7 @@ fn unowned_still_refused_when_full() {
 #[test]
 fn owned_proof_bound_to_content() {
     let mut s = store();
-    let (sb, owner) = owned_sub(&device(), DH, 1);
+    let (sb, owner) = owned_sub(&device(), 1);
     let other = Subscription {
         cancel_hash: cancel_hash(&[2; 32]),
         ..sb
@@ -822,47 +810,83 @@ fn owned_proof_bound_to_content() {
 #[test]
 fn owned_foreign_sig_key_refused() {
     let mut s = store();
-    let (victim, _) = owned_sub(&device(), DH, 1);
+    let (victim, victim_owner) = owned_sub(&device(), 1);
     let attacker = SigningKey::from_bytes(&[0x99; 32]);
     let day = today();
-    let owner = OwnerProof {
-        sig: attacker.verifying_key().to_bytes(),
-        dh: DH,
-        day,
-        signature: attacker.sign(&owner_message(&victim, day)).to_bytes(),
-    };
-    assert_eq!(
-        try_owned(&mut s, &WakeConfig::default(), &victim, &owner),
-        Err(ErrorReason::Malformed)
-    );
+    // The attacker's own blinded key, or the victim's signed by the
+    // attacker: neither proves the victim's mailbox.
+    let (_, own) = owned_sub(&attacker, 2);
+    let (_, sig) =
+        barking_packet::sign_blinded(&attacker, day, &owner_message(&victim, day, &own.blinded));
+    for owner in [
+        OwnerProof {
+            day,
+            blinded: own.blinded,
+            sig,
+        },
+        OwnerProof {
+            sig,
+            ..victim_owner
+        },
+    ] {
+        assert_eq!(
+            try_owned(&mut s, &WakeConfig::default(), &victim, &owner),
+            Err(ErrorReason::Malformed)
+        );
+    }
 }
 
 #[test]
 fn owned_acks_refused() {
     let mut s = store();
     let dev = device();
-    let (sb, _) = owned_sub(&dev, DH, 1);
+    let (sb, _) = owned_sub(&dev, 1);
     let acks = Subscription {
         kind: SubKind::Acks,
         ..sb
     };
-    let owner = OwnerProof {
-        sig: dev.verifying_key().to_bytes(),
-        dh: DH,
-        day: today(),
-        signature: dev.sign(&owner_message(&acks, today())).to_bytes(),
-    };
+    let day = today();
+    let blinded = barking_packet::blind_public(&dev.verifying_key().to_bytes(), day).unwrap();
+    let (_, sig) = barking_packet::sign_blinded(&dev, day, &owner_message(&acks, day, &blinded));
+    let owner = OwnerProof { day, blinded, sig };
     assert_eq!(
         try_owned(&mut s, &WakeConfig::default(), &acks, &owner),
         Err(ErrorReason::Malformed)
     );
 }
 
+/// A valid proof of the owner's mailbox for another day (inside the
+/// node's window) proves nothing about today's: its blinded key derives
+/// another mailbox, and the day is bound in the signed message.
+#[test]
+fn node_rejects_proof_for_other_day() {
+    let mut s = store();
+    let cfg = WakeConfig::default();
+    let (today_sub, today_owner) = owned_sub(&device(), 1);
+    let (_, tomorrow_owner) = owned_sub_on(&device(), 1, today() + 1);
+    assert_eq!(
+        try_owned(&mut s, &cfg, &today_sub, &tomorrow_owner),
+        Err(ErrorReason::Malformed)
+    );
+    // Today's proof relabelled with tomorrow's day: refused too.
+    let relabelled = OwnerProof {
+        day: today() + 1,
+        ..today_owner.clone()
+    };
+    assert_eq!(
+        try_owned(&mut s, &cfg, &today_sub, &relabelled),
+        Err(ErrorReason::Malformed)
+    );
+    assert_eq!(rows_in(&s, &today_sub.mailbox), 0);
+    // Control: today's own proof.
+    assert_eq!(try_owned(&mut s, &cfg, &today_sub, &today_owner), Ok(()));
+}
+
 #[test]
 fn owned_day_window() {
     let mut s = store();
     let cfg = WakeConfig::default();
-    let at = |day: u32, cancel: u8| owned_sub_on(&device(), DH, cancel, day);
+    let at = |day: u32, cancel: u8| owned_sub_on(&device(), cancel, day);
     let (sb, owner) = at(today() - 1, 1);
     assert_eq!(try_owned(&mut s, &cfg, &sb, &owner), Ok(()));
     let (sb, owner) = at(today() - 2, 2);
@@ -889,7 +913,7 @@ fn owned_eviction_ignores_node_full() {
         max_subscriptions: 4,
         ..WakeConfig::default()
     };
-    let (sb, owner) = owned_sub(&device(), DH, 9);
+    let (sb, owner) = owned_sub(&device(), 9);
     for c in 1..=4 {
         assert_eq!(
             try_subscribe(&mut s, &cfg, &third_party(sb.mailbox, c)),
