@@ -3,13 +3,15 @@
 # libc, no package). The build context is a release directory (binaries and
 # SHA256SUMS, see scripts/repro-build.sh); the pinned APK closure comes from
 # the `apk` named context:
+# x-release-please-start-version
 #   docker build -f docker/push.Dockerfile --build-context apk=docker/apk \
-#     --build-arg VERSION=0.1.0 -t barking-push dist
+#     --build-arg VERSION=0.11.0 -t barking-push dist
 # The binary of the target architecture is checked against SHA256SUMS. For
 # several architectures at once (no emulation needed), the release directory
 # holds the binary of each of them:
 #   docker buildx build --platform linux/amd64,linux/arm64 -f docker/push.Dockerfile \
-#     --build-context apk=docker/apk --build-arg VERSION=0.1.0 dist
+#     --build-context apk=docker/apk --build-arg VERSION=0.11.0 dist
+# x-release-please-end
 
 # Preparation only (checksum, CA bundle, tree, ownership); nothing of it is
 # kept but /out. It runs on the build platform, whatever the target: it only

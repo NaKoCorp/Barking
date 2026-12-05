@@ -144,6 +144,43 @@
         {
           "type": "generic",
           "path": "docs/fr/security/verify.md"
+        },
+        {
+          "type": "toml",
+          "path": "crates/barking-core/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='barking-core')].version"
+        },
+        {
+          "type": "toml",
+          "path": "crates/barking-core/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='barking-dht')].version"
+        },
+        {
+          "type": "toml",
+          "path": "crates/barking-core/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='barking-hybrid')].version"
+        },
+        {
+          "type": "toml",
+          "path": "crates/barking-core/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='barking-packet')].version"
+        },
+        {
+          "type": "toml",
+          "path": "crates/barking-core/fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='barking-proto')].version"
+        },
+        {
+          "type": "generic",
+          "path": "docker/node.Dockerfile"
+        },
+        {
+          "type": "generic",
+          "path": "docker/push.Dockerfile"
+        },
+        {
+          "type": "generic",
+          "path": "deploy/compose.yaml"
         }
       ]
     }
