@@ -175,6 +175,31 @@ final class LockControllerTests: XCTestCase {
         XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 0)
     }
 
+    /// Review fix 1: the picker's binding with a longer value, Face ID refused:
+    /// the stored value stays, on screen and in the defaults.
+    func testPickerLongerDelayRefusedKeepsStoredValue() async {
+        defaults.set(60.0, forKey: "barking.lock.delay")
+        var reasons: [String] = []
+        let lock = LockController(lock: AppLock(defaults: defaults), owner: { reasons.append($0); return false })
+        lock.delay = 3600
+        XCTAssertEqual(lock.delay, 60, "nothing changes before the owner answers")
+        let saved = await lock.pendingDelay?.value
+        XCTAssertEqual(saved, false)
+        XCTAssertEqual(reasons, [SensitiveAction.lengthenLockDelay.reason()])
+        XCTAssertEqual(lock.delay, 60)
+        XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 60)
+    }
+
+    func testPickerLongerDelayConfirmedIsSaved() async {
+        defaults.set(60.0, forKey: "barking.lock.delay")
+        let lock = LockController(lock: AppLock(defaults: defaults), owner: { _ in true })
+        lock.delay = 300
+        let saved = await lock.pendingDelay?.value
+        XCTAssertEqual(saved, true)
+        XCTAssertEqual(lock.delay, 300)
+        XCTAssertEqual(defaults.double(forKey: "barking.lock.delay"), 300)
+    }
+
     /// F9: the system clock changed while the app was open: it locks.
     func testSignificantTimeChangeLocks() {
         defaults.set(3600.0, forKey: "barking.lock.delay")

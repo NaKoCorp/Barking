@@ -196,6 +196,43 @@ final class AppLockTests: XCTestCase {
         XCTAssertTrue(AppLock.isLocked(defaults: defaults, at: t.addingTimeInterval(10), uptimeNs: ns(10)))
     }
 
+    /// Review fix 1: after a restart the monotonic clock may have climbed
+    /// past the stored value; another boot still counts as elapsed, for the
+    /// background time and for the lease alike.
+    func testAnotherBootLocksEvenPastTheStoredUptime() {
+        let lock = AppLock(defaults: defaults, boot: "boot-A")
+        lock.enabled = true
+        lock.delay = 3600
+        lock.didEnterBackground(at: t, uptimeNs: u)
+        let later = t.addingTimeInterval(10)
+        XCTAssertFalse(AppLock.isLocked(defaults: defaults, at: later, uptimeNs: u + ns(10), boot: "boot-A"))
+        XCTAssertTrue(AppLock.isLocked(defaults: defaults, at: later, uptimeNs: u + ns(10), boot: "boot-B"))
+        XCTAssertTrue(AppLock.isLocked(defaults: defaults, at: later, uptimeNs: u + ns(10), boot: nil))
+
+        lock.unlocked(at: t, uptimeNs: u)
+        XCTAssertFalse(AppLock.isLocked(defaults: defaults, at: later, uptimeNs: u + ns(10), boot: "boot-A"))
+        XCTAssertTrue(AppLock.isLocked(defaults: defaults, at: later, uptimeNs: u + ns(10), boot: "boot-B"))
+        defaults.removeObject(forKey: "barking.lock.leaseBoot")
+        XCTAssertTrue(AppLock.isLocked(defaults: defaults, at: later, uptimeNs: u + ns(10), boot: "boot-A"),
+                      "a lease without its boot")
+    }
+
+    /// The app, same rule: a background time from another boot is elapsed.
+    func testAppSeesAnotherBootAsElapsed() {
+        let lock = AppLock(defaults: defaults, boot: "boot-A")
+        lock.enabled = true
+        lock.delay = 3600
+        lock.didEnterBackground(at: t, uptimeNs: u)
+        defaults.set("boot-B", forKey: "barking.lock.backgroundBoot")
+        XCTAssertTrue(lock.needsUnlock(at: t.addingTimeInterval(10), uptimeNs: u + ns(10)))
+    }
+
+    func testBootSessionIsReadable() {
+        let boot = AppLock.bootSession()
+        XCTAssertNotNil(boot)
+        XCTAssertEqual(boot, AppLock.bootSession())
+    }
+
     /// A time left from an older version, without its monotonic twin: locked.
     func testBackgroundWithoutMonotonicTimeLocks() {
         let lock = AppLock(defaults: defaults)

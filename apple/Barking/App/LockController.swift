@@ -17,18 +17,23 @@ final class LockController {
     private var storedDelay: TimeInterval
     /// Face ID for a longer delay is up: the picker waits for it.
     private var askingDelay = false
+    /// Asks the owner for a longer delay from the picker; replaced in tests.
+    private let owner: (String) async -> Bool
+    /// The picker's last longer delay, waiting for the owner (tests await it).
+    private(set) var pendingDelay: Task<Bool, Never>?
     /// Set from Settings' picker: see `setDelay`. A shorter delay is saved
     /// at once; until a longer one is confirmed the getter keeps the stored
     /// one, so the picker shows it.
     var delay: TimeInterval {
         get { storedDelay }
         set {
-            if newValue <= storedDelay { save(newValue) } else { Task { await setDelay(newValue) } }
+            if newValue <= storedDelay { save(newValue) } else { pendingDelay = Task { await setDelay(newValue) } }
         }
     }
 
-    init(lock: AppLock = .live, now: Date = Date()) {
+    init(lock: AppLock = .live, now: Date = Date(), owner: @escaping (String) async -> Bool = Owner.check) {
         self.lock = lock
+        self.owner = owner
         locked = lock.needsUnlock(at: now)
         enabled = lock.enabled
         storedDelay = lock.delay
@@ -59,20 +64,17 @@ final class LockController {
     }
 
     /// A longer delay loosens the lock (F29): only the owner may, and a
-    /// refusal saves nothing and shows nothing (the picker keeps the stored
-    /// value). A shorter one is saved at once. Returns whether it was saved.
+    /// refusal saves nothing and shows nothing: the picker reads the stored
+    /// value, which never changed. A shorter one is saved at once. Returns
+    /// whether it was saved. `owner` replaces the controller's one.
     @discardableResult
-    func setDelay(_ value: TimeInterval, owner: (String) async -> Bool = Owner.check) async -> Bool {
+    func setDelay(_ value: TimeInterval, owner: ((String) async -> Bool)? = nil) async -> Bool {
         guard value != storedDelay else { return true }
         if value > storedDelay {
             guard !askingDelay else { return false }
             askingDelay = true
             defer { askingDelay = false }
-            guard await SensitiveAction.confirm(.lengthenLockDelay, owner: owner) else {
-                // Redraws the picker on the value it had.
-                storedDelay = lock.delay
-                return false
-            }
+            guard await SensitiveAction.confirm(.lengthenLockDelay, owner: owner ?? self.owner) else { return false }
         }
         save(value)
         return true

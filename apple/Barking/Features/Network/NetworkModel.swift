@@ -311,6 +311,7 @@ final class DevicesModel {
     private let core: CoreService
     /// Asks the owner with a reason (`SensitiveAction`); replaced in tests.
     private let owner: (String) async -> Bool
+    private var askingLink = false
     private let wipe: (CoreService) async throws -> Void
     private(set) var devices: [MyDeviceInfo] = []
     /// The device a root key transfer awaits the ack of.
@@ -359,6 +360,15 @@ final class DevicesModel {
             departure = .sending
             await finishLeaving()
         }
+    }
+
+    /// "Link a new device" (F2, spec B11): Face ID straight from the button,
+    /// before the sheet shows. A second tap while it is up asks nothing more.
+    func confirmLink() async -> Bool {
+        guard !askingLink else { return false }
+        askingLink = true
+        defer { askingLink = false }
+        return await SensitiveAction.confirm(.link, owner: owner)
     }
 
     /// Sends the root to `device` (F12): the owner first; a refusal sends

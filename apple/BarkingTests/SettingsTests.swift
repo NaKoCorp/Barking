@@ -135,6 +135,40 @@ final class LinkModelTests: XCTestCase {
         XCTAssertEqual(d.linkCalls, 1)
     }
 
+    /// Review fix 1: the button checked the owner before the sheet; the first
+    /// code asks nothing more, "New code" and "Start again" ask again.
+    func testNewCodePromptsAgain() async {
+        var reasons: [String] = []
+        var allow = true
+        let m = LinkModel(core: CoreService(device: FakeDevice(), runner: DirectRunner()), inspect: { _ in "tablet" },
+                          owner: { reasons.append($0); return allow }, confirmed: true)
+        await m.start()
+        XCTAssertEqual(reasons, [])
+        guard case .offer = m.state else { return XCTFail("\(m.state)") }
+        await m.start()   // "New code"
+        XCTAssertEqual(reasons, [SensitiveAction.link.reason()])
+        guard case .offer = m.state else { return XCTFail("\(m.state)") }
+        allow = false
+        await m.start()
+        XCTAssertEqual(reasons.count, 2)
+        XCTAssertEqual(m.state, .cancelled)
+    }
+
+    /// Spec B11: "Link a new device" asks from the button itself, with the
+    /// reason that names it; the sheet opens only on success.
+    func testLinkButtonAsksTheOwner() async {
+        var reasons: [String] = []
+        var allow = false
+        let m = DevicesModel(core: CoreService(device: FakeDevice(), runner: DirectRunner()),
+                             owner: { reasons.append($0); return allow })
+        let refused = await m.confirmLink()
+        XCTAssertFalse(refused)
+        allow = true
+        let confirmed = await m.confirmLink()
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(reasons, [SensitiveAction.link.reason(), SensitiveAction.link.reason()])
+    }
+
     /// F2: Face ID refused: no code, no message, the sheet closes.
     func testLinkRefusedShowsNoCode() async {
         let m = LinkModel(core: CoreService(device: FakeDevice(), runner: DirectRunner()), inspect: { _ in "tablet" },

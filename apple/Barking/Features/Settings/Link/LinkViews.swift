@@ -8,9 +8,10 @@ struct LinkNewDeviceView: View {
     @State private var history = true
     @State private var scanning = false
 
-    init(core: CoreService, onDone: @escaping () -> Void) {
+    /// `confirmed`: the owner was checked on the way in, for the first code.
+    init(core: CoreService, confirmed: Bool = false, onDone: @escaping () -> Void) {
         self.onDone = onDone
-        _model = State(initialValue: LinkModel(core: core))
+        _model = State(initialValue: LinkModel(core: core, confirmed: confirmed))
     }
 
     var body: some View {

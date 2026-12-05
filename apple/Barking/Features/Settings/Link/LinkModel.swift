@@ -24,11 +24,16 @@ final class LinkModel {
     private var accepting = false
     /// The owner was checked before the code on screen (F2).
     private var ownerConfirmed = false
+    /// Checked by the button that opened the flow: the first code asks
+    /// nothing more, a new one asks again.
+    private var confirmedOnEntry: Bool
 
     init(core: CoreService,
          inspect: @escaping (Data) throws -> String = { try inspectLinkRequest(request: $0) },
-         owner: @escaping (String) async -> Bool = Owner.check) {
+         owner: @escaping (String) async -> Bool = Owner.check,
+         confirmed: Bool = false) {
         self.core = core
+        self.confirmedOnEntry = confirmed
         self.inspect = inspect
         self.owner = owner
     }
@@ -49,13 +54,17 @@ final class LinkModel {
         else { state = .refused("Something went wrong. Your data is safe.") }
     }
 
-    /// Every code shown is preceded by the owner's check (F2): a refusal
-    /// closes the flow without a word.
+    /// Every code shown is preceded by the owner's check (F2), the first
+    /// one by the button's: a refusal closes the flow without a word.
     func start() async {
         ownerConfirmed = false
-        guard await SensitiveAction.confirm(.link, owner: owner) else {
-            state = .cancelled
-            return
+        let entry = confirmedOnEntry
+        confirmedOnEntry = false
+        if !entry {
+            guard await SensitiveAction.confirm(.link, owner: owner) else {
+                state = .cancelled
+                return
+            }
         }
         ownerConfirmed = true
         do { state = .offer(try await core.linkOffer()) } catch { fail(error) }
