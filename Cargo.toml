@@ -94,6 +94,18 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
+# ML-KEM-768 (hybrid seals and sessions) is ~50x slower without
+# optimization; the session tests open thousands of sessions.
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
 
 # Reproducible build (spec §15): a single codegen unit, no partial LTO,
 # no symbols (paths and timestamps absent from the binary).

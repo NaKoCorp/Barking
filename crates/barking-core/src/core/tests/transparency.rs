@@ -71,12 +71,14 @@ fn ten_thousand_card_updates_keep_proofs() {
 }
 
 #[test]
-fn ten_thousand_sessions_keep_proofs() {
+// Throttling only: proof survival under a 10 000-row flood is
+// `ten_thousand_card_updates_keep_proofs` (a session costs ~15 ms in debug).
+fn a_thousand_sessions_log_one_line() {
     let mut p = bob_with_security_events();
     let (a_fp, b_fp) = (p.a.fingerprint(), p.b.fingerprint());
     let b_dev = p.b.device.public().id();
     let before = logged(&p.b, crate::transparency::KIND_SESSION_ESTABLISHED, a_fp);
-    for i in 0..10_000u32 {
+    for i in 0..1_000u32 {
         // Alice forgets her sessions: each packet opens a new one.
         p.a.store.delete_sessions_for_device(b_fp, b_dev).unwrap();
         let mut id = [0u8; 16];
@@ -92,7 +94,7 @@ fn ten_thousand_sessions_keep_proofs() {
     assert_eq!(key_changes(&p.b), 1);
     let (rows, total) = logged(&p.b, crate::transparency::KIND_SESSION_ESTABLISHED, a_fp);
     assert_eq!(rows, 1, "{before:?}");
-    assert_eq!(total, before.1 + 10_000);
+    assert_eq!(total, before.1 + 1_000);
 }
 
 #[test]
