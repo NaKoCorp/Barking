@@ -1,6 +1,7 @@
-//! QUIC server of the relay: `Hello`, then `Wake`; everything else is
-//! `Unsupported`. Stateless apart from the in-memory connection counters and
-//! the token limiter. No address, node, token or mailbox is logged.
+//! QUIC server of the relay: `Hello`, then `Wake`, taken only from a
+//! connection with a node certificate; everything else is `Unsupported`.
+//! Stateless apart from the in-memory connection counters and limiters
+//! (`crate::limit`). No address, node, token or mailbox is logged.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -19,19 +20,19 @@ use barking_proto::{
 };
 use ed25519_dalek::SigningKey;
 use quinn::{Endpoint, Incoming, RecvStream, SendStream};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio::time::timeout;
 
+use crate::groups::{Group, groups};
 use crate::health::{ApnsHealth, PROBE_EVERY};
-use crate::limit::{IntakeBudget, TokenLimiter};
+pub use crate::limit::MAX_INFLIGHT_PUSHES;
+use crate::limit::{IntakeBudget, Permits, PushGate, Verdict};
 use crate::stats::RelayStats;
 
 /// Idle connections are closed after this long.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Concurrent bidirectional streams per connection.
 pub const MAX_STREAMS: u32 = 4;
-/// Pushes in flight at once.
-pub const MAX_INFLIGHT_PUSHES: usize = 256;
 /// QUIC and TLS handshake budget.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A push that takes longer is abandoned and counted as failed.
@@ -178,9 +179,10 @@ struct Shared<P> {
     keys: Vec<(u8, SealKey)>,
     pusher: Arc<P>,
     stats: Arc<RelayStats>,
-    limiter: Mutex<TokenLimiter>,
+    /// Per-device and per-sealed-token limits.
+    gate: Mutex<PushGate>,
     intake: Mutex<IntakeBudget>,
-    inflight: Arc<Semaphore>,
+    permits: Arc<Permits>,
     /// APNs health; `stats.unavailable` mirrors its last announced state and
     /// is only changed under this lock, so each transition is logged once.
     health: Mutex<ApnsHealth>,
@@ -190,6 +192,25 @@ struct Shared<P> {
 }
 
 impl<P> Shared<P> {
+    fn new(
+        node_id: NodeId,
+        keys: Vec<(u8, SealKey)>,
+        pusher: Arc<P>,
+        stats: Arc<RelayStats>,
+    ) -> Arc<Shared<P>> {
+        Arc::new(Shared {
+            node_id,
+            keys,
+            pusher,
+            stats,
+            gate: Mutex::new(PushGate::new()),
+            intake: Mutex::new(IntakeBudget::new()),
+            permits: Permits::new(MAX_INFLIGHT_PUSHES),
+            health: Mutex::new(ApnsHealth::new(Instant::now())),
+            draining: AtomicBool::new(false),
+        })
+    }
+
     /// Records one APNs outcome (push or probe) for `env`.
     fn record(&self, o: PushOutcome, env: ApnsEnv) {
         let now = Instant::now();
@@ -275,17 +296,7 @@ async fn serve_inner<P: Pusher>(
     drain: Duration,
 ) {
     stats.unavailable.store(false, Relaxed);
-    let shared = Arc::new(Shared {
-        node_id,
-        keys,
-        pusher,
-        stats,
-        limiter: Mutex::new(TokenLimiter::new()),
-        intake: Mutex::new(IntakeBudget::new()),
-        inflight: Arc::new(Semaphore::new(MAX_INFLIGHT_PUSHES)),
-        health: Mutex::new(ApnsHealth::new(Instant::now())),
-        draining: AtomicBool::new(false),
-    });
+    let shared = Shared::new(node_id, keys, pusher, stats);
     let prober = tokio::spawn(probe_loop(shared.clone(), probe_every, stop.clone()));
     let conns = Arc::new(Conns {
         limits,
@@ -307,7 +318,7 @@ async fn serve_inner<P: Pusher>(
     tracing::info!("stopping: draining in-flight pushes");
     // Every permit back means no push is in flight.
     let all = u32::try_from(MAX_INFLIGHT_PUSHES).expect("permit count fits u32");
-    match timeout(drain, shared.inflight.acquire_many(all)).await {
+    match timeout(drain, shared.permits.all().acquire_many(all)).await {
         Ok(Ok(_)) => {}
         _ => tracing::warn!("drain timed out: in-flight pushes abandoned"),
     }
@@ -395,18 +406,42 @@ async fn connection<P: Pusher>(incoming: Incoming, shared: Arc<Shared<P>>, _slot
     let Ok(Ok(conn)) = timeout(HANDSHAKE_TIMEOUT, async { incoming.accept()?.await }).await else {
         return;
     };
-    let peer = group(conn.remote_address().ip());
+    let peer = Arc::new(Peer::of(&conn));
     // The transport limits the open streams to MAX_STREAMS; the idle timeout
     // ends a silent connection.
     while let Ok((send, recv)) = conn.accept_bi().await {
-        tokio::spawn(stream(send, recv, peer, conn.clone(), shared.clone()));
+        tokio::spawn(stream(
+            send,
+            recv,
+            peer.clone(),
+            conn.clone(),
+            shared.clone(),
+        ));
+    }
+}
+
+/// Who is at the other end of a connection.
+struct Peer {
+    /// The node of its client certificate, if it presented one.
+    node: Option<NodeId>,
+    /// Its groups (`crate::groups`), the node included.
+    groups: Vec<Group>,
+}
+
+impl Peer {
+    fn of(conn: &quinn::Connection) -> Peer {
+        let node = tls::peer_node_id(conn);
+        Peer {
+            node,
+            groups: groups(conn.remote_address().ip(), node),
+        }
     }
 }
 
 async fn stream<P: Pusher>(
     mut send: SendStream,
     mut recv: RecvStream,
-    peer: IpAddr,
+    peer: Arc<Peer>,
     conn: quinn::Connection,
     shared: Arc<Shared<P>>,
 ) {
@@ -416,7 +451,7 @@ async fn stream<P: Pusher>(
     )
     .await;
     let (resp, close) = match req {
-        Ok(Ok(req)) => handle(req, peer, &shared).await,
+        Ok(Ok(req)) => handle(req, &peer, &shared).await,
         Ok(Err(FrameError::Malformed)) => (Response::Error(ErrorReason::Malformed), false),
         Ok(Err(_)) | Err(_) => {
             let _ = recv.stop(STREAM_REFUSED.into());
@@ -443,11 +478,7 @@ async fn stream<P: Pusher>(
 }
 
 /// The response, and whether to close the connection once it is delivered.
-async fn handle<P: Pusher>(
-    req: Request,
-    peer: IpAddr,
-    shared: &Arc<Shared<P>>,
-) -> (Response, bool) {
+async fn handle<P: Pusher>(req: Request, peer: &Peer, shared: &Arc<Shared<P>>) -> (Response, bool) {
     let resp = match req {
         Request::Hello {
             version,
@@ -475,6 +506,11 @@ async fn handle<P: Pusher>(
             if items.len() > MAX_WAKE_ITEMS {
                 return (Response::Error(ErrorReason::Malformed), false);
             }
+            if peer.node.is_none() {
+                // Only nodes wake devices (no certificate: not counted,
+                // nothing opened).
+                return (Response::Error(ErrorReason::Unsupported), false);
+            }
             if shared.draining.load(Relaxed) {
                 // Stopping: refused unopened (not counted), and the node
                 // reroutes to another replica.
@@ -489,18 +525,31 @@ async fn handle<P: Pusher>(
                     .fetch_add(items.len() as u64, Relaxed);
                 return (Response::Error(ErrorReason::NodeFull), true);
             }
-            wake(items, peer, shared).await;
-            // Always `Ok`: nothing about a device is revealed to the node.
-            Response::Ok
+            if wake(items, &peer.groups, Instant::now(), shared).await {
+                // An item was lost on the relay's side (budget, permits):
+                // the node sends the batch to another replica. A device
+                // refusal (expired, limited, replayed) is never told: nothing
+                // about a device is revealed to the node.
+                Response::Error(ErrorReason::NodeFull)
+            } else {
+                Response::Ok
+            }
         }
         _ => Response::Error(ErrorReason::Unsupported),
     };
     (resp, false)
 }
 
-/// Takes the peer's intake budget before any decryption, opens the granted
-/// items off the async workers, then checks and limits each one.
-async fn wake<P: Pusher>(mut items: Vec<Vec<u8>>, peer: IpAddr, shared: &Arc<Shared<P>>) {
+/// Takes the intake budget of the peer's groups, and the global one, before
+/// any decryption, opens the granted items off the async workers, then
+/// checks and limits each one. True if an item was lost on the relay's side
+/// (over budget, no permit).
+async fn wake<P: Pusher>(
+    mut items: Vec<Vec<u8>>,
+    peer: &[Group],
+    now: Instant,
+    shared: &Arc<Shared<P>>,
+) -> bool {
     let stats = &shared.stats;
     let n = items.len();
     stats.wakes_in.fetch_add(n as u64, Relaxed);
@@ -508,57 +557,75 @@ async fn wake<P: Pusher>(mut items: Vec<Vec<u8>>, peer: IpAddr, shared: &Arc<Sha
         .intake
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take(peer, u32::try_from(n).unwrap_or(u32::MAX), Instant::now());
+        .take(peer, u32::try_from(n).unwrap_or(u32::MAX), now);
     let granted = usize::try_from(granted).map_or(n, |g| g.min(n));
+    let mut lost = granted < n;
     stats.over_budget.fetch_add((n - granted) as u64, Relaxed);
     items.truncate(granted);
     if items.is_empty() {
-        return;
+        return lost;
     }
     let opener = shared.clone();
     let Ok(opened) = tokio::task::spawn_blocking(move || {
         items
-            .iter()
-            .map(|item| open(&opener.keys, item))
+            .into_iter()
+            .map(|item| {
+                let token = open(&opener.keys, &item);
+                (item, token)
+            })
             .collect::<Vec<_>>()
     })
     .await
     else {
         stats.invalid.fetch_add(granted as u64, Relaxed);
-        return;
+        return true;
     };
     let day = today();
-    for token in opened {
-        wake_item(token, day, shared);
+    for (sealed, token) in opened {
+        lost |= !wake_item(&sealed, token, day, peer, shared);
     }
+    lost
 }
 
 /// Checks and limits one opened item, then spawns its push (not awaited: the
-/// response to `Wake` does not wait for APNs).
-fn wake_item<P: Pusher>(token: Option<WakeToken>, day: u64, shared: &Arc<Shared<P>>) {
+/// response to `Wake` does not wait for APNs). False if it was shed for lack
+/// of a permit.
+fn wake_item<P: Pusher>(
+    sealed: &[u8],
+    token: Option<WakeToken>,
+    day: u64,
+    peer: &[Group],
+    shared: &Arc<Shared<P>>,
+) -> bool {
     let stats = &shared.stats;
     let Some(token) = token else {
         stats.invalid.fetch_add(1, Relaxed);
-        return;
+        return true;
     };
     if u64::from(token.expires_day) < day {
         stats.expired.fetch_add(1, Relaxed);
-        return;
+        return true;
     }
-    // Permit first: an item shed for lack of one does not spend the
-    // device's quota.
-    let Ok(permit) = shared.inflight.clone().try_acquire_owned() else {
+    // Permit first: an item shed for lack of one spends no quota.
+    let Some(permit) = shared.permits.acquire(peer) else {
         stats.shed.fetch_add(1, Relaxed);
-        return;
+        return false;
     };
-    let allowed = shared
-        .limiter
+    let verdict = shared
+        .gate
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .allow(&token.apns_token, Instant::now());
-    if !allowed {
-        stats.limited.fetch_add(1, Relaxed);
-        return;
+        .admit(sealed, &token.apns_token, Instant::now());
+    match verdict {
+        Verdict::Push => {}
+        Verdict::Replayed => {
+            stats.replayed.fetch_add(1, Relaxed);
+            return true;
+        }
+        Verdict::Limited => {
+            stats.limited.fetch_add(1, Relaxed);
+            return true;
+        }
     }
     let shared = shared.clone();
     tokio::spawn(async move {
@@ -579,16 +646,19 @@ fn wake_item<P: Pusher>(token: Option<WakeToken>, day: u64, shared: &Arc<Shared<
         // outcome counted.
         drop(permit);
     });
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU16, AtomicUsize};
 
-    use barking_proto::client::{Client, ClientError};
+    use barking_proto::client::{Client, ClientError, Session};
     use barking_proto::push::{WakeReason, seal};
 
     use super::*;
+    use crate::groups::groups;
+    use crate::limit::INTAKE_PER_SEC_GLOBAL;
 
     /// A key that solves the node puzzle (as in `tests/relay.rs`).
     const SEED: [u8; 32] = [
@@ -714,6 +784,12 @@ mod tests {
         }
     }
 
+    /// Connects as a node (client certificate), as `Wake` requires.
+    async fn node_connect(relay: &Relay) -> Result<Session, ClientError> {
+        let identity = tls::NodeIdentity::new(&SigningKey::from_bytes(&SEED));
+        Client::connect_as(relay.addr, relay.id, &identity).await
+    }
+
     impl Relay {
         fn sealed(&self, t: &WakeToken) -> Vec<u8> {
             seal(self.key.public(), 3, t, &mut rand::rng())
@@ -740,7 +816,7 @@ mod tests {
     async fn unavailable_relay_answers_node_full_unopened() {
         let pusher = Failing::new(403);
         let relay = start(pusher.clone());
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         relay.fail_five(&session).await;
         assert_eq!(relay.stats.snapshot().wakes_in, 5);
 
@@ -765,9 +841,9 @@ mod tests {
     #[tokio::test]
     async fn unavailable_relay_refuses_new_connections() {
         let relay = start(Failing::new(403));
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         relay.fail_five(&session).await;
-        let r = timeout(WAIT, Client::connect(relay.addr, relay.id))
+        let r = timeout(WAIT, node_connect(&relay))
             .await
             .expect("refused promptly");
         assert!(
@@ -782,7 +858,7 @@ mod tests {
     async fn successful_probe_restores_service() {
         let pusher = Failing::new(403);
         let relay = start(pusher.clone());
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         relay.fail_five(&session).await;
         // Failing probes keep it aside.
         tokio::time::sleep(PROBE_TEST_EVERY * 4).await;
@@ -800,7 +876,7 @@ mod tests {
         pusher.probe_code.store(400, Relaxed);
         let deadline = tokio::time::Instant::now() + WAIT;
         let session = loop {
-            if let Ok(s) = Client::connect(relay.addr, relay.id).await {
+            if let Ok(s) = node_connect(&relay).await {
                 break s;
             }
             assert!(tokio::time::Instant::now() < deadline, "never restored");
@@ -818,7 +894,7 @@ mod tests {
     async fn wake_after_switch_is_refused_unopened() {
         let pusher = Failing::new(403);
         let relay = start(pusher.clone());
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         relay.fail_five(&session).await;
         let before = relay.stats.snapshot();
         // Would count as invalid and expired if opened.
@@ -843,7 +919,7 @@ mod tests {
     async fn shutdown_lets_inflight_push_finish() {
         let pusher = Slow::new(Duration::from_secs(2));
         let relay = start_with(pusher.clone(), DRAIN_TIMEOUT);
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         session
             .wake(vec![relay.sealed(&token(1, today() + 1))])
             .await
@@ -861,7 +937,7 @@ mod tests {
     async fn wake_during_shutdown_gets_node_full() {
         let pusher = Slow::new(Duration::from_secs(2));
         let relay = start_with(pusher.clone(), DRAIN_TIMEOUT);
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         // One push in flight keeps the relay draining.
         session
             .wake(vec![relay.sealed(&token(1, today() + 1))])
@@ -894,7 +970,7 @@ mod tests {
         let drain = Duration::from_secs(1);
         let pusher = Slow::new(Duration::from_secs(60));
         let relay = start_with(pusher.clone(), drain);
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         session
             .wake(vec![relay.sealed(&token(1, today() + 1))])
             .await
@@ -915,7 +991,7 @@ mod tests {
     async fn new_connection_during_shutdown_is_refused_promptly() {
         let pusher = Slow::new(Duration::from_secs(2));
         let relay = start_with(pusher.clone(), DRAIN_TIMEOUT);
-        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        let session = node_connect(&relay).await.unwrap();
         // One push in flight keeps the relay draining.
         session
             .wake(vec![relay.sealed(&token(1, today() + 1))])
@@ -924,17 +1000,44 @@ mod tests {
         pusher.started(1).await;
         let _ = relay.stop.send(true);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let r = timeout(
-            Duration::from_secs(1),
-            Client::connect(relay.addr, relay.id),
-        )
-        .await
-        .expect("refused promptly, not left to time out");
+        let r = timeout(Duration::from_secs(1), node_connect(&relay))
+            .await
+            .expect("refused promptly, not left to time out");
         assert!(
             matches!(r, Err(ClientError::ConnectionRefused)),
             "not an explicit refusal while draining: {:?}",
             r.err()
         );
         assert!(!relay.done.is_finished(), "still draining");
+    }
+
+    /// F35: once the global intake budget is spent by other groups, nothing
+    /// more is opened, and the node is told `NodeFull`.
+    #[tokio::test]
+    async fn global_intake_checked_before_open() {
+        let stats = Arc::new(RelayStats::default());
+        let key = SealKey::from_secret(&[7u8; 32]);
+        let shared = Shared::new(
+            NodeId([1; 32]),
+            vec![(3, key)],
+            Slow::new(Duration::ZERO),
+            stats.clone(),
+        );
+        let now = Instant::now();
+        {
+            let mut intake = shared.intake.lock().unwrap();
+            let mut taken = 0;
+            for i in 0..=255u8 {
+                let g = groups(IpAddr::from([10, i, 0, 1]), Some(NodeId([i; 32])));
+                taken += intake.take(&g, 400, now);
+            }
+            assert_eq!(taken, 2 * INTAKE_PER_SEC_GLOBAL);
+        }
+        let g = groups(IpAddr::from([192, 0, 2, 1]), Some(NodeId([0xEE; 32])));
+        // Garbage: each one opened would count as invalid.
+        let lost = wake(vec![vec![0xAB; 50]; 10], &g, now, &shared).await;
+        assert!(lost, "items dropped over budget are a loss");
+        let s = stats.snapshot();
+        assert_eq!((s.wakes_in, s.over_budget, s.invalid), (10, 10, 0));
     }
 }

@@ -1005,7 +1005,10 @@ pub async fn run(
     let writer = Writer::spawn(store, policy, MAX_BATCH)?;
     let wake_sender = config.wake.enabled.then(|| {
         WakeSender::spawn(
-            QuicWakeTransport::new(config.wake_allow_private),
+            QuicWakeTransport::new(
+                config.wake_allow_private,
+                tls::NodeIdentity::new(&config.key),
+            ),
             Arc::clone(&config.stats),
         )
     });
@@ -1086,7 +1089,10 @@ pub async fn run(
         if config.wake.enabled && !config.probe_relays.is_empty() {
             tasks.spawn(wake::probe::probe_loop(
                 Arc::clone(&info),
-                QuicWakeTransport::new(config.wake_allow_private),
+                QuicWakeTransport::new(
+                    config.wake_allow_private,
+                    tls::NodeIdentity::new(&config.key),
+                ),
                 config.probe_relays.clone(),
                 stop_rx.clone(),
             ));

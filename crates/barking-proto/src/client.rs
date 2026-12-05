@@ -356,13 +356,21 @@ pub type Result<T> = core::result::Result<T, ClientError>;
 /// Opens a QUIC connection pinned on `expected`, without `Hello`. The endpoint
 /// must live as long as the connection.
 pub async fn open_connection(addr: SocketAddr, expected: NodeId) -> Result<(Endpoint, Connection)> {
+    open_connection_with(addr, tls::client_config(expected)).await
+}
+
+/// `open_connection` with the given TLS client configuration.
+async fn open_connection_with(
+    addr: SocketAddr,
+    tls_config: rustls::ClientConfig,
+) -> Result<(Endpoint, Connection)> {
     let bind: SocketAddr = if addr.is_ipv6() {
         (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
     } else {
         (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
     };
     let mut endpoint = Endpoint::client(bind).map_err(|e| ClientError::Connect(e.to_string()))?;
-    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls::client_config(expected))
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
         .map_err(|e| ClientError::Connect(e.to_string()))?;
     let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));
     cfg.transport_config(Arc::new(no_incoming_streams()));
@@ -415,6 +423,23 @@ impl Client {
     /// `Hello` and checks the announced version and parameters.
     pub async fn connect(addr: SocketAddr, expected: NodeId) -> Result<Session> {
         let (endpoint, conn) = open_connection(addr, expected).await?;
+        Self::session(endpoint, conn, expected).await
+    }
+
+    /// Like `connect`, presenting the client certificate of a node
+    /// (`identity`): what the push relay requires for `Wake`.
+    pub async fn connect_as(
+        addr: SocketAddr,
+        expected: NodeId,
+        identity: &tls::NodeIdentity,
+    ) -> Result<Session> {
+        let cfg = tls::node_client_config_for(expected, identity);
+        let (endpoint, conn) = open_connection_with(addr, cfg).await?;
+        Self::session(endpoint, conn, expected).await
+    }
+
+    /// `Hello` on a fresh connection, then the session.
+    async fn session(endpoint: Endpoint, conn: Connection, expected: NodeId) -> Result<Session> {
         let (pow_bits, limits, peer_version, rtt) = hello(&conn, expected).await?;
         Ok(Session {
             endpoint,
