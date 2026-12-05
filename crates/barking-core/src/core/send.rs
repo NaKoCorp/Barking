@@ -16,7 +16,7 @@ use crate::handshake::{PrekeyBundle, VersionedBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
 use crate::media::{MediaRef, MediaSource};
-use crate::packet::{Packet, PacketId, ack};
+use crate::packet::{Packet, PacketId, Tier, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
     Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, SessionRow, arr,
@@ -183,8 +183,11 @@ pub(super) fn seal_for(
 }
 
 /// What `seal_split` sealed for one device: the packet of the first
-/// content, then those of the contents that follow it, in order.
+/// content, then those of the contents that follow it, in order. When the
+/// first content needed an Initial too small for it, `opener` is that
+/// Initial (`Padding`) and `packet` the `Normal` that follows it.
 pub(super) struct Sealed {
+    pub opener: Option<Packet>,
     pub packet: Packet,
     pub follow: Vec<Packet>,
     pub peer: DeviceId,
@@ -192,10 +195,17 @@ pub(super) struct Sealed {
 
 /// `seal_for` of `body`, then of each of `follow` (a content and its
 /// envelope identifier) in the same session, right after: each a
-/// `Wire::Normal` in the mailbox of the first packet, its introduction
-/// mailbox when the first is an Initial (spec, "Tailles": the card follows
-/// a first packet so). A device for which one of them cannot be sealed
-/// gets none (logged as `seal_for` does); nothing is written for it.
+/// `Wire::Normal` of tier L in the mailbox of the first packet, its
+/// introduction mailbox when the first is an Initial (spec, "Tailles": the
+/// card follows a first packet so). A device for which one of them cannot
+/// be sealed gets none (logged as `seal_for` does); nothing is written for
+/// it.
+///
+/// A device that needs an Initial (no session, or none answered yet) for a
+/// `body` that fits only a `Normal` (`fits_normal`, not `fits_initial`: a
+/// card at `MAX_DEVICES`) gets a small Initial first, `Padding` under its
+/// own rowless delivery (`opener`), then `body` as a `Normal` in the same
+/// mailbox, tier L: the receiver opens it in the session the Initial opened.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn seal_split(
     q: &impl Queries,
@@ -339,7 +349,43 @@ pub(super) fn seal_split(
             (Some(_), None) => continue,
             (None, _) => None,
         };
-        let packet = match envelope::seal(&env, &mut ratchet, &row.ad, seal_to, mailbox, now, rng) {
+        // Too large for an Initial: a `Padding` one opens the session, the
+        // body follows it.
+        let split =
+            seal_to.is_some() && !envelope::fits_initial(body) && envelope::fits_normal(body);
+        let opener = if split {
+            let padding = Envelope {
+                sent_at,
+                ack_secret: ack::new_secret(rng),
+                message_id: new_message_id(rng).0,
+                body: ExtContent::Padding.to_body(),
+            };
+            match envelope::seal(&padding, &mut ratchet, &row.ad, seal_to, mailbox, now, rng) {
+                Ok(p) => Some(p),
+                Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
+                Err(_) => {
+                    log_seal_skipped(q, now, fp, peer_id)?;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let (first_to, first_min) = if split {
+            (None, Tier::L)
+        } else {
+            (seal_to, Tier::S)
+        };
+        let packet = match envelope::seal_at_least(
+            &env,
+            &mut ratchet,
+            &row.ad,
+            first_to,
+            mailbox,
+            first_min,
+            now,
+            rng,
+        ) {
             Ok(p) => p,
             Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
             // Nothing was written for this device.
@@ -356,7 +402,16 @@ pub(super) fn seal_split(
                 message_id: next_id.0,
                 body: next.clone(),
             };
-            match envelope::seal(&env, &mut ratchet, &row.ad, None, mailbox, now, rng) {
+            match envelope::seal_at_least(
+                &env,
+                &mut ratchet,
+                &row.ad,
+                None,
+                mailbox,
+                Tier::L,
+                now,
+                rng,
+            ) {
                 Ok(p) => followers.push(p),
                 Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
                 // Nothing was written for this device yet.
@@ -389,8 +444,20 @@ pub(super) fn seal_split(
             super::receive::prune_sessions(q, &row)?;
             demote_others(q, &row)?;
         }
-        for (p, first) in
-            core::iter::once((&packet, first_contact)).chain(followers.iter().map(|p| (p, false)))
+        if let Some(p) = &opener {
+            // Its own delivery, apart from the body's: its ack only clears it.
+            let own = matches!(target, Target::OwnDevices | Target::OwnDevice(_));
+            let size = delivery::packet_size(p);
+            q.add_delivery(new_message_id(rng), p.id, peer_id, own, now, size)?;
+        }
+        for (p, first) in opener
+            .iter()
+            .map(|p| (p, true))
+            .chain(core::iter::once((
+                &packet,
+                first_contact && opener.is_none(),
+            )))
+            .chain(followers.iter().map(|p| (p, false)))
         {
             q.outbox_put(
                 p.id,
@@ -416,6 +483,7 @@ pub(super) fn seal_split(
             )?;
         }
         out.push(Sealed {
+            opener,
             packet,
             follow: followers,
             peer: peer_id,

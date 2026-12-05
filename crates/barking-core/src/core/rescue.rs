@@ -41,12 +41,12 @@
 use rand_core::CryptoRng;
 use rusqlite::params;
 
-use super::log_limit::LogLimiter;
+use super::log_limit::{LogLimiter, log_limited};
 use zeroize::Zeroizing;
 
 use super::receive::{
-    HeldResponder, PrekeySource, R_BAD_CONTENT, R_REQUEST_FORGED, R_UNDECRYPTABLE, R_UNEXPECTED,
-    R_UNREADABLE, RxOut, check_envelope, quarantine, trial_open,
+    HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_REQUEST_FORGED, R_UNDECRYPTABLE,
+    R_UNEXPECTED, R_UNREADABLE, RxOut, check_envelope, quarantine, trial_open,
 };
 use super::requests::{R_AWAITING_CARD, R_CARD_MISMATCH};
 use super::send::{SealTime, Target, seal_for, seal_split};
@@ -62,7 +62,7 @@ use crate::identity::{
 };
 use crate::packet::{Packet, PacketId};
 use crate::store::{
-    ContactRow, Direction, MessageId, MessageInsert, MessageStatus, Queries, map_err, to_i64,
+    ContactRow, Direction, MessageId, MessageInsert, MessageStatus, Queries, arr, map_err, to_i64,
 };
 use crate::transparency::{RESCUE_HELD, RESCUE_RECORDED, SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
@@ -774,6 +774,18 @@ fn rescue_next(
 ) -> Result<RxOut> {
     for copy in open_copies(q)? {
         let Ok(mut state) = HeldResponder::decode(&copy.state) else {
+            // Logged (grouped), skipped: it can open nothing.
+            let id = PacketId(arr(copy.packet_id.clone())?);
+            log_limited(
+                q,
+                limiter,
+                now,
+                Some(id),
+                &TransparencyEvent::DecryptFailed {
+                    packet_id: id,
+                    reason: R_HANDSHAKE.to_owned(),
+                },
+            )?;
             continue;
         };
         let Ok(sender) = state.init().map(|i| i.initiator()) else {

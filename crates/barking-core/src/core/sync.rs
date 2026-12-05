@@ -121,8 +121,10 @@ pub(super) fn seal_sync_chunks<T: Clone>(
 /// Queues my new card (`CardUpdate`) for each reachable device
 /// of each of my contacts, one delivery per packet (without a message
 /// row, under a fresh identifier per contact). Size checked before
-/// any sealing: a card too large for a packet (impossible with the
-/// device cap) makes the call fail (`TooLarge`) without writing anything.
+/// any sealing (`fits_normal`): a card too large for a `Normal` packet
+/// (impossible with the device cap) makes the call fail (`TooLarge`)
+/// without writing anything. A device with no answered session gets it
+/// after a small Initial (`seal_split`).
 pub(super) fn send_card_update(
     q: &impl Queries,
     device: &DeviceKeys,

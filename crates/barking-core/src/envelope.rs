@@ -357,6 +357,23 @@ pub fn seal(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Packet> {
+    seal_at_least(env, ratchet, ad, initial, mailbox, Tier::S, now, rng)
+}
+
+/// `seal`, padded to at least the tier `min`: the packets of an invitation
+/// or of a rescue copy are all of tier L, whatever they carry (spec,
+/// "Tailles": nothing told by the shape).
+#[allow(clippy::too_many_arguments)]
+pub fn seal_at_least(
+    env: &Envelope,
+    ratchet: &mut RatchetState,
+    ad: &[u8],
+    initial: Option<(&InitialMessage, &[u8; 32], &[u8])>,
+    mailbox: MailboxId,
+    min: Tier,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Packet> {
     env.body.check()?;
     // All fallible checks before advancing the ratchet.
     let base = postcard::experimental::serialized_size(env)
@@ -370,6 +387,9 @@ pub fn seal(
     if sealed.is_some() && tier == Tier::S {
         // Session opening: never in tier S (not over LoRa).
         tier = Tier::M;
+    }
+    if (tier as u8) < (min as u8) {
+        tier = min;
     }
     let target = tier.size() - OVERHEAD;
     let mut pad = target - unpadded;

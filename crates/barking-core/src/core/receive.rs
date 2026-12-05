@@ -1116,7 +1116,9 @@ fn accept_ext(
         Ok(content) => content,
         Err(_) => return reject_authenticated(q, limiter, packet, o, now, R_BAD_CONTENT, id),
     };
-    let Some(content) = content else {
+    // Nothing to read (spec, "Tailles"): taken in as an unknown kind,
+    // session opened and acked, nothing shown.
+    let Some(content) = content.filter(|c| *c != ExtContent::Padding) else {
         return accept_unknown(q, limiter, packet, o, env, ext, from_me, now, rng);
     };
     let reason = match (content, from_me) {

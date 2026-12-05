@@ -60,6 +60,8 @@ pub const KIND_SYNC_MEDIA: u16 = 21;
 pub const KIND_SYNC_MEDIA_SETTINGS: u16 = 22;
 /// Kind number of [`ExtContent::ContactRequestCard`].
 pub const KIND_CONTACT_REQUEST_CARD: u16 = 24;
+/// Kind number of [`ExtContent::Padding`].
+pub const KIND_PADDING: u16 = 25;
 
 /// The fingerprint of a card that a first packet announces and the
 /// `ContactRequestCard` that follows must match: BLAKE3 of
@@ -278,6 +280,11 @@ pub enum ExtContent {
     /// The card announced by the first packet of an invitation or of a
     /// rescue copy (kind 24), in the next packet of the same session.
     ContactRequestCard { card: Box<ContactCard> },
+    /// Nothing (kind 25), ignored by the receiver: the last packet of an
+    /// invitation, so that it is as many packets as a rescue copy, and the
+    /// small first packet of a session whose first content travels as the
+    /// `Normal` that follows it (spec, "Tailles").
+    Padding,
 }
 
 /// Body of a [`RescuedMessage`]: only plain text or a reply, never
@@ -357,6 +364,7 @@ impl fmt::Debug for ExtContent {
             }
             ExtContent::SyncSeen { seen } => write!(f, "SyncSeen(<{} entries>)", seen.len()),
             ExtContent::ContactRequest { .. } => write!(f, "ContactRequest"),
+            ExtContent::Padding => write!(f, "Padding"),
             ExtContent::ContactRequestCard { card } => write!(
                 f,
                 "ContactRequestCard(<{} devices>)",
@@ -524,6 +532,7 @@ impl ExtContent {
                 UnknownPolicy::Ignore,
                 encode(&card),
             ),
+            ExtContent::Padding => (KIND_PADDING, UnknownPolicy::Ignore, Vec::new()),
             ExtContent::RequestAccepted { replayed } => (
                 KIND_REQUEST_ACCEPTED,
                 UnknownPolicy::Ignore,
@@ -682,6 +691,10 @@ impl ExtContent {
                 card_hash: parse(data)?,
             },
             KIND_CONTACT_REQUEST_CARD => ExtContent::ContactRequestCard { card: parse(data)? },
+            KIND_PADDING => {
+                parse::<()>(data)?;
+                ExtContent::Padding
+            }
             KIND_REQUEST_ACCEPTED => {
                 let replayed: Vec<[u8; 16]> = parse(data)?;
                 ExtContent::RequestAccepted {
@@ -846,6 +859,7 @@ impl ExtContent {
             }
             ExtContent::ContactRequest { .. }
             | ExtContent::ContactRequestCard { .. }
+            | ExtContent::Padding
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::RescueKey { .. }
@@ -1127,6 +1141,22 @@ mod tests {
         want.extend([1; 16]);
         want.extend([0xAC, 0x02, 0, 2, b'h', b'i']);
         assert_eq!(data, want);
+        // Padding: no byte at all; one is refused.
+        let Body::Ext {
+            kind,
+            unknown,
+            data,
+        } = ExtContent::Padding.to_body()
+        else {
+            panic!("Ext expected");
+        };
+        assert_eq!((kind, unknown), (25, UnknownPolicy::Ignore));
+        assert!(data.is_empty());
+        assert_eq!(
+            ExtContent::decode(kind, &[]).unwrap(),
+            Some(ExtContent::Padding)
+        );
+        assert!(ExtContent::decode(kind, &[0]).is_err());
         // The card's hash is BLAKE3 of its encoding.
         let c = card();
         assert_eq!(card_hash(&c), *blake3::hash(&c.encode()).as_bytes());

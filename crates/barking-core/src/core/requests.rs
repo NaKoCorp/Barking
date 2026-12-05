@@ -680,20 +680,6 @@ fn query_pending(q: &impl Queries, sql: &str, key: &[u8]) -> Result<Vec<PendingI
     rows.map(|r| into_pending(r.map_err(map_err)?)).collect()
 }
 
-/// The invites held until their card arrives (`card_hash` set), oldest
-/// first.
-fn awaiting_card(q: &impl Queries) -> Result<Vec<PendingInitial>> {
-    let mut stmt = q
-        .conn()
-        .prepare(&format!(
-            "SELECT {PENDING_COLUMNS} FROM pending_initials WHERE card_hash IS NOT NULL
-             ORDER BY received_at, rowid"
-        ))
-        .map_err(map_err)?;
-    let rows = stmt.query_map([], pending_row).map_err(map_err)?;
-    rows.map(|r| into_pending(r.map_err(map_err)?)).collect()
-}
-
 /// Holds a first packet. Returns `false` (and changes nothing) if a packet
 /// with the same id is already held.
 pub(super) fn insert_pending_initial(q: &impl Queries, p: &PendingInitial) -> Result<bool> {
@@ -856,7 +842,8 @@ pub(super) fn attach_unknown_to_fp(
     let queued = query_pending(
         q,
         &format!(
-            "SELECT {PENDING_COLUMNS} FROM pending_initials WHERE ik = ?1 AND fp IS NULL
+            "SELECT {PENDING_COLUMNS} FROM pending_initials
+             WHERE ik = ?1 AND fp IS NULL AND card_hash IS NULL
              ORDER BY received_at, rowid"
         ),
         ik,
@@ -1031,10 +1018,11 @@ pub(super) fn insert_invite_packet(
 }
 
 /// The ack of an invitation's packet `acked` (an invite I sent, or the
-/// one of an acceptance or a restore): the other packet sealed for the same
-/// device under the same delivery, its card (spec "Tailles"), was taken
-/// with it or is no longer needed. Never acked itself while the invite
-/// waits as a request, it is settled here and leaves the send queue. Only
+/// one of an acceptance or a restore): the other packets sealed for the
+/// same device under the same delivery, its card and padding (spec
+/// "Tailles"), were taken with it or are no longer needed. Never acked
+/// themselves while the invite waits as a request, they are settled here
+/// and leave the send queue. Only
 /// deliveries without a message row are concerned: a message's resends
 /// are left to their own acks.
 pub(super) fn settle_invite_card(q: &impl Queries, acked: PacketId, now: u64) -> Result<()> {
@@ -1266,14 +1254,17 @@ fn hold_until_card(
     quarantine(q, limiter, first.packet, first.now, R_AWAITING_CARD)
 }
 
-/// A `Wire::Normal` in my introduction mailbox (spec, "Tailles"): tried as
-/// the card that follows an invite held until it arrives (`card_hash`
-/// set), with that invite's responder state. `None` when none opens it
-/// (the caller tries my recent sessions).
+/// A `Wire::Normal` in my introduction mailbox (spec, "Tailles"): tried
+/// with the responder state of each held invite, waiting for its card
+/// (`card_hash` set) or attached to a request. `None` when none opens it
+/// (the caller tries my recent sessions). A held state that cannot be read
+/// back is logged (`R_HANDSHAKE`, grouped) and skipped.
 ///
-/// Opened, its envelope passes `check_envelope` and must be a
-/// `ContactRequestCard` (otherwise `R_UNEXPECTED`) whose card has the
-/// announced hash (otherwise `R_CARD_MISMATCH`, the invite kept waiting).
+/// Opened, its envelope passes `check_envelope`. The invite's last packet
+/// (`Padding`) is marked seen and dropped (`Ignored`). Otherwise it must be
+/// the `ContactRequestCard` of an invite still waiting (otherwise
+/// `R_UNEXPECTED`) whose card has the announced hash (otherwise
+/// `R_CARD_MISMATCH`, the invite kept waiting).
 /// The invite is then handled as one carrying that card (`on_invitation`):
 /// its checks, spec B7 included (`old_card_from_unlisted`,
 /// `drop_unlisted_on_supersede`), run now, before the request is shown or
@@ -1288,48 +1279,103 @@ pub(super) fn on_intro_normal(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Option<RxOut>> {
-    let waiting = awaiting_card(q)?;
-    for held in waiting {
+    for held in held_invites(q)? {
         let Ok(mut state) = HeldResponder::decode(&held.state) else {
+            log_limited(
+                q,
+                limiter,
+                now,
+                Some(held.packet_id),
+                &TransparencyEvent::DecryptFailed {
+                    packet_id: held.packet_id,
+                    reason: R_HANDSHAKE.to_owned(),
+                },
+            )?;
             continue;
         };
         let Some(pt) = state.open_next(device, held.sealer, msg, now) else {
             continue;
         };
-        return on_card(q, limiter, device, packet, &held, &state, &pt, now, rng).map(Some);
+        let Ok(env) = envelope::decode(&pt) else {
+            return quarantine(q, limiter, packet, now, R_BAD_CONTENT).map(Some);
+        };
+        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now)? {
+            return quarantine(q, limiter, packet, now, reason).map(Some);
+        }
+        let content = match &env.body {
+            Body::Ext { kind, data, .. } => match ExtContent::decode(*kind, data) {
+                Ok(content) => content,
+                Err(_) => return quarantine(q, limiter, packet, now, R_BAD_CONTENT).map(Some),
+            },
+            _ => None,
+        };
+        // A card that this held invite's session also opens (a resend in
+        // the same session) belongs to the invite still waiting for it.
+        if held.card_hash.is_none()
+            && matches!(content, Some(ExtContent::ContactRequestCard { .. }))
+        {
+            continue;
+        }
+        return match content {
+            Some(ExtContent::Padding) => {
+                q.mark_seen(packet.id, now)?;
+                Ok(Some(ReceiveOutcome::Ignored))
+            }
+            Some(ExtContent::ContactRequestCard { card }) => {
+                let card_packet = CardPacket {
+                    packet,
+                    sent_at: env.sent_at,
+                    card: &card,
+                };
+                on_card(q, limiter, device, card_packet, &held, &state, now, rng).map(Some)
+            }
+            _ => quarantine(q, limiter, packet, now, R_UNEXPECTED).map(Some),
+        };
     }
     Ok(None)
 }
 
-/// `on_intro_normal` once `held`'s session opened the card packet `packet`
-/// (plaintext `pt`).
+/// The held invites, waiting for their card or attached to a request,
+/// oldest first.
+fn held_invites(q: &impl Queries) -> Result<Vec<PendingInitial>> {
+    let mut stmt = q
+        .conn()
+        .prepare(&format!(
+            "SELECT {PENDING_COLUMNS} FROM pending_initials
+             WHERE card_hash IS NOT NULL OR invite = 1 ORDER BY received_at, rowid"
+        ))
+        .map_err(map_err)?;
+    let rows = stmt.query_map([], pending_row).map_err(map_err)?;
+    rows.map(|r| into_pending(r.map_err(map_err)?)).collect()
+}
+
+/// The card packet of an invite, opened: the packet, its envelope's date
+/// and its card.
+struct CardPacket<'a> {
+    packet: &'a Packet,
+    sent_at: u64,
+    card: &'a ContactCard,
+}
+
+/// `on_intro_normal` once the session of `held`, an invite waiting for its
+/// card, opened its card packet.
 #[allow(clippy::too_many_arguments)]
 fn on_card(
     q: &impl Queries,
     limiter: &mut LogLimiter,
     device: &DeviceKeys,
-    packet: &Packet,
+    opened: CardPacket<'_>,
     held: &PendingInitial,
     state: &HeldResponder,
-    pt: &[u8],
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
-    let Ok(env) = envelope::decode(pt) else {
-        return quarantine(q, limiter, packet, now, R_BAD_CONTENT);
-    };
-    if let Err(reason) = super::receive::check_envelope(q, packet, &env, now)? {
-        return quarantine(q, limiter, packet, now, reason);
-    }
-    let card = match &env.body {
-        Body::Ext { kind, data, .. } => match ExtContent::decode(*kind, data) {
-            Ok(Some(ExtContent::ContactRequestCard { card })) => card,
-            Ok(_) => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
-            Err(_) => return quarantine(q, limiter, packet, now, R_BAD_CONTENT),
-        },
-        _ => return quarantine(q, limiter, packet, now, R_UNEXPECTED),
-    };
-    if Some(content::card_hash(&card)) != held.card_hash {
+    let CardPacket {
+        packet,
+        sent_at,
+        card,
+    } = opened;
+    if Some(content::card_hash(card)) != held.card_hash {
         return quarantine(q, limiter, packet, now, R_CARD_MISMATCH);
     }
     let (Ok(first_packet), Ok(init)) = (Packet::decode(&held.bytes), state.init()) else {
@@ -1346,10 +1392,10 @@ fn on_card(
         now,
     };
     let sent = Sent {
-        at: env.sent_at,
+        at: sent_at,
         id: held.message_id,
     };
-    let out = on_invitation(q, limiter, &first, &peer, sent, &card, rng)?;
+    let out = on_invitation(q, limiter, &first, &peer, sent, card, rng)?;
     let refused = matches!(
         &out,
         ReceiveOutcome::Quarantined { reason } if reason != R_PENDING_REQUEST
@@ -1683,7 +1729,9 @@ fn hold_invitation(
     let other_session = list_pending_by_ik(q, &first.init.ik)?
         .into_iter()
         .filter(|p| p.session_id != first.session && p.fp.is_none_or(|f| f == fp));
-    let older_invite = list_pending_by_fp(q, fp)?.into_iter().filter(|p| p.invite);
+    let older_invite = list_pending_by_fp(q, fp)?
+        .into_iter()
+        .filter(|p| p.invite && p.packet_id != first.packet.id);
     drop_for_good(q, other_session.chain(older_invite), first.now)?;
     // Its own row, held until its card came (`on_intro_normal`), is
     // replaced: attached to the request, the card arrived.
@@ -2016,9 +2064,10 @@ pub(super) fn invitation_fits(card: &ContactCard) -> bool {
 }
 
 /// Seals my invitation with `card` for the devices of `target`, in the
-/// caller's transaction: always two packets per device, the first
-/// (`ContactRequest`, the card's hash) then the card (`ContactRequestCard`)
-/// in the same session, in the same mailbox. Each packet has a delivery
+/// caller's transaction: always three packets per device, all of tier L,
+/// as a rescue copy: the first (`ContactRequest`, the card's hash), the
+/// card (`ContactRequestCard`), then `Padding`, in the same session and
+/// mailbox. Each packet has a delivery
 /// under `message_id` without a message row, so that its ack clears the
 /// send queue.
 fn seal_invitation(
@@ -2031,7 +2080,11 @@ fn seal_invitation(
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<Sealed>> {
     let (first, follow) = invitation_bodies(card);
-    let follow = [(follow, random_message_id(rng))];
+    // Always three packets, as a rescue copy: the last one is nothing.
+    let follow = [
+        (follow, random_message_id(rng)),
+        (ExtContent::Padding.to_body(), random_message_id(rng)),
+    ];
     let sealed = seal_split(
         q,
         device,
@@ -2055,7 +2108,7 @@ fn seal_invitation(
 fn flatten(sealed: Vec<Sealed>) -> Vec<Packet> {
     sealed
         .into_iter()
-        .flat_map(|s| core::iter::once(s.packet).chain(s.follow))
+        .flat_map(|s| s.opener.into_iter().chain([s.packet]).chain(s.follow))
         .collect()
 }
 

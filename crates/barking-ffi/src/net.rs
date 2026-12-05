@@ -1066,7 +1066,7 @@ mod tests {
 
     /// Alice ("Alice") knows Bob and invites him at `at`. Returns Alice's
     /// core, Bob's, Alice's fingerprint and the invite's packets (its first
-    /// packet, then the card).
+    /// packet, the card, the padding).
     fn alice_invites_bob(
         dir: &tempfile::TempDir,
         at: u64,
@@ -1079,20 +1079,24 @@ mod tests {
         a.add_contact(&b.contact_card("Bob").unwrap(), None, at, &mut rng)
             .unwrap();
         let out = a.invite(&b.fingerprint(), at, &mut rng).unwrap();
-        assert_eq!(out.len(), 2);
+        assert_eq!(out.len(), 3);
         let fa = a.fingerprint();
         (a, b, fa, out)
     }
 
-    /// Delivers `packets` to `to` at `at`: the outcome of the last (an
-    /// invite's request shows once its card arrives).
+    /// Delivers `packets` to `to` at `at`: the outcome of the last that is
+    /// not `Ignored` (an invite's padding is; its request shows once its
+    /// card arrives).
     fn deliver(to: &mut Core, packets: &[barking_core::packet::Packet], at: u64) -> ReceiveOutcome {
         let mut rng = rand::rng();
-        packets
-            .iter()
-            .map(|p| to.receive(&p.encode(), "t", at, &mut rng).unwrap())
-            .last()
-            .unwrap()
+        let mut out = ReceiveOutcome::Ignored;
+        for p in packets {
+            let got = to.receive(&p.encode(), "t", at, &mut rng).unwrap();
+            if !matches!(got, ReceiveOutcome::Ignored) {
+                out = got;
+            }
+        }
+        out
     }
 
     /// Alice and Bob know each other, Bob acked one of her texts (with his
