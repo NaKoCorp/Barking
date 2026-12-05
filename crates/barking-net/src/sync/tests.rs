@@ -3047,13 +3047,12 @@ async fn token_change_unsubscribes_then_resubscribes_in_one_sync() {
         (report.unsubscribed, report.subscribed),
         (first.subscribed, first.subscribed)
     );
-    // `apply_config` ran: the new hash, fresh collapse labels and secrets.
+    // `apply_config` ran: the new hash, fresh secrets.
     let st = push_state(&core);
     assert_eq!(st.config_hash, Some(PushState::config_hash_of(&cfg)));
     assert_eq!(st.subs.len(), old.subs.len());
     for (m, b) in &st.subs {
         assert_eq!(b.nodes.len(), crate::push::WAKE_NODES);
-        assert_ne!(b.collapse, old.subs[m].collapse);
         assert!(b.nodes.iter().all(|n| !old.subs[m].nodes.contains(n)));
     }
 }
@@ -3079,7 +3078,6 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
         (MailboxId([0xEE; 16]), SubKind::Messages),
         crate::push::BoxSubs {
             day: today - 2,
-            collapse: [1; 16],
             nodes: vec![(holder, [3; 32])],
         },
     );

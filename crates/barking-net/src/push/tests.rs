@@ -52,9 +52,8 @@ fn subbed(s: &mut PushState, m: MailboxId, day: u32, nodes: &[usize]) {
 }
 
 fn subbed_kind(s: &mut PushState, m: MailboxId, kind: SubKind, day: u32, nodes: &[usize]) {
-    let mut rng = StdRng::seed_from_u64(1);
     for &n in nodes {
-        s.note_subscribed(m, kind, day, id_of(n), [n as u8; 32], &mut rng);
+        s.note_subscribed(m, kind, day, id_of(n), [n as u8; 32]);
     }
 }
 
@@ -199,23 +198,71 @@ fn past_days_are_forgotten_without_unsubscribe() {
 }
 
 #[test]
-fn same_collapse_tag_for_both_nodes_of_a_mailbox() {
+fn collapse_same_for_all_mailboxes_same_day() {
     let c = cfg(1);
-    let mut rng = StdRng::seed_from_u64(3);
     let mut s = state_for(&c);
-    let tag = s.collapse_for(mb(1), M, today(), &mut rng);
-    s.note_subscribed(mb(1), M, today(), id_of(0), [0; 32], &mut rng);
-    s.note_subscribed(mb(1), M, today(), id_of(1), [1; 32], &mut rng);
-    assert_eq!(s.subs[&(mb(1), M)].collapse, tag);
+    let tag = s.collapse_for(WakeReason::Message, today());
+    // Nothing of the mailbox enters the label, and noting subscriptions
+    // never changes it.
+    s.note_subscribed(mb(1), M, today(), id_of(0), [0; 32]);
+    s.note_subscribed(mb(1), M, today(), id_of(1), [1; 32]);
+    s.note_subscribed(mb(2), M, today(), id_of(0), [0; 32]);
+    assert_eq!(s.collapse_for(WakeReason::Message, today()), tag);
     assert_eq!(s.subs[&(mb(1), M)].nodes.len(), 2);
-    // A second mailbox gets its own label.
-    let other = s.collapse_for(mb(2), M, today(), &mut rng);
-    assert_ne!(other, tag);
-    // Unsubscribing the last node drops the mailbox.
+    // Unsubscribing the last node drops the mailbox, not the label.
     s.note_unsubscribed(&mb(1), M, &id_of(0));
-    assert_eq!(s.subs[&(mb(1), M)].collapse, tag);
     s.note_unsubscribed(&mb(1), M, &id_of(1));
     assert!(!s.subs.contains_key(&(mb(1), M)));
+    assert_eq!(s.collapse_for(WakeReason::Message, today()), tag);
+}
+
+#[test]
+fn collapse_differs_by_reason_and_day() {
+    let s = state_for(&cfg(1));
+    let msg = s.collapse_for(WakeReason::Message, today());
+    assert_ne!(msg, s.collapse_for(WakeReason::Receipt, today()));
+    assert_ne!(msg, s.collapse_for(WakeReason::Message, today() + 1));
+    assert_ne!(
+        s.collapse_for(WakeReason::Receipt, today()),
+        s.collapse_for(WakeReason::Receipt, today() + 1)
+    );
+    // Stable for the same reason and day.
+    assert_eq!(msg, s.collapse_for(WakeReason::Message, today()));
+}
+
+#[test]
+fn collapse_differs_between_devices() {
+    let c = cfg(1);
+    let (a, b) = (state_for(&c), state_for(&c));
+    assert_ne!(a.label_key, b.label_key);
+    assert_ne!(
+        a.collapse_for(WakeReason::Message, today()),
+        b.collapse_for(WakeReason::Message, today())
+    );
+}
+
+#[test]
+fn collapse_label_is_the_keyed_hash_of_reason_and_day() {
+    let s = PushState {
+        label_key: [0x5A; 32],
+        ..PushState::default()
+    };
+    let mut msg = b"barking/v1/apns-collapse".to_vec();
+    msg.push(1);
+    msg.extend_from_slice(&20_000u32.to_le_bytes());
+    let want = blake3::keyed_hash(&[0x5A; 32], &msg);
+    assert_eq!(
+        s.collapse_for(WakeReason::Receipt, 20_000),
+        want.as_bytes()[..16]
+    );
+}
+
+#[test]
+fn label_key_survives_save_and_load() {
+    let (_dir, mut core) = subject(NOW);
+    let s = state_for(&cfg(1));
+    s.save(&mut core).unwrap();
+    assert_eq!(PushState::load(&core).unwrap().label_key, s.label_key);
 }
 
 #[test]
@@ -294,7 +341,10 @@ fn apply_config_sets_hash_and_clears_subs() {
 #[test]
 fn load_save_roundtrip_and_unreadable_state() {
     let (_dir, mut core) = subject(NOW);
-    assert_eq!(PushState::load(&core).unwrap(), PushState::default());
+    assert_eq!(
+        PushState::load(&core).unwrap().subs,
+        PushState::default().subs
+    );
     let c = cfg(1);
     let mut s = state_for(&c);
     subbed(&mut s, mb(1), today(), &[0, 1]);
@@ -303,7 +353,8 @@ fn load_save_roundtrip_and_unreadable_state() {
     assert_eq!(PushState::load(&core).unwrap(), s);
     core.set_transport_state(PUSH_STATE_KEY, b"\xff\xfe garbage")
         .unwrap();
-    assert_eq!(PushState::load(&core).unwrap(), PushState::default());
+    let fresh = PushState::load(&core).unwrap();
+    assert_eq!(fresh, with_key(PushState::default(), &fresh));
     let mut bytes = s.encode();
     bytes[0] = FORMAT + 1;
     assert!(PushState::decode(&bytes).is_none());
@@ -316,13 +367,13 @@ fn hex(b: &[u8]) -> String {
 fn golden_state() -> PushState {
     let mut s = PushState {
         config_hash: Some([0xAB; 32]),
+        label_key: [0x5A; 32],
         ..PushState::default()
     };
     s.subs.insert(
         (MailboxId([1; 16]), M),
         BoxSubs {
             day: 20_000,
-            collapse: [2; 16],
             nodes: vec![(NodeId([3; 32]), [4; 32]), (NodeId([5; 32]), [6; 32])],
         },
     );
@@ -330,55 +381,88 @@ fn golden_state() -> PushState {
     s
 }
 
-const FORMAT_1: &str = "0101abababababababababababababababababababababababababababababababab0101010101010101010101010101010101a09c010202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050505050505050505060606060606060606060606060606060606060606060606060606060606060601070707070707070707070707070707070707070707070707070707070707070780c7acda06";
+const FORMAT_1_HEX: &str = "0101abababababababababababababababababababababababababababababababab0101010101010101010101010101010101a09c010202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050505050505050505060606060606060606060606060606060606060606060606060606060606060601070707070707070707070707070707070707070707070707070707070707070780c7acda06";
 
-/// `golden_state` plus an `Acks` entry: what format 2 adds.
+/// `golden_state` plus an `Acks` entry: what format 2 added.
 fn golden_state_2() -> PushState {
     let mut s = golden_state();
     s.subs.insert(
         (MailboxId([8; 16]), A),
         BoxSubs {
             day: 20_001,
-            collapse: [9; 16],
             nodes: vec![(NodeId([10; 32]), [11; 32])],
         },
     );
     s
 }
 
-const FORMAT_2: &str = "0201abababababababababababababababababababababababababababababababab020101010101010101010101010101010100a09c01020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c0109090909090909090909090909090909010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
+const FORMAT_2_HEX: &str = "0201abababababababababababababababababababababababababababababababab020101010101010101010101010101010100a09c01020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c0109090909090909090909090909090909010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
+
+const FORMAT_3_HEX: &str = "0301abababababababababababababababababababababababababababababababab5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a020101010101010101010101010101010100a09c010203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c01010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
+
+/// What an older format reads as: the state without a label key of its own.
+fn with_key(mut s: PushState, back: &PushState) -> PushState {
+    s.label_key = back.label_key;
+    s
+}
 
 #[test]
 fn push_state_golden_bytes() {
-    assert_eq!(FORMAT, 2);
+    assert_eq!(FORMAT, 3);
     let bytes = golden_state_2().encode();
     assert_eq!(
         hex(&bytes),
-        FORMAT_2,
+        FORMAT_3_HEX,
         "the stored push state changed: bump FORMAT and migrate"
     );
-    let back = PushState::decode(&data_encoding::HEXLOWER.decode(FORMAT_2.as_bytes()).unwrap())
-        .expect("format 2 reads");
+    let back = PushState::decode(
+        &data_encoding::HEXLOWER
+            .decode(FORMAT_3_HEX.as_bytes())
+            .unwrap(),
+    )
+    .expect("format 3 reads");
     assert_eq!(back, golden_state_2());
 }
 
 #[test]
-fn push_state_format_1_reads_as_messages() {
-    let bytes = data_encoding::HEXLOWER.decode(FORMAT_1.as_bytes()).unwrap();
-    // Every subscription of format 1 was a `Messages` one: none is lost.
-    let back = PushState::decode(&bytes).expect("format 1 still reads");
-    assert_eq!(back, golden_state());
-    assert_eq!(back.subs.len(), 1);
-    assert!(back.subs.keys().all(|(_, kind)| *kind == M));
-    // Read through the core's database too, and written back as format 2.
+fn push_state_format_2_reads_without_labels() {
+    let bytes = data_encoding::HEXLOWER
+        .decode(FORMAT_2_HEX.as_bytes())
+        .unwrap();
+    let back = PushState::decode(&bytes).expect("format 2 still reads");
+    // Subscriptions of both kinds kept; the per-mailbox labels are gone and
+    // the device has a label key of its own.
+    assert_eq!(back, with_key(golden_state_2(), &back));
+    assert_ne!(back.label_key, [0u8; 32]);
     let (_dir, mut core) = subject(NOW);
     core.set_transport_state(PUSH_STATE_KEY, &bytes).unwrap();
     let loaded = PushState::load(&core).unwrap();
-    assert_eq!(loaded, golden_state());
     loaded.save(&mut core).unwrap();
     let saved = core.transport_state(PUSH_STATE_KEY).unwrap().unwrap();
     assert_eq!(saved[0], FORMAT);
-    assert_eq!(PushState::decode(&saved), Some(golden_state()));
+    assert_eq!(PushState::decode(&saved), Some(loaded));
+}
+
+#[test]
+fn push_state_format_1_reads_as_messages() {
+    let bytes = data_encoding::HEXLOWER
+        .decode(FORMAT_1_HEX.as_bytes())
+        .unwrap();
+    // Every subscription of format 1 was a `Messages` one: none is lost.
+    let back = PushState::decode(&bytes).expect("format 1 still reads");
+    assert_eq!(back, with_key(golden_state(), &back));
+    assert_eq!(back.subs.len(), 1);
+    assert!(back.subs.keys().all(|(_, kind)| *kind == M));
+    // Read through the core's database too, and written back as the
+    // current format.
+    let (_dir, mut core) = subject(NOW);
+    core.set_transport_state(PUSH_STATE_KEY, &bytes).unwrap();
+    let loaded = PushState::load(&core).unwrap();
+    assert_eq!(loaded, with_key(golden_state(), &loaded));
+    loaded.save(&mut core).unwrap();
+    let saved = core.transport_state(PUSH_STATE_KEY).unwrap().unwrap();
+    assert_eq!(saved[0], FORMAT);
+    assert_eq!(PushState::decode(&saved), Some(loaded.clone()));
     // The plan keeps the old subscriptions where they are.
     let c = cfg(1);
     let mut st = loaded;
@@ -424,15 +508,7 @@ fn plan_push_keeps_kinds_apart() {
         vec![(mb(1), A, id_of(3), [3; 32]), (mb(1), A, id_of(4), [4; 32])]
     );
     assert_eq!(plan.forget, vec![(mb(1), A)]);
-    // Each kind has its own collapse label and its own nodes.
-    let mut rng = StdRng::seed_from_u64(5);
-    let mut fresh = state_for(&c);
-    let labels = [
-        fresh.collapse_for(mb(1), M, today(), &mut rng),
-        fresh.collapse_for(mb(1), A, today(), &mut rng),
-    ];
-    assert_ne!(labels[0], labels[1]);
-    assert_eq!(fresh.subs.len(), 2);
+    // Each kind has its own nodes.
     s.note_unsubscribed(&mb(1), A, &id_of(3));
     s.note_unsubscribed(&mb(1), A, &id_of(4));
     assert!(!s.subs.contains_key(&(mb(1), A)));

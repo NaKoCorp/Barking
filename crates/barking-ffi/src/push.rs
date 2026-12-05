@@ -264,7 +264,6 @@ mod tests {
     fn held(day: u32, nodes: &[u8]) -> BoxSubs {
         BoxSubs {
             day,
-            collapse: [0; 16],
             nodes: nodes.iter().map(|&n| (NodeId([n; 32]), [0; 32])).collect(),
         }
     }

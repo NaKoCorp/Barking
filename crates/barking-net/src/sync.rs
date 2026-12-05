@@ -1968,7 +1968,7 @@ where
                     self.keep_conn(node, conn);
                     break None;
                 }
-                let collapse = push.collapse_for(mailbox, kind, day, &mut rand::rng());
+                let collapse = push.collapse_for(crate::push::wake_reason(kind), day);
                 let (sub, secret) =
                     build_subscription(cfg, mailbox, day, kind, collapse, &mut rand::rng());
                 let request = self.dialer.subscribe(&mut conn, &sub, self.pow_left);
@@ -2020,7 +2020,7 @@ where
                 // No wake support announced.
                 None => push.note_no_wake(node, now),
                 Some((DepositOutcome::Answered(Ok(())), secret)) => {
-                    push.note_subscribed(mailbox, kind, day, node, secret, &mut rand::rng());
+                    push.note_subscribed(mailbox, kind, day, node, secret);
                     self.report.subscribed += 1;
                 }
                 Some((DepositOutcome::Answered(Err(ErrorReason::Unsupported)), _)) => {
