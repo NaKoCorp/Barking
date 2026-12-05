@@ -26,6 +26,14 @@ seal_keys = [
   { id = 3, file = "/etc/barking-push/seal3.key" },
 ]
 
+# APNs environments this relay pushes to: "Production" and/or "Sandbox"
+# (default ["Production"]). A device token sealed for an environment not
+# listed is counted invalid and never sent to Apple, and costs no quota.
+# Health is tracked per environment: the relay announces itself unavailable
+# only when every listed environment fails on its side. List "Sandbox" only
+# on a relay for development builds.
+# apns_environments = ["Production"]
+
 # Simultaneous QUIC connections, in total (default 10000) and per IP address,
 # per /64 prefix for IPv6 (default 16).
 # max_connections = 10000

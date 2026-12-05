@@ -88,7 +88,7 @@ impl RelayRef {
 }
 
 /// APNs environment the device token belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ApnsEnv {
     Sandbox,
     Production,

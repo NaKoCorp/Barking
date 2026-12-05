@@ -167,6 +167,7 @@ fn run(config_path: &Path) -> Result<(), BoxError> {
         max_connections_per_ip: cfg.max_connections_per_ip,
     };
     let every = Duration::from_secs(cfg.log_interval_secs);
+    let served = cfg.apns_environments.clone();
 
     init_logging();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -178,7 +179,9 @@ fn run(config_path: &Path) -> Result<(), BoxError> {
         let (stop_tx, stop_rx) = watch::channel(false);
         tracing::info!("relay {id} started");
         let reporter = tokio::spawn(report_loop(stats.clone(), every, stop_rx.clone()));
-        let server = tokio::spawn(serve(endpoints, id, keys, pusher, stats, limits, stop_rx));
+        let server = tokio::spawn(serve(
+            endpoints, id, keys, pusher, stats, served, limits, stop_rx,
+        ));
         shutdown_signal().await;
         let _ = stop_tx.send(true);
         let _ = server.await;

@@ -85,6 +85,7 @@ async fn start_with<P: Pusher>(
         vec![(3, key.clone())],
         served,
         stats.clone(),
+        vec![ApnsEnv::Sandbox, ApnsEnv::Production],
         limits,
         rx,
     ));

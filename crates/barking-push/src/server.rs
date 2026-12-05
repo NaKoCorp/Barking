@@ -179,6 +179,9 @@ struct Shared<P> {
     keys: Vec<(u8, SealKey)>,
     pusher: Arc<P>,
     stats: Arc<RelayStats>,
+    /// APNs environments this relay pushes to; a token for another one is
+    /// invalid.
+    served: Vec<ApnsEnv>,
     /// Per-device and per-sealed-token limits.
     gate: Mutex<PushGate>,
     intake: Mutex<IntakeBudget>,
@@ -197,6 +200,7 @@ impl<P> Shared<P> {
         keys: Vec<(u8, SealKey)>,
         pusher: Arc<P>,
         stats: Arc<RelayStats>,
+        served: Vec<ApnsEnv>,
     ) -> Arc<Shared<P>> {
         Arc::new(Shared {
             node_id,
@@ -206,7 +210,8 @@ impl<P> Shared<P> {
             gate: Mutex::new(PushGate::new()),
             intake: Mutex::new(IntakeBudget::new()),
             permits: Permits::new(MAX_INFLIGHT_PUSHES),
-            health: Mutex::new(ApnsHealth::new(Instant::now())),
+            health: Mutex::new(ApnsHealth::new(&served)),
+            served,
             draining: AtomicBool::new(false),
         })
     }
@@ -257,13 +262,16 @@ fn today() -> u64 {
 /// drains: new connections are refused, `Wake` on open ones is answered
 /// `NodeFull`, and in-flight pushes get up to `DRAIN_TIMEOUT` to finish
 /// before the endpoints close. `node_id` is the identity of the key the
-/// endpoints were bound with.
+/// endpoints were bound with; only tokens of the `served` APNs environments
+/// are pushed.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve<P: Pusher>(
     endpoints: Vec<Endpoint>,
     node_id: NodeId,
     keys: Vec<(u8, SealKey)>,
     pusher: Arc<P>,
     stats: Arc<RelayStats>,
+    served: Vec<ApnsEnv>,
     limits: ConnLimits,
     stop: watch::Receiver<bool>,
 ) {
@@ -273,6 +281,7 @@ pub async fn serve<P: Pusher>(
         keys,
         pusher,
         stats,
+        served,
         limits,
         stop,
         PROBE_EVERY,
@@ -290,13 +299,14 @@ async fn serve_inner<P: Pusher>(
     keys: Vec<(u8, SealKey)>,
     pusher: Arc<P>,
     stats: Arc<RelayStats>,
+    served: Vec<ApnsEnv>,
     limits: ConnLimits,
     mut stop: watch::Receiver<bool>,
     probe_every: Duration,
     drain: Duration,
 ) {
     stats.unavailable.store(false, Relaxed);
-    let shared = Shared::new(node_id, keys, pusher, stats);
+    let shared = Shared::new(node_id, keys, pusher, stats, served);
     let prober = tokio::spawn(probe_loop(shared.clone(), probe_every, stop.clone()));
     let conns = Arc::new(Conns {
         limits,
@@ -331,9 +341,9 @@ async fn serve_inner<P: Pusher>(
     let _ = prober.await;
 }
 
-/// While the relay is unavailable, probes APNs every `every` in the
-/// environment of the last fault; a probe that is not a relay fault puts
-/// the relay back in service.
+/// Probes APNs every `every` in each served environment in fault (the relay
+/// may still serve through another one); a probe that is not a relay fault
+/// puts that environment back in service.
 async fn probe_loop<P: Pusher>(
     shared: Arc<Shared<P>>,
     every: Duration,
@@ -352,24 +362,24 @@ async fn probe_loop<P: Pusher>(
                 continue;
             }
         }
-        if shared.available() {
-            continue;
-        }
-        let env = shared
+        let envs = shared
             .health
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .probe_env();
-        // Abandoned on stop, so that `serve` does not wait for APNs.
-        let outcome = tokio::select! {
-            o = timeout(PUSH_TIMEOUT, shared.pusher.probe(env)) => {
-                o.unwrap_or(PushOutcome::Failed(0))
-            }
-            _ = stop.wait_for(|s| *s) => return,
-        };
-        // A probe answered 429 or 410 counts as healthy: APNs accepted the
-        // relay's credentials and connection, only not the (dummy) push.
-        shared.record(outcome, env);
+            .probe_envs();
+        for env in envs {
+            // Abandoned on stop, so that `serve` does not wait for APNs.
+            let outcome = tokio::select! {
+                o = timeout(PUSH_TIMEOUT, shared.pusher.probe(env)) => {
+                    o.unwrap_or(PushOutcome::Failed(0))
+                }
+                _ = stop.wait_for(|s| *s) => return,
+            };
+            // A probe answered 429 or 410 counts as healthy: APNs accepted
+            // the relay's credentials and connection, only not the (dummy)
+            // push.
+            shared.record(outcome, env);
+        }
     }
 }
 
@@ -606,6 +616,12 @@ fn wake_item<P: Pusher>(
         stats.expired.fetch_add(1, Relaxed);
         return true;
     }
+    // Not served here: nothing is sent to Apple, and it spends neither a
+    // permit nor device quota.
+    if !shared.served.contains(&token.env) {
+        stats.invalid.fetch_add(1, Relaxed);
+        return true;
+    }
     // Permit first: an item shed for lack of one spends no quota.
     let Some(permit) = shared.permits.acquire(peer) else {
         stats.shed.fetch_add(1, Relaxed);
@@ -746,6 +762,10 @@ mod tests {
     }
 
     fn start_with<P: Pusher>(pusher: Arc<P>, drain: Duration) -> Relay {
+        start_envs(pusher, drain, vec![ApnsEnv::Sandbox])
+    }
+
+    fn start_envs<P: Pusher>(pusher: Arc<P>, drain: Duration, served: Vec<ApnsEnv>) -> Relay {
         let key = SigningKey::from_bytes(&SEED);
         let id = NodeId::from_public_key(&key.verifying_key());
         let endpoints = bind(&["127.0.0.1:0".to_string()], &key).unwrap();
@@ -759,6 +779,7 @@ mod tests {
             vec![(3, key.clone())],
             pusher,
             stats.clone(),
+            served,
             ConnLimits::default(),
             rx,
             PROBE_TEST_EVERY,
@@ -810,6 +831,107 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
+    }
+
+    fn prod_token(byte: u8, expires_day: u64) -> WakeToken {
+        WakeToken {
+            env: ApnsEnv::Production,
+            ..token(byte, expires_day)
+        }
+    }
+
+    #[tokio::test]
+    async fn unserved_env_token_never_pushed() {
+        // Production only: a sandbox token is invalid, no Apple call, no
+        // quota (the same token still passes as production would).
+        let pusher = Slow::new(Duration::ZERO);
+        let relay = start_envs(pusher.clone(), DRAIN_TIMEOUT, vec![ApnsEnv::Production]);
+        let session = node_connect(&relay).await.unwrap();
+        let day = today() + 1;
+        for _ in 0..40 {
+            session
+                .wake(vec![relay.sealed(&token(1, day))])
+                .await
+                .unwrap();
+        }
+        let s = relay.stats.snapshot();
+        assert_eq!((s.invalid, s.limited, s.replayed, s.shed), (40, 0, 0, 0));
+        assert_eq!(pusher.started.load(Relaxed), 0);
+        // Same device token, served environment: not limited by the above.
+        session
+            .wake(vec![relay.sealed(&prod_token(1, day))])
+            .await
+            .unwrap();
+        pusher.started(1).await;
+        let _ = relay.stop.send(true);
+    }
+
+    #[tokio::test]
+    async fn sandbox_faults_do_not_take_down_production() {
+        // Both served; sandbox pushes fail on the relay side, production
+        // keeps serving and sandbox is probed to recover.
+        let pusher = Failing::new(403);
+        let relay = start_envs(
+            pusher.clone(),
+            DRAIN_TIMEOUT,
+            vec![ApnsEnv::Production, ApnsEnv::Sandbox],
+        );
+        let session = node_connect(&relay).await.unwrap();
+        for b in 1..=8u8 {
+            session
+                .wake(vec![relay.sealed(&token(b, today() + 1))])
+                .await
+                .unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while pusher.probes.lock().unwrap().is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "never probed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!relay.stats.unavailable.load(Relaxed));
+        assert!(node_connect(&relay).await.is_ok());
+        let _ = relay.stop.send(true);
+    }
+
+    #[tokio::test]
+    async fn probe_checks_every_served_env() {
+        // Both served and both failing: both are probed.
+        struct FailingBoth(Arc<Failing>);
+        impl Pusher for FailingBoth {
+            async fn push(&self, _token: WakeToken) -> PushOutcome {
+                PushOutcome::Failed(403)
+            }
+            async fn probe(&self, env: ApnsEnv) -> PushOutcome {
+                self.0.probe(env).await
+            }
+        }
+        let inner = Failing::new(403);
+        let relay = start_envs(
+            Arc::new(FailingBoth(inner.clone())),
+            DRAIN_TIMEOUT,
+            vec![ApnsEnv::Production, ApnsEnv::Sandbox],
+        );
+        let session = node_connect(&relay).await.unwrap();
+        for b in 1..=5u8 {
+            session
+                .wake(vec![
+                    relay.sealed(&token(b, today() + 1)),
+                    relay.sealed(&prod_token(b, today() + 1)),
+                ])
+                .await
+                .unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let p = inner.probes.lock().unwrap().clone();
+            if p.contains(&ApnsEnv::Production) && p.contains(&ApnsEnv::Sandbox) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "not both probed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(relay.stats.unavailable.load(Relaxed));
+        let _ = relay.stop.send(true);
     }
 
     #[tokio::test]
@@ -1022,6 +1144,7 @@ mod tests {
             vec![(3, key)],
             Slow::new(Duration::ZERO),
             stats.clone(),
+            vec![ApnsEnv::Sandbox],
         );
         let now = Instant::now();
         {

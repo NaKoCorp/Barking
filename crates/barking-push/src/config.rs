@@ -13,7 +13,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use barking_proto::push::SealKey;
+use barking_proto::push::{ApnsEnv, SealKey};
 use ed25519_dalek::SigningKey;
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -47,6 +47,10 @@ pub struct RelayConfig {
     /// Hybrid keys clients seal tokens to; two allow rotation.
     pub seal_keys: Vec<SealKeyFile>,
     pub apns: ApnsConfig,
+    /// APNs environments this relay pushes to (`"Production"`, `"Sandbox"`).
+    /// A token of another environment is refused without calling Apple.
+    #[serde(default = "default_apns_environments")]
+    pub apns_environments: Vec<ApnsEnv>,
     #[serde(default = "default_max_connections")]
     pub max_connections: u32,
     #[serde(default = "default_max_connections_per_ip")]
@@ -80,6 +84,9 @@ pub struct ApnsConfig {
 fn default_listen() -> Vec<String> {
     vec!["[::]:4433".to_string()]
 }
+fn default_apns_environments() -> Vec<ApnsEnv> {
+    vec![ApnsEnv::Production]
+}
 fn default_max_connections() -> u32 {
     10_000
 }
@@ -108,6 +115,13 @@ impl RelayConfig {
         }
         if cfg.seal_keys.len() == 2 && cfg.seal_keys[0].id == cfg.seal_keys[1].id {
             return Err(Error::Config("duplicate seal key id".into()));
+        }
+        if cfg.apns_environments.is_empty() {
+            return Err(Error::Config("apns_environments is empty".into()));
+        }
+        if cfg.apns_environments.len() == 2 && cfg.apns_environments[0] == cfg.apns_environments[1]
+        {
+            return Err(Error::Config("duplicate apns_environments entry".into()));
         }
         if cfg.max_connections == 0 || cfg.max_connections_per_ip == 0 {
             return Err(Error::Config("connection limits must be positive".into()));
@@ -230,6 +244,7 @@ key_file = "/etc/barking-push/apns.p8"
         assert_eq!(cfg.max_connections, 10_000);
         assert_eq!(cfg.max_connections_per_ip, 16);
         assert_eq!(cfg.log_interval_secs, 60);
+        assert_eq!(cfg.apns_environments, vec![ApnsEnv::Production]);
         assert_eq!(
             cfg.seal_keys,
             vec![SealKeyFile {
@@ -260,6 +275,19 @@ key_file = "/etc/barking-push/apns.p8"
             "}, { id = 2, file = \"/b\" }, { id = 3, file = \"/c\" }]",
         );
         assert!(RelayConfig::parse(&three).is_err());
+    }
+
+    #[test]
+    fn apns_environments_are_validated() {
+        let with = |v: &str| format!("apns_environments = {v}\n{MINIMAL}");
+        let both = RelayConfig::parse(&with("[\"Production\", \"Sandbox\"]")).unwrap();
+        assert_eq!(
+            both.apns_environments,
+            vec![ApnsEnv::Production, ApnsEnv::Sandbox]
+        );
+        assert!(RelayConfig::parse(&with("[]")).is_err());
+        assert!(RelayConfig::parse(&with("[\"Sandbox\", \"Sandbox\"]")).is_err());
+        assert!(RelayConfig::parse(&with("[\"Staging\"]")).is_err());
     }
 
     fn write(path: &Path, bytes: &[u8], mode: u32) {
