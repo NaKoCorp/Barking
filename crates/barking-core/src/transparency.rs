@@ -258,11 +258,16 @@ pub enum RequestResolution {
     Refused,
     /// The sender was blocked.
     Blocked,
-    /// No new packet for too long: deleted.
+    /// No new packet for `REQUEST_RETENTION_SECS` (30 days): deleted, with
+    /// its packets.
     Expired,
     /// The sender was added as a contact (here or on another of my
     /// devices): its held packets were replayed.
     AddedDirectly,
+    /// Never opened, it gave its place to a new sender's request in a full
+    /// list (spec B8): deleted, with its packets. Appended last: the stored
+    /// tags of the variants above do not move.
+    Evicted,
 }
 
 /// A `bool` added at the end of a stored variant. The log stores postcard,
@@ -662,6 +667,10 @@ impl TransparencyEvent {
                     "Contact request from {contact} closed: {contact} was added as a \
                      contact, and the messages it held were opened."
                 ),
+                RequestResolution::Evicted => format!(
+                    "Contact request from {contact} removed: never opened, it made room \
+                     for a new one in a full list."
+                ),
             },
             Self::GifConsent {
                 provider,
@@ -933,6 +942,10 @@ mod tests {
             TransparencyEvent::ContactRequestResolved {
                 contact: fp(16),
                 how: RequestResolution::AddedDirectly,
+            },
+            TransparencyEvent::ContactRequestResolved {
+                contact: fp(16),
+                how: RequestResolution::Evicted,
             },
             TransparencyEvent::SyncApplied {
                 kind: SyncKind::GifSettings,

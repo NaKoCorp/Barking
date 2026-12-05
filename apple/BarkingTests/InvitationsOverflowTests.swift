@@ -12,8 +12,8 @@ final class InvitationsOverflowTests: XCTestCase {
         return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))
     }
 
-    /// Opening reads the counts, then acknowledges them: shown this time,
-    /// gone the next.
+    /// Opening takes the counts: shown this time, gone at the next opening
+    /// of the screen.
     func testShownThenGoneAtNextOpening() async {
         let d = FakeDevice()
         d.overflow = RequestOverflow(evicted: 1, ignored: 3)
@@ -21,7 +21,7 @@ final class InvitationsOverflowTests: XCTestCase {
         await m.open()
         XCTAssertEqual(m.overflow, RequestOverflow(evicted: 1, ignored: 3))
         XCTAssertEqual(m.overflowLines.count, 2)
-        XCTAssertEqual(d.overflowAcks, 1)
+        XCTAssertEqual(d.overflowTakes, 1)
         XCTAssertEqual(d.overflow, RequestOverflow(evicted: 0, ignored: 0))
         // A reload while shown keeps the line.
         await m.load()
@@ -29,6 +29,21 @@ final class InvitationsOverflowTests: XCTestCase {
         let again = InvitationsModel(core: CoreService(device: d, runner: DirectRunner()))
         await again.open()
         XCTAssertTrue(again.overflowLines.isEmpty)
+    }
+
+    /// Back from a request page (`.task` runs `open()` again on the same
+    /// screen): the line stays, with what came meanwhile added.
+    func testKeptAndAddedUpOnReturnFromRequestPage() async {
+        let d = FakeDevice()
+        d.overflow = RequestOverflow(evicted: 1, ignored: 0)
+        let m = InvitationsModel(core: CoreService(device: d, runner: DirectRunner()))
+        await m.open()
+        await m.open()
+        XCTAssertEqual(m.overflow, RequestOverflow(evicted: 1, ignored: 0))
+        d.overflow = RequestOverflow(evicted: 2, ignored: 1)
+        await m.open()
+        XCTAssertEqual(m.overflow, RequestOverflow(evicted: 3, ignored: 1))
+        XCTAssertEqual(m.overflowLines.count, 2)
     }
 
     /// Nothing happened: no line.

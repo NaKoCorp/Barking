@@ -766,6 +766,17 @@ pub fn migrate_v11_to_v12(conn: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// Columns v12 adds to `contact_requests`: the user opened the request's
+/// page (spec B8), never cleared by a packet.
+const V12_REQUEST_COLUMNS: [(&str, &str); 1] = [("opened", "INTEGER NOT NULL DEFAULT 0")];
+
+/// The v12 request columns, added after the migrations at every open if
+/// missing (idempotent): a v12 database created before them gets them, no
+/// request opened.
+pub fn ensure_request_columns(conn: &Connection) -> rusqlite::Result<()> {
+    add_missing_columns(conn, "contact_requests", &V12_REQUEST_COLUMNS)
+}
+
 /// The v12 log columns and their indexes, added at every open if missing
 /// (idempotent, like `class`): a log table created before them gets them,
 /// its rows of no type and about no contact.

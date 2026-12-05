@@ -9,7 +9,8 @@ final class InvitationsModel {
     private(set) var requests: [ContactRequestInfo] = []
     private(set) var loaded = false
     /// What a full list did since the screen was last opened (spec B8),
-    /// read once at the opening.
+    /// taken from the core at each `open()` and added up for as long as this
+    /// screen lives: coming back from a request page keeps the line.
     private(set) var overflow = RequestOverflow(evicted: 0, ignored: 0)
 
     init(core: CoreService) { self.core = core }
@@ -22,13 +23,15 @@ final class InvitationsModel {
     /// The line at the bottom of the list, if the list was full.
     var overflowLines: [String] { OverflowLine.texts(overflow) }
 
-    /// The screen opened: what a full list did is read, then acknowledged
-    /// (the line goes at the next opening); no request is new any more (the
-    /// chats' entry loses its dot), then the list.
+    /// The screen opened or came back into view: what a full list did is
+    /// taken (read and reset in one step, so the line goes at the next
+    /// opening of the screen) and added to what this screen shows; no
+    /// request is new any more (the chats' entry loses its dot), then the
+    /// list.
     func open() async {
-        if let read = try? await core.requestOverflow() {
-            overflow = read
-            try? await core.ackRequestOverflow()
+        if let taken = try? await core.takeRequestOverflow() {
+            overflow = RequestOverflow(evicted: overflow.evicted &+ taken.evicted,
+                                       ignored: overflow.ignored &+ taken.ignored)
         }
         try? await core.markRequestsSeen()
         await load()

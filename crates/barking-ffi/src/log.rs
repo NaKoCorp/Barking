@@ -187,6 +187,7 @@ const TOKENS: &[&str] = &[
     "request_blocked",
     "request_expired",
     "request_added_directly",
+    "request_evicted",
     "sync_gif_settings",
     "gif_on",
     "gif_off",
@@ -261,6 +262,7 @@ fn resolution_token(how: RequestResolution) -> String {
         RequestResolution::Blocked => "request_blocked",
         RequestResolution::Expired => "request_expired",
         RequestResolution::AddedDirectly => "request_added_directly",
+        RequestResolution::Evicted => "request_evicted",
     })
 }
 

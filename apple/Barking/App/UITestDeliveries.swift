@@ -855,12 +855,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         if !faked { try device.markRequestsSeen() }
     }
-    func requestOverflow() throws -> RequestOverflow {
+    func takeRequestOverflow() throws -> RequestOverflow {
         if lock.withLock({ fakeRequests }) != nil { return RequestOverflow(evicted: 0, ignored: 0) }
-        return try device.requestOverflow()
+        return try device.takeRequestOverflow()
     }
-    func ackRequestOverflow() throws {
-        if lock.withLock({ fakeRequests }) == nil { try device.ackRequestOverflow() }
+    func markRequestOpened(fingerprint: String) throws {
+        if lock.withLock({ fakeRequests }) == nil { try device.markRequestOpened(fingerprint: fingerprint) }
     }
     func invite(contact: String) throws {
         if let inviteFailure { throw inviteFailure }

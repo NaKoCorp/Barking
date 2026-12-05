@@ -10178,6 +10178,7 @@ fn caps_drop_newest() {
             },
         )
         .unwrap();
+        b.mark_request_opened(&Fingerprint(fp)).unwrap();
     }
     let p = invite_one(&mut a, bob, NOW, &mut rng);
     let got = p.deliver(&mut b, NOW, &mut rng);
@@ -20509,6 +20510,7 @@ mod device_identity {
 mod blocked_and_full {
     use super::*;
     use crate::core::requests::{RequestOverflow, RequestRow};
+    use crate::transparency::RequestResolution;
 
     /// Alice (A, T1, T2 linked) and Bob, contacts of each other. Bob
     /// stored the card `[A, T1]` of version `base`, sent her a text
@@ -20652,8 +20654,9 @@ mod blocked_and_full {
         ));
     }
 
-    /// A request row that no packet backs, for `n`.
-    fn row(n: u32, last_seen: u64, hidden: bool, unseen: bool) -> RequestRow {
+    /// A request row that no packet backs, for `n`, shown in the list
+    /// already (`unseen` cleared, as `mark_requests_seen` leaves it).
+    fn row(n: u32, last_seen: u64, hidden: bool) -> RequestRow {
         let mut fp = [0xee; 32];
         fp[..4].copy_from_slice(&n.to_be_bytes());
         RequestRow {
@@ -20664,14 +20667,20 @@ mod blocked_and_full {
             last_seen,
             invite_count: 1,
             hidden,
-            unseen,
+            unseen: false,
             last_notified: None,
         }
     }
 
-    fn fill(c: &Core, rows: impl Fn(u32) -> RequestRow) {
+    /// Fills the list with `rows`, the user having opened the request page
+    /// of those `opened` says.
+    fn fill(c: &mut Core, rows: impl Fn(u32) -> RequestRow, opened: impl Fn(u32) -> bool) {
         for n in 0..requests::MAX_PENDING_REQUESTS {
-            requests::upsert_request(&c.store, &rows(n)).unwrap();
+            let r = rows(n);
+            requests::upsert_request(&c.store, &r).unwrap();
+            if opened(n) {
+                c.mark_request_opened(&r.fp).unwrap();
+            }
         }
     }
 
@@ -20691,6 +20700,22 @@ mod blocked_and_full {
         RequestOverflow { evicted, ignored }
     }
 
+    fn evictions(c: &Core) -> usize {
+        c.transparency_log(10_000)
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| {
+                matches!(
+                    e,
+                    TransparencyEvent::ContactRequestResolved {
+                        how: RequestResolution::Evicted,
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
     /// F22: the list full of requests never opened, a new sender's request
     /// takes the place of the oldest of them, hidden ones first; an opened
     /// one stays, however old.
@@ -20701,8 +20726,8 @@ mod blocked_and_full {
         // 0: opened, the oldest; 1..48: visible, never opened; 48, 49:
         // hidden, never opened, the newest.
         let at = |n: u32| NOW - 1_000 + u64::from(n);
-        let rows = |n: u32| row(n, at(n), n >= 48, n != 0);
-        fill(&b, rows);
+        let rows = |n: u32| row(n, at(n), n >= 48);
+        fill(&mut b, rows, |n| n == 0);
         let got = invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
         assert_eq!(request_outcome(got).0, alice);
         let shown = b.requests().unwrap();
@@ -20710,6 +20735,7 @@ mod blocked_and_full {
         assert_eq!(requests::count_requests(&b.store).unwrap(), 50);
         assert!(!has(&b, &rows(48)) && has(&b, &rows(49)));
         assert_eq!(b.request_overflow().unwrap(), overflow(1, 0));
+        assert_eq!(evictions(&b), 1);
         // The other hidden one, then the oldest visible never opened.
         let (_dc, mut c) = stranger(&b, "c", 3, &mut rng);
         request_outcome(invite_one(&mut c, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng));
@@ -20719,6 +20745,51 @@ mod blocked_and_full {
         assert!(!has(&b, &rows(1)) && has(&b, &rows(0)) && has(&b, &rows(2)));
         assert_eq!(requests::count_requests(&b.store).unwrap(), 50);
         assert_eq!(b.request_overflow().unwrap(), overflow(3, 0));
+        assert_eq!(evictions(&b), 3);
+    }
+
+    /// Seeing the Invitations list (`mark_requests_seen`) opens no request:
+    /// a list full of requests only seen there still makes room.
+    #[test]
+    fn requests_seen_alone_do_not_protect() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let (alice, bob) = (a.fingerprint(), b.fingerprint());
+        let rows = |n: u32| row(n, NOW - 1_000 + u64::from(n), false);
+        fill(&mut b, rows, |_| false);
+        b.mark_requests_seen().unwrap();
+        let got = invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
+        assert_eq!(request_outcome(got).0, alice);
+        assert!(!has(&b, &rows(0)));
+        assert_eq!(b.request_overflow().unwrap(), overflow(1, 0));
+    }
+
+    /// An opened request stays opened when its sender writes again: a new
+    /// packet never makes it "never opened".
+    #[test]
+    fn opened_request_resent_survives_eviction() {
+        let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+        let (alice, bob) = (a.fingerprint(), b.fingerprint());
+        request_outcome(invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng));
+        b.mark_request_opened(&alice).unwrap();
+        // Alice's first, then 49 opened ones.
+        for n in 0..requests::MAX_PENDING_REQUESTS - 1 {
+            let r = row(n, NOW + 1, false);
+            requests::upsert_request(&b.store, &r).unwrap();
+            b.mark_request_opened(&r.fp).unwrap();
+        }
+        let later = NOW + 2 * requests::INVITE_INTERVAL_SECS;
+        let got = invite_one(&mut a, bob, later, &mut rng).deliver(&mut b, later, &mut rng);
+        assert_eq!(request_outcome(got), (alice, true, true));
+        let (_dc, mut c) = stranger(&b, "c", 3, &mut rng);
+        let got = invite_one(&mut c, bob, later, &mut rng).deliver(&mut b, later, &mut rng);
+        assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+        assert!(requests::get_request(&b.store, alice).unwrap().is_some());
+        assert_eq!(b.request_overflow().unwrap(), overflow(0, 1));
+        // No request: `UnknownContact`.
+        assert_eq!(
+            b.mark_request_opened(&Fingerprint([3; 32])).err(),
+            Some(CoreError::UnknownContact)
+        );
     }
 
     /// F22: every request opened, a new sender is ignored, and counted.
@@ -20726,9 +20797,11 @@ mod blocked_and_full {
     fn full_list_of_opened_ignores_and_counts() {
         let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
         let (alice, bob) = (a.fingerprint(), b.fingerprint());
-        fill(&b, |n| {
-            row(n, NOW - 1_000 + u64::from(n), n % 2 == 0, false)
-        });
+        fill(
+            &mut b,
+            |n| row(n, NOW - 1_000 + u64::from(n), n % 2 == 0),
+            |_| true,
+        );
         let got = invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
         assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
         assert!(requests::get_request(&b.store, alice).unwrap().is_none());
@@ -20738,24 +20811,26 @@ mod blocked_and_full {
         let got = invite_one(&mut c, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
         assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
         assert_eq!(b.request_overflow().unwrap(), overflow(0, 2));
+        assert_eq!(evictions(&b), 0);
     }
 
-    /// The Invitations screen opened: both counts go back to zero.
+    /// The Invitations screen takes both counts: returned, then back to
+    /// zero, in one step.
     #[test]
     fn overflow_ack_resets() {
         let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
-        let bob = b.fingerprint();
-        assert_eq!(b.request_overflow().unwrap(), overflow(0, 0));
+        let (alice, bob) = (a.fingerprint(), b.fingerprint());
+        assert_eq!(b.take_request_overflow().unwrap(), overflow(0, 0));
         // One never opened: Alice takes its place; Carol finds no room.
-        fill(&b, |n| row(n, NOW - 1_000, false, n == 7));
+        fill(&mut b, |n| row(n, NOW - 1_000, false), |n| n != 7);
         request_outcome(invite_one(&mut a, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng));
+        b.mark_request_opened(&alice).unwrap();
         let (_dc, mut c) = stranger(&b, "c", 3, &mut rng);
-        b.mark_requests_seen().unwrap();
         let got = invite_one(&mut c, bob, NOW, &mut rng).deliver(&mut b, NOW, &mut rng);
         assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
-        assert_eq!(b.request_overflow().unwrap(), overflow(1, 1));
-        b.ack_request_overflow().unwrap();
+        assert_eq!(b.take_request_overflow().unwrap(), overflow(1, 1));
         assert_eq!(b.request_overflow().unwrap(), overflow(0, 0));
+        assert_eq!(b.take_request_overflow().unwrap(), overflow(0, 0));
     }
 }
 

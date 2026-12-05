@@ -71,6 +71,7 @@
 "log.arg.request_refused" = "refused, nothing was sent back";
 "log.arg.request_blocked" = "sender blocked";
 "log.arg.request_expired" = "expired, nothing new for 30 days";
+"log.arg.request_evicted" = "never opened, removed to make room for a new one in a full list";
 "log.arg.request_added_directly" = "sender added as a contact, its waiting messages were opened";
 "log.arg.sync_gif_settings" = "GIF settings";
 "log.arg.gif_on" = "Turned on";

@@ -47,6 +47,14 @@ final class RequestModel {
     /// The declared name equals the alias or the name of one of my contacts.
     var nameClash: Bool { request?.nameClash ?? false }
 
+    /// The page opened (from Chats, Invitations or a notification): the
+    /// request is no longer "never opened", so a full list never gives it up
+    /// (spec B8); then the read.
+    func open() async {
+        try? await core.markRequestOpened(fingerprint)
+        await load()
+    }
+
     /// Only a read that succeeds and lacks the request closes the page: a
     /// failed read keeps what is shown. Skipped while a call runs (its own
     /// publish would read the accepted request as gone).

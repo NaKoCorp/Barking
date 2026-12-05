@@ -738,21 +738,28 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _seenMarks += 1
         }
     }
-    /// The counts `requestOverflow` returns, zeroed by `ackRequestOverflow`.
+    /// The counts `takeRequestOverflow` returns, then zeroes.
     var overflow: RequestOverflow {
         get { lock.withLock { _overflow } }
         set { lock.withLock { _overflow = newValue } }
     }
     private var _overflow = RequestOverflow(evicted: 0, ignored: 0)
-    /// How many times `ackRequestOverflow` ran.
-    var overflowAcks: Int { lock.withLock { _overflowAcks } }
-    private var _overflowAcks = 0
-    func requestOverflow() throws -> RequestOverflow { overflow }
-    func ackRequestOverflow() throws {
+    /// How many times `takeRequestOverflow` ran.
+    var overflowTakes: Int { lock.withLock { _overflowTakes } }
+    private var _overflowTakes = 0
+    func takeRequestOverflow() throws -> RequestOverflow {
         lock.withLock {
+            let taken = _overflow
             _overflow = RequestOverflow(evicted: 0, ignored: 0)
-            _overflowAcks += 1
+            _overflowTakes += 1
+            return taken
         }
+    }
+    /// Each `markRequestOpened`, in order.
+    var openedRequests: [String] { lock.withLock { _openedRequests } }
+    private var _openedRequests: [String] = []
+    func markRequestOpened(fingerprint: String) throws {
+        lock.withLock { _openedRequests.append(fingerprint) }
     }
     /// Run after a successful `invite`: a test records the invitation the
     /// way the core would (its contact's line, its status).

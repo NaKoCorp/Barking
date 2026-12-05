@@ -181,18 +181,24 @@ fn hide_and_seen_flags() {
     assert!(!only_request(&s.bob).unseen);
 }
 
-/// Spec B8: nothing to tell while the list never filled up, and the
-/// acknowledgement leaves it so (the core counts are tested in barking-core).
+/// Spec B8: nothing to tell while the list never filled up (the core
+/// counts are tested in barking-core); a request's page opened is recorded,
+/// an unknown one refused.
 #[test]
-fn request_overflow_starts_empty_and_acks() {
+fn request_overflow_taken_and_request_opened() {
     let s = alice_invited_bob();
     let none = RequestOverflow {
         evicted: 0,
         ignored: 0,
     };
-    assert_eq!(s.bob.request_overflow().unwrap(), none);
-    s.bob.ack_request_overflow().unwrap();
-    assert_eq!(s.bob.request_overflow().unwrap(), none);
+    assert_eq!(s.bob.take_request_overflow().unwrap(), none);
+    assert_eq!(s.bob.take_request_overflow().unwrap(), none);
+    s.bob.mark_request_opened(s.fa.clone()).unwrap();
+    let other = s.bob.fingerprint().unwrap();
+    assert!(matches!(
+        s.bob.mark_request_opened(other),
+        Err(BarkingError::NotFound)
+    ));
 }
 
 #[test]

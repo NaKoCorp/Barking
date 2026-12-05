@@ -118,9 +118,11 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func blockRequest(fingerprint: String) throws
     func setRequestHidden(fingerprint: String, hidden: Bool) throws
     func markRequestsSeen() throws
-    /// What a full list of requests did since `ackRequestOverflow` (spec B8).
-    func requestOverflow() throws -> RequestOverflow
-    func ackRequestOverflow() throws
+    /// What a full list of requests did since the last call, read and set
+    /// back to zero in one step (spec B8).
+    func takeRequestOverflow() throws -> RequestOverflow
+    /// The request's page was opened: a full list never gives it up.
+    func markRequestOpened(fingerprint: String) throws
     /// Again within 24 hours: `TooSoon(retryAt:)`.
     func invite(contact: String) throws
     func inviteStatus(contact: String) throws -> InviteStatus

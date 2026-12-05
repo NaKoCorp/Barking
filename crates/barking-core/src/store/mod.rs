@@ -1065,6 +1065,7 @@ impl Store {
         if stored.is_none_or(|v| v < 12) {
             schema::migrate_v11_to_v12(&self.conn).map_err(map_err)?;
         }
+        schema::ensure_request_columns(&self.conn).map_err(map_err)?;
         Ok(())
     }
 

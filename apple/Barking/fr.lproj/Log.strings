@@ -71,6 +71,7 @@
 "log.arg.request_refused" = "refusée, rien n’a été renvoyé";
 "log.arg.request_blocked" = "expéditeur bloqué";
 "log.arg.request_expired" = "expirée, rien de nouveau depuis 30 jours";
+"log.arg.request_evicted" = "jamais ouverte, retirée pour faire place à une nouvelle dans une liste pleine";
 "log.arg.request_added_directly" = "expéditeur ajouté comme contact, ses messages en attente ont été ouverts";
 "log.arg.sync_gif_settings" = "réglages GIF";
 "log.arg.gif_on" = "Activés";

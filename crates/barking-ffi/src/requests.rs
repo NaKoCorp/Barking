@@ -254,15 +254,19 @@ impl Device {
         guard(|| self.with_core(|core| Ok(core.mark_requests_seen()?)))
     }
 
-    /// What a full list of requests did since `ack_request_overflow`.
-    pub fn request_overflow(&self) -> Result<RequestOverflow, BarkingError> {
-        guard(|| self.with_core_read(|core| Ok(core.request_overflow()?.into())))
+    /// The Invitations screen opened: what a full list of requests did
+    /// since the last call, read and set back to zero in one step.
+    pub fn take_request_overflow(&self) -> Result<RequestOverflow, BarkingError> {
+        guard(|| self.with_core(|core| Ok(core.take_request_overflow()?.into())))
     }
 
-    /// The Invitations screen showed the counts of `request_overflow`:
-    /// both go back to zero.
-    pub fn ack_request_overflow(&self) -> Result<(), BarkingError> {
-        guard(|| self.with_core(|core| Ok(core.ack_request_overflow()?)))
+    /// The page of a request was opened: a full list never gives it up for
+    /// a new sender (spec B8).
+    pub fn mark_request_opened(&self, fingerprint: String) -> Result<(), BarkingError> {
+        guard(|| {
+            let fp = request_fp(&fingerprint)?;
+            self.with_core(|core| Ok(core.mark_request_opened(&fp)?))
+        })
     }
 
     /// Invites a contact who has not added me yet, or again one who

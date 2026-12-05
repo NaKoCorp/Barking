@@ -30,6 +30,18 @@ final class RequestModelTests: XCTestCase {
         XCTAssertNil(m.error)
     }
 
+    /// Spec B8: opening the page tells the core the request was opened,
+    /// once; a reload on a change does not.
+    func testOpenMarksRequestOpened() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.open()
+        XCTAssertEqual(d.openedRequests, [fp])
+        XCTAssertEqual(m.request?.displayName, "Léa")
+        await m.handle(.contacts)
+        XCTAssertEqual(d.openedRequests, [fp])
+    }
+
     func testAcceptReturnsContactAndTrimsAlias() async {
         let d = FakeDevice()
         var m = make(d)

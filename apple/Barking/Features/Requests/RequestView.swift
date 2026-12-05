@@ -56,7 +56,7 @@ struct RequestView: View {
         .task {
             // Subscribe before reading: a change during the load is not lost.
             let changes = await core.changes
-            await model.load()
+            await model.open()
             for await change in changes { await model.handle(change) }
         }
         .onChange(of: model.vanished) { _, gone in if gone { dismiss() } }

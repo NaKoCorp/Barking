@@ -632,12 +632,14 @@ pub(super) fn list_requests(q: &impl Queries) -> Result<Vec<ContactRequest>> {
 }
 
 /// The request a full list gives up for a new sender (spec B8): the oldest
-/// (`last_seen`) of those never opened (`unseen`), hidden ones first. None
+/// (`last_seen`) of those whose page was never opened (`opened`, set by
+/// `Core::mark_request_opened` only; `unseen` is the "new" dot, cleared by a
+/// look at the list and set again by any packet), hidden ones first. None
 /// when every request was opened.
 fn oldest_unopened(q: &impl Queries) -> Result<Option<Fingerprint>> {
     q.conn()
         .query_row(
-            "SELECT fp FROM contact_requests WHERE unseen = 1
+            "SELECT fp FROM contact_requests WHERE opened = 0
              ORDER BY hidden DESC, last_seen ASC, fp LIMIT 1",
             [],
             |r| r.get::<_, Vec<u8>>(0),
@@ -1612,7 +1614,7 @@ pub(super) fn old_card_from_unlisted(
 /// invite sealed before the last refusal, is dropped (`Ignored`), and a
 /// blocked sender's packets in the queue of unknown senders with it. A new
 /// sender while `MAX_PENDING_REQUESTS` requests are kept takes the place of
-/// the oldest never opened (`oldest_unopened`, closed as `Expired`), or is
+/// the oldest never opened (`oldest_unopened`, closed as `Evicted`), or is
 /// dropped when all were opened; both counted (`RequestOverflow`). The request
 /// keeps the newest card, counts the distinct invites (envelope message
 /// id) and notifies at most once per `NOTIFY_INTERVAL_SECS`. A card of a
@@ -1654,7 +1656,7 @@ fn on_invitation(
         // Spec B8: room made by the oldest request never opened, otherwise
         // the invitation is ignored; either way counted for the user.
         if let Some(oldest) = oldest_unopened(q)? {
-            close_request(q, oldest, RequestResolution::Expired, now)?;
+            close_request(q, oldest, RequestResolution::Evicted, now)?;
             count_overflow(q, META_REQUESTS_EVICTED)?;
         } else {
             count_overflow(q, META_REQUESTS_IGNORED)?;
@@ -2577,8 +2579,8 @@ impl Core {
         Ok(())
     }
 
-    /// What a full list of requests did since the counts were last
-    /// acknowledged (`ack_request_overflow`).
+    /// What a full list of requests did since the counts were last taken
+    /// (`take_request_overflow`), without taking them.
     pub fn request_overflow(&self) -> Result<RequestOverflow> {
         Ok(RequestOverflow {
             evicted: self.store.get_meta(META_REQUESTS_EVICTED)?.unwrap_or(0),
@@ -2586,15 +2588,40 @@ impl Core {
         })
     }
 
-    /// The user opened the Invitations screen and was told: both counts of
-    /// `request_overflow` go back to zero.
-    pub fn ack_request_overflow(&mut self) -> Result<()> {
+    /// The Invitations screen opened: the counts of `request_overflow`,
+    /// read and set back to zero in one transaction, so that none that
+    /// lands in between is lost.
+    pub fn take_request_overflow(&mut self) -> Result<RequestOverflow> {
         self.ensure_active()?;
-        self.store.transaction(|tx| {
+        self.store.immediate_transaction(|tx| {
+            let taken = RequestOverflow {
+                evicted: tx.get_meta(META_REQUESTS_EVICTED)?.unwrap_or(0),
+                ignored: tx.get_meta(META_REQUESTS_IGNORED)?.unwrap_or(0),
+            };
             tx.delete_meta(META_REQUESTS_EVICTED)?;
             tx.delete_meta(META_REQUESTS_IGNORED)?;
-            Ok(())
+            Ok(taken)
         })
+    }
+
+    /// The user opened the page of the request of `fp` (from Chats,
+    /// Invitations or a notification): it is no longer "never opened", and a
+    /// full list never gives it up for a new sender (spec B8). Local to
+    /// this device; no packet clears it. No request: `UnknownContact`.
+    pub fn mark_request_opened(&mut self, fp: &Fingerprint) -> Result<()> {
+        self.ensure_active()?;
+        let n = self
+            .store
+            .conn()
+            .execute(
+                "UPDATE contact_requests SET opened = 1 WHERE fp = ?1",
+                params![fp.0.as_slice()],
+            )
+            .map_err(map_err)?;
+        if n == 0 {
+            return Err(CoreError::UnknownContact);
+        }
+        Ok(())
     }
 
     /// My current card: signed now under my display name, as
