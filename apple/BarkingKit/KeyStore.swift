@@ -78,7 +78,9 @@ public struct KeyStore: Sendable {
     /// not "no key". The app retries once unlocked; nothing is opened.
     public struct Locked: Error {}
 
-    static let legacyAccount = "db-key"
+    /// The key in clear: written when there is no enclave or wrapping fails,
+    /// wrapped (then deleted) at a later read once a wrapper works.
+    static let clearAccount = "db-key"
     static let wrappedAccount = "db-key-wrapped"
 
     let entries: any KeyEntries
@@ -97,10 +99,10 @@ public struct KeyStore: Sendable {
     /// `secure-enclave` or `keychain`, for the transparency view.
     public var protection: String {
         // A clear `db-key` still beside the wrapped one (interrupted
-        // migration) means the key is not protected by the enclave yet.
+        // wrapping) means the key is not protected by the enclave yet.
         guard wrapper?.hardware == true,
               let wrapped = try? entries.get(Self.wrappedAccount), !wrapped.isEmpty,
-              let legacy = try? entries.get(Self.legacyAccount) ?? Data(), legacy.isEmpty else { return "keychain" }
+              let clear = try? entries.get(Self.clearAccount) ?? Data(), clear.isEmpty else { return "keychain" }
         return "secure-enclave"
     }
 
@@ -110,49 +112,49 @@ public struct KeyStore: Sendable {
     /// is gone (`WrappingKeyGone`): that offers to erase. Any other unwrap
     /// error is thrown as it came, for the retry screen.
     public func read() throws -> Data? {
-        // Clear key first: a migration writes the wrapped key before deleting
+        // Clear key first: wrapping writes the wrapped key before deleting
         // the clear one, so a reader in between still finds one of them.
-        let legacy = try entries.get(Self.legacyAccount)
+        let clear = try entries.get(Self.clearAccount)
         if let wrapped = try entries.get(Self.wrappedAccount) {
             let key: Data
             do {
                 guard let wrapper else { throw WrappingKeyGone() }
                 key = try wrapper.unwrap(wrapped)
             } catch {
-                // An interrupted migration left the clear key: it still opens.
-                if let legacy { return legacy }
+                // An interrupted wrapping left the clear key: it still opens.
+                if let clear { return clear }
                 if error is WrappingKeyGone { throw Unavailable() }
                 throw error
             }
-            // Finishes a migration cut between its two writes.
-            if legacy != nil { try? entries.delete(Self.legacyAccount) }
+            // Finishes a wrapping cut between its two writes.
+            if clear != nil { try? entries.delete(Self.clearAccount) }
             return key
         }
-        guard let legacy else { return nil }
-        if let wrapper { migrate(legacy, with: wrapper) }
-        return legacy
+        guard let clear else { return nil }
+        if let wrapper { wrapClearKey(clear, with: wrapper) }
+        return clear
     }
 
     /// Wraps a clear key, then deletes it: an interruption never loses it. A
     /// failure leaves the clear key, tried again at the next read.
-    private func migrate(_ key: Data, with wrapper: any KeyWrapper) {
+    private func wrapClearKey(_ key: Data, with wrapper: any KeyWrapper) {
         guard let blob = try? wrapper.wrap(key) else { return }
         do {
             try entries.add(Self.wrappedAccount, blob)
         } catch let f as Failure where f.status == errSecDuplicateItem {
-            // The app and the extension migrated together: the other copy
+            // The app and the extension wrapped it together: the other copy
             // wraps the same key.
         } catch {
             return
         }
-        try? entries.delete(Self.legacyAccount)
+        try? entries.delete(Self.clearAccount)
     }
 
     /// Draws and stores a new key; fails if one exists already, clear or
     /// wrapped. A wrap that fails keeps the key in clear, as without an
     /// enclave (`protection` says `keychain`): a new identity is never blocked.
     public func create() throws -> Data {
-        guard try entries.get(Self.legacyAccount) == nil, try entries.get(Self.wrappedAccount) == nil else {
+        guard try entries.get(Self.clearAccount) == nil, try entries.get(Self.wrappedAccount) == nil else {
             throw Failure(status: errSecDuplicateItem)
         }
         var bytes = [UInt8](repeating: 0, count: 32)
@@ -162,7 +164,7 @@ public struct KeyStore: Sendable {
         if let blob = try? wrapper?.wrap(key) {
             try entries.add(Self.wrappedAccount, blob)
         } else {
-            try entries.add(Self.legacyAccount, key)
+            try entries.add(Self.clearAccount, key)
         }
         return key
     }
@@ -180,7 +182,7 @@ public struct KeyStore: Sendable {
     /// without the key that opens it. Throws the first failure.
     func delete() throws {
         var first: (any Error)?
-        for account in [Self.wrappedAccount, Self.legacyAccount] {
+        for account in [Self.wrappedAccount, Self.clearAccount] {
             do { try entries.delete(account) } catch { first = first ?? error }
         }
         if let first { throw first }

@@ -733,6 +733,86 @@ fn old_schema_store_refused() {
         )
         .unwrap();
     assert_eq!(tables, 1);
+    assert_eq!(
+        Store::open_read(&path, &KEY).err(),
+        Some(CoreError::IncompatibleStore)
+    );
+}
+
+/// A `meta` table without the version row: an earlier version, refused.
+#[test]
+fn missing_version_row_is_incompatible() {
+    let (_d, path, store) = open_tmp();
+    drop(store);
+    raw_conn(&path)
+        .execute_batch("DELETE FROM meta WHERE k = 'schema_version';")
+        .unwrap();
+    assert_eq!(
+        Store::open(&path, &KEY).err(),
+        Some(CoreError::IncompatibleStore)
+    );
+}
+
+/// A version that cannot be read is an error, never taken for an old
+/// database: the app erases an incompatible one, so only a version shown
+/// to be older may say so.
+#[test]
+fn undecodable_version_is_a_store_error() {
+    let (_d, path, store) = open_tmp();
+    drop(store);
+    raw_conn(&path)
+        .execute_batch("UPDATE meta SET v = x'ffffffffffff' WHERE k = 'schema_version';")
+        .unwrap();
+    for err in [
+        Store::open(&path, &KEY).err(),
+        Store::open_read(&path, &KEY).err(),
+    ] {
+        assert!(matches!(err, Some(CoreError::Store(_))), "{err:?}");
+    }
+}
+
+/// A busy database (another opening holds the write lock past the busy
+/// timeout) is an error, never an incompatible store.
+#[test]
+fn busy_database_is_not_incompatible() {
+    let (_d, path, store) = open_tmp();
+    drop(store);
+    let holder = raw_conn(&path);
+    holder.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let conn = Connection::open(&path).unwrap();
+    let hex = data_encoding::HEXLOWER.encode(&KEY);
+    conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))
+        .unwrap();
+    conn.busy_timeout(std::time::Duration::from_millis(50))
+        .unwrap();
+    let err = Store::keyed(conn).err();
+    assert!(
+        matches!(err, Some(CoreError::Store(_) | CoreError::StoreLocked)),
+        "{err:?}"
+    );
+    holder.execute_batch("ROLLBACK;").unwrap();
+}
+
+/// Two first openings at once (the app and its extension) create the
+/// schema once; both open it.
+#[test]
+fn first_openings_at_once_create_the_schema_once() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || Store::open(&path, &KEY).map(|_| ()))
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap().unwrap();
+    }
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(
+        store.get_meta::<u32>("schema_version").unwrap(),
+        Some(schema::SCHEMA_VERSION)
+    );
 }
 
 fn raw_conn(path: &std::path::Path) -> Connection {

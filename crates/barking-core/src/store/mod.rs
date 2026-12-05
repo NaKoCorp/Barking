@@ -867,26 +867,53 @@ impl Store {
             conn,
             noted: RefCell::new(Vec::new()),
         };
-        match store.get_meta::<u32>("schema_version")? {
-            Some(schema::SCHEMA_VERSION) => Ok(store),
-            Some(v) if v < schema::SCHEMA_VERSION => Err(CoreError::IncompatibleStore),
-            _ => Err(CoreError::Store("database schema not current".into())),
+        // Empty: the other opening has not created the schema yet.
+        if store.object_count()? == 0 {
+            return Err(CoreError::Store("database schema not current".into()));
         }
+        store.check_version()?;
+        Ok(store)
     }
 
     /// A new (empty) database gets the whole schema. Any other must be at
-    /// `SCHEMA_VERSION`: nothing is migrated (blank slate, spec PQ
-    /// "Contraintes"), so one of an earlier version, or holding tables
-    /// without a version, is refused with `IncompatibleStore`, and one newer
-    /// than the code with `Store`. Nothing is written to a refused database.
+    /// `SCHEMA_VERSION` (`check_version`): nothing is migrated (blank slate,
+    /// spec PQ "Contraintes"). Nothing is written to a refused database.
+    ///
+    /// The schema is created under `BEGIN IMMEDIATE`, emptiness checked
+    /// again inside: two first openings at once (the app and its extension)
+    /// create it once, the second one then checks the version.
     fn apply_schema(&self) -> Result<()> {
-        let objects: i64 = self
-            .conn
-            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        if self.object_count()? == 0 {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )
             .map_err(map_err)?;
-        if objects == 0 {
-            return schema::create(&self.conn).map_err(map_err);
+            let empty: i64 = tx
+                .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+                .map_err(map_err)?;
+            if empty == 0 {
+                schema::create(&tx).map_err(map_err)?;
+            }
+            tx.commit().map_err(map_err)?;
         }
+        self.check_version()
+    }
+
+    /// Objects (tables, indexes) in the database: 0 for a new one.
+    fn object_count(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .map_err(map_err)
+    }
+
+    /// Checks the schema version of a database that holds objects.
+    /// `IncompatibleStore` only when an earlier version is positively shown:
+    /// no `meta` table, no `schema_version` row, or a version below
+    /// `SCHEMA_VERSION`. A newer version is `Store`; any read error (busy,
+    /// I/O, an undecodable version) is returned as it is, never taken for an
+    /// old database: the app erases an incompatible one.
+    fn check_version(&self) -> Result<()> {
         let has_meta: bool = self
             .conn
             .query_row(
@@ -895,17 +922,15 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(map_err)?;
-        let stored = if has_meta {
-            self.get_meta::<u32>("schema_version").ok().flatten()
-        } else {
-            None
-        };
-        match stored {
+        if !has_meta {
+            return Err(CoreError::IncompatibleStore);
+        }
+        match self.get_meta::<u32>("schema_version")? {
             Some(schema::SCHEMA_VERSION) => Ok(()),
             Some(v) if v > schema::SCHEMA_VERSION => Err(CoreError::Store(
                 "database newer than this version of Barking".into(),
             )),
-            _ => Err(CoreError::IncompatibleStore),
+            Some(_) | None => Err(CoreError::IncompatibleStore),
         }
     }
 

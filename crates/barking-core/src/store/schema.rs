@@ -289,14 +289,14 @@ CREATE TABLE bundle_sends (
 ";
 
 /// Creates the whole schema in an empty database and sets its
-/// `schema_version`, in a single transaction.
+/// `schema_version`. The caller holds the transaction (`Store::open`:
+/// `BEGIN IMMEDIATE`, emptiness checked inside).
 pub fn create(conn: &Connection) -> rusqlite::Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    tx.execute_batch(SCHEMA)?;
+    conn.execute_batch(SCHEMA)?;
     let version = postcard::to_allocvec(&SCHEMA_VERSION).unwrap_or_default();
-    tx.execute(
+    conn.execute(
         "INSERT INTO meta(k, v) VALUES ('schema_version', ?1)",
         params![version],
     )?;
-    tx.commit()
+    Ok(())
 }
