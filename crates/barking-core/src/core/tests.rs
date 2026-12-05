@@ -17968,14 +17968,17 @@ mod prekey_ring {
         rotate(&mut b.store, NOW, &mut rng);
         let card = b.contact_card("Bob").unwrap();
         assert_eq!(card.bundle_of(&b.device.public()).unwrap().r#gen, 1);
-        a.add_contact(&card, Some("b"), NOW, &mut rng).unwrap();
-        let p = a.send_text(&b.fingerprint(), "hi", NOW, &mut rng).unwrap();
-        let out = ext.receive(&p[0].encode(), "t", NOW, &mut rng).unwrap();
+        // The new generation is dated at the rotation: Alice takes it in
+        // from then on (a bundle dated ahead is set aside, spec §5.3).
+        let at = NOW + ROTATE_AFTER_SECS;
+        a.add_contact(&card, Some("b"), at, &mut rng).unwrap();
+        let p = a.send_text(&b.fingerprint(), "hi", at, &mut rng).unwrap();
+        let out = ext.receive(&p[0].encode(), "t", at, &mut rng).unwrap();
         assert!(is_message(&out), "{out:?}");
         // The app reads the session the extension wrote.
-        let q = b.send_text(&a.fingerprint(), "yo", NOW, &mut rng).unwrap();
+        let q = b.send_text(&a.fingerprint(), "yo", at, &mut rng).unwrap();
         assert!(is_message(
-            &a.receive(&q[0].encode(), "t", NOW, &mut rng).unwrap()
+            &a.receive(&q[0].encode(), "t", at, &mut rng).unwrap()
         ));
     }
 
@@ -18859,5 +18862,902 @@ mod hybrid_seal {
                 .iter()
                 .all(|bytes| { Packet::decode(bytes).unwrap().kind != Kind::Message })
         );
+    }
+}
+
+// --- Task 11: one entry point for key bundles (`observe_bundle`), their
+// `BundleUpdate` and its propagation (spec §5.3, §5.6, B6).
+
+mod bundle_observe {
+    use super::*;
+    use crate::core::contacts::{
+        KEEP_REMOVED_MARKS_SECS, Observed, R_BUNDLE_REFUSED, effective_bundle, observe_bundle,
+    };
+    use crate::handshake::ring::{ROTATE_AFTER_SECS, update_ring};
+    use rand_core::Rng;
+
+    const DAY: u64 = 86_400;
+    /// One rotation period: a rotation at `NOW + k * WEEK` is always due.
+    const WEEK: u64 = ROTATE_AFTER_SECS;
+
+    /// `c` rotates its keys at `at` (as the foreground app does): its new
+    /// bundle.
+    fn rotate(c: &mut Core, at: u64) -> VersionedBundle {
+        let mut rng = StdRng::seed_from_u64(at);
+        assert!(update_ring(&c.store, |r| Ok(r.rotate_if_due(at, &mut rng))).unwrap());
+        own_bundle(&c.store, &c.device).unwrap()
+    }
+
+    /// `from`'s `BundleUpdate` of `vb`, sealed at `at` for `target`: for
+    /// each device, the small first packet when one is needed, then the
+    /// update itself (`seal_split`).
+    fn bundle_update(
+        from: &mut Core,
+        target: &send::Target,
+        vb: &VersionedBundle,
+        at: u64,
+        rng: &mut StdRng,
+    ) -> Vec<Packet> {
+        let body = ExtContent::BundleUpdate {
+            bundle: Box::new(vb.clone()),
+        }
+        .to_body();
+        let mut id = [0u8; 16];
+        rng.fill_bytes(&mut id);
+        let Core { store, device, .. } = from;
+        store
+            .transaction(|tx| {
+                send::seal_split(
+                    tx,
+                    device,
+                    target,
+                    &body,
+                    MessageId(id),
+                    &[],
+                    send::SealTime::at(at),
+                    rng,
+                )
+            })
+            .unwrap()
+            .into_iter()
+            .flat_map(|s| s.opener.into_iter().chain([s.packet]))
+            .collect()
+    }
+
+    /// Hands every packet to `to` at `at`: the outcome of the last one.
+    fn deliver_all(to: &mut Core, packets: &[Packet], at: u64, rng: &mut StdRng) -> ReceiveOutcome {
+        let mut last = ReceiveOutcome::NotForUs;
+        for p in packets {
+            last = to.receive(&p.encode(), "t", at, rng).unwrap();
+        }
+        last
+    }
+
+    /// Hands `from`'s whole send queue to `to` at `at`.
+    fn deliver_outbox(from: &mut Core, to: &mut Core, at: u64, rng: &mut StdRng) {
+        for bytes in from.pending_outbox(at).unwrap() {
+            to.receive(&bytes, "t", at, rng).unwrap();
+        }
+    }
+
+    /// The `gen` of the high mark `c` keeps for device `dev` of `fp`.
+    fn mark(c: &Core, fp: Fingerprint, dev: DeviceId) -> Option<u64> {
+        effective_bundle(&c.store, fp, dev)
+            .unwrap()
+            .map(|vb| vb.r#gen)
+    }
+
+    /// The `gen` of the bundle `c` keeps for its own device `dev`.
+    fn own_mark(c: &Core, dev: DeviceId) -> Option<u64> {
+        OwnDevices::read(&c.store)
+            .unwrap()
+            .unwrap()
+            .bundles
+            .iter()
+            .find(|b| b.bundle.device.id() == dev)
+            .map(|b| b.r#gen)
+    }
+
+    fn acks_queued(c: &mut Core, at: u64) -> usize {
+        c.pending_outbox(at)
+            .unwrap()
+            .iter()
+            .filter(|b| Packet::decode(b).unwrap().kind == Kind::Ack)
+            .count()
+    }
+
+    fn bundle_logs(c: &Core) -> usize {
+        c.transparency_log(10_000)
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, TransparencyEvent::BundleUpdated { .. }))
+            .count()
+    }
+
+    fn deferred_rows(c: &Core) -> i64 {
+        c.store
+            .conn()
+            .query_row("SELECT count(*) FROM deferred_bundles", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Bob, admin, with a linked tablet; Alice knows his card (both
+    /// devices) and Bob knows hers. No session yet.
+    struct WithTablet {
+        _d: TempDir,
+        a: Core,
+        b: Core,
+        t: Core,
+        rng: StdRng,
+    }
+
+    fn bob_with_tablet() -> WithTablet {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = StdRng::seed_from_u64(111);
+        let (mut a, _) = Core::create(&dir.path().join("a"), &[1; 32], "a", NOW, &mut rng).unwrap();
+        let (mut b, _) = Core::create(&dir.path().join("b"), &[2; 32], "b", NOW, &mut rng).unwrap();
+        let offer = b.link_offer(NOW, &mut rng).unwrap();
+        let (mut t, req) =
+            Core::begin_link(&dir.path().join("t"), &[3; 32], &offer, "t", NOW, &mut rng).unwrap();
+        let out = b.link_device(&req, false, NOW, &mut rng).unwrap();
+        t.finish_link(&out.bundle, None, NOW).unwrap();
+        let card = b.contact_card("Bob").unwrap();
+        assert_eq!(card.devices.certs.len(), 2);
+        a.add_contact(&card, Some("bob"), NOW, &mut rng).unwrap();
+        b.add_contact(
+            &a.contact_card("Alice").unwrap(),
+            Some("alice"),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        WithTablet {
+            _d: dir,
+            a,
+            b,
+            t,
+            rng,
+        }
+    }
+
+    #[test]
+    fn bundle_update_accepted_and_used() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(0));
+        let at = NOW + WEEK;
+        let vb = rotate(&mut p.b, at);
+        assert_eq!(vb.r#gen, 1);
+        let acks = acks_queued(&mut p.a, at);
+        let pk = bundle_update(&mut p.b, &send::Target::Contact(alice), &vb, at, &mut p.rng);
+        assert_eq!(pk.len(), 1, "a Normal in the open session");
+        assert!(matches!(
+            deliver_all(&mut p.a, &pk, at, &mut p.rng),
+            ReceiveOutcome::Ignored
+        ));
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // Acked, and logged as routine (a contact can send them at will).
+        assert_eq!(acks_queued(&mut p.a, at), acks + 1);
+        let event = TransparencyEvent::BundleUpdated {
+            contact: bob,
+            device: bob_dev,
+        };
+        assert!(!event.is_security());
+        assert!(
+            p.a.transparency_log(100)
+                .unwrap()
+                .iter()
+                .any(|(t, e)| *e == event && *t == at)
+        );
+        // Used: once Bob destroyed generation 0, a new session of Alice
+        // still reaches him (sealed to generation 1).
+        let late = at + 31 * DAY;
+        assert_eq!(update_ring(&p.b.store, |r| Ok(r.expire(late))).unwrap(), 1);
+        p.a.store
+            .conn()
+            .execute("DELETE FROM sessions", [])
+            .unwrap();
+        let sent = p.a.send_text(&bob, "new", late, &mut p.rng).unwrap();
+        assert!(matches!(
+            parse_wire(&sent[0].payload).unwrap(),
+            Wire::Initial { .. }
+        ));
+        assert!(matches!(
+            p.b.receive(&sent[0].encode(), "t", late, &mut p.rng)
+                .unwrap(),
+            ReceiveOutcome::Message { .. }
+        ));
+    }
+
+    #[test]
+    fn replay_ignored() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        let at = NOW + WEEK;
+        let vb = rotate(&mut p.b, at);
+        let pk = bundle_update(&mut p.b, &send::Target::Contact(alice), &vb, at, &mut p.rng);
+        deliver_all(&mut p.a, &pk, at, &mut p.rng);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // The same packet again, then the same bundle in a new packet:
+        // nothing changes, nothing more is logged, nothing quarantined.
+        let again = deliver_all(&mut p.a, &pk, at, &mut p.rng);
+        assert!(!matches!(again, ReceiveOutcome::Quarantined { .. }));
+        let resent = bundle_update(&mut p.b, &send::Target::Contact(alice), &vb, at, &mut p.rng);
+        assert!(matches!(
+            deliver_all(&mut p.a, &resent, at, &mut p.rng),
+            ReceiveOutcome::Duplicate
+        ));
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        assert_eq!(bundle_logs(&p.a), 1);
+        // And so is observing it directly: not above the mark.
+        let card = load_card(&p.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+        assert_eq!(
+            observe_bundle(&p.a.store, bob, &card, &vb, at).unwrap(),
+            Observed::Stale
+        );
+    }
+
+    #[test]
+    fn lower_gen_ignored() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        let vb1 = rotate(&mut p.b, NOW + WEEK);
+        let at = NOW + 2 * WEEK;
+        let vb2 = rotate(&mut p.b, at);
+        assert_eq!((vb1.r#gen, vb2.r#gen), (1, 2));
+        // The newer one first, then the older one: the mark stays at 2.
+        let newer = bundle_update(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &vb2,
+            at,
+            &mut p.rng,
+        );
+        let older = bundle_update(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &vb1,
+            at,
+            &mut p.rng,
+        );
+        deliver_all(&mut p.a, &newer, at, &mut p.rng);
+        assert!(matches!(
+            deliver_all(&mut p.a, &older, at, &mut p.rng),
+            ReceiveOutcome::Duplicate
+        ));
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(2));
+        assert_eq!(bundle_logs(&p.a), 1);
+    }
+
+    #[test]
+    fn uncertified_device_refused() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        // A device Bob's card does not certify, its bundle signed by itself.
+        let stranger = DeviceKeys::generate(&mut p.rng);
+        let inner = PrekeySecrets::generate(&mut p.rng, 0).bundle(&stranger, false);
+        let vb = VersionedBundle::sign(&stranger, inner, 5, NOW);
+        vb.verify().unwrap();
+        let card = load_card(&p.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+        assert_eq!(
+            observe_bundle(&p.a.store, bob, &card, &vb, NOW).unwrap(),
+            Observed::Refused
+        );
+        assert_eq!(mark(&p.a, bob, stranger.public().id()), None);
+        // Sent by Bob's device: quarantined, nothing kept.
+        let pk = bundle_update(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &vb,
+            NOW,
+            &mut p.rng,
+        );
+        assert_eq!(
+            reason(deliver_all(&mut p.a, &pk, NOW, &mut p.rng)),
+            R_BUNDLE_REFUSED
+        );
+        assert_eq!(mark(&p.a, bob, stranger.public().id()), None);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(0));
+    }
+
+    #[test]
+    fn bad_signature_refused() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        let at = NOW + WEEK;
+        let good = rotate(&mut p.b, at);
+        let card = load_card(&p.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+        let mut bad_sig = good.clone();
+        bad_sig.sig[0] ^= 1;
+        let mut bad_gen = good.clone();
+        bad_gen.r#gen = 9;
+        let mut bad_inner = good.clone();
+        bad_inner.bundle.spk[0] ^= 1;
+        for vb in [&bad_sig, &bad_gen, &bad_inner] {
+            assert_eq!(
+                observe_bundle(&p.a.store, bob, &card, vb, at).unwrap(),
+                Observed::Refused
+            );
+            let pk = bundle_update(&mut p.b, &send::Target::Contact(alice), vb, at, &mut p.rng);
+            assert_eq!(
+                reason(deliver_all(&mut p.a, &pk, at, &mut p.rng)),
+                R_BUNDLE_REFUSED
+            );
+        }
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(0));
+        assert_eq!(bundle_logs(&p.a), 0);
+    }
+
+    #[test]
+    fn wrong_device_field_refused() {
+        let mut w = bob_with_tablet();
+        let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+        let tablet = w.t.device.public().id();
+        // The tablet's own bundle, well signed by it, but sent by Bob's
+        // other device: a bundle comes only from its own device.
+        let at = NOW + WEEK;
+        let vb = rotate(&mut w.t, at);
+        vb.verify().unwrap();
+        let pk = bundle_update(&mut w.b, &send::Target::Contact(alice), &vb, at, &mut w.rng);
+        assert_eq!(
+            reason(deliver_all(&mut w.a, &pk, at, &mut w.rng)),
+            R_BUNDLE_REFUSED
+        );
+        assert_eq!(mark(&w.a, bob, tablet), Some(0));
+        // From the tablet itself, the same bundle is taken in.
+        w.t.add_contact(
+            &w.a.contact_card("Alice").unwrap(),
+            Some("alice"),
+            at,
+            &mut w.rng,
+        )
+        .unwrap();
+        let pk = bundle_update(&mut w.t, &send::Target::Contact(alice), &vb, at, &mut w.rng);
+        assert!(matches!(
+            deliver_all(&mut w.a, &pk, at, &mut w.rng),
+            ReceiveOutcome::Ignored
+        ));
+        assert_eq!(mark(&w.a, bob, tablet), Some(1));
+    }
+
+    /// Review Focus 2: Bob's clock jumps a year ahead, he rotates and tells
+    /// Alice, then his clock is put right. Nothing freezes: the bundle dated
+    /// ahead is set aside, the next rotation is taken in.
+    #[test]
+    fn future_bundle_deferred_then_accepted() {
+        // A bundle dated a year ahead: set aside, acked, the mark unchanged.
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        let ahead = rotate(&mut p.b, NOW + 365 * DAY);
+        let acks = acks_queued(&mut p.a, NOW);
+        let pk = bundle_update(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &ahead,
+            NOW,
+            &mut p.rng,
+        );
+        assert!(matches!(
+            deliver_all(&mut p.a, &pk, NOW, &mut p.rng),
+            ReceiveOutcome::Ignored
+        ));
+        assert_eq!(acks_queued(&mut p.a, NOW), acks + 1);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(0));
+        assert_eq!(deferred_rows(&p.a), 1);
+        p.a.recheck_bundles(NOW + DAY, &mut p.rng).unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(0));
+        // Bob's clock put right: he rotates at once (gen 2, dated now),
+        // which Alice takes in; the one set aside goes with it.
+        let at = NOW + DAY;
+        let right = rotate(&mut p.b, at);
+        assert_eq!(right.r#gen, 2);
+        let pk = bundle_update(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &right,
+            at,
+            &mut p.rng,
+        );
+        deliver_all(&mut p.a, &pk, at, &mut p.rng);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(2));
+        assert_eq!(deferred_rows(&p.a), 0);
+        p.a.store
+            .conn()
+            .execute("DELETE FROM sessions", [])
+            .unwrap();
+        let sent = p.a.send_text(&bob, "on time", at, &mut p.rng).unwrap();
+        assert!(matches!(
+            p.b.receive(&sent[0].encode(), "t", at, &mut p.rng).unwrap(),
+            ReceiveOutcome::Message { .. }
+        ));
+
+        // A bundle set aside is taken in once the clock reaches it (a day
+        // ahead at most), at a sync.
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let soon = rotate(&mut p.b, NOW + 10 * DAY);
+        let pk = bundle_update(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &soon,
+            NOW,
+            &mut p.rng,
+        );
+        deliver_all(&mut p.a, &pk, NOW, &mut p.rng);
+        assert_eq!(mark(&p.a, bob, bob_dev_of(&p.b)), Some(0));
+        p.a.recheck_bundles(NOW + 8 * DAY, &mut p.rng).unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev_of(&p.b)), Some(0));
+        p.a.recheck_bundles(NOW + 9 * DAY, &mut p.rng).unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev_of(&p.b)), Some(1));
+        assert_eq!(deferred_rows(&p.a), 0);
+
+        // One still ahead 30 days after it arrived is dropped.
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let far = rotate(&mut p.b, NOW + 60 * DAY);
+        let pk = bundle_update(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &far,
+            NOW,
+            &mut p.rng,
+        );
+        deliver_all(&mut p.a, &pk, NOW, &mut p.rng);
+        assert_eq!(deferred_rows(&p.a), 1);
+        p.a.recheck_bundles(NOW + 30 * DAY, &mut p.rng).unwrap();
+        assert_eq!(deferred_rows(&p.a), 0);
+        assert_eq!(mark(&p.a, bob, bob_dev_of(&p.b)), Some(0));
+    }
+
+    fn bob_dev_of(b: &Core) -> DeviceId {
+        b.device.public().id()
+    }
+
+    #[test]
+    fn card_with_lower_gen_does_not_roll_back() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        let old_card = p.b.contact_card("Bob").unwrap();
+        let at = NOW + WEEK;
+        let vb = rotate(&mut p.b, at);
+        let pk = bundle_update(&mut p.b, &send::Target::Contact(alice), &vb, at, &mut p.rng);
+        deliver_all(&mut p.a, &pk, at, &mut p.rng);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // The older card imported again.
+        p.a.add_contact(&old_card, Some("bob"), at, &mut p.rng)
+            .unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // And received as a card update (same list: superseded, acked).
+        let body = Body::CardUpdate(Box::new(old_card));
+        let sealed = seal_body_at(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &body,
+            at,
+            &mut p.rng,
+        );
+        assert!(matches!(
+            deliver_all(&mut p.a, &sealed, at, &mut p.rng),
+            ReceiveOutcome::Duplicate
+        ));
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // A card signed anew with the same list but a newer bundle is
+        // taken in through the same entry point.
+        let vb2 = rotate(&mut p.b, at + WEEK);
+        let body = Body::CardUpdate(Box::new(p.b.contact_card("Bob").unwrap()));
+        let sealed = seal_body_at(
+            &mut p.b,
+            &send::Target::Contact(alice),
+            &body,
+            at + WEEK,
+            &mut p.rng,
+        );
+        deliver_all(&mut p.a, &sealed, at + WEEK, &mut p.rng);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(vb2.r#gen));
+    }
+
+    /// `seal_body` at `at`: the packets only.
+    fn seal_body_at(
+        from: &mut Core,
+        target: &send::Target,
+        body: &Body,
+        at: u64,
+        rng: &mut StdRng,
+    ) -> Vec<Packet> {
+        let mut id = [0u8; 16];
+        rng.fill_bytes(&mut id);
+        let Core { store, device, .. } = from;
+        store
+            .transaction(|tx| {
+                send::seal_split(
+                    tx,
+                    device,
+                    target,
+                    body,
+                    MessageId(id),
+                    &[],
+                    send::SealTime::at(at),
+                    rng,
+                )
+            })
+            .unwrap()
+            .into_iter()
+            .flat_map(|s| s.opener.into_iter().chain([s.packet]))
+            .collect()
+    }
+
+    #[test]
+    fn removed_device_drops_bundle() {
+        let mut w = bob_with_tablet();
+        let bob = w.b.fingerprint();
+        let (bob_dev, tablet) = (w.b.device.public().id(), w.t.device.public().id());
+        assert_eq!(mark(&w.a, bob, tablet), Some(0));
+        assert_eq!(mark(&w.a, bob, bob_dev), Some(0));
+        let packets = w.b.remove_device(tablet, NOW, &mut w.rng).unwrap();
+        deliver_all(&mut w.a, &packets, NOW, &mut w.rng);
+        let card = load_card(&w.a.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+        assert_eq!(card.devices.certs.len(), 1);
+        assert_eq!(mark(&w.a, bob, tablet), None);
+        assert_eq!(mark(&w.a, bob, bob_dev), Some(0));
+    }
+
+    /// Review Focus 5: a device of mine without a session with Bob learns
+    /// his new bundle from my device that has one.
+    #[test]
+    fn propagates_to_contact_device_without_session() {
+        let (_d, mut a, mut t, mut rng) = linked();
+        let (db, mut b) = party("b", 2);
+        let _db = db;
+        let (alice, bob) = (a.fingerprint(), b.fingerprint());
+        let bob_dev = b.device.public().id();
+        a.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), NOW, &mut rng)
+            .unwrap();
+        deliver_outbox(&mut a, &mut t, NOW, &mut rng);
+        assert_eq!(mark(&t, bob, bob_dev), Some(0));
+        b.add_contact(
+            &a.contact_card("Alice").unwrap(),
+            Some("alice"),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        // Bob's update reaches only Alice's admin device.
+        let at = NOW + WEEK;
+        let vb = rotate(&mut b, at);
+        let only_a = send::Target::ContactDevices(alice, vec![a.device.public().id()]);
+        let pk = bundle_update(&mut b, &only_a, &vb, at, &mut rng);
+        deliver_all(&mut a, &pk, at, &mut rng);
+        assert_eq!(mark(&a, bob, bob_dev), Some(1));
+        assert!(t.store.sessions_for(bob, bob_dev).unwrap().is_empty());
+        // Passed on to the tablet (`SyncOp::ContactBundle`).
+        deliver_outbox(&mut a, &mut t, at, &mut rng);
+        assert_eq!(mark(&t, bob, bob_dev), Some(1));
+        // Which reaches Bob after he destroyed generation 0.
+        let late = at + 31 * DAY;
+        assert_eq!(update_ring(&b.store, |r| Ok(r.expire(late))).unwrap(), 1);
+        let sent = t
+            .send_text(&bob, "from the tablet", late, &mut rng)
+            .unwrap();
+        let to_bob: Vec<Packet> = sent
+            .into_iter()
+            .filter(|p| matches!(parse_wire(&p.payload), Ok(Wire::Initial { .. })))
+            .collect();
+        assert!(matches!(
+            deliver_all(&mut b, &to_bob, late, &mut rng),
+            ReceiveOutcome::Message { .. }
+        ));
+    }
+
+    #[test]
+    fn new_linked_device_gets_bundles() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        let at = NOW + WEEK;
+        let vb = rotate(&mut p.b, at);
+        let pk = bundle_update(&mut p.b, &send::Target::Contact(alice), &vb, at, &mut p.rng);
+        deliver_all(&mut p.a, &pk, at, &mut p.rng);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // Alice links a tablet: it starts from her high marks, not from
+        // the card's bundles.
+        let dir = tempfile::tempdir().unwrap();
+        let offer = p.a.link_offer(at, &mut p.rng).unwrap();
+        let (mut t, req) =
+            Core::begin_link(&dir.path().join("t"), &[7; 32], &offer, "t", at, &mut p.rng).unwrap();
+        let out = p.a.link_device(&req, false, at, &mut p.rng).unwrap();
+        t.finish_link(&out.bundle, None, at).unwrap();
+        let card = load_card(&t.store.get_contact(bob).unwrap().unwrap().card).unwrap();
+        assert_eq!(card.bundle_of(&p.b.device.public()).unwrap().r#gen, 0);
+        assert_eq!(mark(&t, bob, bob_dev), Some(1));
+    }
+
+    #[test]
+    fn backup_restore_keeps_bundles() {
+        let mut w = backup_world();
+        let (alice, bob) = (w.a.fingerprint(), w.bob.fingerprint());
+        let bob_dev = w.bob.device.public().id();
+        w.bob
+            .add_contact(
+                &w.a.contact_card("Alice").unwrap(),
+                Some("alice"),
+                NOW,
+                &mut w.rng,
+            )
+            .unwrap();
+        let at = NOW + WEEK;
+        let vb = rotate(&mut w.bob, at);
+        let pk = bundle_update(
+            &mut w.bob,
+            &send::Target::Contact(alice),
+            &vb,
+            at,
+            &mut w.rng,
+        );
+        assert!(matches!(
+            deliver_all(&mut w.a, &pk, at, &mut w.rng),
+            ReceiveOutcome::Ignored
+        ));
+        assert_eq!(mark(&w.a, bob, bob_dev), Some(1));
+        w.a.enable_backup(at, &mut w.rng).unwrap();
+        let written = write_backup(&mut w.a, at + 1, &mut w.rng);
+        let later = at + 100;
+        let mut r = w.recover_alice("r", later);
+        r.finish_restore(
+            RestoreLookup::Found(vec![candidate(&written)]),
+            later,
+            &mut w.rng,
+        )
+        .unwrap();
+        assert_eq!(mark(&r, bob, bob_dev), Some(1));
+    }
+
+    #[test]
+    fn own_device_out_of_order_no_rollback() {
+        let (dir, mut a, mut t1, mut rng) = linked();
+        // A second tablet, T2, linked: T1 learns it.
+        let offer = a.link_offer(NOW, &mut rng).unwrap();
+        let (mut t2, req) = Core::begin_link(
+            &dir.path().join("t2"),
+            &[3; 32],
+            &offer,
+            "t2",
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        let out = a.link_device(&req, false, NOW, &mut rng).unwrap();
+        t2.finish_link(&out.bundle, None, NOW).unwrap();
+        deliver_all(&mut t1, &out.packets, NOW, &mut rng);
+        let t2_dev = t2.device.public().id();
+        assert_eq!(own_mark(&t1, t2_dev), Some(0));
+        // T2 rotates and tells T1. Meanwhile the admin, which has not heard
+        // of it yet, links a third tablet: its new list carries T2's
+        // generation 0.
+        let at = NOW + WEEK;
+        let vb = rotate(&mut t2, at);
+        let update = bundle_update(
+            &mut t2,
+            &send::Target::OwnDevice(t1.device.public().id()),
+            &vb,
+            at,
+            &mut rng,
+        );
+        let offer = a.link_offer(at, &mut rng).unwrap();
+        let (mut t3, req) =
+            Core::begin_link(&dir.path().join("t3"), &[4; 32], &offer, "t3", at, &mut rng).unwrap();
+        let out = a.link_device(&req, false, at, &mut rng).unwrap();
+        t3.finish_link(&out.bundle, None, at).unwrap();
+        // T1 gets T2's update first, then the admin's older list.
+        assert!(matches!(
+            deliver_all(&mut t1, &update, at, &mut rng),
+            ReceiveOutcome::Synced {
+                kind: SyncKind::Devices,
+                ..
+            }
+        ));
+        assert_eq!(own_mark(&t1, t2_dev), Some(1));
+        assert!(
+            t1.linked_bundles
+                .iter()
+                .any(|b| b.bundle.device.id() == t2_dev && b.r#gen == 1)
+        );
+        deliver_all(&mut t1, &out.packets, at, &mut rng);
+        assert_eq!(t1.my_devices().len(), 4);
+        assert_eq!(own_mark(&t1, t2_dev), Some(1));
+        assert!(
+            t1.linked_bundles
+                .iter()
+                .any(|b| b.bundle.device.id() == t2_dev && b.r#gen == 1)
+        );
+        // The admin takes it in late: its next card carries generation 1.
+        let to_admin = bundle_update(
+            &mut t2,
+            &send::Target::OwnDevice(a.device.public().id()),
+            &vb,
+            at,
+            &mut rng,
+        );
+        deliver_all(&mut a, &to_admin, at, &mut rng);
+        assert_eq!(own_mark(&a, t2_dev), Some(1));
+        let card = a.contact_card("Alice").unwrap();
+        assert_eq!(card.bundle_of(&t2.device.public()).unwrap().r#gen, 1);
+        // Again from T2: older than nothing, acked without effect.
+        let again = bundle_update(
+            &mut t2,
+            &send::Target::OwnDevice(a.device.public().id()),
+            &vb,
+            at,
+            &mut rng,
+        );
+        assert!(matches!(
+            deliver_all(&mut a, &again, at, &mut rng),
+            ReceiveOutcome::Duplicate
+        ));
+        assert_eq!(own_mark(&a, t2_dev), Some(1));
+    }
+
+    /// Ruling (Task 9 carry): a deleted contact's high marks are kept 37
+    /// days, so its older card added back does not roll them back; past
+    /// that, they are gone.
+    #[test]
+    fn readd_after_delete_does_not_roll_back() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        let old_card = p.b.contact_card("Bob").unwrap();
+        let at = NOW + WEEK;
+        let vb = rotate(&mut p.b, at);
+        let pk = bundle_update(&mut p.b, &send::Target::Contact(alice), &vb, at, &mut p.rng);
+        deliver_all(&mut p.a, &pk, at, &mut p.rng);
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        p.a.remove_contact(&bob, at, &mut p.rng).unwrap();
+        // Kept through a sync within the window.
+        p.a.recheck_bundles(at + KEEP_REMOVED_MARKS_SECS - 1, &mut p.rng)
+            .unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        p.a.add_contact(&old_card, Some("bob"), at + DAY, &mut p.rng)
+            .unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // A contact again: its marks no longer expire.
+        p.a.recheck_bundles(at + 2 * KEEP_REMOVED_MARKS_SECS, &mut p.rng)
+            .unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        // Deleted again and past the window: dropped; the old card added
+        // back then sets generation 0.
+        let gone = at + 2 * KEEP_REMOVED_MARKS_SECS;
+        p.a.remove_contact(&bob, gone, &mut p.rng).unwrap();
+        p.a.recheck_bundles(gone + KEEP_REMOVED_MARKS_SECS, &mut p.rng)
+            .unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev), None);
+        p.a.add_contact(
+            &old_card,
+            Some("bob"),
+            gone + KEEP_REMOVED_MARKS_SECS,
+            &mut p.rng,
+        )
+        .unwrap();
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(0));
+    }
+
+    /// Task 9 carry: a device skipped because its bundle was too old gets
+    /// my unreceived messages once its fresh bundle is known.
+    #[test]
+    fn fresh_bundle_resends_to_stale_device() {
+        let mut w = bob_with_tablet();
+        let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+        // A session with Bob's phone only.
+        let hello = w.b.send_text(&alice, "hello", NOW, &mut w.rng).unwrap();
+        deliver_all(&mut w.a, &hello, NOW, &mut w.rng);
+        // 38 days later the tablet's bundle is too old: Alice's message
+        // goes to the phone only (which does not ack it).
+        let late = NOW + 38 * DAY;
+        let sent = w.a.send_text(&bob, "while away", late, &mut w.rng).unwrap();
+        assert_eq!(sent.len(), 1, "nothing sealed for the tablet");
+        // The tablet rotates; Bob's card signed anew carries its fresh
+        // bundle, which Alice imports: the message goes to the tablet too.
+        // (Bob's phone takes the tablet's bundle in as its `BundleUpdate`
+        // would: their own sessions are as old as the bundles.)
+        let vb = rotate(&mut w.t, late);
+        let phone = w.b.device.public();
+        assert_eq!(
+            crate::core::contacts::observe_own_bundle(&w.b.store, &phone, &vb, late).unwrap(),
+            Observed::Accepted
+        );
+        let card = w.b.contact_card("Bob").unwrap();
+        assert_eq!(card.bundle_of(&w.t.device.public()).unwrap().r#gen, 1);
+        let before = w.a.pending_outbox(late).unwrap().len();
+        w.a.add_contact(&card, Some("bob"), late, &mut w.rng)
+            .unwrap();
+        let queued: Vec<Vec<u8>> = w.a.pending_outbox(late).unwrap();
+        assert!(queued.len() > before);
+        w.t.add_contact(
+            &w.a.contact_card("Alice").unwrap(),
+            Some("alice"),
+            late,
+            &mut w.rng,
+        )
+        .unwrap();
+        let got: Vec<ReceiveOutcome> = queued
+            .iter()
+            .map(|b| w.t.receive(b, "t", late, &mut w.rng).unwrap())
+            .collect();
+        assert!(got.iter().any(|o| matches!(
+            o,
+            ReceiveOutcome::Message { text, .. } if text == "while away"
+        )));
+    }
+
+    /// As above, the fresh bundle coming as the tablet's own `BundleUpdate`.
+    #[test]
+    fn fresh_bundle_update_resends_to_stale_device() {
+        let mut w = bob_with_tablet();
+        let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
+        let tablet = w.t.device.public().id();
+        let hello = w.b.send_text(&alice, "hello", NOW, &mut w.rng).unwrap();
+        deliver_all(&mut w.a, &hello, NOW, &mut w.rng);
+        let late = NOW + 38 * DAY;
+        let sent = w.a.send_text(&bob, "while away", late, &mut w.rng).unwrap();
+        assert_eq!(sent.len(), 1, "nothing sealed for the tablet");
+        // Both rotated by then; the tablet knows Alice's fresh card and
+        // tells her its new bundle.
+        rotate(&mut w.a, late);
+        w.t.add_contact(
+            &w.a.contact_card("Alice").unwrap(),
+            Some("alice"),
+            late,
+            &mut w.rng,
+        )
+        .unwrap();
+        let vb = rotate(&mut w.t, late);
+        let up = bundle_update(
+            &mut w.t,
+            &send::Target::Contact(alice),
+            &vb,
+            late,
+            &mut w.rng,
+        );
+        let before = w.a.pending_outbox(late).unwrap();
+        assert!(matches!(
+            deliver_all(&mut w.a, &up, late, &mut w.rng),
+            ReceiveOutcome::Ignored
+        ));
+        assert_eq!(mark(&w.a, bob, tablet), Some(1));
+        let got: Vec<ReceiveOutcome> =
+            w.a.pending_outbox(late)
+                .unwrap()
+                .iter()
+                .filter(|b| !before.contains(b))
+                .map(|b| w.t.receive(b, "t", late, &mut w.rng).unwrap())
+                .collect();
+        assert!(got.iter().any(|o| matches!(
+            o,
+            ReceiveOutcome::Message { text, .. } if text == "while away"
+        )));
+    }
+
+    /// Spec B6: a blocked contact's bundle update is applied, never acked.
+    #[test]
+    fn blocked_contact_bundle_applied_without_ack() {
+        let mut p = pair();
+        let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+        let bob_dev = p.b.device.public().id();
+        p.a.block_contact(&bob, NOW, &mut p.rng).unwrap();
+        let at = NOW + WEEK;
+        let vb = rotate(&mut p.b, at);
+        let acks = acks_queued(&mut p.a, at);
+        let pk = bundle_update(&mut p.b, &send::Target::Contact(alice), &vb, at, &mut p.rng);
+        assert!(matches!(
+            deliver_all(&mut p.a, &pk, at, &mut p.rng),
+            ReceiveOutcome::Ignored
+        ));
+        assert_eq!(mark(&p.a, bob, bob_dev), Some(1));
+        assert_eq!(acks_queued(&mut p.a, at), acks);
     }
 }

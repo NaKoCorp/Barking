@@ -181,7 +181,8 @@ fn backup_time(deadline: Duration) -> Option<Duration> {
 
 /// What a full sync queues once its deposits are done (spec §7.2, §7.5,
 /// §8.5): my rescue certificate for the contacts that never got it, the
-/// rescue copies due, and the restore invitations due. They leave with the
+/// rescue copies due, and the restore invitations due; then the key bundles
+/// set aside are observed again (`Core::recheck_bundles`). They leave with the
 /// next sync's deposits; a rescue copy is decided after this sync's fetch,
 /// so a receipt it brought cancels it, and only after a complete one
 /// (`fetched_all`, Minor 7): a receipt still on a node would be missed. An
@@ -196,6 +197,9 @@ fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
     }
     if let Err(e) = core.send_restore_invites(now, rng) {
         tracing::warn!("restore invitations not queued: {e}");
+    }
+    if let Err(e) = core.recheck_bundles(now, rng) {
+        tracing::warn!("key bundles not rechecked: {e}");
     }
 }
 

@@ -660,8 +660,12 @@ impl Core {
     pub(super) fn sign_card(&self, display_name: &str) -> Result<ContactCard> {
         let root = self.admin_root()?;
         let mut bundles = vec![self.own_bundle(&self.store)?];
+        // As stored now: another opening of the database may have taken a
+        // newer bundle of one of my devices since this one read them.
+        let linked = OwnDevices::read(&self.store)?
+            .map_or_else(|| self.linked_bundles.clone(), |own| own.bundles);
         bundles.extend(
-            self.linked_bundles
+            linked
                 .iter()
                 .filter(|b| {
                     self.devices

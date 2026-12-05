@@ -289,6 +289,10 @@ pub struct ContactSnapshot {
     /// is safe only because of the hard protocol cut (this version never reads
     /// a bundle written by an earlier one), so no `#[serde(default)]` here.
     pub rescue_cert: Option<RescueCert>,
+    /// The key bundles I hold for the contact's devices beyond those of its
+    /// card (newer ones learnt since, spec §5.6): the new device starts from
+    /// the same high marks (`contacts::observe_card`).
+    pub bundles: Vec<VersionedBundle>,
 }
 
 /// Plaintext of the link bundle.
@@ -634,8 +638,12 @@ impl Core {
             return Err(CoreError::TooLarge);
         }
         let devices = DeviceList::sign(root, version, certs)?;
-        let mut linked: Vec<VersionedBundle> = self
-            .linked_bundles
+        // My devices' bundles as stored now: another opening of the
+        // database (the notification extension) may have taken a newer one.
+        let stored = super::OwnDevices::read(&self.store)?.map(|own| own.bundles);
+        let mut linked: Vec<VersionedBundle> = stored
+            .as_ref()
+            .unwrap_or(&self.linked_bundles)
             .iter()
             .filter(|b| b.bundle.device != device)
             .cloned()
@@ -662,14 +670,17 @@ impl Core {
             .into_iter()
             .map(|row| {
                 let (avatar, avatar_at) = snapshot_avatar(&self.store, row.fp)?;
+                let card = super::load_card(&row.card)?;
+                let bundles = super::contacts::marks_beyond_card(&self.store, row.fp, &card)?;
                 Ok(ContactSnapshot {
-                    card: super::load_card(&row.card)?,
+                    card,
                     alias: (!row.alias.is_empty()).then_some(row.alias),
                     verified: row.verified,
                     added_at: now,
                     avatar,
                     avatar_at,
                     rescue_cert: self.store.contact_rescue(row.fp)?,
+                    bundles,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -752,7 +763,18 @@ impl Core {
                 rng,
             )?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
-            tx.put_meta(META_LINKED_BUNDLES, &linked)?;
+            // My devices' bundles by the rule of `observe_own_bundle`: one
+            // that arrived since this device read them (another opening of
+            // the database) is not rolled back. The new device's own, checked
+            // above, is kept whatever its date: my card must carry one.
+            super::contacts::observe_own_card(tx, &me.public(), &devices, &linked, now)?;
+            let mut kept = super::OwnDevices::read(tx)?
+                .map(|own| own.bundles)
+                .unwrap_or_default();
+            if !kept.iter().any(|b| b.bundle.device == device) {
+                kept.push(req.bundle.clone());
+                tx.put_meta(META_LINKED_BUNDLES, &kept)?;
+            }
             tx.put_meta(META_OWN_CARD, &card)?;
             sync::purge_removed_own_sessions(tx, &devices)?;
             // The block registers, which the link bundle does not carry: queued
@@ -784,7 +806,7 @@ impl Core {
         };
         drop(offer);
         self.devices = devices;
-        self.linked_bundles = linked;
+        self.reload_own_devices()?;
         Ok(LinkOutcome {
             bundle,
             history,
@@ -883,7 +905,11 @@ impl Core {
                 }
                 let bytes = card.encode();
                 tx.upsert_contact(fp, &bytes, alias, snap.verified)?;
-                super::contacts::keep_card_bundles(tx, fp, card)?;
+                // The card's bundles, then the newer ones the admin held:
+                // each observed (`observe_bundle`), a forged one refused.
+                let bundles: Vec<VersionedBundle> =
+                    card.bundles.iter().chain(&snap.bundles).cloned().collect();
+                super::contacts::observe_card(tx, fp, card, &bundles, now)?;
                 if let Some(cert) = &snap.rescue_cert {
                     tx.put_contact_rescue(fp, cert, now)?;
                 }
@@ -896,7 +922,8 @@ impl Core {
                 }
             }
             tx.put_meta(META_DEVICE_LIST, &plain.devices)?;
-            tx.put_meta(META_LINKED_BUNDLES, &plain.own_bundles)?;
+            tx.put_meta(META_LINKED_BUNDLES, &Vec::<VersionedBundle>::new())?;
+            super::contacts::observe_own_card(tx, &me, &plain.devices, &plain.own_bundles, now)?;
             tx.put_meta(META_OWN_CARD, &plain.card)?;
             sync::purge_removed_own_sessions(tx, &plain.devices)?;
             // Link finished: the secret disappears from the database.
@@ -910,8 +937,8 @@ impl Core {
         })?;
         drop(pending);
         self.devices = plain.devices;
-        self.linked_bundles = plain.own_bundles;
         self.pending = false;
+        self.reload_own_devices()?;
         Ok(())
     }
 }
@@ -1113,6 +1140,7 @@ mod tests {
             avatar: None,
             avatar_at: 0,
             rescue_cert: None,
+            bundles: Vec::new(),
         });
         let forged = forged_bundle(
             &offer,

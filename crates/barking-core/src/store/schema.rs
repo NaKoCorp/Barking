@@ -677,8 +677,11 @@ pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Tables of v12 (versioned bundles, spec §5.3): for each `(contact,
 /// device)`, the high mark, the `VersionedBundle` (postcard) of greatest
-/// `gen` accepted; and the bundles set aside because dated too far in the
-/// future, to evaluate again later. The held first packets and rescued
+/// `gen` accepted (`removed_at`: the contact was deleted then; its marks
+/// are kept 37 days against an older card added back); and the bundle set
+/// aside because dated too far in the future, at most one per device
+/// (`contact_fp` is my own fingerprint for one of my devices), to evaluate
+/// again later. The held first packets and rescued
 /// messages are made anew (nothing carried over): each names the device
 /// that sealed it (`sealer`, spec B7), and a held first packet keeps its
 /// responder state (`state`, spec §5.5) and the id of its content, read on
@@ -692,13 +695,16 @@ CREATE TABLE IF NOT EXISTS contact_bundles (
     device_id BLOB NOT NULL,
     gen INTEGER NOT NULL,
     bundle BLOB NOT NULL /* VersionedBundle */,
+    removed_at INTEGER,
     PRIMARY KEY (contact_fp, device_id)
 );
 CREATE TABLE IF NOT EXISTS deferred_bundles (
     contact_fp BLOB NOT NULL,
     device_id BLOB NOT NULL,
-    bundle BLOB NOT NULL,
-    received_at INTEGER NOT NULL
+    gen INTEGER NOT NULL,
+    bundle BLOB NOT NULL /* VersionedBundle */,
+    received_at INTEGER NOT NULL,
+    PRIMARY KEY (contact_fp, device_id)
 );
 DROP TABLE IF EXISTS pending_initials;
 CREATE TABLE pending_initials (

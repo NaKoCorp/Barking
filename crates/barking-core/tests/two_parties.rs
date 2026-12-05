@@ -1197,13 +1197,14 @@ fn recovered_identity_reachable_by_existing_contact() {
     )
     .unwrap();
     assert_eq!(bob2.fingerprint(), bob_fp);
-    // Alice adds the new card without removing the old one.
+    // Alice adds the new card without removing the old one (when it is
+    // made: a bundle dated ahead of her clock would be set aside).
     assert_eq!(
         a.core
             .add_contact(
                 &bob2.contact_card("Bob").unwrap(),
                 Some("bob"),
-                NOW,
+                later,
                 &mut rng
             )
             .unwrap(),

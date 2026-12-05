@@ -44,7 +44,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 39;
+const VARIANTS: usize = 40;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -89,6 +89,7 @@ const KEYS: [&str; VARIANTS] = [
     "log.rescue_received",
     "log.backup_written",
     "log.backup_deleted",
+    "log.bundle_updated",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -135,6 +136,7 @@ fn index(e: &TransparencyEvent) -> usize {
         E::RescueReceived { .. } => 36,
         E::BackupWritten { .. } => 37,
         E::BackupDeleted => 38,
+        E::BundleUpdated { .. } => 39,
     }
 }
 
@@ -437,6 +439,7 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
             vec![(size_bucket / 1024).to_string(), nodes.to_string()],
         ),
         E::BackupDeleted => ("node", Vec::new()),
+        E::BundleUpdated { contact, device } => ("session", vec![name(contact), hex4(&device.0)]),
         E::RescueReceived { from, outcome } => {
             let how = if *outcome == RESCUE_HELD {
                 "rescue_held"
@@ -678,6 +681,10 @@ mod tests {
                 nodes: 5,
             },
             E::BackupDeleted,
+            E::BundleUpdated {
+                contact: fp(8),
+                device: dev,
+            },
         ]
     }
 

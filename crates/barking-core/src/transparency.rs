@@ -231,6 +231,13 @@ pub enum TransparencyEvent {
     /// My contacts backup was turned off and its deletion asked of the
     /// nodes. Added last.
     BackupDeleted,
+    /// Device `device` of `contact` sent the new key bundle it publishes
+    /// for first messages (`BundleUpdate`), accepted: new sessions with it
+    /// use it. Routine: a contact can send them at will. Added last.
+    BundleUpdated {
+        contact: Fingerprint,
+        device: DeviceId,
+    },
 }
 
 /// `RescueReceived::outcome`: the messages of a contact's rescue copy were
@@ -670,6 +677,11 @@ impl TransparencyEvent {
             Self::BackupDeleted => "Your contacts backup was erased: it is turned off, and the \
                 nodes were asked to delete it."
                 .to_owned(),
+            Self::BundleUpdated { contact, device } => format!(
+                "Device {} of {contact} renewed the keys it publishes for first messages. \
+                 New sessions with it use them; open sessions do not change.",
+                hex(&device.0[..4])
+            ),
         }
     }
 }
@@ -911,6 +923,10 @@ mod tests {
                 nodes: 5,
             },
             TransparencyEvent::BackupDeleted,
+            TransparencyEvent::BundleUpdated {
+                contact: fp(21),
+                device: DeviceId([12; 16]),
+            },
         ]
     }
 

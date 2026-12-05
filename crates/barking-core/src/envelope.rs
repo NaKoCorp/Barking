@@ -21,6 +21,7 @@ use crate::content::{ExtContent, UnknownPolicy};
 use crate::crypto::aead;
 use crate::crypto::kdf::hkdf_sha256;
 use crate::crypto::labels;
+use crate::handshake::VersionedBundle;
 use crate::handshake::pqxdh::InitialMessage;
 use crate::handshake::ring::MAX_KEM_KEYS;
 use crate::identity::{DeviceKeys, Fingerprint};
@@ -126,6 +127,15 @@ pub enum SyncOp {
         avatar: Option<ContactAvatar>,
         at: u64,
     },
+    /// A key bundle of a device of contact `fp`, which one of my devices
+    /// took in (spec §5.6), passed on so that my devices without a
+    /// session with that device learn it too. Each device decides by
+    /// `observe_bundle`, whatever the contact's other operations. Appended
+    /// last.
+    ContactBundle {
+        fp: Fingerprint,
+        bundle: Box<VersionedBundle>,
+    },
 }
 
 /// Encrypted content of a packet. No sender identity.
@@ -169,6 +179,7 @@ impl fmt::Debug for SyncOp {
             SyncOp::UpsertV2 { .. } => "UpsertV2",
             SyncOp::Block { .. } => "Block",
             SyncOp::Avatar { .. } => "Avatar",
+            SyncOp::ContactBundle { .. } => "ContactBundle",
         })
     }
 }

@@ -21,11 +21,10 @@ use super::delivery;
 use super::link::META_OWN_CARD;
 use super::route::{self, RouteStep};
 use super::send::{SealTime, Target, seal_for};
-use super::{META_DEVICE_LIST, META_LINKED_BUNDLES, OwnDevices, contacts, load_card, log};
+use super::{META_DEVICE_LIST, OwnDevices, contacts, load_card, log};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::content::{ExtContent, UNSEEN_CEILING_SECS};
 use crate::envelope::{self, Body, Envelope, SyncOp};
-use crate::handshake::VersionedBundle;
 use crate::identity::{DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint};
 use crate::packet::Packet;
 use crate::store::{
@@ -543,6 +542,20 @@ pub(super) fn apply(
                     let applied = super::backup::apply_sync(q, &state, now)?;
                     return Ok(Ok(applied.then_some(SyncKind::Contact)));
                 }
+                // The sending device's own new bundle (spec §5.6), kept by
+                // the rule of a contact's (`observe_own_bundle`): from that
+                // very device only. An older one, or one set aside, is
+                // acked without effect.
+                Ok(Some(ExtContent::BundleUpdate { bundle })) => {
+                    if bundle.bundle.device.id() != sender {
+                        return Ok(Err(contacts::R_BUNDLE_REFUSED));
+                    }
+                    return Ok(match contacts::observe_own_bundle(q, me, &bundle, now)? {
+                        contacts::Observed::Accepted => Ok(Some(SyncKind::Devices)),
+                        contacts::Observed::Stale | contacts::Observed::Deferred => Ok(None),
+                        contacts::Observed::Refused => Err(contacts::R_BUNDLE_REFUSED),
+                    });
+                }
                 _ => return Ok(Err(R_SYNC_REFUSED)),
             };
             if to == own.list.root.fingerprint() {
@@ -607,14 +620,11 @@ pub(super) fn apply(
             if !devices_ok(q, &own.list, me, card)? {
                 return Ok(Err(R_DEVICES_REFUSED));
             }
-            let others: Vec<VersionedBundle> = card
-                .bundles
-                .iter()
-                .filter(|b| b.bundle.device != *me)
-                .cloned()
-                .collect();
             q.put_meta(META_DEVICE_LIST, &card.devices)?;
-            q.put_meta(META_LINKED_BUNDLES, &others)?;
+            // The card's bundles of my other devices, by the same rule as
+            // a contact's: a list sealed before a newer bundle of one of
+            // them reached me does not roll it back.
+            contacts::observe_own_card(q, me, &card.devices, &card.bundles, now)?;
             q.put_meta(META_OWN_CARD, card)?;
             purge_removed_own_sessions(q, &card.devices)?;
             Ok(Ok(Some(SyncKind::Devices)))
@@ -709,6 +719,16 @@ fn apply_op(
             avatar,
             at,
         } => return contacts::merge_avatar(q, *contact, avatar.as_ref(), *at),
+        // Observed against the card stored here, whatever the contact's
+        // clock; an unknown contact, or a bundle refused or older, changes
+        // nothing (acked).
+        SyncOp::ContactBundle { fp, bundle } => {
+            if let Some(row) = q.get_contact(*fp)? {
+                let card = load_card(&row.card)?;
+                contacts::observe_and_resend(q, device, *fp, &card, bundle, now, rng)?;
+            }
+            return Ok(());
+        }
     };
     // The verified status is its own register: merged whatever the clock of
     // the contact's other operations.
@@ -719,7 +739,10 @@ fn apply_op(
             verified_at,
             ..
         } => Some((*verified, *verified_at)),
-        SyncOp::Remove(_) | SyncOp::Block { .. } | SyncOp::Avatar { .. } => None,
+        SyncOp::Remove(_)
+        | SyncOp::Block { .. }
+        | SyncOp::Avatar { .. }
+        | SyncOp::ContactBundle { .. } => None,
     };
     if let Some((verified, at)) = register {
         contacts::merge_verified(q, fp, verified, at, now)?;
@@ -759,7 +782,7 @@ fn apply_op(
             }
         }
         // Returned above.
-        SyncOp::Block { .. } | SyncOp::Avatar { .. } => {}
+        SyncOp::Block { .. } | SyncOp::Avatar { .. } | SyncOp::ContactBundle { .. } => {}
     }
     q.set_contact_clock(fp, &clock)
 }

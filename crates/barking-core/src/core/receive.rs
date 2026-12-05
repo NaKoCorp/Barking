@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use super::delivery;
 use super::log_limit::{LogLimiter, log_limited};
 use super::route::{self, RouteStep};
+use super::send::SealTime;
 use super::{
     Core, MAX_AGE_SECS, MAX_FUTURE_SECS, OwnDevices, ReceiveOutcome, SEEN_RETENTION_SECS, admin,
     contacts, de_state, ephemeral, load_card, log, reactions, remove, removed, requests, rescue,
@@ -15,10 +16,10 @@ use super::{
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
-use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
-use crate::handshake::PrekeySecrets;
+use crate::envelope::{self, Body, Envelope, SyncOp, Wire, parse_wire};
 use crate::handshake::pqxdh::{self, InitialMessage, SessionSecrets};
 use crate::handshake::ring::{load_ring, update_ring};
+use crate::handshake::{PrekeySecrets, VersionedBundle};
 use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
@@ -1222,6 +1223,10 @@ fn accept_ext(
             rescue::on_rescue_key(q, o.row.contact_fp, cert, now)?;
             return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
         }
+        // A contact device's new key bundle (spec §5.6).
+        (ExtContent::BundleUpdate { bundle }, false) => {
+            return accept_bundle_update(q, limiter, packet, o, env, &bundle, device, now, rng);
+        }
         (
             ExtContent::SyncReply { .. }
             | ExtContent::SyncMessage { .. }
@@ -1233,7 +1238,8 @@ fn accept_ext(
             | ExtContent::SyncMedia { .. }
             | ExtContent::SyncMediaSettings { .. }
             | ExtContent::SyncRescue { .. }
-            | ExtContent::SyncBackup(_),
+            | ExtContent::SyncBackup(_)
+            | ExtContent::BundleUpdate { .. },
             true,
         ) => {
             return accept_sync(q, limiter, packet, o, env, device, admin, my_fp, now, rng);
@@ -1501,7 +1507,11 @@ fn accept_card_update(
     q.record_inbound(packet.id, MessageId::incoming(&fp, &env.message_id), fp)?;
     let Some(verified) = verified else {
         // Card already known or superseded: acked so that the sender
-        // stops resending it, nothing is written.
+        // stops resending it, the card kept. Its bundles still pass by
+        // `observe_bundle` (spec §5.3): a card signed anew with the same
+        // list may carry newer ones.
+        let kept = load_card(&current.card)?;
+        contacts::observe_card_and_resend(q, device, fp, &kept, &card.bundles, now, rng)?;
         log_limited(
             q,
             limiter,
@@ -1531,6 +1541,88 @@ fn accept_card_update(
     sync::send_own_card(q, device, fp, &added, now, rng)?;
     let alias = Core::alias_in(q, fp)?;
     Ok(ReceiveOutcome::CardUpdated { from: fp, alias })
+}
+
+/// A contact device's new key bundle (`BundleUpdate`, spec §5.6), from that
+/// very device: checked before anything is written (certified by the stored
+/// card, signed by the sending device; otherwise quarantined, ratchet
+/// kept), then the session written and the bundle observed
+/// (`contacts::observe_and_resend`), once per envelope identifier. Accepted
+/// (logged) or set aside: passed on to my other devices
+/// (`SyncOp::ContactBundle`), so that those without a session with that
+/// device learn it too. Acked like a message, except from a blocked
+/// contact (spec B6): applied, never acked.
+#[allow(clippy::too_many_arguments)]
+fn accept_bundle_update(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    packet: &Packet,
+    o: Opened,
+    env: &Envelope,
+    vb: &VersionedBundle,
+    device: &DeviceKeys,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<RxOut> {
+    let fp = o.row.contact_fp;
+    let sender = o.row.contact_device;
+    let id = Some(ack::packet_id_for(&env.ack_secret));
+    let Some(current) = q.get_contact(fp)? else {
+        return reject_authenticated(q, limiter, packet, o, now, contacts::R_BUNDLE_REFUSED, id);
+    };
+    let card = load_card(&current.card)?;
+    if vb.bundle.device.id() != sender || !contacts::bundle_ok(&card.devices, vb) {
+        return reject_authenticated(q, limiter, packet, o, now, contacts::R_BUNDLE_REFUSED, id);
+    }
+    commit_session(q, o, now)?;
+    q.mark_seen(packet.id, now)?;
+    let received = MessageId::incoming(&fp, &env.message_id);
+    let already = q.inbound_has_message(received)?;
+    q.record_inbound(packet.id, received, fp)?;
+    route::record(q, packet.id, RouteStep::Opened, now, None)?;
+    let seen = if already {
+        contacts::Observed::Stale
+    } else {
+        contacts::observe_and_resend(q, device, fp, &card, vb, now, rng)?
+    };
+    let outcome = match seen {
+        contacts::Observed::Accepted | contacts::Observed::Deferred => {
+            if seen == contacts::Observed::Accepted {
+                log(
+                    q,
+                    now,
+                    Some(packet.id),
+                    &TransparencyEvent::BundleUpdated {
+                        contact: fp,
+                        device: sender,
+                    },
+                )?;
+            }
+            let op = SyncOp::ContactBundle {
+                fp,
+                bundle: Box::new(vb.clone()),
+            };
+            sync::send_op(q, device, op, SealTime::at(now), rng)?;
+            ReceiveOutcome::Ignored
+        }
+        // Checked above: a refusal here cannot happen, taken as a replay.
+        contacts::Observed::Stale | contacts::Observed::Refused => {
+            log_limited(
+                q,
+                limiter,
+                now,
+                Some(packet.id),
+                &TransparencyEvent::DuplicateIgnored {
+                    packet_id: packet.id,
+                },
+            )?;
+            ReceiveOutcome::Duplicate
+        }
+    };
+    if !q.block_state(fp)?.drops(env.sent_at) {
+        emit_ack(q, packet, env, now, rng)?;
+    }
+    Ok(outcome)
 }
 
 /// A card of my own identity relayed by a contact (`sync::notify_revoked` on
