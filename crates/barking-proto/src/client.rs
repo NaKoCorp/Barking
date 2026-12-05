@@ -99,6 +99,18 @@ pub fn page_timeout(bytes: u32) -> Duration {
         .min(FETCH_PAGE_TIMEOUT)
 }
 
+/// Smallest item a node can serve: a packet of the smallest tier (`Tier::S`,
+/// also the size of an ack). Every fetched item is an encoded packet whose
+/// size is its tier's, so nothing shorter is genuine.
+pub const MIN_PACKET_BYTES: usize = 245;
+
+/// True if `item` is a genuine packet: at least `MIN_PACKET_BYTES` and
+/// decoding as one. (The `Wire` payload inside is sealed: a client cannot
+/// read it here, the packet envelope is what it can check.)
+fn is_packet(item: &[u8]) -> bool {
+    item.len() >= MIN_PACKET_BYTES && barking_packet::Packet::decode(item).is_ok()
+}
+
 /// True if a page asked at `asked` bytes, holding `items` items of `bytes`
 /// bytes in all, announced a continuation while far below what an honest
 /// node puts in it: it fills a page until the next item would not fit
@@ -1129,6 +1141,14 @@ impl Session {
                 {
                     return Err(ClientError::Protocol("non-increasing pickup cursor"));
                 }
+                // An item no packet can be, or that is none, is the node's
+                // doing: stop here, graded `Paced`, without taking the page
+                // (junk would otherwise fill the client caps and hide the
+                // loss from the audit).
+                if items.iter().any(|i| !is_packet(i)) {
+                    self.stop = FetchStop::Paced;
+                    return Ok(out);
+                }
                 let page_bytes = items
                     .iter()
                     .map(Vec::len)
@@ -1148,11 +1168,7 @@ impl Session {
                 let over_bytes = bytes.saturating_add(page_bytes) > max_bytes;
                 if !out.is_empty() && (over_items || over_bytes) {
                     // Page left: resume at `cursor` next time.
-                    self.stop = if over_bytes {
-                        FetchStop::ClientLimit
-                    } else {
-                        node_cap(paced, FetchStop::ClientLimit)
-                    };
+                    self.stop = node_cap(paced, FetchStop::ClientLimit);
                     return Ok(out);
                 }
                 // Pages too small to measure more than the round trip
@@ -1216,6 +1232,11 @@ mod tests {
     use super::*;
 
     const MIB: f64 = 1_048_576.0;
+
+    #[test]
+    fn min_packet_is_the_smallest_tier() {
+        assert_eq!(MIN_PACKET_BYTES, barking_packet::Tier::S.size());
+    }
 
     #[test]
     fn max_expiry_by_version() {

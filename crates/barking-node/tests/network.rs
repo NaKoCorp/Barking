@@ -651,6 +651,16 @@ async fn policy_with_excessive_pow_refused() {
     assert!(r.is_err());
 }
 
+/// A genuine encoded packet of `tier` (empty payload) whose id starts with
+/// `tag`: what a node serves in a fetch page.
+fn fake_packet(tier: Tier, tag: u8) -> Vec<u8> {
+    let mut p = vec![0; tier.size()];
+    p[3] = tier as u8;
+    p[4] = tag;
+    assert!(Packet::decode(&p).is_ok());
+    p
+}
+
 /// Fake node: authentic TLS (key `k`), responses supplied by `answer`.
 fn fake_node(
     k: SigningKey,
@@ -730,7 +740,7 @@ async fn client_caps_hostile_pagination() {
         Some(match req {
             Request::Hello { .. } => h.clone(),
             Request::Fetch { cursor, .. } => Response::Items {
-                items: vec![vec![0; 8]; 100],
+                items: vec![fake_packet(Tier::S, 0); 100],
                 next: Some(cursor.unwrap_or(0) + 1),
             },
             _ => Response::Error(ErrorReason::Unsupported),
@@ -744,6 +754,85 @@ async fn client_caps_hostile_pagination() {
     assert_eq!(items.len(), client::MAX_FETCH_ITEMS);
     assert!(s.last_fetch_truncated());
     // Pages of 800 bytes announcing more: the node paces them.
+    assert_eq!(s.last_fetch_stop(), client::FetchStop::Paced);
+    srv.abort();
+}
+
+/// F13: 10 pages of 1,024 one-byte items would reach the 10,000-item client
+/// cap and be graded `ClientLimit` (a success for the node): junk items are a
+/// violation, the pickup stops `Paced` without taking them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn junk_pages_grade_paced_not_client_limit() {
+    let k = key(0);
+    let h = hello(&k, TEST_BITS);
+    let (addr, srv) = fake_node(k.clone(), move |req| {
+        Some(match req {
+            Request::Hello { .. } => h.clone(),
+            Request::Fetch { cursor, .. } => Response::Items {
+                items: vec![vec![1]; 1_024],
+                next: Some(cursor.unwrap_or(0) + 1),
+            },
+            _ => Response::Error(ErrorReason::Unsupported),
+        })
+    });
+    let mut s = Client::connect(addr, id_of(&k)).await.unwrap();
+    let items = timeout(LONG, s.fetch(&[MailboxId([1; 16])]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(items.is_empty());
+    assert!(s.last_fetch_truncated());
+    assert_eq!(s.last_fetch_stop(), client::FetchStop::Paced);
+    // Same for an item of the right size that is not a packet.
+    srv.abort();
+    let h = hello(&k, TEST_BITS);
+    let (addr, srv) = fake_node(k.clone(), move |req| {
+        Some(match req {
+            Request::Hello { .. } => h.clone(),
+            Request::Fetch { .. } => Response::Items {
+                items: vec![vec![0xff; Tier::S.size()]],
+                next: None,
+            },
+            _ => Response::Error(ErrorReason::Unsupported),
+        })
+    });
+    let mut s = Client::connect(addr, id_of(&k)).await.unwrap();
+    let items = timeout(LONG, s.fetch(&[MailboxId([1; 16])]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(items.is_empty());
+    assert_eq!(s.last_fetch_stop(), client::FetchStop::Paced);
+    srv.abort();
+}
+
+/// The byte cap respects `paced`: a node that already paced a page is
+/// graded `Paced` when the next page crosses the client's byte budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn over_bytes_respects_paced() {
+    let k = key(0);
+    let h = hello(&k, TEST_BITS);
+    let (addr, srv) = fake_node(k.clone(), move |req| {
+        Some(match req {
+            Request::Hello { .. } => h.clone(),
+            Request::Fetch { cursor, .. } => Response::Items {
+                // A valid packet, continued far below the page size asked.
+                items: vec![fake_packet(Tier::S, 0)],
+                next: Some(cursor.unwrap_or(0) + 1),
+            },
+            _ => Response::Error(ErrorReason::Unsupported),
+        })
+    });
+    let mut s = Client::connect(addr, id_of(&k)).await.unwrap();
+    let mut resume = client::FetchResume::default();
+    let items = timeout(
+        LONG,
+        s.fetch_resumable(&[MailboxId([1; 16])], &mut resume, Tier::S.size() + 1),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(items.len(), 1);
     assert_eq!(s.last_fetch_stop(), client::FetchStop::Paced);
     srv.abort();
 }
@@ -777,7 +866,7 @@ async fn client_caps_page_count() {
         Some(match req {
             Request::Hello { .. } => h.clone(),
             Request::Fetch { cursor, .. } => Response::Items {
-                items: vec![vec![1]],
+                items: vec![fake_packet(Tier::S, 1)],
                 next: Some(cursor.unwrap_or(0) + 1),
             },
             _ => Response::Error(ErrorReason::Unsupported),
@@ -1027,7 +1116,7 @@ async fn client_shrinks_page_after_reset() {
             }
             let c = cursor.unwrap_or(0);
             Some(Response::Items {
-                items: vec![vec![c as u8]],
+                items: vec![fake_packet(Tier::S, c as u8)],
                 next: (c < 2).then_some(c + 1),
             })
         }
@@ -1035,7 +1124,7 @@ async fn client_shrinks_page_after_reset() {
     });
     let mut s = Client::connect(addr, id_of(&k)).await.unwrap();
     let items = s.fetch(&[MailboxId([1; 16])]).await.unwrap();
-    assert_eq!(items, vec![vec![0], vec![1], vec![2]]);
+    assert_eq!(items.iter().map(|i| i[4]).collect::<Vec<_>>(), [0, 1, 2]);
     assert!(!s.last_fetch_truncated());
     // The default call deadline (120 s) holds two 256 KiB page timeouts,
     // not two 1 MiB ones: the first page is asked at 256 KiB.
@@ -1090,7 +1179,7 @@ async fn resets_carry_no_page_below_64_kib() {
             }
             let c = cursor.unwrap_or(0);
             Some(Response::Items {
-                items: vec![vec![c as u8; 12 * 1024]],
+                items: vec![fake_packet(Tier::L, c as u8)],
                 next: (c < 2).then_some(c + 1),
             })
         }
@@ -1125,7 +1214,7 @@ async fn small_items_paced_at_16_kib_are_paced() {
                 return None;
             }
             Some(Response::Items {
-                items: vec![vec![0; Tier::S.size()]],
+                items: vec![fake_packet(Tier::S, 0)],
                 next: Some(cursor.unwrap_or(0) + 1),
             })
         }
@@ -1177,11 +1266,11 @@ async fn honest_node_at_16_kib_is_never_paced() {
 /// write deadline (10 s + 64 KiB at 32 KiB/s), as a node with a tighter
 /// one would.
 const LATE_CUT: Duration = Duration::from_secs(9);
-/// Delay of each 16 KiB page of a slow node: 10 KiB in it, about 4 KiB/s.
-const SLOW_PAGE: Duration = Duration::from_millis(2_500);
+/// Delay of each 16 KiB page of a slow node: one 16 KiB packet in it, 4 KiB/s.
+const SLOW_PAGE: Duration = Duration::from_secs(4);
 
 /// A node on a slow link: pages above 64 KiB cut at once, 64 KiB pages cut
-/// after `cut_64k`, 16 KiB pages of one 10 KiB item after `SLOW_PAGE`,
+/// after `cut_64k`, 16 KiB pages of one 16 KiB packet after `SLOW_PAGE`,
 /// `pages` of them per call. Logs the sizes asked.
 fn slow_link_node(
     k: SigningKey,
@@ -1205,7 +1294,7 @@ fn slow_link_node(
             }
             let c = cursor.unwrap_or(0);
             let page = Response::Items {
-                items: vec![vec![c as u8; 10 << 10]],
+                items: vec![fake_packet(Tier::L, c as u8)],
                 next: (c + 1 < pages).then_some(c + 1),
             };
             (Some(page), SLOW_PAGE)
@@ -1311,10 +1400,10 @@ fn cut_early_node(k: SigningKey, small: u64) -> (SocketAddr, JoinHandle<()>) {
         } => {
             let c = cursor.unwrap_or(0);
             let items = if c < small {
-                vec![vec![0; Tier::S.size()]]
+                vec![fake_packet(Tier::S, 0)]
             } else {
                 let n = (max_bytes as usize / Tier::L.size()).max(1);
-                vec![vec![1; Tier::L.size()]; n]
+                vec![fake_packet(Tier::L, 1); n]
             };
             let page = Response::Items {
                 items,

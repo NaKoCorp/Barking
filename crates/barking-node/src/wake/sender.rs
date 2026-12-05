@@ -149,18 +149,10 @@ impl AddressBackoff {
 /// private addresses are allowed (spec §3.4): it would hide the IPv4 it
 /// reaches from the routable filter.
 pub(crate) fn wake_address_ok(a: &SocketAddr, allow_private: bool) -> bool {
-    if let std::net::IpAddr::V6(v6) = a.ip() {
-        let s = v6.segments();
-        if barking_proto::embeds_ipv4(&v6)
-            // 64:ff9b::/96 NAT64 and 64:ff9b:1::/48 local-use NAT64.
-            || (s[0] == 0x64 && s[1] == 0xff9b && (s[2..6] == [0; 4] || s[2] == 1))
-            // 2002::/16 6to4.
-            || s[0] == 0x2002
-            // 2001::/32 Teredo.
-            || (s[0] == 0x2001 && s[1] == 0)
-        {
-            return false;
-        }
+    if let std::net::IpAddr::V6(v6) = a.ip()
+        && barking_proto::embeds_ipv4(&v6)
+    {
+        return false;
     }
     allow_private || routable(a)
 }
@@ -1185,6 +1177,29 @@ mod tests {
         assert!(!ok("127.0.0.1:4433", false));
         assert!(ok("127.0.0.1:4433", true));
         assert!(ok("[::1]:4433", true));
+    }
+
+    #[test]
+    fn wake_and_record_share_rule() {
+        use barking_proto::embeds_ipv4;
+        for a in [
+            "::ffff:8.8.8.8",
+            "::8.8.8.8",
+            "::",
+            "64:ff9b::808:808",
+            "64:ff9b:1::808:808",
+            "2002:808:808::1",
+            "2001:0:808:808::1",
+            "::1",
+            "2606:4700::1111",
+            "2001:db8::1",
+            "100::1",
+        ] {
+            let ip: std::net::Ipv6Addr = a.parse().unwrap();
+            let sock = SocketAddr::new(ip.into(), 4433);
+            // With private addresses allowed, the embedding rule alone decides.
+            assert_eq!(wake_address_ok(&sock, true), !embeds_ipv4(&ip), "{a}");
+        }
     }
 
     #[test]
