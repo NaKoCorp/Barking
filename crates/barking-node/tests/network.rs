@@ -842,15 +842,10 @@ async fn valid_shaped_packet_flood_grades_paced() {
     srv.abort();
 }
 
-/// A packet for a mailbox that was not asked for, a duplicate id, or an
-/// expired packet: Paced at the first such item, the page not taken.
+/// A packet for a mailbox that was not asked for, or a duplicate id:
+/// Paced at the first such item, the page not taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_duplicate_or_expired_packets_grade_paced() {
-    let expired = {
-        let mut p = fake_packet(Tier::S, MB);
-        p[20..24].copy_from_slice(&1u32.to_be_bytes());
-        p
-    };
+async fn foreign_or_duplicate_packets_grade_paced() {
     let dup = fake_packet(Tier::S, MB);
     let cases: Vec<(&str, Vec<Vec<u8>>)> = vec![
         (
@@ -861,7 +856,6 @@ async fn foreign_duplicate_or_expired_packets_grade_paced() {
             ],
         ),
         ("duplicate", vec![dup.clone(), dup]),
-        ("expired", vec![expired]),
     ];
     for (name, items) in cases {
         let k = key(0);
@@ -882,6 +876,93 @@ async fn foreign_duplicate_or_expired_packets_grade_paced() {
         assert_eq!(s.last_fetch_stop(), client::FetchStop::Paced, "{name}");
         srv.abort();
     }
+}
+
+fn expired_packet(mailbox: MailboxId) -> Vec<u8> {
+    let mut p = fake_packet(Tier::S, mailbox);
+    p[20..24].copy_from_slice(&1u32.to_be_bytes());
+    p
+}
+
+/// Final review I4: an expired packet (a node's purge lagging, or a client
+/// clock far ahead) is skipped, not taken, and the page with it is: the
+/// valid items arrive and the pickup goes past it instead of stalling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_item_is_skipped_and_page_taken() {
+    let k = key(0);
+    let h = hello(&k, TEST_BITS);
+    let page1 = vec![
+        fake_packet(Tier::S, MB),
+        expired_packet(MB),
+        fake_packet(Tier::S, MB),
+    ];
+    let page2 = vec![fake_packet(Tier::S, MB)];
+    let want: Vec<Vec<u8>> = vec![page1[0].clone(), page1[2].clone(), page2[0].clone()];
+    let (addr, srv) = fake_node(k.clone(), move |req| {
+        Some(match req {
+            Request::Hello { .. } => h.clone(),
+            Request::Fetch { cursor: None, .. } => Response::Items {
+                items: page1.clone(),
+                next: Some(1),
+            },
+            Request::Fetch { .. } => Response::Items {
+                items: page2.clone(),
+                next: None,
+            },
+            _ => Response::Error(ErrorReason::Unsupported),
+        })
+    });
+    let mut s = Client::connect(addr, id_of(&k)).await.unwrap();
+    let mut resume = client::FetchResume::default();
+    let got = timeout(LONG, s.fetch_resumable(&[MB], &mut resume, 1 << 20))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got, want);
+    assert_eq!(s.last_fetch_stop(), client::FetchStop::Complete);
+    srv.abort();
+}
+
+/// Full pages mostly of expired packets count against the node like junk:
+/// still taken (nothing stalls), but the pickup they stop at the client's
+/// byte budget is graded `Paced`, not `ClientLimit`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mostly_expired_pages_grade_paced_at_a_cap() {
+    let k = key(0);
+    let h = hello(&k, TEST_BITS);
+    let (addr, srv) = fake_node(k.clone(), move |req| {
+        Some(match req {
+            Request::Hello { .. } => h.clone(),
+            Request::Fetch { cursor, .. } => Response::Items {
+                items: {
+                    let mut v: Vec<Vec<u8>> = (1..barking_proto::MAX_PAGE_ITEMS)
+                        .map(|_| expired_packet(MB))
+                        .collect();
+                    v.push(fake_packet(Tier::S, MB));
+                    v
+                },
+                next: Some(cursor.unwrap_or(0) + 1),
+            },
+            _ => Response::Error(ErrorReason::Unsupported),
+        })
+    });
+    let mut s = Client::connect(addr, id_of(&k)).await.unwrap();
+    let mut resume = client::FetchResume::default();
+    let got = timeout(
+        LONG,
+        s.fetch_resumable(
+            &[MB],
+            &mut resume,
+            3 * barking_proto::MAX_PAGE_ITEMS * Tier::S.size(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!got.is_empty());
+    assert!(got.iter().all(|p| p[20..24] == u32::MAX.to_be_bytes()));
+    assert_eq!(s.last_fetch_stop(), client::FetchStop::Paced);
+    srv.abort();
 }
 
 /// The byte cap respects `paced`: a node that already paced a page is
