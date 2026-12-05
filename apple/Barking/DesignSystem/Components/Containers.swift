@@ -108,8 +108,11 @@ struct Banner: View {
                     .frame(minHeight: 44)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(colors.strong)
+                // Disabled, the hint ("Resend possible in 24 h") stays readable in
+                // the banner's text colour: never an opacity (design system,
+                // Interaction states). VoiceOver still hears it as dimmed.
+                .buttonStyle(UndimmedButtonStyle())
+                .foregroundStyle(action.enabled ? colors.strong : colors.fg)
                 .disabled(!action.enabled)
                 .accessibilityLabel(Text(action.label))
                 .accessibilityHint(Text(action.hint))
@@ -300,3 +303,13 @@ extension View {
     }
 }
 #endif
+
+/// A plain button that keeps its label as drawn when disabled: `.plain`
+/// lowers the opacity, which the design system rules out (a disabled
+/// control says why in readable text instead).
+struct UndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        // Feedback on press only, as `.plain` gives.
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
