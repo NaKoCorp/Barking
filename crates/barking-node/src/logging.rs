@@ -17,13 +17,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, registry};
 
 pub fn filter() -> Targets {
-    Targets::new()
-        .with_default(LevelFilter::OFF)
-        .with_target("barking_node", LevelFilter::INFO)
-        .with_target("barking_proto", LevelFilter::WARN)
-        .with_target("quinn", LevelFilter::WARN)
-        .with_target("quinn_proto", LevelFilter::WARN)
-        .with_target("quinn_udp", LevelFilter::OFF)
+    barking_proto::logging::transport_log_filter().with_target("barking_node", LevelFilter::INFO)
 }
 
 /// Text subscriber (no timestamp: journald handles it) writing to `w`.

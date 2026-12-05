@@ -15,11 +15,6 @@ use barking_push::{ApnsPusher, ConnLimits, RelayStats, bind, report_loop, serve}
 use clap::{Parser, Subcommand};
 use rand::Rng;
 use tokio::sync::watch;
-use tracing::level_filters::LevelFilter;
-use tracing_subscriber::filter::Targets;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{Layer, registry};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -122,24 +117,6 @@ fn keygen_node(out: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
-fn init_logging() {
-    let filter = Targets::new()
-        .with_default(LevelFilter::OFF)
-        .with_target("barking_push", LevelFilter::INFO)
-        .with_target("barking_proto", LevelFilter::WARN)
-        .with_target("quinn", LevelFilter::WARN)
-        .with_target("quinn_proto", LevelFilter::WARN);
-    registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
-                .with_ansi(false)
-                .without_time()
-                .with_filter(filter),
-        )
-        .init();
-}
-
 async fn shutdown_signal() {
     use tokio::signal::unix::{SignalKind, signal};
     match (
@@ -169,7 +146,7 @@ fn run(config_path: &Path) -> Result<(), BoxError> {
     let every = Duration::from_secs(cfg.log_interval_secs);
     let served = cfg.apns_environments.clone();
 
-    init_logging();
+    barking_push::logging::init_stderr();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

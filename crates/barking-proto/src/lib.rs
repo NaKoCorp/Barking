@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod frame;
+pub mod logging;
 pub mod msg;
 pub mod node_id;
 pub mod pow;

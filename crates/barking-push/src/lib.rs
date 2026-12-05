@@ -9,6 +9,7 @@ pub mod groups;
 pub mod health;
 pub mod jwt;
 pub mod limit;
+pub mod logging;
 pub mod server;
 pub mod stats;
 

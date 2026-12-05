@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -47,6 +47,10 @@ const CLOSE_STOP: u32 = 0;
 const STREAM_REFUSED: u32 = 1;
 /// Application close code of a connection refused while APNs fails.
 const CLOSE_UNAVAILABLE: u32 = 2;
+/// Application close code of a connection over its lifetime, or over a cap
+/// found after the handshake.
+const CLOSE_LIFETIME: u32 = 3;
+const CLOSE_CAPS: u32 = 4;
 
 /// Result of one push to APNs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +70,9 @@ pub trait Pusher: Send + Sync + 'static {
     fn probe(&self, env: ApnsEnv) -> impl Future<Output = PushOutcome> + Send;
 }
 
-/// Connection caps. Peers are counted per IPv4 address and per IPv6 /64.
+/// Connection caps. `max_connections_per_ip` is the cap of a peer's
+/// innermost address group (IPv4 address or IPv6 /64); the wider groups and
+/// the node have the fixed caps of spec B1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnLimits {
     pub max_connections: u32,
@@ -82,17 +88,46 @@ impl Default for ConnLimits {
     }
 }
 
-/// Binds one QUIC endpoint per listen address (`host:port`, no name
-/// resolution), with the relay identity and transport limits.
-pub fn bind(listen: &[String], key: &SigningKey) -> std::io::Result<Vec<Endpoint>> {
+/// Connections per IPv4 /24 and per IPv6 /56.
+pub const CONNS_PER_MEDIUM_GROUP: u32 = 64;
+/// Connections per IPv6 /48.
+pub const CONNS_PER_WIDE_GROUP: u32 = 256;
+/// Connections per node.
+pub const CONNS_PER_NODE: u32 = 16;
+/// Share of `max_connections` kept for connections with a node
+/// certificate, in percent.
+const RESERVED_PERCENT: u64 = 20;
+/// A connection is closed after this long (the node reconnects).
+pub const MAX_CONN_LIFETIME: Duration = Duration::from_secs(600);
+
+/// The transport limits: no datagrams, and bounded flow-control windows so
+/// that a connection holds a bounded amount of memory (spec B1).
+fn transport_config() -> quinn::TransportConfig {
+    let request = u64::try_from(MAX_REQUEST_BYTES).expect("fits u64");
+    let response = u64::try_from(MAX_RESPONSE_BYTES).expect("fits u64");
     let mut transport = quinn::TransportConfig::default();
     transport
         .max_concurrent_bidi_streams(MAX_STREAMS.into())
         .max_concurrent_uni_streams(0u32.into())
+        // No datagram is ever used: not advertising the frame also leaves
+        // no receive buffer to fill.
+        .datagram_receive_buffer_size(None)
+        .stream_receive_window(quinn::VarInt::try_from(2 * request).expect("window fits a VarInt"))
+        .receive_window(
+            quinn::VarInt::try_from(u64::from(MAX_STREAMS) * 2 * request)
+                .expect("window fits a VarInt"),
+        )
+        .send_window(4 * response)
         .max_idle_timeout(Some(
             IDLE_TIMEOUT.try_into().expect("60 s fits an idle timeout"),
         ));
-    let transport = Arc::new(transport);
+    transport
+}
+
+/// Binds one QUIC endpoint per listen address (`host:port`, no name
+/// resolution), with the relay identity and transport limits.
+pub fn bind(listen: &[String], key: &SigningKey) -> std::io::Result<Vec<Endpoint>> {
+    let transport = Arc::new(transport_config());
     let mut endpoints = Vec::with_capacity(listen.len());
     for addr in listen {
         let addr: SocketAddr = addr.parse().map_err(|_| {
@@ -106,45 +141,107 @@ pub fn bind(listen: &[String], key: &SigningKey) -> std::io::Result<Vec<Endpoint
     Ok(endpoints)
 }
 
-/// Connection counters, global and per address group.
+/// Connection counters, global and per group.
 struct Conns {
     limits: ConnLimits,
+    lifetime: Duration,
     state: Mutex<ConnState>,
 }
 
 #[derive(Default)]
 struct ConnState {
     total: u32,
-    per_ip: HashMap<IpAddr, u32>,
+    per_group: HashMap<Group, u32>,
 }
 
 /// A connection slot, released on drop.
-struct Slot {
+struct ConnSlot {
     conns: Arc<Conns>,
-    ip: IpAddr,
+    groups: Vec<Group>,
 }
 
 impl Conns {
-    fn try_acquire(self: &Arc<Self>, peer: IpAddr) -> Option<Slot> {
-        let ip = group(peer);
+    fn new(limits: ConnLimits, lifetime: Duration) -> Arc<Conns> {
+        Arc::new(Conns {
+            limits,
+            lifetime,
+            state: Mutex::default(),
+        })
+    }
+
+    /// The most connections of one group.
+    fn group_cap(&self, g: &Group) -> u32 {
+        match g {
+            Group::V4(_) | Group::V6Net64(_) => self.limits.max_connections_per_ip,
+            Group::V4Net24(_) | Group::V6Net56(_) => CONNS_PER_MEDIUM_GROUP,
+            Group::V6Net48(_) => CONNS_PER_WIDE_GROUP,
+            Group::Node(_) => CONNS_PER_NODE,
+        }
+    }
+
+    /// Connections without a node certificate stop at this total: the rest
+    /// of `max_connections` is reserved for the ones that have one.
+    fn unauthenticated_ceiling(&self) -> u32 {
+        let kept = u64::from(self.limits.max_connections) * (100 - RESERVED_PERCENT) / 100;
+        u32::try_from(kept).expect("under max_connections")
+    }
+
+    /// Takes a slot in every group of `groups`, or none: refused when the
+    /// global cap or any group's cap is reached, and, unless
+    /// `authenticated`, when only the reserve is left.
+    fn try_acquire(self: &Arc<Self>, groups: &[Group], authenticated: bool) -> Option<ConnSlot> {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if st.total >= self.limits.max_connections {
+        let ceiling = if authenticated {
+            self.limits.max_connections
+        } else {
+            self.unauthenticated_ceiling()
+        };
+        if st.total >= ceiling {
             return None;
         }
-        let n = st.per_ip.entry(ip).or_insert(0);
-        if *n >= self.limits.max_connections_per_ip {
+        if groups
+            .iter()
+            .any(|g| st.per_group.get(g).copied().unwrap_or(0) >= self.group_cap(g))
+        {
             return None;
         }
-        *n += 1;
+        for g in groups {
+            *st.per_group.entry(*g).or_insert(0) += 1;
+        }
         st.total += 1;
-        Some(Slot {
+        Some(ConnSlot {
             conns: self.clone(),
-            ip,
+            groups: groups.to_vec(),
         })
     }
 }
 
-impl Drop for Slot {
+impl ConnSlot {
+    /// Settles a slot taken at accept, once the handshake shows who the peer
+    /// is. With a node certificate: the node's own group is added, `false`
+    /// if it is full. Without: `false` if the connection sits in the
+    /// reserved part of `max_connections`. The caller closes the connection
+    /// on `false`.
+    fn settle(&mut self, node: Option<NodeId>) -> bool {
+        let conns = self.conns.clone();
+        let mut st = conns.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match node {
+            Some(id) => {
+                let g = Group::Node(id);
+                let n = st.per_group.entry(g).or_insert(0);
+                if *n >= CONNS_PER_NODE {
+                    return false;
+                }
+                *n += 1;
+                self.groups.push(g);
+                true
+            }
+            None => st.total <= conns.unauthenticated_ceiling(),
+        }
+    }
+}
+
+impl Drop for ConnSlot {
     fn drop(&mut self) {
         let mut st = self
             .conns
@@ -152,25 +249,14 @@ impl Drop for Slot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         st.total = st.total.saturating_sub(1);
-        if let Some(n) = st.per_ip.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                st.per_ip.remove(&self.ip);
+        for g in &self.groups {
+            if let Some(n) = st.per_group.get_mut(g) {
+                *n -= 1;
+                if *n == 0 {
+                    st.per_group.remove(g);
+                }
             }
         }
-    }
-}
-
-/// Address group of a peer: IPv4 as is (IPv4-mapped IPv6 unwrapped), IPv6 by
-/// its /64.
-fn group(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(v6) => {
-            let mut o = v6.octets();
-            o[8..].fill(0);
-            IpAddr::V6(Ipv6Addr::from(o))
-        }
-        v4 => v4,
     }
 }
 
@@ -286,6 +372,7 @@ pub async fn serve<P: Pusher>(
         stop,
         PROBE_EVERY,
         DRAIN_TIMEOUT,
+        MAX_CONN_LIFETIME,
     )
     .await;
 }
@@ -304,14 +391,12 @@ async fn serve_inner<P: Pusher>(
     mut stop: watch::Receiver<bool>,
     probe_every: Duration,
     drain: Duration,
+    lifetime: Duration,
 ) {
     stats.unavailable.store(false, Relaxed);
     let shared = Shared::new(node_id, keys, pusher, stats, served);
     let prober = tokio::spawn(probe_loop(shared.clone(), probe_every, stop.clone()));
-    let conns = Arc::new(Conns {
-        limits,
-        state: Mutex::default(),
-    });
+    let conns = Conns::new(limits, lifetime);
     let mut loops = Vec::new();
     for ep in &endpoints {
         loops.push(tokio::spawn(accept_loop(
@@ -403,30 +488,50 @@ async fn accept_loop<P: Pusher>(ep: Endpoint, shared: Arc<Shared<P>>, conns: Arc
             incoming.refuse();
             continue;
         }
-        // Refused before any handshake work if a cap is reached.
-        let Some(slot) = conns.try_acquire(incoming.remote_address().ip()) else {
+        // Refused before any handshake work if an address cap is reached.
+        // The node is unknown until the handshake: the slot is taken as a
+        // node's, and `connection` settles it.
+        let addr_groups = groups(incoming.remote_address().ip(), None);
+        let Some(slot) = conns.try_acquire(&addr_groups, true) else {
             incoming.refuse();
             continue;
         };
-        tokio::spawn(connection(incoming, shared.clone(), slot));
+        tokio::spawn(connection(incoming, shared.clone(), slot, conns.lifetime));
     }
 }
 
-async fn connection<P: Pusher>(incoming: Incoming, shared: Arc<Shared<P>>, _slot: Slot) {
+async fn connection<P: Pusher>(
+    incoming: Incoming,
+    shared: Arc<Shared<P>>,
+    mut slot: ConnSlot,
+    lifetime: Duration,
+) {
     let Ok(Ok(conn)) = timeout(HANDSHAKE_TIMEOUT, async { incoming.accept()?.await }).await else {
         return;
     };
     let peer = Arc::new(Peer::of(&conn));
+    // Caps that need the node: its own, and the reserve for node
+    // certificates.
+    if !slot.settle(peer.node) {
+        conn.close(CLOSE_CAPS.into(), b"busy");
+        return;
+    }
     // The transport limits the open streams to MAX_STREAMS; the idle timeout
-    // ends a silent connection.
-    while let Ok((send, recv)) = conn.accept_bi().await {
-        tokio::spawn(stream(
-            send,
-            recv,
-            peer.clone(),
-            conn.clone(),
-            shared.clone(),
-        ));
+    // ends a silent connection, the lifetime a busy one.
+    let serving = async {
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            tokio::spawn(stream(
+                send,
+                recv,
+                peer.clone(),
+                conn.clone(),
+                shared.clone(),
+            ));
+        }
+    };
+    tokio::select! {
+        () = serving => {}
+        () = tokio::time::sleep(lifetime) => conn.close(CLOSE_LIFETIME.into(), b"lifetime"),
     }
 }
 
@@ -667,6 +772,7 @@ fn wake_item<P: Pusher>(
 
 #[cfg(test)]
 mod tests {
+    use std::net::IpAddr;
     use std::sync::atomic::{AtomicU16, AtomicUsize};
 
     use barking_proto::client::{Client, ClientError, Session};
@@ -784,6 +890,7 @@ mod tests {
             rx,
             PROBE_TEST_EVERY,
             drain,
+            MAX_CONN_LIFETIME,
         ));
         Relay {
             addr,
@@ -1162,5 +1269,150 @@ mod tests {
         assert!(lost, "items dropped over budget are a loss");
         let s = stats.snapshot();
         assert_eq!((s.wakes_in, s.over_budget, s.invalid), (10, 10, 0));
+    }
+
+    fn v6(a: u16, b: u16, c: u16, d: u16) -> IpAddr {
+        IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, a, b, c, d, 0, 1))
+    }
+
+    /// F7: one /48 cannot take more than its 256 slots whatever its /64s
+    /// and /56s, and other peers keep theirs.
+    #[test]
+    fn one_48_cannot_hold_all_slots() {
+        let conns = Conns::new(ConnLimits::default(), MAX_CONN_LIFETIME);
+        // Six /56 of 64 slots each would be 384: the /48 stops at 256.
+        let mut held = Vec::new();
+        for i in 0..500u16 {
+            let b = (i % 6) << 8 | (i / 6);
+            if let Some(s) = conns.try_acquire(&groups(v6(1, b, 0, 0), None), true) {
+                held.push(s);
+            }
+        }
+        assert_eq!(held.len(), CONNS_PER_WIDE_GROUP as usize);
+        assert!(
+            conns
+                .try_acquire(&groups(v6(2, 0, 0, 0), None), true)
+                .is_some(),
+            "another /48 is unaffected"
+        );
+        // One /64 stops at 16, one /56 at 64.
+        let conns = Conns::new(ConnLimits::default(), MAX_CONN_LIFETIME);
+        let same_64: Vec<_> = (0..20)
+            .filter_map(|_| conns.try_acquire(&groups(v6(1, 0, 0, 0), None), true))
+            .collect();
+        assert_eq!(same_64.len(), 16);
+        let conns = Conns::new(ConnLimits::default(), MAX_CONN_LIFETIME);
+        let same_56: Vec<_> = (0..100u16)
+            .filter_map(|i| conns.try_acquire(&groups(v6(1, i, 0, 0), None), true))
+            .collect();
+        assert_eq!(same_56.len(), 64);
+    }
+
+    #[test]
+    fn node_cap_applies_after_the_handshake() {
+        let conns = Conns::new(ConnLimits::default(), MAX_CONN_LIFETIME);
+        let node = NodeId([9; 32]);
+        let mut held = Vec::new();
+        for i in 0..20u8 {
+            let g = groups(IpAddr::from([10, i, 0, 1]), None);
+            let mut slot = conns.try_acquire(&g, true).unwrap();
+            if slot.settle(Some(node)) {
+                held.push(slot);
+            }
+        }
+        assert_eq!(held.len(), CONNS_PER_NODE as usize);
+        drop(held);
+        let g = groups(IpAddr::from([10, 99, 0, 1]), None);
+        let mut slot = conns.try_acquire(&g, true).unwrap();
+        assert!(slot.settle(Some(node)), "released slots are counted back");
+    }
+
+    #[test]
+    fn authenticated_reserve_kept() {
+        let limits = ConnLimits {
+            max_connections: 10,
+            max_connections_per_ip: 16,
+        };
+        let conns = Conns::new(limits, MAX_CONN_LIFETIME);
+        let at = |i: u8| groups(IpAddr::from([10, i, 0, 1]), None);
+        // 20 % of 10: two slots are kept for node certificates.
+        let anon: Vec<_> = (0..8)
+            .map(|i| conns.try_acquire(&at(i), false).unwrap())
+            .collect();
+        assert!(conns.try_acquire(&at(8), false).is_none());
+        let n1 = conns.try_acquire(&at(8), true);
+        let n2 = conns.try_acquire(&at(9), true);
+        assert!(n1.is_some() && n2.is_some());
+        assert!(conns.try_acquire(&at(10), true).is_none(), "global cap");
+        // After the handshake, an anonymous connection that sits in the
+        // reserve is turned away; one under the ceiling is kept.
+        drop((n1, n2));
+        let mut in_reserve = conns.try_acquire(&at(11), true).unwrap();
+        assert!(!in_reserve.settle(None));
+        drop(anon);
+        let mut free = conns.try_acquire(&at(12), true).unwrap();
+        assert!(free.settle(None));
+    }
+
+    #[test]
+    fn relay_stream_window_bounded() {
+        let dbg = format!("{:?}", transport_config());
+        let req = MAX_REQUEST_BYTES;
+        assert!(
+            dbg.contains(&format!("stream_receive_window: {}", 2 * req)),
+            "{dbg}"
+        );
+        assert!(
+            dbg.contains(&format!(
+                "receive_window: {}",
+                MAX_STREAMS as usize * 2 * req
+            )),
+            "{dbg}"
+        );
+        assert!(
+            dbg.contains(&format!("send_window: {}", 4 * MAX_RESPONSE_BYTES)),
+            "{dbg}"
+        );
+        assert!(dbg.contains("datagram_receive_buffer_size: None"), "{dbg}");
+    }
+
+    /// F25: the relay advertises no datagram frame.
+    #[tokio::test]
+    async fn relay_refuses_datagrams() {
+        let relay = start(Failing::new(200));
+        let session = Client::connect(relay.addr, relay.id).await.unwrap();
+        assert_eq!(session.connection().max_datagram_size(), None);
+        let _ = relay.stop.send(true);
+    }
+
+    /// F10: a connection is closed after its lifetime.
+    #[tokio::test]
+    async fn connection_closed_after_lifetime() {
+        let key = SigningKey::from_bytes(&SEED);
+        let id = NodeId::from_public_key(&key.verifying_key());
+        let endpoints = bind(&["127.0.0.1:0".to_string()], &key).unwrap();
+        let addr = endpoints[0].local_addr().unwrap();
+        let (stop, rx) = watch::channel(false);
+        let done = tokio::spawn(serve_inner(
+            endpoints,
+            id,
+            vec![(3, SealKey::from_secret(&[7u8; 32]))],
+            Failing::new(200),
+            Arc::new(RelayStats::default()),
+            vec![ApnsEnv::Sandbox],
+            ConnLimits::default(),
+            rx,
+            PROBE_TEST_EVERY,
+            DRAIN_TIMEOUT,
+            Duration::from_millis(300),
+        ));
+        let session = Client::connect(addr, id).await.unwrap();
+        let reason = timeout(WAIT, session.connection().closed()).await.unwrap();
+        assert!(
+            matches!(reason, quinn::ConnectionError::ApplicationClosed(ref c) if c.error_code == CLOSE_LIFETIME.into()),
+            "{reason:?}"
+        );
+        let _ = stop.send(true);
+        let _ = done.await;
     }
 }

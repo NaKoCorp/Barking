@@ -939,6 +939,8 @@ pub async fn run(
     transport
         .max_concurrent_bidi_streams(config.max_streams.into())
         .max_concurrent_uni_streams(0u32.into())
+        // No datagram is ever used: none is advertised, none is buffered.
+        .datagram_receive_buffer_size(None)
         .stream_receive_window(STREAM_WINDOW.into())
         // Memory held per connection is bounded: 256 KiB on receive, 2 MiB of
         // responses awaiting acknowledgement.

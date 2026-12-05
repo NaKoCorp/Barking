@@ -496,6 +496,17 @@ async fn byte_rate_limited() {
     node.stop().await;
 }
 
+/// F25: the node advertises no datagram frame, so no datagram buffer can be
+/// filled by a peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_refuses_datagrams() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let session = Client::connect(node.addr, node.id).await.unwrap();
+    assert_eq!(session.connection().max_datagram_size(), None);
+    node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn too_many_connections_per_ip() {
     let (_d, path) = db();

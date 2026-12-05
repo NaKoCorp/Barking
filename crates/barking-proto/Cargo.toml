@@ -23,11 +23,13 @@ rustls-webpki.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tracing-subscriber.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "time", "rt"] }
 
 [dev-dependencies]
+tracing.workspace = true
 hex-literal.workspace = true
 rand.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt", "rt-multi-thread", "macros", "time", "sync"] }
