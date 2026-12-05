@@ -29,8 +29,12 @@ public enum DeclaredName {
     /// so the name cannot close its own quotes.
     private static func neutralized(_ name: String, locale: Locale) -> String {
         var scalars = String.UnicodeScalarView()
+        var previous: Unicode.Scalar?
         for u in name.unicodeScalars {
+            defer { previous = u }
             switch u {
+            case "\n" where previous == "\r":
+                continue  // "\r\n" is one line break
             case "\n", "\r", "\u{2028}", "\u{2029}":
                 scalars.append(" ")
             case _ where bidiControls.contains(u):
@@ -45,9 +49,11 @@ public enum DeclaredName {
         }
         var text = String(scalars)
         for quote in [locale.quotationBeginDelimiter, locale.quotationEndDelimiter] {
-            if let quote, !quote.isEmpty { text = text.replacingOccurrences(of: quote, with: "'") }
+            if let quote, !quote.isEmpty { text = text.replacingOccurrences(of: quote, with: "'", options: .literal) }
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Only joiners and selectors left: nothing to read, same as empty.
+        return text.unicodeScalars.allSatisfy { emojiJoiners.contains($0) } ? "" : text
     }
 
     /// `name` between the locale's quotation marks (“Léa”, « Léa » with

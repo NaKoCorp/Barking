@@ -119,9 +119,9 @@ struct AddContactView: View {
         Group {
             VStack(alignment: .leading, spacing: Space.s3) {
                 Avatar(name: p.displayName, fingerprint: p.fingerprint, size: 64)
-                ScreenTitle(verbatim: p.displayName, size: 22)
+                ScreenTitle(verbatim: DeclaredName.quoted(p.displayName, fingerprint: p.fingerprint), size: 22)
                 FingerprintText(p.fingerprint)
-                Text("After adding, compare the safety code with \(p.displayName) to be sure it is them.")
+                Text("After adding, compare the safety code with \(DeclaredName.quoted(p.displayName, fingerprint: p.fingerprint)) to be sure it is them.")
                     .font(.bBody).foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }

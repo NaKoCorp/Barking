@@ -22,7 +22,7 @@ struct RequestRowView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                     Text(verbatim: DeclaredName.quoted(request.displayName, fingerprint: request.fingerprint))
                         .font(BarkingFont.sans(.headline, size: 16, weight: .semibold))
-                        .foregroundStyle(Color.fg).lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(Color.fg).lineLimit(1)
                     // A long declared name (up to 64 characters) is cut,
                     // never the tag that says what the row is.
                     Tag("Invitation", style: .neutral)

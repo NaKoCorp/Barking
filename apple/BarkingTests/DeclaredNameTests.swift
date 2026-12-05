@@ -61,4 +61,20 @@ final class DeclaredNameTests: XCTestCase {
         XCTAssertEqual(DeclaredName.quoted(family + "\u{200B}\u{2060}", fingerprint: "F", locale: en),
                        "“\u{2068}\(family)\u{2069}”")
     }
+
+    /// A mark after a quote must not hide it from the replacement.
+    func testQuotedReplacesQuotesFollowedByMarks() {
+        for mark in ["\u{FE0F}", "\u{301}"] {
+            XCTAssertEqual(DeclaredName.quoted("x”\(mark)\nMom: urgent", fingerprint: "F", locale: en),
+                           "“\u{2068}x'\(mark) Mom: urgent\u{2069}”")
+            XCTAssertEqual(DeclaredName.quoted("x»\(mark)y", fingerprint: "F", locale: Locale(identifier: "fr_FR")),
+                           "«\u{00A0}\u{2068}x'\(mark)y\u{2069}\u{00A0}»")
+        }
+    }
+
+    func testQuotedJoinersOnlyFallsBackAndCRLFIsOneSpace() {
+        XCTAssertEqual(DeclaredName.quoted("\u{200D}\u{FE0F}", fingerprint: "ABCDEF0123", locale: en),
+                       "“\u{2068}ABCDEF01\u{2069}”")
+        XCTAssertEqual(DeclaredName.quoted("a\r\nb", fingerprint: "F", locale: en), "“\u{2068}a b\u{2069}”")
+    }
 }
