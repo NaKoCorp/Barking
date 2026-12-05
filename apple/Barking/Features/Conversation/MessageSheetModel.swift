@@ -324,6 +324,8 @@ final class MessageSheetModel {
             try await core.retryMessage(messageId, contact: contact)
         } catch BarkingError.NoSession {
             notice = .noReachableDevice(name: contactName)
+        } catch BarkingError.StaleCard {
+            notice = .staleCard
         } catch {
             // NothingToRetry: it moved meanwhile; the refresh shows where.
         }
@@ -340,6 +342,8 @@ final class MessageSheetModel {
         notice = nil
         do {
             try await core.retryReactions(messageId, contact: contact)
+        } catch BarkingError.StaleCard {
+            notice = .staleCard
         } catch {
             notice = .reactionResendFailed
         }

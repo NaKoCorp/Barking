@@ -62,6 +62,21 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Card validity and stale card (spec post-quantum §2, B11): no
+    /// exclamation mark, full sentences with a period. The spec's French says
+    /// « vous »; the app's ruling R50 says « tu », so the texts do.
+    func testCardValidityStringsInFrench() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        XCTAssertEqual(fr["This card lets people reach you for about a month."] as? String,
+                       "Cette carte permet de t’écrire pendant environ un mois.")
+        XCTAssertEqual(fr["This card is too old. Ask for a new one."] as? String,
+                       "Carte trop ancienne. Demande-en une nouvelle.")
+        for (k, v) in fr {
+            guard let key = k as? String, key.hasPrefix("This card ") else { continue }
+            XCTAssertFalse(key.contains("!") || (v as? String ?? "").contains("!"), key)
+        }
+    }
+
     func testTransparencyStringsInFrench() throws {
         let fr = try XCTUnwrap(table("fr"))
         for key in ["Transparency", "Everything", "Keys and devices", "Change the lock",

@@ -73,6 +73,22 @@ final class RequestModelTests: XCTestCase {
         XCTAssertEqual(m.error, .failed)
     }
 
+    /// The contact is added whatever the card's age: the page stays, says the
+    /// card is too old, and neither closes nor offers a second accept.
+    func testAcceptStaleCardSaysSoAndKeepsThePage() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.load()
+        d.acceptError = .StaleCard
+        let contact = await m.accept(alias: "")
+        XCTAssertNil(contact)
+        XCTAssertEqual(m.error, .staleCard)
+        d.requestList = []
+        await m.handle(.contacts)
+        XCTAssertFalse(m.vanished, "the request left the core because it was accepted")
+        XCTAssertFalse(m.isWorking)
+    }
+
     func testVanishedRequestDismisses() async {
         let d = FakeDevice()
         let m = make(d)

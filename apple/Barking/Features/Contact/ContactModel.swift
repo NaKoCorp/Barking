@@ -27,6 +27,9 @@ final class ContactModel {
     /// The card is too large for an invitation: a retry cannot help, the
     /// contact must scan my code instead.
     private(set) var resendTooLarge = false
+    /// The contact's card is too old to write to them: only a new card helps.
+    /// Stays until a resend goes.
+    private(set) var resendStaleCard = false
     /// The mark or its removal being recorded. A write waits for the core's
     /// lock while a sync holds it, for seconds: the screen answers the tap
     /// at once, and further taps record nothing (each would send my other
@@ -84,7 +87,7 @@ final class ContactModel {
     /// from another device).
     func offersInviteButton(after result: AddContactModel.InviteResult?) -> Bool {
         switch result {
-        case .failed, .tooLarge: invite != .none
+        case .failed, .tooLarge, .staleCard: invite != .none
         case .sent, .tooSoon, nil: true
         }
     }
@@ -163,19 +166,27 @@ final class ContactModel {
             try await core.invite(contact)
             resendFailed = false
             resendTooLarge = false
+            resendStaleCard = false
             // Holds even if the reload below fails.
             retryAt = now().addingTimeInterval(TimeInterval(Self.inviteInterval))
             await loadInvite()
         } catch BarkingError.TooSoon(let at) {
             resendFailed = false
             resendTooLarge = false
+            resendStaleCard = false
             retryAt = Self.date(at)
         } catch let e as BarkingError where e.isCardTooLarge {
             resendFailed = false
             resendTooLarge = true
+            resendStaleCard = false
+        } catch BarkingError.StaleCard {
+            resendFailed = false
+            resendTooLarge = false
+            resendStaleCard = true
         } catch {
             resendFailed = true
             resendTooLarge = false
+            resendStaleCard = false
         }
     }
 

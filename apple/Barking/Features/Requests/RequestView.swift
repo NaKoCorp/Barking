@@ -129,7 +129,7 @@ struct RequestView: View {
                              identifier: "request.alias")
                 .submitLabel(.done)
                 .onChange(of: alias) { model.aliasEdited() }
-            PrimaryButton("Accept", enabled: !model.isWorking, isLoading: model.isAccepting,
+            PrimaryButton("Accept", enabled: !model.isWorking && model.error != .staleCard, isLoading: model.isAccepting,
                           identifier: "request.accept") {
                 Task {
                     if let contact = await model.accept(alias: alias) {
@@ -146,6 +146,10 @@ struct RequestView: View {
             .accessibilityIdentifier("request.hide")
             if model.error == .failed {
                 Banner(kind: .danger, title: "Not saved. Try again.")
+            }
+            if model.error == .staleCard {
+                Banner(kind: .warning, title: "This card is too old. Ask for a new one.")
+                    .accessibilityIdentifier("request.staleCard")
             }
         }
     }

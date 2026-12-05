@@ -12,6 +12,9 @@ final class RequestModel {
         case aliasTaken
         /// The core wrote nothing.
         case failed
+        /// The contact is added, but their card is too old to answer them:
+        /// only a new card helps. The request is gone from the core.
+        case staleCard
     }
 
     let fingerprint: String
@@ -76,6 +79,13 @@ final class RequestModel {
             let contact = try await core.acceptRequest(fingerprint, alias: trimmed.isEmpty ? nil : trimmed)
             resolved = true
             return contact
+        } catch BarkingError.StaleCard {
+            // The contact is added all the same: the lists read the store
+            // again (`.contacts`), not an accepted payload that never came.
+            // The page stays, with the text, until the user leaves it.
+            resolved = true
+            error = .staleCard
+            return nil
         } catch {
             fail(error, aliasTaken: true)
             return nil

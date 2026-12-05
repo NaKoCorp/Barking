@@ -82,6 +82,7 @@ struct AddContactView: View {
     private func errorText(_ e: AddContactModel.AddError) -> some View {
         let text: LocalizedStringKey = switch e {
         case .notACard: "This is not a Barking card"
+        case .staleCard: "This card is too old. Ask for a new one."
         case .ownCard: "This is your own card"
         case .blocked: "You blocked this person. Unblock them in Settings › Blocked contacts first."
         case .failed: "Something went wrong. Your data is safe."
@@ -221,6 +222,10 @@ struct MyCodeView: View {
                 ShareLink(item: link) { Text("Share my link") }
                     .buttonStyle(.barkingPrimary)
                 qr(img).frame(maxWidth: 260)
+                Text("This card lets people reach you for about a month.")
+                    .font(.bMeta).foregroundStyle(Color.fgMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 TextLink("Show larger") { larger = true }
                     .sheet(isPresented: $larger) { largerCode(img) }
                     .toolbar {

@@ -90,6 +90,11 @@ pub enum BarkingError {
     /// Added last.
     #[error("root locked")]
     RootLocked,
+    /// The contact's card is too old to open a session: nothing was sent.
+    /// The app says so where the action failed and offers no retry; only a
+    /// new card helps. Added last.
+    #[error("card too old")]
+    StaleCard,
 }
 
 /// Why a media call failed (spec GIF §6.6, §7; spec media §6.4).
@@ -219,6 +224,7 @@ impl From<CoreError> for BarkingError {
             CoreError::NotAdmin => BarkingError::NotAdmin,
             CoreError::RestorePending => BarkingError::RestorePending,
             CoreError::RootLocked => BarkingError::RootLocked,
+            CoreError::StaleCard => BarkingError::StaleCard,
             _ => BarkingError::Internal { detail },
         }
     }
@@ -265,6 +271,15 @@ mod tests {
             BarkingError::LinkRefused {
                 reason: LinkReason::NotAdmin
             }
+        ));
+    }
+
+    /// A card too old for a session keeps its own variant (it was `Internal`).
+    #[test]
+    fn stale_card_keeps_its_own_variant() {
+        assert!(matches!(
+            BarkingError::from(CoreError::StaleCard),
+            BarkingError::StaleCard
         ));
     }
 
