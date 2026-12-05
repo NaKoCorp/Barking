@@ -228,10 +228,14 @@ impl Body {
 /// plus the 1,090 bytes of `kem_ct`. Verified by a test on real packets.
 pub const MAX_WIRE_OVERHEAD: usize = 2_462;
 
-/// Does the content fit in a single packet (L tier), whatever the
-/// session (opening included)? Computed without writing or advancing anything:
-/// to be called before `seal`, which would refuse (`TooLarge`) after the fact.
-pub fn fits_in_packet(body: &Body) -> bool {
+/// Upper bound of what a `Wire::Normal` payload adds to the serialized
+/// envelope: tag (1), encrypted header with its length (1 + 80), body
+/// length (at most 2 bytes below the L tier) and body tag (16). Verified by
+/// a test on real packets.
+pub const MAX_NORMAL_OVERHEAD: usize = 100;
+
+/// Does the content fit in the L tier once `overhead` is added?
+fn fits_with(body: &Body, overhead: usize) -> bool {
     // Maximum timestamp: the longest variable-length integer.
     let env = Envelope {
         sent_at: u64::MAX,
@@ -241,8 +245,24 @@ pub fn fits_in_packet(body: &Body) -> bool {
     };
     postcard::to_allocvec(&env)
         .ok()
-        .and_then(|b| b.len().checked_add(MAX_WIRE_OVERHEAD))
+        .and_then(|b| b.len().checked_add(overhead))
         .is_some_and(|len| Tier::fit(len).is_ok())
+}
+
+/// Does the content fit in one `Wire::Normal` packet (L tier), the message
+/// of a session already open? `CardUpdate`, `SyncDevices`, `Upsert` and the
+/// card that follows an invitation travel so (spec, "Tailles"). Computed
+/// without writing or advancing anything: to be called before `seal`, which
+/// would refuse (`TooLarge`) after the fact.
+pub fn fits_normal(body: &Body) -> bool {
+    fits_with(body, MAX_NORMAL_OVERHEAD)
+}
+
+/// Does the content fit in one `Wire::Initial` packet (L tier), the
+/// heaviest: whatever the session, opening included? As `fits_normal`,
+/// before `seal`.
+pub fn fits_initial(body: &Body) -> bool {
+    fits_with(body, MAX_WIRE_OVERHEAD)
 }
 
 /// Non-zero X25519 output (otherwise weak-order point: non-contributory exchange).

@@ -66,7 +66,7 @@ pub(super) fn seal_to_own(
     if own.others(&device.public()).is_empty() {
         return Ok(Vec::new());
     }
-    if !envelope::fits_in_packet(body) {
+    if !envelope::fits_normal(body) {
         log(q, time.now, None, &TransparencyEvent::SyncSkipped { kind })?;
         return Ok(Vec::new());
     }
@@ -131,7 +131,7 @@ pub(super) fn send_card_update(
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<Packet>> {
     let body = Body::CardUpdate(Box::new(card.clone()));
-    if !envelope::fits_in_packet(&body) {
+    if !envelope::fits_normal(&body) {
         return Err(CoreError::TooLarge);
     }
     let mut out = Vec::new();
@@ -203,7 +203,7 @@ pub(super) fn send_own_card(
         return Ok(());
     };
     let body = Body::CardUpdate(Box::new(card));
-    if !envelope::fits_in_packet(&body) {
+    if !envelope::fits_normal(&body) {
         return Ok(());
     }
     let mut id = [0u8; 16];
@@ -254,7 +254,7 @@ pub(super) fn notify_revoked(
         }
     }
     let body = Body::CardUpdate(Box::new(card.clone()));
-    if reachable.is_empty() || !envelope::fits_in_packet(&body) {
+    if reachable.is_empty() || !envelope::fits_normal(&body) {
         return Ok(());
     }
     let mut id = [0u8; 16];

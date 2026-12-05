@@ -119,8 +119,26 @@ impl HeldResponder {
     }
 
     /// The initial message the packet's outer seal held, read on arrival.
-    fn init(&self) -> Result<InitialMessage> {
+    pub(super) fn init(&self) -> Result<InitialMessage> {
         InitialMessage::decode(&self.init)
+    }
+
+    /// Opens `msg`, a later message of the held session (the card that
+    /// follows a first packet, spec "Tailles"), sealed by `peer`: its
+    /// plaintext, the held ratchet advanced past it. `None`, nothing
+    /// changed, if it does not open.
+    pub(super) fn open_next(
+        &mut self,
+        device: &DeviceKeys,
+        peer: crate::identity::DeviceId,
+        msg: &RatchetMessage,
+        now: u64,
+    ) -> Option<Zeroizing<Vec<u8>>> {
+        let ad = session_ad(&self.secrets.ad, &peer, &device.public().id());
+        if !self.ratchet.could_open(msg) {
+            return None;
+        }
+        self.ratchet.decrypt(msg, &ad, now).ok().map(Zeroizing::new)
     }
 }
 
@@ -267,6 +285,7 @@ impl Core {
             if let Some(invited) = requests::invite_packet_fp(tx, acked)? {
                 requests::set_invite_accepted(tx, invited, now)?;
             }
+            requests::settle_invite_card(tx, acked, now)?;
             route::record(tx, acked, RouteStep::AckVerified, now, None)?;
             tx.outbox_remove(acked)?;
             // An acked request to be removed has left, whatever the transport saw.
@@ -466,12 +485,29 @@ pub(super) fn rx_packet(
                 // A device no contact lists: maybe a contact request.
                 Err(R_UNKNOWN_SENDER) if replay.is_none() => {
                     return requests::on_unknown_initial(
-                        tx, limiter, device, packet, &init, &msg, now, rng,
+                        tx, limiter, device, packet, &init, &msg, now,
                     );
                 }
                 Err(reason) => Err(reason),
             },
         },
+        // In my introduction mailbox, a `Normal` follows a first packet in
+        // its session (spec, "Tailles"): the card of an invite held until it
+        // arrives, otherwise that of a contact whose first packet opened a
+        // session here.
+        Ok(Wire::Normal { msg }) if to_intro && replay.is_none() => {
+            if let Some(out) =
+                requests::on_intro_normal(tx, limiter, device, packet, &msg, now, rng)?
+            {
+                return Ok(out);
+            }
+            let recent: Vec<SessionRow> = tx
+                .all_sessions()?
+                .into_iter()
+                .filter(|s| s.created_at.saturating_add(MAX_AGE_SECS) >= now)
+                .collect();
+            open_normal(recent, &msg, clock.check)?
+        }
         Ok(Wire::Normal { msg }) if !matching.is_empty() => {
             // Sessions that received most recently first.
             matching.sort_by_key(|s| core::cmp::Reverse((s.last_rx, s.created_at)));
@@ -1158,7 +1194,7 @@ fn accept_ext(
         }
         // An invite from a contact: a known kind without effect (spec
         // §7.6). A held invite replayed after acceptance opens its session here.
-        (ExtContent::ContactRequest { .. }, false) => {
+        (ExtContent::ContactRequest { .. } | ExtContent::ContactRequestCard { .. }, false) => {
             if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
                 return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
             }
@@ -1741,7 +1777,7 @@ fn emit_ack(
 
 /// Checks of an authenticated content: identifier bound to the ack secret,
 /// timestamp freshness, identifier not already used by one of my messages.
-fn check_envelope(
+pub(super) fn check_envelope(
     q: &impl Queries,
     packet: &Packet,
     env: &Envelope,

@@ -682,7 +682,10 @@ pub fn migrate_v10_to_v11(conn: &Connection) -> rusqlite::Result<()> {
 /// messages are made anew (nothing carried over): each names the device
 /// that sealed it (`sealer`, spec B7), and a held first packet keeps its
 /// responder state (`state`, spec §5.5) and the id of its content, read on
-/// arrival (`message_id`).
+/// arrival (`message_id`); an invite whose card has not followed yet keeps
+/// the hash it announced (`card_hash`, spec "Tailles"). A rescue copy
+/// opened by its first packet keeps its responder state until its card and
+/// messages follow (`rescue_copies`).
 const SCHEMA_V12_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS contact_bundles (
     contact_fp BLOB NOT NULL,
@@ -703,7 +706,8 @@ CREATE TABLE pending_initials (
     session_id BLOB NOT NULL, message_id BLOB NOT NULL, bytes BLOB NOT NULL,
     received_at INTEGER NOT NULL, invite INTEGER NOT NULL,
     sealer BLOB NOT NULL /* DeviceId */,
-    state BLOB NOT NULL /* HeldResponder */);
+    state BLOB NOT NULL /* HeldResponder */,
+    card_hash BLOB /* invite whose card has not arrived yet */);
 CREATE INDEX pending_initials_ik ON pending_initials(ik);
 CREATE INDEX pending_initials_fp ON pending_initials(fp);
 DROP TABLE IF EXISTS rescue_held;
@@ -712,6 +716,11 @@ CREATE TABLE rescue_held (
     sent_at INTEGER NOT NULL, body BLOB NOT NULL,
     received_at INTEGER NOT NULL,
     sealer BLOB NOT NULL /* DeviceId */);
+CREATE TABLE IF NOT EXISTS rescue_copies (
+    packet_id BLOB PRIMARY KEY NOT NULL /* the copy's first packet */,
+    card_hash BLOB NOT NULL, card BLOB,
+    state BLOB NOT NULL /* HeldResponder */,
+    received_at INTEGER NOT NULL);
 ";
 
 /// Migrates a v11 database to v12 in a single transaction (DDL only): the

@@ -174,6 +174,39 @@ pub(super) fn seal_for(
     time: SealTime,
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<(Packet, DeviceId)>> {
+    Ok(
+        seal_split(q, device, target, body, message_id, &[], time, rng)?
+            .into_iter()
+            .map(|s| (s.packet, s.peer))
+            .collect(),
+    )
+}
+
+/// What `seal_split` sealed for one device: the packet of the first
+/// content, then those of the contents that follow it, in order.
+pub(super) struct Sealed {
+    pub packet: Packet,
+    pub follow: Vec<Packet>,
+    pub peer: DeviceId,
+}
+
+/// `seal_for` of `body`, then of each of `follow` (a content and its
+/// envelope identifier) in the same session, right after: each a
+/// `Wire::Normal` in the mailbox of the first packet, its introduction
+/// mailbox when the first is an Initial (spec, "Tailles": the card follows
+/// a first packet so). A device for which one of them cannot be sealed
+/// gets none (logged as `seal_for` does); nothing is written for it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seal_split(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    target: &Target,
+    body: &Body,
+    message_id: MessageId,
+    follow: &[(Body, MessageId)],
+    time: SealTime,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Sealed>> {
     let SealTime { now, sent_at } = time;
     let me = device.public();
     let (fp, peers): (Fingerprint, Vec<(DevicePublic, Option<PeerBundle>)>) = match target {
@@ -228,7 +261,7 @@ pub(super) fn seal_for(
     };
     let day = day_of(now);
     let mut out = Vec::with_capacity(peers.len());
-    for (peer, bundle) in peers {
+    'peers: for (peer, bundle) in peers {
         let peer_id = peer.id();
         let anew = matches!(target, Target::ContactAnew(_));
         let rescue = matches!(target, Target::Rescue(_));
@@ -315,6 +348,24 @@ pub(super) fn seal_for(
                 continue;
             }
         };
+        let mut followers = Vec::with_capacity(follow.len());
+        for (next, next_id) in follow {
+            let env = Envelope {
+                sent_at,
+                ack_secret: ack::new_secret(rng),
+                message_id: next_id.0,
+                body: next.clone(),
+            };
+            match envelope::seal(&env, &mut ratchet, &row.ad, None, mailbox, now, rng) {
+                Ok(p) => followers.push(p),
+                Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
+                // Nothing was written for this device yet.
+                Err(_) => {
+                    log_seal_skipped(q, now, fp, peer_id)?;
+                    continue 'peers;
+                }
+            }
+        }
         // Session opened by this sealing: logged once sealed. A rescue
         // session is dropped right away: neither logged nor written.
         if opened_here && !rescue {
@@ -338,30 +389,37 @@ pub(super) fn seal_for(
             super::receive::prune_sessions(q, &row)?;
             demote_others(q, &row)?;
         }
-        q.outbox_put(
-            packet.id,
-            &packet.encode(),
-            packet.kind,
-            u64::from(packet.expires_at),
-            now,
-            None,
-        )?;
-        let size = delivery::packet_size(&packet);
-        log(
-            q,
-            now,
-            Some(packet.id),
-            &TransparencyEvent::PacketSealed {
-                packet_id: packet.id,
-                tier: packet.tier,
-                size,
-                mailbox: packet.mailbox,
-                expires_at: packet.expires_at,
-                recipient_device: peer_id,
-                first_contact,
-            },
-        )?;
-        out.push((packet, peer_id));
+        for (p, first) in
+            core::iter::once((&packet, first_contact)).chain(followers.iter().map(|p| (p, false)))
+        {
+            q.outbox_put(
+                p.id,
+                &p.encode(),
+                p.kind,
+                u64::from(p.expires_at),
+                now,
+                None,
+            )?;
+            log(
+                q,
+                now,
+                Some(p.id),
+                &TransparencyEvent::PacketSealed {
+                    packet_id: p.id,
+                    tier: p.tier,
+                    size: delivery::packet_size(p),
+                    mailbox: p.mailbox,
+                    expires_at: p.expires_at,
+                    recipient_device: peer_id,
+                    first_contact: first,
+                },
+            )?;
+        }
+        out.push(Sealed {
+            packet,
+            follow: followers,
+            peer: peer_id,
+        });
     }
     Ok(out)
 }

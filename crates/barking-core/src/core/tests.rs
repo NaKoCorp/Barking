@@ -1550,22 +1550,16 @@ fn card_bodies(card: &ContactCard) -> [Body; 3] {
 }
 
 #[test]
-#[ignore = "pq-task-10: with the hybrid seal 7 devices fit, not 8; replaced by device_cap_fits_normal"]
-fn device_cap_fits_one_packet() {
+fn device_cap_fits_normal() {
     use crate::identity::device_list::MAX_DEVICES;
     let mut rng = StdRng::seed_from_u64(5);
     let card = max_card(MAX_DEVICES, &mut rng);
+    // `CardUpdate`, `SyncDevices` and `Upsert` travel as `Normal` (spec,
+    // "Tailles"): the largest card fits there.
     for body in card_bodies(&card) {
-        assert!(crate::envelope::fits_in_packet(&body), "{body:?}");
+        assert!(crate::envelope::fits_normal(&body), "{body:?}");
     }
-    // One more device would not fit: the list is refused at signing.
-    let mut bigger = card.clone();
-    let extra = max_card(1, &mut rng);
-    bigger.devices.certs.push(extra.devices.certs[0].clone());
-    bigger.bundles.push(extra.bundles[0].clone());
-    for body in card_bodies(&bigger) {
-        assert!(!crate::envelope::fits_in_packet(&body), "{body:?}");
-    }
+    // One more device is refused at signing.
     let (root, _) = RootIdentity::generate(&mut rng);
     let certs = (0..=MAX_DEVICES)
         .map(|_| {
@@ -1579,25 +1573,49 @@ fn device_cap_fits_one_packet() {
 }
 
 #[test]
-#[ignore = "pq-task-10: with the hybrid seal 7 devices fit, not 8; replaced by max_card_invitation_fits"]
-fn max_card_invitation_fits_one_packet() {
+fn max_card_invitation_fits() {
     use crate::identity::device_list::MAX_DEVICES;
     let mut rng = StdRng::seed_from_u64(5);
     let card = max_card(MAX_DEVICES, &mut rng);
-    let body = ExtContent::ContactRequest {
-        card: Box::new(card),
+    let first = ExtContent::ContactRequest {
+        card_hash: crate::content::card_hash(&card),
     }
     .to_body();
-    assert!(crate::envelope::fits_in_packet(&body));
+    assert!(crate::envelope::fits_initial(&first));
+    let follow = ExtContent::ContactRequestCard {
+        card: Box::new(card.clone()),
+    }
+    .to_body();
+    assert!(crate::envelope::fits_normal(&follow));
+    assert!(requests::invitation_fits(&card));
+    // Sealed for real: an Initial then the card, both in Bob's
+    // introduction mailbox.
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+    let out = a.invite(&b.fingerprint(), NOW, &mut rng).unwrap();
+    assert_eq!(out.len(), 2);
+    assert!(matches!(
+        parse_wire(&out[0].payload).unwrap(),
+        Wire::Initial { .. }
+    ));
+    assert!(matches!(
+        parse_wire(&out[1].payload).unwrap(),
+        Wire::Normal { .. }
+    ));
+    assert_eq!(out[0].mailbox, out[1].mailbox);
+    assert_eq!(out[1].tier, Tier::L);
 }
 
 #[test]
 fn max_wire_overhead_matches_real_packets() {
-    // Session opening (Wire::Initial, the heaviest) with the largest card
-    // that still fits one (pq-task-10: `MAX_DEVICES` once the card travels
-    // in a second packet).
+    // Session opening (Wire::Initial, the heaviest) with a large card
+    // body that fits one: the largest card itself travels as a `Normal`
+    // (`max_normal_overhead_matches_real_packets`).
     let (_d, mut a, _t, mut rng) = linked();
     let card = max_card(crate::identity::device_list::MAX_DEVICES - 1, &mut rng);
+    for body in card_bodies(&card) {
+        assert!(crate::envelope::fits_initial(&body));
+    }
     for body in card_bodies(&card) {
         let out = seal_body(
             &mut a,
@@ -1640,6 +1658,67 @@ fn max_wire_overhead_matches_real_packets() {
                 .delete_session(s.contact_fp, s.contact_device, &s.session_id)
                 .unwrap();
         }
+    }
+}
+
+#[test]
+fn max_normal_overhead_matches_real_packets() {
+    // The next message of an open session (Wire::Normal), with the largest
+    // card: at `MAX_DEVICES`, names and node hints at their maximum.
+    let (_d, mut a, mut t, mut rng) = linked();
+    // A session both ways: T answers A's first sync.
+    let sync = ExtContent::SyncDelete {
+        ids: vec![MessageId([7; 16])],
+    }
+    .to_body();
+    let open = seal_body(
+        &mut a,
+        &send::Target::OwnDevices,
+        &sync,
+        MessageId([9; 16]),
+        &mut rng,
+    );
+    deliver(&mut t, &open[0].0, &mut rng);
+    let back = seal_body(
+        &mut t,
+        &send::Target::OwnDevices,
+        &sync,
+        MessageId([8; 16]),
+        &mut rng,
+    );
+    deliver(&mut a, &back[0].0, &mut rng);
+    let card = max_card(crate::identity::device_list::MAX_DEVICES, &mut rng);
+    for (n, body) in card_bodies(&card).into_iter().enumerate() {
+        let out = seal_body(
+            &mut a,
+            &send::Target::OwnDevices,
+            &body,
+            MessageId([u8::try_from(n).unwrap() + 1; 16]),
+            &mut rng,
+        );
+        let env = Envelope {
+            sent_at: NOW,
+            ack_secret: [0; 16],
+            message_id: [1; 16],
+            body,
+        };
+        let env_len = postcard::to_allocvec(&env).unwrap().len();
+        let packet = &out[0].0;
+        let Wire::Normal { msg } = parse_wire(&packet.payload).unwrap() else {
+            panic!("Normal expected");
+        };
+        let padded_pt = msg.ct.len() - crate::ratchet::BODY_TAG_LEN;
+        assert!(padded_pt >= env_len);
+        let overhead = packet.payload.len() - padded_pt;
+        assert!(
+            overhead <= crate::envelope::MAX_NORMAL_OVERHEAD,
+            "{overhead}"
+        );
+        assert!(
+            overhead + 8 > crate::envelope::MAX_NORMAL_OVERHEAD,
+            "{overhead} far below {}",
+            crate::envelope::MAX_NORMAL_OVERHEAD
+        );
     }
 }
 
@@ -7514,7 +7593,7 @@ fn seal_delete(from: &mut Core, ids: usize, mid: u8, rng: &mut StdRng) -> Packet
         .map(|i| MessageId([0x80 | u8::try_from(i).unwrap(); 16]))
         .collect();
     let body = ExtContent::SyncDelete { ids }.to_body();
-    assert!(crate::envelope::fits_in_packet(&body));
+    assert!(crate::envelope::fits_initial(&body));
     let mut sealed = seal_body(
         from,
         &send::Target::OwnDevices,
@@ -9062,28 +9141,37 @@ fn invite_seals_one_initial_per_device_in_tier_l() {
     let bob = b.fingerprint();
     let messages_before = count_table(&a, "messages");
     let out = a.invite(&bob, NOW, &mut rng).unwrap();
-    // Alice has no other device: only Bob's two devices.
-    assert_eq!(out.len(), 2);
+    // Alice has no other device: only Bob's two devices, two packets each.
+    assert_eq!(out.len(), 4);
     let intros: Vec<_> = [&b, &bt]
         .iter()
         .map(|c| intro_mailbox(&c.device.public(), day_of(NOW)))
         .collect();
-    for p in &out {
-        assert_eq!(p.kind, Kind::Message);
-        assert_eq!(p.tier, Tier::L);
+    for pair in out.chunks(2) {
+        let [first, card] = pair else { unreachable!() };
+        assert_eq!(first.kind, Kind::Message);
+        assert_eq!(first.tier, Tier::L);
         assert!(matches!(
-            parse_wire(&p.payload).unwrap(),
+            parse_wire(&first.payload).unwrap(),
             Wire::Initial { .. }
         ));
-        assert!(intros.contains(&p.mailbox));
-        // A delivery (its ack is recognised) and an invite packet row.
-        assert!(a.store.is_my_packet(p.id).unwrap());
+        assert!(matches!(
+            parse_wire(&card.payload).unwrap(),
+            Wire::Normal { .. }
+        ));
+        assert!(intros.contains(&first.mailbox));
+        assert_eq!(card.mailbox, first.mailbox);
+        // A delivery each (an ack is recognised); the first packet is the
+        // invite's.
+        assert!(a.store.is_my_packet(first.id).unwrap());
+        assert!(a.store.is_my_packet(card.id).unwrap());
         assert_eq!(
-            requests::invite_packet_fp(&a.store, p.id).unwrap(),
+            requests::invite_packet_fp(&a.store, first.id).unwrap(),
             Some(bob)
         );
+        assert_eq!(requests::invite_packet_fp(&a.store, card.id).unwrap(), None);
     }
-    assert_ne!(out[0].mailbox, out[1].mailbox);
+    assert_ne!(out[0].mailbox, out[2].mailbox);
     // No conversation row for an invite.
     assert_eq!(count_table(&a, "messages"), messages_before);
     assert_eq!(
@@ -9123,7 +9211,7 @@ fn invite_refuses_an_unknown_or_blocked_contact() {
 fn invite_twice_within_24h_is_too_soon() {
     let (_da, _db, mut a, b, _bt, mut rng) = alice_and_bob_with_tablet();
     let bob = b.fingerprint();
-    assert_eq!(a.invite(&bob, NOW, &mut rng).unwrap().len(), 2);
+    assert_eq!(a.invite(&bob, NOW, &mut rng).unwrap().len(), 4);
     let packets = count_table(&a, "invite_packets");
     assert!(matches!(
         a.invite(&bob, NOW + 86_399, &mut rng),
@@ -9133,11 +9221,15 @@ fn invite_twice_within_24h_is_too_soon() {
     assert_eq!(count_table(&a, "invite_packets"), packets);
     // A resend in the same pending sessions: one more Initial per device.
     let again = a.invite(&bob, NOW + 86_400, &mut rng).unwrap();
-    assert_eq!(again.len(), 2);
-    for p in &again {
+    assert_eq!(again.len(), 4);
+    for pair in again.chunks(2) {
         assert!(matches!(
-            parse_wire(&p.payload).unwrap(),
+            parse_wire(&pair[0].payload).unwrap(),
             Wire::Initial { .. }
+        ));
+        assert!(matches!(
+            parse_wire(&pair[1].payload).unwrap(),
+            Wire::Normal { .. }
         ));
     }
     assert_eq!(
@@ -9174,13 +9266,14 @@ fn invite_cap_is_shared_by_my_devices() {
     a.add_contact(&card, Some("bob"), NOW, &mut rng).unwrap();
     t.add_contact(&card, Some("bob"), NOW, &mut rng).unwrap();
     let out = a.invite(&b.fingerprint(), NOW, &mut rng).unwrap();
-    // Bob's device, then the `SyncInvite` for the tablet.
-    assert_eq!(out.len(), 2);
+    // Bob's device (the invite and its card), then the `SyncInvite` for
+    // the tablet.
+    assert_eq!(out.len(), 3);
     assert_eq!(
         out[0].mailbox,
         intro_mailbox(&b.device.public(), day_of(NOW))
     );
-    let got = t.receive(&out[1].encode(), "t", NOW, &mut rng).unwrap();
+    let got = t.receive(&out[2].encode(), "t", NOW, &mut rng).unwrap();
     assert!(
         !matches!(got, ReceiveOutcome::Quarantined { .. }),
         "{got:?}"
@@ -9260,13 +9353,17 @@ fn sync_invite_from_a_contact_is_not_mine() {
 /// Bob, who still has Alice as a contact, invites her after she removed him:
 /// every device answered long ago, so the invite opens a new session with each
 /// (a fresh Initial, the only kind she can still read).
-fn bob_reinvites_after_removal(p: &mut Pair, at: u64) -> Packet {
+fn bob_reinvites_after_removal(p: &mut Pair, at: u64) -> InvitePackets {
     let alice = p.a.fingerprint();
     p.a.remove_contact(&p.b.fingerprint(), NOW + 1, &mut p.rng)
         .unwrap();
-    let mut out = p.b.invite(&alice, at, &mut p.rng).unwrap();
-    assert_eq!(out.len(), 1);
-    let invite = out.remove(0);
+    let out = p.b.invite(&alice, at, &mut p.rng).unwrap();
+    assert_eq!(out.len(), 2);
+    let mut out = out.into_iter();
+    let invite = InvitePackets {
+        first: out.next().unwrap(),
+        card: out.next().unwrap(),
+    };
     assert!(matches!(
         parse_wire(&invite.payload).unwrap(),
         Wire::Initial { .. }
@@ -9288,7 +9385,7 @@ fn reinvite_after_removal_reaches_the_remover_as_a_request() {
         p.b.invite_state(&alice, at).unwrap(),
         InviteState::Sent { at }
     );
-    let got = p.a.receive(&invite.encode(), "t", at, &mut p.rng).unwrap();
+    let got = invite.deliver(&mut p.a, at, &mut p.rng);
     assert_eq!(request_outcome(got).0, bob);
     // Written before she accepts: it rides the new session too, and waits
     // with the request.
@@ -9335,7 +9432,7 @@ fn reinvite_after_removal_works_from_the_first_inviter() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, NOW, &mut rng));
     let accepted = b.accept_request(&alice, None, NOW + 10, &mut rng).unwrap();
     a.receive(&accepted.packets[0].encode(), "t", NOW + 10, &mut rng)
         .unwrap();
@@ -9358,7 +9455,7 @@ fn reinvite_after_removal_works_from_the_first_inviter() {
         a.invite_state(&bob, later).unwrap(),
         InviteState::Sent { at: later }
     );
-    let got = b.receive(&again.encode(), "t", later, &mut rng).unwrap();
+    let got = again.deliver(&mut b, later, &mut rng);
     assert_eq!(request_outcome(got).0, alice);
 }
 
@@ -9375,7 +9472,7 @@ fn reinvite_after_removal_keeps_the_24h_cap() {
     ));
     // The resend is the next message of the new pending session.
     let again = p.b.invite(&alice, at + 86_400, &mut p.rng).unwrap();
-    assert_eq!(again.len(), 1);
+    assert_eq!(again.len(), 2);
     assert!(matches!(
         parse_wire(&again[0].payload).unwrap(),
         Wire::Initial { .. }
@@ -9392,12 +9489,13 @@ fn reinvite_cycles_keep_the_session_cap() {
             p.a.remove_contact(&bob, at - 5, &mut p.rng).unwrap();
         }
         let out = if i == 0 {
-            vec![bob_reinvites_after_removal(&mut p, at)]
+            let invite = bob_reinvites_after_removal(&mut p, at);
+            vec![invite.first, invite.card]
         } else {
             p.b.invite(&alice, at, &mut p.rng).unwrap()
         };
-        assert_eq!(out.len(), 1);
-        let got = p.a.receive(&out[0].encode(), "t", at, &mut p.rng).unwrap();
+        assert_eq!(out.len(), 2);
+        let got = deliver_seq(&mut p.a, &out, at, &mut p.rng);
         assert_eq!(request_outcome(got).0, bob);
         let accepted = p.a.accept_request(&bob, None, at + 20, &mut p.rng).unwrap();
         for pkt in &accepted.packets {
@@ -9420,9 +9518,13 @@ fn reinvite_of_a_contact_who_kept_me_is_harmless() {
     let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
     let at = NOW + 10;
     let out = p.b.invite(&alice, at, &mut p.rng).unwrap();
-    assert_eq!(out.len(), 1);
-    let got = p.a.receive(&out[0].encode(), "t", at, &mut p.rng).unwrap();
-    assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+    assert_eq!(out.len(), 2);
+    // The invite and its card, both read in the session the first opens:
+    // known kinds without effect.
+    for pkt in &out {
+        let got = p.a.receive(&pkt.encode(), "t", at, &mut p.rng).unwrap();
+        assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+    }
     assert!(requests::get_request(&p.a.store, bob).unwrap().is_none());
     // Her ack tells Bob she knows him.
     let acks = acks_of(&mut p.a, at);
@@ -9462,35 +9564,118 @@ fn alice_knows_bob() -> (TempDir, Core, TempDir, Core, StdRng) {
     (da, a, db, b, StdRng::seed_from_u64(8))
 }
 
-/// The one packet of an invite for Bob's single device.
-fn invite_one(a: &mut Core, bob: Fingerprint, at: u64, rng: &mut StdRng) -> Packet {
-    let mut out = a.invite(&bob, at, rng).unwrap();
-    assert_eq!(out.len(), 1);
-    out.remove(0)
+/// The two packets of an invite for Bob's single device: its first packet
+/// and the card that follows.
+fn invite_one(a: &mut Core, bob: Fingerprint, at: u64, rng: &mut StdRng) -> InvitePackets {
+    let mut out = a.invite(&bob, at, rng).unwrap().into_iter();
+    let packets = InvitePackets {
+        first: out.next().unwrap(),
+        card: out.next().unwrap(),
+    };
+    // What follows is for my other devices.
+    for p in out {
+        assert!(
+            requests::invite_packet_fp(&a.store, p.id)
+                .unwrap()
+                .is_none()
+        );
+    }
+    packets
 }
 
-/// A `ContactRequest` carrying `card`, sealed by `from` for `to` under
-/// `message_id` (no 24-hour cap: forged below the public API).
+/// An invitation carrying `card`, sealed by `from` for `to` under
+/// `message_id` (no 24-hour cap: forged below the public API): its first
+/// packet (`ContactRequest`, the card's hash) and the card that follows,
+/// with `hash` announced instead of the card's when given.
+fn sealed_invite_with(
+    from: &mut Core,
+    to: Fingerprint,
+    card: ContactCard,
+    hash: Option<[u8; 32]>,
+    message_id: u8,
+    rng: &mut StdRng,
+) -> InvitePackets {
+    let first = ExtContent::ContactRequest {
+        card_hash: hash.unwrap_or_else(|| crate::content::card_hash(&card)),
+    }
+    .to_body();
+    let follow = [(
+        ExtContent::ContactRequestCard {
+            card: Box::new(card),
+        }
+        .to_body(),
+        MessageId([message_id ^ 0x80; 16]),
+    )];
+    let Core { store, device, .. } = from;
+    let mut sealed = store
+        .transaction(|tx| {
+            send::seal_split(
+                tx,
+                device,
+                &send::Target::Contact(to),
+                &first,
+                MessageId([message_id; 16]),
+                &follow,
+                send::SealTime::at(NOW),
+                rng,
+            )
+        })
+        .unwrap();
+    let s = sealed.remove(0);
+    InvitePackets {
+        first: s.packet,
+        card: s.follow.into_iter().next().unwrap(),
+    }
+}
+
 fn sealed_invite(
     from: &mut Core,
     to: Fingerprint,
     card: ContactCard,
     message_id: u8,
     rng: &mut StdRng,
-) -> Packet {
-    let body = ExtContent::ContactRequest {
-        card: Box::new(card),
+) -> InvitePackets {
+    sealed_invite_with(from, to, card, None, message_id, rng)
+}
+
+/// The two packets of an invitation; reads as its first.
+struct InvitePackets {
+    first: Packet,
+    card: Packet,
+}
+
+impl core::ops::Deref for InvitePackets {
+    type Target = Packet;
+    fn deref(&self) -> &Packet {
+        &self.first
     }
-    .to_body();
-    seal_body(
-        from,
-        &send::Target::Contact(to),
-        &body,
-        MessageId([message_id; 16]),
-        rng,
-    )
-    .remove(0)
-    .0
+}
+
+/// Delivers `packets` to `to` at `at`, in order: the last outcome.
+fn deliver_seq(to: &mut Core, packets: &[Packet], at: u64, rng: &mut StdRng) -> ReceiveOutcome {
+    let mut out = None;
+    for p in packets {
+        out = Some(to.receive(&p.encode(), "t", at, rng).unwrap());
+    }
+    out.expect("a packet")
+}
+
+/// The invitation among `packets` for the device of `mailbox`: its first
+/// packet and the card that follows, in that mailbox.
+fn invite_in(packets: &[Packet], mailbox: crate::packet::MailboxId) -> InvitePackets {
+    let mut mine = packets.iter().filter(|p| p.mailbox == mailbox).cloned();
+    InvitePackets {
+        first: mine.next().unwrap(),
+        card: mine.next().unwrap(),
+    }
+}
+
+impl InvitePackets {
+    /// Delivers both packets to `to` at `at`: the outcome of the card's.
+    fn deliver(&self, to: &mut Core, at: u64, rng: &mut StdRng) -> ReceiveOutcome {
+        to.receive(&self.first.encode(), "t", at, rng).unwrap();
+        to.receive(&self.card.encode(), "t", at, rng).unwrap()
+    }
 }
 
 fn request_outcome(o: ReceiveOutcome) -> (Fingerprint, bool, bool) {
@@ -9518,7 +9703,7 @@ fn invitation_creates_request_without_session_or_ack() {
     let alice = a.fingerprint();
     let outbox_before = b.pending_outbox(NOW).unwrap().len();
     let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    let got = p.deliver(&mut b, NOW, &mut rng);
     assert_eq!(request_outcome(got), (alice, false, true));
     let list = requests::list_requests(&b.store).unwrap();
     assert_eq!(list.len(), 1);
@@ -9534,7 +9719,10 @@ fn invitation_creates_request_without_session_or_ack() {
     assert_eq!(held[0].packet_id, p.id);
     assert!(b.store.all_sessions().unwrap().is_empty());
     assert_eq!(b.pending_outbox(NOW).unwrap().len(), outbox_before);
-    assert_eq!(count_table(&b, "seen"), 0);
+    // Only the card is marked seen: taken, it would come back on every
+    // poll; the first packet stays held.
+    assert_eq!(count_table(&b, "seen"), 1);
+    assert!(b.store.is_seen(p.card.id).unwrap());
     assert!(b.contacts().unwrap().is_empty());
     assert_eq!(
         count_events(&b, |e| matches!(
@@ -9552,10 +9740,121 @@ fn forged_invitation_creates_no_request() {
     let (_dc, c) = party("c", 3);
     let carol = c.contact_card("Carol").unwrap();
     let p = sealed_invite(&mut a, b.fingerprint(), carol, 1, &mut rng);
-    let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    let got = p.deliver(&mut b, NOW, &mut rng);
     assert_eq!(reason(got), R_REQUEST_FORGED);
     assert!(requests::list_requests(&b.store).unwrap().is_empty());
-    assert_eq!(count_table(&b, "pending_initials"), 0);
+    // Refused before any write: the first packet still waits for a card in
+    // the queue of unknown senders (purged with it), joined to nothing.
+    let waiting = requests::get_pending(&b.store, p.id).unwrap().unwrap();
+    assert_eq!(waiting.fp, None);
+    assert!(waiting.card_hash.is_some());
+    assert_eq!(count_table(&b, "pending_initials"), 1);
+    assert!(!b.store.is_seen(p.card.id).unwrap());
+}
+
+#[test]
+fn invitation_is_always_two_packets() {
+    // My usual card and the largest one: an Initial announcing the card,
+    // then the card as a `Normal` of the same session, in the same mailbox.
+    for big in [false, true] {
+        let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+        if big {
+            let card = max_card(crate::identity::device_list::MAX_DEVICES, &mut rng);
+            a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+        }
+        let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
+        assert!(matches!(
+            parse_wire(&p.first.payload).unwrap(),
+            Wire::Initial { .. }
+        ));
+        assert!(matches!(
+            parse_wire(&p.card.payload).unwrap(),
+            Wire::Normal { .. }
+        ));
+        assert_eq!(p.first.mailbox, p.card.mailbox);
+        assert_eq!(p.first.tier, Tier::L);
+        // The session stays waiting for Bob's answer: a resend is two
+        // packets again.
+        let row = a.store.all_sessions().unwrap().pop().unwrap();
+        assert!(row.pending_initial.is_some());
+        let again = a.invite(&b.fingerprint(), NOW + 86_400, &mut rng).unwrap();
+        assert_eq!(again.len(), 2);
+    }
+}
+
+#[test]
+fn request_hidden_until_card() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let alice = a.fingerprint();
+    let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
+    // The first packet alone: nothing shown, nothing counted.
+    let got = b.receive(&p.first.encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(reason(got), requests::R_AWAITING_CARD);
+    assert!(b.requests().unwrap().is_empty());
+    assert!(requests::get_request(&b.store, alice).unwrap().is_none());
+    let waiting = requests::get_pending(&b.store, p.id).unwrap().unwrap();
+    assert_eq!(waiting.fp, None);
+    assert!(waiting.invite);
+    // Seen again (nodes keep it): still held once.
+    let got = b
+        .receive(&p.first.encode(), "t", NOW + 1, &mut rng)
+        .unwrap();
+    assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
+    // The card comes: the request shows.
+    let got = b.receive(&p.card.encode(), "t", NOW + 2, &mut rng).unwrap();
+    assert_eq!(request_outcome(got), (alice, false, true));
+    assert_eq!(b.requests().unwrap().len(), 1);
+    let held = requests::list_pending_by_fp(&b.store, alice).unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].card_hash, None);
+    // And again: a duplicate, nothing moves.
+    let got = b.receive(&p.card.encode(), "t", NOW + 3, &mut rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
+
+    // A first packet whose card never comes expires with the queue.
+    let (_dc, mut c) = party("c", 4);
+    c.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let lone = invite_one(&mut c, b.fingerprint(), NOW, &mut rng);
+    let got = b.receive(&lone.first.encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(reason(got), requests::R_AWAITING_CARD);
+    assert!(requests::get_pending(&b.store, lone.id).unwrap().is_some());
+    b.mark_polled(NOW + requests::UNKNOWN_RETENTION_SECS + 1)
+        .unwrap();
+    assert!(requests::get_pending(&b.store, lone.id).unwrap().is_none());
+    assert!(
+        requests::get_request(&b.store, c.fingerprint())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn card_hash_mismatch_refused() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let card = a.contact_card("Alice").unwrap();
+    let mut other = card.clone();
+    other.display_name = "Mallory".into();
+    let p = sealed_invite_with(
+        &mut a,
+        b.fingerprint(),
+        card,
+        Some(crate::content::card_hash(&other)),
+        1,
+        &mut rng,
+    );
+    let got = p.deliver(&mut b, NOW, &mut rng);
+    assert_eq!(reason(got), requests::R_CARD_MISMATCH);
+    assert!(b.requests().unwrap().is_empty());
+    // Nothing written: the first packet still waits, the card not seen.
+    assert!(
+        requests::get_pending(&b.store, p.id)
+            .unwrap()
+            .unwrap()
+            .card_hash
+            .is_some()
+    );
+    assert!(!b.store.is_seen(p.card.id).unwrap());
 }
 
 #[test]
@@ -9567,7 +9866,7 @@ fn message_before_invitation_joins_request() {
     assert_eq!(reason(got), R_UNKNOWN_SENDER);
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
     let p = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(p.deliver(&mut b, NOW, &mut rng));
     let list = requests::list_requests(&b.store).unwrap();
     assert_eq!(list[0].pending_messages, 1);
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
@@ -9584,10 +9883,10 @@ fn resend_updates_single_request_and_counts() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let first = invite_one(&mut a, bob, NOW, &mut rng);
-    b.receive(&first.encode(), "t", NOW, &mut rng).unwrap();
+    first.deliver(&mut b, NOW, &mut rng);
     let later = NOW + 86_400;
     let second = invite_one(&mut a, bob, later, &mut rng);
-    let got = b.receive(&second.encode(), "t", later, &mut rng).unwrap();
+    let got = second.deliver(&mut b, later, &mut rng);
     assert_eq!(request_outcome(got), (alice, true, true));
     let list = requests::list_requests(&b.store).unwrap();
     assert_eq!(list.len(), 1);
@@ -9619,11 +9918,9 @@ fn notification_at_most_once_per_24h() {
     let card = a.contact_card("Alice").unwrap();
     let one = sealed_invite(&mut a, bob, card.clone(), 1, &mut rng);
     let two = sealed_invite(&mut a, bob, card, 2, &mut rng);
-    let got = b.receive(&one.encode(), "t", NOW, &mut rng).unwrap();
+    let got = one.deliver(&mut b, NOW, &mut rng);
     assert_eq!(request_outcome(got), (alice, false, true));
-    let got = b
-        .receive(&two.encode(), "t", NOW + 3_600, &mut rng)
-        .unwrap();
+    let got = two.deliver(&mut b, NOW + 3_600, &mut rng);
     assert_eq!(request_outcome(got), (alice, true, false));
     let row = requests::get_request(&b.store, alice).unwrap().unwrap();
     assert_eq!(row.invite_count, 2);
@@ -9655,7 +9952,7 @@ fn caps_drop_newest() {
         .unwrap();
     }
     let p = invite_one(&mut a, bob, NOW, &mut rng);
-    let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    let got = p.deliver(&mut b, NOW, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert_eq!(requests::count_requests(&b.store).unwrap(), 50);
     assert!(requests::get_request(&b.store, alice).unwrap().is_none());
@@ -9664,7 +9961,7 @@ fn caps_drop_newest() {
     // A request holds its newest invite and 3 messages: the 4th is dropped.
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let p = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(p.deliver(&mut b, NOW, &mut rng));
     for i in 0..4 {
         let text = a.send_text(&bob, &format!("m{i}"), NOW, &mut rng).unwrap();
         let got = b.receive(&text[0].encode(), "t", NOW, &mut rng).unwrap();
@@ -9690,7 +9987,7 @@ fn caps_drop_newest() {
     // Attached to the request when the invite comes: within its cap, the
     // others are dropped.
     let p = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(p.deliver(&mut b, NOW, &mut rng));
     assert_eq!(held_messages(&b, alice), 3);
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
 }
@@ -9705,7 +10002,7 @@ fn blocked_fingerprint_invitation_is_dropped() {
     b.block_contact(&alice, NOW, &mut rng).unwrap();
     b.remove_contact(&alice, NOW, &mut rng).unwrap();
     let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    let got = p.deliver(&mut b, NOW, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert!(requests::list_requests(&b.store).unwrap().is_empty());
     assert_eq!(count_table(&b, "pending_initials"), 0);
@@ -9717,13 +10014,13 @@ fn refused_fingerprint_older_invitation_is_dropped() {
     let alice = a.fingerprint();
     requests::put_refusal(&b.store, alice, NOW).unwrap();
     let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    let got = b.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    let got = p.deliver(&mut b, NOW, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert!(requests::list_requests(&b.store).unwrap().is_empty());
     // Sealed after the refusal: a request again.
     let later = NOW + 86_400;
     let p = invite_one(&mut a, b.fingerprint(), later, &mut rng);
-    let got = b.receive(&p.encode(), "t", later, &mut rng).unwrap();
+    let got = p.deliver(&mut b, later, &mut rng);
     assert_eq!(request_outcome(got), (alice, false, true));
 }
 
@@ -9732,7 +10029,7 @@ fn resend_from_another_session_replaces_its_packets() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let p = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(p.deliver(&mut b, NOW, &mut rng));
     let text = a.send_text(&bob, "old", NOW, &mut rng).unwrap();
     b.receive(&text[0].encode(), "t", NOW, &mut rng).unwrap();
     assert_eq!(held_messages(&b, alice), 1);
@@ -9743,7 +10040,7 @@ fn resend_from_another_session_replaces_its_packets() {
         .unwrap();
     let later = NOW + 86_400;
     let again = invite_one(&mut a, bob, later, &mut rng);
-    let got = b.receive(&again.encode(), "t", later, &mut rng).unwrap();
+    let got = again.deliver(&mut b, later, &mut rng);
     assert_eq!(request_outcome(got), (alice, true, true));
     let held = requests::list_pending_by_fp(&b.store, alice).unwrap();
     assert_eq!(held.len(), 1);
@@ -9816,10 +10113,16 @@ fn known_contact_new_device_invitation_updates_card() {
         t.send_text(&b.fingerprint(), "tablette", NOW, &mut rng)
             .unwrap(),
     );
-    let invite = to_bob(t.invite(&b.fingerprint(), NOW, &mut rng).unwrap());
+    let intro = intro_mailbox(&b.device.public(), day_of(NOW));
+    let invite: Vec<Packet> = t
+        .invite(&b.fingerprint(), NOW, &mut rng)
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.mailbox == intro)
+        .collect();
     let got = b.receive(&text.encode(), "t", NOW, &mut rng).unwrap();
     assert_eq!(reason(got), R_UNKNOWN_SENDER);
-    let got = b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap();
+    let got = deliver_seq(&mut b, &invite, NOW, &mut rng);
     assert_eq!(reason(got), R_PENDING_REQUEST);
     // No request: the card of a known contact is updated instead, and the
     // tablet's packets are replayed at once.
@@ -9843,7 +10146,7 @@ fn known_contact_new_device_invitation_updates_card() {
 /// `recovered_at` (a new device, a list of version `recovered_at`), adds Bob
 /// again and invites him. Returns the recovered device, Bob, Alice's
 /// fingerprint and the invite.
-fn recovered_alice_invites(recovered_at: u64) -> (TempDir, Core, Core, Fingerprint, Packet) {
+fn recovered_alice_invites(recovered_at: u64) -> (TempDir, Core, Core, Fingerprint, InvitePackets) {
     let dir = tempfile::tempdir().unwrap();
     let mut rng = StdRng::seed_from_u64(31);
     let (mut a, phrase) =
@@ -9886,9 +10189,7 @@ fn recovered_identity_invitation_updates_card() {
     let (_d, r, mut b, alice, invite) = recovered_alice_invites(NOW + 100);
     let old = stored_card(&b, alice);
     let mut rng = StdRng::seed_from_u64(32);
-    let got = b
-        .receive(&invite.encode(), "t", NOW + 100, &mut rng)
-        .unwrap();
+    let got = invite.deliver(&mut b, NOW + 100, &mut rng);
     assert_eq!(reason(got), R_PENDING_REQUEST);
     // No request: a card update, applied; the old device's session goes.
     assert!(requests::list_requests(&b.store).unwrap().is_empty());
@@ -9925,11 +10226,14 @@ fn recovered_identity_older_list_refused() {
     let (_d, _r, mut b, alice, invite) = recovered_alice_invites(NOW - 100);
     let old = stored_card(&b, alice);
     let mut rng = StdRng::seed_from_u64(32);
-    let got = b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap();
+    let got = invite.deliver(&mut b, NOW, &mut rng);
     assert_eq!(reason(got), contacts::R_CARD_REFUSED);
     assert_eq!(stored_card(&b, alice), old);
     assert!(requests::list_requests(&b.store).unwrap().is_empty());
-    assert_eq!(count_table(&b, "pending_initials"), 0);
+    // Refused before any write: the first packet still waits for a card.
+    let waiting = requests::get_pending(&b.store, invite.id).unwrap().unwrap();
+    assert!(waiting.card_hash.is_some());
+    assert_eq!(count_table(&b, "pending_initials"), 1);
     assert_eq!(b.store.all_sessions().unwrap().len(), 1);
 }
 
@@ -9948,7 +10252,7 @@ fn forged_initial_cannot_join_a_request() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let alice = a.fingerprint();
     let p = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(p.deliver(&mut b, NOW, &mut rng));
     let mut row = requests::get_request(&b.store, alice).unwrap().unwrap();
     row.unseen = false;
     requests::upsert_request(&b.store, &row).unwrap();
@@ -9985,7 +10289,7 @@ fn forged_initial_is_never_queued() {
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
     // The invite comes: the genuine one joins the request.
     let p = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(p.deliver(&mut b, NOW, &mut rng));
     let held = requests::list_pending_by_fp(&b.store, alice).unwrap();
     let messages: Vec<_> = held.iter().filter(|h| !h.invite).collect();
     assert_eq!(messages.len(), 1);
@@ -10033,7 +10337,7 @@ fn bob_with_request(at: u64) -> (TempDir, Core, TempDir, Core, StdRng) {
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
     let un = a.send_text(&bob, "un", NOW, &mut rng).unwrap();
     let deux = a.send_text(&bob, "deux", NOW, &mut rng).unwrap();
-    request_outcome(b.receive(&invite.encode(), "t", at, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, at, &mut rng));
     for p in [&un[0], &deux[0]] {
         assert_eq!(
             reason(b.receive(&p.encode(), "t", at, &mut rng).unwrap()),
@@ -10081,7 +10385,7 @@ fn accept_never_replaces_contact_with_same_name() {
     x.contact_card("Léa").unwrap();
     let card = x.contact_card("Léa").unwrap();
     let p = sealed_invite(&mut x, b.fingerprint(), card, 1, &mut rng);
-    request_outcome(b.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(p.deliver(&mut b, NOW, &mut rng));
     // An explicit alias already taken: refused, nothing written.
     let got = b.accept_request(&xfp, Some("léa"), NOW, &mut rng);
     assert!(matches!(got, Err(CoreError::Malformed(_))), "{got:?}");
@@ -10115,7 +10419,7 @@ fn request_safety_number_matches_after_accept() {
         Err(CoreError::UnknownContact)
     ));
     let invite = invite_one(&mut a, b.fingerprint(), NOW, &mut rng);
-    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, NOW, &mut rng));
     let before = b.request_safety_number(&alice).unwrap();
     b.accept_request(&alice, None, NOW, &mut rng).unwrap();
     assert_eq!(before, b.safety_number(&alice).unwrap());
@@ -10219,7 +10523,7 @@ fn recovered_identity_invitation_switches_contact_to_new_device() {
     // The message first: its device is not in Alice's card yet.
     let got = b.receive(&text[0].encode(), "t", at, &mut rng).unwrap();
     assert_eq!(reason(got), R_UNKNOWN_SENDER);
-    b.receive(&invite.encode(), "t", at, &mut rng).unwrap();
+    invite.deliver(&mut b, at, &mut rng);
     // No request; the card lists the new device only; the message replayed.
     assert!(requests::list_requests(&b.store).unwrap().is_empty());
     let card = stored_card(&b, alice);
@@ -10250,11 +10554,11 @@ fn accept_on_one_device_resolves_on_the_other() {
     a.add_contact(&b1.contact_card("Bob").unwrap(), None, NOW, &mut rng)
         .unwrap();
     let packets = a.invite(&b1.fingerprint(), NOW, &mut rng).unwrap();
-    assert_eq!(packets.len(), 2);
+    assert_eq!(packets.len(), 4);
     for bob in [&mut b1, &mut b2] {
         let mailbox = intro_mailbox(&bob.device.public(), day_of(NOW));
-        let p = packets.iter().find(|p| p.mailbox == mailbox).unwrap();
-        request_outcome(bob.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+        let p = invite_in(&packets, mailbox);
+        request_outcome(p.deliver(bob, NOW, &mut rng));
     }
     b1.accept_request(&alice, None, NOW, &mut rng).unwrap();
     // The SyncContact reaches B2: its packets replayed, its request gone.
@@ -10350,7 +10654,7 @@ fn request_accepted_marks_state_and_replayed_messages() {
     let bob = b.fingerprint();
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
     let salut = a.send_text(&bob, "salut", NOW, &mut rng).unwrap();
-    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, NOW, &mut rng));
     assert_eq!(
         reason(b.receive(&salut[0].encode(), "t", NOW, &mut rng).unwrap()),
         R_PENDING_REQUEST
@@ -10401,7 +10705,7 @@ fn request_accepted_ignores_other_messages() {
     let carol = c.fingerprint();
     a.send_text(&carol, "pour carol", NOW, &mut rng).unwrap();
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, NOW, &mut rng));
     let expired = NOW + DEFAULT_TTL_SECS + 1;
     a.expire_due(expired).unwrap();
     b.accept_request(&alice, None, expired, &mut rng).unwrap();
@@ -10468,15 +10772,20 @@ fn invitation_to_known_contact_is_acked_and_ignored() {
         .unwrap();
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
     let at = NOW + 60;
-    let got = b.receive(&invite.encode(), "t", at, &mut rng).unwrap();
+    let got = invite.deliver(&mut b, at, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert!(requests::get_request(&b.store, alice).unwrap().is_none());
     assert_eq!(count_table(&b, "pending_initials"), 0);
+    // Both packets are acked: the invite's, then its card's.
     let acks = acks_of(&mut b, at);
-    assert_eq!(acks.len(), 1);
+    assert_eq!(acks.len(), 2);
     let later = at + 60;
     let got = a.receive(&acks[0].encode(), "t", later, &mut rng).unwrap();
     assert!(matches!(got, ReceiveOutcome::AckReceived { .. }), "{got:?}");
+    // The invite's ack settled its card: the card's own ack is a repeat.
+    assert!(a.store.delivery_acked(invite.card.id).unwrap());
+    let got = a.receive(&acks[1].encode(), "t", later, &mut rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
     assert_eq!(
         a.invite_state(&bob, later).unwrap(),
         InviteState::Accepted { at: later }
@@ -10514,6 +10823,7 @@ fn unknown_packet(id: u8, received_at: u64) -> requests::PendingInitial {
         invite: false,
         sealer: DeviceId([id; 16]),
         state: vec![id; 3],
+        card_hash: None,
     }
 }
 
@@ -10528,7 +10838,13 @@ fn both_devices_have_request() -> (TempDir, TempDir, Core, Core, Core, StdRng) {
         } else {
             &mut bt
         };
-        request_outcome(target.receive(&p.encode(), "t", NOW, &mut rng).unwrap());
+        // The first packet waits for its card; the card makes the request.
+        let got = target.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+        if matches!(parse_wire(&p.payload).unwrap(), Wire::Normal { .. }) {
+            request_outcome(got);
+        } else {
+            assert_eq!(reason(got), requests::R_AWAITING_CARD);
+        }
     }
     (da, db, a, b, bt, rng)
 }
@@ -10571,16 +10887,16 @@ fn invitation_sealed_before_refusal_is_dropped() {
     let first = invite_one(&mut a, bob, NOW, &mut rng);
     let card = a.contact_card("Alice").unwrap();
     let opening = sealed_invite(&mut a, bob, card, 7, &mut rng);
-    request_outcome(b.receive(&opening.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(opening.deliver(&mut b, NOW, &mut rng));
     b.refuse_request(&alice, NOW + 1, &mut rng).unwrap();
     // Sealed at NOW, fetched only at NOW + 5.
-    let got = b.receive(&first.encode(), "t", NOW + 5, &mut rng).unwrap();
+    let got = first.deliver(&mut b, NOW + 5, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert!(b.requests().unwrap().is_empty());
     // A resend sealed a day later is a new request, notified.
     let later = NOW + 86_400;
     let resend = invite_one(&mut a, bob, later, &mut rng);
-    let got = b.receive(&resend.encode(), "t", later, &mut rng).unwrap();
+    let got = resend.deliver(&mut b, later, &mut rng);
     assert_eq!(request_outcome(got), (alice, false, true));
 }
 
@@ -10650,8 +10966,8 @@ fn block_request_drops_later_invitations() {
     let later = NOW + 86_400;
     let resend = a.invite(&bob, later, &mut rng).unwrap();
     let mine = intro_mailbox(&b.device.public(), day_of(later));
-    let resend = resend.iter().find(|p| p.mailbox == mine).unwrap();
-    let got = b.receive(&resend.encode(), "t", later, &mut rng).unwrap();
+    let resend = invite_in(&resend, mine);
+    let got = resend.deliver(&mut b, later, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert!(b.requests().unwrap().is_empty());
     assert_eq!(
@@ -10671,7 +10987,7 @@ fn hidden_request_stays_listed_and_lights_indicator() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let first = invite_one(&mut a, bob, NOW, &mut rng);
-    b.receive(&first.encode(), "t", NOW, &mut rng).unwrap();
+    first.deliver(&mut b, NOW, &mut rng);
     assert!(b.requests().unwrap()[0].unseen);
     b.set_request_hidden(&alice, true).unwrap();
     // Hiding touches neither `unseen` nor the other devices.
@@ -10682,7 +10998,7 @@ fn hidden_request_stays_listed_and_lights_indicator() {
     assert!(!b.requests().unwrap()[0].unseen);
     let later = NOW + 86_400;
     let resend = invite_one(&mut a, bob, later, &mut rng);
-    b.receive(&resend.encode(), "t", later, &mut rng).unwrap();
+    resend.deliver(&mut b, later, &mut rng);
     let list = b.requests().unwrap();
     assert_eq!(list.len(), 1);
     assert!(list[0].hidden && list[0].unseen);
@@ -10701,7 +11017,7 @@ fn held_message_relights_hidden_request() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let first = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&first.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(first.deliver(&mut b, NOW, &mut rng));
     b.set_request_hidden(&alice, true).unwrap();
     b.mark_requests_seen().unwrap();
     assert!(!b.requests().unwrap()[0].unseen);
@@ -10730,7 +11046,7 @@ fn blocked_strangers_lists_blocked_non_contacts() {
     b.block_contact(&carol, NOW, &mut rng).unwrap();
     assert!(b.blocked_strangers().unwrap().is_empty());
     let first = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&first.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(first.deliver(&mut b, NOW, &mut rng));
     b.block_request(&alice, NOW + 1, &mut rng).unwrap();
     assert_eq!(b.blocked_strangers().unwrap(), vec![alice]);
     b.unblock_contact(&alice, NOW + 2, &mut rng).unwrap();
@@ -10748,8 +11064,8 @@ fn requests_are_listed_most_recent_first() {
     let bob = b.fingerprint();
     let pa = invite_one(&mut a, bob, NOW, &mut rng);
     let pc = invite_one(&mut c, bob, NOW + 10, &mut rng);
-    b.receive(&pc.encode(), "t", NOW + 10, &mut rng).unwrap();
-    b.receive(&pa.encode(), "t", NOW + 20, &mut rng).unwrap();
+    pc.deliver(&mut b, NOW + 10, &mut rng);
+    pa.deliver(&mut b, NOW + 20, &mut rng);
     let list = b.requests().unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].fingerprint, a.fingerprint());
@@ -10818,11 +11134,15 @@ fn polling_purges_expired_requests() {
 
 /// Alice invites Bob and writes "un" to him; Bob holds a request with that
 /// message. Returns the invite and the message packets.
-fn bob_holds_invite_and_message(a: &mut Core, b: &mut Core, rng: &mut StdRng) -> (Packet, Packet) {
+fn bob_holds_invite_and_message(
+    a: &mut Core,
+    b: &mut Core,
+    rng: &mut StdRng,
+) -> (InvitePackets, Packet) {
     let bob = b.fingerprint();
     let invite = invite_one(a, bob, NOW, rng);
     let un = a.send_text(&bob, "un", NOW, rng).unwrap().remove(0);
-    request_outcome(b.receive(&invite.encode(), "t", NOW, rng).unwrap());
+    request_outcome(invite.deliver(b, NOW, rng));
     assert_eq!(
         reason(b.receive(&un.encode(), "t", NOW, rng).unwrap()),
         R_PENDING_REQUEST
@@ -10839,7 +11159,7 @@ fn refused_requester_packets_do_not_come_back() {
     b.refuse_request(&alice, NOW + 1, &mut rng).unwrap();
     // Nodes keep the packets (never acked): the next poll fetches them
     // again. They do not land in the queue of unknown senders.
-    for p in [&invite, &un] {
+    for p in [&invite.first, &invite.card, &un] {
         let got = b.receive(&p.encode(), "t", NOW + 2, &mut rng).unwrap();
         assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
     }
@@ -10848,7 +11168,7 @@ fn refused_requester_packets_do_not_come_back() {
     // even when that message is fetched again afterwards.
     let later = NOW + 86_400;
     let resend = invite_one(&mut a, bob, later, &mut rng);
-    request_outcome(b.receive(&resend.encode(), "t", later, &mut rng).unwrap());
+    request_outcome(resend.deliver(&mut b, later, &mut rng));
     b.receive(&un.encode(), "t", later, &mut rng).unwrap();
     let list = b.requests().unwrap();
     assert_eq!(list.len(), 1);
@@ -10862,7 +11182,7 @@ fn blocked_requester_packets_do_not_come_back() {
     let alice = a.fingerprint();
     let (invite, un) = bob_holds_invite_and_message(&mut a, &mut b, &mut rng);
     b.block_request(&alice, NOW + 1, &mut rng).unwrap();
-    for p in [&invite, &un] {
+    for p in [&invite.first, &invite.card, &un] {
         let got = b.receive(&p.encode(), "t", NOW + 2, &mut rng).unwrap();
         assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
     }
@@ -10871,7 +11191,7 @@ fn blocked_requester_packets_do_not_come_back() {
     b.unblock_contact(&alice, NOW + 3, &mut rng).unwrap();
     let later = NOW + 86_400;
     let resend = invite_one(&mut a, bob, later, &mut rng);
-    request_outcome(b.receive(&resend.encode(), "t", later, &mut rng).unwrap());
+    request_outcome(resend.deliver(&mut b, later, &mut rng));
     b.receive(&un.encode(), "t", later, &mut rng).unwrap();
     let list = b.requests().unwrap();
     assert_eq!(list.len(), 1);
@@ -10895,7 +11215,7 @@ fn blocked_sender_invitation_empties_its_queued_messages() {
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 1);
     // The invite names her devices: her queued packets go, for good.
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
-    let got = b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap();
+    let got = invite.deliver(&mut b, NOW, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
     let got = b.receive(&un.encode(), "t", NOW + 1, &mut rng).unwrap();
@@ -10908,7 +11228,7 @@ fn message_of_a_blocked_requester_is_not_held() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, NOW, &mut rng));
     // A block that did not close the request (a crossing it cannot be
     // reproduced with: set below the API).
     let state = crate::store::BlockState {
@@ -10929,7 +11249,7 @@ fn invite_after_remove_and_readd_is_not_accepted() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, NOW, &mut rng));
     let accepted = b.accept_request(&alice, None, NOW + 10, &mut rng).unwrap();
     a.receive(&accepted.packets[0].encode(), "t", NOW + 10, &mut rng)
         .unwrap();
@@ -10954,14 +11274,14 @@ fn invite_to_the_devices_still_waiting_keeps_the_acceptance() {
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let out = a.invite(&bob, NOW, &mut rng).unwrap();
     let mine = intro_mailbox(&b.device.public(), day_of(NOW));
-    let to_phone = out.iter().find(|p| p.mailbox == mine).unwrap();
-    request_outcome(b.receive(&to_phone.encode(), "t", NOW, &mut rng).unwrap());
+    let to_phone = invite_in(&out, mine);
+    request_outcome(to_phone.deliver(&mut b, NOW, &mut rng));
     let accepted = b.accept_request(&alice, None, NOW + 10, &mut rng).unwrap();
     a.receive(&accepted.packets[0].encode(), "t", NOW + 10, &mut rng)
         .unwrap();
     // The tablet has not answered: the resend goes to it only.
     let later = NOW + 86_400;
-    assert_eq!(a.invite(&bob, later, &mut rng).unwrap().len(), 1);
+    assert_eq!(a.invite(&bob, later, &mut rng).unwrap().len(), 2);
     assert_eq!(
         a.invite_state(&bob, later).unwrap(),
         InviteState::Accepted { at: NOW + 10 }
@@ -11064,7 +11384,7 @@ fn acceptance_learned_from_an_ack_survives_a_resend() {
         .unwrap();
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
     let at = NOW + 60;
-    b.receive(&invite.encode(), "t", at, &mut rng).unwrap();
+    invite.deliver(&mut b, at, &mut rng);
     let acks = acks_of(&mut b, at);
     a.receive(&acks[0].encode(), "t", at + 60, &mut rng)
         .unwrap();
@@ -11160,7 +11480,7 @@ fn blocked_sender_invitation_drops_an_unreadable_queued_row() {
     b.remove_contact(&alice, NOW, &mut rng).unwrap();
     corrupt_queued_row(&b, a.device.public().dh);
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
-    let got = b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap();
+    let got = invite.deliver(&mut b, NOW, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
 }
@@ -11776,12 +12096,12 @@ fn max_avatar_op_fits_one_packet() {
             at: u64::MAX,
         })
     };
-    assert!(crate::envelope::fits_in_packet(&op(MAX_AVATAR_PHOTO_LEN)));
+    assert!(crate::envelope::fits_initial(&op(MAX_AVATAR_PHOTO_LEN)));
     // With margin: the limit is not the edge.
-    assert!(crate::envelope::fits_in_packet(&op(
+    assert!(crate::envelope::fits_initial(&op(
         MAX_AVATAR_PHOTO_LEN + 1024
     )));
-    assert!(!crate::envelope::fits_in_packet(&op(16 * 1024)));
+    assert!(!crate::envelope::fits_initial(&op(16 * 1024)));
 }
 
 #[test]
@@ -12809,7 +13129,7 @@ fn accepting_invitation_sends_rescue_key() {
     let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let invite = invite_one(&mut a, bob, NOW, &mut rng);
-    request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+    request_outcome(invite.deliver(&mut b, NOW, &mut rng));
     assert!(a.store.contact_rescue(bob).unwrap().is_none());
     b.accept_request(&alice, None, NOW, &mut rng).unwrap();
     pump(&mut b, &mut a, NOW, &mut rng);
@@ -13551,21 +13871,85 @@ fn open_rescue(to: &Core, from: DeviceId, packet: &Packet) -> Envelope {
     crate::envelope::decode(&pt).unwrap()
 }
 
-/// The card and messages a rescue envelope carries.
-fn rescued_content(env: &Envelope) -> (ContactCard, Vec<crate::content::RescuedMessage>) {
+/// The three packets of the last rescue copy `c` queued: the Initial, the
+/// card, the messages.
+fn last_copy(c: &Core) -> Vec<Packet> {
+    let mut all = queued_rescues(c);
+    assert!(all.len() >= 3, "a rescue copy is three packets");
+    all.split_off(all.len() - 3)
+}
+
+/// Opens the packets of a rescue copy as the rescue device of `to` would,
+/// sent by `from`: the Initial, then each `Normal` of its session, all in
+/// one mailbox.
+fn open_copy(to: &Core, from: DeviceId, packets: &[Packet]) -> Vec<Envelope> {
+    let seed = to.store.get_meta::<[u8; 32]>(META_ROOT).unwrap().unwrap();
+    let mut keys = crate::identity::RescueKeys::from_seed(&seed).unwrap();
+    let Wire::Initial {
+        ek,
+        kem_ct,
+        sealed_init,
+        msg,
+    } = parse_wire(&packets[0].payload).unwrap()
+    else {
+        panic!("Initial expected");
+    };
+    let kem = [keys.prekeys.pq_dk()];
+    let init =
+        crate::envelope::open_initial(&keys.device, kem, &ek, &kem_ct, &sealed_init).unwrap();
+    let secrets = crate::handshake::pqxdh::respond(&keys.device, &mut keys.prekeys, &init).unwrap();
+    let mut ratchet = RatchetState::init_responder(&secrets.sk, keys.prekeys.spk());
+    let ad = session_ad(&secrets.ad, &from, &keys.device.public().id());
+    let mut out = vec![crate::envelope::decode(&ratchet.decrypt(&msg, &ad, NOW).unwrap()).unwrap()];
+    for p in &packets[1..] {
+        assert_eq!(p.mailbox, packets[0].mailbox);
+        let Wire::Normal { msg } = parse_wire(&p.payload).unwrap() else {
+            panic!("Normal expected");
+        };
+        out.push(crate::envelope::decode(&ratchet.decrypt(&msg, &ad, NOW).unwrap()).unwrap());
+    }
+    out
+}
+
+fn ext_of(env: &Envelope) -> ExtContent {
     let Body::Ext { kind, data, .. } = &env.body else {
         panic!("Ext expected, got {:?}", env.body);
     };
-    match ExtContent::decode(*kind, data).unwrap() {
-        Some(ExtContent::Rescue { card, messages }) => (*card, messages),
-        other => panic!("Rescue expected, got {other:?}"),
-    }
+    ExtContent::decode(*kind, data).unwrap().unwrap()
 }
 
-/// The messages carried by the last rescue packet `a` queued for `b`.
+/// The card and messages of an opened rescue copy (`open_copy`): a first
+/// packet without message, the card it announces, then the messages.
+fn rescued_content(envs: &[Envelope]) -> (ContactCard, Vec<crate::content::RescuedMessage>) {
+    let [first, card, last] = envs else {
+        panic!("three packets expected");
+    };
+    let ExtContent::Rescue {
+        card_hash,
+        messages,
+    } = ext_of(first)
+    else {
+        panic!("Rescue expected");
+    };
+    assert!(messages.is_empty());
+    let ExtContent::ContactRequestCard { card } = ext_of(card) else {
+        panic!("ContactRequestCard expected");
+    };
+    assert_eq!(crate::content::card_hash(&card), card_hash);
+    let ExtContent::Rescue {
+        card_hash: again,
+        messages,
+    } = ext_of(last)
+    else {
+        panic!("Rescue expected");
+    };
+    assert_eq!(again, card_hash);
+    (*card, messages)
+}
+
+/// The messages carried by the last rescue copy `a` queued for `b`.
 fn last_rescue_messages(a: &Core, b: &Core) -> Vec<crate::content::RescuedMessage> {
-    let packet = queued_rescues(a).pop().expect("a rescue packet");
-    rescued_content(&open_rescue(b, this_device(a), &packet)).1
+    rescued_content(&open_copy(b, this_device(a), &last_copy(a))).1
 }
 
 fn rescue_sent_at(c: &Core, message: MessageId) -> Option<i64> {
@@ -13598,15 +13982,16 @@ fn rescue_sent_after_48h_without_ack() {
     // expiring like any message.
     let cert = p.a.store.contact_rescue(bob).unwrap().unwrap();
     let packets = queued_rescues(&p.a);
-    assert_eq!(packets.len(), 1);
-    let packet = &packets[0];
-    assert_eq!(packet.mailbox, intro_mailbox(cert.device(), day_of(at)));
-    assert_eq!(packet.kind, Kind::Message);
-    assert_eq!(packet.tier, Tier::L);
-    assert_eq!(packet.expires_at, crate::envelope::sealed_expiry(at));
+    assert_eq!(packets.len(), 3);
+    let packet = &packets[2];
+    for p in &packets {
+        assert_eq!(p.mailbox, intro_mailbox(cert.device(), day_of(at)));
+        assert_eq!(p.kind, Kind::Message);
+        assert_eq!(p.expires_at, crate::envelope::sealed_expiry(at));
+    }
+    assert_eq!(packets[0].tier, Tier::L);
     // Only Bob's rescue device opens it: my card and the message.
-    let env = open_rescue(&p.b, this_device(&p.a), packet);
-    let (card, messages) = rescued_content(&env);
+    let (card, messages) = rescued_content(&open_copy(&p.b, this_device(&p.a), &packets));
     assert_eq!(card.fingerprint(), p.a.fingerprint());
     assert_eq!(
         messages,
@@ -13912,8 +14297,7 @@ fn rescue_for_an_ephemeral_alone_carries_the_card_only() {
             .unwrap(),
         1
     );
-    let packet = queued_rescues(&p.a).pop().unwrap();
-    let (card, messages) = rescued_content(&open_rescue(&p.b, this_device(&p.a), &packet));
+    let (card, messages) = rescued_content(&open_copy(&p.b, this_device(&p.a), &last_copy(&p.a)));
     assert_eq!(card.fingerprint(), p.a.fingerprint());
     assert!(messages.is_empty());
     assert_eq!(
@@ -13948,9 +14332,10 @@ fn rescue_degrades_to_fit_tier_l() {
                 .unwrap(),
             1
         );
-        let packet = queued_rescues(&p.a).pop().unwrap();
-        assert_eq!(packet.tier, Tier::L);
-        let (card, messages) = rescued_content(&open_rescue(&p.b, this_device(&p.a), &packet));
+        let copy = last_copy(&p.a);
+        assert_eq!(copy[0].tier, Tier::L);
+        assert_eq!(copy[2].tier, Tier::L);
+        let (card, messages) = rescued_content(&open_copy(&p.b, this_device(&p.a), &copy));
         if big_card {
             assert_eq!(
                 card.devices.certs.len(),
@@ -13971,13 +14356,40 @@ fn rescue_degrades_to_fit_tier_l() {
         }
         carried.len()
     };
-    // My usual card leaves room for two of them (the hybrid seal takes
-    // 1,090 bytes more); the largest card, for fewer still.
+    // The messages travel apart from the card (spec, "Tailles"): the four
+    // longest fit, whatever the card, the largest included.
     let usual = rescue_of_four(false);
-    assert_eq!(usual, 2);
-    // pq-task-10: with the hybrid seal, the largest card alone no longer
-    // fits a rescue copy; restored once the card travels in a second packet.
-    let _ = rescue_of_four;
+    assert_eq!(usual, 4);
+    assert_eq!(rescue_of_four(true), usual);
+}
+
+#[test]
+fn max_card_rescue_fits() {
+    use crate::identity::device_list::MAX_DEVICES;
+    let mut p = rescue_pair();
+    let card = max_card(MAX_DEVICES, &mut p.rng);
+    let first = ExtContent::Rescue {
+        card_hash: crate::content::card_hash(&card),
+        messages: Vec::new(),
+    }
+    .to_body();
+    assert!(crate::envelope::fits_initial(&first));
+    let card_body = ExtContent::ContactRequestCard {
+        card: Box::new(card.clone()),
+    }
+    .to_body();
+    assert!(crate::envelope::fits_normal(&card_body));
+    // A copy with that card is sealed and opens, card and all.
+    p.a.store.put_meta(link::META_OWN_CARD, &card).unwrap();
+    deposited_text(&mut p, "lost", NOW);
+    assert_eq!(
+        p.a.send_rescues(NOW + RESCUE_AFTER_SECS, &mut p.rng)
+            .unwrap(),
+        1
+    );
+    let (got, messages) = rescued_content(&open_copy(&p.b, this_device(&p.a), &last_copy(&p.a)));
+    assert_eq!(got, card);
+    assert_eq!(messages.len(), 1);
 }
 
 #[test]
@@ -13998,7 +14410,7 @@ fn rescue_packet_is_tier_l_and_initial_shaped() {
             .unwrap(),
         1
     );
-    let rescue = queued_rescues(&p.a).pop().unwrap();
+    let rescue = last_copy(&p.a).remove(0);
     // What a node reads is the same as for an invitation: kind, hops,
     // tier, payload size, wire variant; the expiry differs only by date.
     assert_eq!(rescue.kind, invite.kind);
@@ -14090,7 +14502,7 @@ impl RescueWorld {
     /// Alice's texts `texts` to Bob, sent and deposited at `NOW`, never
     /// acked, then her rescue copy at `RESCUED_AT`: the copy, and the
     /// original packets.
-    fn rescue_of(&mut self, texts: &[&str]) -> (Packet, Vec<Packet>) {
+    fn rescue_of(&mut self, texts: &[&str]) -> (RescueCopy, Vec<Packet>) {
         let bob = self.b.fingerprint();
         let mut originals = Vec::new();
         for text in texts {
@@ -14099,8 +14511,103 @@ impl RescueWorld {
             originals.push(sent.remove(0));
         }
         assert_eq!(self.a.send_rescues(RESCUED_AT, &mut self.rng).unwrap(), 1);
-        (queued_rescues(&self.a).pop().unwrap(), originals)
+        (RescueCopy::new(last_copy(&self.a)), originals)
     }
+}
+
+/// The three packets of a rescue copy, in their mailbox.
+struct RescueCopy {
+    mailbox: crate::packet::MailboxId,
+    packets: Vec<Packet>,
+}
+
+impl RescueCopy {
+    fn new(packets: Vec<Packet>) -> Self {
+        assert_eq!(packets.len(), 3);
+        RescueCopy {
+            mailbox: packets[0].mailbox,
+            packets,
+        }
+    }
+
+    /// Delivers the three packets to `to`, in order: their outcomes.
+    fn outcomes(&self, to: &mut Core, at: u64, rng: &mut StdRng) -> Vec<ReceiveOutcome> {
+        self.packets
+            .iter()
+            .map(|p| to.receive(&p.encode(), "t", at, rng).unwrap())
+            .collect()
+    }
+
+    /// `outcomes`, the last only (the first two only open the copy).
+    fn receive_by(&self, to: &mut Core, at: u64, rng: &mut StdRng) -> Result<ReceiveOutcome> {
+        Ok(self.outcomes(to, at, rng).pop().unwrap())
+    }
+}
+
+/// A rescue copy of `card` and `messages`, sealed by `from` for the rescue
+/// device of `to` below the public API (any card, no due check), its
+/// envelope ids from `n`.
+fn seal_copy(
+    from: &mut Core,
+    to: Fingerprint,
+    card: &ContactCard,
+    messages: Vec<crate::content::RescuedMessage>,
+    n: u8,
+    rng: &mut StdRng,
+) -> RescueCopy {
+    seal_copy_with(from, to, card, None, messages, n, rng)
+}
+
+/// `seal_copy`, announcing `hash` instead of the card's when given.
+fn seal_copy_with(
+    from: &mut Core,
+    to: Fingerprint,
+    card: &ContactCard,
+    hash: Option<[u8; 32]>,
+    messages: Vec<crate::content::RescuedMessage>,
+    n: u8,
+    rng: &mut StdRng,
+) -> RescueCopy {
+    let card_hash = hash.unwrap_or_else(|| crate::content::card_hash(card));
+    let first = ExtContent::Rescue {
+        card_hash,
+        messages: Vec::new(),
+    }
+    .to_body();
+    let follow = [
+        (
+            ExtContent::ContactRequestCard {
+                card: Box::new(card.clone()),
+            }
+            .to_body(),
+            MessageId([n.wrapping_add(101); 16]),
+        ),
+        (
+            ExtContent::Rescue {
+                card_hash,
+                messages,
+            }
+            .to_body(),
+            MessageId([n.wrapping_add(102); 16]),
+        ),
+    ];
+    let Core { store, device, .. } = from;
+    let mut sealed = store
+        .transaction(|tx| {
+            send::seal_split(
+                tx,
+                device,
+                &send::Target::Rescue(to),
+                &first,
+                MessageId([n.wrapping_add(100); 16]),
+                &follow,
+                send::SealTime::at(NOW),
+                rng,
+            )
+        })
+        .unwrap();
+    let s = sealed.remove(0);
+    RescueCopy::new(core::iter::once(s.packet).chain(s.follow).collect())
 }
 
 /// The `RescueReceived` events of `c`'s log, oldest first.
@@ -14369,8 +14876,8 @@ fn recovered_device_finds_rescue_sent_days_before() {
             .unwrap()
             .contains(&packet.mailbox)
     );
-    let out = b_new
-        .receive(&packet.encode(), "t", restored_at, &mut w.rng)
+    let out = packet
+        .receive_by(&mut b_new, restored_at, &mut w.rng)
         .unwrap();
     assert!(
         matches!(out, ReceiveOutcome::ContactRequest { contact, resent: false, notify: true } if contact == alice),
@@ -14415,9 +14922,7 @@ fn rescue_from_unknown_creates_request_with_held_messages() {
     let (packet, _) = w.rescue_of(&["one", "two"]);
     let mut b_new = w.recover_bob("b_new", NOW + 1);
     let at = RESCUED_AT + 10;
-    let out = b_new
-        .receive(&packet.encode(), "t", at, &mut w.rng)
-        .unwrap();
+    let out = packet.receive_by(&mut b_new, at, &mut w.rng).unwrap();
     assert!(
         matches!(out, ReceiveOutcome::ContactRequest { contact, resent: false, notify: true } if contact == alice),
         "{out:?}"
@@ -14451,9 +14956,7 @@ fn rescue_from_unknown_creates_request_with_held_messages() {
     );
     // The same copy again (nodes keep it until it expires): nothing more.
     assert!(matches!(
-        b_new
-            .receive(&packet.encode(), "t", at + 60, &mut w.rng)
-            .unwrap(),
+        packet.receive_by(&mut b_new, at + 60, &mut w.rng).unwrap(),
         ReceiveOutcome::Duplicate
     ));
     assert_eq!(request_of(&b_new, alice).unwrap().held, 2);
@@ -14467,7 +14970,7 @@ fn rescue_from_known_contact_records_and_confirms() {
     let (packet, originals) = w.rescue_of(&["lost"]);
     let mid = message_id_of(&w.a, &bob, "lost");
     let at = RESCUED_AT + 10;
-    let out = w.b.receive(&packet.encode(), "t", at, &mut w.rng).unwrap();
+    let out = packet.receive_by(&mut w.b, at, &mut w.rng).unwrap();
     assert!(
         matches!(&out, ReceiveOutcome::Rescued { from, messages: 1, text, .. } if *from == alice && text == "lost"),
         "{out:?}"
@@ -14495,8 +14998,7 @@ fn rescue_from_known_contact_records_and_confirms() {
     // The copy again: nothing recorded nor sent again.
     let queued = w.b.pending_outbox(at + 30).unwrap().len();
     assert!(matches!(
-        w.b.receive(&packet.encode(), "t", at + 30, &mut w.rng)
-            .unwrap(),
+        packet.receive_by(&mut w.b, at + 30, &mut w.rng).unwrap(),
         ReceiveOutcome::Duplicate
     ));
     assert_eq!(w.b.pending_outbox(at + 30).unwrap().len(), queued);
@@ -14522,9 +15024,9 @@ fn rescue_after_the_original_adds_nothing_and_still_confirms() {
         ReceiveOutcome::Message { .. }
     ));
     w.b.pending_outbox(RESCUED_AT + 5).unwrap();
-    let out =
-        w.b.receive(&packet.encode(), "t", RESCUED_AT + 10, &mut w.rng)
-            .unwrap();
+    let out = packet
+        .receive_by(&mut w.b, RESCUED_AT + 10, &mut w.rng)
+        .unwrap();
     assert!(
         matches!(&out, ReceiveOutcome::Rescued { from, messages: 0, text, .. } if *from == alice && text.is_empty()),
         "{out:?}"
@@ -14550,7 +15052,7 @@ fn rescue_from_removed_contact_is_dropped_silently() {
     w.b.remove_contact(&alice, NOW + 100, &mut w.rng).unwrap();
     let at = RESCUED_AT + 10;
     let queued = w.b.pending_outbox(at).unwrap().len();
-    let out = w.b.receive(&packet.encode(), "t", at, &mut w.rng).unwrap();
+    let out = packet.receive_by(&mut w.b, at, &mut w.rng).unwrap();
     assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
     // No request, nothing held, no log, nothing sent.
     assert!(w.b.requests().unwrap().is_empty());
@@ -14573,7 +15075,7 @@ fn rescue_from_blocked_contact_is_dropped() {
     w.b.block_contact(&alice, NOW + 100, &mut w.rng).unwrap();
     let at = RESCUED_AT + 10;
     let queued = w.b.pending_outbox(at).unwrap().len();
-    let out = w.b.receive(&packet.encode(), "t", at, &mut w.rng).unwrap();
+    let out = packet.receive_by(&mut w.b, at, &mut w.rng).unwrap();
     assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
     assert!(!has_message(&w.b, &alice, "lost"));
     assert!(rescue_logged(&w.b).is_empty());
@@ -14602,27 +15104,22 @@ fn rescue_with_sender_not_in_card_is_dropped() {
         .store
         .put_contact_rescue(bob, &own_cert(&w.b).unwrap(), NOW)
         .unwrap();
-    let body = ExtContent::Rescue {
-        card: Box::new(w.a.current_card().unwrap()),
-        messages: vec![crate::content::RescuedMessage {
+    let forged = seal_copy(
+        &mut carol,
+        bob,
+        &w.a.current_card().unwrap(),
+        vec![crate::content::RescuedMessage {
             id: MessageId([7; 16]),
             sent_at: NOW,
             body: crate::content::RescuedBody::Text("forged".into()),
         }],
-    }
-    .to_body();
-    let sealed = seal_body(
-        &mut carol,
-        &send::Target::Rescue(bob),
-        &body,
-        MessageId([8; 16]),
+        8,
         &mut w.rng,
     );
-    let forged = sealed[0].0.encode();
     // To Bob, who knows Alice, and to Bob restored, who does not.
     for c in [&mut w.b, &mut b_new] {
         let queued = c.pending_outbox(NOW + 10).unwrap().len();
-        let out = c.receive(&forged, "t", NOW + 10, &mut w.rng).unwrap();
+        let out = forged.receive_by(c, NOW + 10, &mut w.rng).unwrap();
         assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
         assert!(request_of(c, alice).is_none());
         assert!(c.store.held_for(alice).unwrap().is_empty());
@@ -14683,6 +15180,69 @@ fn rescue_with_sender_not_in_card_is_dropped() {
 }
 
 #[test]
+fn rescue_split_roundtrip() {
+    let mut w = rescue_world();
+    let alice = w.a.fingerprint();
+    let (copy, _) = w.rescue_of(&["lost"]);
+    let mut b_new = w.recover_bob("b_new", NOW + 1);
+    let at = RESCUED_AT + 10;
+    let [first, card, messages] = &copy.packets[..] else {
+        panic!("three packets");
+    };
+    // The first packet opens the copy: its responder state is kept.
+    let got = b_new.receive(&first.encode(), "t", at, &mut w.rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+    assert_eq!(count_table(&b_new, "rescue_copies"), 1);
+    assert!(request_of(&b_new, alice).is_none());
+    // The messages before the card: they wait, nothing written.
+    let got = b_new
+        .receive(&messages.encode(), "t", at, &mut w.rng)
+        .unwrap();
+    assert_eq!(reason(got), requests::R_AWAITING_CARD);
+    assert!(!b_new.store.is_seen(messages.id).unwrap());
+    // The card, then the messages: the request, its message held.
+    let got = b_new.receive(&card.encode(), "t", at, &mut w.rng).unwrap();
+    assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+    assert!(request_of(&b_new, alice).is_none());
+    let got = b_new
+        .receive(&messages.encode(), "t", at, &mut w.rng)
+        .unwrap();
+    assert!(
+        matches!(got, ReceiveOutcome::ContactRequest { contact, .. } if contact == alice),
+        "{got:?}"
+    );
+    let request = request_of(&b_new, alice).unwrap();
+    assert!(request.via_rescue);
+    assert_eq!(request.held, 1);
+    // The copy is closed; seen again, each packet is a duplicate.
+    assert_eq!(count_table(&b_new, "rescue_copies"), 0);
+    for p in &copy.packets {
+        let got = b_new.receive(&p.encode(), "t", at + 5, &mut w.rng).unwrap();
+        assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
+    }
+    // A copy whose card does not match the hash its first packet announced
+    // is refused on the card, nothing written.
+    let mut other = w.a.current_card().unwrap();
+    other.display_name = "Mallory".into();
+    let card = w.a.current_card().unwrap();
+    let bob = w.b.fingerprint();
+    let forged = seal_copy_with(
+        &mut w.a,
+        bob,
+        &card,
+        Some(crate::content::card_hash(&other)),
+        vec![rescued_text(9)],
+        9,
+        &mut w.rng,
+    );
+    let mut b2 = w.recover_bob("b_two", NOW + 2);
+    let mut got = forged.outcomes(&mut b2, at, &mut w.rng);
+    assert_eq!(reason(got.pop().unwrap()), requests::R_AWAITING_CARD);
+    assert_eq!(reason(got.pop().unwrap()), requests::R_CARD_MISMATCH);
+    assert!(request_of(&b2, alice).is_none());
+}
+
+#[test]
 fn rescue_after_refusal_with_older_card_is_dropped() {
     let mut w = rescue_world();
     let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
@@ -14690,35 +15250,18 @@ fn rescue_after_refusal_with_older_card_is_dropped() {
     // Two copies Alice sealed at NOW, with the card she had then.
     let card = w.a.current_card().unwrap();
     let copy = |w: &mut RescueWorld, n: u8| {
-        let body = ExtContent::Rescue {
-            card: Box::new(card.clone()),
-            messages: vec![rescued_text(n)],
-        }
-        .to_body();
-        seal_body(
-            &mut w.a,
-            &send::Target::Rescue(bob),
-            &body,
-            MessageId([n + 100; 16]),
-            &mut w.rng,
-        )
-        .remove(0)
-        .0
+        seal_copy(&mut w.a, bob, &card, vec![rescued_text(n)], n, &mut w.rng)
     };
     let first = copy(&mut w, 1);
     let second = copy(&mut w, 2);
     assert!(matches!(
-        b_new
-            .receive(&first.encode(), "t", NOW + 10, &mut w.rng)
-            .unwrap(),
+        first.receive_by(&mut b_new, NOW + 10, &mut w.rng).unwrap(),
         ReceiveOutcome::ContactRequest { .. }
     ));
     b_new.refuse_request(&alice, NOW + 20, &mut w.rng).unwrap();
     assert!(request_of(&b_new, alice).is_none());
     // The second one, sealed before the refusal, arrives after it.
-    let out = b_new
-        .receive(&second.encode(), "t", NOW + 30, &mut w.rng)
-        .unwrap();
+    let out = second.receive_by(&mut b_new, NOW + 30, &mut w.rng).unwrap();
     assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
     assert!(request_of(&b_new, alice).is_none());
     assert_eq!(rescue_logged(&b_new).len(), 1);
@@ -14774,9 +15317,7 @@ fn rescue_beyond_caps_is_dropped() {
         .unwrap();
     }
     let at = RESCUED_AT + 10;
-    let out = b_new
-        .receive(&packet.encode(), "t", at, &mut w.rng)
-        .unwrap();
+    let out = packet.receive_by(&mut b_new, at, &mut w.rng).unwrap();
     assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
     assert!(request_of(&b_new, alice).is_none());
     assert!(b_new.store.held_for(alice).unwrap().is_empty());
@@ -14845,8 +15386,8 @@ fn rescued_reply_is_recorded_as_the_original_would_be() {
             .unwrap();
     w.a.record_deposit(packets[0].id, NODE, NOW).unwrap();
     assert_eq!(w.a.send_rescues(RESCUED_AT, &mut w.rng).unwrap(), 1);
-    let copy = queued_rescues(&w.a).pop().unwrap();
-    let (_, messages) = rescued_content(&open_rescue(&w.b, this_device(&w.a), &copy));
+    let copy = last_copy(&w.a);
+    let (_, messages) = rescued_content(&open_copy(&w.b, this_device(&w.a), &copy));
     assert!(matches!(
         &messages[..],
         [crate::content::RescuedMessage {
@@ -14856,9 +15397,9 @@ fn rescued_reply_is_recorded_as_the_original_would_be() {
     ));
     // What Bob stores from the copy, and what the original packet gives on
     // a second Bob that receives it normally.
-    let out =
-        w.b.receive(&copy.encode(), "t", RESCUED_AT + 10, &mut w.rng)
-            .unwrap();
+    let out = RescueCopy::new(copy)
+        .receive_by(&mut w.b, RESCUED_AT + 10, &mut w.rng)
+        .unwrap();
     assert!(
         matches!(&out, ReceiveOutcome::Rescued { messages: 1, text, .. } if text == "answer"),
         "{out:?}"
@@ -14896,8 +15437,8 @@ fn rescued_request(w: &mut RescueWorld, texts: &[&str]) -> Core {
     let alice = w.a.fingerprint();
     let (packet, _) = w.rescue_of(texts);
     let mut b_new = w.recover_bob("b_new", NOW + 1);
-    let out = b_new
-        .receive(&packet.encode(), "t", RESCUED_AT + 10, &mut w.rng)
+    let out = packet
+        .receive_by(&mut b_new, RESCUED_AT + 10, &mut w.rng)
         .unwrap();
     assert!(
         matches!(out, ReceiveOutcome::ContactRequest { contact, .. } if contact == alice),
@@ -14935,28 +15476,31 @@ fn restore_without_backup_full_scenario() {
     );
     assert_eq!(count_table(&b_new, "rescue_held"), 0);
     assert!(request_of(&b_new, alice).is_none());
-    // On the wire, in order: the invitation (my new card, in new sessions),
-    // REQUEST_ACCEPTED, then my rescue certificate. Alice has one device.
-    assert_eq!(accepted.packets.len(), 2);
+    // On the wire, in order: the invitation (its first packet, then my new
+    // card, in new sessions), REQUEST_ACCEPTED, then my rescue
+    // certificate. Alice has one device.
+    assert_eq!(accepted.packets.len(), 3);
     let queued = b_new.pending_outbox(at).unwrap();
-    assert_eq!(queued.len(), 3);
-    assert_eq!(queued[0], accepted.packets[0].encode());
-    assert_eq!(queued[1], accepted.packets[1].encode());
+    assert_eq!(queued.len(), 4);
+    for (q, p) in queued.iter().zip(&accepted.packets) {
+        assert_eq!(*q, p.encode());
+    }
     let outcomes: Vec<ReceiveOutcome> = queued
         .iter()
         .map(|bytes| w.a.receive(bytes, "t", at + 10, &mut w.rng).unwrap())
         .collect();
-    // The invitation of a device Bob's card does not list is his card
-    // update, held to be replayed; REQUEST_ACCEPTED and the certificate are
-    // answers from a contact.
+    // The invitation of a device Bob's card does not list waits for its
+    // card, which is his card update: held to be replayed. REQUEST_ACCEPTED
+    // and the certificate are answers from a contact.
     assert!(
         matches!(
             outcomes.as_slice(),
             [
+                ReceiveOutcome::Quarantined { reason: waiting },
                 ReceiveOutcome::Quarantined { reason },
                 ReceiveOutcome::Ignored,
                 ReceiveOutcome::Ignored
-            ] if reason == receive::R_PENDING_REQUEST
+            ] if waiting == requests::R_AWAITING_CARD && reason == receive::R_PENDING_REQUEST
         ),
         "{outcomes:?}"
     );
@@ -15228,9 +15772,11 @@ fn rescue_then_resend_shows_message_once() {
     let new_device = this_device(&b_new);
     let at = RESCUED_AT + 20;
     b_new.accept_request(&alice, None, at, &mut w.rng).unwrap();
-    // Only the invitation reaches Alice: Bob's card, not REQUEST_ACCEPTED.
-    let invite = b_new.pending_outbox(at).unwrap().remove(0);
-    w.a.receive(&invite, "t", at + 10, &mut w.rng).unwrap();
+    // Only the invitation reaches Alice (its first packet and Bob's card),
+    // not REQUEST_ACCEPTED.
+    for invite in b_new.pending_outbox(at).unwrap().into_iter().take(2) {
+        w.a.receive(&invite, "t", at + 10, &mut w.rng).unwrap();
+    }
     assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Rescued);
     // Alice resends her message to the new device, which got its copy.
     let id = message_id_of(&w.a, &bob, "lost");
@@ -16069,12 +16615,16 @@ fn restore_invites_are_staggered() {
     };
     assert_eq!(r.send_restore_invites(at, &mut w.rng).unwrap(), 1);
     // To the first contact: an invitation (a first message in a new
-    // session), then my rescue certificate behind it.
+    // session, then my card in it), then my rescue certificate behind it.
     let first = contents(&mut r, at);
-    assert_eq!(first.len(), 2);
+    assert_eq!(first.len(), 3);
     assert!(matches!(
         parse_wire(&first[0].payload).unwrap(),
         Wire::Initial { .. }
+    ));
+    assert!(matches!(
+        parse_wire(&first[1].payload).unwrap(),
+        Wire::Normal { .. }
     ));
     // The rows left are spaced again from that call.
     let next = |r: &Core| restore_rows(r).first().map(|(_, d)| *d).unwrap();
@@ -16082,11 +16632,11 @@ fn restore_invites_are_staggered() {
     assert_gaps(at, &[second]);
     assert_eq!(r.send_restore_invites(second - 1, &mut w.rng).unwrap(), 0);
     assert_eq!(r.send_restore_invites(second, &mut w.rng).unwrap(), 1);
-    assert_eq!(contents(&mut r, second).len(), 4);
+    assert_eq!(contents(&mut r, second).len(), 6);
     let third = next(&r);
     assert_gaps(second, &[third]);
     assert_eq!(r.send_restore_invites(third, &mut w.rng).unwrap(), 1);
-    assert_eq!(contents(&mut r, third).len(), 6);
+    assert_eq!(contents(&mut r, third).len(), 9);
     assert_eq!(restore_rows(&r), Vec::new());
     assert_eq!(
         r.send_restore_invites(third + 10_000, &mut w.rng).unwrap(),
@@ -16309,8 +16859,7 @@ fn restore_reconciles_what_came_before_it() {
         .unwrap();
     let invite = w.bob.invite(&alice, at, &mut w.rng).unwrap();
     assert!(matches!(
-        r.receive(&invite[0].encode(), "t", at + 1, &mut w.rng)
-            .unwrap(),
+        deliver_seq(&mut r, &invite[..2], at + 1, &mut w.rng),
         ReceiveOutcome::ContactRequest { .. }
     ));
     assert_eq!(r.requests().unwrap().len(), 3);
@@ -16726,7 +17275,7 @@ fn adding_a_rescued_sender_directly_sends_my_card() {
     assert!(requests::lists(&card, &b_new_device));
     assert!(!requests::lists(&card, &b_old));
     // The user's own invitation is not refused as too soon.
-    assert_eq!(b_new.invite(&alice, at + 30, &mut w.rng).unwrap().len(), 1);
+    assert_eq!(b_new.invite(&alice, at + 30, &mut w.rng).unwrap().len(), 2);
 }
 
 /// Minor 1: the outcomes that may move the root, which the receive path
@@ -17370,7 +17919,7 @@ mod held_first {
         let j0 = NOW + 30 * DAY;
         let invite = invite_one(&mut a, bob, j0, &mut rng);
         let text = a.send_text(&bob, "tard", j0, &mut rng).unwrap();
-        request_outcome(b.receive(&invite.encode(), "t", j0, &mut rng).unwrap());
+        request_outcome(invite.deliver(&mut b, j0, &mut rng));
         assert_eq!(
             reason(b.receive(&text[0].encode(), "t", j0, &mut rng).unwrap()),
             R_PENDING_REQUEST
@@ -17410,7 +17959,7 @@ mod held_first {
         };
         let invite = invite_one(&mut a, bob, NOW, &mut rng);
         let text = a.send_text(&bob, "un", NOW, &mut rng).unwrap();
-        request_outcome(b.receive(&invite.encode(), "t", NOW, &mut rng).unwrap());
+        request_outcome(invite.deliver(&mut b, NOW, &mut rng));
         b.receive(&text[0].encode(), "t", NOW, &mut rng).unwrap();
         let rows = held_states(&b);
         assert_eq!(rows.len(), 2);
@@ -17498,7 +18047,7 @@ mod held_first {
             s.add_contact(&b.contact_card("Bob").unwrap(), None, at, &mut rng)
                 .unwrap();
             let p = invite_one(&mut s, bob, at, &mut rng);
-            request_outcome(b.receive(&p.encode(), "t", at, &mut rng).unwrap());
+            request_outcome(p.deliver(&mut b, at, &mut rng));
             let ring = load_ring(&b.store).unwrap();
             assert!(ring.retired().len() <= MAX_RETIRED);
             assert!(
@@ -17704,21 +18253,8 @@ mod held_first {
         card: ContactCard,
         n: u8,
         rng: &mut StdRng,
-    ) -> Packet {
-        let body = ExtContent::Rescue {
-            card: Box::new(card),
-            messages: vec![rescued_text(n)],
-        }
-        .to_body();
-        seal_body(
-            from,
-            &send::Target::Rescue(to),
-            &body,
-            MessageId([n + 100; 16]),
-            rng,
-        )
-        .remove(0)
-        .0
+    ) -> RescueCopy {
+        seal_copy(from, to, &card, vec![rescued_text(n)], n, rng)
     }
 
     /// Review fix: a revoked device that filled a request with the old card
@@ -17782,7 +18318,7 @@ mod held_first {
         // three texts, fill the request.
         let old = w.old.clone();
         let invite = sealed_invite(&mut w.t, bob, old, 7, &mut w.rng);
-        request_outcome(w.b.receive(&invite.encode(), "t", NOW, &mut w.rng).unwrap());
+        request_outcome(invite.deliver(&mut w.b, NOW, &mut w.rng));
         for text in ["t1", "t2", "t3"] {
             let p = to_bob(w.t.send_text(&bob, text, NOW, &mut w.rng).unwrap());
             assert_eq!(
@@ -17795,11 +18331,8 @@ mod held_first {
             4
         );
         // Alice's invite with the newer card, then her text.
-        let genuine = to_bob(w.a.invite(&bob, NOW + 10, &mut w.rng).unwrap());
-        request_outcome(
-            w.b.receive(&genuine.encode(), "t", NOW + 10, &mut w.rng)
-                .unwrap(),
-        );
+        let genuine = invite_in(&w.a.invite(&bob, NOW + 10, &mut w.rng).unwrap(), intro);
+        request_outcome(genuine.deliver(&mut w.b, NOW + 10, &mut w.rng));
         let text = to_bob(w.a.send_text(&bob, "a1", NOW + 10, &mut w.rng).unwrap());
         assert_eq!(
             reason(
@@ -17828,9 +18361,7 @@ mod held_first {
         let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
         let card = w.a.current_card().unwrap();
         let genuine = rescue_copy(&mut w.a, bob, card, 1, &mut w.rng);
-        let got =
-            w.b.receive(&genuine.encode(), "t", NOW + 10, &mut w.rng)
-                .unwrap();
+        let got = genuine.receive_by(&mut w.b, NOW + 10, &mut w.rng).unwrap();
         assert!(
             matches!(got, ReceiveOutcome::ContactRequest { .. }),
             "{got:?}"
@@ -17840,10 +18371,11 @@ mod held_first {
         assert_eq!(held.len(), 1);
         let old = w.old.clone();
         let forged = rescue_copy(&mut w.t, bob, old, 2, &mut w.rng);
-        let got =
-            w.b.receive(&forged.encode(), "t", NOW + 20, &mut w.rng)
-                .unwrap();
-        assert_eq!(reason(got), R_REQUEST_FORGED);
+        // Refused on its card, before anything is written; its messages
+        // then wait for a card that never came.
+        let mut got = forged.outcomes(&mut w.b, NOW + 20, &mut w.rng);
+        assert_eq!(reason(got.pop().unwrap()), requests::R_AWAITING_CARD);
+        assert_eq!(reason(got.pop().unwrap()), R_REQUEST_FORGED);
         assert_eq!(
             requests::get_request(&w.b.store, alice).unwrap().unwrap(),
             row
@@ -17866,25 +18398,15 @@ mod held_first {
         let mut w = revoked_tablet();
         let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
         let intro = intro_mailbox(&w.b.device.public(), day_of(NOW + 10));
-        let invite =
-            w.a.invite(&bob, NOW + 10, &mut w.rng)
-                .unwrap()
-                .into_iter()
-                .find(|p| p.mailbox == intro)
-                .unwrap();
-        request_outcome(
-            w.b.receive(&invite.encode(), "t", NOW + 10, &mut w.rng)
-                .unwrap(),
-        );
+        let invite = invite_in(&w.a.invite(&bob, NOW + 10, &mut w.rng).unwrap(), intro);
+        request_outcome(invite.deliver(&mut w.b, NOW + 10, &mut w.rng));
         let row = requests::get_request(&w.b.store, alice).unwrap().unwrap();
         let held = requests::list_pending_by_fp(&w.b.store, alice).unwrap();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].packet_id, invite.id);
         let old = w.old.clone();
         let forged = sealed_invite(&mut w.t, bob, old, 7, &mut w.rng);
-        let got =
-            w.b.receive(&forged.encode(), "t", NOW + 3_600, &mut w.rng)
-                .unwrap();
+        let got = forged.deliver(&mut w.b, NOW + 3_600, &mut w.rng);
         assert_eq!(reason(got), R_REQUEST_FORGED);
         let after = requests::get_request(&w.b.store, alice).unwrap().unwrap();
         assert_eq!(after, row);
@@ -18081,7 +18603,7 @@ mod hybrid_seal {
         assert!(a.store.all_sessions().unwrap().is_empty());
         // At 37 days it still goes.
         let edge = NOW + MAX_BUNDLE_AGE_SECS;
-        assert_eq!(a.invite(&bob, edge, &mut rng).unwrap().len(), 1);
+        assert_eq!(a.invite(&bob, edge, &mut rng).unwrap().len(), 2);
     }
 
     #[test]
@@ -18126,7 +18648,7 @@ mod hybrid_seal {
         let bob = b.fingerprint();
         let sent = NOW + 10 * DAY;
         let invite = invite_one(&mut a, bob, sent, &mut rng);
-        request_outcome(b.receive(&invite.encode(), "t", sent, &mut rng).unwrap());
+        request_outcome(invite.deliver(&mut b, sent, &mut rng));
         // Its held state cannot be read back: the replay opens no session,
         // and the acceptance would need an Initial to Alice's stale bundle.
         b.store

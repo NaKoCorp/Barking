@@ -86,7 +86,9 @@ pub use receive::{
 };
 pub use remove::LeaveState;
 pub use removed::Removed;
-pub use requests::{Accepted, ContactRequest, InviteOutcome, InviteState};
+pub use requests::{
+    Accepted, ContactRequest, InviteOutcome, InviteState, R_AWAITING_CARD, R_CARD_MISMATCH,
+};
 pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
 pub use route::{RouteEntry, RouteStep};
 

@@ -58,6 +58,15 @@ pub const KIND_MEDIA: u16 = 20;
 pub const KIND_SYNC_MEDIA: u16 = 21;
 /// Kind number of [`ExtContent::SyncMediaSettings`].
 pub const KIND_SYNC_MEDIA_SETTINGS: u16 = 22;
+/// Kind number of [`ExtContent::ContactRequestCard`].
+pub const KIND_CONTACT_REQUEST_CARD: u16 = 24;
+
+/// The fingerprint of a card that a first packet announces and the
+/// `ContactRequestCard` that follows must match: BLAKE3 of
+/// `card.encode()` (spec, "Tailles").
+pub fn card_hash(card: &ContactCard) -> [u8; 32] {
+    *blake3::hash(&card.encode()).as_bytes()
+}
 
 /// Most messages a [`ExtContent::Rescue`] carries.
 pub const MAX_RESCUED: usize = 4;
@@ -215,9 +224,10 @@ pub enum ExtContent {
     /// Ephemeral messages shown on another of my devices (kind 8): 1 to
     /// [`MAX_SYNC_SEEN`] entries.
     SyncSeen { seen: Vec<SeenEntry> },
-    /// A contact request: my card, sent to someone who has not accepted me
-    /// yet (kind 9).
-    ContactRequest { card: Box<ContactCard> },
+    /// A contact request, sent to someone who has not accepted me yet
+    /// (kind 9): the hash (`card_hash`) of my card, which follows in the
+    /// next packet of the same session (`ContactRequestCard`).
+    ContactRequest { card_hash: [u8; 32] },
     /// The request I received was accepted (kind 10): 0 to [`MAX_REPLAYED`]
     /// identifiers of the messages sent while it was pending, replayed.
     RequestAccepted { replayed: Vec<MessageId> },
@@ -229,10 +239,13 @@ pub enum ExtContent {
     SyncRefused { fp: Fingerprint, at: u64 },
     /// My rescue certificate, handed to a contact (kind 16).
     RescueKey { cert: RescueCert },
-    /// A rescue packet: my card and 0 to [`MAX_RESCUED`] messages the
-    /// recipient may not have received (kind 17).
+    /// A rescue packet (kind 17): the hash (`card_hash`) of my card, which
+    /// follows in the session as a `ContactRequestCard`, and 0 to
+    /// [`MAX_RESCUED`] messages the recipient may not have received. The
+    /// first packet of a rescue copy carries none; the last, after the card,
+    /// carries them.
     Rescue {
-        card: Box<ContactCard>,
+        card_hash: [u8; 32],
         messages: Vec<RescuedMessage>,
     },
     /// A rescue I sent to `to` at `at`, with `unanswered` rescues sent since
@@ -262,6 +275,9 @@ pub enum ExtContent {
     },
     /// My media settings as of `at`, copied to my other devices (kind 22).
     SyncMediaSettings { settings: MediaSettings, at: u64 },
+    /// The card announced by the first packet of an invitation or of a
+    /// rescue copy (kind 24), in the next packet of the same session.
+    ContactRequestCard { card: Box<ContactCard> },
 }
 
 /// Body of a [`RescuedMessage`]: only plain text or a reply, never
@@ -340,9 +356,12 @@ impl fmt::Debug for ExtContent {
                 write!(f, "SyncMessage(<{} bytes>)", text.len())
             }
             ExtContent::SyncSeen { seen } => write!(f, "SyncSeen(<{} entries>)", seen.len()),
-            ExtContent::ContactRequest { card } => {
-                write!(f, "ContactRequest(<{} devices>)", card.devices.certs.len())
-            }
+            ExtContent::ContactRequest { .. } => write!(f, "ContactRequest"),
+            ExtContent::ContactRequestCard { card } => write!(
+                f,
+                "ContactRequestCard(<{} devices>)",
+                card.devices.certs.len()
+            ),
             ExtContent::RequestAccepted { replayed } => {
                 write!(f, "RequestAccepted(<{} ids>)", replayed.len())
             }
@@ -495,9 +514,16 @@ impl ExtContent {
                         .collect::<Vec<_>>(),
                 ),
             ),
-            ExtContent::ContactRequest { card } => {
-                (KIND_CONTACT_REQUEST, UnknownPolicy::Ignore, encode(&card))
-            }
+            ExtContent::ContactRequest { card_hash } => (
+                KIND_CONTACT_REQUEST,
+                UnknownPolicy::Ignore,
+                encode(card_hash),
+            ),
+            ExtContent::ContactRequestCard { card } => (
+                KIND_CONTACT_REQUEST_CARD,
+                UnknownPolicy::Ignore,
+                encode(&card),
+            ),
             ExtContent::RequestAccepted { replayed } => (
                 KIND_REQUEST_ACCEPTED,
                 UnknownPolicy::Ignore,
@@ -512,11 +538,14 @@ impl ExtContent {
             ExtContent::RescueKey { cert } => {
                 (KIND_RESCUE_KEY, UnknownPolicy::Ignore, encode(cert))
             }
-            ExtContent::Rescue { card, messages } => (
+            ExtContent::Rescue {
+                card_hash,
+                messages,
+            } => (
                 KIND_RESCUE,
                 UnknownPolicy::Ignore,
                 encode(&(
-                    card,
+                    card_hash,
                     messages
                         .iter()
                         .map(|m| (m.id.0, m.sent_at, &m.body))
@@ -649,7 +678,10 @@ impl ExtContent {
                         .collect(),
                 }
             }
-            KIND_CONTACT_REQUEST => ExtContent::ContactRequest { card: parse(data)? },
+            KIND_CONTACT_REQUEST => ExtContent::ContactRequest {
+                card_hash: parse(data)?,
+            },
+            KIND_CONTACT_REQUEST_CARD => ExtContent::ContactRequestCard { card: parse(data)? },
             KIND_REQUEST_ACCEPTED => {
                 let replayed: Vec<[u8; 16]> = parse(data)?;
                 ExtContent::RequestAccepted {
@@ -666,9 +698,9 @@ impl ExtContent {
             }
             KIND_RESCUE_KEY => ExtContent::RescueKey { cert: parse(data)? },
             KIND_RESCUE => {
-                let (card, messages): (_, Vec<([u8; 16], u64, RescuedBody)>) = parse(data)?;
+                let (card_hash, messages): (_, Vec<([u8; 16], u64, RescuedBody)>) = parse(data)?;
                 ExtContent::Rescue {
-                    card,
+                    card_hash,
                     messages: messages
                         .into_iter()
                         .map(|(id, sent_at, body)| RescuedMessage {
@@ -813,6 +845,7 @@ impl ExtContent {
                 }
             }
             ExtContent::ContactRequest { .. }
+            | ExtContent::ContactRequestCard { .. }
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::RescueKey { .. }
@@ -957,7 +990,7 @@ mod tests {
                 ttl_secs,
             },
         ] {
-            assert!(crate::envelope::fits_in_packet(&content.to_body()));
+            assert!(crate::envelope::fits_initial(&content.to_body()));
         }
     }
 
@@ -1013,13 +1046,19 @@ mod tests {
         ContactCard::sign(&root, "Alice", list, vec![bundle], Vec::new()).unwrap()
     }
 
-    fn request_contents() -> [(ExtContent, u16); 4] {
+    fn request_contents() -> [(ExtContent, u16); 5] {
         [
             (
                 ExtContent::ContactRequest {
-                    card: Box::new(card()),
+                    card_hash: card_hash(&card()),
                 },
                 KIND_CONTACT_REQUEST,
+            ),
+            (
+                ExtContent::ContactRequestCard {
+                    card: Box::new(card()),
+                },
+                KIND_CONTACT_REQUEST_CARD,
             ),
             (
                 ExtContent::RequestAccepted { replayed: ids(2) },
@@ -1056,6 +1095,44 @@ mod tests {
             assert_eq!((k, unknown), (kind, UnknownPolicy::Ignore));
             assert_eq!(ExtContent::decode(k, &data).unwrap(), Some(content));
         }
+    }
+
+    /// Frozen bytes of the first packet of an invitation and of a rescue
+    /// copy: the card's hash, then (rescue) the messages.
+    #[test]
+    fn card_hash_contents_golden_bytes() {
+        assert_eq!(KIND_CONTACT_REQUEST_CARD, 24);
+        let Body::Ext { kind, data, .. } = ExtContent::ContactRequest {
+            card_hash: [0xAB; 32],
+        }
+        .to_body() else {
+            panic!("Ext expected");
+        };
+        assert_eq!(kind, KIND_CONTACT_REQUEST);
+        assert_eq!(data, [0xAB; 32]);
+        let Body::Ext { kind, data, .. } = ExtContent::Rescue {
+            card_hash: [0xCD; 32],
+            messages: vec![RescuedMessage {
+                id: MessageId([1; 16]),
+                sent_at: 300,
+                body: RescuedBody::Text("hi".into()),
+            }],
+        }
+        .to_body() else {
+            panic!("Ext expected");
+        };
+        assert_eq!(kind, KIND_RESCUE);
+        let mut want = vec![0xCD; 32];
+        want.push(1);
+        want.extend([1; 16]);
+        want.extend([0xAC, 0x02, 0, 2, b'h', b'i']);
+        assert_eq!(data, want);
+        // The card's hash is BLAKE3 of its encoding.
+        let c = card();
+        assert_eq!(card_hash(&c), *blake3::hash(&c.encode()).as_bytes());
+        // A hash of any other length does not decode.
+        assert!(ExtContent::decode(KIND_CONTACT_REQUEST, &[0xAB; 31]).is_err());
+        assert!(ExtContent::decode(KIND_CONTACT_REQUEST, &[0xAB; 33]).is_err());
     }
 
     #[test]
@@ -1099,8 +1176,15 @@ mod tests {
 
     #[test]
     fn request_kinds_debug_shows_sizes_only() {
-        let [(request, _), (accepted, _), (invite, _), (refused, _)] = request_contents();
-        assert_eq!(format!("{request:?}"), "ContactRequest(<1 devices>)");
+        let [
+            (request, _),
+            (card, _),
+            (accepted, _),
+            (invite, _),
+            (refused, _),
+        ] = request_contents();
+        assert_eq!(format!("{request:?}"), "ContactRequest");
+        assert_eq!(format!("{card:?}"), "ContactRequestCard(<1 devices>)");
         assert_eq!(format!("{accepted:?}"), "RequestAccepted(<2 ids>)");
         assert_eq!(format!("{invite:?}"), "SyncInvite");
         assert_eq!(format!("{refused:?}"), "SyncRefused");
@@ -1366,7 +1450,7 @@ mod tests {
 
     fn rescue_body(n: usize, text: String) -> (u16, Vec<u8>) {
         let c = ExtContent::Rescue {
-            card: Box::new(card()),
+            card_hash: [7; 32],
             messages: rescued(n, text),
         };
         let Body::Ext { kind, data, .. } = c.to_body() else {
@@ -1378,7 +1462,7 @@ mod tests {
     #[test]
     fn rescue_payload_round_trips() {
         let c = ExtContent::Rescue {
-            card: Box::new(card()),
+            card_hash: [7; 32],
             messages: rescued(MAX_RESCUED, "hello".into()),
         };
         let Body::Ext {
@@ -1433,7 +1517,7 @@ mod tests {
             ),
             (
                 ExtContent::Rescue {
-                    card: Box::new(card()),
+                    card_hash: [7; 32],
                     messages: Vec::new(),
                 },
                 KIND_RESCUE,

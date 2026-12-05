@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use barking_core::Core;
 use barking_core::core::{
-    R_AMBIGUOUS_SENDER, R_BAD_CONTENT, R_BLOCKED, R_HANDSHAKE, R_ID_MISMATCH, R_ID_REUSED,
-    R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNKNOWN_SENDER,
-    R_UNREADABLE,
+    R_AMBIGUOUS_SENDER, R_AWAITING_CARD, R_BAD_CONTENT, R_BLOCKED, R_CARD_MISMATCH, R_HANDSHAKE,
+    R_ID_MISMATCH, R_ID_REUSED, R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE,
+    R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE,
 };
 use barking_core::fragment::{REASON_BAD_HASH, REASON_CONTRADICTORY};
 use barking_core::identity::root::Fingerprint;
@@ -240,7 +240,11 @@ fn reason_token(r: &str) -> String {
         R_ID_REUSED => "reason_id_reused",
         R_BLOCKED => "reason_blocked",
         R_REQUEST_FORGED => "reason_request_forged",
-        R_PENDING_REQUEST => "reason_pending_request",
+        // An invite waiting for its card is a pending request; a card
+        // that does not match its first packet, a forged one (no new
+        // wording before the interface task).
+        R_PENDING_REQUEST | R_AWAITING_CARD => "reason_pending_request",
+        R_CARD_MISMATCH => "reason_request_forged",
         REASON_BAD_HASH => "reason_bad_hash",
         REASON_CONTRADICTORY => "reason_contradictory",
         _ => "reason_unknown",
@@ -753,6 +757,8 @@ mod tests {
             R_BLOCKED,
             R_REQUEST_FORGED,
             R_PENDING_REQUEST,
+            R_AWAITING_CARD,
+            R_CARD_MISMATCH,
             REASON_BAD_HASH,
             REASON_CONTRADICTORY,
         ] {

@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
+use barking_core::core::R_UNDECRYPTABLE;
 use barking_core::identity::{Fingerprint, safety_number};
 use barking_core::packet::Packet;
 use barking_core::store::{Direction, MessageStatus};
@@ -1163,6 +1164,10 @@ fn show_outcome(
 fn receive(home: &Path, files: &[PathBuf], out: Option<&Path>) -> CliResult<()> {
     let mut core = open_core(home)?;
     let mut failed = false;
+    // A packet that does not open may be the card of an invite whose first
+    // packet comes later among the files (their names do not keep the
+    // order): taken again once, after the others, as the next poll would.
+    let mut again = Vec::new();
     for file in files {
         let label = file.display();
         let bytes = match fs::read(file) {
@@ -1174,7 +1179,15 @@ fn receive(home: &Path, files: &[PathBuf], out: Option<&Path>) -> CliResult<()> 
             }
         };
         let outcome = core.receive(&bytes, "file", now(), &mut rand::rng())?;
+        if matches!(&outcome, ReceiveOutcome::Quarantined { reason } if reason == R_UNDECRYPTABLE) {
+            again.push((label.to_string(), bytes));
+            continue;
+        }
         show_outcome(&core, &label.to_string(), outcome, AckSink::from(out))?;
+    }
+    for (label, bytes) in again {
+        let outcome = core.receive(&bytes, "file", now(), &mut rand::rng())?;
+        show_outcome(&core, &label, outcome, AckSink::from(out))?;
     }
     if failed {
         return fail("Some files could not be read");

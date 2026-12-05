@@ -48,7 +48,6 @@ use super::{Core, contacts, load_card, log, requests, rescue, sync};
 use crate::contact::ContactCard;
 use crate::content::{BackupSync, ExtContent};
 use crate::crypto::{aead, kdf::hkdf_sha256, labels};
-use crate::envelope;
 use crate::identity::{DeviceId, DeviceKeys, Fingerprint, RescueCert, RootIdentity};
 use crate::store::{BlockState, ContactClock, MessageId, Queries, map_err, to_i64};
 use crate::transparency::{RequestResolution, SyncKind, TransparencyEvent};
@@ -1487,11 +1486,8 @@ impl Core {
         if due.is_empty() {
             return Ok(0);
         }
-        let body = ExtContent::ContactRequest {
-            card: Box::new(self.current_card()?),
-        }
-        .to_body();
-        let invite = envelope::fits_in_packet(&body).then_some(body);
+        let card = self.current_card()?;
+        let invite = requests::invitation_fits(&card).then_some(card);
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
             let mut sent = 0u32;
@@ -1504,7 +1500,7 @@ impl Core {
                     continue;
                 }
                 let packets = match &invite {
-                    Some(body) => requests::send_acceptance_invite(tx, device, fp, body, now, rng)?,
+                    Some(card) => requests::send_acceptance_invite(tx, device, fp, card, now, rng)?,
                     None => Vec::new(),
                 };
                 rescue::send_rescue_key(tx, device, fp, now, rng)?;

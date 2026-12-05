@@ -130,7 +130,7 @@ pub(super) fn plan(
     let mut bundles = vec![my_bundle];
     bundles.extend(linked.iter().cloned());
     let card = rebuild_card(q, root, &devices, bundles)?;
-    if !envelope::fits_in_packet(&Body::CardUpdate(Box::new(card.clone()))) {
+    if !envelope::fits_normal(&Body::CardUpdate(Box::new(card.clone()))) {
         return Err(CoreError::TooLarge);
     }
     Ok(Plan {

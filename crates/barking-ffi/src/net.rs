@@ -1065,11 +1065,12 @@ mod tests {
     const T: u64 = 1_800_000_000;
 
     /// Alice ("Alice") knows Bob and invites him at `at`. Returns Alice's
-    /// core, Bob's, Alice's fingerprint and the invite.
+    /// core, Bob's, Alice's fingerprint and the invite's packets (its first
+    /// packet, then the card).
     fn alice_invites_bob(
         dir: &tempfile::TempDir,
         at: u64,
-    ) -> (Core, Core, Fingerprint, barking_core::packet::Packet) {
+    ) -> (Core, Core, Fingerprint, Vec<barking_core::packet::Packet>) {
         let mut rng = rand::rng();
         let (pa, pb) = (dir.path().join("a.db"), dir.path().join("b.db"));
         let (mut a, _) = Core::create(&pa, &[1; 32], "a-phone", at, &mut rng).unwrap();
@@ -1077,10 +1078,21 @@ mod tests {
         a.contact_card("Alice").unwrap();
         a.add_contact(&b.contact_card("Bob").unwrap(), None, at, &mut rng)
             .unwrap();
-        let mut out = a.invite(&b.fingerprint(), at, &mut rng).unwrap();
-        assert_eq!(out.len(), 1);
+        let out = a.invite(&b.fingerprint(), at, &mut rng).unwrap();
+        assert_eq!(out.len(), 2);
         let fa = a.fingerprint();
-        (a, b, fa, out.remove(0))
+        (a, b, fa, out)
+    }
+
+    /// Delivers `packets` to `to` at `at`: the outcome of the last (an
+    /// invite's request shows once its card arrives).
+    fn deliver(to: &mut Core, packets: &[barking_core::packet::Packet], at: u64) -> ReceiveOutcome {
+        let mut rng = rand::rng();
+        packets
+            .iter()
+            .map(|p| to.receive(&p.encode(), "t", at, &mut rng).unwrap())
+            .last()
+            .unwrap()
     }
 
     /// Alice and Bob know each other, Bob acked one of her texts (with his
@@ -1135,7 +1147,7 @@ mod tests {
     /// Bob receives Alice's invite at `T`: the outcome and Bob's core.
     fn bob_receives_invite(dir: &tempfile::TempDir) -> (Core, Fingerprint, ReceiveOutcome) {
         let (_a, mut b, fa, p) = alice_invites_bob(dir, T);
-        let got = b.receive(&p.encode(), "t", T, &mut rand::rng()).unwrap();
+        let got = deliver(&mut b, &p, T);
         (b, fa, got)
     }
 
@@ -1179,16 +1191,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut a, mut b, fa, first) = alice_invites_bob(&dir, T);
         let mut rng = rand::rng();
-        let got = b
-            .receive(&first.encode(), "t", T + 86_000, &mut rng)
-            .unwrap();
+        let got = deliver(&mut b, &first, T + 86_000);
         let s = summary(&mut b, clean_report(vec![got]), Vec::new());
         assert_eq!(s.new_requests.len(), 1);
         let again = T + 86_401;
         let second = a.invite(&b.fingerprint(), again, &mut rng).unwrap();
-        let got = b
-            .receive(&second[0].encode(), "t", again + 99, &mut rng)
-            .unwrap();
+        let got = deliver(&mut b, &second, again + 99);
         assert!(matches!(
             got,
             ReceiveOutcome::ContactRequest {
