@@ -406,10 +406,13 @@ name = "barking-packet"
 version = "0.11.0"
 dependencies = [
  "blake3",
+ "curve25519-dalek",
+ "ed25519-dalek",
  "proptest",
  "rand",
  "rand_core",
  "serde",
+ "sha2",
  "thiserror",
 ]
 

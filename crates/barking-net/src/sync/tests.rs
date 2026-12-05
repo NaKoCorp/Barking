@@ -1066,6 +1066,10 @@ async fn never_completing_node_fails_after_three_syncs() {
     let node = load(&mut core)
         .view
         .responsibles_by_score(&sessions[0], NOW)[0];
+    // Whether a queued packet's mailbox falls on this node is chance: a
+    // refused deposit scores nothing, so only the fetches count.
+    net.refuse_deposit.insert(node, ErrorReason::Malformed);
+    net.refuse_acks = true;
     let mut scores = vec![load(&mut core).view.get(&node).unwrap().score.value()];
     for _ in 0..3 {
         sync(&mut core, &net, opts()).await;

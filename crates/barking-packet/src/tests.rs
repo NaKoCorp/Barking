@@ -1,4 +1,6 @@
 use super::*;
+use curve25519_dalek::edwards::CompressedEdwardsY;
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use proptest::prelude::*;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -171,26 +173,184 @@ fn default_expiry_is_seven_days() {
     assert_eq!(u64::from(default_expiry(1_000)), 1_000 + DEFAULT_TTL_SECS);
 }
 
+fn device(seed: u8) -> SigningKey {
+    SigningKey::from_bytes(&[seed; 32])
+}
+
+fn public(dev: &SigningKey) -> [u8; 32] {
+    dev.verifying_key().to_bytes()
+}
+
 #[test]
 fn intro_mailbox_depends_on_sig() {
     assert_ne!(
-        intro_mailbox(&[3; 32], &[4; 32], 20000),
-        intro_mailbox(&[5; 32], &[4; 32], 20000)
+        intro_mailbox(&public(&device(3)), 20000),
+        intro_mailbox(&public(&device(5)), 20000)
     );
 }
 
-/// Intro mailbox ids are on the wire: pin the derivation.
+/// The correctness invariant of the blinding: the day's public key the
+/// sender derives from `A` alone (`h_d · A`) is the one of the owner's
+/// blinded secret scalar (`a_d · B`, `a_d = h_d · a mod l`).
+#[test]
+fn blinded_public_matches_blinded_secret() {
+    use curve25519_dalek::constants::ED25519_BASEPOINT_POINT as B;
+    use ed25519_dalek::hazmat::ExpandedSecretKey;
+    for seed in [1u8, 3, 0x21, 0xFE] {
+        let dev = device(seed);
+        let a = public(&dev);
+        for day in [0u32, 1, 20000, u32::MAX] {
+            let h = blind_factor(&a, day);
+            let esk = ExpandedSecretKey::from(dev.as_bytes());
+            let a_d = h * esk.scalar;
+            assert_eq!(
+                (a_d * B).compress().to_bytes(),
+                blind_public(&a, day).unwrap(),
+                "seed {seed} day {day}"
+            );
+        }
+    }
+}
+
+#[test]
+fn blinded_signature_verifies() {
+    let dev = device(0x21);
+    let a = public(&dev);
+    let msg = b"owner message";
+    let (blinded, sig) = sign_blinded(&dev, 20000, msg);
+    assert_eq!(Some(blinded), blind_public(&a, 20000));
+    let sig = Signature::from_bytes(&sig);
+    VerifyingKey::from_bytes(&blinded)
+        .unwrap()
+        .verify_strict(msg, &sig)
+        .unwrap();
+    // Under the long-term key, another message or another day's key: no.
+    assert!(
+        VerifyingKey::from_bytes(&a)
+            .unwrap()
+            .verify_strict(msg, &sig)
+            .is_err()
+    );
+    assert!(
+        VerifyingKey::from_bytes(&blinded)
+            .unwrap()
+            .verify_strict(b"other message", &sig)
+            .is_err()
+    );
+    let other_day = blind_public(&a, 20001).unwrap();
+    assert!(
+        VerifyingKey::from_bytes(&other_day)
+            .unwrap()
+            .verify_strict(msg, &sig)
+            .is_err()
+    );
+}
+
+#[test]
+fn blinded_keys_differ_each_day() {
+    let dev = device(0x21);
+    let a = public(&dev);
+    let keys: Vec<[u8; 32]> = (19998..20003)
+        .map(|d| blind_public(&a, d).unwrap())
+        .collect();
+    for (i, k) in keys.iter().enumerate() {
+        assert_ne!(*k, a);
+        for l in &keys[i + 1..] {
+            assert_ne!(k, l);
+        }
+    }
+    // The signer's blinded key and nonce prefix change with the day too.
+    let msg = b"m";
+    let (k1, s1) = sign_blinded(&dev, 20000, msg);
+    let (k2, s2) = sign_blinded(&dev, 20001, msg);
+    assert_ne!(k1, k2);
+    assert_ne!(s1[..32], s2[..32]);
+    // Deterministic, like Ed25519.
+    assert_eq!(sign_blinded(&dev, 20000, msg), (k1, s1));
+    assert_ne!(
+        intro_mailbox(&a, 20000).unwrap(),
+        intro_mailbox(&a, 20001).unwrap()
+    );
+}
+
+#[test]
+fn blind_public_rejects_invalid_points() {
+    // Not on the curve (no square root for x).
+    let mut off = [0u8; 32];
+    off[0] = 2;
+    assert!(CompressedEdwardsY(off).decompress().is_none());
+    assert_eq!(blind_public(&off, 20000), None);
+    assert_eq!(intro_mailbox(&off, 20000), None);
+    // Small order: the identity and a point of order 8.
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    assert_eq!(blind_public(&identity, 20000), None);
+    let order8 = curve25519_dalek::constants::EIGHT_TORSION[1]
+        .compress()
+        .to_bytes();
+    assert_eq!(blind_public(&order8, 20000), None);
+    // A non-canonical encoding (y + p) of a point of large order is
+    // refused, its canonical form accepted: one key, one mailbox.
+    let p = {
+        let mut p = [0xFFu8; 32];
+        p[0] = 0xED;
+        p[31] = 0x7F;
+        p
+    };
+    let mut seen = 0;
+    for y in 2u8..19 {
+        for sign in [0u8, 0x80] {
+            let mut alias = p;
+            alias[0] = 0xED + y;
+            alias[31] |= sign;
+            let Some(point) = CompressedEdwardsY(alias).decompress() else {
+                continue;
+            };
+            if point.is_small_order() {
+                continue;
+            }
+            seen += 1;
+            assert_eq!(blind_public(&alias, 20000), None, "y {y}");
+            assert!(blind_public(&point.compress().to_bytes(), 20000).is_some());
+        }
+    }
+    assert!(seen > 0, "no non-canonical point of large order tried");
+    let a = public(&device(3));
+    let mut sign_flipped = a;
+    sign_flipped[31] ^= 0x80;
+    // The negated point is valid, and a different key.
+    assert!(blind_public(&sign_flipped, 20000).is_some());
+    assert_ne!(blind_public(&sign_flipped, 20000), blind_public(&a, 20000));
+}
+
+/// Intro mailbox ids are on the wire: pin the derivation (spec B3).
 #[test]
 fn intro_mailbox_vector() {
+    use sha2::{Digest, Sha512};
+    let a = public(&device(3));
+    let day = 20000u32;
+    let h: [u8; 64] = Sha512::new()
+        .chain_update(b"barking/v2/intro-blind")
+        .chain_update(a)
+        .chain_update(day.to_le_bytes())
+        .finalize()
+        .into();
+    let h = curve25519_dalek::Scalar::from_bytes_mod_order_wide(&h);
+    let a_d = (h * CompressedEdwardsY(a).decompress().unwrap())
+        .compress()
+        .to_bytes();
+    assert_eq!(blind_public(&a, day), Some(a_d));
     let mut input = Vec::new();
-    input.extend_from_slice(&[3u8; 32]);
-    input.extend_from_slice(&[4u8; 32]);
-    input.extend_from_slice(&20000u32.to_be_bytes());
-    let full = blake3::derive_key("barking/v1/intro-mailbox", &input);
-    let got = intro_mailbox(&[3; 32], &[4; 32], 20000);
+    input.extend_from_slice(&a_d);
+    input.extend_from_slice(&day.to_le_bytes());
+    let full = blake3::derive_key("barking/v2/intro-mailbox", &input);
+    let got = intro_mailbox(&a, day).unwrap();
     assert_eq!(got.0, full[..16]);
+    assert_eq!(intro_mailbox_blinded(&a_d, day), got);
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(
-        got.0.map(|b| format!("{b:02x}")).concat(),
-        "5f360eaa67f5ba9974caf66eb47eb4d2"
+        hex(&a_d),
+        "f9f268cfa9a34517fdcd37b67006af285346c1a33dcb122ec931f8ec57421b93"
     );
+    assert_eq!(hex(&got.0), "521335eae237493a9311860c7cf1e3ee");
 }

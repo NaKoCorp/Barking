@@ -461,7 +461,7 @@ fn stale_initial_replayed_into_today_mailbox_quarantined() {
     let later = NOW + 10 * DAY;
     let bob_dev = b.card("Bob").devices.certs[0].device;
     let mut replay = p.clone();
-    replay.mailbox = intro_mailbox(&bob_dev, day_of(later));
+    replay.mailbox = intro_mailbox(&bob_dev, day_of(later)).unwrap();
     replay.expires_at = u32::try_from(later + DEFAULT_TTL_SECS).unwrap();
     match b.recv(&replay, later, &mut rng) {
         ReceiveOutcome::Quarantined { reason } => assert!(reason.contains("too old"), "{reason}"),
@@ -875,7 +875,10 @@ fn polling_window_capped_at_ten_days() {
     assert_eq!(watched.len(), 20);
     let last = day_of(later) + 1;
     for d in last - 9..=last {
-        assert!(watched.contains(&intro_mailbox(&bob_dev, d)), "day {d}");
+        assert!(
+            watched.contains(&intro_mailbox(&bob_dev, d).unwrap()),
+            "day {d}"
+        );
     }
 }
 

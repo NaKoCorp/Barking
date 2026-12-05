@@ -1931,7 +1931,8 @@ where
         let mut full_boxes: HashSet<SubTask> = HashSet::new();
         let mut full_nodes: HashSet<NodeId> = HashSet::new();
         // (mailbox, node) where an ownership proof was sent during this run:
-        // at most once each, as it reveals this device's public keys.
+        // at most once each. The proof shows only the day's blinded key
+        // (spec B3), never this device's long-term keys.
         let mut owned_tried: HashSet<(MailboxId, NodeId)> = HashSet::new();
         'stage: while let Some((mailbox, kind, node)) = queue.pop_front() {
             if self.over() {
@@ -2074,10 +2075,9 @@ where
             .core
             .sign_intro_ownership(&sub.mailbox, day, &subscription_hash(sub))?;
         Some(OwnerProof {
-            sig: signed.sig,
-            dh: signed.dh,
             day,
-            signature: signed.signature,
+            blinded: signed.blinded,
+            sig: signed.signature,
         })
     }
 

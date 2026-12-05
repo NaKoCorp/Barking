@@ -32,9 +32,12 @@ pub fn session_mailbox(secret: &[u8; 32], recipient: &DeviceId, day: u32) -> Mai
     truncate(h.finalize().as_bytes())
 }
 
-/// Introduction mailbox, for the first message.
-pub fn intro_mailbox(recipient: &DevicePublic, day: u32) -> MailboxId {
-    barking_packet::intro_mailbox(&recipient.sig, &recipient.dh, day)
+/// Introduction mailbox, for the first message: derived from the device
+/// signing key blinded for the day (`barking_packet::intro_mailbox`), so
+/// its owner proves it to a node without showing its long-term keys.
+/// `None` for a signing key that is not a valid point of large order.
+pub fn intro_mailbox(recipient: &DevicePublic, day: u32) -> Option<MailboxId> {
+    barking_packet::intro_mailbox(&recipient.sig, day)
 }
 
 #[cfg(test)]
@@ -50,15 +53,22 @@ mod tests {
         assert_eq!(session_mailbox(&s, &A, 5), session_mailbox(&s, &A, 5));
     }
 
+    /// A device with the signing key of `seed` and the X25519 key `dh`.
+    fn device(seed: u8, dh: u8) -> DevicePublic {
+        DevicePublic {
+            sig: ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .to_bytes(),
+            dh: [dh; 32],
+        }
+    }
+
     #[test]
     fn changes_every_day() {
         let s = [7u8; 32];
         assert_ne!(session_mailbox(&s, &A, 5), session_mailbox(&s, &A, 6));
-        let p = DevicePublic {
-            sig: [3; 32],
-            dh: [4; 32],
-        };
-        assert_ne!(intro_mailbox(&p, 5), intro_mailbox(&p, 6));
+        let p = device(3, 4);
+        assert_ne!(intro_mailbox(&p, 5).unwrap(), intro_mailbox(&p, 6).unwrap());
     }
 
     #[test]
@@ -71,30 +81,30 @@ mod tests {
         );
     }
 
+    /// Spec B3: the key-agreement key no longer enters the intro mailbox.
     #[test]
-    fn intro_depends_on_dh_key() {
-        let p = DevicePublic {
-            sig: [3; 32],
-            dh: [4; 32],
-        };
-        let q = DevicePublic {
-            sig: [3; 32],
-            dh: [5; 32],
-        };
-        assert_ne!(intro_mailbox(&p, 5), intro_mailbox(&q, 5));
+    fn intro_ignores_dh_key() {
+        assert_eq!(
+            intro_mailbox(&device(3, 4), 5),
+            intro_mailbox(&device(3, 5), 5)
+        );
     }
 
     #[test]
     fn intro_mailbox_changes_with_sig() {
-        let p = DevicePublic {
-            sig: [3; 32],
-            dh: [4; 32],
-        };
-        let q = DevicePublic {
-            sig: [9; 32],
-            dh: [4; 32],
-        };
-        assert_ne!(intro_mailbox(&p, 5), intro_mailbox(&q, 5));
+        assert_ne!(
+            intro_mailbox(&device(3, 4), 5).unwrap(),
+            intro_mailbox(&device(9, 4), 5).unwrap()
+        );
+    }
+
+    /// A signing key that is no valid point has no intro mailbox.
+    #[test]
+    fn intro_mailbox_refuses_invalid_key() {
+        let mut p = device(3, 4);
+        p.sig = [0; 32];
+        p.sig[0] = 1; // the identity: small order
+        assert_eq!(intro_mailbox(&p, 5), None);
     }
 
     /// Mailbox ids are on the wire: any change to their derivation breaks
@@ -102,17 +112,14 @@ mod tests {
     #[test]
     fn pinned_vectors() {
         let hex = |m: MailboxId| data_encoding::HEXLOWER.encode(&m.0);
-        let p = DevicePublic {
-            sig: [3; 32],
-            dh: [4; 32],
-        };
         assert_eq!(
             hex(session_mailbox(&[1; 32], &B, 20000)),
             "d5466435d9e45ee4c773e3468cf8b1dd"
         );
+        // Same vector as `barking_packet`'s `intro_mailbox_vector`.
         assert_eq!(
-            hex(intro_mailbox(&p, 20000)),
-            "5f360eaa67f5ba9974caf66eb47eb4d2"
+            hex(intro_mailbox(&device(3, 4), 20000).unwrap()),
+            "521335eae237493a9311860c7cf1e3ee"
         );
         assert_eq!(day_of(20000 * 86400 + 86399), 20000);
         assert_eq!(day_of(1_800_000_000), 20833);

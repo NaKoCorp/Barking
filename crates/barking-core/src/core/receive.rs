@@ -334,7 +334,7 @@ impl Core {
         let days = accepted_days(now);
         let to_intro = days
             .iter()
-            .any(|d| intro_mailbox(&me, *d) == packet.mailbox);
+            .any(|d| intro_mailbox(&me, *d) == Some(packet.mailbox));
 
         // The write lock from the start: the ring read here (a first packet)
         // cannot change before this transaction ends.
@@ -355,7 +355,7 @@ impl Core {
                 rescue.as_ref().filter(|keys| {
                     let public = keys.device.public();
                     days.iter()
-                        .any(|d| intro_mailbox(&public, *d) == packet.mailbox)
+                        .any(|d| intro_mailbox(&public, *d) == Some(packet.mailbox))
                 })
             };
             if !to_intro && matching.is_empty() && rescue.is_none() {

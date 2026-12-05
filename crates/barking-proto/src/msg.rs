@@ -550,10 +550,9 @@ mod tests {
         );
         assert_eq!(first(&Request::Wake { items: vec![] }), find_value + 3);
         let owner = crate::push::OwnerProof {
-            sig: [1; 32],
-            dh: [2; 32],
             day: 7,
-            signature: [3; 64],
+            blinded: [1; 32],
+            sig: [3; 64],
         };
         let owned = Request::SubscribeOwned {
             sub: sub2,
@@ -621,10 +620,9 @@ mod tests {
             },
             pow: 0,
             owner: crate::push::OwnerProof {
-                sig: [0; 32],
-                dh: [0; 32],
                 day: 0,
-                signature: [0; 64],
+                blinded: [0; 32],
+                sig: [0; 64],
             },
         })
         .unwrap()[0];

@@ -10,13 +10,16 @@ use barking_node::testing::{
     start_node, stop_all,
 };
 use barking_node::wake::WakeConfig;
-use barking_packet::{DEFAULT_HOPS, Kind, MailboxId, Packet, PacketId, Tier, ack, intro_mailbox};
+use barking_packet::{
+    DEFAULT_HOPS, Kind, MailboxId, Packet, PacketId, Tier, ack, blind_public, intro_mailbox,
+    sign_blinded,
+};
 use barking_proto::push::{
     ApnsEnv, OwnerProof, SealKey, SubKind, Subscription, WakeReason, WakeToken, cancel_hash, open,
     owner_message, seal,
 };
 use barking_proto::{ErrorReason, Request, Response};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use tokio::time::timeout;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::Targets;
@@ -336,9 +339,8 @@ async fn third_party_cannot_lock_intro_mailbox() {
 
     let signing = SigningKey::from_bytes(&[0x0A; 32]);
     let sig = signing.verifying_key().to_bytes();
-    let dh = [0x0D; 32];
     let day = today();
-    let mailbox = intro_mailbox(&sig, &dh, day);
+    let mailbox = intro_mailbox(&sig, day).unwrap();
 
     for i in 0..4u8 {
         subscribe(&node, &subscription(&attacker_relay, mailbox, 0x20 + i)).await;
@@ -351,11 +353,12 @@ async fn third_party_cannot_lock_intro_mailbox() {
         timeout(LONG, s.subscribe(&sub)).await.unwrap().unwrap(),
         Err(ErrorReason::MailboxFull)
     );
+    let blinded = blind_public(&sig, day).unwrap();
+    let (_, proof) = sign_blinded(&signing, day, &owner_message(&sub, day, &blinded));
     let owner = OwnerProof {
-        sig,
-        dh,
         day,
-        signature: signing.sign(&owner_message(&sub, day)).to_bytes(),
+        blinded,
+        sig: proof,
     };
     assert_eq!(
         timeout(LONG, s.subscribe_owned(&sub, &owner))

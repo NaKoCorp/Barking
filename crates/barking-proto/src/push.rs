@@ -297,17 +297,18 @@ pub fn subscription_hash(sub: &Subscription) -> [u8; 32] {
     blake3::derive_key(SUBSCRIBE_POW_CONTEXT, &bytes)
 }
 
-/// Proof that the sender of a subscription owns its intro mailbox: the
-/// mailbox is derived from the owner's signing key `sig`, key-agreement key
-/// `dh` and the day `day`, and `signature` is that key's Ed25519 signature of
-/// `owner_message(sub, day)`.
+/// Proof that the sender of a subscription owns its intro mailbox of `day`
+/// (spec B3): the mailbox is `intro_mailbox_blinded(blinded, day)`, and
+/// `sig` is the Ed25519 signature of `owner_message(sub, day, blinded)`
+/// under `blinded`, the owner's device key blinded for `day`
+/// (`barking_packet::sign_blinded`). Neither of the device's long-term keys
+/// is in it: a node cannot compute the device's mailbox of another day.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerProof {
-    pub sig: [u8; 32],
-    pub dh: [u8; 32],
     pub day: u32,
+    pub blinded: [u8; 32],
     #[serde(with = "signature_bytes")]
-    pub signature: [u8; 64],
+    pub sig: [u8; 64],
 }
 
 /// Serde has no `[u8; 64]` impl: a tuple of 64 bytes, which postcard writes
@@ -349,25 +350,25 @@ pub(crate) mod signature_bytes {
 }
 
 /// Message the owner signs: BLAKE3 `derive_key(OWNER_CONTEXT,
-/// subscription_hash(sub) || day.to_be_bytes())`, raw 32 bytes.
-pub fn owner_message(sub: &Subscription, day: u32) -> [u8; 32] {
-    barking_packet::owner_message(&subscription_hash(sub), day)
+/// subscription_hash(sub) || day.to_be_bytes() || blinded)`, raw 32 bytes.
+pub fn owner_message(sub: &Subscription, day: u32, blinded: &[u8; 32]) -> [u8; 32] {
+    barking_packet::owner_message(&subscription_hash(sub), day, blinded)
 }
 
 /// True if `owner` is the owner of `sub.mailbox`: the mailbox derives from
-/// the proof's keys and day, and the signature over the subscription is valid
-/// under `owner.sig`. Checks neither the subscription kind nor the day window
-/// (the node does).
+/// the proof's blinded key and day, and the signature over the subscription
+/// is valid (`verify_strict`: no small-order key) under that blinded key.
+/// Checks neither the subscription kind nor the day window (the node does).
 pub fn verify_owner(sub: &Subscription, owner: &OwnerProof) -> bool {
-    if barking_packet::intro_mailbox(&owner.sig, &owner.dh, owner.day) != sub.mailbox {
+    if barking_packet::intro_mailbox_blinded(&owner.blinded, owner.day) != sub.mailbox {
         return false;
     }
-    let Ok(key) = VerifyingKey::from_bytes(&owner.sig) else {
+    let Ok(key) = VerifyingKey::from_bytes(&owner.blinded) else {
         return false;
     };
     key.verify_strict(
-        &owner_message(sub, owner.day),
-        &Signature::from_bytes(&owner.signature),
+        &owner_message(sub, owner.day, &owner.blinded),
+        &Signature::from_bytes(&owner.sig),
     )
     .is_ok()
 }
@@ -767,61 +768,128 @@ mod tests {
         assert_eq!(cancel_hash(&[1; 32]), *blake3::hash(&[1; 32]).as_bytes());
     }
 
-    fn owner_fixture(day: u32) -> (SigningKey, [u8; 32], Subscription, OwnerProof) {
-        let key = SigningKey::from_bytes(&[9; 32]);
-        let pk = key.verifying_key().to_bytes();
-        let dh = [7; 32];
+    fn owner_device() -> SigningKey {
+        SigningKey::from_bytes(&[9; 32])
+    }
+
+    /// A subscription on `dev`'s intro mailbox of `day` and the proof of
+    /// it, signed with the key blinded for `day`.
+    fn owned_by(dev: &SigningKey, day: u32) -> (Subscription, OwnerProof) {
+        let blinded = barking_packet::blind_public(&dev.verifying_key().to_bytes(), day).unwrap();
         let mut sub = sample_subscription();
-        sub.mailbox = barking_packet::intro_mailbox(&pk, &dh, day);
-        let signature = key.sign(&owner_message(&sub, day)).to_bytes();
-        let owner = OwnerProof {
-            sig: pk,
-            dh,
-            day,
-            signature,
-        };
-        (key, dh, sub, owner)
+        sub.mailbox = barking_packet::intro_mailbox_blinded(&blinded, day);
+        let (signed_by, sig) =
+            barking_packet::sign_blinded(dev, day, &owner_message(&sub, day, &blinded));
+        assert_eq!(signed_by, blinded);
+        (sub, OwnerProof { day, blinded, sig })
+    }
+
+    fn owner_fixture(day: u32) -> (Subscription, OwnerProof) {
+        owned_by(&owner_device(), day)
     }
 
     #[test]
     fn verify_owner_accepts_owner() {
-        let (_, _, sub, owner) = owner_fixture(20_000);
+        let (sub, owner) = owner_fixture(20_000);
         assert!(verify_owner(&sub, &owner));
+        // The sender's mailbox, computed from the long-term key.
+        assert_eq!(
+            barking_packet::intro_mailbox(&owner_device().verifying_key().to_bytes(), 20_000),
+            Some(sub.mailbox)
+        );
     }
 
     #[test]
-    fn verify_owner_rejects_foreign_sig_key() {
-        let (_, dh, sub, _) = owner_fixture(20_000);
+    fn verify_owner_rejects_foreign_key() {
+        let (sub, victim) = owner_fixture(20_000);
         let attacker = SigningKey::from_bytes(&[10; 32]);
+        // The attacker's own blinded key: not the mailbox's.
+        let (_, own) = owned_by(&attacker, 20_000);
+        let (_, sig) = barking_packet::sign_blinded(
+            &attacker,
+            20_000,
+            &owner_message(&sub, 20_000, &own.blinded),
+        );
         let owner = OwnerProof {
-            sig: attacker.verifying_key().to_bytes(),
-            dh,
-            day: 20_000,
-            signature: attacker.sign(&owner_message(&sub, 20_000)).to_bytes(),
+            sig,
+            blinded: own.blinded,
+            ..victim.clone()
         };
+        assert!(!verify_owner(&sub, &owner));
+        // The victim's blinded key, signed by the attacker: refused.
+        let owner = OwnerProof { sig, ..victim };
+        assert!(!verify_owner(&sub, &owner));
+    }
+
+    #[test]
+    fn verify_owner_rejects_long_term_signature() {
+        // A plain Ed25519 signature by the device key over the same message.
+        let dev = owner_device();
+        let (sub, mut owner) = owner_fixture(20_000);
+        owner.sig = dev
+            .sign(&owner_message(&sub, 20_000, &owner.blinded))
+            .to_bytes();
         assert!(!verify_owner(&sub, &owner));
     }
 
     #[test]
     fn verify_owner_rejects_other_content() {
-        let (_, _, mut sub, owner) = owner_fixture(20_000);
+        let (mut sub, owner) = owner_fixture(20_000);
         sub.cancel_hash = [99; 32];
         assert!(!verify_owner(&sub, &owner));
     }
 
     #[test]
     fn verify_owner_rejects_other_day() {
-        let (_, _, sub, mut owner) = owner_fixture(20_000);
+        let (sub, mut owner) = owner_fixture(20_000);
         owner.day += 1;
         assert!(!verify_owner(&sub, &owner));
+        // A full proof for the next day does not cover today's mailbox.
+        let (_, next) = owner_fixture(20_001);
+        assert!(!verify_owner(&sub, &next));
+    }
+
+    #[test]
+    fn verify_owner_rejects_small_order_key() {
+        // The identity as blinded key with an all-zero mailbox derivation:
+        // `verify_strict` refuses weak keys.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let mut sub = sample_subscription();
+        sub.mailbox = barking_packet::intro_mailbox_blinded(&identity, 20_000);
+        let mut sig = [0u8; 64];
+        sig[0] = 1; // R = identity, S = 0: valid for any message under it
+        let owner = OwnerProof {
+            day: 20_000,
+            blinded: identity,
+            sig,
+        };
+        assert!(!verify_owner(&sub, &owner));
+    }
+
+    /// F11: the proof carries neither of the device's long-term keys.
+    #[test]
+    fn owner_proof_has_no_long_term_key() {
+        let dev = owner_device();
+        let sig_key = dev.verifying_key().to_bytes();
+        let dh = [7u8; 32];
+        let (sub, owner) = owner_fixture(20_000);
+        let bytes = postcard::to_allocvec(&owner).unwrap();
+        let request = postcard::to_allocvec(&(sub, owner)).unwrap();
+        for encoded in [&bytes, &request] {
+            for key in [sig_key, dh] {
+                assert!(!encoded.windows(32).any(|w| w == key));
+            }
+        }
     }
 
     #[test]
     fn owner_proof_roundtrips_through_postcard() {
-        let (_, _, _, owner) = owner_fixture(20_000);
+        let (_, owner) = owner_fixture(20_000);
         let bytes = postcard::to_allocvec(&owner).unwrap();
         // Fixed-size arrays carry no length prefix; `day` is a 3-byte varint.
-        assert_eq!(bytes.len(), 32 + 32 + 3 + 64);
+        assert_eq!(bytes.len(), 3 + 32 + 64);
+        assert_eq!(&bytes[3..35], &owner.blinded);
         assert_eq!(postcard::from_bytes::<OwnerProof>(&bytes).unwrap(), owner);
     }
 }

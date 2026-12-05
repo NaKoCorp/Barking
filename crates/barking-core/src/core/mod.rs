@@ -344,11 +344,11 @@ impl fmt::Debug for ReceiveOutcome {
     }
 }
 
-/// Proof that a device owns its introduction mailbox: its public keys and
-/// an Ed25519 signature by the device signing key.
+/// Proof that a device owns its introduction mailbox of a day: the device
+/// signing key blinded for that day and an Ed25519 signature under it
+/// (`barking_packet::sign_blinded`). No long-term key.
 pub struct IntroOwnerSignature {
-    pub sig: [u8; 32],
-    pub dh: [u8; 32],
+    pub blinded: [u8; 32],
     pub signature: [u8; 64],
 }
 
@@ -780,14 +780,14 @@ impl Core {
             }
         };
         let rescue = self.rescue_device();
-        for &d in &days {
-            push(&mut g.intro, intro_mailbox(&me, d));
+        for m in days.iter().filter_map(|&d| intro_mailbox(&me, d)) {
+            push(&mut g.intro, m);
         }
         // The rescue device's introduction mailbox (spec §7.3), watched only
         // where the root is: no other device can open what lands there.
         if let Some(rescue) = &rescue {
-            for &d in &days {
-                push(&mut g.intro, intro_mailbox(rescue, d));
+            for m in days.iter().filter_map(|&d| intro_mailbox(rescue, d)) {
+                push(&mut g.intro, m);
             }
         }
         let sessions = self.store.all_sessions()?;
@@ -861,9 +861,11 @@ impl Core {
             }
         };
         for &d in days {
-            push(intro_mailbox(&me, d), d);
-            if let Some(rescue) = &rescue {
-                push(intro_mailbox(rescue, d), d);
+            if let Some(m) = intro_mailbox(&me, d) {
+                push(m, d);
+            }
+            if let Some(m) = rescue.as_ref().and_then(|r| intro_mailbox(r, d)) {
+                push(m, d);
             }
             for s in &sessions {
                 push(session_mailbox(&s.mailbox_secret, &my_id, d), d);
@@ -910,9 +912,11 @@ impl Core {
                     out.push(m);
                 }
             };
-            push(intro_mailbox(&me, d));
-            if let Some(rescue) = &rescue {
-                push(intro_mailbox(rescue, d));
+            if let Some(m) = intro_mailbox(&me, d) {
+                push(m);
+            }
+            if let Some(m) = rescue.as_ref().and_then(|r| intro_mailbox(r, d)) {
+                push(m);
             }
         }
         out
@@ -1092,7 +1096,7 @@ impl Core {
         };
         self.watched_days(now)
             .into_iter()
-            .map(|d| (intro_mailbox(&rescue, d), d))
+            .filter_map(|d| Some((intro_mailbox(&rescue, d)?, d)))
             .collect()
     }
 
@@ -1110,16 +1114,18 @@ impl Core {
         };
         Ok(own
             .into_iter()
-            .filter(|(m, d)| *m != intro_mailbox(&rescue, *d))
+            .filter(|(m, d)| Some(*m) != intro_mailbox(&rescue, *d))
             .collect())
     }
 
     /// Signs the owner message of a push subscription (`subscription_hash`,
     /// see `barking_packet::owner_message`) to prove this device owns
-    /// `mailbox`, its introduction mailbox for `day`. The message is derived
-    /// here, so no key ever signs caller-chosen bytes. `None` while awaiting
-    /// the link, or for any other mailbox: my rescue device's mailbox
-    /// included, which gets no wake subscription (`own_wake_mailboxes`).
+    /// `mailbox`, its introduction mailbox for `day`, with the device key
+    /// blinded for `day` (spec B3): the proof shows that day's blinded key
+    /// only, never the device's long-term keys. The message is derived here,
+    /// so no key ever signs caller-chosen bytes. `None` while awaiting the
+    /// link, or for any other mailbox: my rescue device's mailbox included,
+    /// which gets no wake subscription (`own_wake_mailboxes`).
     pub fn sign_intro_ownership(
         &self,
         mailbox: &MailboxId,
@@ -1129,16 +1135,14 @@ impl Core {
         if self.pending {
             return None;
         }
-        let me = self.device.public();
-        if *mailbox != intro_mailbox(&me, day) {
+        let blinded = barking_packet::blind_public(&self.device.public().sig, day)?;
+        if *mailbox != barking_packet::intro_mailbox_blinded(&blinded, day) {
             return None;
         }
-        let message = barking_packet::owner_message(subscription_hash, day);
-        Some(IntroOwnerSignature {
-            sig: me.sig,
-            dh: me.dh,
-            signature: self.device.sign_raw(&message),
-        })
+        let message = barking_packet::owner_message(subscription_hash, day, &blinded);
+        let (signed_by, signature) = self.device.sign_blinded(day, &message);
+        debug_assert_eq!(signed_by, blinded);
+        Some(IntroOwnerSignature { blinded, signature })
     }
 
     /// Records that the mailboxes were polled at `now`. To be called after

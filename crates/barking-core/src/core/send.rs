@@ -333,7 +333,13 @@ pub(super) fn seal_split(
         };
         let first_contact = init.is_some();
         let mailbox = if first_contact {
-            intro_mailbox(&peer, day)
+            // A device key that is no valid point: no mailbox, nothing
+            // written for this device.
+            let Some(m) = intro_mailbox(&peer, day) else {
+                log_seal_skipped(q, now, fp, peer_id)?;
+                continue;
+            };
+            m
         } else {
             session_mailbox(&row.mailbox_secret, &peer_id, day)
         };

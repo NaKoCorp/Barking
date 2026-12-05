@@ -269,7 +269,7 @@ fn seen_rows_are_purged_after_retention() {
         tier: Tier::S,
         id: PacketId([2; 16]),
         expires_at: u32::MAX,
-        mailbox: intro_mailbox(&me, day_of(later)),
+        mailbox: intro_mailbox(&me, day_of(later)).unwrap(),
         payload: vec![1, 2, 3],
     };
     reason(p.b.receive(&junk.encode(), "t", later, &mut p.rng).unwrap());
@@ -524,7 +524,7 @@ fn session_to_mixed_device_fails_at_its_real_owner() {
     // decryption step: the device identifiers bound to the associated data
     // (Mallory's, not Alice's) make it fail there.
     let mut q = p[0].clone();
-    q.mailbox = intro_mailbox(&alice.device.public(), day_of(NOW));
+    q.mailbox = intro_mailbox(&alice.device.public(), day_of(NOW)).unwrap();
     assert!(alice.watched_mailboxes(NOW).unwrap().contains(&q.mailbox));
     assert_eq!(
         reason(alice.receive(&q.encode(), "t", NOW, &mut rng).unwrap()),
@@ -779,7 +779,7 @@ fn junk_to_intro(to: &Core, n: u32, now: u64) -> Vec<u8> {
         tier: Tier::S,
         id: PacketId(id),
         expires_at: u32::MAX,
-        mailbox: intro_mailbox(&to.device.public(), day_of(now)),
+        mailbox: intro_mailbox(&to.device.public(), day_of(now)).unwrap(),
         payload: vec![0xa5; 40],
     }
     .encode()
@@ -2282,7 +2282,7 @@ fn watched_mailboxes_split_by_class() {
     // First contact: toward Bob's introduction mailbox, ack expected there.
     let p = a.send_text(&b.fingerprint(), "x", NOW, &mut rng).unwrap();
     let g = a.watched_mailbox_groups(NOW).unwrap();
-    let my_intro = intro_mailbox(&a.device.public(), day_of(NOW));
+    let my_intro = intro_mailbox(&a.device.public(), day_of(NOW)).unwrap();
     assert!(g.intro.contains(&my_intro));
     assert!(g.intro.contains(&p[0].mailbox));
     assert!(!g.sessions.contains(&p[0].mailbox));
@@ -2480,22 +2480,67 @@ fn sign_intro_ownership_for_own_mailbox() {
     let me = p.a.device.public();
     let day = day_of(NOW);
     let hash = [0x5Au8; 32];
+    let mailbox = intro_mailbox(&me, day).unwrap();
     let s =
-        p.a.sign_intro_ownership(&intro_mailbox(&me, day), day, &hash)
+        p.a.sign_intro_ownership(&mailbox, day, &hash)
             .expect("own intro mailbox");
-    assert_eq!(s.sig, me.sig);
-    assert_eq!(s.dh, me.dh);
+    // The day's blinded key, never the long-term ones.
+    assert_eq!(Some(s.blinded), barking_packet::blind_public(&me.sig, day));
+    assert_ne!(s.blinded, me.sig);
+    assert_ne!(s.blinded, me.dh);
+    assert_eq!(
+        barking_packet::intro_mailbox_blinded(&s.blinded, day),
+        mailbox
+    );
     // Core signs the derived owner message, never the hash itself.
-    let msg = barking_packet::owner_message(&hash, day);
-    VerifyingKey::from_bytes(&s.sig)
-        .unwrap()
-        .verify_strict(&msg, &Signature::from_bytes(&s.signature))
-        .unwrap();
+    let msg = barking_packet::owner_message(&hash, day, &s.blinded);
+    let signature = Signature::from_bytes(&s.signature);
+    let blinded = VerifyingKey::from_bytes(&s.blinded).unwrap();
+    blinded.verify_strict(&msg, &signature).unwrap();
+    assert!(blinded.verify_strict(&hash, &signature).is_err());
+    // Not a signature of the long-term key.
     assert!(
-        VerifyingKey::from_bytes(&s.sig)
+        VerifyingKey::from_bytes(&me.sig)
             .unwrap()
-            .verify_strict(&hash, &Signature::from_bytes(&s.signature))
+            .verify_strict(&msg, &signature)
             .is_err()
+    );
+}
+
+/// A sender computes the intro mailbox from the card alone; the owner
+/// finds it among its own and proves it with its keys.
+#[test]
+fn sender_and_owner_agree_on_mailbox() {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let p = pair();
+    let card = stored_card(&p.b, p.a.fingerprint());
+    let hash = [0x33u8; 32];
+    for day in [day_of(NOW), day_of(NOW) + 1] {
+        for cert in &card.devices.certs {
+            let sent_to = intro_mailbox(&cert.device, day).unwrap();
+            if cert.device != p.a.device.public() {
+                continue;
+            }
+            assert!(p.a.own_intro_mailboxes(&[day]).contains(&sent_to));
+            let s = p.a.sign_intro_ownership(&sent_to, day, &hash).unwrap();
+            assert_eq!(
+                barking_packet::intro_mailbox_blinded(&s.blinded, day),
+                sent_to
+            );
+            VerifyingKey::from_bytes(&s.blinded)
+                .unwrap()
+                .verify_strict(
+                    &barking_packet::owner_message(&hash, day, &s.blinded),
+                    &Signature::from_bytes(&s.signature),
+                )
+                .unwrap();
+        }
+    }
+    assert!(
+        card.devices
+            .certs
+            .iter()
+            .any(|c| c.device == p.a.device.public())
     );
 }
 
@@ -2507,13 +2552,13 @@ fn sign_intro_ownership_refuses_other_mailbox() {
     let hash = [0x5Au8; 32];
     // The mailbox of another day.
     assert!(
-        p.a.sign_intro_ownership(&intro_mailbox(&me, day + 1), day, &hash)
+        p.a.sign_intro_ownership(&intro_mailbox(&me, day + 1).unwrap(), day, &hash)
             .is_none()
     );
     // Another device's introduction mailbox.
     let other = p.b.device.public();
     assert!(
-        p.a.sign_intro_ownership(&intro_mailbox(&other, day), day, &hash)
+        p.a.sign_intro_ownership(&intro_mailbox(&other, day).unwrap(), day, &hash)
             .is_none()
     );
     // A session mailbox.
@@ -2537,7 +2582,7 @@ fn sign_intro_ownership_refused_while_awaiting_link() {
     let (t, _req) =
         Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", NOW, &mut rng).unwrap();
     let day = day_of(NOW);
-    let mine = intro_mailbox(&t.device.public(), day);
+    let mine = intro_mailbox(&t.device.public(), day).unwrap();
     assert!(t.sign_intro_ownership(&mine, day, &[0x5A; 32]).is_none());
 }
 
@@ -2576,7 +2621,10 @@ fn own_mailboxes_cover_sessions_and_intro_per_day() {
     let expected: Vec<MailboxId> = [d, d + 1]
         .iter()
         .flat_map(|&day| {
-            let mut v = vec![intro_mailbox(&me, day), intro_mailbox(&rescue, day)];
+            let mut v = vec![
+                intro_mailbox(&me, day).unwrap(),
+                intro_mailbox(&rescue, day).unwrap(),
+            ];
             for s in p.a.store.all_sessions().unwrap() {
                 v.push(session_mailbox(&s.mailbox_secret, &my_id, day));
             }
@@ -2594,10 +2642,10 @@ fn own_mailboxes_cover_sessions_and_intro_per_day() {
     assert_eq!(
         p.a.own_intro_mailboxes(&[d, d + 1, d]),
         vec![
-            intro_mailbox(&me, d),
-            intro_mailbox(&rescue, d),
-            intro_mailbox(&me, d + 1),
-            intro_mailbox(&rescue, d + 1)
+            intro_mailbox(&me, d).unwrap(),
+            intro_mailbox(&rescue, d).unwrap(),
+            intro_mailbox(&me, d + 1).unwrap(),
+            intro_mailbox(&rescue, d + 1).unwrap()
         ]
     );
 }
@@ -9165,7 +9213,7 @@ fn invite_seals_one_initial_per_device_in_tier_l() {
     assert_eq!(out.len(), 6);
     let intros: Vec<_> = [&b, &bt]
         .iter()
-        .map(|c| intro_mailbox(&c.device.public(), day_of(NOW)))
+        .map(|c| intro_mailbox(&c.device.public(), day_of(NOW)).unwrap())
         .collect();
     for triple in out.chunks(3) {
         let [first, card, padding] = triple else {
@@ -9300,7 +9348,7 @@ fn invite_cap_is_shared_by_my_devices() {
     assert_eq!(out.len(), 4);
     assert_eq!(
         out[0].mailbox,
-        intro_mailbox(&b.device.public(), day_of(NOW))
+        intro_mailbox(&b.device.public(), day_of(NOW)).unwrap()
     );
     let got = t.receive(&out[3].encode(), "t", NOW, &mut rng).unwrap();
     assert!(
@@ -9400,7 +9448,7 @@ fn bob_reinvites_after_removal(p: &mut Pair, at: u64) -> InvitePackets {
     ));
     assert_eq!(
         invite.mailbox,
-        intro_mailbox(&p.a.device.public(), day_of(at))
+        intro_mailbox(&p.a.device.public(), day_of(at)).unwrap()
     );
     invite
 }
@@ -10254,7 +10302,7 @@ fn initial_claiming(
         &mut ratchet,
         &row.ad,
         Some((&init, &peer.dh, &pq_ek)),
-        intro_mailbox(&peer, day_of(NOW)),
+        intro_mailbox(&peer, day_of(NOW)).unwrap(),
         NOW,
         rng,
     )
@@ -10281,14 +10329,14 @@ fn known_contact_new_device_invitation_updates_card() {
         .unwrap();
     let to_bob = |pkts: Vec<Packet>| {
         pkts.into_iter()
-            .find(|p| p.mailbox == intro_mailbox(&b.device.public(), day_of(NOW)))
+            .find(|p| p.mailbox == intro_mailbox(&b.device.public(), day_of(NOW)).unwrap())
             .unwrap()
     };
     let text = to_bob(
         t.send_text(&b.fingerprint(), "tablette", NOW, &mut rng)
             .unwrap(),
     );
-    let intro = intro_mailbox(&b.device.public(), day_of(NOW));
+    let intro = intro_mailbox(&b.device.public(), day_of(NOW)).unwrap();
     let invite: Vec<Packet> = t
         .invite(&b.fingerprint(), NOW, &mut rng)
         .unwrap()
@@ -10731,7 +10779,7 @@ fn accept_on_one_device_resolves_on_the_other() {
     let packets = a.invite(&b1.fingerprint(), NOW, &mut rng).unwrap();
     assert_eq!(packets.len(), 6);
     for bob in [&mut b1, &mut b2] {
-        let mailbox = intro_mailbox(&bob.device.public(), day_of(NOW));
+        let mailbox = intro_mailbox(&bob.device.public(), day_of(NOW)).unwrap();
         let p = invite_in(&packets, mailbox);
         request_outcome(p.deliver(bob, NOW, &mut rng));
     }
@@ -11011,7 +11059,7 @@ fn both_devices_have_request() -> (TempDir, TempDir, Core, Core, Core, StdRng) {
     let bob = b.fingerprint();
     let out = a.invite(&bob, NOW, &mut rng).unwrap();
     for target in [&mut b, &mut bt] {
-        let mailbox = intro_mailbox(&target.device.public(), day_of(NOW));
+        let mailbox = intro_mailbox(&target.device.public(), day_of(NOW)).unwrap();
         let invite = invite_in(&out, mailbox);
         // The first packet waits for its card; the card makes the request.
         let got = target
@@ -11139,7 +11187,7 @@ fn block_request_drops_later_invitations() {
     assert!(bt.requests().unwrap().is_empty());
     let later = NOW + 86_400;
     let resend = a.invite(&bob, later, &mut rng).unwrap();
-    let mine = intro_mailbox(&b.device.public(), day_of(later));
+    let mine = intro_mailbox(&b.device.public(), day_of(later)).unwrap();
     let resend = invite_in(&resend, mine);
     let got = resend.deliver(&mut b, later, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
@@ -11447,7 +11495,7 @@ fn invite_to_the_devices_still_waiting_keeps_the_acceptance() {
     let (_da, _db, mut a, mut b, _bt, mut rng) = alice_and_bob_with_tablet();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let out = a.invite(&bob, NOW, &mut rng).unwrap();
-    let mine = intro_mailbox(&b.device.public(), day_of(NOW));
+    let mine = intro_mailbox(&b.device.public(), day_of(NOW)).unwrap();
     let to_phone = invite_in(&out, mine);
     request_outcome(to_phone.deliver(&mut b, NOW, &mut rng));
     let accepted = b.accept_request(&alice, None, NOW + 10, &mut rng).unwrap();
@@ -13592,7 +13640,7 @@ fn new_admin_derives_rescue_keys_after_transfer() {
     // mailbox, A no longer does; neither proves it owns it (R52).
     let rescue = *before.device();
     let day = day_of(NOW);
-    let mailbox = intro_mailbox(&rescue, day);
+    let mailbox = intro_mailbox(&rescue, day).unwrap();
     let hash = [0x5Au8; 32];
     assert!(
         t.watched_rescue_mailboxes(NOW)
@@ -14159,7 +14207,7 @@ fn rescue_sent_after_48h_without_ack() {
     assert_eq!(packets.len(), 3);
     let packet = &packets[2];
     for p in &packets {
-        assert_eq!(p.mailbox, intro_mailbox(cert.device(), day_of(at)));
+        assert_eq!(p.mailbox, intro_mailbox(cert.device(), day_of(at)).unwrap());
         assert_eq!(p.kind, Kind::Message);
         assert_eq!(p.expires_at, crate::envelope::sealed_expiry(at));
     }
@@ -14960,12 +15008,16 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
     let watched = a.watched_mailbox_groups(NOW).unwrap();
     for &d in &days {
         assert!(
-            watched.intro.contains(&intro_mailbox(&rescue, d)),
+            watched.intro.contains(&intro_mailbox(&rescue, d).unwrap()),
             "day {d}"
         );
-        assert!(!watched.sessions.contains(&intro_mailbox(&rescue, d)));
+        assert!(
+            !watched
+                .sessions
+                .contains(&intro_mailbox(&rescue, d).unwrap())
+        );
     }
-    let rescue_today = intro_mailbox(&rescue, today);
+    let rescue_today = intro_mailbox(&rescue, today).unwrap();
     assert!(a.watched_mailboxes(NOW).unwrap().contains(&rescue_today));
     assert!(
         a.own_mailboxes(&[today])
@@ -14977,7 +15029,10 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
     assert!(own_cert(&t).is_none());
     let t_watched = t.watched_mailboxes(NOW).unwrap();
     for &d in &days {
-        assert!(!t_watched.contains(&intro_mailbox(&rescue, d)), "day {d}");
+        assert!(
+            !t_watched.contains(&intro_mailbox(&rescue, d).unwrap()),
+            "day {d}"
+        );
     }
     assert!(
         !t.own_mailboxes(&[today])
@@ -14990,7 +15045,7 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
     let t_me = t.device.public();
     assert!(
         t.own_intro_mailboxes(&[today])
-            .contains(&intro_mailbox(&t_me, today))
+            .contains(&intro_mailbox(&t_me, today).unwrap())
     );
 }
 
@@ -15093,23 +15148,27 @@ fn rescue_mailbox_gets_no_wake_subscription_or_proof() {
     let rescue = *own_cert(&a).unwrap().device();
     let day = day_of(NOW);
     let hash = [0x5Au8; 32];
-    let mailbox = intro_mailbox(&rescue, day);
+    let mailbox = intro_mailbox(&rescue, day).unwrap();
     assert!(a.sign_intro_ownership(&mailbox, day, &hash).is_none());
     assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_none());
     let days: Vec<u32> = (day..=day + 3).collect();
     let wake = a.own_wake_mailboxes(&days).unwrap();
     for &d in &days {
-        assert!(!wake.iter().any(|(m, _)| *m == intro_mailbox(&rescue, d)));
+        assert!(
+            !wake
+                .iter()
+                .any(|(m, _)| *m == intro_mailbox(&rescue, d).unwrap())
+        );
     }
     // Still polled (control), and this device's own intro mailbox still
     // gets its wake-up and its proof.
     assert!(a.own_mailboxes(&[day]).unwrap().contains(&(mailbox, day)));
     let me = a.device.public();
-    assert!(wake.contains(&(intro_mailbox(&me, day), day)));
+    assert!(wake.contains(&(intro_mailbox(&me, day).unwrap(), day)));
     let s = a
-        .sign_intro_ownership(&intro_mailbox(&me, day), day, &hash)
+        .sign_intro_ownership(&intro_mailbox(&me, day).unwrap(), day, &hash)
         .unwrap();
-    assert_eq!((s.sig, s.dh), (me.sig, me.dh));
+    assert_eq!(Some(s.blinded), barking_packet::blind_public(&me.sig, day));
 }
 
 #[test]
@@ -18514,7 +18573,7 @@ mod held_first {
     fn superseding_invite_drops_held_packets_of_unlisted_devices() {
         let mut w = revoked_tablet();
         let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
-        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW));
+        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW)).unwrap();
         let to_bob = |pkts: Vec<Packet>| pkts.into_iter().find(|p| p.mailbox == intro).unwrap();
         // Before any request: the tablet's invite with the old card, then
         // three texts, fill the request.
@@ -18599,7 +18658,7 @@ mod held_first {
     fn old_card_invite_from_revoked_device_keeps_genuine_invite() {
         let mut w = revoked_tablet();
         let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
-        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW + 10));
+        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW + 10)).unwrap();
         let invite = invite_in(&w.a.invite(&bob, NOW + 10, &mut w.rng).unwrap(), intro);
         request_outcome(invite.deliver(&mut w.b, NOW + 10, &mut w.rng));
         let row = requests::get_request(&w.b.store, alice).unwrap().unwrap();
