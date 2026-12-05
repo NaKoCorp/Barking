@@ -89,6 +89,8 @@ Ce que les journaux ne contiennent jamais : adresses IP, boîtes aux lettres, id
 
 La clé et la base sont conservées. Une base du schéma précédent est migrée au démarrage du nœud ; d'ici là, `status` et `peers` s'arrêtent avec `incompatible database (schema_version 4)`.
 
+Les versions au transport post-quantique ne se connectent qu'avec le groupe TLS hybride `X25519MLKEM768` : elles ne joignent ni n'acceptent les nœuds, relais et clients des versions précédentes. Quand vous passez à une telle version depuis une version précédente, mettez à jour ensemble vos nœuds et vos relais de push, et attendez-vous à ce que les clients des versions précédentes ne les joignent plus.
+
 ## Sauvegarder
 
 | Fichier | À sauvegarder ? |

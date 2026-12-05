@@ -74,11 +74,11 @@ Every output below comes from a real run of `barking` 0.10.0 (for the relay part
    barking --home bob card --display-name Bob > bob.card
    ```
 
-   A card is one line of text that starts with `barking1:`. It holds no secret.
+   A card is one line of text that starts with `barking2:`. It holds no secret.
 
 ## Alice writes to Bob
 
-1. **Alice adds Bob from his card.** The invitation packets are written to the `to-bob` directory.
+1. **Alice adds Bob from his card.** The invitation packets, three per device of Bob, are written to the `to-bob` directory.
 
    ```sh
    barking --home alice add "$(cat bob.card)" --alias bob --out to-bob
@@ -87,6 +87,8 @@ Every output below comes from a real run of `barking` 0.10.0 (for the relay part
    ```text
    Contact added: 2bhy-7tms-ghqz-fyjo-zshn-duub-umi5-ux72-psw7-vcso-hidk-g75d-sjba
    to-bob/50f7cb0160052f68d401dbbed5150fcd.pkt
+   to-bob/1c9e04b7d2a85f3361e0c4a9b7f20d58.pkt
+   to-bob/93b1e6f0a47c2d85e9f3061b8a5d7c24.pkt
    ```
 
    The alias `bob` is a local name: Alice can now type `bob` wherever a command expects a contact.
@@ -110,11 +112,13 @@ Every output below comes from a real run of `barking` 0.10.0 (for the relay part
    ```
 
    ```text
+   to-bob/50f7cb0160052f68d401dbbed5150fcd.pkt: quarantined: contact request awaiting its card
    to-bob/4adda6a1f31d200f384fdafcc422711e.pkt: quarantined: unknown sender
-   to-bob/50f7cb0160052f68d401dbbed5150fcd.pkt: Contact request from 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q (Alice)
+   to-bob/93b1e6f0a47c2d85e9f3061b8a5d7c24.pkt: nothing to show
+   to-bob/1c9e04b7d2a85f3361e0c4a9b7f20d58.pkt: Contact request from 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q (Alice)
    ```
 
-   The message file came first in the list, before Bob knew Alice: it is set aside, not lost. Once the invitation is read, the message is attached to Alice's request (in the other order, the line says `quarantined: pending contact request`).
+   An invitation is three packets of the same size: the first announces Alice's card, the second carries it, the third is padding, so that their shape reveals nothing. The first is held until the card arrives. The message came before Bob knew Alice: it is set aside, not lost. Once the card is read, the request appears and the message is attached to it (when the message comes after the card, the line says `quarantined: pending contact request`).
 
 2. **Bob looks at his requests.**
 
@@ -231,10 +235,12 @@ Files are one transport. The other is a relay node: `barking sync` deposits what
    On Bob's side, after Alice invited him and wrote one message, the output looks like this (captured with a debug build and a test relay on the same machine, as described in [Relay nodes](nodes.md#testing-with-a-local-relay); with public relays the counts differ):
 
    ```text
+   network: quarantined: contact request awaiting its card
    network: Contact request from ll6a-tzbe-6zev-xqvw-wnoj-g4hc-dhdk-rpmo-gkqb-g5fg-k2ad-xjml-ccnq (Alice)
+   network: nothing to show
    network: quarantined: pending contact request
    Poll recorded
-   polled 20 mailboxes, received 2 items, deposited 0 (first copies 0, extra 0), avoided 0 nodes, view 1 nodes
+   polled 20 mailboxes, received 4 items, deposited 0 (first copies 0, extra 0), avoided 0 nodes, view 1 nodes
    ```
 
    Then Bob accepts as before (`accept` still needs `--out`, and the answer also stays in the send queue), and the next syncs carry the answer, the messages and the receipts. A message received during a sync shows its receipt as queued:

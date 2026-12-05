@@ -74,11 +74,11 @@ Toutes les sorties ci-dessous viennent d'une exécution réelle de `barking` 0.1
    barking --home bob card --display-name Bob > bob.card
    ```
 
-   Une carte tient sur une ligne de texte qui commence par `barking1:`. Elle ne contient aucun secret.
+   Une carte tient sur une ligne de texte qui commence par `barking2:`. Elle ne contient aucun secret.
 
 ## Alice écrit à Bob
 
-1. **Alice ajoute Bob à partir de sa carte.** Les paquets d'invitation sont écrits dans le dossier `to-bob`.
+1. **Alice ajoute Bob à partir de sa carte.** Les paquets d'invitation, trois par appareil de Bob, sont écrits dans le dossier `to-bob`.
 
    ```sh
    barking --home alice add "$(cat bob.card)" --alias bob --out to-bob
@@ -87,6 +87,8 @@ Toutes les sorties ci-dessous viennent d'une exécution réelle de `barking` 0.1
    ```text
    Contact added: 2bhy-7tms-ghqz-fyjo-zshn-duub-umi5-ux72-psw7-vcso-hidk-g75d-sjba
    to-bob/50f7cb0160052f68d401dbbed5150fcd.pkt
+   to-bob/1c9e04b7d2a85f3361e0c4a9b7f20d58.pkt
+   to-bob/93b1e6f0a47c2d85e9f3061b8a5d7c24.pkt
    ```
 
    L'alias `bob` est un nom local : Alice peut désormais taper `bob` partout où une commande attend un contact.
@@ -110,11 +112,13 @@ Toutes les sorties ci-dessous viennent d'une exécution réelle de `barking` 0.1
    ```
 
    ```text
+   to-bob/50f7cb0160052f68d401dbbed5150fcd.pkt: quarantined: contact request awaiting its card
    to-bob/4adda6a1f31d200f384fdafcc422711e.pkt: quarantined: unknown sender
-   to-bob/50f7cb0160052f68d401dbbed5150fcd.pkt: Contact request from 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q (Alice)
+   to-bob/93b1e6f0a47c2d85e9f3061b8a5d7c24.pkt: nothing to show
+   to-bob/1c9e04b7d2a85f3361e0c4a9b7f20d58.pkt: Contact request from 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q (Alice)
    ```
 
-   Le fichier du message est passé en premier, avant que Bob connaisse Alice : il est mis de côté, pas perdu. Une fois l'invitation lue, le message est rattaché à la demande d'Alice (dans l'ordre inverse, la ligne indique `quarantined: pending contact request`).
+   Une invitation se compose de trois paquets de même taille : le premier annonce la carte d'Alice, le deuxième la porte, le troisième sert de remplissage, pour que leur forme ne révèle rien. Le premier est gardé jusqu'à l'arrivée de la carte. Le message est arrivé avant que Bob connaisse Alice : il est mis de côté, pas perdu. Une fois la carte lue, la demande apparaît et le message y est rattaché (quand le message arrive après la carte, la ligne indique `quarantined: pending contact request`).
 
 2. **Bob consulte ses demandes.**
 
@@ -231,10 +235,12 @@ Les fichiers sont un premier transport. L'autre, c'est un nœud relais : `barkin
    Côté Bob, après qu'Alice l'a invité et lui a écrit un message, la sortie ressemble à ceci (obtenue avec une compilation de débogage et un relais de test sur la même machine, comme décrit dans [Nœuds relais](nodes.md#tester-avec-un-relais-local) ; avec des relais publics, les chiffres diffèrent) :
 
    ```text
+   network: quarantined: contact request awaiting its card
    network: Contact request from ll6a-tzbe-6zev-xqvw-wnoj-g4hc-dhdk-rpmo-gkqb-g5fg-k2ad-xjml-ccnq (Alice)
+   network: nothing to show
    network: quarantined: pending contact request
    Poll recorded
-   polled 20 mailboxes, received 2 items, deposited 0 (first copies 0, extra 0), avoided 0 nodes, view 1 nodes
+   polled 20 mailboxes, received 4 items, deposited 0 (first copies 0, extra 0), avoided 0 nodes, view 1 nodes
    ```
 
    Bob accepte ensuite comme plus haut (`accept` exige toujours `--out`, et la réponse reste aussi dans la file d'envoi), et les synchronisations suivantes transportent la réponse, les messages et les accusés de réception. Un message reçu pendant une synchronisation indique que son accusé est mis en file :

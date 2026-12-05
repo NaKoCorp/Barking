@@ -62,7 +62,7 @@ Affiche l'empreinte de l'identité.
 barking card --display-name <NAME>
 ```
 
-Affiche votre carte de contact (`barking1:…`) et enregistre le nom affiché, que porteront vos prochaines invitations. Voir [Identité](identity.md#afficher-votre-carte-de-contact).
+Affiche votre carte de contact (`barking2:…`) et enregistre le nom affiché, que porteront vos prochaines invitations. Voir [Identité](identity.md#afficher-votre-carte-de-contact).
 
 | Option | Description |
 |---|---|
@@ -231,7 +231,7 @@ barking outbox --out <DIR>
 barking sync
 ```
 
-Dépose les paquets en attente sur les relais, récupère vos boîtes aux lettres et traite ce qui a été reçu. 3 minutes au plus. Voir [Messages](messages.md#synchroniser-avec-les-relais).
+Renouvelle les clés de cet appareil quand c'est dû (tous les 7 jours) et détruit les anciennes, puis dépose les paquets en attente sur les relais, récupère vos boîtes aux lettres, traite ce qui a été reçu, et met en file les mises à jour de clés dues à vos contacts et appareils. 3 minutes au plus. Voir [Messages](messages.md#synchroniser-avec-les-relais).
 
 ### barking log
 
@@ -367,7 +367,7 @@ Parcourt le réseau à partir des nœuds de `BARKING_SEEDS` et écrit en JSON, s
 
 Quand `barking` crée le répertoire, il lui donne les droits `0700`. S'il existe déjà et reste ouvert aux autres utilisateurs, `init`, `recover` et `link request` affichent `Warning: the data directory is accessible to other users: restrict it (chmod 700)`. Les fichiers de liaison (`link offer`, `link request`, `link accept`) sont écrits avec les droits `0600`. Les fichiers de paquets reçoivent vos droits par défaut.
 
-Les anciennes versions gardaient une partie de l'état réseau dans des fichiers en clair (`nodes.toml`, `sync_state.toml`, `fetch_cursors.toml`). La première commande `sync` ou `node` en déplace le contenu dans la base, puis les écrase et les supprime.
+Une base écrite par une version précédente n'est pas migrée : les commandes s'arrêtent avec `Error: database written by an earlier version`. Créez une nouvelle identité dans un autre répertoire, ou restaurez la vôtre depuis sa phrase à cet endroit.
 
 ## Codes de sortie
 

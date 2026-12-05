@@ -16,16 +16,19 @@ Quatre frontières comptent : vos appareils, qui détiennent les clés ; les rel
 
 - **Ouverture de session.** PQXDH : des accords de clés X25519 combinés à une encapsulation ML-KEM-768, si bien qu'enregistrer le trafic aujourd'hui puis casser X25519 plus tard ne suffit pas à le lire.
 - **Messages.** Un Double Ratchet à en-têtes chiffrés : chaque message a sa propre clé, et les clés avancent au fil de la conversation.
-- **Premier message.** Le message PQXDH est lui-même scellé pour la clé du destinataire : les relais ne voient pas la clé d'identité de l'expéditeur.
+- **Premier message.** Le message PQXDH est lui-même scellé pour la clé du destinataire, par un scellement hybride X25519 et ML-KEM-768 : les relais ne voient pas la clé d'identité de l'expéditeur, même s'ils cassent X25519 plus tard.
+- **Renouvellement des clés.** Chaque appareil renouvelle sa pré-clé signée et sa clé ML-KEM tous les 7 jours (l'app quand elle est au premier plan, le client en ligne de commande à chaque `barking sync`), garde les anciennes 30 jours, puis les détruit. Les contacts apprennent les nouvelles clés d'eux-mêmes. Une carte de plus de 37 jours ne sert plus à ouvrir une session.
 - **Identité.** Des clés Ed25519. La clé racine est tirée de la phrase de récupération de 24 mots et signe le certificat de chaque appareil ainsi que la liste des appareils.
-- **Connexions aux relais.** QUIC, avec TLS 1.3 pour la poignée de main. Un client n'accepte un relais que si sa clé correspond à l'identifiant de nœud attendu ; aucune autorité de certification n'intervient.
+- **Connexions aux relais.** QUIC, avec TLS 1.3 pour la poignée de main et uniquement le groupe hybride `X25519MLKEM768`, sans repli sur X25519 seul. Un client n'accepte un relais que si sa clé correspond à l'identifiant de nœud attendu ; aucune autorité de certification n'intervient.
+- **Pas post-quantique.** Les signatures (Ed25519), le Double Ratchet une fois la session ouverte, la clé de la Secure Enclave qui enveloppe la clé de la base sur iPhone (P-256), et les connexions vers Apple et Klipy, que Barking ne maîtrise pas. Les clés de secours, dérivées de la phrase de récupération, ne changent pas.
+- **Pas de versions précédentes.** Cette version ne communique pas avec les apps, relais ou bases locales des versions antérieures à ces changements : une base antérieure est traitée comme absente, et les cartes et invitations faites avant sont refusées.
 
 ## Vos appareils
 
 Vos appareils sont le seul endroit où les messages existent en clair, et où vivent les clés.
 
 - **Stockage.** Une base SQLCipher chiffrée. Le client en ligne de commande dérive sa clé de votre phrase de passe avec Argon2id (64 Mio, 3 passes). L'app iPhone garde la clé de sa base dans le trousseau, accessible après le premier déverrouillage et sur cet appareil seulement, enveloppée par une clé de la Secure Enclave quand le téléphone en a une.
-- **La clé racine sur iPhone.** La graine de la clé racine est scellée par une clé qui exige Face ID ou le code de l'appareil : ni une base volée, ni l'extension de notifications ne peuvent l'ouvrir.
+- **La clé racine sur iPhone.** La graine de la clé racine est scellée, par un scellement hybride X25519 et ML-KEM-768, pour une clé qui exige Face ID ou le code de l'appareil : ni une base volée, ni l'extension de notifications ne peuvent l'ouvrir.
 - **La phrase de récupération.** Qui la détient détient votre identité. Gardez-la hors ligne.
 - **Un appareil compromis** (logiciel malveillant, téléphone déverrouillé entre d'autres mains) sort du périmètre : il voit ce que vous voyez.
 
@@ -50,10 +53,10 @@ Le logiciel relais (`barking-node`) n'écrit jamais d'adresse IP dans ses journa
 
 ## Le chemin des notifications (iPhone)
 
-- L'app scelle son jeton de notification pour la clé d'un relais de push (`barking-push`) et le dépose sur le relais qui tient sa boîte aux lettres. Ce relais ne peut pas ouvrir le jeton.
-- Quand un paquet arrive, le relais transmet le jeton scellé au relais de push, au plus une fois par minute et par abonnement. Le relais de push l'ouvre et demande au service de notifications d'Apple (APNs) de réveiller le téléphone.
+- L'app scelle son jeton de notification pour la clé hybride X25519 et ML-KEM-768 d'un relais de push (`barking-push`) et le dépose sur le relais qui tient sa boîte aux lettres. Ce relais ne peut pas ouvrir le jeton.
+- Quand un paquet arrive, le relais transmet le jeton scellé au relais de push, au plus une fois par minute et par abonnement. Le relais de push, qui n'accepte de jetons que des relais, l'ouvre et demande au service de notifications d'Apple (APNs) de réveiller le téléphone.
 - Le relais de push voit le jeton de notification de votre appareil et quand il est réveillé. Il ne stocke rien et n'écrit dans ses journaux ni adresse, ni boîte aux lettres, ni jeton.
-- Apple voit que votre téléphone est réveillé, et quand. La notification ne contient rien du message : le téléphone va chercher le paquet et le déchiffre lui-même.
+- Apple voit que votre téléphone est réveillé, et quand, sous au plus deux étiquettes par appareil et par jour (messages et accusés de réception), qui ne désignent aucune boîte aux lettres. La notification ne contient rien du message : le téléphone va chercher le paquet et le déchiffre lui-même.
 
 ## GIF, stickers, clips et mèmes (iPhone, désactivés par défaut)
 
