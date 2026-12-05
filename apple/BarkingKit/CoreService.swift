@@ -301,7 +301,18 @@ public actor CoreService {
     /// fingerprint. Its held messages show in its conversation. Accepting,
     /// refusing, blocking and inviting queue packets: a sync sends them now.
     public func acceptRequest(_ fp: String, alias: String?) async throws -> String {
-        let contact = try await call("accept") { try $0.acceptRequest(fingerprint: fp, alias: alias) }
+        let contact: String
+        do {
+            contact = try await call("accept") { try $0.acceptRequest(fingerprint: fp, alias: alias) }
+        } catch BarkingError.StaleCard {
+            // The contact is added and the held packets replayed all the
+            // same: only sealing the acceptance failed. The screens read the
+            // store again, and the queued sends go out, before the error.
+            publish(.contacts)
+            publish(.messages(contact: fp))
+            Task { _ = await self.sync(reason: .afterSend) }
+            throw BarkingError.StaleCard
+        }
         publish(.contacts)
         publish(.messages(contact: contact))
         Task { _ = await self.sync(reason: .afterSend) }

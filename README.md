@@ -48,7 +48,7 @@ The current prototype ships a command-line client and decentralized internet rel
 |---|---|
 | 🔐 **Encrypted 1:1 messaging** | Identities with 24-word recovery phrases, contact cards, safety codes, delivery receipts, message history and persistent outgoing queues. Messages up to 4,000 UTF-8 bytes. |
 | 🛡️ **Post-quantum session setup** | PQXDH (X25519 + ML-KEM) followed by a Double Ratchet. The first message is sealed with a hybrid X25519 + ML-KEM-768 key too, so the sender stays hidden even from someone who breaks X25519 later. |
-| 🔁 **Weekly key rotation** | Each device renews its signed prekey and its ML-KEM key every 7 days and keeps the old ones for 30 days. A shared contact card is valid for about a month; contacts learn the new keys on their own. |
+| 🔁 **Weekly key rotation** | The iOS app renews each device's signed prekey and ML-KEM key every 7 days, while it is in the foreground, and keeps the old ones for 30 days. A shared contact card is valid for about a month; contacts learn the new keys on their own. |
 | 🧬 **Post-quantum QUIC** | Every QUIC connection (client to relay, relay to relay) negotiates the hybrid `X25519MLKEM768` group, and nothing else: no fallback to X25519 alone. |
 | 💾 **Encrypted local storage** | SQLCipher database, keyed from a passphrase in the CLI. |
 | 📱 **Multiple devices** | Link up to eight devices to one identity through a file exchange, optionally transfer encrypted history, and synchronize contacts and messages. |

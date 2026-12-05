@@ -39,7 +39,7 @@ The risk is "harvest now, decrypt later": someone records traffic or copies a da
 - **Wake-up tokens.** The APNs token sent to the push relay is sealed with a hybrid key (v3 key files, new for this version). Only the relay can open it.
 - **Root seed.** The root seed stored on the device is sealed with a hybrid scheme whose ML-KEM part is derived from a fresh key, never from a secret whose X25519 public key is published.
 - **Rotation.** Each device renews its signed prekey and its ML-KEM key once a week, from the app in the foreground only, and keeps the retired ones for 30 days (5 at most) before destroying them. Contacts are told by a `BundleUpdate`, sent to each recipient after an independent random delay of up to 72 hours. A card older than 37 days is no longer used to write to someone: the app says the card is too old. An established session does not depend on these keys.
-- **Cards.** An invitation or rescue copy goes in a first packet that carries only the card's hash; the card follows in a second packet of the same session, so the shape reveals nothing.
+- **Cards.** An invitation or rescue copy is three tier-L packets: a small first packet that carries only the card's hash, the card, then padding, so the shape reveals nothing.
 
 ### Not hybrid
 

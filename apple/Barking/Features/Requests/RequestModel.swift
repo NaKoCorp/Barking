@@ -92,6 +92,10 @@ final class RequestModel {
         }
     }
 
+    /// The buttons work: no call runs, and the request is not already
+    /// accepted (a card too old leaves it accepted, the page only says so).
+    var canAct: Bool { !isWorking && error != .staleCard }
+
     /// The alias was edited: "already used" no longer speaks of it.
     func aliasEdited() {
         if error == .aliasTaken { error = nil }
