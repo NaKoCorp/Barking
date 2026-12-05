@@ -11,7 +11,11 @@ import UIKit
 enum AppFailureNotifications {
     static let handler: @Sendable ([DeliveryChange]) async -> Void = { notices in
         let active = await MainActor.run { UIApplication.shared.applicationState == .active }
-        await FailureNotifier().post(notices, appActive: active)
+        // A preview that cannot be read counts as Generic: nothing shows.
+        let core = await MainActor.run { AppRouter.current?.core }
+        let preview = await (try? core?.notificationPrefs().preview) ?? .generic
+        let privacy = NotificationPrivacy(locked: AppLock.isLockedForExtension, generic: preview == .generic)
+        await FailureNotifier().post(notices, appActive: active, privacy: privacy)
     }
 }
 
