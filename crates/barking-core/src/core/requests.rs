@@ -48,7 +48,8 @@ pub(super) const MAX_PACKETS_PER_REQUEST: u32 = 4;
 pub(super) const MAX_UNKNOWN_INITIALS: u32 = 16;
 /// Invites kept at most while their card has not arrived (spec,
 /// "Tailles"), apart from `MAX_UNKNOWN_INITIALS`: unknown senders' messages
-/// cannot crowd them out.
+/// cannot crowd them out. Full, the oldest leaves for a new one; one
+/// identity key holds one at most (`hold_until_card`).
 pub(super) const MAX_AWAITING_CARD: u32 = 16;
 /// How long a first packet of an unknown sender is held.
 pub(super) const UNKNOWN_RETENTION_SECS: u64 = MAX_AGE_SECS;
@@ -1294,7 +1295,11 @@ pub const R_CARD_MISMATCH: &str = "card does not match its first packet";
 
 /// Step 2 of `on_unknown_initial`: the invite waits for its card in the
 /// queue of unknown senders, within `MAX_AWAITING_CARD`, with the hash it
-/// announced.
+/// announced. It always gets in: it replaces the one its identity key
+/// already had waiting, and in a full queue the oldest leaves (first in,
+/// first out), so that first packets whose card never comes cannot keep a
+/// genuine invite out. What leaves is dropped for good (as `drop_for_good`):
+/// marked seen, it comes back as a duplicate, never decrypted again.
 /// Nothing is shown nor counted against the requests: a first packet whose
 /// card never comes is purged with that queue.
 fn hold_until_card(
@@ -1304,12 +1309,49 @@ fn hold_until_card(
     env: &Envelope,
     card_hash: [u8; 32],
 ) -> Result<RxOut> {
-    if count_awaiting_card(q)? < MAX_AWAITING_CARD {
-        let mut held = first.held(None, MessageId(env.message_id), true);
-        held.card_hash = Some(card_hash);
-        insert_pending_initial(q, &held)?;
-    }
+    make_room_for_card(q, &first.init.ik, first.now)?;
+    let mut held = first.held(None, MessageId(env.message_id), true);
+    held.card_hash = Some(card_hash);
+    insert_pending_initial(q, &held)?;
     quarantine(q, limiter, first.packet, first.now, R_AWAITING_CARD)
+}
+
+/// Makes room for one more invite of `ik` waiting for its card: the one
+/// `ik` already has waiting leaves, then the oldest ones while the queue is
+/// full (`MAX_AWAITING_CARD`). Each is marked seen and deleted.
+fn make_room_for_card(q: &impl Queries, ik: &[u8; 32], now: u64) -> Result<()> {
+    let drop_where = |filter: &str, key: &dyn rusqlite::ToSql| -> Result<()> {
+        let ids: Vec<Vec<u8>> = {
+            let mut stmt = q
+                .conn()
+                .prepare(&format!(
+                    "SELECT packet_id FROM pending_initials WHERE card_hash IS NOT NULL {filter}"
+                ))
+                .map_err(map_err)?;
+            let rows = stmt
+                .query_map(params![key], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(map_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(map_err)?
+        };
+        for id in ids {
+            if let Ok(packet_id) = arr(id.clone()) {
+                q.mark_seen(PacketId(packet_id), now)?;
+            }
+            q.conn()
+                .execute(
+                    "DELETE FROM pending_initials WHERE packet_id = ?1",
+                    params![id],
+                )
+                .map_err(map_err)?;
+        }
+        Ok(())
+    };
+    drop_where("AND ik = ?1", &ik.as_slice())?;
+    let excess = count_awaiting_card(q)?.saturating_sub(MAX_AWAITING_CARD - 1);
+    if excess > 0 {
+        drop_where("ORDER BY received_at, rowid LIMIT ?1", &i64::from(excess))?;
+    }
+    Ok(())
 }
 
 /// A `Wire::Normal` in my introduction mailbox (spec, "Tailles"): tried

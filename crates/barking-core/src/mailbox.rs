@@ -40,6 +40,43 @@ pub fn intro_mailbox(recipient: &DevicePublic, day: u32) -> Option<MailboxId> {
     barking_packet::intro_mailbox(&recipient.sig, day)
 }
 
+/// Entries `IntroMemo` holds at most before starting over: my device's and
+/// my rescue device's keys over the accepted days, with room to spare.
+const INTRO_MEMO_MAX: usize = 128;
+
+/// The introduction mailboxes already computed (`intro_mailbox`, a scalar
+/// multiplication each), by signing key and day: receiving a packet checks
+/// it against every accepted day of my keys, and an attacker can fill my
+/// introduction mailbox. Public values only (what a node is told).
+#[derive(Debug, Default)]
+pub(crate) struct IntroMemo {
+    known: std::collections::HashMap<([u8; 32], u32), Option<MailboxId>>,
+    computed: u32,
+}
+
+impl IntroMemo {
+    /// `intro_mailbox(recipient, day)`, computed once.
+    pub(crate) fn get(&mut self, recipient: &DevicePublic, day: u32) -> Option<MailboxId> {
+        let key = (recipient.sig, day);
+        if let Some(m) = self.known.get(&key) {
+            return *m;
+        }
+        if self.known.len() >= INTRO_MEMO_MAX {
+            self.known.clear();
+        }
+        self.computed = self.computed.saturating_add(1);
+        let m = intro_mailbox(recipient, day);
+        self.known.insert(key, m);
+        m
+    }
+
+    /// Mailboxes computed so far (tests).
+    #[cfg(test)]
+    pub(crate) fn computed(&self) -> u32 {
+        self.computed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

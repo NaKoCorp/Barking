@@ -397,6 +397,8 @@ pub struct Core {
     /// Sent messages whose delivery changed since the last
     /// `take_delivery_changes`, as `(contact, row id)`, in memory.
     delivery_changes: delivery::ChangeList,
+    /// Introduction mailboxes already computed, in memory.
+    intro_memo: crate::mailbox::IntroMemo,
 }
 
 impl fmt::Debug for Core {
@@ -519,6 +521,7 @@ impl Core {
             log_limiter: LogLimiter::default(),
             failed_notices: delivery::ChangeList::default(),
             delivery_changes: delivery::ChangeList::default(),
+            intro_memo: crate::mailbox::IntroMemo::default(),
         })
     }
 

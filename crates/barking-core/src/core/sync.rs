@@ -197,6 +197,21 @@ pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
     Ok(postcard::from_bytes::<ContactCard>(&raw).ok())
 }
 
+/// True if the card update `body` for `contact` fits one packet; otherwise
+/// it is not sent, and the log says so (`CardSkipped`).
+pub(super) fn card_fits(
+    q: &impl Queries,
+    body: &Body,
+    contact: Fingerprint,
+    now: u64,
+) -> Result<bool> {
+    if envelope::fits_normal(body) {
+        return Ok(true);
+    }
+    log(q, now, None, &TransparencyEvent::CardSkipped { contact })?;
+    Ok(false)
+}
+
 /// Queues my current card (`CardUpdate`) for only the `devices`
 /// of contact `fp`: its new devices, learned through an update of
 /// its card. They may have been linked with a copy of my card older
@@ -224,7 +239,7 @@ pub(super) fn send_own_card(
         return Ok(());
     };
     let body = Body::CardUpdate(Box::new(card));
-    if !envelope::fits_normal(&body) {
+    if !card_fits(q, &body, fp, now)? {
         return Ok(());
     }
     let mut id = [0u8; 16];

@@ -230,8 +230,9 @@ pub struct BoxSubs {
     pub nodes: Vec<(NodeId, [u8; 32])>,
 }
 
-/// Subscriptions kept between runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Subscriptions kept between runs. `Debug` leaves out the secrets: the
+/// label key, and the subscriptions' cancel secrets (counted only).
+#[derive(Clone, PartialEq, Eq)]
 pub struct PushState {
     /// BLAKE3 of the encoded `PushConfig` the subscriptions were made with;
     /// `None` when push is off.
@@ -244,6 +245,17 @@ pub struct PushState {
     pub subs: BTreeMap<(MailboxId, SubKind), BoxSubs>,
     /// End of the time a node is left out, by node.
     pub no_wake: BTreeMap<NodeId, u64>,
+}
+
+impl std::fmt::Debug for PushState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushState")
+            .field("config_hash", &self.config_hash)
+            .field("label_key", &"<redacted>")
+            .field("subs", &self.subs.len())
+            .field("no_wake", &self.no_wake)
+            .finish()
+    }
 }
 
 impl Default for PushState {

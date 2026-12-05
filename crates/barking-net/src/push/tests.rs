@@ -817,3 +817,16 @@ fn prefer_long_lived_puts_old_nodes_last_and_only_to_fill() {
     let all: HashSet<NodeId> = ranked.iter().copied().collect();
     assert_eq!(prefer_long_lived(ranked, &all), vec![n(1), n(2), n(3)]);
 }
+
+#[test]
+fn debug_redacts_label_key() {
+    // Final review M4: the collapse label key never leaves the device, nor
+    // shows in a log.
+    let s = PushState {
+        label_key: [0xab; 32],
+        ..PushState::default()
+    };
+    let shown = format!("{s:?}");
+    assert!(shown.contains("label_key"), "{shown}");
+    assert!(!shown.contains("171"), "{shown}");
+}

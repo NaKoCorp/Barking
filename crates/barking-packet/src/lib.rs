@@ -12,6 +12,7 @@ use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
+use zeroize::Zeroizing;
 
 pub use error::{PacketError, Result};
 
@@ -152,17 +153,20 @@ pub fn intro_mailbox(a: &[u8; 32], day: u32) -> Option<MailboxId> {
 pub fn sign_blinded(dev: &SigningKey, day: u32, msg: &[u8]) -> ([u8; 32], [u8; 64]) {
     let a = dev.verifying_key().to_bytes();
     let esk = ExpandedSecretKey::from(dev.as_bytes());
-    let prefix: [u8; 64] = Sha512::new()
-        .chain_update(INTRO_BLIND_PREFIX_LABEL)
-        .chain_update(esk.hash_prefix)
-        .chain_update(day.to_le_bytes())
-        .finalize()
-        .into();
-    let mut hash_prefix = [0u8; 32];
+    // The nonce key, and the hash it is cut from, are secrets: wiped on drop.
+    let prefix: Zeroizing<[u8; 64]> = Zeroizing::new(
+        Sha512::new()
+            .chain_update(INTRO_BLIND_PREFIX_LABEL)
+            .chain_update(esk.hash_prefix)
+            .chain_update(day.to_le_bytes())
+            .finalize()
+            .into(),
+    );
+    let mut hash_prefix = Zeroizing::new([0u8; 32]);
     hash_prefix.copy_from_slice(&prefix[..32]);
     let blinded = ExpandedSecretKey {
         scalar: blind_factor(&a, day) * esk.scalar,
-        hash_prefix,
+        hash_prefix: *hash_prefix,
     };
     let key = VerifyingKey::from(&blinded);
     let sig = raw_sign::<Sha512>(&blinded, msg, &key);

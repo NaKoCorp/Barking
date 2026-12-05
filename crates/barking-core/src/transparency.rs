@@ -240,6 +240,10 @@ pub enum TransparencyEvent {
         contact: Fingerprint,
         device: DeviceId,
     },
+    /// My card was not sent to `contact`: too large for a packet. Added last.
+    CardSkipped {
+        contact: Fingerprint,
+    },
 }
 
 /// `RescueReceived::outcome`: the messages of a contact's rescue copy were
@@ -733,6 +737,10 @@ impl TransparencyEvent {
                  New sessions with it use them; open sessions do not change.",
                 hex(&device.0[..4])
             ),
+            Self::CardSkipped { contact } => format!(
+                "Your card was not sent to {contact}: too large for a packet. \
+                 They keep the card they have."
+            ),
         }
     }
 }
@@ -982,6 +990,7 @@ mod tests {
                 contact: fp(21),
                 device: DeviceId([12; 16]),
             },
+            TransparencyEvent::CardSkipped { contact: fp(22) },
         ]
     }
 

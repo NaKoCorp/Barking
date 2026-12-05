@@ -23,7 +23,7 @@ use crate::handshake::{PrekeySecrets, VersionedBundle};
 use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
-use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
+use crate::mailbox::{day_of, session_mailbox};
 use crate::media::MediaRef;
 use crate::packet::{ACK_GRACE_SECS, Kind, Packet, PacketId, ack};
 use crate::ratchet::{RatchetMessage, RatchetState};
@@ -327,6 +327,7 @@ impl Core {
             root,
             rescue,
             log_limiter,
+            intro_memo,
             ..
         } = self;
         let me = device.public();
@@ -334,7 +335,7 @@ impl Core {
         let days = accepted_days(now);
         let to_intro = days
             .iter()
-            .any(|d| intro_mailbox(&me, *d) == Some(packet.mailbox));
+            .any(|d| intro_memo.get(&me, *d) == Some(packet.mailbox));
 
         // The write lock from the start: the ring read here (a first packet)
         // cannot change before this transaction ends.
@@ -355,7 +356,7 @@ impl Core {
                 rescue.as_ref().filter(|keys| {
                     let public = keys.device.public();
                     days.iter()
-                        .any(|d| intro_mailbox(&public, *d) == Some(packet.mailbox))
+                        .any(|d| intro_memo.get(&public, *d) == Some(packet.mailbox))
                 })
             };
             if !to_intro && matching.is_empty() && rescue.is_none() {
@@ -564,7 +565,7 @@ fn repeat_outcome(q: &impl Queries, packet_id: PacketId) -> Result<ReceiveOutcom
 /// sealing; a packet delivered late (sealed offline, deposited within its
 /// lifetime) must remain readable. `watched_mailboxes` (poll) covers
 /// `MAX_POLL_BACK_DAYS` back to the next day, a superset of this window.
-fn accepted_days(now: u64) -> Vec<u32> {
+pub(super) fn accepted_days(now: u64) -> Vec<u32> {
     let first = day_of(now.saturating_sub(MAX_AGE_SECS));
     let last = day_of(now).saturating_add(1);
     (first..=last).collect()

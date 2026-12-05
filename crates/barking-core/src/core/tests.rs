@@ -119,6 +119,63 @@ fn reason(o: ReceiveOutcome) -> String {
 }
 
 #[test]
+fn intro_mailboxes_computed_once_per_key_and_day() {
+    // Final review I5: the introduction mailboxes (a scalar multiplication
+    // each) are computed once per (key, day), not for every packet.
+    let mut p = pair();
+    let bob = p.b.fingerprint();
+    let alice = p.a.fingerprint();
+    let days = u32::try_from(receive::accepted_days(NOW).len()).unwrap();
+    for i in 0..5 {
+        for pkt in
+            p.a.send_text(&bob, &format!("m{i}"), NOW, &mut p.rng)
+                .unwrap()
+        {
+            p.b.receive(&pkt.encode(), "t", NOW, &mut p.rng).unwrap();
+        }
+        // A packet in none of Bob's mailboxes is checked against both.
+        let mut stray =
+            p.b.send_text(&alice, "x", NOW, &mut p.rng)
+                .unwrap()
+                .remove(0);
+        stray.mailbox = crate::packet::MailboxId([0xab; 16]);
+        p.b.receive(&stray.encode(), "t", NOW, &mut p.rng).unwrap();
+    }
+    assert!(
+        p.b.intro_memo.computed() <= 2 * days,
+        "{}",
+        p.b.intro_memo.computed()
+    );
+}
+
+#[test]
+fn card_too_large_for_a_packet_is_logged() {
+    // Final review M3: a card update that does not fit a packet is not
+    // sent, and the log says so instead of skipping it silently.
+    let mut p = pair();
+    let bob = p.b.fingerprint();
+    let mut card = p.a.contact_card("Alice").unwrap();
+    let bundle = card.bundles[0].clone();
+    card.bundles = vec![bundle; 64];
+    assert!(!crate::envelope::fits_normal(&Body::CardUpdate(Box::new(
+        card.clone()
+    ))));
+    let before = p.a.pending_outbox(NOW).unwrap().len();
+    let Core { store, device, .. } = &mut p.a;
+    store
+        .transaction(|tx| rotation::send_current_to(tx, device, bob, Some(&card), NOW, &mut p.rng))
+        .unwrap();
+    // Only the bundle update left.
+    assert_eq!(p.a.pending_outbox(NOW).unwrap().len(), before + 1);
+    let log = p.a.transparency_log(50).unwrap();
+    assert!(
+        log.iter()
+            .any(|(_, e)| *e == TransparencyEvent::CardSkipped { contact: bob }),
+        "{log:?}"
+    );
+}
+
+#[test]
 fn authenticated_malformed_envelope_keeps_ratchet_and_quarantines() {
     let mut p = pair();
     let before = best_session(&p.b).state.clone();
@@ -10216,6 +10273,94 @@ fn caps_drop_newest() {
     request_outcome(p.deliver(&mut b, NOW, &mut rng));
     assert_eq!(held_messages(&b, alice), 3);
     assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
+}
+
+/// Number of invites waiting for their card.
+fn awaiting_cards(c: &Core) -> i64 {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM pending_initials WHERE card_hash IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn awaiting_card_queue_evicts_oldest() {
+    // Final review I3: first packets whose card never comes fill the queue
+    // of invites waiting for their card; a genuine invite still gets in
+    // (the oldest waiting one leaves, marked seen) and its card shows it.
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let bob_card = b.contact_card("Bob").unwrap();
+    let mut firsts = Vec::new();
+    for n in 0..requests::MAX_AWAITING_CARD {
+        let (_d, mut s) = party("s", 40 + u8::try_from(n).unwrap());
+        s.add_contact(&bob_card, None, NOW, &mut rng).unwrap();
+        let p = invite_one(&mut s, bob, NOW, &mut rng);
+        let got = b
+            .receive(&p.first.encode(), "t", NOW + u64::from(n), &mut rng)
+            .unwrap();
+        assert_eq!(reason(got), requests::R_AWAITING_CARD);
+        firsts.push(p.first.clone());
+    }
+    assert_eq!(awaiting_cards(&b), i64::from(requests::MAX_AWAITING_CARD));
+    let p = invite_one(&mut a, bob, NOW, &mut rng);
+    let got = p.deliver(&mut b, NOW + 100, &mut rng);
+    assert_eq!(request_outcome(got), (alice, false, true));
+    assert_eq!(b.requests().unwrap().len(), 1);
+    // The oldest left for good: fetched again, a duplicate.
+    assert!(
+        requests::get_pending(&b.store, firsts[0].id)
+            .unwrap()
+            .is_none()
+    );
+    let got = b
+        .receive(&firsts[0].encode(), "t", NOW + 101, &mut rng)
+        .unwrap();
+    assert!(matches!(got, ReceiveOutcome::Duplicate), "{got:?}");
+    assert!(
+        requests::get_pending(&b.store, firsts[1].id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn awaiting_card_one_slot_per_sender() {
+    // Final review I3: one identity key holds at most one waiting invite;
+    // a new one replaces it, and the others' stay.
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let (_dc, mut c) = party("c", 4);
+    c.add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    let other = invite_one(&mut c, bob, NOW, &mut rng);
+    let got = b
+        .receive(&other.first.encode(), "t", NOW, &mut rng)
+        .unwrap();
+    assert_eq!(reason(got), requests::R_AWAITING_CARD);
+    let card = a.contact_card("Alice").unwrap();
+    let mut last = None;
+    for n in 1..=10u8 {
+        let p = sealed_invite(&mut a, bob, card.clone(), n, &mut rng);
+        let got = b
+            .receive(&p.first.encode(), "t", NOW + u64::from(n), &mut rng)
+            .unwrap();
+        assert_eq!(reason(got), requests::R_AWAITING_CARD, "n={n}");
+        last = Some(p);
+    }
+    assert_eq!(awaiting_cards(&b), 2);
+    assert!(requests::get_pending(&b.store, other.id).unwrap().is_some());
+    let last = last.unwrap();
+    assert!(requests::get_pending(&b.store, last.id).unwrap().is_some());
+    // The newest one's card shows the request.
+    let got = b
+        .receive(&last.card.encode(), "t", NOW + 30, &mut rng)
+        .unwrap();
+    assert_eq!(request_outcome(got), (alice, false, true));
 }
 
 #[test]

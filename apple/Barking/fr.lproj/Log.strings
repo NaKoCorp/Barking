@@ -30,6 +30,7 @@
 "log.backup_written" = "Sauvegarde des contacts enregistrée : un bloc chiffré de %1$@ Kio, que seule ta phrase ouvre. Nœuds qui l’ont confirmée : %2$@. Les nœuds voient sa taille, la clé qui le signe et l’heure de l’écriture, pas tes contacts.";
 "log.backup_deleted" = "Sauvegarde des contacts effacée : elle est désactivée, et les nœuds ont reçu la demande de la supprimer.";
 "log.bundle_updated" = "L’appareil %2$@ de %1$@ a renouvelé les clés qu’il publie pour les premiers messages. Les nouvelles sessions avec lui les utilisent ; les sessions ouvertes ne changent pas.";
+"log.card_skipped" = "Ta carte n’a pas été envoyée à %1$@ : trop grosse pour un paquet. Cette personne garde la carte qu’elle a.";
 "log.admin_transfer_started" = "La clé racine a été envoyée, chiffrée, à ton appareil %1$@. Cet appareil la garde jusqu’à sa confirmation, puis l’efface.";
 "log.admin_transferred" = "Ton appareil %1$@ est maintenant l’administrateur. Cet appareil a effacé sa copie de la clé racine.";
 "log.admin_received" = "Cet appareil est maintenant l’administrateur : il a reçu la clé racine d’un autre de tes appareils.";
@@ -125,6 +126,7 @@
 "log.title.backup_written" = "Sauvegarde des contacts enregistrée";
 "log.title.backup_deleted" = "Sauvegarde des contacts effacée";
 "log.title.bundle_updated" = "%1$@ a renouvelé les clés d’un appareil";
+"log.title.card_skipped" = "Carte non envoyée à %1$@";
 "log.title.admin_transfer_started" = "Clé racine envoyée à %1$@";
 "log.title.admin_transferred" = "%1$@ est l’administrateur";
 "log.title.admin_received" = "Cet appareil est l’administrateur";

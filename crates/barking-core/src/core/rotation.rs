@@ -16,7 +16,7 @@ use super::send::Target;
 use super::{Core, OwnDevices, own_bundle, sync};
 use crate::contact::ContactCard;
 use crate::content::ExtContent;
-use crate::envelope::{self, Body};
+use crate::envelope::Body;
 use crate::handshake::ring::update_ring;
 use crate::identity::{DeviceId, DeviceKeys, Fingerprint};
 use crate::store::{Queries, arr, map_err, to_i64};
@@ -275,7 +275,7 @@ fn bundle_update_body(q: &impl Queries, device: &DeviceKeys) -> Result<Body> {
 /// At unblock (spec B6): my current card `card` (if any) for every device
 /// of the contact `fp`, and this device's current bundle for those with
 /// which I hold a session, at once. Nothing for a contact deleted since,
-/// nor a card too large for a packet.
+/// nor a card too large for a packet (logged).
 pub(super) fn send_current_to(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -289,7 +289,7 @@ pub(super) fn send_current_to(
     }
     if let Some(card) = card {
         let body = Body::CardUpdate(Box::new(card.clone()));
-        if envelope::fits_normal(&body) {
+        if sync::card_fits(q, &body, fp, now)? {
             sync::seal_rowless(q, device, &Target::Contact(fp), &body, now, rng)?;
         }
     }
