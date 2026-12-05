@@ -13,10 +13,17 @@
 //! replayed by a node cannot use up the device's quota.
 //!
 //! `IntakeBudget`: items a peer may hand in, per group (`crate::groups`) and
-//! for the whole relay, taken before any decryption work.
+//! for the whole relay, taken before any decryption work. A quarter of the
+//! global budget is kept for light senders: a few heavy prefixes cannot take
+//! it all.
 //!
 //! `Permits`: pushes in flight, at most `PERMITS_PER_GROUP` per group and
 //! `MAX_INFLIGHT_PUSHES` in all.
+//!
+//! Memory: an entry of `TokenLimiter` or `ReplayGuard` takes about 250 bytes
+//! (hash map slot, order index, a small window), so the two tables full at
+//! 1 000 000 entries each hold roughly 0.5 GB. Window instants add 16 bytes
+//! per push of the last hour, bounded by the global intake.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -58,6 +65,16 @@ pub const INTAKE_PER_SEC_48: u32 = 800;
 pub const INTAKE_PER_SEC_NODE: u32 = 200;
 pub const INTAKE_PER_SEC_GLOBAL: u32 = 4_000;
 pub const INTAKE_BURST_FACTOR: u32 = 2;
+/// Part of `INTAKE_PER_SEC_GLOBAL` kept for light senders; the rest is
+/// first come, first served.
+pub const INTAKE_RESERVE_PER_SEC: u32 = 1_000;
+/// A request draws on the reserve only if its /48 (IPv6) or /24 (IPv4)
+/// took in less than this many items per second over the last
+/// `INTAKE_LIGHT_WINDOW`.
+pub const INTAKE_LIGHT_PER_SEC: u32 = 100;
+pub const INTAKE_LIGHT_WINDOW: Duration = Duration::from_secs(10);
+/// One-second slots of the usage window.
+const LIGHT_SLOTS: usize = INTAKE_LIGHT_WINDOW.as_secs() as usize;
 
 /// Pushes in flight at once, all peers.
 pub const MAX_INFLIGHT_PUSHES: usize = 256;
@@ -379,8 +396,44 @@ impl Bucket {
         let burst = f64::from(per_sec * INTAKE_BURST_FACTOR);
         let earned = now.saturating_duration_since(self.at).as_secs_f64() * f64::from(per_sec);
         self.tokens = (self.tokens + earned).min(burst);
-        self.at = now;
+        // A caller whose `now` was read before another's never moves the
+        // bucket back (that would earn the same time twice).
+        self.at = self.at.max(now);
         self.tokens
+    }
+}
+
+/// Items taken in by one coarse group, per second, over the last
+/// `INTAKE_LIGHT_WINDOW`.
+struct Usage {
+    slots: [u32; LIGHT_SLOTS],
+    /// Second (since `IntakeBudget::epoch`) of the newest slot.
+    sec: u64,
+}
+
+impl Usage {
+    /// Clears the slots of the seconds passed since the newest one.
+    fn advance(&mut self, sec: u64) {
+        if sec <= self.sec {
+            return;
+        }
+        if sec - self.sec >= LIGHT_SLOTS as u64 {
+            self.slots = [0; LIGHT_SLOTS];
+        } else {
+            for s in self.sec + 1..=sec {
+                self.slots[(s % LIGHT_SLOTS as u64) as usize] = 0;
+            }
+        }
+        self.sec = sec;
+    }
+
+    fn total(&self) -> u32 {
+        self.slots.iter().sum()
+    }
+
+    fn add(&mut self, n: u32) {
+        let slot = &mut self.slots[(self.sec % LIGHT_SLOTS as u64) as usize];
+        *slot = slot.saturating_add(n);
     }
 }
 
@@ -403,7 +456,13 @@ fn full_bucket(per_sec: u32, now: Instant) -> Bucket {
 
 pub struct IntakeBudget {
     groups: HashMap<Group, Bucket>,
-    global: Bucket,
+    /// First-come part of the global budget.
+    shared: Bucket,
+    /// Part of the global budget for light coarse groups.
+    reserve: Bucket,
+    /// Recent intake of each coarse group (/48, IPv4 /24).
+    usage: HashMap<Group, Usage>,
+    epoch: Instant,
     last_purge: Option<Instant>,
 }
 
@@ -415,9 +474,13 @@ impl Default for IntakeBudget {
 
 impl IntakeBudget {
     pub fn new() -> Self {
+        let now = Instant::now();
         IntakeBudget {
             groups: HashMap::new(),
-            global: full_bucket(INTAKE_PER_SEC_GLOBAL, Instant::now()),
+            shared: full_bucket(INTAKE_PER_SEC_GLOBAL - INTAKE_RESERVE_PER_SEC, now),
+            reserve: full_bucket(INTAKE_RESERVE_PER_SEC, now),
+            usage: HashMap::new(),
+            epoch: now,
             last_purge: None,
         }
     }
@@ -432,11 +495,29 @@ impl IntakeBudget {
     }
 
     /// Takes up to `n` items from the budgets of every group of `groups`
-    /// and from the global one: as many as the tightest allows. Returns how
-    /// many were granted. `now` must not go backwards between calls.
+    /// and from the global one: as many as the tightest allows. The global
+    /// budget is first come, first served, except its reserve, open only to
+    /// a request whose /48 (IPv4: /24) has been light lately. Returns how
+    /// many were granted. `now` should not go backwards between calls (a
+    /// late `now` is treated as the latest one).
     pub fn take(&mut self, groups: &[Group], n: u32, now: Instant) -> u32 {
         self.purge(now);
-        let mut room = self.global.refill(INTAKE_PER_SEC_GLOBAL, now);
+        let sec = now.saturating_duration_since(self.epoch).as_secs();
+        let coarse = groups
+            .iter()
+            .find(|g| matches!(g, Group::V6Net48(_) | Group::V4Net24(_)))
+            .copied();
+        let light = coarse.is_none_or(|c| {
+            self.usage.get_mut(&c).is_none_or(|u| {
+                u.advance(sec);
+                u.total() < INTAKE_LIGHT_PER_SEC * LIGHT_SLOTS as u32
+            })
+        });
+        let shared = self
+            .shared
+            .refill(INTAKE_PER_SEC_GLOBAL - INTAKE_RESERVE_PER_SEC, now);
+        let reserve = self.reserve.refill(INTAKE_RESERVE_PER_SEC, now);
+        let mut room = shared + if light { reserve } else { 0.0 };
         for g in groups {
             let per_sec = intake_per_sec(g);
             let b = self
@@ -448,11 +529,24 @@ impl IntakeBudget {
         // Whole items only; `room` is within 0..=the largest burst.
         let granted = (room.floor() as u32).min(n);
         let spent = f64::from(granted);
-        self.global.tokens -= spent;
+        // The shared part first, the reserve for the rest.
+        let from_shared = spent.min(shared.floor());
+        self.shared.tokens -= from_shared;
+        self.reserve.tokens -= spent - from_shared;
         for g in groups {
             if let Some(b) = self.groups.get_mut(g) {
                 b.tokens -= spent;
             }
+        }
+        if let Some(c) = coarse
+            && granted > 0
+        {
+            let u = self.usage.entry(c).or_insert(Usage {
+                slots: [0; LIGHT_SLOTS],
+                sec,
+            });
+            u.advance(sec);
+            u.add(granted);
         }
         granted
     }
@@ -468,6 +562,10 @@ impl IntakeBudget {
         self.last_purge = Some(now);
         self.groups
             .retain(|_, b| now.saturating_duration_since(b.at) < PURGE_EVERY);
+        // Usage older than the window counts for nothing.
+        let sec = now.saturating_duration_since(self.epoch).as_secs();
+        self.usage
+            .retain(|_, u| sec.saturating_sub(u.sec) < LIGHT_SLOTS as u64);
     }
 }
 
@@ -653,10 +751,17 @@ mod tests {
         IpAddr::from([192, 0, 2, last])
     }
 
-    /// An address of the /64 number `n` of the /48 `2001:db8::/48`: the
-    /// first 256 share a /56, the next ones another.
+    /// An address of the /64 number `n` of the /48 `2001:db8::/48`: its
+    /// /56 is `n / 256`.
     fn net64(n: u16) -> IpAddr {
         IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, n, 0, 0, 0, 1))
+    }
+
+    /// `per_56` /64 in each of the /56 `0..n56` of `2001:db8::/48`.
+    fn spread(n56: u16, per_56: u16) -> Vec<u16> {
+        (0..n56)
+            .flat_map(|a| (0..per_56).map(move |b| a * 256 + b))
+            .collect()
     }
 
     #[test]
@@ -671,6 +776,14 @@ mod tests {
                 INTAKE_BURST_FACTOR,
             ),
             (200, 400, 800, 200, 4_000, 2)
+        );
+        assert_eq!(
+            (
+                INTAKE_RESERVE_PER_SEC,
+                INTAKE_LIGHT_PER_SEC,
+                INTAKE_LIGHT_WINDOW
+            ),
+            (1_000, 100, Duration::from_secs(10))
         );
     }
 
@@ -715,24 +828,25 @@ mod tests {
     fn intake_capped_per_56_and_48() {
         let secs = 10u32;
         let steps = secs * 10;
-        let run = |nets: std::ops::Range<u16>| {
+        let run = |nets: Vec<u16>| {
             let mut b = IntakeBudget::new();
             let t0 = Instant::now();
             let mut total = 0u32;
             for step in 0..=steps {
                 let now = t0 + Duration::from_millis(100) * step;
-                for n in nets.clone() {
-                    total += b.take(&groups(net64(n), None), 200, now);
+                for n in &nets {
+                    total += b.take(&groups(net64(*n), None), 200, now);
                 }
             }
             total
         };
-        // 300 /64 of one /48: at most its burst, then 800 items/s.
-        let total = run(0..300);
+        // 4 /56 of one /48, 64 /64 each: 4 × 400/s through the /56 caps, so
+        // only the /48 holds them to its burst, then 800 items/s.
+        let total = run(spread(4, 64));
         assert!(total <= 2 * 800 + 800 * secs, "{total}");
         assert!(total >= 800 * secs, "{total}");
         // 256 /64 of one /56: at most its burst, then 400 items/s.
-        let total = run(0..256);
+        let total = run(spread(1, 256));
         assert!(total <= 2 * 400 + 400 * secs, "{total}");
         assert!(total >= 400 * secs, "{total}");
     }
@@ -752,6 +866,39 @@ mod tests {
         }
         assert!(total <= 2 * 4_000 + 4_000 * 10, "{total}");
         assert!(total >= 4_000 * 10, "{total}");
+    }
+
+    /// One actor with a few /48 and many nodes cannot take the whole
+    /// global budget: a light /48 still gets its wakes through.
+    #[test]
+    fn light_group_gets_through_heavy_prefixes() {
+        let mut b = IntakeBudget::new();
+        let t0 = Instant::now();
+        let heavy = |p: u16, i: u16| {
+            let ip = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, p, i * 256, 0, 0, 0, 1));
+            groups(ip, Some(NodeId([(p * 8 + i) as u8; 32])))
+        };
+        let light = groups(
+            IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb9, 0, 0, 0, 0, 0, 1)),
+            Some(NodeId([0xEE; 32])),
+        );
+        let (mut asked, mut got) = (0, 0);
+        for step in 0..=100u32 {
+            let now = t0 + Duration::from_millis(100) * step;
+            // 5 heavy /48, 4 /56 and 4 nodes each: 5 × 800/s wanted, more
+            // than the shared 3 000/s.
+            for p in 1..=5 {
+                for i in 0..4 {
+                    b.take(&heavy(p, i), 200, now);
+                }
+            }
+            // After the first second, the shared part is gone at each step.
+            if step >= 10 {
+                asked += 5;
+                got += b.take(&light, 5, now);
+            }
+        }
+        assert_eq!(got, asked);
     }
 
     #[test]
@@ -782,9 +929,12 @@ mod tests {
             p.acquire(&groups(IpAddr::from([198, 51, 100, 1]), node(1)))
                 .is_none()
         );
-        // One /48 for many /64, each its own node.
-        let in_48: Vec<Permit> = (0..64u16)
-            .filter_map(|n| p.acquire(&groups(net64(n), Some(NodeId([10 + n as u8; 32])))))
+        // One /48 for /64 of four /56 (16 each), each its own node: 32 in
+        // all, not 32 per /56.
+        let in_48: Vec<Permit> = spread(4, 16)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, n)| p.acquire(&groups(net64(n), Some(NodeId([10 + i as u8; 32])))))
             .collect();
         assert_eq!(in_48.len(), 32);
         held.pop();

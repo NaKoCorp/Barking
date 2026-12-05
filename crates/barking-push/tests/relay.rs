@@ -449,7 +449,10 @@ async fn wake_without_node_cert_refused() {
         .wake(vec![relay.sealed(&token(1, today() + 1))])
         .await
         .unwrap_err();
-    assert!(matches!(err, ClientError::Refused(_)), "{err:?}");
+    assert!(
+        matches!(err, ClientError::Refused(ErrorReason::Unsupported)),
+        "{err:?}"
+    );
     // Refused unopened, nothing pushed.
     assert_eq!(relay.stats.snapshot(), Default::default());
     assert!(relay.pusher.got.lock().unwrap().is_empty());
