@@ -248,9 +248,11 @@ impl Conns {
         })
     }
 
-    /// A slot for a peer whose kind is known: an anonymous one stops at 80 %
+    /// A slot for a peer whose kind is known (the relay itself only knows
+    /// it after the handshake: see `try_acquire_pending` and `settle`): an anonymous one stops at 80 %
     /// of `max_connections`, a node's at the cap. Refused too when the
     /// global cap or any group's cap is reached.
+    #[cfg(test)]
     fn try_acquire(self: &Arc<Self>, groups: &[Group], authenticated: bool) -> Option<ConnSlot> {
         let kind = if authenticated {
             Kind::Node
