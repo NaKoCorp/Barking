@@ -702,10 +702,11 @@
 "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0 license" = "IP Geolocation by DB-IP (https://db-ip.com), licence CC BY 4.0";
 "Fira Code font" = "Police Fira Code";
 
-/* Settings › GitHub: two rows that open the public repository. */
-"Source code" = "Code source";
+/* Settings › GitHub: a star on the public repository, and its GitHub Sponsors page. */
 "Star Barking on GitHub" = "Mettre une étoile à Barking sur GitHub";
-"Then tap the star on its GitHub page" = "Puis touche l’étoile sur sa page GitHub";
+"Its code is open: a star helps others find it" = "Son code est ouvert : une étoile aide d’autres personnes à le trouver";
+"Sponsor Barking" = "Soutenir Barking";
+"Fund its development through GitHub Sponsors" = "Finance son développement avec GitHub Sponsors";
 
 /* Contact requests: the chat list, the Invitations entry and screen. */
 "Invitation" = "Invitation";
