@@ -23,7 +23,16 @@ struct OnboardingFlow: View {
                     case .confirm:
                         PhraseConfirmView(model: model) { finish() }
                     case .recover:
-                        RecoverView(model: model) { core in recovered(core) }
+                        RecoverView(model: model) { core in model.lock(core, then: .restore) }
+                    case .lock:
+                        if let locking = model.locking {
+                            LockIdentityView(core: locking.core, step: locking.then == .ready ? "step 3 of 3" : nil) {
+                                switch locking.then {
+                                case .ready: ready(locking.core)
+                                case .restore: recovered(locking.core)
+                                }
+                            }
+                        }
                     case .link:
                         LinkFromExistingView()
                     case .restoreResult:
@@ -35,8 +44,9 @@ struct OnboardingFlow: View {
         .onAppear { if let step = router.takeOnboardingStep() { model.path = [step] } }
     }
 
+    /// The phrase is done (confirmed or "Later"): the lock step, then the app.
     private func finish() {
-        if let core = model.createdCore { ready(core) }
+        if let core = model.createdCore { model.lock(core, then: .ready) }
     }
 
     /// The ways out of the restore screen, with the app's real effects.

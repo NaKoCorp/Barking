@@ -88,19 +88,19 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.licenses")
                 }
                 // Both rows leave the app for github.com: nothing is fetched
-                // from here, so GitHub only sees whoever taps (no star count).
+                // from here, so GitHub only sees whoever taps (no star count,
+                // no sponsor list).
                 FormCard {
                     Button { openURL(Self.repository) } label: {
-                        FormRow(title: Text("Source code"),
-                                subtitle: Text(verbatim: "github.com/NaKoCorp/Barking").font(.bMeta),
-                                icon: "chevron.left.forwardslash.chevron.right") { RowGlyph(symbol: "arrow.up.forward") }
-                    }
-                    .accessibilityIdentifier("settings.github")
-                    Button { openURL(Self.repository) } label: {
-                        FormRow("Star Barking on GitHub", subtitle: "Then tap the star on its GitHub page",
+                        FormRow("Star Barking on GitHub", subtitle: "Its code is open: a star helps others find it",
                                 icon: "star") { RowGlyph(symbol: "arrow.up.forward") }
                     }
-                    .accessibilityIdentifier("settings.github.star")
+                    .accessibilityIdentifier("settings.github")
+                    Button { openURL(Self.sponsors) } label: {
+                        FormRow("Sponsor Barking", subtitle: "Fund its development through GitHub Sponsors",
+                                icon: "heart") { RowGlyph(symbol: "arrow.up.forward") }
+                    }
+                    .accessibilityIdentifier("settings.github.sponsor")
                 }
                 #if BARKING_DEV
                 FormCard {
@@ -139,6 +139,9 @@ struct SettingsView: View {
     /// The public repository: the code, and the Star button (a star needs a
     /// GitHub account, which Barking never holds).
     static let repository = URL(string: "https://github.com/NaKoCorp/Barking")!
+
+    /// NaKoCorp's GitHub Sponsors page (the account in .github/FUNDING.yml).
+    static let sponsors = URL(string: "https://github.com/sponsors/NaKoCorp")!
 
     /// The language the app shows, in that language ("Français", "English").
     static var languageName: String {

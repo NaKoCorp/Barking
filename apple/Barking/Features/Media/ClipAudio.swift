@@ -17,7 +17,14 @@ final class ClipAudio {
 
     /// Sets the audio session for a category, or lets it go (nil). Tests
     /// record it instead.
-    @ObservationIgnored var session: (AVAudioSession.Category?) -> Void = ClipAudio.applySession
+    @ObservationIgnored var session: (AVAudioSession.Category?) -> Void = { category in
+        // Off the main thread: setActive blocks for a moment (longest when
+        // it deactivates), and the speaker icon must change at the tap.
+        // One serial queue keeps the changes in the order of the taps.
+        ClipAudio.sessionQueue.async { ClipAudio.applySession(category) }
+    }
+
+    nonisolated private static let sessionQueue = DispatchQueue(label: "barking.clip.session", qos: .userInitiated)
 
     /// `explicit`: a tap on the speaker button. Automatic sound uses
     /// `.ambient` (the silent switch mutes it, other audio keeps playing);
