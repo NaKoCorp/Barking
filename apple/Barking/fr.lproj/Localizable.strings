@@ -145,7 +145,7 @@
 "not verified" = "non vérifié";
 "receive, write, send" = "recevoir, écrire, envoyer";
 "sent" = "envoyé";
-"step 2 of 2" = "étape 2 sur 2";
+"step 2 of 3" = "étape 2 sur 3";
 "this device" = "cet appareil";
 "verified" = "vérifié";
 "welcome" = "bienvenue";
@@ -952,3 +952,19 @@
 
 /* My code: the identity is sealed and its key is gone (the 24 words seal it again). */
 "Your identity is locked: the key that opened it on this iPhone is gone." = "Ton identité est verrouillée : la clé qui l’ouvrait sur cet iPhone a disparu.";
+
+/* Onboarding › lock step: Face ID explained before its system prompt. */
+"step 3 of 3" = "étape 3 sur 3";
+"Lock your identity on this iPhone" = "Verrouille ton identité sur cet iPhone";
+"Lock your identity" = "Verrouiller ton identité";
+"Use Face ID" = "Utiliser Face ID";
+"Use Touch ID" = "Utiliser Touch ID";
+"Use Optic ID" = "Utiliser Optic ID";
+"Use the passcode" = "Utiliser le code";
+"Your identity signs your code and holds your rescue key. Face ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Face ID la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Your identity signs your code and holds your rescue key. Touch ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Touch ID la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Your identity signs your code and holds your rescue key. Optic ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Optic ID la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Your identity signs your code and holds your rescue key. The iPhone passcode keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Le code de l’iPhone la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Asked again when you come back to Barking or show your code." = "Redemandé quand tu reviens dans Barking ou montres ton code.";
+"Set a passcode on the iPhone to lock it" = "Définis un code sur l’iPhone pour la verrouiller";
+"Until then, your identity is protected like the phone’s data." = "D’ici là, ton identité est protégée comme les données du téléphone.";

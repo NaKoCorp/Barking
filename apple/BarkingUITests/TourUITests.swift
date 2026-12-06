@@ -145,6 +145,11 @@ final class TourUITests: XCTestCase {
         }
         // Skip: the chats keep the "not confirmed" banner.
         if app.buttons[L.later].exists { app.buttons[L.later].tap() }
+        // The lock step: Face ID explained before its system prompt.
+        if app.buttons["lock.continue"].waitForExistence(timeout: 10) {
+            snap(app, "lock-identity")
+            app.buttons["lock.continue"].tap()
+        }
         // The card opened at launch shows its Add button once the chats are up.
         _ = app.buttons[L.add].waitForExistence(timeout: 10)
         snap(app, "add-contact-from-link")

@@ -73,6 +73,26 @@ final class RootController {
         await refresh(core)
     }
 
+    /// Onboarding's lock step: makes the key and seals the root, closes it,
+    /// then opens it once behind Face ID or the passcode, so the system
+    /// prompt comes while the screen says why (and a key that does not
+    /// open shows now, not at the first return to the app). `nil` when
+    /// nothing could be locked (no passcode) or no prompt may show.
+    func lockNow(_ core: CoreService) async -> RootGuard.Unlock? {
+        guard canPrompt, canProtect else { return nil }
+        _ = await guardian.provision(core)
+        guard (try? await core.rootProtected()) == true else {
+            await refresh(core)
+            return nil
+        }
+        await guardian.lock(core)
+        tried = true
+        let outcome = await guardian.unlock(core, reason: Self.reason)
+        apply(outcome)
+        await refresh(core)
+        return outcome
+    }
+
     /// An operation found the root locked: Face ID again, whatever an
     /// earlier cancel did. `false` keeps the operation's `RootLocked`.
     func unlockOnDemand(_ core: CoreService) async -> Bool {
