@@ -933,7 +933,6 @@
 "Lock, wipe, rescue key" = "Verrou, effacement, clé de secours";
 "Rescue key and identity" = "Clé de secours et identité";
 "Protected by Face ID" = "Protégée par Face ID";
-"Locked" = "Verrouillée";
 "Locked: its key is gone" = "Verrouillée : sa clé a disparu";
 "Not protected" = "Non protégée";
 "Not protected: no passcode on the iPhone" = "Non protégée : pas de code sur l’iPhone";
@@ -965,6 +964,6 @@
 "Your identity signs your code and holds your rescue key. Touch ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Touch ID la garde fermée si quelqu’un d’autre a ton téléphone.";
 "Your identity signs your code and holds your rescue key. Optic ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Optic ID la garde fermée si quelqu’un d’autre a ton téléphone.";
 "Your identity signs your code and holds your rescue key. The iPhone passcode keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Le code de l’iPhone la garde fermée si quelqu’un d’autre a ton téléphone.";
-"Asked again when you come back to Barking or show your code." = "Redemandé quand tu reviens dans Barking ou montres ton code.";
+"Asked again only when you show your code or add a device." = "Redemandé seulement quand tu montres ton code ou ajoutes un appareil.";
 "Set a passcode on the iPhone to lock it" = "Définis un code sur l’iPhone pour la verrouiller";
 "Until then, your identity is protected like the phone’s data." = "D’ici là, ton identité est protégée comme les données du téléphone.";

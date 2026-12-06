@@ -26,8 +26,8 @@ struct SecuritySettingsView: View {
     static func rootLine(_ status: RootController.Status, canProtect: Bool) -> LocalizedStringKey? {
         switch status {
         case .unknown: nil
-        case .unlocked: "Protected by Face ID"
-        case .locked: "Locked"
+        // Closed until the code or a device needs it: protected all the same.
+        case .unlocked, .locked: "Protected by Face ID"
         case .keyMissing: "Locked: its key is gone"
         case .unprotected: canProtect ? "Not protected" : "Not protected: no passcode on the iPhone"
         case .notHeld: "Kept on your admin device"
