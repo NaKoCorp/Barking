@@ -83,20 +83,22 @@ Pour arrêter la recherche, réglez `[info] origin_lookup = false`.
 | `error: configuration: <file>: No such file or directory (os error 2)` | Le chemin passé à `--config` est faux. |
 | `error: configuration: seal_keys must hold 1 or 2 keys` | Listez une clé de scellement, ou deux pendant un changement de clé. |
 | `error: configuration: duplicate seal key id` | Deux clés de scellement ont le même identifiant. |
+| `error: configuration: apns_environments is empty`, `error: configuration: duplicate apns_environments entry` | Listez `"Production"`, `"Sandbox"` ou les deux, chacun une fois, ou retirez la clé pour garder la valeur par défaut. |
 | `error: configuration: listen is empty`, `error: configuration: connection limits must be positive`, `error: configuration: log_interval_secs must be positive` | Une valeur obligatoire est vide ou vaut 0. |
 | `error: <file>: No such file or directory (os error 2)` | Un fichier de clé cité dans la configuration manque. |
 | `error: <file> must have mode 0600 (readable by other users)` | Passez le fichier de clé en `chmod 600`, au nom de l'utilisateur du service. |
 | `error: APNs key unreadable` | `key_file` n'est pas un fichier `.p8` PEM PKCS#8. Téléchargez à nouveau la clé chez Apple. |
-| `error: node key unreadable`, `error: seal key must be 32 raw bytes` | Un fichier de clé est abîmé ou n'est pas du bon type. Recréez-le avec `keygen-node` ou `keygen-seal`. |
+| `error: seal key v2 refused: generate a new v3 key` | La clé de scellement est une clé X25519 brute de 32 octets d'une version précédente. Créez-en une nouvelle avec `seal-keygen`, sous un identifiant autre que 1 ou 2, publiez un build de l'app avec sa clé publique, puis détruisez l'ancien fichier. |
+| `error: node key unreadable`, `error: <file>: seal key must be BKPS3 followed by 32 bytes` | Un fichier de clé est abîmé ou n'est pas du bon type. Recréez-le avec `keygen-node` ou `seal-keygen`. |
 | `error: configuration: the host trust store has no root certificates, APNs TLS cannot be verified (install ca-certificates, or set SSL_CERT_FILE / SSL_CERT_DIR)` | Installez les certificats racines du système, ou pointez ces variables vers un fichier de certificats. L'image en contient déjà. |
 | `error: configuration: APNs URLs must use https` | `production_url` ou `sandbox_url` commence par `http://`. |
 | `error: invalid listen address` | Une entrée de `listen` n'a pas la forme `ip:port`. |
-| `error: <file> already exists`, `error: File exists (os error 17)` | `keygen-node` ou `keygen-seal` refuse d'écraser une clé. Choisissez un autre `--out`. |
+| `error: <file> already exists`, `error: File exists (os error 17)` | `keygen-node` ou `seal-keygen` refuse d'écraser une clé. Choisissez un autre `--out`. |
 
 Pendant le fonctionnement :
 
 - **`relay unavailable: APNs failing`.** Les envois du relais vers Apple échouent de son fait : identifiants refusés (un `.p8` révoqué, un `key_id` ou un `team_id` faux), pas de route vers Apple, ou serveurs d'Apple en panne. Les lignes `apns errors code=<n>` précisent lequel. Le relais refuse les connexions jusqu'à écrire `relay available again`.
-- **`invalid` augmente.** Des jetons scellés avec une clé que le relais n'a plus : un build de l'app qui utilise encore une clé de scellement retirée.
+- **`invalid` augmente.** Des jetons scellés avec une clé que le relais n'a plus (un build de l'app qui utilise encore une clé de scellement retirée), ou pour un environnement APNs absent de `apns_environments` (un build de développement sur un relais de production).
 - **`unregistered` augmente.** Apple indique que les jetons d'appareil ne sont plus valables, par exemple après la suppression de l'app.
 - **`drain timed out: in-flight pushes abandoned`.** À l'arrêt, des envois ne se sont pas terminés en 10 secondes.
 

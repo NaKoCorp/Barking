@@ -12,12 +12,14 @@ tmp="$(cd "$tmp" && pwd)"
 
 node_id="0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 relay_id="aa00bb11cc22dd33ee44ff5566778899aa00bb11cc22dd33ee44ff5566778899"
-seal_pub="1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+# A hybrid seal public key: 1216 bytes, bare hex (2432 characters).
+seal_pub="$(printf '0123456789abcdef%.0s' $(seq 152))"
 
 # Fake docker: one line per call in $FAKE_DOCKER_LOG (arguments separated by
 # a tab, so a path with spaces stays one field).
 mkdir -p "$tmp/bin"
-# Knobs: FAKE_FAIL=<word> fails any call that has this word; FAKE_VOLUMES lists
+# Knobs: FAKE_FAIL=<word> fails any call that has this word; FAKE_SEAL_PUB
+# replaces the public key the seal commands print; FAKE_VOLUMES lists
 # volumes that already exist; FAKE_STRICT_ENV=1 fails compose calls made
 # without BARKING_VERSION in the environment (compose would refuse to
 # interpolate the file when deploy/.env is missing).
@@ -34,7 +36,8 @@ case " \$* " in
   " volume inspect "*) case " \${FAKE_VOLUMES:-} " in *" \$3 "*) exit 0 ;; *) exit 1 ;; esac ;;
   *" init "*) printf 'identifier  : $node_id\naddress     : 0.0.0.0:4433\n' ;;
   *" keygen-node "*) printf 'node id : $relay_id\n' ;;
-  *" keygen-seal "*) printf 'id         : 1\npublic key : $seal_pub\n' ;;
+  *" seal-keygen "*) printf '%s\n' "\${FAKE_SEAL_PUB:-$seal_pub}" ;;
+  *" seal-public "*) printf '%s\n' "\${FAKE_SEAL_PUB:-$seal_pub}" ;;
 esac
 exit 0
 EOF
@@ -104,17 +107,20 @@ pcfg="$repo/deploy/config/barking-push.toml"
 block="BARKING_RELAY_HOST = relay.example.org
 BARKING_RELAY_PORT = 4434
 BARKING_RELAY_ID = $relay_id
-BARKING_RELAY_SEAL_ID = 1
+BARKING_RELAY_SEAL_ID = 3
 BARKING_RELAY_SEAL_PUBLIC = $seal_pub"
 if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -qF "$block" \
   && has "$pcfg" 'listen = ["0.0.0.0:4434"]' \
   && has "$pcfg" 'node_key_file = "/var/lib/barking-push/node.key"' \
-  && has "$pcfg" '{ id = 1, file = "/var/lib/barking-push/seal1.key" }' \
+  && has "$pcfg" '{ id = 3, file = "/var/lib/barking-push/seal3.key" }' \
   && has "$pcfg" 'team_id = "ABCDE12345"' && has "$pcfg" 'key_id = "FGHIJ67890"' \
   && has "$pcfg" 'topic = "com.nakocorp.barking"' \
   && has "$pcfg" 'key_file = "/var/lib/barking-push/apns.p8"' \
   && grep -q $'keygen-node\t--out\t/var/lib/barking-push/node.key' "$FAKE_DOCKER_LOG" \
-  && grep -q $'keygen-seal\t--out\t/var/lib/barking-push/seal1.key\t--id\t1' "$FAKE_DOCKER_LOG" \
+  && grep -q $'seal-keygen\t--out\t/var/lib/barking-push/seal3.key$' "$FAKE_DOCKER_LOG" \
+  && grep -q $'seal-public\t--key\t/var/lib/barking-push/seal3.key$' "$FAKE_DOCKER_LOG" \
+  && ! grep -q 'keygen-seal' "$FAKE_DOCKER_LOG" \
+  && printf '%s' "$out" | grep -qF 'v3 key ids must not reuse v2 ids' \
   && grep -qF "type=bind,src=$repo/Key Dir/AuthKey.p8,dst=/in/apns.p8,readonly" "$FAKE_DOCKER_LOG" \
   && grep -q 'barking_relay-secrets:/s' "$FAKE_DOCKER_LOG" \
   && has "$repo/deploy/config/barking-node.toml" '[info]' \
@@ -222,7 +228,7 @@ run --version 0.1.0 --public-addr 80.67.169.12:4433
 cp "$repo/deploy/config/barking-node.toml" "$tmp/before.toml"
 : > "$FAKE_DOCKER_LOG"
 relay_args
-FAKE_FAIL=keygen-seal run --version 0.1.0 --public-addr 80.67.169.12:4433 "${ra[@]}"
+FAKE_FAIL=seal-keygen run --version 0.1.0 --public-addr 80.67.169.12:4433 "${ra[@]}"
 t=failed_relay_init_is_cleaned
 if [ "$code" -eq 1 ] && [ ! -e "$repo/deploy/config/barking-push.toml" ] \
   && grep -q $'volume\trm\t-f\tbarking_relay-secrets' "$FAKE_DOCKER_LOG" \
@@ -231,8 +237,18 @@ if [ "$code" -eq 1 ] && [ ! -e "$repo/deploy/config/barking-push.toml" ] \
 : > "$FAKE_DOCKER_LOG"
 run --version 0.1.0 --public-addr 80.67.169.12:4433 "${ra[@]}"
 t=retry_after_failed_relay_init
-if [ "$code" -eq 0 ] && ! grep -q $'\tinit\t' "$FAKE_DOCKER_LOG" && grep -q keygen-seal "$FAKE_DOCKER_LOG"
+if [ "$code" -eq 0 ] && ! grep -q $'\tinit\t' "$FAKE_DOCKER_LOG" && grep -q seal-keygen "$FAKE_DOCKER_LOG"
 then ok "$t"; else ko "$t (code $code)"; fi
+
+# --- rejects_v2_seal_public: a 32-byte (64-hex) key is not a hybrid key
+fresh
+run --version 0.1.0 --public-addr 80.67.169.12:4433
+: > "$FAKE_DOCKER_LOG"
+relay_args
+FAKE_SEAL_PUB="${seal_pub:0:64}" run --version 0.1.0 --public-addr 80.67.169.12:4433 "${ra[@]}"
+t=rejects_v2_seal_public
+if [ "$code" -eq 1 ] && [ ! -e "$repo/deploy/config/barking-push.toml" ] \
+  && printf '%s' "$out" | grep -qF "printed no 1216-byte public key"; then ok "$t"; else ko "$t (code $code)"; fi
 
 # --- a failed run deletes only a volume it created
 fresh

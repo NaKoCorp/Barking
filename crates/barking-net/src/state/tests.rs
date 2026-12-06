@@ -1,10 +1,8 @@
 use std::time::Duration;
 
-use barking_packet::Kind;
 use barking_proto::{NodeInfoReport, NodeOrigin};
 
 use super::*;
-use crate::plan::plan_deposits;
 use crate::test_support::{id_of, record, subject};
 
 const NOW: u64 = 1_800_000_000;
@@ -62,98 +60,6 @@ fn unreadable_state_starts_empty() {
 }
 
 #[test]
-fn migration_keeps_deposits_and_positions() {
-    let (_dir, mut core) = subject(NOW);
-    let outbox = core.pending_outbox(NOW).unwrap();
-    let message = outbox
-        .iter()
-        .find(|b| Packet::decode(b).unwrap().kind == Kind::Message)
-        .unwrap()
-        .clone();
-    let p = Packet::decode(&message).unwrap();
-    let (n0, n1) = (id_of(0), id_of(1));
-    let legacy = LegacyState {
-        nodes: vec![
-            LegacyNode {
-                id: n0.to_string(),
-                sessions: vec![Seen {
-                    mailbox: hex(&[5; 16]),
-                    seq: 9,
-                }],
-                intro: vec![Seen {
-                    mailbox: hex(&[6; 16]),
-                    seq: 4,
-                }],
-                deposited: vec![
-                    Deposited {
-                        id: hex(&p.id.0),
-                        until: NOW + 3600,
-                    },
-                    // Unknown packet: nothing to keep.
-                    Deposited {
-                        id: hex(&[0xee; 16]),
-                        until: NOW + 3600,
-                    },
-                ],
-            },
-            // Malformed identifier: skipped.
-            LegacyNode {
-                id: "not-an-id".into(),
-                ..LegacyNode::default()
-            },
-        ],
-    };
-    let text = toml::to_string(&legacy).unwrap();
-    core.set_transport_state(LEGACY_STATE_KEY, text.as_bytes())
-        .unwrap();
-
-    let s = NetState::load(&mut core, NOW, true).unwrap();
-    assert_eq!(s.positions.get(&(n0, MailboxId([5; 16]))), Some(&9));
-    assert_eq!(s.positions.get(&(n0, MailboxId([6; 16]))), Some(&4));
-    assert_eq!(s.positions.len(), 2);
-    // The deposit delay holds: the message is not redeposited on n0 yet,
-    // and goes to the next responsible.
-    let plan = plan_deposits(
-        std::slice::from_ref(&message),
-        &s.ledger,
-        |_| vec![n0, n1],
-        NOW,
-    );
-    assert_eq!(plan.len(), 1);
-    assert!(plan[0].node == n1 && plan[0].first_copy);
-    // After the delay, n0 is eligible again.
-    let later = plan_deposits(
-        std::slice::from_ref(&message),
-        &s.ledger,
-        |_| vec![n0, n1],
-        NOW + 3600,
-    );
-    assert_eq!(later[0].node, n0);
-
-    // The old key is erased, the new state saved.
-    assert_eq!(
-        core.transport_state(LEGACY_STATE_KEY).unwrap(),
-        Some(Vec::new())
-    );
-    let again = NetState::load(&mut core, NOW, true).unwrap();
-    assert_eq!(again.positions, s.positions);
-    assert_eq!(again.ledger, s.ledger);
-}
-
-#[test]
-fn unreadable_legacy_state_is_dropped_and_erased() {
-    let (_dir, mut core) = subject(NOW);
-    core.set_transport_state(LEGACY_STATE_KEY, b"[[node]\nid = ")
-        .unwrap();
-    let s = NetState::load(&mut core, NOW, true).unwrap();
-    assert!(s.positions.is_empty());
-    assert_eq!(
-        core.transport_state(LEGACY_STATE_KEY).unwrap(),
-        Some(Vec::new())
-    );
-}
-
-#[test]
 fn positions_follow_resume_and_prune() {
     let mut s = NetState::new(true);
     let (n, m1, m2) = (id_of(0), MailboxId([1; 16]), MailboxId([2; 16]));
@@ -181,27 +87,6 @@ fn positions_follow_resume_and_prune() {
     assert_eq!(back.reread_at.get(&(n, m1)), Some(&NOW));
 }
 
-#[test]
-fn old_positions_read_back() {
-    let seen = vec![
-        Seen {
-            mailbox: data_encoding::HEXLOWER.encode(&[1; 16]),
-            seq: 7,
-        },
-        // Malformed entries are skipped.
-        Seen {
-            mailbox: "zz".into(),
-            seq: 9,
-        },
-    ];
-    let back = to_resume(&seen);
-    assert_eq!(back.seen.len(), 1);
-    assert_eq!(back.seen.get(&[1; 16]), Some(&7));
-    // Old format (`at`) read back as a deadline.
-    let d: Deposited = toml::from_str("id = \"x\"\nat = 5").unwrap();
-    assert_eq!(d.until, 5);
-}
-
 /// A state with one entry in every part (the view's and the ledger's
 /// encodings are nested in it).
 fn golden_state() -> NetState {
@@ -221,7 +106,7 @@ fn golden_state() -> NetState {
     s
 }
 
-/// The bytes of `golden_state` under `FORMAT` 1.
+/// The bytes of `golden_state` under format 1, as earlier versions stored it.
 const FORMAT_1: &str = concat!(
     "01a701018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60ab1a5fd7c2069101ecc263",
     "164bd7c90cda670b9e5b2c0c1c56b4c79187158d8a514015787006ba31010a000001a01f0080a4a7",
@@ -241,57 +126,17 @@ const FORMAT_1: &str = concat!(
     "1a5fd7c20691808004",
 );
 
+/// Blank slate: format 1, the state of earlier versions, reads as an
+/// unreadable state (an empty one, `reset` told), never migrated.
 #[test]
-fn format_1_bytes_are_frozen() {
-    // `StoredV1` still writes the bytes first released.
-    assert_eq!(
-        hex(&golden_state().encode_format_1().unwrap()),
-        FORMAT_1,
-        "the format 1 layout changed: it must stay readable as released"
-    );
-}
-
-/// Empty trailing tables of format 2: five empty sequences.
-const EMPTY_V2_TAIL: &str = "0000000000";
-
-#[test]
-fn format_1_state_migrates_to_2() {
-    // The released bytes read as format 2, every format 1 field unchanged:
-    // the encoding is the old one under the new version, then empty tables.
+fn format_1_state_is_absent() {
     let v1 = data_encoding::HEXLOWER.decode(FORMAT_1.as_bytes()).unwrap();
-    let back = NetState::decode(&v1, NOW, true).expect("format 1 still reads");
-    let golden = golden_state();
-    assert_eq!(
-        hex(&back.encode().unwrap()),
-        format!("02{}{}", &FORMAT_1[2..], EMPTY_V2_TAIL)
-    );
-    assert_eq!(back.positions, golden.positions);
-    assert_eq!(back.ledger, golden.ledger);
-    assert_eq!(back.unaudited, golden.unaudited);
-    assert_eq!(back.page_bytes, golden.page_bytes);
-    assert!(back.view.get(&id_of(0)).unwrap().confirmed);
-    assert!(back.info.is_empty() && back.latency.is_empty() && back.blocked.is_empty());
-    assert!(back.defaults.is_empty() && back.dismissed_defaults.is_empty());
-
-    // A format 1 state with nodes added by hand, through the database.
+    assert!(NetState::decode(&v1, NOW, true).is_none());
     let (_dir, mut core) = subject(NOW);
-    let mut s = golden_state();
-    s.view
-        .add_manual(id_of(4), crate::test_support::addr(9, 9, 9).into(), NOW);
-    s.view
-        .add_manual(id_of(5), crate::test_support::addr(8, 8, 8).into(), NOW);
-    core.set_transport_state(STATE_KEY, &s.encode_format_1().unwrap())
-        .unwrap();
+    core.set_transport_state(STATE_KEY, &v1).unwrap();
     let (back, reset) = NetState::load_checked(&mut core, NOW, true).unwrap();
-    assert!(!reset);
-    for n in [4, 5] {
-        let e = back.view.get(&id_of(n)).expect("hand-added node kept");
-        assert!(e.manual);
-        assert_eq!(e.manual_addr, s.view.get(&id_of(n)).unwrap().manual_addr);
-    }
-    assert_eq!(back.view.len(), 3);
-    assert_eq!(back.positions, s.positions);
-    assert_eq!(back.ledger, s.ledger);
+    assert!(reset);
+    assert!(back.positions.is_empty() && back.view.is_empty());
 }
 
 fn report(software: &str) -> NodeInfoReport {

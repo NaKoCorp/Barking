@@ -1,14 +1,21 @@
-//! Log-write limiter for events a third party can trigger at will
-//! (rejected frames, undecryptable packets, duplicates):
-//! at most one entry per type and per reason every
-//! `NOISY_EVENT_LOG_INTERVAL_SECS`. In memory only: a reopen
-//! starts from zero.
+//! Log-write limiters for events a third party can trigger at will.
+//! Rejected frames, undecryptable packets, duplicates: at most one entry
+//! per type and per reason every `NOISY_EVENT_LOG_INTERVAL_SECS`, in memory
+//! only (a reopen starts from zero). Events a contact triggers (a session,
+//! a new card, a new bundle): at most one entry per contact and per type
+//! every `PER_CONTACT_LOG_INTERVAL_SECS`, the others counted on it, in the
+//! store (spec B5).
 
-use super::log;
+use super::{log, log_about};
 use crate::Result;
+use crate::identity::root::Fingerprint;
 use crate::packet::PacketId;
 use crate::store::Queries;
 use crate::transparency::TransparencyEvent;
+
+/// Interval, per contact and per type, between two entries of an event
+/// that contact triggers (`log_per_contact`).
+pub const PER_CONTACT_LOG_INTERVAL_SECS: u64 = 3_600;
 
 /// Minimum interval, per noisy event type and per reason, between
 /// two log entries.
@@ -71,6 +78,71 @@ pub(super) fn log_limited(
     Ok(())
 }
 
+/// Events a contact (`fp`) triggers at will, throttled per contact.
+fn per_contact(e: &TransparencyEvent) -> bool {
+    matches!(
+        e,
+        TransparencyEvent::SessionEstablished { .. }
+            | TransparencyEvent::ContactCardUpdated { .. }
+            | TransparencyEvent::BundleUpdated { .. }
+    )
+}
+
+/// Logs `e`, triggered by the contact `fp` (or by one of my devices, `fp`
+/// then my own fingerprint), dated `now`. A session, a new card or a new
+/// bundle is written at most once per contact, type and
+/// `PER_CONTACT_LOG_INTERVAL_SECS`: within that time the entry already
+/// written counts one more instead (a card's added and removed devices
+/// summed, so that a later update cannot hide a replacement). Any other
+/// event is written as is.
+pub(super) fn log_per_contact(
+    q: &impl Queries,
+    fp: Fingerprint,
+    e: &TransparencyEvent,
+    now: u64,
+) -> Result<()> {
+    if per_contact(e) {
+        let after = now.saturating_sub(PER_CONTACT_LOG_INTERVAL_SECS);
+        if let Some((id, bytes)) = q.latest_event_about(fp, e.kind(), after)? {
+            let merged = postcard::from_bytes::<TransparencyEvent>(&bytes)
+                .ok()
+                .map(|old| merge(old, e))
+                .and_then(|m| postcard::to_allocvec(&m).ok())
+                .unwrap_or(bytes);
+            return q.bump_event(id, &merged);
+        }
+    }
+    log_about(q, now, None, Some(fp), e)
+}
+
+/// The entry `old` once `new`, of the same type, is counted on it: a card
+/// update sums the devices added and removed, under the newest alias; any
+/// other keeps the first event.
+fn merge(old: TransparencyEvent, new: &TransparencyEvent) -> TransparencyEvent {
+    match (old, new) {
+        (
+            TransparencyEvent::ContactCardUpdated {
+                contact,
+                added,
+                removed,
+                ..
+            },
+            TransparencyEvent::ContactCardUpdated {
+                alias,
+                added: more,
+                removed: fewer,
+                ..
+            },
+        ) => TransparencyEvent::ContactCardUpdated {
+            contact,
+            alias: alias.clone(),
+            added: added.saturating_add(*more),
+            removed: removed.saturating_add(*fewer),
+        },
+        (old, _) => old,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +152,32 @@ mod tests {
             packet_id: PacketId([0; 16]),
             reason: reason.into(),
         }
+    }
+
+    #[test]
+    fn merged_card_updates_keep_a_replacement_visible() {
+        let fp = crate::identity::root::Fingerprint([3; 32]);
+        let update = |alias: &str, added, removed| TransparencyEvent::ContactCardUpdated {
+            contact: fp,
+            alias: alias.into(),
+            added,
+            removed,
+        };
+        assert_eq!(
+            merge(update("a", 0, 0), &update("b", 1, 1)),
+            update("b", 1, 1)
+        );
+        assert_eq!(
+            merge(update("a", 2, 0), &update("a", u32::MAX, 3)),
+            update("a", u32::MAX, 3)
+        );
+        let session = |initiator| TransparencyEvent::SessionEstablished {
+            contact: fp,
+            device: crate::identity::device::DeviceId([1; 16]),
+            initiator,
+            post_quantum: true,
+        };
+        assert_eq!(merge(session(true), &session(false)), session(true));
     }
 
     #[test]

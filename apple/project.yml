@@ -93,7 +93,10 @@ targets:
         # keychain group (its application identifier), which the extension
         # does not share.
         BarkingRootKeychainGroup: $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
-        # Wake-up relay (empty: push off); set in Local.xcconfig.
+        # Wake-up relay (empty: push off); set in Local.xcconfig. The seal
+        # public key is the relay's 1216-byte hybrid key in hex (2432
+        # characters, `barking-push seal-public`); its id is the v3 key's id:
+        # v3 key ids must not reuse v2 ids.
         BarkingRelayHost: $(BARKING_RELAY_HOST)
         BarkingRelayPort: $(BARKING_RELAY_PORT)
         BarkingRelayId: $(BARKING_RELAY_ID)

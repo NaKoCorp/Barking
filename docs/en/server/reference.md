@@ -78,23 +78,29 @@ Runs the push relay until it receives `SIGTERM` or `SIGINT`, then lets the pushe
 |---|---|
 | `--config <CONFIG>` | Configuration file. Required. |
 
-### barking-push keygen-seal
+### barking-push seal-keygen
 
 ```text
-barking-push keygen-seal --out <OUT> --id <ID>
+barking-push seal-keygen --out <OUT>
 ```
 
-Writes a new X25519 seal key (the raw 32-byte secret, mode `0600`) and prints its identifier and its public key in hexadecimal, for the app's `BARKING_RELAY_SEAL_ID` and `BARKING_RELAY_SEAL_PUBLIC`. Never overwrites a file.
+Writes a new hybrid seal key, X25519 and ML-KEM-768 (`BKPS3` followed by a 32-byte secret, mode `0600`), and prints its public key in hexadecimal (1,216 bytes, 2,432 characters, on one line), for the app's `BARKING_RELAY_SEAL_PUBLIC`. The key's identifier is the one you give it in `seal_keys`, for `BARKING_RELAY_SEAL_ID`: never 1 or 2, the identifiers of the earlier X25519 keys. Never overwrites a file.
 
 | Option | Description |
 |---|---|
 | `--out <OUT>` | File to create. Required. |
-| `--id <ID>` | Key identifier, 0 to 255, unique among the keys in `seal_keys`. Required. |
+
+### barking-push seal-public
 
 ```text
-id         : 1
-public key : cc225f313207616a58574dead64a3455448324ea25051a07b6588b5f45013b63
+barking-push seal-public --key <KEY>
 ```
+
+Prints the public key of an existing seal key file, in hexadecimal, as `seal-keygen` does. Refuses a raw 32-byte file from an earlier release.
+
+| Option | Description |
+|---|---|
+| `--key <KEY>` | Seal key file. Required. |
 
 ### barking-push keygen-node
 
@@ -121,7 +127,7 @@ node id : 5KY5TGUMOMQSVLXFYOG547LQUH3LQZYSCGEZQMHKBYGKAL7NL73Q
 | `barking-node` | `<data_dir>/node.db` | SQLite database, mode `0600`. |
 | `barking-node` | `/etc/barking-node.toml` | Configuration, by convention ([example](../../deploy/barking-node.toml)). |
 | `barking-push` | `node_key_file` | Relay identity, base32 text, mode `0600`. |
-| `barking-push` | `seal_keys` files | Raw 32-byte X25519 secrets, mode `0600`. |
+| `barking-push` | `seal_keys` files | `BKPS3` followed by a 32-byte secret (hybrid X25519 and ML-KEM-768 key), mode `0600`. |
 | `barking-push` | `[apns] key_file` | APNs authentication key, mode `0600`. |
 | `barking-push` | `/etc/barking-push/barking-push.toml` | Configuration, by convention ([example](../../deploy/barking-push.toml.example)). |
 

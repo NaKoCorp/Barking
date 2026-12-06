@@ -4,7 +4,9 @@
 use barking_core::Core;
 use barking_core::identity::root::Fingerprint;
 use barking_core::store::Direction;
-use barking_core::transparency::TransparencyEvent;
+use barking_core::transparency::{
+    KIND_CONTACT_CARD_UPDATED, KIND_CONTACT_KEY_CHANGED, TransparencyEvent,
+};
 
 use crate::device::{Contact, Device, Message, contact_of, message_of, now};
 use crate::{BarkingError, guard};
@@ -13,8 +15,6 @@ use crate::{BarkingError, guard};
 const READ_KEY: &str = "app-read";
 /// Format version of the marks.
 const READ_VERSION: u8 = 1;
-/// Transparency events read for key changes.
-const LOG_LIMIT: usize = 10_000;
 
 #[derive(Debug, uniffi::Record)]
 pub struct UnreadCount {
@@ -195,14 +195,14 @@ impl Device {
         guard(|| self.with_core(|core| Ok(core.expire_ephemeral(now())?)))
     }
 
-    /// Contact key changes logged after `since` (Unix seconds).
+    /// Contact key changes logged after `since` (Unix seconds), read by
+    /// type: no flood of other entries can hide one (spec B5).
     pub fn key_changes(&self, since: u64) -> Result<Vec<KeyChange>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
                 Ok(core
-                    .transparency_log(LOG_LIMIT)?
+                    .events_of_kind(KIND_CONTACT_KEY_CHANGED, since)?
                     .into_iter()
-                    .filter(|(at, _)| *at >= since)
                     .filter_map(|(at, e)| match e {
                         TransparencyEvent::ContactKeyChanged { new, .. } => Some(KeyChange {
                             contact: new.to_string(),
@@ -221,9 +221,8 @@ impl Device {
         guard(|| {
             self.with_core_read(|core| {
                 Ok(core
-                    .transparency_log(LOG_LIMIT)?
+                    .events_of_kind(KIND_CONTACT_CARD_UPDATED, since)?
                     .into_iter()
-                    .filter(|(at, _)| *at >= since)
                     .filter_map(|(at, e)| device_change(at, e))
                     .collect())
             })

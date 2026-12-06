@@ -201,12 +201,25 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Installs the `ring` rustls provider as the process default (reqwest is
+/// `ring` provider for APNs: `X25519MLKEM768` first, `X25519` as a fallback
+/// (best effort; Apple's side may not speak the hybrid group). Both key
+/// shares go in the first `ClientHello`.
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            barking_proto::tls::X25519MLKEM768,
+            rustls::crypto::ring::kx_group::X25519,
+        ],
+        ..rustls::crypto::ring::default_provider()
+    }
+}
+
+/// Installs the APNs `ring` provider as the process default (reqwest is
 /// built without a provider so that aws-lc never enters the build). Safe to
 /// call more than once.
 pub fn install_crypto_provider() {
     // Err means a provider is already installed: nothing to do.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = crypto_provider().install_default();
 }
 
 fn base_client() -> reqwest::ClientBuilder {
@@ -258,5 +271,20 @@ mod tests {
     fn empty_trust_store_is_refused() {
         assert!(check_root_count(0).is_err());
         assert!(check_root_count(1).is_ok());
+    }
+
+    #[test]
+    fn apns_offers_hybrid_first() {
+        let expected = vec![
+            rustls::NamedGroup::X25519MLKEM768,
+            rustls::NamedGroup::X25519,
+        ];
+        let names = |p: &rustls::crypto::CryptoProvider| -> Vec<_> {
+            p.kx_groups.iter().map(|g| g.name()).collect()
+        };
+        assert_eq!(names(&crypto_provider()), expected);
+        install_crypto_provider();
+        let installed = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(names(installed), expected);
     }
 }

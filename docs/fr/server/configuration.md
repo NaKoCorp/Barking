@@ -141,7 +141,7 @@ Avec `false`, le nœud refuse les abonnements, n'envoie aucun réveil, ne fait a
 
 ### `max_subscriptions`
 
-Plafond des abonnements stockés, toutes boîtes confondues. Par défaut : `1000000`. Petit appareil : `100000`.
+Plafond des abonnements stockés, toutes boîtes confondues. Par défaut : `1000000`. Petit appareil : `100000`. Chaque abonnement stocke un jeton scellé de 1 344 octets au plus (scellement hybride X25519 et ML-KEM-768) : environ 1,3 Go de base au plafond par défaut, environ 130 Mo à `100000`.
 
 Une fois ce plafond atteint, un nouvel abonnement est refusé avec `NodeFull` tant que sa boîte aux lettres a encore des places libres. Seule une boîte pleine récupère une place : un abonnement qui prouve la propriété de la boîte (possible pour une boîte d'introduction) y évince le plus ancien abonnement sans preuve, sinon le plus ancien avec preuve, si bien que le total n'augmente pas.
 

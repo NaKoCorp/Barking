@@ -3,14 +3,18 @@
 use std::collections::HashSet;
 
 use rand_core::CryptoRng;
+use rusqlite::OptionalExtension;
 
 use super::send::SealTime;
-use super::{Core, OwnDevices, backup, load_card, log, requests, send, sync};
+use super::{Core, OwnDevices, backup, load_card, log, requests, rotation, send, sync};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::envelope::{MAX_TEXT_LEN, SyncOp};
-use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
+use crate::handshake::VersionedBundle;
+use crate::identity::{DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint};
 use crate::packet::Packet;
-use crate::store::{AvatarKind, BlockState, ContactClock, ContactRow, Queries};
+use crate::store::{
+    AvatarKind, BlockState, ContactClock, ContactRow, Queries, arr, map_err, to_i64,
+};
 use crate::transparency::{RequestResolution, TransparencyEvent};
 use crate::{CoreError, Result};
 
@@ -268,6 +272,12 @@ impl Core {
     /// have been deleted since). The messages it sent while blocked stay
     /// dropped, even those fetched only now. Never blocked: no effect.
     /// Synchronized with my other devices.
+    ///
+    /// Nothing went to it while blocked (spec B6): my current card goes to
+    /// it at once (`current_card`: signed now when this device holds the
+    /// root unlocked, otherwise the stored one, if any), and this device's
+    /// current bundle to its devices I hold a session with
+    /// (`rotation::send_current_to`).
     pub fn unblock_contact(
         &mut self,
         contact: &Fingerprint,
@@ -275,12 +285,20 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<()> {
         self.ensure_active()?;
+        // Before the transaction (it reads and writes the store). Without
+        // the root and without a stored card: no card, the bundle only.
+        let card = match self.current_card() {
+            Ok(card) => Some(card),
+            Err(CoreError::RootLocked | CoreError::NotAdmin) => None,
+            Err(e) => return Err(e),
+        };
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
             if !tx.block_state(*contact)?.blocked {
                 return Ok(());
             }
-            set_block_in(tx, device, *contact, false, now, rng)
+            set_block_in(tx, device, *contact, false, now, rng)?;
+            rotation::send_current_to(tx, device, *contact, card.as_ref(), now, rng)
         })
     }
 
@@ -353,6 +371,24 @@ impl Core {
         Ok(out)
     }
 
+    /// Upkeep of the key bundles, at each sync (and each key maintenance):
+    /// the bundles set aside because dated too far ahead are observed again
+    /// (spec §5.3: accepted once my clock reaches them, dropped 30 days
+    /// after they arrived), and the high marks of a contact deleted 37 days
+    /// ago are dropped. Does nothing on a core opened for reading.
+    pub fn recheck_bundles(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<()> {
+        self.ensure_active()?;
+        if self.store.is_read_only() {
+            return Ok(());
+        }
+        let Core { store, device, .. } = self;
+        let own_changed = store.transaction(|tx| recheck_deferred(tx, device, now, rng))?;
+        if own_changed {
+            self.reload_own_devices()?;
+        }
+        Ok(())
+    }
+
     /// Alias of a known contact, if it has one.
     pub(super) fn alias_in(q: &impl Queries, fp: Fingerprint) -> Result<Option<String>> {
         Ok(q.get_contact(fp)?.and_then(|c| alias_of(&c.alias)))
@@ -363,8 +399,6 @@ impl Core {
 pub(super) struct Checked {
     fp: Fingerprint,
     bytes: Vec<u8>,
-    /// Log timestamp: the list's (no clock here).
-    at: u64,
     /// Devices removed relative to the known card.
     revoked: Vec<DeviceId>,
     old: Option<ContactRow>,
@@ -390,20 +424,12 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
         return Err(CoreError::Malformed("card claiming one of my devices"));
     }
     let bytes = card.encode();
-    let at = card
-        .devices
-        .certs
-        .iter()
-        .map(|c| c.issued_at)
-        .max()
-        .unwrap_or(0);
-    // A device (identifier, signing key or X25519 key) belongs to
-    // a single contact only: otherwise a contact could get itself attributed
-    // another's messages.
-    if claimed_by_contact(q, Some(fp), &claimed)? {
-        return Err(CoreError::Malformed(
-            "device already associated with another contact",
-        ));
+    // A device (its full `DeviceId`) belongs to a single contact only:
+    // otherwise a contact could get itself attributed another's messages.
+    // Its X25519 key alone proves nothing (spec B4): two contacts listing
+    // the same `dh` with different signing keys do not exclude each other.
+    if let Some(by) = contact_claiming(q, Some(fp), &claimed)? {
+        return Err(CoreError::DeviceTaken { by });
     }
     let old = q.get_contact(fp)?;
     let mut revoked = Vec::new();
@@ -429,7 +455,6 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
     Ok(Checked {
         fp,
         bytes,
-        at,
         revoked,
         old,
     })
@@ -478,9 +503,11 @@ pub(super) fn add_in(
         && let Some(other) = q.find_contact_by_alias(a)?
         && other.fp != fp
     {
+        // Dated by my clock, never by the card's (spec B5): its owner
+        // chooses the dates of its certificates.
         log(
             q,
-            c.at,
+            now,
             None,
             &TransparencyEvent::ContactKeyChanged {
                 alias: a.to_owned(),
@@ -493,6 +520,7 @@ pub(super) fn add_in(
         verified = false;
     }
     q.upsert_contact(fp, &c.bytes, &stored_alias, verified)?;
+    observe_card_and_resend(q, device, fp, card, &card.bundles, now, rng)?;
     backup::mark_dirty(q, now)?;
     Ok((fp, replaced))
 }
@@ -551,7 +579,7 @@ pub(super) fn upsert_in(
             // add (`add_in`).
             log(
                 q,
-                clock.at,
+                now,
                 None,
                 &TransparencyEvent::ContactKeyChanged {
                     alias: alias.to_owned(),
@@ -578,6 +606,11 @@ pub(super) fn upsert_in(
         None => verified,
     };
     q.upsert_contact(fp, &bytes, alias, verified)?;
+    // The received card's bundles, against the card kept (the received one
+    // when newer): an older card's are stale, or refused for a device the
+    // kept card no longer lists.
+    let kept = load_card(&bytes)?;
+    observe_card_and_resend(q, device, fp, &kept, &card.bundles, now, rng)?;
     backup::mark_dirty(q, now)?;
     requests::resolve_request(q, fp, RequestResolution::AddedDirectly, now)?;
     requests::attach_queued_to_contact(q, fp)?;
@@ -676,6 +709,7 @@ pub(super) fn apply_card_update(
         q.delete_sessions_for_device(c.fp, *id)?;
     }
     q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified)?;
+    observe_card_and_resend(q, device, c.fp, card, &card.bundles, now, rng)?;
     // Not a backup change: a contact free to send card updates could
     // otherwise trigger my backup writes at will and match their timing to
     // my slot. The new card goes with the next write (one of my own
@@ -683,6 +717,442 @@ pub(super) fn apply_card_update(
     send::resend_unreceived(q, device, c.fp, &verified.added, now, rng)?;
     let removed = u32::try_from(c.revoked.len()).unwrap_or(u32::MAX);
     Ok((verified.added, removed))
+}
+
+/// The bundle a send to `device` of the contact `fp` uses (spec §5.3): the
+/// high mark kept for it in `contact_bundles`, the `VersionedBundle` of
+/// greatest `gen` accepted. `None`: no bundle known for that device.
+pub(super) fn effective_bundle(
+    q: &impl Queries,
+    fp: Fingerprint,
+    device: DeviceId,
+) -> Result<Option<VersionedBundle>> {
+    let row: Option<Vec<u8>> = q
+        .conn()
+        .query_row(
+            "SELECT bundle FROM contact_bundles WHERE contact_fp = ?1 AND device_id = ?2",
+            rusqlite::params![fp.0.as_slice(), device.0.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    row.map(|b| {
+        postcard::from_bytes(&b).map_err(|_| CoreError::Store("unreadable stored bundle".into()))
+    })
+    .transpose()
+}
+
+/// Quarantine reason for a refused key bundle (fixed text).
+pub(super) const R_BUNDLE_REFUSED: &str = "key bundle refused";
+
+/// A bundle dated more than this ahead of my clock is set aside (spec §5.3
+/// (d)): one day.
+pub(super) const MAX_BUNDLE_FUTURE_SECS: u64 = 86_400;
+
+/// A bundle set aside is dropped this long after it arrived: 30 days.
+pub(super) const KEEP_DEFERRED_SECS: u64 = 2_592_000;
+
+/// The high marks of a deleted contact are kept this long, the age past
+/// which a card is too old to write to (`send::MAX_BUNDLE_AGE_SECS`, 37
+/// days): an older card added back within it cannot roll them back.
+pub(super) const KEEP_REMOVED_MARKS_SECS: u64 = send::MAX_BUNDLE_AGE_SECS;
+
+/// What [`observe_bundle`] made of a key bundle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observed {
+    /// Kept: the device's new high mark.
+    Accepted,
+    /// Valid, but its `gen` is not above the high mark (a replay, an older
+    /// card): nothing written.
+    Stale,
+    /// Valid and newer, but dated more than a day ahead: set aside in
+    /// `deferred_bundles`, observed again later (`recheck_deferred`).
+    Deferred,
+    /// Not of a device the card certifies, or not signed by it.
+    Refused,
+}
+
+/// Checks (a) and (b) of `observe_bundle`, without reading or writing
+/// anything: `vb` is the bundle of a device that `devices` certifies, signed
+/// by it (`VersionedBundle::verify`), without one-time key.
+pub(super) fn bundle_ok(devices: &DeviceList, vb: &VersionedBundle) -> bool {
+    devices.certs.iter().any(|c| c.device == vb.bundle.device)
+        && vb.bundle.opk.is_none()
+        && vb.verify().is_ok()
+}
+
+/// The single entry point of a contact's key bundle (spec §5.3), whatever
+/// brought it: card added, `CardUpdate`, `Upsert` and `SyncDevices` of my
+/// devices, link packet, backup restore, `BundleUpdate`. `card` is the
+/// verified card of `fp` as stored. Accepted only if (a) `card` certifies
+/// the device `vb.bundle.device`, (b) that device signed `vb`, (c) `gen` is
+/// strictly above the device's high mark and (d) `issued_at` is at most a
+/// day ahead of `now`. A bundle failing only (d) is set aside
+/// (`deferred_bundles`, at most one per device, the greatest `gen`) and
+/// observed again later instead of being lost. An accepted bundle becomes
+/// the high mark (its `removed_at` cleared) and drops a set-aside one of no
+/// greater `gen`.
+pub(super) fn observe_bundle(
+    q: &impl Queries,
+    fp: Fingerprint,
+    card: &ContactCard,
+    vb: &VersionedBundle,
+    now: u64,
+) -> Result<Observed> {
+    if !bundle_ok(&card.devices, vb) {
+        return Ok(Observed::Refused);
+    }
+    let device = vb.bundle.device.id();
+    if effective_bundle(q, fp, device)?.is_some_and(|mark| vb.r#gen <= mark.r#gen) {
+        return Ok(Observed::Stale);
+    }
+    if vb.issued_at > now.saturating_add(MAX_BUNDLE_FUTURE_SECS) {
+        defer(q, fp, device, vb, now)?;
+        return Ok(Observed::Deferred);
+    }
+    q.conn()
+        .execute(
+            "INSERT INTO contact_bundles (contact_fp, device_id, gen, bundle, removed_at) \
+             VALUES (?1, ?2, ?3, ?4, NULL) \
+             ON CONFLICT (contact_fp, device_id) DO UPDATE \
+             SET gen = excluded.gen, bundle = excluded.bundle, removed_at = NULL",
+            rusqlite::params![
+                fp.0.as_slice(),
+                device.0.as_slice(),
+                to_i64(vb.r#gen),
+                ser_bundle(vb)?
+            ],
+        )
+        .map_err(map_err)?;
+    drop_deferred_upto(q, fp, device, vb.r#gen)?;
+    Ok(Observed::Accepted)
+}
+
+/// [`observe_bundle`], then, when it lifted a mark too old to write to
+/// (`send::bundle_stale`) with a fresh one, my messages the contact never
+/// received go again to that device (`send::resend_unreceived`): a device
+/// skipped because its bundle was stale gets them once its new bundle is
+/// known.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn observe_and_resend(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    card: &ContactCard,
+    vb: &VersionedBundle,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Observed> {
+    let (seen, refreshed) = observe_refresh(q, fp, card, vb, now)?;
+    if refreshed {
+        send::resend_unreceived(q, device, fp, &[vb.bundle.device.id()], now, rng)?;
+    }
+    Ok(seen)
+}
+
+/// [`observe_bundle`], also telling whether the accepted bundle replaced a
+/// stale mark (`send::bundle_stale` at `now`) with one that is not.
+fn observe_refresh(
+    q: &impl Queries,
+    fp: Fingerprint,
+    card: &ContactCard,
+    vb: &VersionedBundle,
+    now: u64,
+) -> Result<(Observed, bool)> {
+    let was_stale = effective_bundle(q, fp, vb.bundle.device.id())?
+        .is_some_and(|mark| send::bundle_stale(mark.issued_at, now));
+    let seen = observe_bundle(q, fp, card, vb, now)?;
+    let refreshed =
+        seen == Observed::Accepted && was_stale && !send::bundle_stale(vb.issued_at, now);
+    Ok((seen, refreshed))
+}
+
+/// The bundles `bundles` of contact `fp` whose verified card `card` was just
+/// stored (or is the stored one): first the marks and set-aside bundles of
+/// the devices `card` no longer lists are dropped (spec §5.3: a device
+/// removed from a card loses its mark), the marks of those it lists are the
+/// contact's again (kept from a deletion, `delete_in`); then each bundle is
+/// observed (`observe_bundle`, an older one changes nothing). Returns the
+/// devices whose stale mark a fresh bundle replaced.
+pub(super) fn observe_card(
+    q: &impl Queries,
+    fp: Fingerprint,
+    card: &ContactCard,
+    bundles: &[VersionedBundle],
+    now: u64,
+) -> Result<Vec<DeviceId>> {
+    let listed: Vec<DeviceId> = card.devices.certs.iter().map(|c| c.device.id()).collect();
+    for table in ["contact_bundles", "deferred_bundles"] {
+        for gone in device_ids(q, table, fp)?
+            .into_iter()
+            .filter(|d| !listed.contains(d))
+        {
+            q.conn()
+                .execute(
+                    &format!("DELETE FROM {table} WHERE contact_fp = ?1 AND device_id = ?2"),
+                    rusqlite::params![fp.0.as_slice(), gone.0.as_slice()],
+                )
+                .map_err(map_err)?;
+        }
+    }
+    q.conn()
+        .execute(
+            "UPDATE contact_bundles SET removed_at = NULL WHERE contact_fp = ?1",
+            rusqlite::params![fp.0.as_slice()],
+        )
+        .map_err(map_err)?;
+    let mut refreshed = Vec::new();
+    for vb in bundles {
+        if observe_refresh(q, fp, card, vb, now)?.1 {
+            refreshed.push(vb.bundle.device.id());
+        }
+    }
+    Ok(refreshed)
+}
+
+/// [`observe_card`], then my messages the contact never received go again
+/// to the devices whose stale mark it replaced (`send::resend_unreceived`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn observe_card_and_resend(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    card: &ContactCard,
+    bundles: &[VersionedBundle],
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<()> {
+    let refreshed = observe_card(q, fp, card, bundles, now)?;
+    send::resend_unreceived(q, device, fp, &refreshed, now, rng)?;
+    Ok(())
+}
+
+/// The high marks of `fp` that its card `card` does not carry (a newer
+/// bundle learnt since): what a link packet or a backup adds to the card so
+/// that the new device starts from the same marks. A deleted contact's
+/// kept marks are not among them.
+pub(super) fn marks_beyond_card(
+    q: &impl Queries,
+    fp: Fingerprint,
+    card: &ContactCard,
+) -> Result<Vec<VersionedBundle>> {
+    let mut stmt = q
+        .conn()
+        .prepare(
+            "SELECT bundle FROM contact_bundles WHERE contact_fp = ?1 AND removed_at IS NULL \
+             ORDER BY device_id",
+        )
+        .map_err(map_err)?;
+    let rows: Vec<Vec<u8>> = stmt
+        .query_map(rusqlite::params![fp.0.as_slice()], |r| r.get(0))
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)?;
+    let mut out = Vec::new();
+    for bytes in rows {
+        let vb = de_bundle(&bytes)?;
+        if card.bundle_of(&vb.bundle.device) != Some(&vb) {
+            out.push(vb);
+        }
+    }
+    Ok(out)
+}
+
+/// The rule of [`observe_bundle`] for the bundle of one of my other devices
+/// (`me`: this device), kept in `linked_bundles`: (a) my stored list
+/// certifies it and it is not this device, (b) signed by it, (c) `gen`
+/// above the one kept, (d) at most a day ahead, otherwise set aside under
+/// my own fingerprint. An accepted bundle replaces the kept one.
+pub(super) fn observe_own_bundle(
+    q: &impl Queries,
+    me: &DevicePublic,
+    vb: &VersionedBundle,
+    now: u64,
+) -> Result<Observed> {
+    let mut own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
+    if vb.bundle.device == *me || !bundle_ok(&own.list, vb) {
+        return Ok(Observed::Refused);
+    }
+    let device = vb.bundle.device;
+    if own
+        .bundles
+        .iter()
+        .any(|b| b.bundle.device == device && vb.r#gen <= b.r#gen)
+    {
+        return Ok(Observed::Stale);
+    }
+    let my_fp = own.list.root.fingerprint();
+    if vb.issued_at > now.saturating_add(MAX_BUNDLE_FUTURE_SECS) {
+        defer(q, my_fp, device.id(), vb, now)?;
+        return Ok(Observed::Deferred);
+    }
+    own.bundles.retain(|b| b.bundle.device != device);
+    own.bundles.push(vb.clone());
+    q.put_meta(super::META_LINKED_BUNDLES, &own.bundles)?;
+    drop_deferred_upto(q, my_fp, device.id(), vb.r#gen)?;
+    Ok(Observed::Accepted)
+}
+
+/// My new list `list` written: the kept bundles of my devices it no
+/// longer lists are dropped, then each of `bundles` (those of a card signed
+/// by my root) is observed (`observe_own_bundle`, this device's skipped): a
+/// list sealed before a newer bundle of mine arrived never rolls it back.
+pub(super) fn observe_own_card(
+    q: &impl Queries,
+    me: &DevicePublic,
+    list: &DeviceList,
+    bundles: &[VersionedBundle],
+    now: u64,
+) -> Result<()> {
+    let kept: Vec<VersionedBundle> = OwnDevices::read(q)?
+        .map(|own| own.bundles)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| list.certs.iter().any(|c| c.device == b.bundle.device))
+        .collect();
+    q.put_meta(super::META_LINKED_BUNDLES, &kept)?;
+    for vb in bundles.iter().filter(|b| b.bundle.device != *me) {
+        observe_own_bundle(q, me, vb, now)?;
+    }
+    Ok(())
+}
+
+/// Upkeep of the bundles, at each sync (`Core::recheck_bundles`) and each
+/// key maintenance: the marks of a contact deleted `KEEP_REMOVED_MARKS_SECS`
+/// ago and the bundles set aside `KEEP_DEFERRED_SECS` ago are dropped, then
+/// each bundle still set aside is observed again (a contact's against its
+/// stored card, one of mine against my list); one no longer deferred
+/// leaves the table, whatever the outcome. Returns whether one of my own
+/// devices' bundles was accepted (`linked_bundles` changed).
+pub(super) fn recheck_deferred(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<bool> {
+    q.conn()
+        .execute(
+            "DELETE FROM contact_bundles WHERE removed_at IS NOT NULL AND removed_at <= ?1",
+            rusqlite::params![to_i64(now.saturating_sub(KEEP_REMOVED_MARKS_SECS))],
+        )
+        .map_err(map_err)?;
+    q.conn()
+        .execute(
+            "DELETE FROM deferred_bundles WHERE received_at <= ?1",
+            rusqlite::params![to_i64(now.saturating_sub(KEEP_DEFERRED_SECS))],
+        )
+        .map_err(map_err)?;
+    let rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT contact_fp, device_id, bundle FROM deferred_bundles \
+                 ORDER BY contact_fp, device_id",
+            )
+            .map_err(map_err)?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    let me = device.public();
+    let my_fp = OwnDevices::read(q)?.map(|own| own.list.root.fingerprint());
+    let mut own_changed = false;
+    for (fp, id, bytes) in rows {
+        let fp = Fingerprint(arr(fp)?);
+        let id = DeviceId(arr(id)?);
+        let vb = de_bundle(&bytes)?;
+        let seen = if Some(fp) == my_fp {
+            observe_own_bundle(q, &me, &vb, now)?
+        } else if let Some(row) = q.get_contact(fp)? {
+            observe_and_resend(q, device, fp, &load_card(&row.card)?, &vb, now, rng)?
+        } else {
+            Observed::Refused
+        };
+        own_changed |= Some(fp) == my_fp && seen == Observed::Accepted;
+        if seen != Observed::Deferred {
+            q.conn()
+                .execute(
+                    "DELETE FROM deferred_bundles WHERE contact_fp = ?1 AND device_id = ?2 \
+                     AND gen <= ?3",
+                    rusqlite::params![fp.0.as_slice(), id.0.as_slice(), to_i64(vb.r#gen)],
+                )
+                .map_err(map_err)?;
+        }
+    }
+    Ok(own_changed)
+}
+
+/// Sets `vb` aside for the device `device` of `fp`: it replaces the one set
+/// aside unless that one has a `gen` at least as great (at most one per
+/// device). Dated `now`, its arrival.
+fn defer(
+    q: &impl Queries,
+    fp: Fingerprint,
+    device: DeviceId,
+    vb: &VersionedBundle,
+    now: u64,
+) -> Result<()> {
+    q.conn()
+        .execute(
+            "INSERT INTO deferred_bundles (contact_fp, device_id, gen, bundle, received_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT (contact_fp, device_id) DO UPDATE \
+             SET gen = excluded.gen, bundle = excluded.bundle, \
+             received_at = excluded.received_at \
+             WHERE excluded.gen > deferred_bundles.gen",
+            rusqlite::params![
+                fp.0.as_slice(),
+                device.0.as_slice(),
+                to_i64(vb.r#gen),
+                ser_bundle(vb)?,
+                to_i64(now)
+            ],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Drops the bundle set aside for `device` of `fp` if its `gen` is at most
+/// `upto` (an accepted bundle supersedes it).
+fn drop_deferred_upto(
+    q: &impl Queries,
+    fp: Fingerprint,
+    device: DeviceId,
+    upto: u64,
+) -> Result<()> {
+    q.conn()
+        .execute(
+            "DELETE FROM deferred_bundles WHERE contact_fp = ?1 AND device_id = ?2 AND gen <= ?3",
+            rusqlite::params![fp.0.as_slice(), device.0.as_slice(), to_i64(upto)],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// The devices of `fp` with a row in `table` (`contact_bundles` or
+/// `deferred_bundles`).
+fn device_ids(q: &impl Queries, table: &str, fp: Fingerprint) -> Result<Vec<DeviceId>> {
+    let mut stmt = q
+        .conn()
+        .prepare(&format!(
+            "SELECT device_id FROM {table} WHERE contact_fp = ?1"
+        ))
+        .map_err(map_err)?;
+    let rows: Vec<Vec<u8>> = stmt
+        .query_map(rusqlite::params![fp.0.as_slice()], |r| r.get(0))
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)?;
+    rows.into_iter().map(|d| Ok(DeviceId(arr(d)?))).collect()
+}
+
+fn ser_bundle(vb: &VersionedBundle) -> Result<Vec<u8>> {
+    postcard::to_allocvec(vb).map_err(|_| CoreError::Store("serialization".into()))
+}
+
+fn de_bundle(bytes: &[u8]) -> Result<VersionedBundle> {
+    postcard::from_bytes(bytes).map_err(|_| CoreError::Store("unreadable stored bundle".into()))
 }
 
 /// Deletes a known contact from `q` (see `remove_contact`).
@@ -700,6 +1170,22 @@ pub(super) fn remove_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<(
 pub(super) fn delete_in(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
     q.delete_meta(&requests::invite_outcome_key(fp))?;
     super::delivery::fail_stranded(q, fp, now)?;
+    // Its high marks stay, dated, for `KEEP_REMOVED_MARKS_SECS`: the card
+    // added back within it (an older one) cannot roll them back. What was
+    // set aside goes.
+    q.conn()
+        .execute(
+            "UPDATE contact_bundles SET removed_at = ?2 \
+             WHERE contact_fp = ?1 AND removed_at IS NULL",
+            rusqlite::params![fp.0.as_slice(), to_i64(now)],
+        )
+        .map_err(map_err)?;
+    q.conn()
+        .execute(
+            "DELETE FROM deferred_bundles WHERE contact_fp = ?1",
+            rusqlite::params![fp.0.as_slice()],
+        )
+        .map_err(map_err)?;
     q.delete_contact(fp)?;
     backup::mark_dirty(q, now)
 }
@@ -775,10 +1261,12 @@ pub(super) fn merge_block(
 
 /// What a block of `fp` erases, whichever path set it (local, synced,
 /// restored): its draft, the reactions with it and their packets, the
-/// ephemeral `seen` copies waiting, and its pending request with every
-/// packet and rescued message held for it.
+/// ephemeral `seen` copies waiting, my key bundle updates waiting for it
+/// (spec B6), and its pending request with every packet and rescued
+/// message held for it.
 pub(super) fn on_blocked(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<()> {
     q.delete_draft(fp)?;
+    rotation::drop_waiting(q, fp)?;
     q.delete_reactions_with(fp)?;
     q.drop_reaction_packets_with(fp)?;
     q.delete_pending_seen_with(fp)?;
@@ -887,9 +1375,11 @@ pub(super) fn set_alias_in(
     Ok(alias.to_owned())
 }
 
-/// Do two devices share an identifier or a public key?
+/// Are two devices the same device? A device is its full `DeviceId`
+/// `(sig, dh)`, never its X25519 key alone (spec B4): a certificate proves
+/// the signing key only, so a card can list anyone's `dh`.
 pub(super) fn overlaps(a: &DevicePublic, b: &DevicePublic) -> bool {
-    a.id() == b.id() || a.dh == b.dh || a.sig == b.sig
+    a.id() == b.id()
 }
 
 /// True if a contact other than `except`, or if my own device list
@@ -919,6 +1409,15 @@ pub(super) fn claimed_by_contact(
     except: Option<Fingerprint>,
     devices: &[DevicePublic],
 ) -> Result<bool> {
+    Ok(contact_claiming(q, except, devices)?.is_some())
+}
+
+/// The contact other than `except` whose card lists one of these devices.
+fn contact_claiming(
+    q: &impl Queries,
+    except: Option<Fingerprint>,
+    devices: &[DevicePublic],
+) -> Result<Option<Fingerprint>> {
     for row in q.list_contacts()? {
         if Some(row.fp) == except {
             continue;
@@ -930,10 +1429,10 @@ pub(super) fn claimed_by_contact(
             .iter()
             .any(|c| devices.iter().any(|d| overlaps(d, &c.device)))
         {
-            return Ok(true);
+            return Ok(Some(row.fp));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Inverse of `Display` for `Fingerprint`: lowercase base32, groups separated by `-`.

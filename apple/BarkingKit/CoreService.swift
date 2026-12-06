@@ -141,7 +141,7 @@ public actor CoreService {
         try await rawCall("root-protect") { try $0.protectRoot(key: key) }
     }
     /// Opens the root with `key`, kept in memory until `lockRoot`.
-    public func unlockRoot(_ key: Data) async throws -> RootState {
+    public func unlockRoot(_ key: Data) async throws {
         try await rawCall("root-unlock") { try $0.unlockRoot(key: key) }
     }
     /// Seals the root again from the 24 words to a new `key` (the old one is gone).
@@ -298,7 +298,18 @@ public actor CoreService {
     /// fingerprint. Its held messages show in its conversation. Accepting,
     /// refusing, blocking and inviting queue packets: a sync sends them now.
     public func acceptRequest(_ fp: String, alias: String?) async throws -> String {
-        let contact = try await call("accept") { try $0.acceptRequest(fingerprint: fp, alias: alias) }
+        let contact: String
+        do {
+            contact = try await call("accept") { try $0.acceptRequest(fingerprint: fp, alias: alias) }
+        } catch BarkingError.StaleCard {
+            // The contact is added and the held packets replayed all the
+            // same: only sealing the acceptance failed. The screens read the
+            // store again, and the queued sends go out, before the error.
+            publish(.contacts)
+            publish(.messages(contact: fp))
+            Task { _ = await self.sync(reason: .afterSend) }
+            throw BarkingError.StaleCard
+        }
         publish(.contacts)
         publish(.messages(contact: contact))
         Task { _ = await self.sync(reason: .afterSend) }
@@ -324,6 +335,16 @@ public actor CoreService {
     public func markRequestsSeen() async throws {
         try await call("requests-seen") { try $0.markRequestsSeen() }
         publish(.contacts)
+    }
+    /// What a full list of requests did since the last call, read and set
+    /// back to zero in one step (spec B8): the Invitations screen shows it.
+    public func takeRequestOverflow() async throws -> RequestOverflow {
+        try await call("request-overflow") { try $0.takeRequestOverflow() }
+    }
+    /// The request's page was opened: a full list never gives it up for a
+    /// new sender (spec B8). Nothing shown changes: no publish.
+    public func markRequestOpened(_ fp: String) async throws {
+        try await call("request-opened") { try $0.markRequestOpened(fingerprint: fp) }
     }
     /// Invites a contact who has not added me yet; within 24 hours of the
     /// last one: `BarkingError.TooSoon(retryAt:)`.
@@ -531,6 +552,14 @@ public actor CoreService {
     }
 
     // MARK: Network
+
+    /// Key maintenance of the app coming to the front (spec PQ §5.2), before
+    /// its sync: a rotation of this device's key packets when due. Never
+    /// retried and never a prompt; a failure waits for the next return to
+    /// the front. The notification extension never calls it.
+    public func maintainPrekeys() async {
+        _ = try? await rawCall("maintain-prekeys") { try $0.maintainPrekeys() }
+    }
 
     /// One sync at a time: a request during a full sync gets that sync's
     /// outcome. During a quick sync it waits for it, then runs its own: a

@@ -119,7 +119,15 @@ mod tests {
             .map(|d| DeviceCertificate::issue(root, d, "d", 1).unwrap())
             .collect();
         let list = DeviceList::sign(root, version, certs).unwrap();
-        ContactCard::sign(root, "", list, Vec::new(), Vec::new()).unwrap()
+        let mut rng = StdRng::seed_from_u64(2);
+        let bundles = devices
+            .iter()
+            .map(|d| {
+                let b = crate::handshake::PrekeySecrets::generate(&mut rng, 0).bundle(d, false);
+                crate::handshake::VersionedBundle::sign(d, b, 0, 1)
+            })
+            .collect();
+        ContactCard::sign(root, "", list, bundles, Vec::new()).unwrap()
     }
 
     #[test]

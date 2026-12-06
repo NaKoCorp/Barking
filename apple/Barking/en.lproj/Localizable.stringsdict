@@ -945,5 +945,37 @@
 			<string>Backed up on %lld of 5 nodes</string>
 		</dict>
 	</dict>
+	<key>The list is full. %lld unopened invitations were removed.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>The list is full. %lld unopened invitation was removed.</string>
+			<key>other</key>
+			<string>The list is full. %lld unopened invitations were removed.</string>
+		</dict>
+	</dict>
+	<key>The list is full. %lld new invitations were ignored. Remove some to receive more.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>The list is full. %lld new invitation was ignored. Remove some to receive more.</string>
+			<key>other</key>
+			<string>The list is full. %lld new invitations were ignored. Remove some to receive more.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

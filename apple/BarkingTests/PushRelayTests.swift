@@ -7,7 +7,8 @@ import XCTest
 /// and the APNs token iOS gives it reach the core.
 final class PushRelayTests: XCTestCase {
     private static let relayId = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    private static let seal = String(repeating: "5e", count: 32)
+    /// A hybrid relay key is 1216 bytes (`x25519_pub || mlkem_ek`).
+    private static let seal = String(repeating: "5e", count: 1216)
     private let token = Data([0xB0, 0x01, 0x02])
 
     private func info(host: String = "relay.local", port: String = "4434",
@@ -23,7 +24,7 @@ final class PushRelayTests: XCTestCase {
         XCTAssertEqual(s.relayPort, 4434)
         XCTAssertEqual(s.relayId, Self.relayId)
         XCTAssertEqual(s.sealKeyId, 1)
-        XCTAssertEqual(s.sealPublic, Data(repeating: 0x5E, count: 32))
+        XCTAssertEqual(s.sealPublic, Data(repeating: 0x5E, count: 1216))
         XCTAssertEqual(s.apnsToken, token)
         XCTAssertTrue(s.sandbox)
         XCTAssertEqual(PushRelay.settings(info: info(env: "production"), token: token)?.sandbox, false)
@@ -34,8 +35,17 @@ final class PushRelayTests: XCTestCase {
         XCTAssertNil(PushRelay.settings(info: info(host: ""), token: token))
         XCTAssertNil(PushRelay.settings(info: info(port: "x"), token: token))
         XCTAssertNil(PushRelay.settings(info: info(seal: "5e"), token: token))
-        XCTAssertNil(PushRelay.settings(info: info(seal: String(repeating: "zz", count: 32)), token: token))
+        XCTAssertNil(PushRelay.settings(info: info(seal: String(repeating: "zz", count: 1216)), token: token))
         XCTAssertNil(PushRelay.settings(info: info(), token: Data()))
+    }
+
+    /// Only the 1216-byte hybrid key is taken: the 32-byte X25519 key of the
+    /// previous seal means push off until the build carries the new key.
+    func testSealKeyMustBeTheHybridKey() {
+        XCTAssertEqual(PushRelay.settings(info: info(), token: token)?.sealPublic.count, 1216)
+        XCTAssertNil(PushRelay.settings(info: info(seal: String(repeating: "5e", count: 32)), token: token))
+        XCTAssertNil(PushRelay.settings(info: info(seal: String(repeating: "5e", count: 1215)), token: token))
+        XCTAssertNil(PushRelay.settings(info: info(seal: String(repeating: "5e", count: 1217)), token: token))
     }
 
     func testAllowsStatuses() {

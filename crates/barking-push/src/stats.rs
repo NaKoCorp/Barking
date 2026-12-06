@@ -32,7 +32,10 @@ pub struct RelayStats {
     pub expired: AtomicU64,
     /// Items dropped by the per-token limit.
     pub limited: AtomicU64,
-    /// Items dropped because every push permit was taken.
+    /// Items dropped because the same sealed token was pushed too recently
+    /// or too often.
+    pub replayed: AtomicU64,
+    /// Items dropped because no push permit was free for the peer.
     pub shed: AtomicU64,
     pub sent: AtomicU64,
     pub unregistered: AtomicU64,
@@ -54,6 +57,7 @@ pub struct StatsSnapshot {
     pub invalid: u64,
     pub expired: u64,
     pub limited: u64,
+    pub replayed: u64,
     pub shed: u64,
     pub sent: u64,
     pub unregistered: u64,
@@ -77,6 +81,7 @@ impl RelayStats {
             invalid: self.invalid.load(Relaxed),
             expired: self.expired.load(Relaxed),
             limited: self.limited.load(Relaxed),
+            replayed: self.replayed.load(Relaxed),
             shed: self.shed.load(Relaxed),
             sent: self.sent.load(Relaxed),
             unregistered: self.unregistered.load(Relaxed),
@@ -94,6 +99,7 @@ impl RelayStats {
             invalid: self.invalid.swap(0, Relaxed),
             expired: self.expired.swap(0, Relaxed),
             limited: self.limited.swap(0, Relaxed),
+            replayed: self.replayed.swap(0, Relaxed),
             shed: self.shed.swap(0, Relaxed),
             sent: self.sent.swap(0, Relaxed),
             unregistered: self.unregistered.swap(0, Relaxed),
@@ -131,6 +137,7 @@ fn log(s: &StatsSnapshot, available: bool) {
         invalid = s.invalid,
         expired = s.expired,
         limited = s.limited,
+        replayed = s.replayed,
         shed = s.shed,
         sent = s.sent,
         unregistered = s.unregistered,

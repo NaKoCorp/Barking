@@ -12,7 +12,9 @@ fn valid_settings() -> PushSettings {
         relay_port: 443,
         relay_id: id,
         seal_key_id: 1,
-        seal_public: vec![7; 32],
+        seal_public: barking_proto::push::SealKey::from_secret(&[7; 32])
+            .public()
+            .to_vec(),
         apns_token: vec![9; 32],
         sandbox: true,
     }

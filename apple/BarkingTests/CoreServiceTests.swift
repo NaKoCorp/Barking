@@ -88,6 +88,24 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertEqual(status, InviteStatus.none)
     }
 
+    /// A card too old fails only the acceptance's sealing: the contact is
+    /// added all the same, so the change is published and a sync starts
+    /// before the error reaches the caller.
+    func testAcceptStaleCardStillPublishesAndSyncs() async throws {
+        let d = FakeDevice()
+        d.acceptError = .StaleCard
+        let core = CoreService(device: d, runner: DirectRunner())
+        let seen = Seen(await core.changes)
+        do {
+            _ = try await core.acceptRequest("FPR", alias: nil)
+            XCTFail("expected StaleCard")
+        } catch BarkingError.StaleCard {}
+        let ok = await seen.eventually { $0.contains(.contacts) && $0.contains(.messages(contact: "FPR")) }
+        XCTAssertTrue(ok, "\(seen.all)")
+        for _ in 0..<100 where d.syncCalls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(d.syncCalls, 1)
+    }
+
     /// Accepting, refusing, blocking a request and inviting all queue packets
     /// (REQUEST_ACCEPTED, the invite): each starts a sync so they leave now.
     func testRequestActionsSync() async throws {

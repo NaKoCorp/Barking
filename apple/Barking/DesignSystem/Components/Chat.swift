@@ -185,8 +185,9 @@ struct Bubble: View {
     static func shape(outgoing: Bool) -> UnevenRoundedRectangle {
         UnevenRoundedRectangle(
             topLeadingRadius: Radius.panel,
-            bottomLeadingRadius: outgoing ? Radius.panel : 5,
-            bottomTrailingRadius: outgoing ? 5 : Radius.panel,
+            // The tail corner: `radius-tag`, the smallest step of the ladder.
+            bottomLeadingRadius: outgoing ? Radius.panel : Radius.tag,
+            bottomTrailingRadius: outgoing ? Radius.tag : Radius.panel,
             topTrailingRadius: Radius.panel)
     }
 
@@ -203,7 +204,8 @@ struct Bubble: View {
                     QuoteView(line: quote, outgoing: outgoing)
                 }
             }
-            Text(text).font(BarkingFont.sans(.body, size: 15)).italic(placeholder)
+            // `body-large`: the design system's role for chat text.
+            Text(text).font(.bBodyLarge).italic(placeholder)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

@@ -466,6 +466,7 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func transparencyLog(limit: UInt32, before: Int64?, securityOnly: Bool) throws -> [LogEntry] { throw Never() }
     func contactDevices(contact: String) throws -> [MyDeviceInfo] { throw Never() }
     func sync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
+    func maintainPrekeys() throws { throw Never() }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary { throw Never() }
     func abandonRestore() throws { throw Never() }
@@ -526,12 +527,14 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func blockRequest(fingerprint: String) throws { throw Never() }
     func setRequestHidden(fingerprint: String, hidden: Bool) throws { throw Never() }
     func markRequestsSeen() throws { throw Never() }
+    func takeRequestOverflow() throws -> RequestOverflow { throw Never() }
+    func markRequestOpened(fingerprint: String) throws { throw Never() }
     func invite(contact: String) throws { throw Never() }
     func inviteStatus(contact: String) throws -> InviteStatus { throw Never() }
     func setInviteNotifications(on: Bool) throws { throw Never() }
     func deviceChanges(since: UInt64) throws -> [DeviceChange] { throw Never() }
     func protectRoot(key: Data) throws -> RootState { throw Never() }
-    func unlockRoot(key: Data) throws -> RootState { throw Never() }
+    func unlockRoot(key: Data) throws { throw Never() }
     func lockRoot() {}
     func rootState() throws -> RootState { RootState.none }
     func rootProtected() throws -> Bool { false }

@@ -6,8 +6,6 @@ use barking_packet::{Kind, MailboxId, Packet, PacketId, Tier};
 use barking_proto::pow::content_hash;
 use barking_proto::push::{ApnsEnv, RelayRef, SubKind};
 use barking_proto::{FillTier, NodeInfoReport, NodeOrigin};
-use rand::SeedableRng;
-use rand::rngs::StdRng;
 
 use super::*;
 use crate::plan::{plan_deposits, record_outcome};
@@ -70,7 +68,7 @@ fn cfg() -> PushConfig {
             port: 443,
             id: id_of(9),
         },
-        seal_public: [7; 32],
+        seal_public: Box::new(*barking_proto::push::SealKey::from_secret(&[7; 32]).public()),
         seal_key_id: 1,
         apns_token: vec![1; 32],
         env: ApnsEnv::Sandbox,
@@ -107,9 +105,8 @@ fn block_forgets_everything_about_node() {
     }
     let mut push = PushState::default();
     push.apply_config(Some(&cfg()));
-    let mut rng = StdRng::seed_from_u64(1);
     for id in [x, y] {
-        push.note_subscribed(m, SubKind::Messages, 1, id, [1; 32], &mut rng);
+        push.note_subscribed(m, SubKind::Messages, 1, id, [1; 32]);
     }
 
     block_node(&mut s, &mut push, x, NOW + 60);
@@ -196,9 +193,8 @@ fn block_drops_subscriptions_without_unsubscribe() {
     let today = barking_core::mailbox::day_of(NOW);
     let ranked = s.view.responsibles(&MB, NOW);
     let x = ranked[0];
-    let mut rng = StdRng::seed_from_u64(1);
     for &n in &ranked[..3] {
-        push.note_subscribed(MB, SubKind::Messages, today, n, [2; 32], &mut rng);
+        push.note_subscribed(MB, SubKind::Messages, today, n, [2; 32]);
     }
 
     block_node(&mut s, &mut push, x, NOW);

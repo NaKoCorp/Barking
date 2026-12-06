@@ -64,6 +64,27 @@ final class UnreadableDataTests: XCTestCase {
         }
     }
 
+    /// A database written by an earlier version (blank slate, nothing is
+    /// migrated): erased by the one wipe, then onboarding from the start. A
+    /// wipe that cannot finish shows the erase screen, never onboarding.
+    func testIncompatibleStoreRestartsOnboarding() {
+        var wipes = 0
+        let state = AppRouter.initialState(opening: { throw BarkingError.IncompatibleStore },
+                                           runner: DirectRunner(), wipe: { wipes += 1 })
+        guard case .onboarding = state else { return XCTFail("an older database starts onboarding") }
+        XCTAssertEqual(wipes, 1)
+        guard case .wipeFailed = AppRouter.initialState(opening: { throw BarkingError.IncompatibleStore },
+                                                        runner: DirectRunner(), wipe: { throw Boom() }) else {
+            return XCTFail("a wipe that fails keeps the erase screen")
+        }
+        // Any other error keeps the retry screen and erases nothing.
+        guard case .failed = AppRouter.initialState(opening: { throw Boom() }, runner: DirectRunner(),
+                                                    wipe: { wipes += 1 }) else {
+            return XCTFail("other errors keep the retry screen")
+        }
+        XCTAssertEqual(wipes, 1)
+    }
+
     func testEraseThenLink() {
         let router = AppRouter(start: .unreadable)
         var wiped = false

@@ -64,9 +64,16 @@ pub fn bucket_index(own: &NodeId, other: &NodeId) -> Option<usize> {
 pub enum Prefix {
     V4([u8; 3]),
     V6([u8; 6]),
+    /// Every IPv6 address carrying an IPv4: one shared block, so that such
+    /// records, which `NodeRecord::verify` refuses, can never spread over
+    /// distinct blocks and slip past the diversity caps.
+    Embedded,
 }
 
-/// Blocks of a record: a dual-stack node counts in both.
+/// Blocks of a record: a dual-stack node counts in both. An IPv6 address
+/// carrying an IPv4 (`barking_proto::embeds_ipv4`: 6to4, Teredo, NAT64...)
+/// counts in the single `Prefix::Embedded` block, never in its own /48:
+/// callers that group a record before verifying it stay bounded.
 pub fn prefixes(record: &NodeRecord) -> Vec<Prefix> {
     let mut out = Vec::with_capacity(2);
     if let Some(a) = record.v4 {
@@ -74,8 +81,12 @@ pub fn prefixes(record: &NodeRecord) -> Vec<Prefix> {
         out.push(Prefix::V4([o[0], o[1], o[2]]));
     }
     if let Some(a) = record.v6 {
-        let o = a.ip().octets();
-        out.push(Prefix::V6([o[0], o[1], o[2], o[3], o[4], o[5]]));
+        if barking_proto::embeds_ipv4(a.ip()) {
+            out.push(Prefix::Embedded);
+        } else {
+            let o = a.ip().octets();
+            out.push(Prefix::V6([o[0], o[1], o[2], o[3], o[4], o[5]]));
+        }
     }
     out
 }
@@ -83,6 +94,26 @@ pub fn prefixes(record: &NodeRecord) -> Vec<Prefix> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dht_prefix_refuses_embedded_v4() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        for a in [
+            "[64:ff9b::a00:1]:1",
+            "[64:ff9b:1::1]:1",
+            "[2002:a00:1::1]:1",
+            "[2001:0:a00:1::1]:1",
+            "[::ffff:10.0.0.1]:1",
+        ] {
+            let rec = NodeRecord::sign(&key, None, Some(a.parse().unwrap()), 0);
+            assert_eq!(prefixes(&rec), vec![Prefix::Embedded], "{a}");
+        }
+        let rec = NodeRecord::sign(&key, None, Some("[2a01:4f8::1]:1".parse().unwrap()), 0);
+        assert_eq!(
+            prefixes(&rec),
+            vec![Prefix::V6([0x2a, 0x01, 4, 0xf8, 0, 0])]
+        );
+    }
 
     #[test]
     fn distance_is_xor_and_symmetric() {

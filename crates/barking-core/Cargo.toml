@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+barking-hybrid.workspace = true
 barking-packet.workspace = true
 bip39.workspace = true
 blake3.workspace = true

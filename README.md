@@ -23,6 +23,8 @@ Post-quantum key agreement · Double Ratchet · self-hosted relays · built for 
 ---
 
 > [!WARNING]
+> **This version is not compatible with older apps, relays or local data.** The network formats and the local database changed at once for post-quantum hardening: update every relay and app together, and expect an existing database to be treated as absent. Contact cards and invitations shared before the update no longer work; ask for a new one.
+>
 > Barking is a **prototype**. It has not been externally audited, relays can observe client IP addresses, and the public relay network is in beta: its first nodes are up (see the [live network map](https://www.nakocorp.com/en/network/)). Do not rely on it for sensitive communications.
 
 ## 📖 Documentation
@@ -45,7 +47,9 @@ The current prototype ships a command-line client and decentralized internet rel
 | | |
 |---|---|
 | 🔐 **Encrypted 1:1 messaging** | Identities with 24-word recovery phrases, contact cards, safety codes, delivery receipts, message history and persistent outgoing queues. Messages up to 4,000 UTF-8 bytes. |
-| 🛡️ **Post-quantum session setup** | PQXDH (X25519 + ML-KEM) followed by a Double Ratchet. |
+| 🛡️ **Post-quantum session setup** | PQXDH (X25519 + ML-KEM) followed by a Double Ratchet. The first message is sealed with a hybrid X25519 + ML-KEM-768 key too, so the sender stays hidden even from someone who breaks X25519 later. |
+| 🔁 **Weekly key rotation** | Each device renews its signed prekey and ML-KEM key every 7 days (the iOS app while it is in the foreground, the CLI at each `barking sync`) and keeps the old ones for 30 days. A shared contact card is valid for about a month; contacts learn the new keys on their own. |
+| 🧬 **Post-quantum QUIC** | Every QUIC connection (client to relay, relay to relay) negotiates the hybrid `X25519MLKEM768` group, and nothing else: no fallback to X25519 alone. |
 | 💾 **Encrypted local storage** | SQLCipher database, keyed from a passphrase in the CLI. |
 | 📱 **Multiple devices** | Link up to eight devices to one identity through a file exchange, optionally transfer encrypted history, and synchronize contacts and messages. |
 | 📦 **Two transports** | Move `.pkt` files by hand (USB key, email, anything), or run `barking sync` to send and receive through internet relays. |

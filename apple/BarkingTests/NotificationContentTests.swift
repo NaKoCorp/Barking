@@ -176,11 +176,11 @@ final class NotificationContentTests: XCTestCase {
         c.threadIdentifier = "t"
         let s = invitations([NewRequest(contact: "FPR", name: "Alice", resent: false)])
         XCTAssertEqual(NotificationContent.apply(s, to: c, preview: .nameAndText, locked: false, locale: en), "shown")
-        XCTAssertEqual([c.title, c.body, c.threadIdentifier], ["", "New invitation from “Alice”", ""])
+        XCTAssertEqual([c.title, c.body, c.threadIdentifier], ["", "New invitation from “\u{2068}Alice\u{2069}”", ""])
         let fr = original()
         _ = NotificationContent.apply(s, to: fr, preview: .nameOnly, locked: false, bundle: try french(),
                                       locale: Locale(identifier: "fr_FR"))
-        XCTAssertEqual(fr.body, "Nouvelle invitation de «\u{00A0}Alice\u{00A0}»")
+        XCTAssertEqual(fr.body, "Nouvelle invitation de «\u{00A0}\u{2068}Alice\u{2069}\u{00A0}»")
     }
 
     /// No locale given: the quotes follow the strings' bundle, as in the
@@ -189,18 +189,18 @@ final class NotificationContentTests: XCTestCase {
         let c = original()
         let s = invitations([NewRequest(contact: "FPR", name: "Alice", resent: false)])
         _ = NotificationContent.apply(s, to: c, preview: .nameAndText, locked: false, bundle: try french())
-        XCTAssertEqual(c.body, "Nouvelle invitation de «\u{00A0}Alice\u{00A0}»")
+        XCTAssertEqual(c.body, "Nouvelle invitation de «\u{00A0}\u{2068}Alice\u{2069}\u{00A0}»")
     }
 
     func testResentInvitation() throws {
         let c = original()
         let s = invitations([NewRequest(contact: "FPR", name: "Alice", resent: true)])
         XCTAssertEqual(NotificationContent.apply(s, to: c, preview: .nameAndText, locked: false, locale: en), "shown")
-        XCTAssertEqual([c.title, c.body, c.threadIdentifier], ["", "“Alice” resent their invitation", ""])
+        XCTAssertEqual([c.title, c.body, c.threadIdentifier], ["", "“\u{2068}Alice\u{2069}” resent their invitation", ""])
         let fr = original()
         _ = NotificationContent.apply(s, to: fr, preview: .nameAndText, locked: false, bundle: try french(),
                                       locale: Locale(identifier: "fr_FR"))
-        XCTAssertEqual(fr.body, "«\u{00A0}Alice\u{00A0}» a renvoyé son invitation")
+        XCTAssertEqual(fr.body, "«\u{00A0}\u{2068}Alice\u{2069}\u{00A0}» a renvoyé son invitation")
     }
 
     func testSeveralInvitationsAreGeneric() {

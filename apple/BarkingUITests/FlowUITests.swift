@@ -89,7 +89,7 @@ final class ChatUITests: XCTestCase {
         // This test is the add: the app starts on the chats with no contact.
         let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestOpenCard", samCard])
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sam"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[samDeclared].waitForExistence(timeout: 10))
         app.buttons["Add"].tap()
         // The safety code comes next; Later opens the conversation, which
         // warns that Sam is not verified.
@@ -116,7 +116,7 @@ final class ChatUITests: XCTestCase {
     func testAddContactInvitationToggleOnByDefault() throws {
         let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestOpenCard", samCard])
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sam"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[samDeclared].waitForExistence(timeout: 10))
         let toggle = app.switches["add.invite"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "1")
@@ -127,7 +127,7 @@ final class ChatUITests: XCTestCase {
     func testContactPageShowsTheSentInvitation() throws {
         let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestOpenCard", samCard])
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sam"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[samDeclared].waitForExistence(timeout: 10))
         app.buttons["Add"].tap()
         let state = app.staticTexts["contact.invite.state"]
         XCTAssertTrue(state.waitForExistence(timeout: 5))
@@ -179,11 +179,14 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["History message 40"].waitForExistence(timeout: 5))
         // Swiped on the messages, just above the field: the screen's centre
         // can fall on the banners above the list (unverified, invitation).
+        // In the leading margin, left of the sent bubbles: XCUITest's press
+        // then drag, started on a bubble, goes to its context menu (a finger's
+        // pan from a bubble scrolls; checked in the simulator).
         let window = app.windows.firstMatch
         let field0 = field.frame.minY / window.frame.height
         for _ in 0..<4 {
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: field0 - 0.25))
-                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: field0 - 0.02)),
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: field0 - 0.25))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: field0 - 0.02)),
                        withVelocity: .fast, thenHoldForDuration: 0)
         }
         XCTAssertFalse(shows(app.staticTexts["History message 40"], above: field), "still at the bottom")
@@ -199,7 +202,7 @@ final class ChatUITests: XCTestCase {
     func testMatchRightAfterAddingVerifies() throws {
         let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestOpenCard", samCard])
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sam"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[samDeclared].waitForExistence(timeout: 10))
         app.buttons["Add"].tap()
         let match = app.buttons["The numbers match"]
         XCTAssertTrue(match.waitForExistence(timeout: 5))
@@ -218,7 +221,7 @@ final class ChatUITests: XCTestCase {
         let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestOpenCard", samCard,
                                                             "-BarkingUITestSlowSync", "20"])
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sam"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[samDeclared].waitForExistence(timeout: 10))
         app.buttons["Add"].tap()
         let match = app.buttons["contact.match"]
         XCTAssertTrue(match.waitForExistence(timeout: 5))

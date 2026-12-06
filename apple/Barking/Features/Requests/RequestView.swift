@@ -38,11 +38,11 @@ struct RequestView: View {
             actions
             DangerZone {
                 DangerButton("Decline", hint: "Nothing is sent. A new invitation brings it back.",
-                             identifier: "request.refuse", enabled: !model.isWorking) {
+                             identifier: "request.refuse", enabled: model.canAct) {
                     confirmRefuse = true
                 }
                 DangerButton("Block", hint: "Their invitations and messages are dropped. They are not told.",
-                             identifier: "request.block", enabled: !model.isWorking) {
+                             identifier: "request.block", enabled: model.canAct) {
                     confirmBlock = true
                 }
             }
@@ -56,7 +56,7 @@ struct RequestView: View {
         .task {
             // Subscribe before reading: a change during the load is not lost.
             let changes = await core.changes
-            await model.load()
+            await model.open()
             for await change in changes { await model.handle(change) }
         }
         .onChange(of: model.vanished) { _, gone in if gone { dismiss() } }
@@ -129,7 +129,7 @@ struct RequestView: View {
                              identifier: "request.alias")
                 .submitLabel(.done)
                 .onChange(of: alias) { model.aliasEdited() }
-            PrimaryButton("Accept", enabled: !model.isWorking, isLoading: model.isAccepting,
+            PrimaryButton("Accept", enabled: model.canAct, isLoading: model.isAccepting,
                           identifier: "request.accept") {
                 Task {
                     if let contact = await model.accept(alias: alias) {
@@ -140,12 +140,21 @@ struct RequestView: View {
                     }
                 }
             }
-            SecondaryButton(model.request?.hidden == true ? "Show in the list" : "Hide", enabled: !model.isWorking) {
+            SecondaryButton(model.request?.hidden == true ? "Show in the list" : "Hide", enabled: model.canAct) {
                 Task { await model.setHidden(!(model.request?.hidden ?? false)) }
             }
             .accessibilityIdentifier("request.hide")
             if model.error == .failed {
                 Banner(kind: .danger, title: "Not saved. Try again.")
+            }
+            if model.error == .staleCard {
+                Banner(kind: .warning, title: "This card is too old. Ask for a new one.")
+                    .accessibilityIdentifier("request.staleCard")
+            }
+            if case .deviceTaken(let name, let fingerprint) = model.error {
+                Banner(kind: .danger,
+                       title: "This device already belongs to \(DeclaredName.quoted(name, fingerprint: fingerprint)).")
+                    .accessibilityIdentifier("request.deviceTaken")
             }
         }
     }

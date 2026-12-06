@@ -83,20 +83,22 @@ To stop the lookup, set `[info] origin_lookup = false`.
 | `error: configuration: <file>: No such file or directory (os error 2)` | The `--config` path is wrong. |
 | `error: configuration: seal_keys must hold 1 or 2 keys` | List one seal key, or two during a rotation. |
 | `error: configuration: duplicate seal key id` | Two seal keys share an identifier. |
+| `error: configuration: apns_environments is empty`, `error: configuration: duplicate apns_environments entry` | List `"Production"`, `"Sandbox"` or both, each once, or remove the key for the default. |
 | `error: configuration: listen is empty`, `error: configuration: connection limits must be positive`, `error: configuration: log_interval_secs must be positive` | A required value is empty or 0. |
 | `error: <file>: No such file or directory (os error 2)` | A key file named in the configuration is missing. |
 | `error: <file> must have mode 0600 (readable by other users)` | `chmod 600` the key file, and make the service user its owner. |
 | `error: APNs key unreadable` | `key_file` is not a PKCS#8 PEM `.p8` file. Download the key again from Apple. |
-| `error: node key unreadable`, `error: seal key must be 32 raw bytes` | A key file is damaged or is not the right kind. Recreate it with `keygen-node` or `keygen-seal`. |
+| `error: seal key v2 refused: generate a new v3 key` | The seal key is a raw 32-byte X25519 key from an earlier release. Create a new one with `seal-keygen`, under an identifier other than 1 or 2, ship an app build with its public key, then destroy the old file. |
+| `error: node key unreadable`, `error: <file>: seal key must be BKPS3 followed by 32 bytes` | A key file is damaged or is not the right kind. Recreate it with `keygen-node` or `seal-keygen`. |
 | `error: configuration: the host trust store has no root certificates, APNs TLS cannot be verified (install ca-certificates, or set SSL_CERT_FILE / SSL_CERT_DIR)` | Install the CA certificates of the system, or point the variables at a bundle. The image already holds one. |
 | `error: configuration: APNs URLs must use https` | `production_url` or `sandbox_url` starts with `http://`. |
 | `error: invalid listen address` | A `listen` entry is not `ip:port`. |
-| `error: <file> already exists`, `error: File exists (os error 17)` | `keygen-node` or `keygen-seal` refuses to overwrite a key. Choose another `--out`. |
+| `error: <file> already exists`, `error: File exists (os error 17)` | `keygen-node` or `seal-keygen` refuses to overwrite a key. Choose another `--out`. |
 
 While running:
 
 - **`relay unavailable: APNs failing`.** The relay's own pushes to Apple keep failing: credentials refused (a revoked `.p8`, a wrong `key_id` or `team_id`), no route to Apple, or Apple's servers failing. The `apns errors code=<n>` lines say which. The relay refuses connections until it logs `relay available again`.
-- **`invalid` grows.** Tokens sealed to a key the relay no longer holds: an app build that still uses a removed seal key.
+- **`invalid` grows.** Tokens sealed to a key the relay no longer holds (an app build that still uses a removed seal key), or for an APNs environment missing from `apns_environments` (a development build on a production relay).
 - **`unregistered` grows.** Apple says the device tokens are no longer valid, for example after the app was removed.
 - **`drain timed out: in-flight pushes abandoned`.** On stop, some pushes did not finish within 10 seconds.
 

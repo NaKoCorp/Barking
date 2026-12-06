@@ -16,19 +16,21 @@ Les commandes qui prennent un `<contact>` acceptent son alias ou son empreinte, 
 barking add "<carte>" --alias bob --out outgoing
 ```
 
-`add` vérifie la signature de la carte, ajoute le contact et écrit les paquets d'invitation dans `outgoing`, un fichier `.pkt` par appareil du contact :
+`add` vérifie la signature de la carte, ajoute le contact et écrit les paquets d'invitation dans `outgoing`, trois fichiers `.pkt` par appareil du contact :
 
 ```text
 Contact added: 2bhy-7tms-ghqz-fyjo-zshn-duub-umi5-ux72-psw7-vcso-hidk-g75d-sjba
 outgoing/50f7cb0160052f68d401dbbed5150fcd.pkt
+outgoing/1c9e04b7d2a85f3361e0c4a9b7f20d58.pkt
+outgoing/93b1e6f0a47c2d85e9f3061b8a5d7c24.pkt
 ```
 
-L'invitation contient votre carte de contact, chiffrée pour chacun de ses appareils, et le nom affiché que vous avez donné à `barking card`. Les paquets restent aussi dans la file d'envoi : `barking sync` les dépose également. Transportez les fichiers ou synchronisez, selon ce qui atteint votre contact.
+L'invitation contient votre carte de contact, chiffrée pour chacun de ses appareils, et le nom affiché que vous avez donné à `barking card`. Pour chaque appareil, elle tient en trois paquets de même taille : un qui annonce la carte, la carte, et un remplissage, pour que leur forme ne révèle rien. Les paquets restent aussi dans la file d'envoi : `barking sync` les dépose également. Transportez les fichiers ou synchronisez, selon ce qui atteint votre contact.
 
 - **`--alias`** donne au contact un nom local. Un alias fait au plus 64 octets, et deux contacts ne peuvent pas partager le même.
 - **`--no-invite`** ajoute le contact sans l'inviter (`--out` devient alors inutile). Servez-vous-en quand il vous a déjà invité, ou pour l'inviter plus tard avec `barking invite`.
 
-Une carte mal formée ou mal signée arrête la commande avec `Invalid contact card: <raison>`, et rien n'est ajouté. Si le dossier de sortie n'est pas accessible en écriture, rien n'est ajouté non plus.
+Une carte mal formée ou mal signée arrête la commande avec `Invalid contact card: <raison>`, et rien n'est ajouté. Une carte d'une version précédente (`barking1:`) donne `Invalid contact card: malformed data: old card format`, et un nom affiché avec des caractères de contrôle, invisibles ou des sauts de ligne donne `malformed data: display name` : demandez une nouvelle carte. Une carte dont les clés ont plus de 37 jours est ajoutée, mais aucune invitation ne part (`Error: contact card too old`) : demandez à votre contact une carte récente. Si le dossier de sortie n'est pas accessible en écriture, rien n'est ajouté non plus.
 
 Vous pouvez écrire à un contact dès que vous l'avez ajouté : son client retient avec l'invitation jusqu'à 4 de vos premiers paquets, en attendant qu'il accepte.
 

@@ -30,6 +30,18 @@ final class RequestModelTests: XCTestCase {
         XCTAssertNil(m.error)
     }
 
+    /// Spec B8: opening the page tells the core the request was opened,
+    /// once; a reload on a change does not.
+    func testOpenMarksRequestOpened() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.open()
+        XCTAssertEqual(d.openedRequests, [fp])
+        XCTAssertEqual(m.request?.displayName, "Léa")
+        await m.handle(.contacts)
+        XCTAssertEqual(d.openedRequests, [fp])
+    }
+
     func testAcceptReturnsContactAndTrimsAlias() async {
         let d = FakeDevice()
         var m = make(d)
@@ -71,6 +83,36 @@ final class RequestModelTests: XCTestCase {
         d.acceptError = .Storage(detail: "disk")
         _ = await m.accept(alias: "Sam")
         XCTAssertEqual(m.error, .failed)
+    }
+
+    /// The contact is added whatever the card's age: the page stays, says the
+    /// card is too old, and neither closes nor offers a second accept.
+    func testAcceptStaleCardSaysSoAndKeepsThePage() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.load()
+        d.acceptError = .StaleCard
+        let contact = await m.accept(alias: "")
+        XCTAssertNil(contact)
+        XCTAssertEqual(m.error, .staleCard)
+        d.requestList = []
+        await m.handle(.contacts)
+        XCTAssertFalse(m.vanished, "the request left the core because it was accepted")
+        XCTAssertFalse(m.isWorking)
+    }
+
+    /// A device of the requester's card already belongs to a contact (spec
+    /// B4): nothing is accepted, the page names that contact and stays.
+    func testAcceptDeviceTakenNamesTheHolder() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.load()
+        d.acceptError = .DeviceTaken(name: "Léa", fingerprint: "abcdefgh12345678")
+        let contact = await m.accept(alias: "")
+        XCTAssertNil(contact)
+        XCTAssertEqual(m.error, .deviceTaken(name: "Léa", fingerprint: "abcdefgh12345678"))
+        XCTAssertTrue(m.canAct)
+        XCTAssertFalse(m.vanished)
     }
 
     func testVanishedRequestDismisses() async {

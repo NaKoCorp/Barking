@@ -55,6 +55,10 @@ Voir [Notifications](notifications.md).
 
 Le code QR ou le lien que vous avez ouvert ne contient pas de carte de contact Barking. Demandez à votre contact d'afficher de nouveau **Mon code**, ou d'utiliser **Partager mon lien**.
 
+### « Carte trop ancienne. Demande-en une nouvelle. »
+
+La carte vient d'une version précédente de Barking, ou ses clés ont plus de 37 jours : les clés d'une carte changent chaque semaine, si bien qu'une carte vaut environ un mois. Demandez à votre contact d'afficher de nouveau **Mon code**, ou de renvoyer **Partager mon lien**.
+
 ### « C'est ta propre carte »
 
 Vous avez scanné votre propre code. Scannez plutôt celui de votre contact.
@@ -76,6 +80,10 @@ Votre carte n'a pas pu partir en invitation. Ajoutez-vous en personne : touchez 
 Votre contact utilise une version plus récente de l'app. Installez une version plus récente de Barking pour lire ce message.
 
 ## Appareils et restauration
+
+### Après une mise à jour, Barking repart du début
+
+Cette version n'est pas compatible avec les données des versions précédentes : l'app les efface et démarre comme sur un nouvel iPhone. Restaurez votre identité avec vos 24 mots (voir [Restaurer sur un nouvel iPhone](recover.md)), puis demandez une nouvelle carte à vos contacts. Les relais et les contacts restés sur une version précédente ne peuvent pas vous joindre, ni vous les joindre.
 
 ### J'ai perdu mon iPhone
 

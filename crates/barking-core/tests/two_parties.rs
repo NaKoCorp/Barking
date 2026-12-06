@@ -461,7 +461,7 @@ fn stale_initial_replayed_into_today_mailbox_quarantined() {
     let later = NOW + 10 * DAY;
     let bob_dev = b.card("Bob").devices.certs[0].device;
     let mut replay = p.clone();
-    replay.mailbox = intro_mailbox(&bob_dev, day_of(later));
+    replay.mailbox = intro_mailbox(&bob_dev, day_of(later)).unwrap();
     replay.expires_at = u32::try_from(later + DEFAULT_TTL_SECS).unwrap();
     match b.recv(&replay, later, &mut rng) {
         ReceiveOutcome::Quarantined { reason } => assert!(reason.contains("too old"), "{reason}"),
@@ -875,7 +875,10 @@ fn polling_window_capped_at_ten_days() {
     assert_eq!(watched.len(), 20);
     let last = day_of(later) + 1;
     for d in last - 9..=last {
-        assert!(watched.contains(&intro_mailbox(&bob_dev, d)), "day {d}");
+        assert!(
+            watched.contains(&intro_mailbox(&bob_dev, d).unwrap()),
+            "day {d}"
+        );
     }
 }
 
@@ -1068,7 +1071,7 @@ fn revoked_device_refused_for_normal_and_initial() {
     let bob1_bundle = v2
         .bundles
         .iter()
-        .find(|b| b.device == bob1_cert.device)
+        .find(|b| b.bundle.device == bob1_cert.device)
         .unwrap()
         .clone();
     let v3 = DeviceList::sign(&root, v2.devices.version + 1, vec![bob1_cert]).unwrap();
@@ -1197,13 +1200,14 @@ fn recovered_identity_reachable_by_existing_contact() {
     )
     .unwrap();
     assert_eq!(bob2.fingerprint(), bob_fp);
-    // Alice adds the new card without removing the old one.
+    // Alice adds the new card without removing the old one (when it is
+    // made: a bundle dated ahead of her clock would be set aside).
     assert_eq!(
         a.core
             .add_contact(
                 &bob2.contact_card("Bob").unwrap(),
                 Some("bob"),
-                NOW,
+                later,
                 &mut rng
             )
             .unwrap(),
@@ -1687,7 +1691,7 @@ fn retry_skips_a_device_removed_from_the_card() {
     let bob1_bundle = v2
         .bundles
         .iter()
-        .find(|b| b.device == bob1_cert.device)
+        .find(|b| b.bundle.device == bob1_cert.device)
         .unwrap()
         .clone();
     let v3 = DeviceList::sign(&root, v2.devices.version + 1, vec![bob1_cert]).unwrap();

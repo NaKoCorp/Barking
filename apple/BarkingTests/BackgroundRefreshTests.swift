@@ -91,7 +91,7 @@ final class BackgroundRefreshTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertEqual(posted.count, 1)
         XCTAssertEqual(posted.first?.content.title, "")
-        XCTAssertEqual(posted.first?.content.body, "New invitation from “Alice”")
+        XCTAssertEqual(posted.first?.content.body, "New invitation from “\u{2068}Alice\u{2069}”")
         // Locked: the name stays hidden.
         let (_, hidden) = await run(core, locked: true)
         XCTAssertEqual(hidden.first?.content.body, "New invitation")

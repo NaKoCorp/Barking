@@ -21,11 +21,10 @@ use super::delivery;
 use super::link::META_OWN_CARD;
 use super::route::{self, RouteStep};
 use super::send::{SealTime, Target, seal_for};
-use super::{META_DEVICE_LIST, META_LINKED_BUNDLES, OwnDevices, contacts, load_card, log};
+use super::{META_DEVICE_LIST, OwnDevices, contacts, load_card, log};
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::content::{ExtContent, UNSEEN_CEILING_SECS};
 use crate::envelope::{self, Body, Envelope, SyncOp};
-use crate::handshake::PrekeyBundle;
 use crate::identity::{DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint};
 use crate::packet::Packet;
 use crate::store::{
@@ -66,7 +65,7 @@ pub(super) fn seal_to_own(
     if own.others(&device.public()).is_empty() {
         return Ok(Vec::new());
     }
-    if !envelope::fits_in_packet(body) {
+    if !envelope::fits_normal(body) {
         log(q, time.now, None, &TransparencyEvent::SyncSkipped { kind })?;
         return Ok(Vec::new());
     }
@@ -119,10 +118,12 @@ pub(super) fn seal_sync_chunks<T: Clone>(
 }
 
 /// Queues my new card (`CardUpdate`) for each reachable device
-/// of each of my contacts, one delivery per packet (without a message
+/// of each of my contacts not blocked, one delivery per packet (without a message
 /// row, under a fresh identifier per contact). Size checked before
-/// any sealing: a card too large for a packet (impossible with the
-/// device cap) makes the call fail (`TooLarge`) without writing anything.
+/// any sealing (`fits_normal`): a card too large for a `Normal` packet
+/// (impossible with the device cap) makes the call fail (`TooLarge`)
+/// without writing anything. A device with no answered session gets it
+/// after a small Initial (`seal_split`).
 pub(super) fn send_card_update(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -131,50 +132,84 @@ pub(super) fn send_card_update(
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<Packet>> {
     let body = Body::CardUpdate(Box::new(card.clone()));
-    if !envelope::fits_in_packet(&body) {
+    if !envelope::fits_normal(&body) {
         return Err(CoreError::TooLarge);
     }
+    // Nothing goes to a blocked contact (spec B6): it gets my current card
+    // when unblocked (`unblock_contact`).
+    let blocked = q.blocked_fingerprints()?;
     let mut out = Vec::new();
-    for row in q.list_contacts()? {
-        let mut id = [0u8; 16];
-        rng.fill_bytes(&mut id);
-        let message_id = MessageId(id);
-        let target = Target::Contact(row.fp);
-        let sealed = seal_for(
+    for row in q
+        .list_contacts()?
+        .into_iter()
+        .filter(|r| !blocked.contains(&r.fp))
+    {
+        out.extend(seal_rowless(
             q,
             device,
-            &target,
+            &Target::Contact(row.fp),
             &body,
-            message_id,
-            SealTime::at(now),
+            now,
             rng,
-        )?;
-        for (packet, peer) in sealed {
-            q.add_delivery(
-                message_id,
-                packet.id,
-                peer,
-                false,
-                now,
-                delivery::packet_size(&packet),
-            )?;
-            out.push(packet);
-        }
+        )?);
     }
     Ok(out)
 }
 
-/// My stored card. The `own_card` entry of a home created by an earlier
-/// build holds the plain postcard of the old card: read the current form
-/// first, then `ContactCard::decode`; an unreadable entry counts as none
-/// (the callers must never fail because of it).
+/// Seals `body` for `target` under a fresh identifier and queues each
+/// packet as a delivery without a message row (a card, a key bundle):
+/// its ack only clears it. A copy for one of my devices counts as such
+/// (`own`).
+pub(super) fn seal_rowless(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    target: &Target,
+    body: &Body,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Packet>> {
+    let mut id = [0u8; 16];
+    rng.fill_bytes(&mut id);
+    let message_id = MessageId(id);
+    let own = matches!(target, Target::OwnDevices | Target::OwnDevice(_));
+    let sealed = seal_for(q, device, target, body, message_id, SealTime::at(now), rng)?;
+    let mut out = Vec::with_capacity(sealed.len());
+    for (packet, peer) in sealed {
+        q.add_delivery(
+            message_id,
+            packet.id,
+            peer,
+            own,
+            now,
+            delivery::packet_size(&packet),
+        )?;
+        out.push(packet);
+    }
+    Ok(out)
+}
+
+/// My stored card. An unreadable entry counts as none (the callers must
+/// never fail because of it).
 pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
     let Some(raw) = q.get_meta_raw(META_OWN_CARD)? else {
         return Ok(None);
     };
-    Ok(postcard::from_bytes::<ContactCard>(&raw)
-        .ok()
-        .or_else(|| ContactCard::decode(&raw).ok()))
+    Ok(postcard::from_bytes::<ContactCard>(&raw).ok())
+}
+
+/// True if the card update `body` for `contact` fits one packet; otherwise
+/// it is not sent, and the log says so (`CardSkipped`).
+pub(super) fn card_fits(
+    q: &impl Queries,
+    body: &Body,
+    contact: Fingerprint,
+    now: u64,
+) -> Result<bool> {
+    if envelope::fits_normal(body) {
+        return Ok(true);
+    }
+    log(q, now, None, &TransparencyEvent::CardSkipped { contact })?;
+    Ok(false)
 }
 
 /// Queues my current card (`CardUpdate`) for only the `devices`
@@ -187,7 +222,8 @@ pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
 ///
 /// Without a stored card (no linking on this account: my contacts have the
 /// card I gave them) or a card too large for a packet, nothing
-/// is sent: the receipt must never fail because of it.
+/// is sent: the receipt must never fail because of it. Nor to a blocked
+/// contact (spec B6).
 pub(super) fn send_own_card(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -196,14 +232,14 @@ pub(super) fn send_own_card(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<()> {
-    if devices.is_empty() {
+    if devices.is_empty() || q.block_state(fp)?.blocked {
         return Ok(());
     }
     let Some(card) = own_card(q)? else {
         return Ok(());
     };
     let body = Body::CardUpdate(Box::new(card));
-    if !envelope::fits_in_packet(&body) {
+    if !card_fits(q, &body, fp, now)? {
         return Ok(());
     }
     let mut id = [0u8; 16];
@@ -237,7 +273,8 @@ pub(super) fn send_own_card(
 /// those sessions: the only way a device removed by a recovery learns it
 /// (`removed.rs` on its side). Read against the stored (old) card, which
 /// still lists them. No session is opened for it; a card too large for a
-/// packet is not sent. Delivery without a message row.
+/// packet is not sent, nor anything to a blocked contact (spec B6).
+/// Delivery without a message row.
 pub(super) fn notify_revoked(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -247,6 +284,9 @@ pub(super) fn notify_revoked(
     rng: &mut impl CryptoRng,
 ) -> Result<()> {
     let fp = card.fingerprint();
+    if q.block_state(fp)?.blocked {
+        return Ok(());
+    }
     let mut reachable = Vec::new();
     for id in revoked {
         if !q.sessions_for(fp, *id)?.is_empty() {
@@ -254,7 +294,7 @@ pub(super) fn notify_revoked(
         }
     }
     let body = Body::CardUpdate(Box::new(card.clone()));
-    if reachable.is_empty() || !envelope::fits_in_packet(&body) {
+    if reachable.is_empty() || !envelope::fits_normal(&body) {
         return Ok(());
     }
     let mut id = [0u8; 16];
@@ -541,6 +581,20 @@ pub(super) fn apply(
                     let applied = super::backup::apply_sync(q, &state, now)?;
                     return Ok(Ok(applied.then_some(SyncKind::Contact)));
                 }
+                // The sending device's own new bundle (spec §5.6), kept by
+                // the rule of a contact's (`observe_own_bundle`): from that
+                // very device only. An older one, or one set aside, is
+                // acked without effect.
+                Ok(Some(ExtContent::BundleUpdate { bundle })) => {
+                    if bundle.bundle.device.id() != sender {
+                        return Ok(Err(contacts::R_BUNDLE_REFUSED));
+                    }
+                    return Ok(match contacts::observe_own_bundle(q, me, &bundle, now)? {
+                        contacts::Observed::Accepted => Ok(Some(SyncKind::Devices)),
+                        contacts::Observed::Stale | contacts::Observed::Deferred => Ok(None),
+                        contacts::Observed::Refused => Err(contacts::R_BUNDLE_REFUSED),
+                    });
+                }
                 _ => return Ok(Err(R_SYNC_REFUSED)),
             };
             if to == own.list.root.fingerprint() {
@@ -605,14 +659,11 @@ pub(super) fn apply(
             if !devices_ok(q, &own.list, me, card)? {
                 return Ok(Err(R_DEVICES_REFUSED));
             }
-            let others: Vec<PrekeyBundle> = card
-                .bundles
-                .iter()
-                .filter(|b| b.device != *me)
-                .cloned()
-                .collect();
             q.put_meta(META_DEVICE_LIST, &card.devices)?;
-            q.put_meta(META_LINKED_BUNDLES, &others)?;
+            // The card's bundles of my other devices, by the same rule as
+            // a contact's: a list sealed before a newer bundle of one of
+            // them reached me does not roll it back.
+            contacts::observe_own_card(q, me, &card.devices, &card.bundles, now)?;
             q.put_meta(META_OWN_CARD, card)?;
             purge_removed_own_sessions(q, &card.devices)?;
             Ok(Ok(Some(SyncKind::Devices)))
@@ -707,6 +758,16 @@ fn apply_op(
             avatar,
             at,
         } => return contacts::merge_avatar(q, *contact, avatar.as_ref(), *at),
+        // Observed against the card stored here, whatever the contact's
+        // clock; an unknown contact, or a bundle refused or older, changes
+        // nothing (acked).
+        SyncOp::ContactBundle { fp, bundle } => {
+            if let Some(row) = q.get_contact(*fp)? {
+                let card = load_card(&row.card)?;
+                contacts::observe_and_resend(q, device, *fp, &card, bundle, now, rng)?;
+            }
+            return Ok(());
+        }
     };
     // The verified status is its own register: merged whatever the clock of
     // the contact's other operations.
@@ -717,7 +778,10 @@ fn apply_op(
             verified_at,
             ..
         } => Some((*verified, *verified_at)),
-        SyncOp::Remove(_) | SyncOp::Block { .. } | SyncOp::Avatar { .. } => None,
+        SyncOp::Remove(_)
+        | SyncOp::Block { .. }
+        | SyncOp::Avatar { .. }
+        | SyncOp::ContactBundle { .. } => None,
     };
     if let Some((verified, at)) = register {
         contacts::merge_verified(q, fp, verified, at, now)?;
@@ -757,7 +821,7 @@ fn apply_op(
             }
         }
         // Returned above.
-        SyncOp::Block { .. } | SyncOp::Avatar { .. } => {}
+        SyncOp::Block { .. } | SyncOp::Avatar { .. } | SyncOp::ContactBundle { .. } => {}
     }
     q.set_contact_clock(fp, &clock)
 }
@@ -776,7 +840,7 @@ fn devices_ok(
     if !devices.supersedes(current)
         || card.verify().is_err()
         || !devices.certs.iter().any(|c| c.device == *me)
-        || !card.bundles.iter().any(|b| b.device == *me)
+        || card.bundle_of(me).is_none()
     {
         return Ok(false);
     }

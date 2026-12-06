@@ -978,5 +978,37 @@
 			<string>Sauvegardée sur %lld nœuds sur 5</string>
 		</dict>
 	</dict>
+	<key>The list is full. %lld unopened invitations were removed.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>La liste est pleine. %lld invitation jamais ouverte a été retirée.</string>
+			<key>other</key>
+			<string>La liste est pleine. %lld invitations jamais ouvertes ont été retirées.</string>
+		</dict>
+	</dict>
+	<key>The list is full. %lld new invitations were ignored. Remove some to receive more.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>La liste est pleine. %lld nouvelle invitation a été ignorée. Retire-en pour en recevoir d’autres.</string>
+			<key>other</key>
+			<string>La liste est pleine. %lld nouvelles invitations ont été ignorées. Retire-en pour en recevoir d’autres.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

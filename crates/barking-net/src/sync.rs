@@ -1931,7 +1931,8 @@ where
         let mut full_boxes: HashSet<SubTask> = HashSet::new();
         let mut full_nodes: HashSet<NodeId> = HashSet::new();
         // (mailbox, node) where an ownership proof was sent during this run:
-        // at most once each, as it reveals this device's public keys.
+        // at most once each. The proof shows only the day's blinded key
+        // (spec B3), never this device's long-term keys.
         let mut owned_tried: HashSet<(MailboxId, NodeId)> = HashSet::new();
         'stage: while let Some((mailbox, kind, node)) = queue.pop_front() {
             if self.over() {
@@ -1968,7 +1969,7 @@ where
                     self.keep_conn(node, conn);
                     break None;
                 }
-                let collapse = push.collapse_for(mailbox, kind, day, &mut rand::rng());
+                let collapse = push.collapse_for(crate::push::wake_reason(kind), day);
                 let (sub, secret) =
                     build_subscription(cfg, mailbox, day, kind, collapse, &mut rand::rng());
                 let request = self.dialer.subscribe(&mut conn, &sub, self.pow_left);
@@ -2020,7 +2021,7 @@ where
                 // No wake support announced.
                 None => push.note_no_wake(node, now),
                 Some((DepositOutcome::Answered(Ok(())), secret)) => {
-                    push.note_subscribed(mailbox, kind, day, node, secret, &mut rand::rng());
+                    push.note_subscribed(mailbox, kind, day, node, secret);
                     self.report.subscribed += 1;
                 }
                 Some((DepositOutcome::Answered(Err(ErrorReason::Unsupported)), _)) => {
@@ -2074,10 +2075,9 @@ where
             .core
             .sign_intro_ownership(&sub.mailbox, day, &subscription_hash(sub))?;
         Some(OwnerProof {
-            sig: signed.sig,
-            dh: signed.dh,
             day,
-            signature: signed.signature,
+            blinded: signed.blinded,
+            sig: signed.signature,
         })
     }
 

@@ -48,7 +48,7 @@ use super::{Core, contacts, load_card, log, requests, rescue, sync};
 use crate::contact::ContactCard;
 use crate::content::{BackupSync, ExtContent};
 use crate::crypto::{aead, kdf::hkdf_sha256, labels};
-use crate::envelope;
+use crate::handshake::VersionedBundle;
 use crate::identity::{DeviceId, DeviceKeys, Fingerprint, RescueCert, RootIdentity};
 use crate::store::{BlockState, ContactClock, MessageId, Queries, map_err, to_i64};
 use crate::transparency::{RequestResolution, SyncKind, TransparencyEvent};
@@ -238,6 +238,10 @@ pub struct BackedContact {
     pub clock: ContactClock,
     /// The contact's rescue certificate, if I hold one.
     pub rescue_cert: Option<RescueCert>,
+    /// The key bundles I hold for the contact's devices beyond those of its
+    /// card (newer ones learnt since, spec §5.6): the restored device starts
+    /// from the same high marks.
+    pub bundles: Vec<VersionedBundle>,
 }
 
 /// A slot write for the network layer, from `Core::backup_due`. Each part is
@@ -797,12 +801,14 @@ fn collect(q: &impl Queries, now: u64) -> Result<ContactsBackup> {
             removed: false,
             writer: DeviceId([0; 16]),
         });
+        let bundles = contacts::marks_beyond_card(q, row.fp, &card)?;
         contacts.push(BackedContact {
             card,
             alias: row.alias,
             verified: row.verified,
             clock,
             rescue_cert: q.contact_rescue(row.fp)?,
+            bundles,
         });
     }
     let mut blocked: Vec<Fingerprint> = q.blocked_fingerprints()?.into_iter().collect();
@@ -903,8 +909,9 @@ pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<b
 /// - each block is set as a block is (`contacts::on_blocked`): the pending
 ///   request of that fingerprint closes for good, with what it held;
 /// - each contact is added (`contacts::add_in`, card verified) with its
-///   alias, verified mark, clock and rescue certificate (verified against
-///   its card); unless blocked, its pending request is resolved as an
+///   alias, verified mark, clock, rescue certificate (verified against
+///   its card) and newer key bundles (`contacts::observe_card`); unless
+///   blocked, its pending request is resolved as an
 ///   addition (`AddedDirectly`: the rescued messages held for it go to the
 ///   conversation) and its queued packets join the held ones, which the
 ///   caller replays once committed;
@@ -960,6 +967,9 @@ fn apply_backup(
             Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
             Err(_) => continue,
         }
+        // The newer bundles the backup held, each observed against the
+        // card just added (`observe_bundle`: a forged one is refused).
+        contacts::observe_card_and_resend(q, device, fp, &c.card, &c.bundles, now, rng)?;
         if !c.alias.is_empty() {
             // Taken by another restored contact: kept without one.
             if let Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) =
@@ -1487,11 +1497,8 @@ impl Core {
         if due.is_empty() {
             return Ok(0);
         }
-        let body = ExtContent::ContactRequest {
-            card: Box::new(self.current_card()?),
-        }
-        .to_body();
-        let invite = envelope::fits_in_packet(&body).then_some(body);
+        let card = self.current_card()?;
+        let invite = requests::invitation_fits(&card).then_some(card);
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
             let mut sent = 0u32;
@@ -1504,7 +1511,7 @@ impl Core {
                     continue;
                 }
                 let packets = match &invite {
-                    Some(body) => requests::send_acceptance_invite(tx, device, fp, body, now, rng)?,
+                    Some(card) => requests::send_acceptance_invite(tx, device, fp, card, now, rng)?,
                     None => Vec::new(),
                 };
                 rescue::send_rescue_key(tx, device, fp, now, rng)?;
