@@ -104,9 +104,9 @@ struct MainTabView: View {
                 }
             }
         }
-        // The root (security review M4): its key is created if there is none,
-        // and the root opened in front once the lock cover is gone (the
-        // lock's Face ID serves both); forgotten as the app leaves.
+        // The root (security review M4): its key is created if there is none;
+        // opened when an operation needs it, or on the lock cover's own Face
+        // ID; forgotten as the app leaves.
         .task { await root.attach(core) }
         .task(id: RootTrigger(phase: phase, covered: lock.locked)) {
             if phase == .active, !lock.locked { await root.activated(core) }

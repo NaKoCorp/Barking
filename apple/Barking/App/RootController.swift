@@ -5,8 +5,9 @@ import UIKit
 
 /// The root's protection as the screens see it (security review M4): the
 /// rescue key and the identity are locked behind Face ID or the passcode
-/// on this iPhone. Provisions the key in front, unlocks the root when the
-/// app comes back, locks it when the app leaves.
+/// on this iPhone. Provisions the key in front, unlocks the root only when
+/// an operation needs it (or on the app lock's own check), locks it when
+/// the app leaves.
 @MainActor @Observable
 final class RootController {
     /// What Security settings shows.
@@ -34,10 +35,9 @@ final class RootController {
     var mayPrompt: @MainActor () -> Bool = { UIApplication.shared.applicationState != .background }
     /// The app lock: never prompt while its cover is up.
     weak var lock: LockController?
-    /// An unlock was tried since the app came back: a cancel does not
-    /// prompt again (the prompt itself makes the scene inactive then
-    /// active), until the app is left. Operations that need the root ask again.
-    private var tried = false
+    /// The owner was just checked (the app lock's cover lifted): the root
+    /// opens on that check, without a prompt of its own.
+    var ownerJustChecked: @MainActor () -> Bool = { AuthContexts.fresh }
 
     init(keys: any RootKeyStoring = RootKeyStore.live) {
         guardian = RootGuard(keys: keys)
@@ -54,20 +54,19 @@ final class RootController {
     }
 
     /// The app is in front (launch, return, the lock cover lifted): the key
-    /// is created if there is none yet, then the root opened once.
+    /// is created if there is none yet. No Face ID of its own: messages never
+    /// need the root, and the operations that do (the code, a device linked
+    /// or removed, a name changed) ask for it then (`unlockOnDemand`). Only
+    /// the app lock's check, just passed, opens it now, at no extra prompt.
     func activated(_ core: CoreService) async {
         guard canPrompt else { return }
         await guardian.provision(core)
-        if !tried {
-            tried = true
-            apply(await guardian.unlock(core, reason: Self.reason))
-        }
+        if ownerJustChecked() { apply(await guardian.unlock(core, reason: Self.reason)) }
         await refresh(core)
     }
 
     /// The app is left: the core forgets the key until the next return.
     func backgrounded(_ core: CoreService) async {
-        tried = false
         AuthContexts.forget()
         await guardian.lock(core)
         await refresh(core)
@@ -86,14 +85,13 @@ final class RootController {
             return nil
         }
         await guardian.lock(core)
-        tried = true
         let outcome = await guardian.unlock(core, reason: Self.reason)
         apply(outcome)
         await refresh(core)
         return outcome
     }
 
-    /// An operation found the root locked: Face ID again, whatever an
+    /// An operation found the root locked: Face ID now, whatever an
     /// earlier cancel did. `false` keeps the operation's `RootLocked`.
     func unlockOnDemand(_ core: CoreService) async -> Bool {
         guard canPrompt else { return false }
@@ -146,7 +144,6 @@ final class RootController {
         do {
             try await guardian.reseal(core, phrase: phrase)
             keyGone = false
-            tried = true
             await refresh(core)
             return .done
         } catch BarkingError.InvalidInput {
