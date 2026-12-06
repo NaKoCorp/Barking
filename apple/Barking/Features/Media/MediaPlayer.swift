@@ -91,6 +91,7 @@ final class PlayerUIView: UIView {
     private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     private var source: MediaMemoryAsset?
     private var looper: AVPlayerLooper?
+    private var rateWatch: NSKeyValueObservation?
     private var shown: Data?
     private var playing = false
     private var sound = false
@@ -114,6 +115,11 @@ final class PlayerUIView: UIView {
             player.preventsDisplaySleepDuringVideoPlayback = false
             player.automaticallyWaitsToMinimizeStalling = false
             looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(asset: source.asset))
+            // A muted clip never has a reason to stop: the session turned
+            // off in the background (`ClipAudio`) may pause it at any time.
+            rateWatch = player.observe(\.rate, options: [.new]) { [weak self] player, _ in
+                DispatchQueue.main.async { self?.keepPlaying(player) }
+            }
             self.source = source
             playerLayer.player = player
             self.playing = !playing
@@ -125,6 +131,11 @@ final class PlayerUIView: UIView {
             player.isMuted = !sound
             // Sound on: the clip starts over, heard from its beginning.
             if sound { player.seek(to: .zero) }
+            // Muting only mutes. Turning the sound off deactivates the audio
+            // session (`ClipAudio`), and iOS pauses a player that was heard:
+            // a clip that should move plays on, now and once the
+            // deactivation has gone through.
+            if self.playing { resume(player) }
         }
         guard playing != self.playing else { return }
         self.playing = playing
@@ -137,8 +148,28 @@ final class PlayerUIView: UIView {
         }
     }
 
+    /// Plays `player` again, and once more on the next turn of the main
+    /// loop if something paused it meanwhile (the session's deactivation).
+    private func resume(_ player: AVPlayer) {
+        player.play()
+        DispatchQueue.main.async { [weak self, weak player] in
+            guard let self, let player, self.playing, self.window != nil,
+                  self.playerLayer.player === player, player.rate == 0 else { return }
+            player.play()
+        }
+    }
+
+    /// Plays a muted clip again that something paused while it should move.
+    /// A clip with sound stays paused: that pause is the system's (a call).
+    private func keepPlaying(_ player: AVPlayer) {
+        guard playing, window != nil, playerLayer.player === player,
+              player.isMuted, player.rate == 0 else { return }
+        player.play()
+    }
+
     /// Releases the decoder: many at once fail.
     func stop() {
+        rateWatch = nil
         playerLayer.player?.pause()
         looper?.disableLooping()
         looper = nil

@@ -50,7 +50,21 @@ extension RestoreState {
 /// memory only; whether it was confirmed is a plain flag (no secret).
 @MainActor @Observable
 final class OnboardingModel {
-    enum Step: Hashable { case create, phrase, confirm, recover, link, restoreResult }
+    enum Step: Hashable { case create, phrase, confirm, recover, link, restoreResult, lock }
+
+    /// What follows the lock step: the app (a new identity) or the restore
+    /// of the contacts (a recovered one).
+    enum AfterLock { case ready, restore }
+
+    /// The identity the lock step protects, and what comes after it.
+    private(set) var locking: (core: CoreService, then: AfterLock)?
+
+    /// Shows the lock step for `core` (create and recover, never link: a
+    /// linked device does not hold the root).
+    func lock(_ core: CoreService, then: AfterLock) {
+        locking = (core, then)
+        path.append(.lock)
+    }
 
     static let confirmedKey = "barking.phraseConfirmed"
 

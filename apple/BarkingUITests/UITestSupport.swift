@@ -148,7 +148,18 @@ func onboard(_ app: XCUIApplication, confirm: Bool = true) throws {
     } else {
         app.buttons["Later"].tap()
     }
+    passLockStep(app)
     XCTAssertTrue(app.buttons["New message"].waitForExistence(timeout: 10))
+}
+
+/// The lock step after the phrase (create and recover): the UI tests run
+/// without a protection key, so it shows Continue; a device with one shows
+/// "Use Face ID" and its system prompt.
+@MainActor
+func passLockStep(_ app: XCUIApplication) {
+    let cont = app.buttons["lock.continue"]
+    let use = app.buttons["lock.use"]
+    if cont.waitForExistence(timeout: 10) { cont.tap() } else if use.exists { use.tap() }
 }
 
 /// UI review B5 (U-32): no galaxy dot shows over Welcome's header, text or

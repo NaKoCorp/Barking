@@ -216,6 +216,10 @@ struct MyCodeView: View {
     @State private var notAdmin = false
     @State private var failed = false
     @State private var larger = false
+    /// The root is sealed and its key gone: the 24 words seal it again.
+    @State private var keyGone = false
+    @State private var resealing = false
+    @Environment(RootController.self) private var root
 
     var body: some View {
         VStack(spacing: Space.s4) {
@@ -239,6 +243,13 @@ struct MyCodeView: View {
                     }
             } else if notAdmin {
                 Text("Show your code from your first device").foregroundStyle(Color.fgMuted)
+            } else if keyGone {
+                Text("Your identity is locked: the key that opened it on this iPhone is gone.")
+                    .foregroundStyle(Color.fgMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                SecondaryButton("Lock again with your 24 words") { resealing = true }
+                    .accessibilityIdentifier("mycode.reseal")
             } else if failed {
                 Text("Something went wrong. Your data is safe.").foregroundStyle(Color.fgMuted)
                 SecondaryButton("Try again") { Task { await load() } }
@@ -248,6 +259,13 @@ struct MyCodeView: View {
         }
         .frame(maxWidth: .infinity)
         .task { await load() }
+        .sheet(isPresented: $resealing, onDismiss: { Task { await load() } }) {
+            NavigationStack {
+                ResealRootView(core: core)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { resealing = false } } }
+            }
+            .presentationBackground(Color.surface)
+        }
     }
 
     private func qr(_ img: UIImage) -> some View {
@@ -272,8 +290,13 @@ struct MyCodeView: View {
     /// Only the device holding the root signs a card: tell that apart from an error.
     private func load() async {
         failed = false
+        keyGone = false
         do {
             card = try await core.myCard()
+        } catch BarkingError.RootLocked where root.status == .keyMissing {
+            // The unlock found no key (refreshed by `unlockOnDemand`): only
+            // the 24 words open the identity again, nothing to retry.
+            keyGone = true
         } catch {
             let devices = (try? await core.myDevices()) ?? []
             if devices.contains(where: { $0.thisDevice && !$0.admin }) { notAdmin = true } else { failed = true }
