@@ -164,6 +164,9 @@ struct SafetyCodeView: View {
                    message: "Show them your code instead.",
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                 .accessibilityIdentifier("contact.inviteFailed")
+        case .staleCard:
+            Banner(kind: .warning, title: "This card is too old. Ask for a new one.")
+                .accessibilityIdentifier("contact.inviteStaleCard")
         case .sent, nil:
             EmptyView()
         }
@@ -322,6 +325,9 @@ extension SafetyCodeView {
                            message: "Show them your code instead.",
                            action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                         .accessibilityIdentifier("contact.invite.tooLarge")
+                } else if model.resendStaleCard {
+                    Banner(kind: .warning, title: "This card is too old. Ask for a new one.")
+                        .accessibilityIdentifier("contact.invite.staleCard")
                 } else if model.resendFailed {
                     Banner(kind: .danger, title: "Not sent. Try again in a moment.")
                 }

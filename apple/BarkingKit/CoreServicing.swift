@@ -38,6 +38,10 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func keyChanges(since: UInt64) throws -> [KeyChange]
     func transparencyLog(limit: UInt32, before: Int64?, securityOnly: Bool) throws -> [LogEntry]
     func contactDevices(contact: String) throws -> [MyDeviceInfo]
+    /// Key maintenance of the app coming to the front, before its sync:
+    /// rotation when due, then the new bundle queued for my contacts. Never
+    /// from the notification extension.
+    func maintainPrekeys() throws
     func sync(deadlineMs: UInt64) throws -> SyncSummary
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary
     /// After a recovery: reads the contacts back from the backup, within `deadlineMs`.
@@ -114,6 +118,11 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func blockRequest(fingerprint: String) throws
     func setRequestHidden(fingerprint: String, hidden: Bool) throws
     func markRequestsSeen() throws
+    /// What a full list of requests did since the last call, read and set
+    /// back to zero in one step (spec B8).
+    func takeRequestOverflow() throws -> RequestOverflow
+    /// The request's page was opened: a full list never gives it up.
+    func markRequestOpened(fingerprint: String) throws
     /// Again within 24 hours: `TooSoon(retryAt:)`.
     func invite(contact: String) throws
     func inviteStatus(contact: String) throws -> InviteStatus
@@ -122,7 +131,7 @@ public protocol DeviceHandle: AnyObject, Sendable {
 
     // Root protection (security review M4)
     func protectRoot(key: Data) throws -> RootState
-    func unlockRoot(key: Data) throws -> RootState
+    func unlockRoot(key: Data) throws
     func lockRoot()
     func rootState() throws -> RootState
     func rootProtected() throws -> Bool

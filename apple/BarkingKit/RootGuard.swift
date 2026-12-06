@@ -81,11 +81,7 @@ public actor RootGuard {
     private func runUnlock(_ core: CoreService, reason: String) async -> Unlock {
         guard let state = try? await core.rootState() else { return .failed }
         guard state == RootState.locked else { return .notNeeded }
-        let keys = self.keys
-        // The read blocks while the prompt is up: off the actor.
-        let read = await Task.detached { () -> Result<Data?, any Error> in
-            Result { try keys.read(reason: reason) }
-        }.value
+        let read = await readKey(reason: reason)
         switch read {
         case .failure(let error):
             return error is RootKey.Cancelled ? .cancelled : .failed
@@ -94,7 +90,7 @@ public actor RootGuard {
         case .success(var key?):
             defer { key.wipe() }
             do {
-                _ = try await core.unlockRoot(key)
+                try await core.unlockRoot(key)
                 return .unlocked
             } catch BarkingError.Internal(let detail) where detail == Self.wrongKey {
                 // The stored key does not open the seed: as good as gone.
@@ -103,6 +99,14 @@ public actor RootGuard {
                 return .failed
             }
         }
+    }
+
+    /// Reads a key off the actor: the read blocks while the prompt is up.
+    private func readKey(reason: String) async -> Result<Data?, any Error> {
+        let keys = self.keys
+        return await Task.detached { () -> Result<Data?, any Error> in
+            Result { try keys.read(reason: reason) }
+        }.value
     }
 
     /// The root is sealed and its key gone (`keyMissing`, or no key stored).

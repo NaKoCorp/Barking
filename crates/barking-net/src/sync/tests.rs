@@ -1066,6 +1066,10 @@ async fn never_completing_node_fails_after_three_syncs() {
     let node = load(&mut core)
         .view
         .responsibles_by_score(&sessions[0], NOW)[0];
+    // Whether a queued packet's mailbox falls on this node is chance: a
+    // refused deposit scores nothing, so only the fetches count.
+    net.refuse_deposit.insert(node, ErrorReason::Malformed);
+    net.refuse_acks = true;
     let mut scores = vec![load(&mut core).view.get(&node).unwrap().score.value()];
     for _ in 0..3 {
         sync(&mut core, &net, opts()).await;
@@ -1592,7 +1596,10 @@ async fn listed_messages_resent_on_a_new_card_never_leave() {
         );
     }
     // What is queued now: the receipts, and Alice's card for the new
-    // device (it awaits the next sync). A resent copy, cancelled, is gone.
+    // device (it awaits the next sync), plus her stored card for the device
+    // her contact's card added (`send_own_card`: since `current_card` stores
+    // what it signs, a single-device account has one too). A resent copy,
+    // cancelled, is gone.
     let after: HashMap<[u8; 32], Kind> = alice
         .pending_outbox(NOW)
         .unwrap()
@@ -1604,7 +1611,7 @@ async fn listed_messages_resent_on_a_new_card_never_leave() {
         .filter(|(h, k)| **k == Kind::Message && !before.contains(*h))
         .map(|(h, _)| h)
         .collect();
-    assert_eq!(new_contents.len(), 1, "Alice's card only");
+    assert_eq!(new_contents.len(), 2, "Alice's card only, twice");
     let calls = net.calls();
     let intro_fetch = fetches_of(&calls, &intro)[0].0;
     let mut late = 0;
@@ -2576,7 +2583,7 @@ fn push_config() -> PushConfig {
             port: 4433,
             id: id_of(10),
         },
-        seal_public: [9; 32],
+        seal_public: Box::new(*barking_proto::push::SealKey::from_secret(&[9; 32]).public()),
         seal_key_id: 1,
         apns_token: vec![0xAB; 32],
         env: ApnsEnv::Sandbox,
@@ -3044,13 +3051,12 @@ async fn token_change_unsubscribes_then_resubscribes_in_one_sync() {
         (report.unsubscribed, report.subscribed),
         (first.subscribed, first.subscribed)
     );
-    // `apply_config` ran: the new hash, fresh collapse labels and secrets.
+    // `apply_config` ran: the new hash, fresh secrets.
     let st = push_state(&core);
     assert_eq!(st.config_hash, Some(PushState::config_hash_of(&cfg)));
     assert_eq!(st.subs.len(), old.subs.len());
     for (m, b) in &st.subs {
         assert_eq!(b.nodes.len(), crate::push::WAKE_NODES);
-        assert_ne!(b.collapse, old.subs[m].collapse);
         assert!(b.nodes.iter().all(|n| !old.subs[m].nodes.contains(n)));
     }
 }
@@ -3076,7 +3082,6 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
         (MailboxId([0xEE; 16]), SubKind::Messages),
         crate::push::BoxSubs {
             day: today - 2,
-            collapse: [1; 16],
             nodes: vec![(holder, [3; 32])],
         },
     );

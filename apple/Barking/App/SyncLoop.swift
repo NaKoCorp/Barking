@@ -51,11 +51,17 @@ final class SyncLoop {
         self.onBackground = onBackground
     }
 
-    /// The push guard runs before the launch sync and each resume sync (the
-    /// only path that applies it); the background asks for the next refresh.
-    convenience init(core: CoreService) {
+    /// The push guard, then the key maintenance (spec PQ §5.2: only the app
+    /// in the foreground rotates its keys), run before the launch sync and
+    /// each resume sync (the only path that applies them); the background
+    /// asks for the next refresh. `push` is the shared token (tests give
+    /// their own).
+    convenience init(core: CoreService, push: PushToken = .shared) {
         self.init(sync: { _ = await core.sync(reason: $0) },
-                  beforeForeground: { await PushToken.shared.apply(to: core) },
+                  beforeForeground: {
+                      await push.apply(to: core)
+                      await core.maintainPrekeys()
+                  },
                   onBackground: { BackgroundRefresh.schedule() })
     }
 

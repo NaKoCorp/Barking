@@ -141,7 +141,7 @@ With `false`, the node refuses subscriptions, sends no wake-up, makes no `probe_
 
 ### `max_subscriptions`
 
-Cap on stored subscriptions, all mailboxes together. Default: `1000000`. Small device: `100000`.
+Cap on stored subscriptions, all mailboxes together. Default: `1000000`. Small device: `100000`. Each subscription stores a sealed token of up to 1,344 bytes (hybrid X25519 and ML-KEM-768 seal): about 1.3 GB of database at the default cap, about 130 MB at `100000`.
 
 Once reached, a new subscription is refused with `NodeFull` while its mailbox still has free slots. Only a full mailbox is reclaimed: there, a subscription that carries a proof of ownership of the mailbox (possible for an introduction mailbox) evicts the oldest unproved one, else the oldest proved one, so the total does not grow.
 

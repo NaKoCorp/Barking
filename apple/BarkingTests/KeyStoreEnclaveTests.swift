@@ -48,7 +48,7 @@ final class KeyStoreEnclaveTests: XCTestCase {
     let entries = MemoryEntries()
     let wrapper = SoftwareKey()
     var store: KeyStore { KeyStore(entries: entries, wrapper: wrapper) }
-    let legacy = Data((0..<32).map { UInt8($0) })
+    let clear = Data((0..<32).map { UInt8($0) })
 
     func testCreateStoresOnlyTheWrappedKey() throws {
         let key = try store.create()
@@ -59,20 +59,20 @@ final class KeyStoreEnclaveTests: XCTestCase {
         XCTAssertEqual(try store.read(), key)
     }
 
-    func testMigratesLegacyKey() throws {
-        entries["db-key"] = legacy
-        XCTAssertEqual(try store.read(), legacy)
+    func testWrapsAClearKey() throws {
+        entries["db-key"] = clear
+        XCTAssertEqual(try store.read(), clear)
         XCTAssertNotNil(entries["db-key-wrapped"])
         XCTAssertNil(entries["db-key"])
         // The next read goes through the wrapped key alone.
-        XCTAssertEqual(try store.read(), legacy)
+        XCTAssertEqual(try store.read(), clear)
     }
 
     /// Crash between writing `db-key-wrapped` and deleting `db-key`.
-    func testMigrationInterruptedKeepsTheKey() throws {
-        entries["db-key-wrapped"] = try wrapper.wrap(legacy)
-        entries["db-key"] = legacy
-        XCTAssertEqual(try store.read(), legacy)
+    func testInterruptedWrappingKeepsTheKey() throws {
+        entries["db-key-wrapped"] = try wrapper.wrap(clear)
+        entries["db-key"] = clear
+        XCTAssertEqual(try store.read(), clear)
         XCTAssertNil(entries["db-key"])
         XCTAssertNotNil(entries["db-key-wrapped"])
     }
@@ -88,13 +88,13 @@ final class KeyStoreEnclaveTests: XCTestCase {
         XCTAssertNil(entries["db-key"])
     }
 
-    /// A legacy key not migrated yet still belongs to a database: `create`
+    /// A clear key not wrapped yet still belongs to a database: `create`
     /// must not put a new wrapped key next to it.
     func testCreateFailsWhenAnyKeyExists() throws {
-        entries["db-key"] = legacy
+        entries["db-key"] = clear
         XCTAssertThrowsError(try store.create())
         XCTAssertNil(entries["db-key-wrapped"])
-        XCTAssertEqual(entries["db-key"], legacy)
+        XCTAssertEqual(entries["db-key"], clear)
     }
 
     func testReplaceDrawsANewKey() throws {
@@ -122,20 +122,20 @@ final class KeyStoreEnclaveTests: XCTestCase {
         XCTAssertEqual(KeyStore(entries: MemoryEntries(), wrapper: HardwareStub(inner: wrapper)).protection, "keychain")
     }
 
-    /// A clear `db-key` left beside the wrapped one (migration interrupted,
+    /// A clear `db-key` left beside the wrapped one (wrapping interrupted,
     /// unwrap failing) is not "protected by the Secure Enclave".
     func testProtectionNeedsTheClearKeyGone() throws {
         _ = try store.create()
         let hardware = KeyStore(entries: entries, wrapper: HardwareStub(inner: wrapper))
         XCTAssertEqual(hardware.protection, "secure-enclave")
-        entries["db-key"] = legacy
+        entries["db-key"] = clear
         XCTAssertEqual(hardware.protection, "keychain")
     }
 
-    /// A wipe deletes the wrapped key, a legacy one and the wrapping key (spec §6.2).
+    /// A wipe deletes the wrapped key, a clear one and the wrapping key (spec §6.2).
     func testDeleteAllRemovesEveryKey() throws {
         _ = try store.create()
-        entries["db-key"] = legacy
+        entries["db-key"] = clear
         try store.deleteAll()
         XCTAssertNil(entries["db-key"])
         XCTAssertNil(entries["db-key-wrapped"])

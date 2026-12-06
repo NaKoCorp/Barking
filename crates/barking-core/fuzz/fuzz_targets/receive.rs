@@ -2,6 +2,8 @@
 
 //! `Core::receive` on arbitrary bytes, with an open session: never a panic,
 //! always `Ok(_)`. Bob restarts from the post-setup state on every input.
+//! The corpus holds a `Wire::Initial` (hybrid outer seal: `ek`, `kem_ct`,
+//! `sealed_init`, tried against Bob's ML-KEM keys) and `Wire::Normal` packets.
 
 use std::sync::{Mutex, OnceLock};
 

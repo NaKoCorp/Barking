@@ -82,9 +82,12 @@ struct AddContactView: View {
     private func errorText(_ e: AddContactModel.AddError) -> some View {
         let text: LocalizedStringKey = switch e {
         case .notACard: "This is not a Barking card"
+        case .staleCard: "This card is too old. Ask for a new one."
         case .ownCard: "This is your own card"
         case .blocked: "You blocked this person. Unblock them in Settings › Blocked contacts first."
         case .failed: "Something went wrong. Your data is safe."
+        case .deviceTaken(let name, let fingerprint):
+            "This device already belongs to \(DeclaredName.quoted(name, fingerprint: fingerprint))."
         }
         return Text(text).font(.bBodySmall).foregroundStyle(Color.danger).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -116,9 +119,9 @@ struct AddContactView: View {
         Group {
             VStack(alignment: .leading, spacing: Space.s3) {
                 Avatar(name: p.displayName, fingerprint: p.fingerprint, size: 64)
-                ScreenTitle(verbatim: p.displayName, size: 22)
+                ScreenTitle(verbatim: DeclaredName.quoted(p.displayName, fingerprint: p.fingerprint), size: 22)
                 FingerprintText(p.fingerprint)
-                Text("After adding, compare the safety code with \(p.displayName) to be sure it is them.")
+                Text("After adding, compare the safety code with \(DeclaredName.quoted(p.displayName, fingerprint: p.fingerprint)) to be sure it is them.")
                     .font(.bBody).foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -221,6 +224,10 @@ struct MyCodeView: View {
                 ShareLink(item: link) { Text("Share my link") }
                     .buttonStyle(.barkingPrimary)
                 qr(img).frame(maxWidth: 260)
+                Text("This card lets people reach you for about a month.")
+                    .font(.bMeta).foregroundStyle(Color.fgMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 TextLink("Show larger") { larger = true }
                     .sheet(isPresented: $larger) { largerCode(img) }
                     .toolbar {

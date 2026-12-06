@@ -90,9 +90,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var addDelay: TimeInterval = 0
     private var _addCalls = 0
     var addCalls: Int { lock.withLock { _addCalls } }
+    /// What `addContactBytes` throws, if anything.
+    var addError: BarkingError?
     func addContactBytes(card: Data, alias: String?) throws -> String {
         Thread.sleep(forTimeInterval: addDelay)
         lock.withLock { _addCalls += 1 }
+        if let addError { throw addError }
         return "fp-new"
     }
     func addContact(card: String, alias: String?) throws -> String { "fp-new" }
@@ -405,8 +408,9 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// Every `setPush` call, in order (`nil`: push off).
     var pushSettings: [PushSettings?] { lock.withLock { _pushSettings } }
     private var _order: [String] = []
-    /// `setPush` and `sync` calls interleaved, in call order.
+    /// `setPush`, `maintainPrekeys` and `sync` calls interleaved, in call order.
     var order: [String] { lock.withLock { _order } }
+    func maintainPrekeys() throws { lock.withLock { _order.append("maintainPrekeys") } }
     func setPush(settings: PushSettings?) throws {
         lock.withLock { _pushSettings.append(settings); _order.append("setPush") }
     }
@@ -734,6 +738,29 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _seenMarks += 1
         }
     }
+    /// The counts `takeRequestOverflow` returns, then zeroes.
+    var overflow: RequestOverflow {
+        get { lock.withLock { _overflow } }
+        set { lock.withLock { _overflow = newValue } }
+    }
+    private var _overflow = RequestOverflow(evicted: 0, ignored: 0)
+    /// How many times `takeRequestOverflow` ran.
+    var overflowTakes: Int { lock.withLock { _overflowTakes } }
+    private var _overflowTakes = 0
+    func takeRequestOverflow() throws -> RequestOverflow {
+        lock.withLock {
+            let taken = _overflow
+            _overflow = RequestOverflow(evicted: 0, ignored: 0)
+            _overflowTakes += 1
+            return taken
+        }
+    }
+    /// Each `markRequestOpened`, in order.
+    var openedRequests: [String] { lock.withLock { _openedRequests } }
+    private var _openedRequests: [String] = []
+    func markRequestOpened(fingerprint: String) throws {
+        lock.withLock { _openedRequests.append(fingerprint) }
+    }
     /// Run after a successful `invite`: a test records the invitation the
     /// way the core would (its contact's line, its status).
     var onInvite: ((String) -> Void)?
@@ -779,13 +806,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             return root
         }
     }
-    func unlockRoot(key: Data) throws -> RootState {
+    func unlockRoot(key: Data) throws {
         try lock.withLock {
             _rootCalls.append("unlock")
             if let unlockRootError { throw unlockRootError }
             guard key == rootKey else { throw BarkingError.Internal(detail: "cryptographic error") }
             if root == .locked { root = .unlocked }
-            return root
         }
     }
     func lockRoot() {

@@ -12,18 +12,18 @@ description: What barking-push does, how nodes reach it, what it and Apple can s
 
 <!-- figure: wake-path -->
 
-1. **The app subscribes.** It seals its APNs device token to the push relay's public seal key, and leaves the sealed token on the node that holds its mailbox, with the push relay's identifier and address. The node cannot open the token.
+1. **The app subscribes.** It seals its APNs device token to the push relay's public seal key, a hybrid X25519 and ML-KEM-768 key, and leaves the sealed token on the node that holds its mailbox, with the push relay's identifier and address. The node cannot open the token.
 2. **A message arrives.** When a packet lands in a subscribed mailbox, the node connects to the push relay named in the subscription and hands over the sealed token, at most once a minute per subscription.
 3. **The push relay opens it.** With its seal key it reads the device token, the APNs environment (production or sandbox), an expiry day and the reason: a message, or a delivery receipt.
 4. **Apple wakes the phone.** The push relay sends APNs an alert for a message (the text is a fixed string that the app localizes) or a silent background push for a receipt. APNs drops it if the phone stays offline for an hour.
 5. **The phone fetches.** The app fetches and decrypts the packet from the relays itself. The notification carries no content.
 
-The node always gets the same answer, `Ok`, whatever happens to the push: it learns nothing about the device.
+The push relay takes wake-ups only from nodes, on a connection that presents a node certificate. The node gets `Ok` whatever happens to the push on the device's side: it learns nothing about the device. It gets `NodeFull` only when the relay itself lost a token (over budget, too busy, stepping aside or stopping), and then hands the batch to another address of the name.
 
 ## What each party sees
 
 - **The node** sees a sealed token and the push relay to call. It learns no device token.
-- **The push relay** sees the device token, the environment, the reason (message or receipt), when each wake-up happens, and the IP address of the node that sends it. It does not see the mailbox or any packet. It writes no address, token or mailbox to its logs, and stores nothing.
+- **The push relay** sees the device token, the environment, the reason (message or receipt), when each wake-up happens, and the IP address and identifier of the node that sends it. It does not see the mailbox or any packet. It writes no address, token or mailbox to its logs, and stores nothing.
 - **Apple** sees that a device of the app is woken, and when, and the push relay's address and credentials. It sees no content.
 
 As with relays, you cannot check what someone else's push relay runs.
@@ -47,11 +47,11 @@ The push relay is fixed when the iPhone app is built, by five values in `apple/L
 BARKING_RELAY_HOST = relay.example.org
 BARKING_RELAY_PORT = 4434
 BARKING_RELAY_ID = <52-character base32 node identifier>
-BARKING_RELAY_SEAL_ID = 1
-BARKING_RELAY_SEAL_PUBLIC = <64 hex characters>
+BARKING_RELAY_SEAL_ID = 3
+BARKING_RELAY_SEAL_PUBLIC = <2432 hex characters>
 ```
 
-Without them, push stays off in that build. `BARKING_RELAY_ID` is what `barking-push keygen-node` prints; `BARKING_RELAY_SEAL_ID` and `BARKING_RELAY_SEAL_PUBLIC` are what `barking-push keygen-seal` prints. Changing the host, the relay key or the seal key needs a new build of the app, so prefer a stable DNS name to an IP address.
+Without them, push stays off in that build. `BARKING_RELAY_ID` is what `barking-push keygen-node` prints; `BARKING_RELAY_SEAL_PUBLIC` is what `barking-push seal-keygen` or `barking-push seal-public` prints, and `BARKING_RELAY_SEAL_ID` is the identifier of that key in `seal_keys`. A 64-character key, from a release before the hybrid seal, leaves push off in that build. Changing the host, the relay key or the seal key needs a new build of the app, so prefer a stable DNS name to an IP address.
 
 ## Run the relay with Docker Compose
 
@@ -80,16 +80,13 @@ You need the static `barking-push` binary of a verified release, the APNs authen
    node id : 5KY5TGUMOMQSVLXFYOG547LQUH3LQZYSCGEZQMHKBYGKAL7NL73Q
    ```
 
-3. **Create the seal key.** It prints the key's identifier and its public half, for `BARKING_RELAY_SEAL_ID` and `BARKING_RELAY_SEAL_PUBLIC`:
+3. **Create the seal key.** It prints its public half in hexadecimal (1,216 bytes, 2,432 characters), for `BARKING_RELAY_SEAL_PUBLIC`; `barking-push seal-public --key /etc/barking-push/seal3.key` prints it again later. Its identifier is the `id` you give it in `seal_keys`, for `BARKING_RELAY_SEAL_ID`:
 
    ```sh
-   barking-push keygen-seal --out /etc/barking-push/seal1.key --id 1
+   barking-push seal-keygen --out /etc/barking-push/seal3.key
    ```
 
-   ```text
-   id         : 1
-   public key : cc225f313207616a58574dead64a3455448324ea25051a07b6588b5f45013b63
-   ```
+   Start at 3, not 1 or 2: those identifiers belonged to the X25519 seal keys of earlier releases, and the identifier alone tells the relay which key a token was sealed to.
 
 4. **Install the APNs key and hand the secrets to the service user.**
 
@@ -127,9 +124,10 @@ Keys before any table.
 |---|---|---|
 | `listen` | `["[::]:4433"]` | UDP addresses for QUIC, as `ip:port` (no name resolution). `[::]` also accepts IPv4 on Linux when `net.ipv6.bindv6only=0`; otherwise list both families. Compose uses 4434. |
 | `node_key_file` | required | The relay's Ed25519 identity, in the node key format, created by `barking-push keygen-node`. |
-| `seal_keys` | required | The X25519 keys that clients seal tokens to: one, or two during a rotation (the new one and the previous one), as `{ id = <n>, file = "<path>" }`. Each file holds the raw 32-byte secret, created by `barking-push keygen-seal`. Identifiers must be distinct. |
-| `max_connections` | `10000` | Simultaneous QUIC connections, all peers together. |
-| `max_connections_per_ip` | `16` | Simultaneous connections per IPv4 address, or per IPv6 /64. |
+| `seal_keys` | required | The hybrid keys (X25519 and ML-KEM-768) that clients seal tokens to: one, or two during a rotation (the new one and the previous one), as `{ id = <n>, file = "<path>" }`. Each file is `BKPS3` followed by a 32-byte secret, created by `barking-push seal-keygen`. Identifiers must be distinct, and must not reuse 1 or 2, the identifiers of the earlier X25519 keys. A raw 32-byte file, from an earlier release, is refused: create new keys, never derived from the old ones, then destroy the old files (`shred -u`) and their backups. |
+| `apns_environments` | `["Production"]` | The APNs environments this relay pushes to: `"Production"`, `"Sandbox"`, or both. A token sealed for another environment counts as `invalid` and never reaches Apple. List `"Sandbox"` only on a relay for development builds. |
+| `max_connections` | `10000` | Simultaneous QUIC connections, all peers together. A fifth of them is kept for nodes. |
+| `max_connections_per_ip` | `16` | Simultaneous connections per IPv4 address, or per IPv6 /64. Wider groups have fixed caps: 64 per IPv4 /24 or IPv6 /56, 256 per IPv6 /48, and 16 per node. |
 | `log_interval_secs` | `60` | Seconds between two counter lines in the log. |
 
 ## [apns]
@@ -146,9 +144,11 @@ Keys before any table.
 ## Limits and availability
 
 - **Per device.** At most 6 pushes in a row, then 1 every 10 seconds, and 60 in any rolling hour. The relay keys this count on a hash of the device token, never the token itself, in memory only.
-- **Per sending address.** The nodes behind one IPv4 address or IPv6 /64 may hand in 400 sealed tokens in a row, then 200 per second; beyond that, tokens are dropped unopened.
-- **In flight.** At most 256 pushes to Apple at once; a push that takes more than 30 seconds counts as failed.
-- **Stepping aside.** After 5 failures in a row that are the relay's own (no answer, credentials refused, an APNs server error), or such failures for a minute, the relay refuses new connections and logs `relay unavailable: APNs failing`. Nodes then try another address of the name. It checks APNs every 30 seconds and logs `relay available again` once Apple accepts its requests. Errors about a device token do not count.
+- **Per sealed token.** One sealed token is pushed at most once a minute, 2 times in a row and 20 times an hour, so that a node replaying a token cannot use up the device's quota.
+- **Per sender.** Sealed tokens are counted per IPv4 address and /24, per IPv6 /64, /56 and /48, and per node, before any is opened; the strictest group applies. A /64 or a node may hand in 200 per second (400 in a row), a /56 400 and a /48 800, and the whole relay takes 4,000, of which 1,000 are kept for light senders. Beyond that, tokens are dropped unopened.
+- **In flight.** At most 256 pushes to Apple at once, and 32 per sender group; a push that takes more than 30 seconds counts as failed.
+- **Connections.** No QUIC datagrams, bounded buffers, and each connection is closed after 10 minutes; the node reconnects.
+- **Stepping aside.** After 5 failures in a row that are the relay's own (no answer, credentials refused, an APNs server error), or such failures for a minute, the relay counts that APNs environment as failing. When every environment of `apns_environments` fails, it refuses new connections and logs `relay unavailable: APNs failing`. Nodes then try another address of the name. It checks each failing environment every 30 seconds and logs `relay available again` once Apple accepts its requests. Errors about a device token do not count.
 - **Stopping.** On stop, the relay refuses new connections and lets the pushes in flight finish, for 10 seconds at most.
 
 ## Logs
@@ -157,9 +157,9 @@ The relay logs its counters every `log_interval_secs`. A relay that starts and s
 
 ```text
  INFO barking_push: relay 5KY5TGUMOMQSVLXFYOG547LQUH3LQZYSCGEZQMHKBYGKAL7NL73Q started
- INFO barking_push::stats: relay stats available=true wakes_in=0 over_budget=0 invalid=0 expired=0 limited=0 shed=0 sent=0 unregistered=0 failed=0 refused_unavailable=0
+ INFO barking_push::stats: relay stats available=true wakes_in=0 over_budget=0 invalid=0 expired=0 limited=0 replayed=0 shed=0 sent=0 unregistered=0 failed=0 refused_unavailable=0
  INFO barking_push::server: stopping: draining in-flight pushes
- INFO barking_push::stats: relay stats available=true wakes_in=0 over_budget=0 invalid=0 expired=0 limited=0 shed=0 sent=0 unregistered=0 failed=0 refused_unavailable=0
+ INFO barking_push::stats: relay stats available=true wakes_in=0 over_budget=0 invalid=0 expired=0 limited=0 replayed=0 shed=0 sent=0 unregistered=0 failed=0 refused_unavailable=0
  INFO barking_push: relay stopped
 ```
 
@@ -167,11 +167,12 @@ The relay logs its counters every `log_interval_secs`. A relay that starts and s
 |---|---|
 | `available` | `false` while the relay steps aside. |
 | `wakes_in` | Sealed tokens received from nodes. |
-| `over_budget` | Dropped unopened: the sending address exceeded its budget. |
-| `invalid` | Did not open: garbage, or sealed to a key the relay does not hold. |
+| `over_budget` | Dropped unopened: the sender, or the whole relay, exceeded its budget. |
+| `invalid` | Did not open: garbage, sealed to a key the relay does not hold, or for an APNs environment it does not serve. |
 | `expired` | Opened, but past their expiry day. |
 | `limited` | Dropped by the per-device limit. |
-| `shed` | Dropped because 256 pushes were already in flight. |
+| `replayed` | Dropped because the same sealed token was pushed too recently or too often. |
+| `shed` | Dropped because no push slot was free (256 in all, 32 per sender group). |
 | `sent` | Accepted by Apple. |
 | `unregistered` | Apple says the device token is no longer valid. |
 | `failed` | Other failures. |
@@ -183,8 +184,8 @@ When pushes fail, extra lines count Apple's answers by HTTP status, such as `apn
 
 Not automated. With two keys listed, the relay opens tokens sealed to either.
 
-1. **Create the new key.** `barking-push keygen-seal --out /etc/barking-push/seal2.key --id 2` (with Compose: `docker compose -f deploy/compose.yaml --profile relay run --rm --entrypoint /barking-push relay keygen-seal --out /var/lib/barking-push/seal2.key --id 2`).
-2. **List both keys** in `seal_keys` and restart the relay.
+1. **Create the new key.** `barking-push seal-keygen --out /etc/barking-push/seal4.key` (with Compose: `docker compose -f deploy/compose.yaml --profile relay run --rm --entrypoint /barking-push relay seal-keygen --out /var/lib/barking-push/seal4.key`). It prints the new public key.
+2. **List both keys** in `seal_keys`, the new one with an identifier no key has used (4 after 3), and restart the relay.
 3. **Ship an app build** with the new `BARKING_RELAY_SEAL_ID` and `BARKING_RELAY_SEAL_PUBLIC`.
 4. **Remove the old key** once the builds that carry it have expired.
 
@@ -242,7 +243,7 @@ Update your nodes first, then the relays, one replica after the other.
 Apply the [rotation](#rotate-the-seal-key) on every replica, with the same new key, before you ship the app build that carries it. Create the key on one replica, then stream it to the others from container to container through ssh, so that it never touches your disk:
 
 ```sh
-k=seal2.key
+k=seal4.key
 ssh relay1 docker run --rm --network none -v barking_relay-secrets:/v:ro alpine tar -C /v -cf - "$k" \
   | ssh relay2 docker run --rm -i --network none -v barking_relay-secrets:/v alpine \
       sh -c "'tar -C /v --numeric-owner -xpf - && chown 65532:65532 /v/$k && chmod 600 /v/$k'"
@@ -269,7 +270,7 @@ All replicas share one identity: if one server is compromised, the identity is c
 
 ### Limits per replica
 
-The per-device and per-address limits live in each replica's memory. With N replicas, a device or a node can get up to N times the limit in total. The limits protect each server, and N stays small.
+The per-device and per-sender limits live in each replica's memory. With N replicas, a device or a node can get up to N times the limit in total. The limits protect each server, and N stays small.
 
 ## Next
 

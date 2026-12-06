@@ -55,6 +55,10 @@ See [Notifications](notifications.md).
 
 The QR code or the link you opened does not hold a Barking contact card. Ask your contact to show **My code** again, or to send **Share my link**.
 
+### “This card is too old. Ask for a new one.”
+
+The card comes from an earlier version of Barking, or its keys are more than 37 days old: the keys in a card change every week, so a card is valid for about a month. Ask your contact to show **My code** again, or to send **Share my link** again.
+
 ### “This is your own card”
 
 You scanned your own code. Scan your contact's code instead.
@@ -76,6 +80,10 @@ Your card could not travel as an invitation. Add each other in person: tap **Sho
 Your contact uses a newer version of the app. Install a newer build of Barking to read this message.
 
 ## Devices and recovery
+
+### After an update, Barking starts again from the beginning
+
+This version is not compatible with the data of earlier versions: the app erases it and starts as on a new iPhone. Recover your identity with your 24 words (see [Recover on a new iPhone](recover.md)), then ask your contacts for a new card. Relays and contacts on earlier versions cannot reach you, and you cannot reach them.
 
 ### I lost my iPhone
 

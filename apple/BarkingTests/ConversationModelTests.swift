@@ -75,6 +75,30 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertNotNil(m.sendError)
     }
 
+    /// A card too old is said where the send failed, with the text kept.
+    func testStaleCardSendSaysSoAndKeepsTheDraft() async {
+        let d = FakeDevice()
+        d.sendError = BarkingError.StaleCard
+        let m = make(d)
+        await m.onAppear()
+        m.draft = "hello"
+        await m.send()
+        XCTAssertEqual(m.draft, "hello")
+        XCTAssertEqual(m.sendError, ConversationModel.staleCardText)
+    }
+
+    func testStaleCardRetrySaysSo() async {
+        let d = FakeDevice()
+        d.messageList = ["b": [sent(7, .notDelivered)]]
+        let m = make(d)
+        await m.onAppear()
+        d.retryError = BarkingError.StaleCard
+        d.deliveryUpdates[7] = update(7, .notDelivered)
+        await m.retry(7)
+        XCTAssertEqual(m.notice, .staleCard)
+        XCTAssertEqual(m.notice?.text(), "This card is too old. Ask for a new one.")
+    }
+
     func testDraftLoadedOnAppear() async {
         let d = FakeDevice()
         d.drafts = ["b": "hello"]

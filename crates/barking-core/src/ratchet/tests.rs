@@ -428,3 +428,58 @@ fn purge_with_clock_behind() {
     assert!(b.purge_skipped(T0 + MAX_SKIPPED_AGE_SECS + 1));
     assert!(b.mkskipped.is_empty());
 }
+
+#[test]
+fn held_first_message_opens_without_the_signed_key() {
+    let mut rng = ChaCha20Rng::seed_from_u64(40);
+    let mut spk = [0u8; 32];
+    rng.fill_bytes(&mut spk);
+    let spk_secret = StaticSecret::from(spk);
+    let mut a = RatchetState::init_initiator(
+        &[42u8; 32],
+        PublicKey::from(&spk_secret).to_bytes(),
+        &mut rng,
+    )
+    .unwrap();
+    let b = RatchetState::init_responder(&[42u8; 32], &spk_secret);
+    let m0 = a.encrypt(&msg(0), AD, &mut rng).unwrap();
+    let m1 = a.encrypt(&msg(1), AD, &mut rng).unwrap();
+    // Held on the second message of the chain: keys 0 and 1 set aside.
+    let mut held = b.clone();
+    held.hold_first(&m1, T0).unwrap();
+    let bytes = snapshot(&held);
+    assert!(!bytes.windows(32).any(|w| w == spk));
+    assert!(held.dhs.is_none());
+    // Opened later, from the held state alone, in any order.
+    let mut s = held.clone();
+    assert_eq!(s.decrypt(&m1, AD, T0).unwrap(), msg(1));
+    assert_eq!(s.decrypt(&m0, AD, T0).unwrap(), msg(0));
+    // The session goes on both ways.
+    let r = s.encrypt(&msg(2), AD, &mut rng).unwrap();
+    assert_eq!(a.decrypt(&r, AD, T0).unwrap(), msg(2));
+    // Not a first message (header of the current chain): refused, unchanged.
+    let mut again = s.clone();
+    let m3 = a.encrypt(&msg(3), AD, &mut rng).unwrap();
+    assert!(again.hold_first(&m3, T0).is_err());
+    assert_eq!(snapshot(&again), snapshot(&s));
+}
+
+#[test]
+fn held_first_message_numbered_too_far_refused() {
+    let mut rng = ChaCha20Rng::seed_from_u64(41);
+    let (mut a, b) = pair(&mut rng, &[42u8; 32]);
+    let msgs: Vec<_> = (0..=MAX_HELD_INDEX as usize + 1)
+        .map(|i| a.encrypt(&msg(i), AD, &mut rng).unwrap())
+        .collect();
+    // Up to `MAX_HELD_INDEX`: held, every earlier key set aside.
+    let mut held = b.clone();
+    held.hold_first(&msgs[MAX_HELD_INDEX as usize], T0).unwrap();
+    assert_eq!(held.mkskipped.len(), MAX_HELD_INDEX as usize + 1);
+    // One more: refused, unchanged.
+    let mut held = b.clone();
+    assert_eq!(
+        held.hold_first(&msgs[MAX_HELD_INDEX as usize + 1], T0),
+        Err(CoreError::TooLarge)
+    );
+    assert_eq!(snapshot(&held), snapshot(&b));
+}

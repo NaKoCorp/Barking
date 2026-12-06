@@ -7,7 +7,9 @@
 //! reached is tried last for `ADDRESS_BACKOFF`, and a relay that could not be
 //! reached is skipped for `RELAY_FAILURE_BACKOFF`. A relay whose replicas
 //! all stepped aside on purpose (`NodeFull`, connection refused) is not
-//! skipped: the batch fails, the next one is tried as usual. One host holds at most
+//! skipped: the batch fails, the next one is tried as usual. The relay takes
+//! `Wake` only from nodes: every connection presents this node's client
+//! certificate. One host holds at most
 //! `MAX_SENDS_PER_HOST` of the send permits. Nothing here logs a relay host,
 //! an address or a token. Whether a relay is reachable, for the public
 //! `Info` report, is not taken from these sends (they follow the users'
@@ -24,6 +26,7 @@ use barking_proto::MAX_WAKE_ITEMS;
 use barking_proto::client::{Client, ClientError, Session};
 use barking_proto::push::RelayRef;
 use barking_proto::routable;
+use barking_proto::tls::NodeIdentity;
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout};
 
@@ -146,18 +149,10 @@ impl AddressBackoff {
 /// private addresses are allowed (spec §3.4): it would hide the IPv4 it
 /// reaches from the routable filter.
 pub(crate) fn wake_address_ok(a: &SocketAddr, allow_private: bool) -> bool {
-    if let std::net::IpAddr::V6(v6) = a.ip() {
-        let s = v6.segments();
-        if barking_proto::embeds_ipv4(&v6)
-            // 64:ff9b::/96 NAT64 and 64:ff9b:1::/48 local-use NAT64.
-            || (s[0] == 0x64 && s[1] == 0xff9b && (s[2..6] == [0; 4] || s[2] == 1))
-            // 2002::/16 6to4.
-            || s[0] == 0x2002
-            // 2001::/32 Teredo.
-            || (s[0] == 0x2001 && s[1] == 0)
-        {
-            return false;
-        }
+    if let std::net::IpAddr::V6(v6) = a.ip()
+        && barking_proto::embeds_ipv4(&v6)
+    {
+        return false;
     }
     allow_private || routable(a)
 }
@@ -186,7 +181,8 @@ fn order_addresses(mut addrs: Vec<SocketAddr>, rng: &mut impl rand::Rng) -> Vec<
     out
 }
 
-/// Tries `addrs` in turn until one gives a session; each address gets an
+/// Tries `addrs` in turn until one gives a session, presenting `identity`;
+/// each address gets an
 /// equal share of the time left before `deadline`, at most
 /// `ADDRESS_CONNECT_CAP`, so that one that never answers does not starve the
 /// next ones. Each address that was tried and failed is passed to `failed`.
@@ -196,6 +192,7 @@ fn order_addresses(mut addrs: Vec<SocketAddr>, rng: &mut impl rand::Rng) -> Vec<
 async fn connect_any(
     addrs: &[SocketAddr],
     id: barking_proto::NodeId,
+    identity: &NodeIdentity,
     deadline: Instant,
     mut failed: impl FnMut(SocketAddr),
 ) -> Result<Session, WakeError> {
@@ -206,7 +203,7 @@ async fn connect_any(
             break;
         }
         let share = (left / u32::try_from(addrs.len() - i).unwrap_or(1)).min(ADDRESS_CONNECT_CAP);
-        match timeout(share, Client::connect(*addr, id)).await {
+        match timeout(share, Client::connect_as(*addr, id, identity)).await {
             Ok(Ok(s)) => return Ok(s),
             Ok(Err(ClientError::ConnectionRefused)) => refused = true,
             _ => {}
@@ -291,6 +288,8 @@ fn wake_outcome(r: Option<Result<(), ClientError>>) -> Result<(), WakeError> {
 pub struct QuicWakeTransport {
     /// Tests only: skip the routable-address filter (local fake relay).
     allow_private: bool,
+    /// This node's client certificate.
+    identity: NodeIdentity,
     sessions: Mutex<Kept<Arc<Session>>>,
     /// Addresses that refused or could not be reached, tried last.
     address_backoff: Mutex<AddressBackoff>,
@@ -303,9 +302,11 @@ pub struct QuicWakeTransport {
 }
 
 impl QuicWakeTransport {
-    pub fn new(allow_private: bool) -> QuicWakeTransport {
+    /// A transport connecting as the node `identity`.
+    pub fn new(allow_private: bool, identity: NodeIdentity) -> QuicWakeTransport {
         QuicWakeTransport {
             allow_private,
+            identity,
             sessions: Mutex::new(Kept::new(MAX_KEPT_SESSIONS)),
             address_backoff: Mutex::default(),
             #[cfg(test)]
@@ -321,7 +322,7 @@ impl QuicWakeTransport {
     fn with_fixed_addresses(addrs: Vec<SocketAddr>) -> QuicWakeTransport {
         QuicWakeTransport {
             fixed: Some(addrs),
-            ..QuicWakeTransport::new(true)
+            ..QuicWakeTransport::new(true, NodeIdentity::new(&crate::testing::key(0)))
         }
     }
 
@@ -396,7 +397,7 @@ impl QuicWakeTransport {
             .await
             .map_err(|_| WakeError::Resolve)??;
         let session = Arc::new(
-            connect_any(&addrs, relay.id, deadline, |a| {
+            connect_any(&addrs, relay.id, &self.identity, deadline, |a| {
                 self.address_backoff().mark(a)
             })
             .await?,
@@ -462,7 +463,7 @@ impl RelayProbe for QuicWakeTransport {
         let Ok(Ok(addrs)) = tokio::time::timeout_at(deadline, self.addresses(relay)).await else {
             return false;
         };
-        match connect_any(&addrs, relay.id, deadline, |_| {}).await {
+        match connect_any(&addrs, relay.id, &self.identity, deadline, |_| {}).await {
             Ok(session) => {
                 session.connection().close(0u32.into(), b"probe");
                 true
@@ -709,6 +710,11 @@ mod tests {
     use crate::testing::FakeRelay;
     use crate::wake::WakeOrder;
 
+    /// This node's client identity (a key that solves the puzzle).
+    fn identity() -> barking_proto::tls::NodeIdentity {
+        barking_proto::tls::NodeIdentity::new(&crate::testing::key(0))
+    }
+
     fn relay(host: &str) -> RelayRef {
         RelayRef {
             host: host.to_string(),
@@ -789,7 +795,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn batches_of_100_per_relay() {
+    async fn batches_of_max_wake_items_per_relay() {
         let fake = Fake::new(0, false);
         let stats = Arc::new(ServerStats::default());
         let sender = WakeSender::spawn(fake.clone(), stats.clone());
@@ -801,7 +807,8 @@ mod tests {
         let sizes = |r: &RelayRef| -> Vec<usize> {
             calls.iter().filter(|c| &c.1 == r).map(|c| c.2).collect()
         };
-        assert_eq!(sizes(&a), vec![100, 100, 50]);
+        assert_eq!(MAX_WAKE_ITEMS, 40);
+        assert_eq!(sizes(&a), vec![40, 40, 40, 40, 40, 40, 10]);
         assert_eq!(sizes(&b), vec![30]);
         assert_eq!(stats.wake_sent(), 280);
     }
@@ -813,18 +820,18 @@ mod tests {
         sender.enqueue(orders(&relay("a.example"), 200));
         tokio::time::sleep(Duration::from_secs(30)).await;
         let calls = fake.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 200 / MAX_WAKE_ITEMS);
         assert_eq!(calls[0].0, Duration::ZERO, "one full batch goes at once");
-        // Cumulative items sent by time t never exceed 50 * t + 100.
+        // Cumulative items sent by time t never exceed 50 * t + one batch.
         let mut sent = 0;
         for (t, _, n) in calls.iter() {
             sent += n;
             assert!(
-                sent as f64 <= 50.0 * t.as_secs_f64() + 100.0,
+                sent as f64 <= 50.0 * t.as_secs_f64() + MAX_WAKE_ITEMS as f64,
                 "{sent} at {t:?}"
             );
         }
-        assert!(calls[1].0 >= Duration::from_secs(2), "{:?}", calls[1].0);
+        assert!(calls[1].0 >= Duration::from_millis(800), "{:?}", calls[1].0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -864,7 +871,7 @@ mod tests {
 
     #[tokio::test]
     async fn private_resolution_is_dropped() {
-        let t = QuicWakeTransport::new(false);
+        let t = QuicWakeTransport::new(false, identity());
         // `127.1` and `0x7f.1` are non-canonical spellings that pass the
         // syntax check; the resolver maps them to loopback.
         for host in ["localhost", "127.1"] {
@@ -881,7 +888,7 @@ mod tests {
     #[tokio::test]
     async fn quic_transport_reaches_fake_relay() {
         let relay = FakeRelay::start().await;
-        let t = QuicWakeTransport::new(true);
+        let t = QuicWakeTransport::new(true, identity());
         let items = vec![vec![1u8; 8], vec![2u8; 8]];
         t.send(&relay.relay_ref(), items.clone()).await.unwrap();
         // The session is reused for a second batch.
@@ -899,7 +906,7 @@ mod tests {
     #[tokio::test]
     async fn probe_checks_identity_and_sends_nothing() {
         let relay = FakeRelay::start().await;
-        let t = QuicWakeTransport::new(true);
+        let t = QuicWakeTransport::new(true, identity());
         assert!(t.reachable(&relay.relay_ref()).await);
         assert!(relay.received().is_empty());
         assert_eq!(t.sessions().len(), 0, "no session kept");
@@ -915,7 +922,7 @@ mod tests {
     #[tokio::test]
     async fn dead_kept_session_reconnects_without_retry() {
         let relay = FakeRelay::start().await;
-        let t = QuicWakeTransport::new(true);
+        let t = QuicWakeTransport::new(true, identity());
         t.send(&relay.relay_ref(), vec![vec![1u8; 8]])
             .await
             .unwrap();
@@ -934,7 +941,7 @@ mod tests {
     async fn dead_session_through_sender_counts_no_failure() {
         let relay = FakeRelay::start().await;
         let stats = Arc::new(ServerStats::default());
-        let sender = WakeSender::spawn(QuicWakeTransport::new(true), stats.clone());
+        let sender = WakeSender::spawn(QuicWakeTransport::new(true, identity()), stats.clone());
         let r = relay.relay_ref();
         sender.enqueue(orders(&r, 1));
         while stats.wake_sent() < 1 {
@@ -1081,7 +1088,14 @@ mod tests {
         ];
         let t0 = std::time::Instant::now();
         let budget = Duration::from_secs(4);
-        let session = connect_any(&addrs, r.id, tokio::time::Instant::now() + budget, |_| {}).await;
+        let session = connect_any(
+            &addrs,
+            r.id,
+            &identity(),
+            tokio::time::Instant::now() + budget,
+            |_| {},
+        )
+        .await;
         assert!(session.is_ok(), "the second address was not tried");
         assert!(t0.elapsed() < budget);
         relay.stop();
@@ -1128,7 +1142,14 @@ mod tests {
         ];
         let t0 = std::time::Instant::now();
         let budget = Duration::from_secs(10);
-        let session = connect_any(&addrs, r.id, tokio::time::Instant::now() + budget, |_| {}).await;
+        let session = connect_any(
+            &addrs,
+            r.id,
+            &identity(),
+            tokio::time::Instant::now() + budget,
+            |_| {},
+        )
+        .await;
         assert!(session.is_ok(), "the second address was not tried");
         assert!(
             t0.elapsed() < ADDRESS_CONNECT_CAP + Duration::from_secs(1),
@@ -1156,6 +1177,29 @@ mod tests {
         assert!(!ok("127.0.0.1:4433", false));
         assert!(ok("127.0.0.1:4433", true));
         assert!(ok("[::1]:4433", true));
+    }
+
+    #[test]
+    fn wake_and_record_share_rule() {
+        use barking_proto::embeds_ipv4;
+        for a in [
+            "::ffff:8.8.8.8",
+            "::8.8.8.8",
+            "::",
+            "64:ff9b::808:808",
+            "64:ff9b:1::808:808",
+            "2002:808:808::1",
+            "2001:0:808:808::1",
+            "::1",
+            "2606:4700::1111",
+            "2001:db8::1",
+            "100::1",
+        ] {
+            let ip: std::net::Ipv6Addr = a.parse().unwrap();
+            let sock = SocketAddr::new(ip.into(), 4433);
+            // With private addresses allowed, the embedding rule alone decides.
+            assert_eq!(wake_address_ok(&sock, true), !embeds_ipv4(&ip), "{a}");
+        }
     }
 
     #[test]
@@ -1396,7 +1440,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn node_full_from_one_replica_reroutes_to_the_other_over_quic() {
+    async fn node_full_reroutes_batch() {
         // Same key, hence same identity, on two ports; the first one tried
         // answers `NodeFull`.
         let first = FakeRelay::start().await;
@@ -1472,11 +1516,14 @@ mod tests {
         let id = relay.relay_ref().id;
         let deadline = || tokio::time::Instant::now() + Duration::from_secs(1);
         let mut failed = Vec::new();
-        let r = connect_any(&[relay.addr(), hole], id, deadline(), |a| failed.push(a)).await;
+        let r = connect_any(&[relay.addr(), hole], id, &identity(), deadline(), |a| {
+            failed.push(a)
+        })
+        .await;
         assert!(matches!(r, Err(WakeError::Refused)), "{:?}", r.err());
         assert_eq!(failed, vec![relay.addr(), hole]);
         // Silent only: a connection failure.
-        let r = connect_any(&[hole], id, deadline(), |_| {}).await;
+        let r = connect_any(&[hole], id, &identity(), deadline(), |_| {}).await;
         assert!(matches!(r, Err(WakeError::Connect)), "{:?}", r.err());
         relay.stop();
     }

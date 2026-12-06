@@ -590,6 +590,8 @@ impl FakeRelay {
                     let refuse_wakes = refuse_wakes.clone();
                     tokio::spawn(async move {
                         let Ok(conn) = incoming.await else { return };
+                        // As the real relay: `Wake` only from a node.
+                        let from_node = barking_proto::tls::peer_node_id(&conn).is_some();
                         kept.lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .push(conn.clone());
@@ -617,6 +619,9 @@ impl FakeRelay {
                                 // here (a close racing the answer would make
                                 // the node see a lost stream), the node
                                 // closes it itself on a refusal.
+                                Request::Wake { .. } if !from_node => {
+                                    Response::Error(barking_proto::ErrorReason::Unsupported)
+                                }
                                 Request::Wake { .. }
                                     if refuse_wakes.load(std::sync::atomic::Ordering::SeqCst) =>
                                 {

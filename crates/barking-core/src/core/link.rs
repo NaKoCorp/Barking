@@ -51,7 +51,7 @@ use super::history::{self, HistoryArchive};
 use super::send::SealTime;
 use super::{
     Core, META_DEVICE, META_DEVICE_LIST, META_DEVICE_NAME, META_DISPLAY_NAME, META_LINKED_BUNDLES,
-    META_PREKEYS, ensure_empty, log, sync,
+    ensure_empty, log, sync,
 };
 use crate::contact::{ContactAvatar, ContactCard};
 use crate::crypto::aead::{xopen, xseal};
@@ -59,7 +59,8 @@ use crate::crypto::bytes64;
 use crate::crypto::kdf::{hmac_sha256, hmac_sha256_verify};
 use crate::crypto::labels;
 use crate::envelope::Body;
-use crate::handshake::{PrekeyBundle, PrekeySecrets};
+use crate::handshake::VersionedBundle;
+use crate::handshake::ring::{self, PrekeyRing};
 use crate::identity::device_list::MAX_DEVICES;
 use crate::identity::root::{Fingerprint, RootIdentity, RootPublic};
 use crate::identity::{
@@ -99,6 +100,13 @@ thread_local! {
     /// Link bundle limit lowered by the tests.
     static BUNDLE_MAX_OVERRIDE: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Do two of my own devices share an identifier or a public key? Only
+/// for my device list, where every key is mine: between contacts a device
+/// is its full `DeviceId` (`contacts::overlaps`).
+fn shares_key(a: &DevicePublic, b: &DevicePublic) -> bool {
+    a.id() == b.id() || a.dh == b.dh || a.sig == b.sig
 }
 
 /// Maximum size of a link bundle at generation.
@@ -182,7 +190,9 @@ impl LinkOffer {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct LinkRequest {
     pub device: DevicePublic,
-    pub bundle: PrekeyBundle,
+    /// T's key packet, versioned and signed by T (generation 0, issued at
+    /// the request): the admin cannot sign it for T.
+    pub bundle: VersionedBundle,
     pub name: String,
     pub issued_at: u64,
     /// Proof of possession (`DeviceKeys::possession_proof`), bound to the
@@ -197,7 +207,7 @@ pub struct LinkRequest {
 #[derive(Serialize)]
 struct MacInput<'a> {
     device: &'a DevicePublic,
-    bundle: &'a PrekeyBundle,
+    bundle: &'a VersionedBundle,
     name: &'a str,
     issued_at: u64,
     #[serde(with = "bytes64")]
@@ -286,6 +296,10 @@ pub struct ContactSnapshot {
     /// is safe only because of the hard protocol cut (this version never reads
     /// a bundle written by an earlier one), so no `#[serde(default)]` here.
     pub rescue_cert: Option<RescueCert>,
+    /// The key bundles I hold for the contact's devices beyond those of its
+    /// card (newer ones learnt since, spec §5.6): the new device starts from
+    /// the same high marks (`contacts::observe_card`).
+    pub bundles: Vec<VersionedBundle>,
 }
 
 /// Plaintext of the link bundle.
@@ -293,8 +307,8 @@ pub struct ContactSnapshot {
 struct LinkPlain {
     devices: DeviceList,
     card: ContactCard,
-    /// Key packets of my other devices (all except T).
-    own_bundles: Vec<PrekeyBundle>,
+    /// Versioned key packets of my other devices (all except T).
+    own_bundles: Vec<VersionedBundle>,
     contacts: Vec<ContactSnapshot>,
 }
 
@@ -435,13 +449,16 @@ pub(super) fn pending_root(q: &impl Queries) -> Result<Option<RootPublic>> {
 
 /// My card for a new device list (`link_device`, `remove_device`):
 /// `devices` and `bundles` signed by `root`, with my recorded display name
-/// (`contact_card`, `set_display_name`) and node hints.
+/// (`contact_card`, `set_display_name`) and node hints. A listed device
+/// without a bundle: `Malformed("device without key bundle")`, nothing
+/// signed.
 pub(super) fn rebuild_card(
     q: &impl Queries,
     root: &RootIdentity,
     devices: &DeviceList,
-    bundles: Vec<PrekeyBundle>,
+    bundles: Vec<VersionedBundle>,
 ) -> Result<ContactCard> {
+    crate::contact::require_bundles(devices, &bundles)?;
     let display_name = q.get_meta::<String>(META_DISPLAY_NAME)?.unwrap_or_default();
     let nodes = q
         .get_meta::<Vec<Vec<u8>>>(super::META_CARD_NODES)?
@@ -504,13 +521,15 @@ impl Core {
             return Err(CoreError::Link("offer expired"));
         }
         let device = DeviceKeys::generate(rng);
-        let prekeys = PrekeySecrets::generate(rng, 0);
+        // Generation 0 issued now: the ring's current generation, as every
+        // card signed later carries it.
+        let key_ring = PrekeyRing::new(rng, now);
         // Proof of possession bound to the offer's root (error if the name
         // is too long), before any write.
         let device_sig = device.possession_proof(&offer.root, name, now)?;
         let mut req = LinkRequest {
             device: device.public(),
-            bundle: prekeys.bundle(&device, false),
+            bundle: key_ring.current_bundle(&device),
             name: name.to_owned(),
             issued_at: now,
             device_sig,
@@ -528,14 +547,13 @@ impl Core {
             let dev = Zeroizing::new(device.to_bytes().to_vec());
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &name)?;
-            tx.put_meta(META_PREKEYS, &prekeys)?;
+            ring::create_ring(tx, &key_ring)?;
             tx.put_meta(META_PENDING_LINK, &pending)
         })?;
         let core = Core::assemble(
             store,
             None,
             device,
-            prekeys,
             pending_devices(offer.root),
             Vec::new(),
             true,
@@ -587,21 +605,23 @@ impl Core {
         }
         let device = req.device;
         // No key (identifier, signature, X25519) of one of my devices,
-        // myself included: an already linked device is not linked a second time.
+        // myself included: an already linked device is not linked a second
+        // time. Stricter than `overlaps` (contacts): all these devices are
+        // mine, none can list a stranger's key.
         if self
             .devices
             .certs
             .iter()
-            .any(|c| overlaps(&c.device, &device))
-            || overlaps(&self.device.public(), &device)
+            .any(|c| shares_key(&c.device, &device))
+            || shares_key(&self.device.public(), &device)
         {
             return Err(CoreError::Malformed("device already linked"));
         }
         req.bundle.verify()?;
-        if req.bundle.device != device {
+        if req.bundle.bundle.device != device {
             return Err(CoreError::Malformed("key packet of another device"));
         }
-        if req.bundle.opk.is_some() {
+        if req.bundle.bundle.opk.is_some() {
             return Err(CoreError::Malformed("one-time key forbidden"));
         }
         if claimed_by_other(&self.store, None, &[device])? {
@@ -627,25 +647,29 @@ impl Core {
             return Err(CoreError::TooLarge);
         }
         let devices = DeviceList::sign(root, version, certs)?;
-        let mut linked: Vec<PrekeyBundle> = self
-            .linked_bundles
+        // My devices' bundles as stored now: another opening of the
+        // database (the notification extension) may have taken a newer one.
+        let stored = super::OwnDevices::read(&self.store)?.map(|own| own.bundles);
+        let mut linked: Vec<VersionedBundle> = stored
+            .as_ref()
+            .unwrap_or(&self.linked_bundles)
             .iter()
-            .filter(|b| b.device != device)
+            .filter(|b| b.bundle.device != device)
             .cloned()
             .collect();
         linked.push(req.bundle.clone());
 
         // Key packets of all my devices, then those T must keep.
-        let mut bundles = vec![self.prekeys.bundle(&self.device, false)];
+        let mut bundles = vec![self.own_bundle(&self.store)?];
         bundles.extend(
             linked
                 .iter()
-                .filter(|b| devices.certs.iter().any(|c| c.device == b.device))
+                .filter(|b| devices.certs.iter().any(|c| c.device == b.bundle.device))
                 .cloned(),
         );
-        let own_bundles: Vec<PrekeyBundle> = bundles
+        let own_bundles: Vec<VersionedBundle> = bundles
             .iter()
-            .filter(|b| b.device != device)
+            .filter(|b| b.bundle.device != device)
             .cloned()
             .collect();
         let card = rebuild_card(&self.store, root, &devices, bundles)?;
@@ -655,14 +679,17 @@ impl Core {
             .into_iter()
             .map(|row| {
                 let (avatar, avatar_at) = snapshot_avatar(&self.store, row.fp)?;
+                let card = super::load_card(&row.card)?;
+                let bundles = super::contacts::marks_beyond_card(&self.store, row.fp, &card)?;
                 Ok(ContactSnapshot {
-                    card: super::load_card(&row.card)?,
+                    card,
                     alias: (!row.alias.is_empty()).then_some(row.alias),
                     verified: row.verified,
                     added_at: now,
                     avatar,
                     avatar_at,
                     rescue_cert: self.store.contact_rescue(row.fp)?,
+                    bundles,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -745,7 +772,18 @@ impl Core {
                 rng,
             )?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
-            tx.put_meta(META_LINKED_BUNDLES, &linked)?;
+            // My devices' bundles by the rule of `observe_own_bundle`: one
+            // that arrived since this device read them (another opening of
+            // the database) is not rolled back. The new device's own, checked
+            // above, is kept whatever its date: my card must carry one.
+            super::contacts::observe_own_card(tx, &me.public(), &devices, &linked, now)?;
+            let mut kept = super::OwnDevices::read(tx)?
+                .map(|own| own.bundles)
+                .unwrap_or_default();
+            if !kept.iter().any(|b| b.bundle.device == device) {
+                kept.push(req.bundle.clone());
+                tx.put_meta(META_LINKED_BUNDLES, &kept)?;
+            }
             tx.put_meta(META_OWN_CARD, &card)?;
             sync::purge_removed_own_sessions(tx, &devices)?;
             // The block registers, which the link bundle does not carry: queued
@@ -777,7 +815,7 @@ impl Core {
         };
         drop(offer);
         self.devices = devices;
-        self.linked_bundles = linked;
+        self.reload_own_devices()?;
         Ok(LinkOutcome {
             bundle,
             history,
@@ -876,6 +914,11 @@ impl Core {
                 }
                 let bytes = card.encode();
                 tx.upsert_contact(fp, &bytes, alias, snap.verified)?;
+                // The card's bundles, then the newer ones the admin held:
+                // each observed (`observe_bundle`), a forged one refused.
+                let bundles: Vec<VersionedBundle> =
+                    card.bundles.iter().chain(&snap.bundles).cloned().collect();
+                super::contacts::observe_card(tx, fp, card, &bundles, now)?;
                 if let Some(cert) = &snap.rescue_cert {
                     tx.put_contact_rescue(fp, cert, now)?;
                 }
@@ -888,7 +931,8 @@ impl Core {
                 }
             }
             tx.put_meta(META_DEVICE_LIST, &plain.devices)?;
-            tx.put_meta(META_LINKED_BUNDLES, &plain.own_bundles)?;
+            tx.put_meta(META_LINKED_BUNDLES, &Vec::<VersionedBundle>::new())?;
+            super::contacts::observe_own_card(tx, &me, &plain.devices, &plain.own_bundles, now)?;
             tx.put_meta(META_OWN_CARD, &plain.card)?;
             sync::purge_removed_own_sessions(tx, &plain.devices)?;
             // Link finished: the secret disappears from the database.
@@ -902,8 +946,8 @@ impl Core {
         })?;
         drop(pending);
         self.devices = plain.devices;
-        self.linked_bundles = plain.own_bundles;
         self.pending = false;
+        self.reload_own_devices()?;
         Ok(())
     }
 }
@@ -940,8 +984,9 @@ fn check_plain(plain: &LinkPlain, root: &RootPublic, me: &DevicePublic) -> Resul
         return Err(BAD_BUNDLE);
     }
     let mut seen = HashSet::new();
-    for b in &plain.own_bundles {
-        b.verify()?;
+    for vb in &plain.own_bundles {
+        vb.verify()?;
+        let b = &vb.bundle;
         if b.device == *me
             || b.opk.is_some()
             || !seen.insert(b.device.id())
@@ -1104,6 +1149,7 @@ mod tests {
             avatar: None,
             avatar_at: 0,
             rescue_cert: None,
+            bundles: Vec::new(),
         });
         let forged = forged_bundle(
             &offer,
@@ -1230,7 +1276,7 @@ mod tests {
         // for A's root, but C already claims this device.
         let mut req = LinkRequest {
             device: c.device.public(),
-            bundle: c.prekeys.bundle(&c.device, false),
+            bundle: c.own_bundle(&c.store).unwrap(),
             name: "t".into(),
             issued_at: NOW,
             device_sig: c.device.possession_proof(&offer.root, "t", NOW).unwrap(),
@@ -1320,13 +1366,13 @@ mod tests {
         signer: &DeviceKeys,
         rng: &mut StdRng,
     ) -> LinkRequest {
-        let pre = PrekeySecrets::generate(rng, 0);
+        let pre = crate::handshake::PrekeySecrets::generate(rng, 0);
         let mut bundle = pre.bundle(signer, false);
         bundle.device = device;
         bundle.sig = signer.sign(labels::PREKEYS, &bundle.signed_bytes());
         let mut req = LinkRequest {
             device,
-            bundle,
+            bundle: VersionedBundle::sign(signer, bundle, 0, NOW),
             name: "t".into(),
             issued_at: NOW,
             device_sig: signer.possession_proof(&offer.root, "t", NOW).unwrap(),

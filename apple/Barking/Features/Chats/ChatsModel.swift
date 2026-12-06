@@ -180,12 +180,19 @@ final class ChatsModel {
 /// Adding a contact (spec §5.3): scan, link, confirmation.
 @MainActor @Observable
 final class AddContactModel {
-    enum AddError: Equatable { case notACard, ownCard, blocked, failed }
+    enum AddError: Equatable {
+        case notACard, ownCard, blocked, failed
+        /// A `barking1:` card (the old format): refused, a new one is needed.
+        case staleCard
+        /// A device of the card already belongs to this contact (spec B4):
+        /// its declared name and fingerprint, for `DeclaredName.quoted`.
+        case deviceTaken(name: String, fingerprint: String)
+    }
     /// What came of the invitation sent with the add (design decision 5).
     /// `failed`: any other error; the add stands and the page says so.
     /// What came of the invitation sent with the add. `tooSoon` carries the
     /// core's date for the next one, which the contact page says.
-    enum InviteResult: Equatable { case sent, tooLarge, tooSoon(retryAt: UInt64), failed }
+    enum InviteResult: Equatable { case sent, tooLarge, tooSoon(retryAt: UInt64), failed, staleCard }
 
     private let core: CoreService
     private(set) var preview: CardPreview?
@@ -208,6 +215,8 @@ final class AddContactModel {
     /// the scanner's own decoding: VisionKit's raw symbol of a large link QR
     /// can decode short on an iPhone while its text is whole.
     func scanned(_ data: Data, text scannerText: String? = nil) async {
+        let texts = [String(data: data, encoding: .utf8), scannerText].compactMap { $0 }
+        if texts.contains(where: Self.isOldCard) { oldCard(); return }
         if let p = try? inspectCard(bytes: data) {
             await show(p)
             if preview != nil { bytes = data; text = nil }
@@ -224,6 +233,7 @@ final class AddContactModel {
 
     /// A QR code's text (any mode): only a `barking://card#…` link is a card.
     func scannedText(_ s: String) async {
+        if Self.isOldCard(s) { oldCard(); return }
         guard let link = Self.cardText(inLink: s) else { await show(nil); return }
         await opened(link: link)
     }
@@ -234,7 +244,21 @@ final class AddContactModel {
         return s.hasPrefix(prefix) ? String(s.dropFirst(prefix.count)) : nil
     }
 
+    /// A card of the old format, bare or in a link: the core refuses it.
+    private static func isOldCard(_ s: String) -> Bool {
+        let body = cardText(inLink: s) ?? s
+        return body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("barking1:")
+    }
+
+    private func oldCard() {
+        preview = nil
+        bytes = nil
+        text = nil
+        error = .staleCard
+    }
+
     func opened(link: String) async {
+        if Self.isOldCard(link) { oldCard(); return }
         await show(try? inspectCardText(text: link))
         if preview != nil { text = link; bytes = nil }
     }
@@ -274,6 +298,9 @@ final class AddContactModel {
         } catch BarkingError.ContactBlocked {
             self.error = .blocked
             return false
+        } catch BarkingError.DeviceTaken(let name, let fingerprint) {
+            self.error = .deviceTaken(name: name, fingerprint: fingerprint)
+            return false
         } catch {
             self.error = .failed
             return false
@@ -290,6 +317,8 @@ final class AddContactModel {
             return .tooSoon(retryAt: at)
         } catch let e as BarkingError where e.isCardTooLarge {
             return .tooLarge
+        } catch BarkingError.StaleCard {
+            return .staleCard
         } catch {
             return .failed
         }

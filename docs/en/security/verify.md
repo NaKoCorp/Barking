@@ -51,7 +51,7 @@ cd Barking
 scripts/verify-release.sh <version>
 ```
 
-`<version>` is written without the `v` prefix, for example `scripts/verify-release.sh 0.2.0`. The script takes the GitHub repository from `--repo <owner/repo>`, otherwise from the `BARKING_REPO` variable, otherwise from the URL of the clone's `origin` remote. It downloads the files of release `v<version>` with `gh`, then runs the steps in order:
+`<version>` is written without the `v` prefix, for example `scripts/verify-release.sh 0.11.0`. The script takes the GitHub repository from `--repo <owner/repo>`, otherwise from the `BARKING_REPO` variable, otherwise from the URL of the clone's `origin` remote. It downloads the files of release `v<version>` with `gh`, then runs the steps in order: <!-- x-release-please-version -->
 
 1. **Binary checksums.**
 2. **Attestations.** `gh attestation verify` for each binary, bound to the `release.yml` workflow, the `v<version>` tag and its commit.

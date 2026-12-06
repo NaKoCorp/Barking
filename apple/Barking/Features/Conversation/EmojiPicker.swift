@@ -59,10 +59,20 @@ private struct EmojiField: UIViewRepresentable {
         field.textAlignment = .center
         field.font = .systemFont(ofSize: 34)
         field.tintColor = .clear
-        field.attributedPlaceholder = NSAttributedString(
-            string: "🙂", attributes: [.font: UIFont.systemFont(ofSize: 34)])
+        // A line icon, never an emoji (design system: emoji are content, not icons).
+        field.attributedPlaceholder = Self.placeholder
         field.accessibilityLabel = String(localized: "More emoji")
         return field
+    }
+
+    /// `face.smiling` in `fgMuted` (≥3:1 for an icon on `surface`), at the
+    /// field's 34 pt so the caret-less field reads as the same target.
+    private static var placeholder: NSAttributedString {
+        let config = UIImage.SymbolConfiguration(pointSize: 30, weight: .regular)
+        guard let symbol = UIImage(systemName: "face.smiling", withConfiguration: config)?
+            .withTintColor(UIColor(named: "fgMuted") ?? .secondaryLabel, renderingMode: .alwaysOriginal)
+        else { return NSAttributedString(string: "") }
+        return NSAttributedString(attachment: NSTextAttachment(image: symbol))
     }
 
     func updateUIView(_ field: EmojiTextField, context: Context) {

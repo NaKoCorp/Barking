@@ -6,7 +6,13 @@ pub mod fragment;
 mod header;
 pub mod labels;
 
+use curve25519_dalek::Scalar;
+use curve25519_dalek::edwards::CompressedEdwardsY;
+use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha512};
+use zeroize::Zeroizing;
 
 pub use error::{PacketError, Result};
 
@@ -85,33 +91,101 @@ pub fn default_expiry(now: u64) -> u32 {
     u32::try_from(now.saturating_add(DEFAULT_TTL_SECS)).unwrap_or(u32::MAX)
 }
 
+/// SHA-512 label of the daily blinding factor of an intro mailbox key.
+pub const INTRO_BLIND_LABEL: &[u8] = b"barking/v2/intro-blind";
+/// SHA-512 label of the daily nonce prefix of the blinded secret key.
+pub const INTRO_BLIND_PREFIX_LABEL: &[u8] = b"barking/v2/intro-blind-prefix";
 /// BLAKE3 context of the introduction mailbox (first message).
-pub const INTRO_MAILBOX_CONTEXT: &str = "barking/v1/intro-mailbox";
+pub const INTRO_MAILBOX_CONTEXT: &str = "barking/v2/intro-mailbox";
 
-/// Introduction mailbox of a device for a given day. Binding the device
-/// signing key `sig` lets its owner later prove ownership of the mailbox.
-pub fn intro_mailbox(sig: &[u8; 32], dh: &[u8; 32], day: u32) -> MailboxId {
-    let mut input = [0u8; 68];
-    input[..32].copy_from_slice(sig);
-    input[32..64].copy_from_slice(dh);
-    input[64..].copy_from_slice(&day.to_be_bytes());
+/// Daily blinding factor of the device signing key `a` (Tor v3 style key
+/// blinding, spec B3): `h_d = SHA-512(INTRO_BLIND_LABEL || a || day LE)`,
+/// reduced modulo the group order `l`.
+fn blind_factor(a: &[u8; 32], day: u32) -> Scalar {
+    let h: [u8; 64] = Sha512::new()
+        .chain_update(INTRO_BLIND_LABEL)
+        .chain_update(a)
+        .chain_update(day.to_le_bytes())
+        .finalize()
+        .into();
+    Scalar::from_bytes_mod_order_wide(&h)
+}
+
+/// The device signing key `a` blinded for `day`: `A_d = h_d · A`. Anyone
+/// holding the device's card computes it; from `A_d` nobody can find `A`
+/// nor the key of another day. `None` unless `a` is the canonical encoding
+/// of a curve point of large order (a device's key always is).
+pub fn blind_public(a: &[u8; 32], day: u32) -> Option<[u8; 32]> {
+    let point = CompressedEdwardsY(*a).decompress_rfc8032()?;
+    if point.is_small_order() {
+        return None;
+    }
+    Some((blind_factor(a, day) * point).compress().to_bytes())
+}
+
+/// Introduction mailbox of the day's blinded key `a_d` (`blind_public`):
+/// `BLAKE3 derive_key(INTRO_MAILBOX_CONTEXT, a_d || day LE)`, first 16
+/// bytes. What a node checks an owner proof against: it never sees `A`.
+pub fn intro_mailbox_blinded(a_d: &[u8; 32], day: u32) -> MailboxId {
+    let mut input = [0u8; 36];
+    input[..32].copy_from_slice(a_d);
+    input[32..].copy_from_slice(&day.to_le_bytes());
     let full = blake3::derive_key(INTRO_MAILBOX_CONTEXT, &input);
     let mut out = [0u8; 16];
     out.copy_from_slice(&full[..16]);
     MailboxId(out)
 }
 
+/// Introduction mailbox of the device whose signing key is `a`, for `day`:
+/// `intro_mailbox_blinded(blind_public(a, day), day)`. The key-agreement
+/// key no longer enters. `None` for a key `blind_public` refuses.
+pub fn intro_mailbox(a: &[u8; 32], day: u32) -> Option<MailboxId> {
+    blind_public(a, day).map(|a_d| intro_mailbox_blinded(&a_d, day))
+}
+
+/// Signs `msg` with the device key `dev` blinded for `day`; returns the
+/// blinded public key (`blind_public` of the device key) and the Ed25519
+/// signature, which verifies (`verify_strict`) under that key only. Secret
+/// scalar `a_d = h_d · a mod l`, nonce prefix
+/// `SHA-512(INTRO_BLIND_PREFIX_LABEL || prefix || day LE)[..32]`: each day
+/// is a distinct Ed25519 key with its own deterministic nonces, and the
+/// public key given to `raw_sign` is always the one of the secret scalar.
+pub fn sign_blinded(dev: &SigningKey, day: u32, msg: &[u8]) -> ([u8; 32], [u8; 64]) {
+    let a = dev.verifying_key().to_bytes();
+    let esk = ExpandedSecretKey::from(dev.as_bytes());
+    // The nonce key, and the hash it is cut from, are secrets: wiped on drop.
+    let prefix: Zeroizing<[u8; 64]> = Zeroizing::new(
+        Sha512::new()
+            .chain_update(INTRO_BLIND_PREFIX_LABEL)
+            .chain_update(esk.hash_prefix)
+            .chain_update(day.to_le_bytes())
+            .finalize()
+            .into(),
+    );
+    let mut hash_prefix = Zeroizing::new([0u8; 32]);
+    hash_prefix.copy_from_slice(&prefix[..32]);
+    let blinded = ExpandedSecretKey {
+        scalar: blind_factor(&a, day) * esk.scalar,
+        hash_prefix: *hash_prefix,
+    };
+    let key = VerifyingKey::from(&blinded);
+    let sig = raw_sign::<Sha512>(&blinded, msg, &key);
+    (key.to_bytes(), sig.to_bytes())
+}
+
 /// BLAKE3 context of the owner signature over a push subscription.
 pub const OWNER_CONTEXT: &str = "barking/v1/subscribe-owner";
 
-/// Message the owner of an intro mailbox signs to prove ownership of a push
-/// subscription: BLAKE3 `derive_key(OWNER_CONTEXT, subscription_hash ||
-/// day.to_be_bytes())`, raw 32 bytes. Lives here, beside `intro_mailbox`, so
-/// the device key is only ever asked to sign this domain-separated message.
-pub fn owner_message(subscription_hash: &[u8; 32], day: u32) -> [u8; 32] {
-    let mut input = [0u8; 36];
+/// Message the owner of an intro mailbox signs, with its key blinded for
+/// `day` (`sign_blinded`), to prove ownership of a push subscription: BLAKE3
+/// `derive_key(OWNER_CONTEXT, subscription_hash || day.to_be_bytes() ||
+/// blinded)`, raw 32 bytes. Lives here, beside `intro_mailbox`, so the
+/// device key is only ever asked to sign this domain-separated message.
+pub fn owner_message(subscription_hash: &[u8; 32], day: u32, blinded: &[u8; 32]) -> [u8; 32] {
+    let mut input = [0u8; 68];
     input[..32].copy_from_slice(subscription_hash);
-    input[32..].copy_from_slice(&day.to_be_bytes());
+    input[32..36].copy_from_slice(&day.to_be_bytes());
+    input[36..].copy_from_slice(blinded);
     blake3::derive_key(OWNER_CONTEXT, &input)
 }
 

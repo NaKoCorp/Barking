@@ -201,8 +201,10 @@ jobs:
     # Also runs when the gate job failed (no output): only run=false skips.
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: macos-26
-    # Serial UI tests with one retry: room for a couple of 120 s hangs (the plan's per-test allowance).
-    timeout-minutes: 60
+    # A passing run takes ~50 min (build 7-13, unit 3, UI 27-33, tour 7-10) and a
+    # slow runner adds 20 %: room for that and a couple of 120 s hangs (the plan's
+    # per-test allowance, serial UI tests with one retry).
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:

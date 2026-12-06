@@ -207,18 +207,9 @@ impl Drop for SessionRow {
 pub struct MessageId(pub [u8; 16]);
 
 impl MessageId {
-    /// Identifier derived from a packet identifier: messages migrated from v1.
-    #[must_use]
-    pub fn legacy_from_packet(packet_id: PacketId) -> MessageId {
-        let full = blake3::derive_key(schema::LEGACY_MESSAGE_ID_CONTEXT, &packet_id.0);
-        let mut id = [0u8; 16];
-        id.copy_from_slice(&full[..16]);
-        MessageId(id)
-    }
-
     /// Stored identifier of a message received from `sender` with envelope
     /// identifier `envelope_id` (chosen by the sender): see
-    /// `schema::SCHEMA_V2_TABLES`. Two packets of the same message (resend) have
+    /// `schema::SCHEMA`. Two packets of the same message (resend) have
     /// the same stored identifier; two senders, never.
     #[must_use]
     pub fn incoming(sender: &Fingerprint, envelope_id: &[u8; 16]) -> MessageId {
@@ -674,6 +665,26 @@ pub(crate) fn forget_reaction_tracking(
     Ok(())
 }
 
+/// Attempts at beginning an `IMMEDIATE` transaction on a busy database
+/// (`Store::immediate_transaction`), each after `BEGIN_BUSY_TIMEOUT`.
+const BEGIN_ATTEMPTS: u32 = 4;
+/// Pause before the second attempt, doubled before each next one.
+const BEGIN_FIRST_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+/// Busy timeout of each attempt at beginning an `IMMEDIATE` transaction,
+/// in place of the connection's (5 s) when that one is longer: about 1.8 s
+/// in all before giving up, short enough for the foreground key
+/// maintenance. The other opening's writes are short.
+const BEGIN_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The database is locked by another connection.
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(f.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
 pub(crate) fn map_err(e: rusqlite::Error) -> CoreError {
     if let rusqlite::Error::SqliteFailure(f, _) = &e
         && f.code == ErrorCode::NotADatabase
@@ -711,18 +722,11 @@ const META_LOG_PURGE_CLOCK: &str = "transparency_purge_clock";
 /// Maximum number of regular entries kept in the transparency log.
 pub const LOG_MAX_ROWS: u64 = 10_000;
 /// Maximum number of security entries kept, a separate cap: regular
-/// entries (which a third party can trigger) never evict them.
+/// entries (which a third party can trigger) never evict them. Proofs
+/// (`LogClass::Proof`) have no cap at all.
 pub const LOG_MAX_SECURITY_ROWS: u64 = 10_000;
 
-/// Class of a log entry (column `class`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventClass {
-    /// Regular entry, subject to the `LOG_MAX_ROWS` cap.
-    Routine = 0,
-    /// Security proof (established session, changed contact key), subject
-    /// to the separate `LOG_MAX_SECURITY_ROWS` cap.
-    Security = 1,
-}
+pub use crate::transparency::LogClass;
 
 pub(crate) fn to_i64(v: u64) -> i64 {
     // Unix seconds fit comfortably in an i64.
@@ -743,6 +747,8 @@ pub struct HeldRow {
     pub sent_at: u64,
     /// The message, as handed to `hold_rescued`.
     pub body: Vec<u8>,
+    /// The device that sealed the rescue copy that carried it.
+    pub sealer: DeviceId,
 }
 
 /// A stored route step, joined to its packet's delivery (see
@@ -795,7 +801,8 @@ impl Store {
     }
 
     /// The end of `open`, once the key is set: checks it, turns
-    /// `secure_delete` on and brings the schema up to date.
+    /// `secure_delete` on and creates the schema in a new database (an
+    /// older one is refused, `IncompatibleStore`).
     fn keyed(conn: Connection) -> Result<Store> {
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
             r.get::<_, i64>(0)
@@ -822,7 +829,10 @@ impl Store {
 
     /// Flushes and empties the write-ahead log, if the database uses one,
     /// so that a page overwritten since (`secure_delete`) leaves no copy
-    /// there. Nothing to do in the default rollback journal mode.
+    /// there. Nothing to do in the rollback journal mode the store runs in
+    /// (`DELETE`: the journal, holding the pages as they were before a
+    /// transaction, is deleted at its commit); kept after each erasure of
+    /// secrets so that a move to WAL cannot leave copies behind.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         self.conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
@@ -837,7 +847,8 @@ impl Store {
     /// Opens the existing database for reading only, beside another
     /// opening that may be writing it (a sync of the same process): a
     /// read-only connection, no schema step. The schema must already be
-    /// current (the other opening applied it): `Store` otherwise.
+    /// current (the other opening created it): `IncompatibleStore` for a
+    /// database of an earlier version, `Store` otherwise.
     pub fn open_read(path: &Path, key: &[u8; 32]) -> Result<Store> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -856,15 +867,53 @@ impl Store {
             conn,
             noted: RefCell::new(Vec::new()),
         };
-        if store.get_meta::<u32>("schema_version")? != Some(schema::SCHEMA_VERSION) {
+        // Empty: the other opening has not created the schema yet.
+        if store.object_count()? == 0 {
             return Err(CoreError::Store("database schema not current".into()));
         }
+        store.check_version()?;
         Ok(store)
     }
 
+    /// A new (empty) database gets the whole schema. Any other must be at
+    /// `SCHEMA_VERSION` (`check_version`): nothing is migrated (blank slate,
+    /// spec PQ "Contraintes"). Nothing is written to a refused database.
+    ///
+    /// The schema is created under `BEGIN IMMEDIATE`, emptiness checked
+    /// again inside: two first openings at once (the app and its extension)
+    /// create it once, the second one then checks the version.
     fn apply_schema(&self) -> Result<()> {
-        // Version already written: a database newer than the code is rejected
-        // before any write.
+        if self.object_count()? == 0 {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )
+            .map_err(map_err)?;
+            let empty: i64 = tx
+                .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+                .map_err(map_err)?;
+            if empty == 0 {
+                schema::create(&tx).map_err(map_err)?;
+            }
+            tx.commit().map_err(map_err)?;
+        }
+        self.check_version()
+    }
+
+    /// Objects (tables, indexes) in the database: 0 for a new one.
+    fn object_count(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .map_err(map_err)
+    }
+
+    /// Checks the schema version of a database that holds objects.
+    /// `IncompatibleStore` only when an earlier version is positively shown:
+    /// no `meta` table, no `schema_version` row, or a version below
+    /// `SCHEMA_VERSION`. A newer version is `Store`; any read error (busy,
+    /// I/O, an undecodable version) is returned as it is, never taken for an
+    /// old database: the app erases an incompatible one.
+    fn check_version(&self) -> Result<()> {
         let has_meta: bool = self
             .conn
             .query_row(
@@ -873,182 +922,77 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(map_err)?;
-        let stored = if has_meta {
-            self.get_meta::<u32>("schema_version")?
-        } else {
-            None
-        };
-        if stored.is_some_and(|v| v > schema::SCHEMA_VERSION) {
-            return Err(CoreError::Store(
+        if !has_meta {
+            return Err(CoreError::IncompatibleStore);
+        }
+        match self.get_meta::<u32>("schema_version")? {
+            Some(schema::SCHEMA_VERSION) => Ok(()),
+            Some(v) if v > schema::SCHEMA_VERSION => Err(CoreError::Store(
                 "database newer than this version of Barking".into(),
-            ));
+            )),
+            Some(_) | None => Err(CoreError::IncompatibleStore),
         }
-        // A new database (or v1 without version) goes through the v1 schema, then
-        // the migration: a single path for all databases to migrate.
-        if stored.is_none_or(|v| v < 2) {
-            self.conn
-                .execute_batch(schema::SCHEMA_V1_LEGACY)
-                .map_err(map_err)?;
-        }
-        // `class` column of the log, added to the v1 schema after the fact: a
-        // database created before it receives it here (idempotent); its existing entries
-        // are classed as regular.
-        let has_class: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('transparency') \
-                 WHERE name = 'class'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_class {
-            self.conn
-                .execute_batch(schema::TRANSPARENCY_ADD_CLASS)
-                .map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 2) {
-            schema::migrate_v1_to_v2(&self.conn).map_err(map_err)?;
-        }
-        let has_verified_at: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('contacts') WHERE name = 'verified_at'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_verified_at {
-            self.conn
-                .execute_batch(schema::CONTACTS_ADD_VERIFIED_AT)
-                .map_err(map_err)?;
-        }
-        self.conn
-            .execute_batch(schema::SCHEMA_V2_INBOUND)
-            .map_err(map_err)?;
-        let has_own: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('deliveries') WHERE name = 'own'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_own {
-            self.conn
-                .execute_batch(schema::DELIVERIES_ADD_OWN)
-                .map_err(map_err)?;
-        }
-        let has_writer: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('contact_clock') \
-                 WHERE name = 'writer'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_writer {
-            self.conn
-                .execute_batch(schema::CONTACT_CLOCK_ADD_WRITER)
-                .map_err(map_err)?;
-        }
-        self.conn
-            .execute_batch(schema::TRANSPARENCY_INDEXES)
-            .map_err(map_err)?;
-        self.conn
-            .execute_batch(schema::ROUTE_STEPS)
-            .map_err(map_err)?;
-        self.conn
-            .execute_batch(schema::CONTACT_BLOCKS)
-            .map_err(map_err)?;
-        self.conn.execute_batch(schema::DRAFTS).map_err(map_err)?;
-        // Last: the backfill reads `deliveries.own` and `route_steps`.
-        if stored.is_none_or(|v| v < 3) {
-            schema::migrate_v2_to_v3(&self.conn).map_err(map_err)?;
-        }
-        // `outbox.deposit_tried_at`, added to v3 before its release: a
-        // development database already at v3 receives it here (idempotent).
-        let has_tried: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('outbox') \
-                 WHERE name = 'deposit_tried_at'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_tried {
-            self.conn
-                .execute_batch(schema::OUTBOX_ADD_DEPOSIT_TRIED_AT)
-                .map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 4) {
-            schema::migrate_v3_to_v4(&self.conn).map_err(map_err)?;
-        }
-        // `inbound.contact_fp`, added to v4 before its release (idempotent).
-        let has_inbound_contact: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('inbound') \
-                 WHERE name = 'contact_fp'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_inbound_contact {
-            self.conn
-                .execute_batch(schema::INBOUND_ADD_CONTACT_FP)
-                .map_err(map_err)?;
-        }
-        // `reaction_sends.superseded`, added to v4 before its release
-        // (idempotent).
-        let has_superseded: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info('reaction_sends') \
-                 WHERE name = 'superseded'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_superseded {
-            self.conn
-                .execute_batch(schema::REACTION_SENDS_ADD_SUPERSEDED)
-                .map_err(map_err)?;
-        }
-        // `reaction_sends_target`, added to v4 before its release
-        // (idempotent).
-        self.conn
-            .execute_batch(schema::REACTION_SENDS_TARGET_INDEX)
-            .map_err(map_err)?;
-        if stored.is_none_or(|v| v < 5) {
-            schema::migrate_v4_to_v5(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 6) {
-            schema::migrate_v5_to_v6(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 7) {
-            schema::migrate_v6_to_v7(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 8) {
-            schema::migrate_v7_to_v8(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 9) {
-            schema::migrate_v8_to_v9(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 10) {
-            schema::migrate_v9_to_v10(&self.conn).map_err(map_err)?;
-        }
-        if stored.is_none_or(|v| v < 11) {
-            schema::migrate_v10_to_v11(&self.conn).map_err(map_err)?;
-        }
-        Ok(())
     }
 
     /// Runs `f` in a single transaction; `Err` => full rollback.
     pub fn transaction<R>(&mut self, f: impl FnOnce(&Tx) -> Result<R>) -> Result<R> {
-        let txn = self.conn.transaction().map_err(map_err)?;
+        self.transaction_with(rusqlite::TransactionBehavior::Deferred, f)
+    }
+
+    /// As `transaction`, holding the write lock from the start (`BEGIN
+    /// IMMEDIATE`): what `f` reads cannot change before it writes. Another
+    /// opening of the database (the app beside its extension) may hold the
+    /// lock: each `BEGIN` waits `BEGIN_BUSY_TIMEOUT` at most and is tried
+    /// again, at most `BEGIN_ATTEMPTS` times with a doubling pause, before
+    /// `f` runs (about 1.8 s in all).
+    pub fn immediate_transaction<R>(&mut self, f: impl FnOnce(&Tx) -> Result<R>) -> Result<R> {
+        self.transaction_with(rusqlite::TransactionBehavior::Immediate, f)
+    }
+
+    /// Begins a transaction; an `IMMEDIATE` one finding the database busy
+    /// is begun again (`immediate_transaction`).
+    fn begin(&self, behavior: rusqlite::TransactionBehavior) -> Result<rusqlite::Transaction<'_>> {
+        if !matches!(behavior, rusqlite::TransactionBehavior::Immediate) {
+            return rusqlite::Transaction::new_unchecked(&self.conn, behavior).map_err(map_err);
+        }
+        // Each attempt waits `BEGIN_BUSY_TIMEOUT` at most; the connection's
+        // own timeout is back for the statements of the transaction (its
+        // commit may wait for readers).
+        let timeout_ms: i64 = self
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .map_err(map_err)?;
+        let timeout = std::time::Duration::from_millis(to_u64(timeout_ms));
+        let shortened = timeout > BEGIN_BUSY_TIMEOUT;
+        if shortened {
+            self.conn
+                .busy_timeout(BEGIN_BUSY_TIMEOUT)
+                .map_err(map_err)?;
+        }
+        let mut pause = BEGIN_FIRST_PAUSE;
+        let mut attempt = 1;
+        let begun = loop {
+            match rusqlite::Transaction::new_unchecked(&self.conn, behavior) {
+                Err(e) if attempt < BEGIN_ATTEMPTS && is_busy(&e) => {
+                    std::thread::sleep(pause);
+                    pause *= 2;
+                    attempt += 1;
+                }
+                other => break other.map_err(map_err),
+            }
+        };
+        if shortened {
+            self.conn.busy_timeout(timeout).map_err(map_err)?;
+        }
+        begun
+    }
+
+    fn transaction_with<R>(
+        &mut self,
+        behavior: rusqlite::TransactionBehavior,
+        f: impl FnOnce(&Tx) -> Result<R>,
+    ) -> Result<R> {
+        let txn = self.begin(behavior)?;
         let tx = Tx {
             conn: &txn,
             noted: RefCell::new(Vec::new()),
@@ -2034,26 +1978,21 @@ pub trait Queries {
         raw.into_iter().map(MessageStatus::from_i64).collect()
     }
 
-    /// Holds a rescued message from `fp` until the contact is added back.
-    /// A message already held is kept as is.
-    fn hold_rescued(
-        &self,
-        fp: Fingerprint,
-        id: MessageId,
-        sent_at: u64,
-        body: &[u8],
-        received_at: u64,
-    ) -> Result<()> {
+    /// Holds a rescued message from `fp`, carried by a copy that `sealer`
+    /// sealed, until the contact is added back. A message already held is
+    /// kept as is.
+    fn hold_rescued(&self, fp: Fingerprint, held: &HeldRow, received_at: u64) -> Result<()> {
         self.conn()
             .execute(
-                "INSERT OR IGNORE INTO rescue_held(message_id, fp, sent_at, body, received_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR IGNORE INTO rescue_held(message_id, fp, sent_at, body, received_at, \
+                 sealer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
-                    id.0.as_slice(),
+                    held.id.0.as_slice(),
                     fp.0.as_slice(),
-                    to_i64(sent_at),
-                    body,
-                    to_i64(received_at)
+                    to_i64(held.sent_at),
+                    held.body,
+                    to_i64(received_at),
+                    held.sealer.0.as_slice()
                 ],
             )
             .map_err(map_err)?;
@@ -2065,7 +2004,7 @@ pub trait Queries {
         let mut stmt = self
             .conn()
             .prepare(
-                "SELECT message_id, sent_at, body FROM rescue_held WHERE fp = ?1 \
+                "SELECT message_id, sent_at, body, sealer FROM rescue_held WHERE fp = ?1 \
                  ORDER BY sent_at, rowid",
             )
             .map_err(map_err)?;
@@ -2075,13 +2014,14 @@ pub trait Queries {
                     r.get::<_, Vec<u8>>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
                 ))
             })
             .map_err(map_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_err)?;
         raw.into_iter()
-            .map(|(id, at, body)| {
+            .map(|(id, at, body, sealer)| {
                 Ok(HeldRow {
                     id: MessageId(
                         id.try_into()
@@ -2089,6 +2029,11 @@ pub trait Queries {
                     ),
                     sent_at: to_u64(at),
                     body,
+                    sealer: DeviceId(
+                        sealer
+                            .try_into()
+                            .map_err(|_| CoreError::Store("corrupted held sealer".into()))?,
+                    ),
                 })
             })
             .collect()
@@ -2526,6 +2471,8 @@ pub trait Queries {
                 params![fp.0.as_slice()],
             )
             .map_err(map_err)?;
+        // The key bundles' high marks stay (`contacts::delete_in` dates
+        // them): an older card added back must not roll them back.
         self.delete_draft(fp)?;
         self.delete_contact_avatar(fp)?;
         self.delete_reactions_with(fp)?;
@@ -2593,7 +2540,7 @@ pub trait Queries {
 
     /// A page of the log, newest first: up to `limit` rows older than the
     /// row id `before` (none: from the newest), as (id, at, event).
-    /// `security_only` keeps the security class only.
+    /// `security_only` keeps the security and proof classes only.
     fn transparency_page(
         &self,
         limit: usize,
@@ -2604,7 +2551,7 @@ pub trait Queries {
             .conn()
             .prepare(
                 "SELECT id, at, event FROM transparency \
-                 WHERE id < ?1 AND (?2 = 0 OR class = 1) ORDER BY id DESC LIMIT ?3",
+                 WHERE id < ?1 AND (?2 = 0 OR class >= 1) ORDER BY id DESC LIMIT ?3",
             )
             .map_err(map_err)?;
         let rows = stmt
@@ -2631,12 +2578,27 @@ pub trait Queries {
             .collect())
     }
 
-    /// Appends a transparency event (postcard, opaque here).
+    /// Appends a transparency event (postcard, opaque here), of no type
+    /// and about no contact.
     fn append_event(
         &self,
         at: u64,
         packet_id: Option<PacketId>,
-        class: EventClass,
+        class: LogClass,
+        event: &[u8],
+    ) -> Result<()> {
+        self.append_event_as(at, packet_id, class, None, None, event)
+    }
+
+    /// Appends a transparency event (postcard, opaque here) of type `kind`,
+    /// triggered by `contact` if any.
+    fn append_event_as(
+        &self,
+        at: u64,
+        packet_id: Option<PacketId>,
+        class: LogClass,
+        kind: Option<u32>,
+        contact: Option<Fingerprint>,
         event: &[u8],
     ) -> Result<()> {
         // Monotonic purge clock, stored in `meta` (same transaction):
@@ -2666,34 +2628,40 @@ pub trait Queries {
         if previous != Some(clock) {
             self.put_meta(META_LOG_PURGE_CLOCK, &clock)?;
         }
-        // Purge time: never after `at` either, so that a clock
-        // set back to the right time after an advance does not immediately purge the
-        // new entries.
-        let purge_at = at.min(clock);
+        // A date before the purge clock (spec B5) is brought up to it: no
+        // date, wherever it came from, can make the next purge delete the
+        // entry. A clock set back after an advance thus never purges the
+        // new entries right away either.
+        let at = at.max(clock);
         self.conn()
             .execute(
-                "INSERT INTO transparency(at, packet_id, event, class) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO transparency(at, packet_id, event, class, kind, contact) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     to_i64(at),
                     packet_id.map(|p| p.0.to_vec()),
                     event,
-                    class as i64
+                    class as i64,
+                    kind,
+                    contact.map(|c| c.0.to_vec())
                 ],
             )
             .map_err(map_err)?;
         // Bounded purge, on the same connection (hence in the same transaction).
         // The age applies to all classes, and to the route steps.
-        let oldest = to_i64(purge_at.saturating_sub(LOG_MAX_AGE_SECS));
+        let oldest = to_i64(clock.saturating_sub(LOG_MAX_AGE_SECS));
         self.conn()
             .execute("DELETE FROM transparency WHERE at < ?1", params![oldest])
             .map_err(map_err)?;
         self.conn()
             .execute("DELETE FROM route_steps WHERE at < ?1", params![oldest])
             .map_err(map_err)?;
-        // Per-class cap: only the class of the added entry has grown.
+        // Per-class cap: only the class of the added entry has grown. The
+        // proof class has none: only its age purges it.
         let cap = match class {
-            EventClass::Routine => LOG_MAX_ROWS,
-            EventClass::Security => LOG_MAX_SECURITY_ROWS,
+            LogClass::Routine => LOG_MAX_ROWS,
+            LogClass::Security => LOG_MAX_SECURITY_ROWS,
+            LogClass::Proof => return Ok(()),
         };
         self.conn()
             .execute(
@@ -2704,6 +2672,53 @@ pub trait Queries {
             )
             .map_err(map_err)?;
         Ok(())
+    }
+
+    /// The newest entry of type `kind` about `contact` dated after
+    /// `after`, as (id, event).
+    fn latest_event_about(
+        &self,
+        contact: Fingerprint,
+        kind: u32,
+        after: u64,
+    ) -> Result<Option<(i64, Vec<u8>)>> {
+        self.conn()
+            .query_row(
+                "SELECT id, event FROM transparency WHERE contact = ?1 AND kind = ?2 \
+                 AND at > ?3 ORDER BY id DESC LIMIT 1",
+                params![contact.0.as_slice(), kind, to_i64(after)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// Counts one more event on the entry `id`, which now reads `event`.
+    fn bump_event(&self, id: i64, event: &[u8]) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE transparency SET count = count + 1, event = ?2 WHERE id = ?1",
+                params![id, event],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// The entries of type `kind` dated `since` or later, of every class,
+    /// oldest first, as (at, event).
+    fn events_of_kind(&self, kind: u32, since: u64) -> Result<Vec<(u64, Vec<u8>)>> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT at, event FROM transparency WHERE kind = ?1 AND at >= ?2 ORDER BY id")
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![kind, to_i64(since)], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_err)?;
+        Ok(rows.into_iter().map(|(a, e)| (to_u64(a), e)).collect())
     }
 
     /// Appends a route step of the packet `packet_id` (`step`: `RouteStep`

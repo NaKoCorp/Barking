@@ -62,6 +62,49 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Card validity and stale card (spec post-quantum §2, B11): no
+    /// exclamation mark, full sentences with a period. The spec's French says
+    /// « vous »; the app's ruling R50 says « tu », so the texts do.
+    func testCardValidityStringsInFrench() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        XCTAssertEqual(fr["This card lets people reach you for about a month."] as? String,
+                       "Cette carte permet de t’écrire pendant environ un mois.")
+        XCTAssertEqual(fr["This card is too old. Ask for a new one."] as? String,
+                       "Carte trop ancienne. Demande-en une nouvelle.")
+        for (k, v) in fr {
+            guard let key = k as? String, key.hasPrefix("This card ") else { continue }
+            XCTAssertFalse(key.contains("!") || (v as? String ?? "").contains("!"), key)
+        }
+    }
+
+    /// Spec B11: the device conflict (B4), the name quoted by `DeclaredName`.
+    /// Spec B11: the Face ID prompts name the action, in both languages.
+    func testSensitiveActionReasons() throws {
+        let fr = try XCTUnwrap(Bundle.main.path(forResource: "fr", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let en = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let expected: [(SensitiveAction, String, String)] = [
+            (.link, "Lier un nouvel appareil", "Link a new device"),
+            (.transferAdmin, "Rendre cet appareil admin", "Make this device admin"),
+            (.lengthenLockDelay, "Allonger le délai de verrouillage", "Lengthen the lock delay"),
+        ]
+        for (action, french, english) in expected {
+            XCTAssertEqual(action.reason(bundle: fr), french)
+            XCTAssertEqual(action.reason(bundle: en), english)
+        }
+        // The other actions keep the reasons they had.
+        XCTAssertEqual(SensitiveAction.exportPhrase.reason(bundle: fr), "Exporter ta phrase de récupération")
+        XCTAssertEqual(SensitiveAction.changeLock.reason(bundle: fr), "Modifier le verrouillage")
+        for action in [SensitiveAction.removeDevice, .disconnect, .handOver, .backup] {
+            XCTAssertEqual(action.reason(bundle: fr), "Confirme que c’est toi")
+        }
+    }
+
+    func testDeviceTakenStringInFrench() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        XCTAssertEqual(fr["This device already belongs to %@."] as? String,
+                       "Cet appareil appartient déjà à %@.")
+    }
+
     func testTransparencyStringsInFrench() throws {
         let fr = try XCTUnwrap(table("fr"))
         for key in ["Transparency", "Everything", "Keys and devices", "Change the lock",
@@ -194,6 +237,30 @@ final class LocalizationTests: XCTestCase {
                 XCTAssertNotNil(rule?["other"], "\(lang) \(key)")
             }
         }
+    }
+
+    /// Spec B11: the full list line of the Invitations screen, a plural in
+    /// both languages, without exclamation mark, the French in « tu ».
+    func testRequestOverflowStrings() throws {
+        let keys = ["The list is full. %lld unopened invitations were removed.",
+                    "The list is full. %lld new invitations were ignored. Remove some to receive more."]
+        for lang in ["en", "fr"] {
+            let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
+            for key in keys {
+                let rule = try XCTUnwrap((d[key] as? NSDictionary)?["n"] as? NSDictionary, "\(lang) \(key)")
+                for form in ["one", "other"] {
+                    let text = try XCTUnwrap(rule[form] as? String, "\(lang) \(key) \(form)")
+                    XCTAssertTrue(text.contains("%lld"), "\(lang) \(key) \(form)")
+                    XCTAssertFalse(text.contains("!"), "\(lang) \(key) \(form)")
+                    XCTAssertTrue(text.hasSuffix("."), "\(lang) \(key) \(form)")
+                    if lang == "fr" { XCTAssertFalse(text.contains("Retirez"), "tutoiement: \(form)") }
+                }
+            }
+        }
+        let fr = try XCTUnwrap(table("fr", "Localizable", "stringsdict"))
+        let ignored = (fr[keys[1]] as? NSDictionary)?["n"] as? NSDictionary
+        XCTAssertEqual(ignored?["other"] as? String,
+                       "La liste est pleine. %lld nouvelles invitations ont été ignorées. Retire-en pour en recevoir d’autres.")
     }
 
     /// The request page (Copie table), with the keys it reuses.

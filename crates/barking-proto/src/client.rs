@@ -20,6 +20,9 @@
 //!   or a continued page the next page's first item would have fitted in:
 //!   an honest node fills its pages) until a cap or the call's deadline is
 //!   reported as `FetchStop::Paced`;
+//! - an expired packet (a lagging purge, or a client clock far ahead) is
+//!   skipped, never returned, and does not stop the pickup; a page mostly
+//!   of them counts like a paced one when the pickup stops at a cap;
 //! - each request has a timeout;
 //! - a page cut off in transit (slow link) is requested again smaller:
 //!   1 MiB, 256 KiB, 64 KiB then 16 KiB, before giving up. The size reached
@@ -97,6 +100,43 @@ pub fn page_timeout(bytes: u32) -> Duration {
     PAGE_TIMEOUT_BASE
         .saturating_add(transfer)
         .min(FETCH_PAGE_TIMEOUT)
+}
+
+/// Smallest item a node can serve: a packet of the smallest tier (`Tier::S`,
+/// also the size of an ack). Every fetched item is an encoded packet whose
+/// size is its tier's, so nothing shorter is genuine.
+pub const MIN_PACKET_BYTES: usize = 245;
+
+/// A fetched item, as `packet_id` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    /// A genuine packet of this pickup, still live.
+    Live(barking_packet::PacketId),
+    /// A genuine packet of this pickup, past its expiry: a node whose purge
+    /// lags, or a client clock far ahead. Skipped, never taken, and the page
+    /// with it still is (a stale packet must not stall the mailbox).
+    Expired(barking_packet::PacketId),
+}
+
+/// Reads `item` as a genuine packet of this pickup: at least
+/// `MIN_PACKET_BYTES`, decoding as one, addressed to one of the requested
+/// `mailboxes`; `Expired` past its expiry (an ack is kept `ACK_GRACE_SECS`
+/// past it). `None` otherwise: junk. (The `Wire` payload inside is sealed:
+/// a client cannot read it here, the packet envelope is what it can check.)
+fn packet_id(item: &[u8], mailboxes: &[MailboxId], now: u64) -> Option<Item> {
+    if item.len() < MIN_PACKET_BYTES {
+        return None;
+    }
+    let p = barking_packet::Packet::decode(item).ok()?;
+    if !mailboxes.contains(&p.mailbox) {
+        return None;
+    }
+    let live = u64::from(p.expires_at).saturating_add(barking_packet::ACK_GRACE_SECS) >= now;
+    Some(if live {
+        Item::Live(p.id)
+    } else {
+        Item::Expired(p.id)
+    })
 }
 
 /// True if a page asked at `asked` bytes, holding `items` items of `bytes`
@@ -356,13 +396,21 @@ pub type Result<T> = core::result::Result<T, ClientError>;
 /// Opens a QUIC connection pinned on `expected`, without `Hello`. The endpoint
 /// must live as long as the connection.
 pub async fn open_connection(addr: SocketAddr, expected: NodeId) -> Result<(Endpoint, Connection)> {
+    open_connection_with(addr, tls::client_config(expected)).await
+}
+
+/// `open_connection` with the given TLS client configuration.
+async fn open_connection_with(
+    addr: SocketAddr,
+    tls_config: rustls::ClientConfig,
+) -> Result<(Endpoint, Connection)> {
     let bind: SocketAddr = if addr.is_ipv6() {
         (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
     } else {
         (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
     };
     let mut endpoint = Endpoint::client(bind).map_err(|e| ClientError::Connect(e.to_string()))?;
-    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls::client_config(expected))
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
         .map_err(|e| ClientError::Connect(e.to_string()))?;
     let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));
     cfg.transport_config(Arc::new(no_incoming_streams()));
@@ -415,6 +463,23 @@ impl Client {
     /// `Hello` and checks the announced version and parameters.
     pub async fn connect(addr: SocketAddr, expected: NodeId) -> Result<Session> {
         let (endpoint, conn) = open_connection(addr, expected).await?;
+        Self::session(endpoint, conn, expected).await
+    }
+
+    /// Like `connect`, presenting the client certificate of a node
+    /// (`identity`): what the push relay requires for `Wake`.
+    pub async fn connect_as(
+        addr: SocketAddr,
+        expected: NodeId,
+        identity: &tls::NodeIdentity,
+    ) -> Result<Session> {
+        let cfg = tls::node_client_config_for(expected, identity);
+        let (endpoint, conn) = open_connection_with(addr, cfg).await?;
+        Self::session(endpoint, conn, expected).await
+    }
+
+    /// `Hello` on a fresh connection, then the session.
+    async fn session(endpoint: Endpoint, conn: Connection, expected: NodeId) -> Result<Session> {
         let (pow_bits, limits, peer_version, rtt) = hello(&conn, expected).await?;
         Ok(Session {
             endpoint,
@@ -1009,6 +1074,10 @@ impl Session {
         let chunks = resume.chunks(mailboxes, per.max(1));
         let mut out = Vec::new();
         let mut bytes = 0usize;
+        // Items served in the pages taken (expired ones included) and
+        // whether one page was: the first is always taken.
+        let mut served = 0usize;
+        let mut taken = false;
         let mut pages = 0usize;
         // Throughput of the last page that measured it (bytes per second).
         let mut rate: Option<f64> = None;
@@ -1019,6 +1088,9 @@ impl Session {
         // may come from an honest node (the item that ended the page deleted
         // in between, by an ack), two make the call paced.
         let mut cut_early_pages = 0u32;
+        // Ids taken in this call: the node serves each packet once.
+        let mut seen_ids: std::collections::HashSet<barking_packet::PacketId> =
+            std::collections::HashSet::new();
         let node_cap = |paced: bool, client: FetchStop| {
             if paced { FetchStop::Paced } else { client }
         };
@@ -1030,7 +1102,8 @@ impl Session {
             let mut continued: Option<(u32, usize, usize)> = None;
             loop {
                 if pages >= MAX_FETCH_PAGES {
-                    self.stop = node_cap(paced, FetchStop::ClientLimit);
+                    // Reached through the node's continuations: its doing.
+                    self.stop = FetchStop::Paced;
                     return Ok(out);
                 }
                 if tokio::time::Instant::now() >= deadline {
@@ -1104,10 +1177,45 @@ impl Session {
                 {
                     return Err(ClientError::Protocol("non-increasing pickup cursor"));
                 }
+                // An item no packet can be, or that is none, is the node's
+                // doing: stop here, graded `Paced`, without taking the page
+                // (junk would otherwise fill the client caps and hide the
+                // loss from the audit).
+                // Also a violation: an id seen twice in this call.
+                // An expired packet is skipped, not taken, and the page with
+                // it is: the pickup goes past it. A page mostly of them
+                // counts like junk (`paced`) once the pickup stops at a cap.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let mut page_ids = Vec::with_capacity(items.len());
+                let mut live = Vec::with_capacity(items.len());
+                for i in &items {
+                    let (id, is_live) = match packet_id(i, chunk, now) {
+                        Some(Item::Live(id)) => (id, true),
+                        Some(Item::Expired(id)) => (id, false),
+                        None => break,
+                    };
+                    if seen_ids.contains(&id) || page_ids.contains(&id) {
+                        break;
+                    }
+                    page_ids.push(id);
+                    live.push(is_live);
+                }
+                if page_ids.len() != items.len() {
+                    self.stop = FetchStop::Paced;
+                    return Ok(out);
+                }
+                seen_ids.extend(page_ids);
+                // Every item served counts against the caps, expired or not.
                 let page_bytes = items
                     .iter()
                     .map(Vec::len)
                     .fold(0usize, usize::saturating_add);
+                let expired = live.iter().filter(|l| !**l).count();
+                if expired.saturating_mul(2) > items.len() {
+                    paced = true;
+                }
                 if next.is_some() && underfilled(FETCH_PAGE_SIZES[size], items.len(), page_bytes) {
                     paced = true;
                 }
@@ -1119,12 +1227,15 @@ impl Session {
                 }
                 // A first page is never beyond the item cap (`MAX_PAGE_ITEMS`
                 // is far below it).
-                let over_items = out.len().saturating_add(items.len()) > MAX_FETCH_ITEMS;
+                let over_items = served.saturating_add(items.len()) > MAX_FETCH_ITEMS;
                 let over_bytes = bytes.saturating_add(page_bytes) > max_bytes;
-                if !out.is_empty() && (over_items || over_bytes) {
+                if taken && (over_items || over_bytes) {
                     // Page left: resume at `cursor` next time.
-                    self.stop = if over_bytes {
-                        FetchStop::ClientLimit
+                    // The item cap is reached through the node's own
+                    // continuations, never graded as a client choice; only
+                    // the caller's byte budget is.
+                    self.stop = if over_items {
+                        FetchStop::Paced
                     } else {
                         node_cap(paced, FetchStop::ClientLimit)
                     };
@@ -1142,6 +1253,10 @@ impl Session {
                 }
                 continued = next.map(|_| (FETCH_PAGE_SIZES[size], items.len(), page_bytes));
                 bytes += page_bytes;
+                served = served.saturating_add(items.len());
+                taken = true;
+                let mut keep = live.into_iter();
+                items.retain(|_| keep.next().unwrap_or(false));
                 out.append(&mut items);
                 if let Some(n) = next {
                     resume.advance(chunk, n);
@@ -1191,6 +1306,11 @@ mod tests {
     use super::*;
 
     const MIB: f64 = 1_048_576.0;
+
+    #[test]
+    fn min_packet_is_the_smallest_tier() {
+        assert_eq!(MIN_PACKET_BYTES, barking_packet::Tier::S.size());
+    }
 
     #[test]
     fn max_expiry_by_version() {

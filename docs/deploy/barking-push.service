@@ -5,7 +5,11 @@
 #   install -m 0755 barking-push /usr/local/bin/barking-push
 #   install -d -m 0750 -o root -g barking-push /etc/barking-push
 #   barking-push keygen-node --out /etc/barking-push/node.key
-#   barking-push keygen-seal --out /etc/barking-push/seal1.key --id 1
+#   barking-push seal-keygen --out /etc/barking-push/seal3.key
+#   barking-push seal-public --key /etc/barking-push/seal3.key
+#     -> the public key (hex) to publish; v3 key ids must differ from the
+#        v2 ones, and v2 key files (raw 32 bytes) are refused: destroy them
+#        (see barking-push.toml.example)
 #   install -m 0600 AuthKey_XXXXXXXXXX.p8 /etc/barking-push/apns.p8
 #   chown barking-push /etc/barking-push/*.key /etc/barking-push/apns.p8
 #   install -m 0644 barking-push.toml /etc/barking-push/barking-push.toml

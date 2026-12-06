@@ -61,11 +61,13 @@ struct Banner: View {
         self.action = action
     }
 
-    private var colors: (bg: Color, fg: Color, border: Color) {
+    /// `strong`: the bold title and the action. On a warning it is `warnStrong`
+    /// (design system `warn-strong`), elsewhere the banner's own foreground.
+    private var colors: (bg: Color, fg: Color, strong: Color, border: Color) {
         switch kind {
-        case .info: (.bannerBg, .bannerFg, .bannerBg)
-        case .warning: (.warnBg, .warnFg, .warnBorder)
-        case .danger: (.surfaceCard, .danger, .danger)
+        case .info: (.bannerBg, .bannerFg, .bannerFg, .bannerBg)
+        case .warning: (.warnBg, .warnFg, .warnStrong, .warnBorder)
+        case .danger: (.surfaceCard, .danger, .danger, .danger)
         }
     }
 
@@ -75,7 +77,7 @@ struct Banner: View {
                 Image(systemName: kind == .info ? "info.circle" : "exclamationmark.triangle")
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    title.fontWeight(.semibold)
+                    title.fontWeight(.semibold).foregroundStyle(colors.strong)
                     if let message { Text(message) }
                 }
                 Spacer(minLength: 0)
@@ -94,8 +96,8 @@ struct Banner: View {
                 }
             }
             if let action {
-                // The banner's own colour: `warnFg` is 4.5:1 or more on its ground,
-                // where `accent` is not on every banner.
+                // The banner's strong colour (`warnStrong` on a warning): 4.5:1 or
+                // more on its ground, where `accent` is not on every banner.
                 Button(action: action.perform) {
                     HStack(spacing: Space.s1) {
                         Text(action.enabled ? action.label : action.hint)
@@ -106,7 +108,11 @@ struct Banner: View {
                     .frame(minHeight: 44)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                // Disabled, the hint ("Resend possible in 24 h") stays readable in
+                // the banner's text colour: never an opacity (design system,
+                // Interaction states). VoiceOver still hears it as dimmed.
+                .buttonStyle(UndimmedButtonStyle())
+                .foregroundStyle(action.enabled ? colors.strong : colors.fg)
                 .disabled(!action.enabled)
                 .accessibilityLabel(Text(action.label))
                 .accessibilityHint(Text(action.hint))
@@ -297,3 +303,13 @@ extension View {
     }
 }
 #endif
+
+/// A plain button that keeps its label as drawn when disabled: `.plain`
+/// lowers the opacity, which the design system rules out (a disabled
+/// control says why in readable text instead).
+struct UndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        // Feedback on press only, as `.plain` gives.
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}

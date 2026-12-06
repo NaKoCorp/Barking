@@ -88,6 +88,8 @@ barking sync
 
 One sync fetches the packets waiting in your conversation mailboxes, deposits the send queue on the relays responsible for each mailbox (receipts first), fetches your introduction mailboxes (where first messages arrive), then deposits the receipts of what has arrived in the meantime. Received packets are processed on the way. Fetches resume where they stopped, and progress is saved after each answer: a cut connection does not start over. A sync stops after 3 minutes at most.
 
+A sync also maintains this device's keys, as the iPhone app does in the foreground: every 7 days it renews the signed prekey and the ML-KEM key that contacts use to open a session, destroys those retired for more than 30 days, and queues the new keys for your contacts and your other devices, each after a random delay of up to 72 hours. Sync regularly: new contacts refuse a card whose keys are more than 37 days old. A failure here prints `Key maintenance failed: <reason>` and does not stop the sync.
+
 To fetch, the client asks for every mailbox where something may still wait for you: each daily mailbox of each conversation from 8 days back to the next day (10 days), your introduction mailboxes, and the mailboxes where a receipt for your messages may arrive. Relays responsible for those mailboxes see these requests come from your IP address.
 
 Depositing a message costs a small proof of work, which keeps relays from being flooded; receipts need none. When the budget of a sync runs out, the remaining messages wait for the next one.

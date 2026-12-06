@@ -6,40 +6,51 @@
 //! A request is keyed by the sender's fingerprint. A held first packet
 //! (`pending_initials`) is attached to a request (`fp` set) or, while its
 //! sender's card is not known yet, to the queue of unknown senders (`fp`
-//! NULL, keyed by the initial message's identity key `ik`). When a limit is
-//! reached the new item is dropped: nothing is ever evicted.
+//! NULL, keyed by the initial message's identity key `ik`). Every held
+//! packet was authenticated on arrival as sealed by the device its Initial
+//! names (`sealer`), and keeps the responder state of that opening, never a
+//! key packet (spec §5.5). When a limit is reached the new item is
+//! dropped, except a new sender's invitation in a full list of requests,
+//! which takes the place of the oldest request never opened (spec B8).
 
 use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
+use zeroize::{Zeroize, Zeroizing};
 
-use super::log_limit::{LogLimiter, log_limited};
+use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::receive::{
-    R_BAD_CONTENT, R_PENDING_REQUEST, R_REQUEST_FORGED, R_UNKNOWN_SENDER, R_UNREADABLE,
-    REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine, rx_packet, trial_open,
+    HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_PENDING_REQUEST, R_REQUEST_FORGED,
+    R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine,
+    rx_packet, trial_open,
 };
-use super::send::{SealTime, Target, seal_for};
+use super::send::{SealTime, Sealed, Target, refuse_if_stale, seal_for, seal_split};
 use super::{
     Core, MAX_AGE_SECS, ReceiveOutcome, contacts, delivery, load_card, log, rescue, session_id,
     sync,
 };
 use crate::contact::ContactCard;
-use crate::content::{ExtContent, MAX_REPLAYED, RescuedMessage};
-use crate::envelope::{self, Body, Envelope, Wire, parse_wire};
-use crate::handshake::PrekeySecrets;
+use crate::content::{self, ExtContent, MAX_REPLAYED, RescuedMessage};
+use crate::envelope::{self, Body, Envelope};
 use crate::handshake::pqxdh::InitialMessage;
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint, safety_number};
 use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId};
 use crate::ratchet::RatchetMessage;
-use crate::store::{ContactRow, MessageId, Queries, arr, map_err, to_i64, to_u64};
+use crate::store::{ContactRow, HeldRow, MessageId, Queries, arr, map_err, to_i64, to_u64};
 use crate::transparency::{RequestResolution, SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
 
-/// Requests kept at most (visible or hidden); a new sender beyond it is dropped.
+/// Requests kept at most (visible or hidden); a new sender beyond it takes
+/// the place of the oldest never opened, or is dropped (spec B8).
 pub(super) const MAX_PENDING_REQUESTS: u32 = 50;
 /// First packets kept at most for one request; a new one beyond it is dropped.
 pub(super) const MAX_PACKETS_PER_REQUEST: u32 = 4;
 /// First packets kept at most in the queue of unknown senders.
 pub(super) const MAX_UNKNOWN_INITIALS: u32 = 16;
+/// Invites kept at most while their card has not arrived (spec,
+/// "Tailles"), apart from `MAX_UNKNOWN_INITIALS`: unknown senders' messages
+/// cannot crowd them out. Full, the oldest leaves for a new one; one
+/// identity key holds one at most (`hold_until_card`).
+pub(super) const MAX_AWAITING_CARD: u32 = 16;
 /// How long a first packet of an unknown sender is held.
 pub(super) const UNKNOWN_RETENTION_SECS: u64 = MAX_AGE_SECS;
 /// How long a request is kept without a new invite or message.
@@ -119,6 +130,19 @@ pub(super) fn record_invite_needed(q: &impl Queries, fp: Fingerprint) -> Result<
     q.put_meta(&invite_outcome_key(fp), &false)
 }
 
+/// What a full list of requests did to new senders since the user last
+/// opened the Invitations screen (spec B8): requests never opened removed to
+/// make room, and invitations ignored for lack of room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RequestOverflow {
+    pub evicted: u32,
+    pub ignored: u32,
+}
+
+/// `meta` keys of the two counts of `RequestOverflow` (`u32`).
+const META_REQUESTS_EVICTED: &str = "requests_evicted";
+const META_REQUESTS_IGNORED: &str = "requests_ignored";
+
 /// A `contact_requests` row, with the card bytes and the device-local
 /// `last_notified` that `ContactRequest` does not expose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,18 +160,46 @@ pub(super) struct RequestRow {
 
 /// A held first packet (`pending_initials` row). `fp` is `None` while it
 /// waits in the queue of unknown senders; `session_id` is that of the
-/// session its Initial opens; `invite` marks the packet of an invite rather
-/// than a message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// session its Initial opens; `message_id` that of its content, read on
+/// arrival; `invite` marks the packet of an invite rather than a message;
+/// `sealer` is the device it was authenticated as; `state` its
+/// `HeldResponder` (postcard), from which the replay opens it. Does not
+/// derive `Debug`, and erases `state` on drop: it holds session secrets.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct PendingInitial {
     pub packet_id: PacketId,
     pub ik: [u8; 32],
     pub fp: Option<Fingerprint>,
     pub session_id: [u8; 16],
-    pub message_id: Option<MessageId>,
+    pub message_id: MessageId,
     pub bytes: Vec<u8>,
     pub received_at: u64,
     pub invite: bool,
+    pub sealer: DeviceId,
+    pub state: Vec<u8>,
+    /// An invite whose card has not arrived yet: the hash it announced
+    /// (spec, "Tailles"). It waits in the queue of unknown senders.
+    pub card_hash: Option<[u8; 32]>,
+}
+
+impl core::fmt::Debug for PendingInitial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PendingInitial")
+            .field("packet_id", &self.packet_id)
+            .field("fp", &self.fp)
+            .field("message_id", &self.message_id)
+            .field("received_at", &self.received_at)
+            .field("invite", &self.invite)
+            .field("sealer", &self.sealer)
+            .field("awaits_card", &self.card_hash.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for PendingInitial {
+    fn drop(&mut self) {
+        self.state.zeroize();
+    }
 }
 
 /// An `invites` row: when I last invited, and when it was accepted.
@@ -285,15 +337,21 @@ pub(super) fn delete_request_row(q: &impl Queries, fp: Fingerprint) -> Result<bo
 
 /// Closes the request of `fp`, if there is one (`how`, logged); its held
 /// packets stay, to be replayed (`replay_pending`). `fp` is a contact by
-/// now: the rescued messages held for it go to its conversation
-/// (`rescue::record_held`). Returns whether a request existed.
+/// now: the rescued messages held for it that a device of its card sealed
+/// go to its conversation (`rescue::record_held`), the others are dropped.
+/// Returns whether a request existed.
 pub(super) fn resolve_request(
     q: &impl Queries,
     fp: Fingerprint,
     how: RequestResolution,
     now: u64,
 ) -> Result<bool> {
-    rescue::record_held(q, fp, now)?;
+    match q.get_contact(fp)? {
+        Some(contact) => {
+            rescue::record_held(q, fp, &load_card(&contact.card)?, now)?;
+        }
+        None => q.drop_held(fp)?,
+    }
     if !delete_request_row(q, fp)? {
         return Ok(false);
     }
@@ -321,7 +379,7 @@ pub(super) fn close_request(
     let Some(row) = get_request(q, fp)? else {
         return Ok(false);
     };
-    drop_rows_for_good(q, "fp = ?1", &fp.0, now)?;
+    drop_rows_for_good(q, "fp = ?1", &[&fp.0.as_slice()], now)?;
     if let Ok(card) = load_card(&row.card) {
         drop_queued_of_card(q, &card, now)?;
     }
@@ -336,33 +394,43 @@ pub(super) fn close_request(
 }
 
 /// Drops for good (`drop_rows_for_good`) the packets of the queue of
-/// unknown senders whose initial message names one of the devices `card`
-/// lists.
+/// unknown senders sealed by one of the devices `card` lists: the full
+/// device (`sealer`, authenticated on arrival), never its X25519 key alone,
+/// which a card may list for anyone (spec B4, F48).
 fn drop_queued_of_card(q: &impl Queries, card: &ContactCard, now: u64) -> Result<()> {
     for c in &card.devices.certs {
-        drop_rows_for_good(q, "ik = ?1 AND fp IS NULL", &c.device.dh, now)?;
+        let (dh, id) = (c.device.dh, c.device.id());
+        drop_rows_for_good(
+            q,
+            "ik = ?1 AND sealer = ?2 AND fp IS NULL",
+            &[&dh.as_slice(), &id.0.as_slice()],
+            now,
+        )?;
     }
     Ok(())
 }
 
-/// `drop_for_good` of the held rows that `filter` selects (`key` is its
-/// `?1`), read tolerantly: only the packet id of a row whose content was
-/// read is needed, to mark it seen, and a row that cannot be read back is
-/// deleted with the others instead of failing the caller (a purge in
-/// `Core::open` would otherwise fail on every launch). An unreadable
-/// message id proves nothing: that row is only deleted.
-fn drop_rows_for_good(q: &impl Queries, filter: &str, key: &[u8], now: u64) -> Result<()> {
+/// `drop_for_good` of the held rows that `filter` selects (`args` are its
+/// parameters), read tolerantly: only the packet id is needed, to mark it
+/// seen, and a row that cannot be read back is deleted with the others
+/// instead of failing the caller (a purge in `Core::open` would otherwise
+/// fail on every launch).
+fn drop_rows_for_good(
+    q: &impl Queries,
+    filter: &str,
+    args: &[&dyn rusqlite::ToSql],
+    now: u64,
+) -> Result<()> {
     let seen: Vec<Vec<u8>> = {
         let mut stmt = q
             .conn()
             .prepare(&format!(
                 "SELECT packet_id FROM pending_initials WHERE {filter}
-                   AND typeof(packet_id) = 'blob' AND length(packet_id) = 16
-                   AND typeof(message_id) = 'blob' AND length(message_id) = 16"
+                   AND typeof(packet_id) = 'blob' AND length(packet_id) = 16"
             ))
             .map_err(map_err)?;
         let rows = stmt
-            .query_map(params![key], |r| r.get::<_, Vec<u8>>(0))
+            .query_map(args, |r| r.get::<_, Vec<u8>>(0))
             .map_err(map_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_err)?
     };
@@ -372,27 +440,23 @@ fn drop_rows_for_good(q: &impl Queries, filter: &str, key: &[u8], now: u64) -> R
     q.conn()
         .execute(
             &format!("DELETE FROM pending_initials WHERE {filter}"),
-            params![key],
+            args,
         )
         .map_err(map_err)?;
     Ok(())
 }
 
-/// Drops held first packets for good. One whose content was read
-/// (`message_id` set: it authenticated) is marked seen: never acked, the
-/// nodes keep it and it is fetched again, as a duplicate, instead of
-/// landing in the queue of unknown senders (or joining a later request of
-/// the same sender). One held unread proves nothing and is only dropped:
-/// marking it seen would let a forged packet hide the real one.
+/// Drops held first packets for good. Each authenticated on arrival, so it
+/// is marked seen: never acked, the nodes keep it and it is fetched again,
+/// as a duplicate, instead of landing in the queue of unknown senders (or
+/// joining a later request of the same sender).
 fn drop_for_good(
     q: &impl Queries,
     held: impl IntoIterator<Item = PendingInitial>,
     now: u64,
 ) -> Result<()> {
     for p in held {
-        if p.message_id.is_some() {
-            q.mark_seen(p.packet_id, now)?;
-        }
+        q.mark_seen(p.packet_id, now)?;
         delete_pending(q, p.packet_id)?;
     }
     Ok(())
@@ -449,6 +513,7 @@ pub(super) fn purge_requests(q: &impl Queries, now: u64) -> Result<()> {
     for fp in expired {
         close_request(q, fp, RequestResolution::Expired, now)?;
     }
+    rescue::purge_copies(q, now)?;
     q.conn()
         .execute(
             "DELETE FROM pending_initials
@@ -467,11 +532,12 @@ pub(super) fn purge_requests(q: &impl Queries, now: u64) -> Result<()> {
 }
 
 /// Attaches to `fp`, a contact, the packets of the queue of unknown senders
-/// whose initial message names one of the devices its stored card lists
-/// (spec §7.3, step 3: "the request and the queue of unknown senders for
-/// these keys"), to be replayed with the request's. The replay
-/// authenticates each one; one that fails is quarantined and dropped.
-/// Returns how many were attached.
+/// sealed by one of the devices its stored card lists (spec §7.3, step 3:
+/// "the request and the queue of unknown senders for these keys"), to be
+/// replayed with the request's. A device is its full `DeviceId` (`sealer`),
+/// never its X25519 key alone (spec B4). The replay authenticates each
+/// one; one that fails is quarantined and dropped. Returns how many were
+/// attached.
 pub(super) fn attach_queued_to_contact(q: &impl Queries, fp: Fingerprint) -> Result<usize> {
     let Some(contact) = q.get_contact(fp)? else {
         return Ok(0);
@@ -482,8 +548,13 @@ pub(super) fn attach_queued_to_contact(q: &impl Queries, fp: Fingerprint) -> Res
         n += q
             .conn()
             .execute(
-                "UPDATE pending_initials SET fp = ?1 WHERE fp IS NULL AND ik = ?2",
-                params![fp.0.as_slice(), c.device.dh.as_slice()],
+                "UPDATE pending_initials SET fp = ?1
+                 WHERE fp IS NULL AND ik = ?2 AND sealer = ?3",
+                params![
+                    fp.0.as_slice(),
+                    c.device.dh.as_slice(),
+                    c.device.id().0.as_slice()
+                ],
             )
             .map_err(map_err)?;
     }
@@ -561,6 +632,31 @@ pub(super) fn list_requests(q: &impl Queries) -> Result<Vec<ContactRequest>> {
     Ok(out)
 }
 
+/// The request a full list gives up for a new sender (spec B8): the oldest
+/// (`last_seen`) of those whose page was never opened (`opened`, set by
+/// `Core::mark_request_opened` only; `unseen` is the "new" dot, cleared by a
+/// look at the list and set again by any packet), hidden ones first. None
+/// when every request was opened.
+fn oldest_unopened(q: &impl Queries) -> Result<Option<Fingerprint>> {
+    q.conn()
+        .query_row(
+            "SELECT fp FROM contact_requests WHERE opened = 0
+             ORDER BY hidden DESC, last_seen ASC, fp LIMIT 1",
+            [],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+        .map_err(map_err)?
+        .map(|fp| Ok(Fingerprint(arr(fp)?)))
+        .transpose()
+}
+
+/// One more for the `RequestOverflow` count kept under `key`.
+fn count_overflow(q: &impl Queries, key: &str) -> Result<()> {
+    let n: u32 = q.get_meta(key)?.unwrap_or(0);
+    q.put_meta(key, &n.saturating_add(1))
+}
+
 /// Number of requests, hidden ones included.
 pub(super) fn count_requests(q: &impl Queries) -> Result<u32> {
     let n: i64 = q
@@ -570,44 +666,70 @@ pub(super) fn count_requests(q: &impl Queries) -> Result<u32> {
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-const PENDING_COLUMNS: &str =
-    "packet_id, ik, fp, session_id, message_id, bytes, received_at, invite";
+const PENDING_COLUMNS: &str = "packet_id, ik, fp, session_id, message_id, bytes, received_at, \
+     invite, sealer, state, card_hash";
 
 type PendingRaw = (
     Vec<u8>,
     Vec<u8>,
     Option<Vec<u8>>,
     Vec<u8>,
-    Option<Vec<u8>>,
+    Vec<u8>,
     Vec<u8>,
     i64,
     bool,
+    Vec<u8>,
+    Vec<u8>,
+    Option<Vec<u8>>,
 );
 
-fn pending_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingRaw> {
+/// The `PENDING_COLUMNS` of `r`, from its column `first` on.
+fn pending_at(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<PendingRaw> {
     Ok((
-        r.get(0)?,
-        r.get(1)?,
-        r.get(2)?,
-        r.get(3)?,
-        r.get(4)?,
-        r.get(5)?,
-        r.get(6)?,
-        r.get(7)?,
+        r.get(first)?,
+        r.get(first + 1)?,
+        r.get(first + 2)?,
+        r.get(first + 3)?,
+        r.get(first + 4)?,
+        r.get(first + 5)?,
+        r.get(first + 6)?,
+        r.get(first + 7)?,
+        r.get(first + 8)?,
+        r.get(first + 9)?,
+        r.get(first + 10)?,
     ))
 }
 
+fn pending_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingRaw> {
+    pending_at(r, 0)
+}
+
 fn into_pending(raw: PendingRaw) -> Result<PendingInitial> {
-    let (packet_id, ik, fp, session_id, message_id, bytes, received_at, invite) = raw;
+    let (
+        packet_id,
+        ik,
+        fp,
+        session_id,
+        message_id,
+        bytes,
+        received_at,
+        invite,
+        sealer,
+        state,
+        card_hash,
+    ) = raw;
     Ok(PendingInitial {
         packet_id: PacketId(arr(packet_id)?),
         ik: arr(ik)?,
         fp: fp.map(|v| arr(v).map(Fingerprint)).transpose()?,
         session_id: arr(session_id)?,
-        message_id: message_id.map(|v| arr(v).map(MessageId)).transpose()?,
+        message_id: MessageId(arr(message_id)?),
         bytes,
         received_at: to_u64(received_at),
         invite,
+        sealer: DeviceId(arr(sealer)?),
+        state,
+        card_hash: card_hash.map(arr).transpose()?,
     })
 }
 
@@ -625,17 +747,20 @@ pub(super) fn insert_pending_initial(q: &impl Queries, p: &PendingInitial) -> Re
         .execute(
             &format!(
                 "INSERT OR IGNORE INTO pending_initials ({PENDING_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
             ),
             params![
                 p.packet_id.0.as_slice(),
                 p.ik.as_slice(),
                 p.fp.map(|f| f.0.to_vec()),
                 p.session_id.as_slice(),
-                p.message_id.map(|m| m.0.to_vec()),
+                p.message_id.0.as_slice(),
                 p.bytes,
                 to_i64(p.received_at),
                 p.invite,
+                p.sealer.0.as_slice(),
+                p.state,
+                p.card_hash.map(|h| h.to_vec()),
             ],
         )
         .map_err(map_err)?;
@@ -673,19 +798,7 @@ fn take_replayable(
             .map_err(map_err)?;
         let rows = stmt
             .query_map(params![fp.0.as_slice()], |r| {
-                let raw = (|| {
-                    Ok((
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                    ))
-                })();
-                Ok((r.get(0)?, r.get::<_, Vec<u8>>(1).ok(), raw))
+                Ok((r.get(0)?, r.get::<_, Vec<u8>>(1).ok(), pending_at(r, 1)))
             })
             .map_err(map_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_err)?
@@ -734,12 +847,26 @@ pub(super) fn count_pending_for_fp(q: &impl Queries, fp: Fingerprint) -> Result<
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// Number of first packets in the queue of unknown senders (`fp` NULL).
+/// Number of first packets in the queue of unknown senders (`fp` NULL),
+/// invites waiting for their card apart.
 pub(super) fn count_unknown(q: &impl Queries) -> Result<u32> {
     let n: i64 = q
         .conn()
         .query_row(
-            "SELECT count(*) FROM pending_initials WHERE fp IS NULL",
+            "SELECT count(*) FROM pending_initials WHERE fp IS NULL AND card_hash IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Number of invites waiting for their card.
+fn count_awaiting_card(q: &impl Queries) -> Result<u32> {
+    let n: i64 = q
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM pending_initials WHERE card_hash IS NOT NULL",
             [],
             |r| r.get(0),
         )
@@ -761,43 +888,35 @@ pub(super) fn delete_pending(q: &impl Queries, packet_id: PacketId) -> Result<bo
 
 /// Attaches the queued first packets of unknown senders with the identity
 /// key `ik` to the request of `fp`, oldest first, while it holds fewer than
-/// `MAX_PACKETS_PER_REQUEST`. Each must first pass `authentic`, which gives
-/// the message id of its content (then recorded) or `None`. The others
-/// (refused, or beyond the cap) are dropped from the queue. Returns how
-/// many were attached.
+/// `MAX_PACKETS_PER_REQUEST`. Each must have been sealed by `sealer` (the
+/// device the request's card lists; each was authenticated as its sealer on
+/// arrival). The others (another sealer, or beyond the cap) are dropped from
+/// the queue. Returns how many were attached.
 pub(super) fn attach_unknown_to_fp(
     q: &impl Queries,
     ik: &[u8; 32],
     fp: Fingerprint,
-    mut authentic: impl FnMut(&PendingInitial) -> Result<Option<MessageId>>,
+    sealer: DeviceId,
 ) -> Result<usize> {
     let queued = query_pending(
         q,
         &format!(
-            "SELECT {PENDING_COLUMNS} FROM pending_initials WHERE ik = ?1 AND fp IS NULL
+            "SELECT {PENDING_COLUMNS} FROM pending_initials
+             WHERE ik = ?1 AND fp IS NULL AND card_hash IS NULL
              ORDER BY received_at, rowid"
         ),
         ik,
     )?;
     let mut attached = 0;
     for p in queued {
-        let message_id = if count_pending_for_fp(q, fp)? < MAX_PACKETS_PER_REQUEST {
-            authentic(&p)?
-        } else {
-            None
-        };
-        let Some(message_id) = message_id else {
+        if p.sealer != sealer || count_pending_for_fp(q, fp)? >= MAX_PACKETS_PER_REQUEST {
             delete_pending(q, p.packet_id)?;
             continue;
-        };
+        }
         q.conn()
             .execute(
-                "UPDATE pending_initials SET fp = ?2, message_id = ?3 WHERE packet_id = ?1",
-                params![
-                    p.packet_id.0.as_slice(),
-                    fp.0.as_slice(),
-                    message_id.0.as_slice()
-                ],
+                "UPDATE pending_initials SET fp = ?2 WHERE packet_id = ?1",
+                params![p.packet_id.0.as_slice(), fp.0.as_slice()],
             )
             .map_err(map_err)?;
         attached += 1;
@@ -815,13 +934,12 @@ pub(super) fn get_pending(q: &impl Queries, packet_id: PacketId) -> Result<Optio
     .pop())
 }
 
-/// The request whose card lists a device with the X25519 key `ik` (and, when
-/// the Initial names it, the signing key `sig`), with that device. Several:
-/// none (ambiguous).
+/// The request whose card lists the device with the X25519 key `ik` and the
+/// signing key `sig`, with that device. Several: none (ambiguous).
 fn request_of_device(
     q: &impl Queries,
     ik: &[u8; 32],
-    sig: Option<[u8; 32]>,
+    sig: [u8; 32],
 ) -> Result<Option<(Fingerprint, DevicePublic)>> {
     let mut stmt = q
         .conn()
@@ -840,7 +958,7 @@ fn request_of_device(
             .devices
             .certs
             .iter()
-            .find(|c| c.device.dh == *ik && sig.is_none_or(|s| s == c.device.sig));
+            .find(|c| c.device.dh == *ik && c.device.sig == sig);
         if let Some(cert) = listed {
             if found.is_some() {
                 return Ok(None);
@@ -958,6 +1076,38 @@ pub(super) fn insert_invite_packet(
     Ok(())
 }
 
+/// The ack of an invitation's packet `acked` (an invite I sent, or the
+/// one of an acceptance or a restore): the other packets sealed for the
+/// same device under the same delivery, its card and padding (spec
+/// "Tailles"), were taken with it or are no longer needed. Never acked
+/// themselves while the invite waits as a request, they are settled here
+/// and leave the send queue. Only
+/// deliveries without a message row are concerned: a message's resends
+/// are left to their own acks.
+pub(super) fn settle_invite_card(q: &impl Queries, acked: PacketId, now: u64) -> Result<()> {
+    let followers: Vec<Vec<u8>> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT d.packet_id FROM deliveries d JOIN deliveries f ON f.packet_id = ?1
+                 WHERE d.message_id = f.message_id AND d.device = f.device
+                   AND d.packet_id <> ?1 AND d.own = 0
+                   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.message_id = f.message_id)",
+            )
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![acked.0.as_slice()], |r| r.get(0))
+            .map_err(map_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(map_err)?
+    };
+    for id in followers {
+        let id = PacketId(arr(id)?);
+        q.mark_delivered_by_packet(id, now)?;
+        q.outbox_remove(id)?;
+    }
+    Ok(())
+}
+
 /// The person `packet_id` invited, if it was an invite packet.
 pub(super) fn invite_packet_fp(
     q: &impl Queries,
@@ -1042,25 +1192,23 @@ pub(super) fn apply_sync_invite(q: &impl Queries, to: Fingerprint, at: u64) -> R
 /// requests full.
 const R_REQUESTS_FULL: &str = "too many pending contact requests";
 
-/// A first packet from a device no contact lists, being handled.
+/// A first packet from a device no contact lists, being handled: it
+/// authenticated as sealed by `sealer` (`trial_open`), whose responder
+/// state is `state` (`HeldResponder`, postcard).
 struct First<'a> {
     device: &'a DeviceKeys,
-    prekeys: &'a PrekeySecrets,
     packet: &'a Packet,
     init: &'a InitialMessage,
     /// The session its Initial opens.
     session: [u8; 16],
+    sealer: DeviceId,
+    state: Zeroizing<Vec<u8>>,
     now: u64,
 }
 
 impl First<'_> {
     /// The packet as a held row.
-    fn held(
-        &self,
-        fp: Option<Fingerprint>,
-        message_id: Option<MessageId>,
-        invite: bool,
-    ) -> PendingInitial {
+    fn held(&self, fp: Option<Fingerprint>, message_id: MessageId, invite: bool) -> PendingInitial {
         PendingInitial {
             packet_id: self.packet.id,
             ik: self.init.ik,
@@ -1070,46 +1218,10 @@ impl First<'_> {
             bytes: self.packet.encode(),
             received_at: self.now,
             invite,
+            sealer: self.sealer,
+            state: self.state.to_vec(),
+            card_hash: None,
         }
-    }
-
-    /// Trial opening of a held packet as `peer`, a device a request's card
-    /// lists (`trial_open`, writing nothing): the message id of its content
-    /// if it authenticates, otherwise `None`.
-    fn authenticate(
-        &self,
-        q: &impl Queries,
-        held: &PendingInitial,
-        peer: &DevicePublic,
-    ) -> Result<Option<MessageId>> {
-        let Ok(packet) = Packet::decode(&held.bytes) else {
-            return Ok(None);
-        };
-        let Ok(Wire::Initial {
-            ek,
-            sealed_init,
-            msg,
-        }) = parse_wire(&packet.payload)
-        else {
-            return Ok(None);
-        };
-        let Ok(init) = envelope::open_initial(self.device, &ek, &sealed_init) else {
-            return Ok(None);
-        };
-        if init.ik != peer.dh || init.sig.is_some_and(|sig| sig != peer.sig) {
-            return Ok(None);
-        }
-        let opened = trial_open(
-            q,
-            self.device,
-            self.prekeys,
-            &packet,
-            &init,
-            peer,
-            &msg,
-            self.now,
-        )?;
-        Ok(opened.ok().map(|env| MessageId(env.message_id)))
     }
 }
 
@@ -1117,13 +1229,15 @@ impl First<'_> {
 /// lists (`find_sender` gave `R_UNKNOWN_SENDER`), handled without accepting
 /// anything: no session written, no ack, nothing marked seen (spec §7.1).
 ///
-/// 1. Trial opening (`trial_open`) as the device the Initial names; refused:
-///    quarantine. An Initial without a signing key (written by 0.6.0) is
-///    opened as the device of a request's card with its `ik`; with no such
-///    card it cannot be read yet, and is queued as it is (4). Nothing joins
-///    a request without passing this trial.
-/// 2. An invite (`ContactRequest`) creates or updates the request of its
-///    card (`on_invitation`).
+/// 1. Trial opening (`trial_open`) as the device the Initial names (an
+///    Initial always names its signing key); refused, `respond` failing
+///    included: quarantine. Nothing is held without passing this trial; what
+///    is held keeps the responder state of this opening (spec §5.5), never
+///    a key packet.
+/// 2. An invite (`ContactRequest`) announces its card by its hash: it waits
+///    in the queue of unknown senders, with that hash, until the card
+///    follows (`on_intro_normal`), which creates or updates the request
+///    (`on_invitation`). Nothing is shown before (spec, "Tailles").
 /// 3. Any other content, from a device a request's card lists, joins that
 ///    request: `R_PENDING_REQUEST`.
 /// 4. Otherwise it goes to the queue of unknown senders: `R_UNKNOWN_SENDER`.
@@ -1135,62 +1249,274 @@ pub(super) fn on_unknown_initial(
     q: &impl Queries,
     limiter: &mut LogLimiter,
     device: &DeviceKeys,
-    prekeys: &PrekeySecrets,
     packet: &Packet,
     init: &InitialMessage,
     msg: &RatchetMessage,
     now: u64,
-    rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
+    // A held packet's identifier was bound to its content when it was
+    // read: a repeat is a duplicate (as `is_seen`).
+    if get_pending(q, packet.id)?.is_some() {
+        return duplicate(q, limiter, packet, now);
+    }
+    let peer = init.initiator();
+    let (env, held) =
+        match trial_open(q, device, PrekeySource::Ring, packet, init, &peer, msg, now)? {
+            Ok(opened) => opened,
+            Err(reason) => return quarantine(q, limiter, packet, now, reason),
+        };
     let first = First {
         device,
-        prekeys,
         packet,
         init,
         session: session_id(&init.ek),
+        sealer: peer.id(),
+        state: held.encode()?,
         now,
     };
-    let held = get_pending(q, packet.id)?;
-    let peer = match init.initiator() {
-        Some(peer) => peer,
-        // Written by 0.6.0 (no signing key): its session data still bind
-        // `blake3(sig || dh)`, so a card listing the device can authenticate it.
-        None => match request_of_device(q, &init.ik, None)? {
-            Some((_, listed)) => listed,
-            None => {
-                if held.is_some() {
-                    return duplicate(q, limiter, packet, now);
-                }
-                return queue_unread(q, limiter, &first);
-            }
-        },
-    };
-    // A held packet whose content was read (`message_id` set): its identifier
-    // was bound to that content, a repeat is a duplicate (as `is_seen`).
-    if held.as_ref().is_some_and(|p| p.message_id.is_some()) {
-        return duplicate(q, limiter, packet, now);
-    }
-    let env = match trial_open(q, device, prekeys, packet, init, &peer, msg, now)? {
-        Ok(env) => env,
-        Err(reason) => return quarantine(q, limiter, packet, now, reason),
-    };
-    // A packet held unread under this identifier (an Initial without a
-    // signing key) proves nothing: the authenticated one replaces it.
-    if held.is_some() {
-        delete_pending(q, packet.id)?;
-    }
-    let card = match &env.body {
+    let card_hash = match &env.body {
         Body::Ext { kind, data, .. } => match ExtContent::decode(*kind, data) {
-            Ok(Some(ExtContent::ContactRequest { card })) => Some(card),
+            Ok(Some(ExtContent::ContactRequest { card_hash })) => Some(card_hash),
             Ok(_) => None,
             Err(_) => return quarantine(q, limiter, packet, now, R_BAD_CONTENT),
         },
         _ => None,
     };
-    match card {
-        Some(card) => on_invitation(q, limiter, &first, &peer, &env, &card, rng),
+    match card_hash {
+        Some(card_hash) => hold_until_card(q, limiter, &first, &env, card_hash),
         None => hold_message(q, limiter, &first, &peer, &env),
     }
+}
+
+/// An invite held until its card arrives (spec, "Tailles").
+pub const R_AWAITING_CARD: &str = "contact request awaiting its card";
+/// A card that does not match the hash its first packet announced.
+pub const R_CARD_MISMATCH: &str = "card does not match its first packet";
+
+/// Step 2 of `on_unknown_initial`: the invite waits for its card in the
+/// queue of unknown senders, within `MAX_AWAITING_CARD`, with the hash it
+/// announced. It always gets in: it replaces the one its identity key
+/// already had waiting, and in a full queue the oldest leaves (first in,
+/// first out), so that first packets whose card never comes cannot keep a
+/// genuine invite out. What leaves is dropped for good (as `drop_for_good`):
+/// marked seen, it comes back as a duplicate, never decrypted again.
+/// Nothing is shown nor counted against the requests: a first packet whose
+/// card never comes is purged with that queue.
+fn hold_until_card(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    first: &First<'_>,
+    env: &Envelope,
+    card_hash: [u8; 32],
+) -> Result<RxOut> {
+    make_room_for_card(q, &first.init.ik, first.now)?;
+    let mut held = first.held(None, MessageId(env.message_id), true);
+    held.card_hash = Some(card_hash);
+    insert_pending_initial(q, &held)?;
+    quarantine(q, limiter, first.packet, first.now, R_AWAITING_CARD)
+}
+
+/// Makes room for one more invite of `ik` waiting for its card: the one
+/// `ik` already has waiting leaves, then the oldest ones while the queue is
+/// full (`MAX_AWAITING_CARD`). Each is marked seen and deleted.
+fn make_room_for_card(q: &impl Queries, ik: &[u8; 32], now: u64) -> Result<()> {
+    let drop_where = |filter: &str, key: &dyn rusqlite::ToSql| -> Result<()> {
+        let ids: Vec<Vec<u8>> = {
+            let mut stmt = q
+                .conn()
+                .prepare(&format!(
+                    "SELECT packet_id FROM pending_initials WHERE card_hash IS NOT NULL {filter}"
+                ))
+                .map_err(map_err)?;
+            let rows = stmt
+                .query_map(params![key], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(map_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(map_err)?
+        };
+        for id in ids {
+            if let Ok(packet_id) = arr(id.clone()) {
+                q.mark_seen(PacketId(packet_id), now)?;
+            }
+            q.conn()
+                .execute(
+                    "DELETE FROM pending_initials WHERE packet_id = ?1",
+                    params![id],
+                )
+                .map_err(map_err)?;
+        }
+        Ok(())
+    };
+    drop_where("AND ik = ?1", &ik.as_slice())?;
+    let excess = count_awaiting_card(q)?.saturating_sub(MAX_AWAITING_CARD - 1);
+    if excess > 0 {
+        drop_where("ORDER BY received_at, rowid LIMIT ?1", &i64::from(excess))?;
+    }
+    Ok(())
+}
+
+/// A `Wire::Normal` in my introduction mailbox (spec, "Tailles"): tried
+/// with the responder state of each held invite, waiting for its card
+/// (`card_hash` set) or attached to a request. `None` when none opens it
+/// (the caller tries my recent sessions). A held state that cannot be read
+/// back is logged (`R_HANDSHAKE`, grouped) and skipped.
+///
+/// Opened, its envelope passes `check_envelope`. The invite's last packet
+/// (`Padding`) is marked seen and dropped (`Ignored`). Otherwise it must be
+/// the `ContactRequestCard` of an invite still waiting (otherwise
+/// `R_UNEXPECTED`) whose card has the announced hash (otherwise
+/// `R_CARD_MISMATCH`, the invite kept waiting).
+/// The invite is then handled as one carrying that card (`on_invitation`):
+/// its checks, spec B7 included (`old_card_from_unlisted`,
+/// `drop_unlisted_on_supersede`), run now, before the request is shown or
+/// updated. Unless it was refused there, the card packet is marked seen:
+/// never acked, it would otherwise be taken in again on every poll.
+pub(super) fn on_intro_normal(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    device: &DeviceKeys,
+    packet: &Packet,
+    msg: &RatchetMessage,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Option<RxOut>> {
+    for held in held_invites(q)? {
+        let Ok(mut state) = HeldResponder::decode(&held.state) else {
+            log_limited(
+                q,
+                limiter,
+                now,
+                Some(held.packet_id),
+                &TransparencyEvent::DecryptFailed {
+                    packet_id: held.packet_id,
+                    reason: R_HANDSHAKE.to_owned(),
+                },
+            )?;
+            continue;
+        };
+        let Some(pt) = state.open_next(device, held.sealer, msg, now) else {
+            continue;
+        };
+        let Ok(env) = envelope::decode(&pt) else {
+            return quarantine(q, limiter, packet, now, R_BAD_CONTENT).map(Some);
+        };
+        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now)? {
+            return quarantine(q, limiter, packet, now, reason).map(Some);
+        }
+        let content = match &env.body {
+            Body::Ext { kind, data, .. } => match ExtContent::decode(*kind, data) {
+                Ok(content) => content,
+                Err(_) => return quarantine(q, limiter, packet, now, R_BAD_CONTENT).map(Some),
+            },
+            _ => None,
+        };
+        // A card that this held invite's session also opens (a resend in
+        // the same session) belongs to the invite still waiting for it.
+        if held.card_hash.is_none()
+            && matches!(content, Some(ExtContent::ContactRequestCard { .. }))
+        {
+            continue;
+        }
+        return match content {
+            Some(ExtContent::Padding) => {
+                q.mark_seen(packet.id, now)?;
+                Ok(Some(ReceiveOutcome::Ignored))
+            }
+            Some(ExtContent::ContactRequestCard { card }) => {
+                let card_packet = CardPacket {
+                    packet,
+                    sent_at: env.sent_at,
+                    card: &card,
+                };
+                on_card(q, limiter, device, card_packet, &held, &state, now, rng).map(Some)
+            }
+            _ => quarantine(q, limiter, packet, now, R_UNEXPECTED).map(Some),
+        };
+    }
+    Ok(None)
+}
+
+/// The held invites, waiting for their card or attached to a request,
+/// oldest first.
+fn held_invites(q: &impl Queries) -> Result<Vec<PendingInitial>> {
+    let mut stmt = q
+        .conn()
+        .prepare(&format!(
+            "SELECT {PENDING_COLUMNS} FROM pending_initials
+             WHERE card_hash IS NOT NULL OR invite = 1 ORDER BY received_at, rowid"
+        ))
+        .map_err(map_err)?;
+    let rows = stmt.query_map([], pending_row).map_err(map_err)?;
+    rows.map(|r| into_pending(r.map_err(map_err)?)).collect()
+}
+
+/// The card packet of an invite, opened: the packet, its envelope's date
+/// and its card.
+struct CardPacket<'a> {
+    packet: &'a Packet,
+    sent_at: u64,
+    card: &'a ContactCard,
+}
+
+/// `on_intro_normal` once the session of `held`, an invite waiting for its
+/// card, opened its card packet.
+#[allow(clippy::too_many_arguments)]
+fn on_card(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    device: &DeviceKeys,
+    opened: CardPacket<'_>,
+    held: &PendingInitial,
+    state: &HeldResponder,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<RxOut> {
+    let CardPacket {
+        packet,
+        sent_at,
+        card,
+    } = opened;
+    if Some(content::card_hash(card)) != held.card_hash {
+        return quarantine(q, limiter, packet, now, R_CARD_MISMATCH);
+    }
+    let (Ok(first_packet), Ok(init)) = (Packet::decode(&held.bytes), state.init()) else {
+        return quarantine(q, limiter, packet, now, R_HANDSHAKE);
+    };
+    let peer = init.initiator();
+    let first = First {
+        device,
+        packet: &first_packet,
+        init: &init,
+        session: held.session_id,
+        sealer: held.sealer,
+        state: Zeroizing::new(held.state.clone()),
+        now,
+    };
+    let sent = Sent {
+        at: sent_at,
+        id: held.message_id,
+    };
+    let out = on_invitation(q, limiter, &first, &peer, sent, card, rng)?;
+    let refused = matches!(
+        &out,
+        ReceiveOutcome::Quarantined { reason } if reason != R_PENDING_REQUEST
+    );
+    if !refused {
+        q.mark_seen(packet.id, now)?;
+        // Dropped (blocked, refused before, beyond the caps): the first
+        // packet leaves the queue for good, as an invite dropped on arrival
+        // would never be held.
+        if get_pending(q, held.packet_id)?.is_some_and(|p| p.card_hash.is_some()) {
+            drop_for_good(q, [held.clone()], now)?;
+        }
+    }
+    Ok(out)
+}
+
+/// The date and envelope identifier of an invite.
+#[derive(Clone, Copy)]
+struct Sent {
+    at: u64,
+    id: MessageId,
 }
 
 /// A packet seen again while it is held: nothing changes.
@@ -1209,7 +1535,7 @@ fn duplicate(
             packet_id: packet.id,
         },
     )?;
-    Ok((ReceiveOutcome::Duplicate, None))
+    Ok(ReceiveOutcome::Duplicate)
 }
 
 /// Steps 3 and 4 of `on_unknown_initial`: a first packet that is not an
@@ -1226,24 +1552,18 @@ fn hold_message(
     env: &Envelope,
 ) -> Result<RxOut> {
     let message_id = MessageId(env.message_id);
-    let Some((fp, _)) = request_of_device(q, &first.init.ik, Some(peer.sig))? else {
-        return queue(q, limiter, first, Some(message_id));
+    let Some((fp, _)) = request_of_device(q, &first.init.ik, peer.sig)? else {
+        return queue(q, limiter, first, message_id);
     };
     if q.block_state(fp)?.drops(env.sent_at) {
         q.mark_seen(first.packet.id, first.now)?;
-        return Ok((ReceiveOutcome::Ignored, None));
+        return Ok(ReceiveOutcome::Ignored);
     }
     if count_pending_for_fp(q, fp)? < MAX_PACKETS_PER_REQUEST {
-        insert_pending_initial(q, &first.held(Some(fp), Some(message_id), false))?;
+        insert_pending_initial(q, &first.held(Some(fp), message_id, false))?;
         touch_request(q, fp, first.now)?;
     }
     quarantine(q, limiter, first.packet, first.now, R_PENDING_REQUEST)
-}
-
-/// Step 4 for an Initial without a signing key whose device no request's
-/// card lists: queued unread (`message_id` NULL), within the cap.
-fn queue_unread(q: &impl Queries, limiter: &mut LogLimiter, first: &First<'_>) -> Result<RxOut> {
-    queue(q, limiter, first, None)
 }
 
 /// Step 4: the queue of unknown senders, within its cap.
@@ -1251,7 +1571,7 @@ fn queue(
     q: &impl Queries,
     limiter: &mut LogLimiter,
     first: &First<'_>,
-    message_id: Option<MessageId>,
+    message_id: MessageId,
 ) -> Result<RxOut> {
     if count_unknown(q)? < MAX_UNKNOWN_INITIALS {
         insert_pending_initial(q, &first.held(None, message_id, false))?;
@@ -1275,12 +1595,69 @@ pub(super) fn lists(card: &ContactCard, peer: &DevicePublic) -> bool {
     card.devices.certs.iter().any(|c| c.device == *peer)
 }
 
+/// When `card` supersedes the card of the stored request `row` (spec B7):
+/// what devices it no longer lists sealed is dropped for good, held first
+/// packets and rescued messages alike, before anything is counted against
+/// the request's caps or its message ids. Otherwise a revoked device's rows
+/// would take the slots (and claim the ids) of the genuine content, and be
+/// erased only at the acceptance (`rescue::record_held`).
+fn drop_unlisted_on_supersede(
+    q: &impl Queries,
+    row: &RequestRow,
+    card: &ContactCard,
+    now: u64,
+) -> Result<()> {
+    if !card.devices.supersedes(&load_card(&row.card)?.devices) {
+        return Ok(());
+    }
+    let listed = |id: &DeviceId| card.devices.certs.iter().any(|c| c.device.id() == *id);
+    let stale = list_pending_by_fp(q, row.fp)?
+        .into_iter()
+        .filter(|p| !listed(&p.sealer));
+    drop_for_good(q, stale, now)?;
+    for held in q.held_for(row.fp)? {
+        if !listed(&held.sealer) {
+            q.conn()
+                .execute(
+                    "DELETE FROM rescue_held WHERE message_id = ?1",
+                    params![held.id.0.as_slice()],
+                )
+                .map_err(map_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Spec B7 (F28, F36): once a request of `card`'s owner is stored, a card
+/// neither newer than the stored one nor equal to it must come from a
+/// device the stored card lists, or a revoked device could replay an old
+/// card into the request. Whether `sealer` fails that.
+pub(super) fn old_card_from_unlisted(
+    q: &impl Queries,
+    card: &ContactCard,
+    sealer: &DevicePublic,
+) -> Result<bool> {
+    let Some(row) = get_request(q, card.fingerprint())? else {
+        return Ok(false);
+    };
+    let stored = load_card(&row.card)?;
+    if card.devices.supersedes(&stored.devices) || card.devices == stored.devices {
+        return Ok(false);
+    }
+    Ok(!lists(&stored, sealer))
+}
+
 /// Step 2 of `on_unknown_initial`: an invite, authenticated as sealed by
 /// `peer`. Its card must pass `check_card` (otherwise `R_CARD_REFUSED`) and
-/// list `peer` (otherwise `R_REQUEST_FORGED`). A blocked fingerprint, or an
+/// list `peer`, and with a request already stored, a card older than the
+/// stored one must come from a device the stored card lists
+/// (`old_card_from_unlisted`): otherwise `R_REQUEST_FORGED`, before any
+/// write. A blocked fingerprint, or an
 /// invite sealed before the last refusal, is dropped (`Ignored`), and a
-/// blocked sender's packets in the queue of unknown senders with it; so is a
-/// new sender while `MAX_PENDING_REQUESTS` requests are kept. The request
+/// blocked sender's packets in the queue of unknown senders with it. A new
+/// sender while `MAX_PENDING_REQUESTS` requests are kept takes the place of
+/// the oldest never opened (`oldest_unopened`, closed as `Evicted`), or is
+/// dropped when all were opened; both counted (`RequestOverflow`). The request
 /// keeps the newest card, counts the distinct invites (envelope message
 /// id) and notifies at most once per `NOTIFY_INTERVAL_SECS`. A card of a
 /// known contact goes to `on_contact_device` instead.
@@ -1290,21 +1667,21 @@ fn on_invitation(
     limiter: &mut LogLimiter,
     first: &First<'_>,
     peer: &DevicePublic,
-    env: &Envelope,
+    sent: Sent,
     card: &ContactCard,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
     let (packet, now) = (first.packet, first.now);
     let fp = card.fingerprint();
     if let Some(current) = q.get_contact(fp)? {
-        return on_contact_device(q, limiter, first, peer, env, &current, card, rng);
+        return on_contact_device(q, limiter, first, peer, sent, &current, card, rng);
     }
     match contacts::check_card(q, card) {
         Ok(_) => {}
         Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
         Err(_) => return quarantine(q, limiter, packet, now, contacts::R_CARD_REFUSED),
     }
-    if !lists(card, peer) {
+    if !lists(card, peer) || old_card_from_unlisted(q, card, peer)? {
         return quarantine(q, limiter, packet, now, R_REQUEST_FORGED);
     }
     let block = q.block_state(fp)?;
@@ -1313,27 +1690,38 @@ fn on_invitation(
     if block.blocked {
         drop_queued_of_card(q, card, now)?;
     }
-    if block.drops(env.sent_at) || get_refusal(q, fp)?.is_some_and(|at| env.sent_at <= at) {
-        return Ok((ReceiveOutcome::Ignored, None));
+    if block.drops(sent.at) || get_refusal(q, fp)?.is_some_and(|at| sent.at <= at) {
+        return Ok(ReceiveOutcome::Ignored);
     }
     let existing = get_request(q, fp)?;
     if existing.is_none() && count_requests(q)? >= MAX_PENDING_REQUESTS {
-        log_limited(
-            q,
-            limiter,
-            now,
-            Some(packet.id),
-            &TransparencyEvent::DecryptFailed {
-                packet_id: packet.id,
-                reason: R_REQUESTS_FULL.to_owned(),
-            },
-        )?;
-        return Ok((ReceiveOutcome::Ignored, None));
+        // Spec B8: room made by the oldest request never opened, otherwise
+        // the invitation is ignored; either way counted for the user.
+        if let Some(oldest) = oldest_unopened(q)? {
+            close_request(q, oldest, RequestResolution::Evicted, now)?;
+            count_overflow(q, META_REQUESTS_EVICTED)?;
+        } else {
+            count_overflow(q, META_REQUESTS_IGNORED)?;
+            log_limited(
+                q,
+                limiter,
+                now,
+                Some(packet.id),
+                &TransparencyEvent::DecryptFailed {
+                    packet_id: packet.id,
+                    reason: R_REQUESTS_FULL.to_owned(),
+                },
+            )?;
+            return Ok(ReceiveOutcome::Ignored);
+        }
     }
-    let message_id = MessageId(env.message_id);
+    if let Some(row) = &existing {
+        drop_unlisted_on_supersede(q, row, card, now)?;
+    }
+    let message_id = sent.id;
     let new_invite = !list_pending_by_fp(q, fp)?
         .iter()
-        .any(|p| p.invite && p.message_id == Some(message_id));
+        .any(|p| p.invite && p.message_id == message_id);
     let resent = existing.is_some();
     let mut row = match existing {
         Some(mut row) => {
@@ -1375,14 +1763,11 @@ fn on_invitation(
             &TransparencyEvent::ContactRequestReceived { contact: fp },
         )?;
     }
-    Ok((
-        ReceiveOutcome::ContactRequest {
-            contact: fp,
-            resent,
-            notify,
-        },
-        None,
-    ))
+    Ok(ReceiveOutcome::ContactRequest {
+        contact: fp,
+        resent,
+        notify,
+    })
 }
 
 /// An invite from a device of a known contact that its card, as I know it,
@@ -1399,7 +1784,7 @@ fn on_contact_device(
     limiter: &mut LogLimiter,
     first: &First<'_>,
     peer: &DevicePublic,
-    env: &Envelope,
+    sent: Sent,
     current: &ContactRow,
     card: &ContactCard,
     rng: &mut impl CryptoRng,
@@ -1417,34 +1802,33 @@ fn on_contact_device(
     }
     let (added, removed) =
         contacts::apply_card_update(q, device, current, card, verified, now, rng)?;
-    log(
+    log_per_contact(
         q,
-        now,
-        Some(packet.id),
+        fp,
         &TransparencyEvent::ContactCardUpdated {
             contact: fp,
             alias: current.alias.clone(),
             added: u32::try_from(added.len()).unwrap_or(u32::MAX),
             removed,
         },
+        now,
     )?;
     sync::send_own_card(q, device, fp, &added, now, rng)?;
-    if q.block_state(fp)?.drops(env.sent_at) {
-        return Ok((ReceiveOutcome::Ignored, None));
+    if q.block_state(fp)?.drops(sent.at) {
+        return Ok(ReceiveOutcome::Ignored);
     }
-    hold_invitation(q, first, fp, peer, MessageId(env.message_id))?;
+    hold_invitation(q, first, fp, peer, sent.id)?;
     quarantine(q, limiter, packet, now, R_PENDING_REQUEST)
 }
 
 /// Holds an invite packet for `fp`. An invite from another session of the
 /// same device replaces that device's packets; the newest invite replaces
 /// the one held (one per request). The queued packets of the same device
-/// then join it, within the cap, each once it authenticates as `peer`
-/// (the device the invite's card lists); the others are dropped.
+/// then join it, within the cap, each if it was sealed by `peer` (the
+/// device the invite's card lists); the others are dropped.
 ///
-/// A replaced packet whose content was read is marked seen: never acked,
-/// it may be delivered again, and must not come back (nor count as a new
-/// invite). One held unread is only dropped.
+/// A replaced packet is marked seen: never acked, it may be delivered
+/// again, and must not come back (nor count as a new invite).
 fn hold_invitation(
     q: &impl Queries,
     first: &First<'_>,
@@ -1455,22 +1839,26 @@ fn hold_invitation(
     let other_session = list_pending_by_ik(q, &first.init.ik)?
         .into_iter()
         .filter(|p| p.session_id != first.session && p.fp.is_none_or(|f| f == fp));
-    let older_invite = list_pending_by_fp(q, fp)?.into_iter().filter(|p| p.invite);
+    let older_invite = list_pending_by_fp(q, fp)?
+        .into_iter()
+        .filter(|p| p.invite && p.packet_id != first.packet.id);
     drop_for_good(q, other_session.chain(older_invite), first.now)?;
-    insert_pending_initial(q, &first.held(Some(fp), Some(message_id), true))?;
-    attach_unknown_to_fp(q, &first.init.ik, fp, |held| {
-        first.authenticate(q, held, peer)
-    })?;
+    // Its own row, held until its card came (`on_intro_normal`), is
+    // replaced: attached to the request, the card arrived.
+    delete_pending(q, first.packet.id)?;
+    insert_pending_initial(q, &first.held(Some(fp), message_id, true))?;
+    attach_unknown_to_fp(q, &first.init.ik, fp, peer.id())?;
     Ok(())
 }
 
 /// Step 5 of `rescue::on_rescue`: the rescue copy of `card`'s owner, who is
-/// not a contact, already checked (card valid and listing its sealer, not
-/// blocked, removed nor refused). Its request is created or updated as an
-/// invite's (`on_invitation`: newest card kept, seen now, notified at most
-/// once per `NOTIFY_INTERVAL_SECS`; a new request counts one invite) and
-/// marked `via_rescue`; the messages not held yet are held unread
-/// (`hold_rescued`, the body as postcard of its `RescuedBody`).
+/// not a contact, sealed by `sealer`, already checked (card valid and
+/// listing `sealer`, not blocked, removed nor refused). Its request is
+/// created or updated as an invite's (`on_invitation`: newest card kept,
+/// seen now, notified at most once per `NOTIFY_INTERVAL_SECS`; a new request
+/// counts one invite) and marked `via_rescue`; the messages not held yet are
+/// held unread (`hold_rescued`, the body as postcard of its `RescuedBody`,
+/// with `sealer`).
 ///
 /// Caps (nothing written, `None`): a new sender while
 /// `MAX_PENDING_REQUESTS` requests are kept, or new messages while
@@ -1480,6 +1868,7 @@ fn hold_invitation(
 pub(super) fn hold_rescue(
     q: &impl Queries,
     card: &ContactCard,
+    sealer: DeviceId,
     messages: &[RescuedMessage],
     now: u64,
 ) -> Result<Option<u32>> {
@@ -1487,6 +1876,9 @@ pub(super) fn hold_rescue(
     let existing = get_request(q, fp)?;
     if existing.is_none() && count_requests(q)? >= MAX_PENDING_REQUESTS {
         return Ok(None);
+    }
+    if let Some(row) = &existing {
+        drop_unlisted_on_supersede(q, row, card, now)?;
     }
     let held: Vec<MessageId> = q.held_for(fp)?.into_iter().map(|h| h.id).collect();
     let mut new: Vec<&RescuedMessage> = Vec::new();
@@ -1541,7 +1933,13 @@ pub(super) fn hold_rescue(
     for m in &kept {
         let body =
             postcard::to_allocvec(&m.body).map_err(|_| CoreError::Store("serialization".into()))?;
-        q.hold_rescued(fp, m.id, m.sent_at, &body, now)?;
+        let held = HeldRow {
+            id: m.id,
+            sent_at: m.sent_at,
+            body,
+            sealer,
+        };
+        q.hold_rescued(fp, &held, now)?;
     }
     Ok(Some(u32::try_from(kept.len()).unwrap_or(u32::MAX)))
 }
@@ -1549,7 +1947,8 @@ pub(super) fn hold_rescue(
 /// Replays one held first packet (spec §7.3, step 3), in one transaction
 /// that also drops its row: an interrupted replay resumes with the next
 /// packet, never twice the same. The packet goes through the normal receive
-/// path past the mailbox match, its checks dated at its reception, its
+/// path past the mailbox match, a new session starting from its held
+/// responder state (spec §5.5), its checks dated at its reception, its
 /// writes and ack at `now` (`RxClock`).
 pub(super) fn replay_held(
     core: &mut Core,
@@ -1561,7 +1960,6 @@ pub(super) fn replay_held(
     let Core {
         store,
         device,
-        prekeys,
         root,
         log_limiter,
         ..
@@ -1570,16 +1968,19 @@ pub(super) fn replay_held(
         check: held.received_at,
         write: now,
     };
-    let (outcome, new_prekeys) = store.transaction(|tx| -> Result<RxOut> {
+    let outcome = store.immediate_transaction(|tx| -> Result<RxOut> {
         delete_pending(tx, held.packet_id)?;
         let Ok(packet) = Packet::decode(&held.bytes) else {
             let reason = R_UNREADABLE.to_owned();
-            return Ok((ReceiveOutcome::Quarantined { reason }, None));
+            return Ok(ReceiveOutcome::Quarantined { reason });
+        };
+        let Ok(state) = HeldResponder::decode(&held.state) else {
+            let reason = R_HANDSHAKE.to_owned();
+            return Ok(ReceiveOutcome::Quarantined { reason });
         };
         let rx = Rx {
             limiter: log_limiter,
             device,
-            prekeys,
             root: root.as_ref(),
             my_fp: &my_fp,
             // A held packet is never a rescue copy (those are not held).
@@ -1591,15 +1992,12 @@ pub(super) fn replay_held(
             &packet,
             true,
             Vec::new(),
-            true,
+            Some(&state),
             REPLAY_TRANSPORT,
             clock,
             rng,
         )
     })?;
-    if let Some(p) = new_prekeys {
-        *prekeys = p;
-    }
     // Only the first packets of contacts are held: never my own devices'
     // syncs, so a replay never moves the root, and the root and rescue keys
     // kept in memory need no reload here (Minor 1).
@@ -1618,7 +2016,7 @@ fn replay_all(
     fp: Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
-) -> Result<Vec<(Option<MessageId>, ReceiveOutcome)>> {
+) -> Result<Vec<(MessageId, ReceiveOutcome)>> {
     let (held, dropped) = take_replayable(&core.store, fp)?;
     for packet in dropped {
         note_replay_failure(core, packet, now);
@@ -1753,34 +2151,95 @@ pub(super) fn send_request_accepted(
     Ok(sealed.into_iter().map(|(p, _)| p).collect())
 }
 
+/// The two contents of an invitation with `card` (spec, "Tailles"): the
+/// first packet announces the card by its hash (`ContactRequest`), the card
+/// follows in the same session (`ContactRequestCard`).
+fn invitation_bodies(card: &ContactCard) -> (Body, Body) {
+    let first = ExtContent::ContactRequest {
+        card_hash: content::card_hash(card),
+    }
+    .to_body();
+    let follow = ExtContent::ContactRequestCard {
+        card: Box::new(card.clone()),
+    }
+    .to_body();
+    (first, follow)
+}
+
+/// Whether an invitation with `card` can be sealed: its first packet as an
+/// Initial, its card as a `Normal`.
+pub(super) fn invitation_fits(card: &ContactCard) -> bool {
+    let (first, follow) = invitation_bodies(card);
+    envelope::fits_initial(&first) && envelope::fits_normal(&follow)
+}
+
+/// Seals my invitation with `card` for the devices of `target`, in the
+/// caller's transaction: always three packets per device, all of tier L,
+/// as a rescue copy: the first (`ContactRequest`, the card's hash), the
+/// card (`ContactRequestCard`), then `Padding`, in the same session and
+/// mailbox. Each packet has a delivery
+/// under `message_id` without a message row, so that its ack clears the
+/// send queue.
+fn seal_invitation(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    target: &Target,
+    card: &ContactCard,
+    message_id: MessageId,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Sealed>> {
+    let (first, follow) = invitation_bodies(card);
+    // Always three packets, as a rescue copy: the last one is nothing.
+    let follow = [
+        (follow, random_message_id(rng)),
+        (ExtContent::Padding.to_body(), random_message_id(rng)),
+    ];
+    let sealed = seal_split(
+        q,
+        device,
+        target,
+        &first,
+        message_id,
+        &follow,
+        SealTime::at(now),
+        rng,
+    )?;
+    for s in &sealed {
+        for p in core::iter::once(&s.packet).chain(&s.follow) {
+            let size = delivery::packet_size(p);
+            q.add_delivery(message_id, p.id, s.peer, false, now, size)?;
+        }
+    }
+    Ok(sealed)
+}
+
+/// The packets of `sealed`, each device's first then its followers.
+fn flatten(sealed: Vec<Sealed>) -> Vec<Packet> {
+    sealed
+        .into_iter()
+        .flat_map(|s| s.opener.into_iter().chain([s.packet]).chain(s.follow))
+        .collect()
+}
+
 /// The invite that opens an acceptance of a request that came through a
-/// rescue copy (spec §7.7, step 3): `body` (my card) sealed for each device
-/// of the contact `fp` in a new session (`Target::ContactAnew`), in the
-/// caller's transaction. Each packet has a delivery without a message row,
-/// so that its ack clears the send queue. Returns the packets.
+/// rescue copy (spec §7.7, step 3): `card` (my card) sealed for each device
+/// of the contact `fp` in a new session (`Target::ContactAnew`), as an
+/// invitation (`seal_invitation`), in the caller's transaction. Returns the
+/// packets.
 pub(super) fn send_acceptance_invite(
     q: &impl Queries,
     device: &DeviceKeys,
     fp: Fingerprint,
-    body: &Body,
+    card: &ContactCard,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<Packet>> {
     let message_id = random_message_id(rng);
-    let sealed = seal_for(
-        q,
-        device,
-        &Target::ContactAnew(fp),
-        body,
-        message_id,
-        SealTime::at(now),
-        rng,
-    )?;
-    for (packet, peer) in &sealed {
-        let size = delivery::packet_size(packet);
-        q.add_delivery(message_id, packet.id, *peer, false, now, size)?;
-    }
-    Ok(sealed.into_iter().map(|(p, _)| p).collect())
+    let target = Target::ContactAnew(fp);
+    Ok(flatten(seal_invitation(
+        q, device, &target, card, message_id, now, rng,
+    )?))
 }
 
 impl Core {
@@ -1805,7 +2264,8 @@ impl Core {
     /// `TooSoon` while the last invite (sent by any of my devices, even
     /// before the contact was removed and added again) is less than
     /// `INVITE_INTERVAL_SECS` old, `TooLarge` if my card does not fit in a
-    /// packet. No device reachable: `Ok(vec![])`, nothing written. An
+    /// packet. No device reachable: `Ok(vec![])`, nothing written, or
+    /// `StaleCard` if the contact's card is too old to open a session. An
     /// acceptance that belongs to a former contact (removed and added
     /// again, no device answered since: `acceptance_outlived`) is
     /// forgotten too.
@@ -1830,11 +2290,7 @@ impl Core {
             }
         }
         let card = self.current_card()?;
-        let body = ExtContent::ContactRequest {
-            card: Box::new(card),
-        }
-        .to_body();
-        if !envelope::fits_in_packet(&body) {
+        if !invitation_fits(&card) {
             return Err(CoreError::TooLarge);
         }
         let waiting = waiting_devices(&self.store, fp)?;
@@ -1849,23 +2305,16 @@ impl Core {
             } else {
                 Target::ContactDevices(fp, waiting.devices)
             };
-            let sealed = seal_for(
-                tx,
-                device,
-                &target,
-                &body,
-                message_id,
-                SealTime::at(now),
-                rng,
-            )?;
-            // No device reachable: no invite went out, the cap is not spent.
+            let sealed = seal_invitation(tx, device, &target, &card, message_id, now, rng)?;
+            // No device reachable: no invite went out, the cap is not spent;
+            // a card too old says so (`StaleCard`).
             if sealed.is_empty() {
+                refuse_if_stale(tx, fp, now)?;
                 return Ok(Vec::new());
             }
-            for (packet, peer) in &sealed {
-                let size = delivery::packet_size(packet);
-                tx.add_delivery(message_id, packet.id, *peer, false, now, size)?;
-                insert_invite_packet(tx, packet.id, fp)?;
+            // The first packet's ack is the invite's.
+            for s in &sealed {
+                insert_invite_packet(tx, s.packet.id, fp)?;
             }
             put_invite_at(tx, fp, now)?;
             if tx.get_meta::<bool>(&invite_outcome_key(fp))?.is_some() {
@@ -1892,7 +2341,7 @@ impl Core {
                 SealTime::at(now),
                 rng,
             )?;
-            let mut out: Vec<Packet> = sealed.into_iter().map(|(p, _)| p).collect();
+            let mut out = flatten(sealed);
             out.extend(mine);
             Ok(out)
         })
@@ -1983,7 +2432,10 @@ impl Core {
     /// if my card does not fit in a packet.
     ///
     /// No request: `UnknownContact`. An `alias` already used by another
-    /// contact: `Malformed`, and nothing is written.
+    /// contact: `Malformed`, and nothing is written. Nothing could be sent
+    /// to the new contact because its card is too old: `StaleCard`, the
+    /// contact added (and its held packets replayed) but no acceptance
+    /// sent; a new card from it, or `invite`, sends one.
     pub fn accept_request(
         &mut self,
         fp: &Fingerprint,
@@ -2007,7 +2459,7 @@ impl Core {
             }
             let time = sync::touch(tx, fp, now, false, device.public().id())?;
             sync::send_state(tx, device, fp, time, rng)?;
-            let rescued = rescue::record_held(tx, fp, now)?;
+            let rescued = rescue::record_held(tx, fp, &card, now)?;
             resolve_request(tx, fp, RequestResolution::Accepted, now)?;
             attach_queued_to_contact(tx, fp)?;
             Ok(rescued)
@@ -2024,7 +2476,7 @@ impl Core {
                             ReceiveOutcome::Message { .. } | ReceiveOutcome::NeedsUpdate { .. }
                         )
                     })
-                    .filter_map(|(id, _)| *id),
+                    .map(|(id, _)| *id),
             )
             .take(MAX_REPLAYED)
             .collect();
@@ -2036,10 +2488,15 @@ impl Core {
         let Core { store, device, .. } = self;
         let packets = store.transaction(|tx| {
             let mut packets = match &invite {
-                Some(body) => send_acceptance_invite(tx, device, fp, body, now, rng)?,
+                Some(card) => send_acceptance_invite(tx, device, fp, card, now, rng)?,
                 None => Vec::new(),
             };
             packets.extend(send_request_accepted(tx, device, fp, shown, now, rng)?);
+            // Nothing sealed for the new contact: told if its card is too
+            // old (spec §2), the acceptance's sends rolled back.
+            if packets.is_empty() {
+                refuse_if_stale(tx, fp, now)?;
+            }
             // My rescue certificate follows (spec §7.2), in the send queue
             // only. A held packet replayed above may already have sent it:
             // a second one is harmless (the contact keeps the latest).
@@ -2055,13 +2512,11 @@ impl Core {
 
     /// The invitation that goes with the acceptance of a request that came
     /// through a rescue copy: my current card, for a contact that knew a
-    /// former device of mine. `None` if my card does not fit in a packet.
-    pub(super) fn acceptance_invite(&self) -> Result<Option<Body>> {
-        let body = ExtContent::ContactRequest {
-            card: Box::new(self.current_card()?),
-        }
-        .to_body();
-        Ok(envelope::fits_in_packet(&body).then_some(body))
+    /// former device of mine. `None` if my card does not fit
+    /// (`invitation_fits`).
+    pub(super) fn acceptance_invite(&self) -> Result<Option<ContactCard>> {
+        let card = self.current_card()?;
+        Ok(invitation_fits(&card).then_some(card))
     }
 
     /// Security code to compare with the requester `fp` before accepting,
@@ -2166,13 +2621,68 @@ impl Core {
         Ok(())
     }
 
-    /// My current card: the stored one (`own_card`, kept by the link and
-    /// device list changes), otherwise, on an account never linked, the
-    /// card signed now under my display name, as `contact_card` gives it.
+    /// What a full list of requests did since the counts were last taken
+    /// (`take_request_overflow`), without taking them.
+    pub fn request_overflow(&self) -> Result<RequestOverflow> {
+        Ok(RequestOverflow {
+            evicted: self.store.get_meta(META_REQUESTS_EVICTED)?.unwrap_or(0),
+            ignored: self.store.get_meta(META_REQUESTS_IGNORED)?.unwrap_or(0),
+        })
+    }
+
+    /// The Invitations screen opened: the counts of `request_overflow`,
+    /// read and set back to zero in one transaction, so that none that
+    /// lands in between is lost.
+    pub fn take_request_overflow(&mut self) -> Result<RequestOverflow> {
+        self.ensure_active()?;
+        self.store.immediate_transaction(|tx| {
+            let taken = RequestOverflow {
+                evicted: tx.get_meta(META_REQUESTS_EVICTED)?.unwrap_or(0),
+                ignored: tx.get_meta(META_REQUESTS_IGNORED)?.unwrap_or(0),
+            };
+            tx.delete_meta(META_REQUESTS_EVICTED)?;
+            tx.delete_meta(META_REQUESTS_IGNORED)?;
+            Ok(taken)
+        })
+    }
+
+    /// The user opened the page of the request of `fp` (from Chats,
+    /// Invitations or a notification): it is no longer "never opened", and a
+    /// full list never gives it up for a new sender (spec B8). Local to
+    /// this device; no packet clears it. No request: `UnknownContact`.
+    pub fn mark_request_opened(&mut self, fp: &Fingerprint) -> Result<()> {
+        self.ensure_active()?;
+        let n = self
+            .store
+            .conn()
+            .execute(
+                "UPDATE contact_requests SET opened = 1 WHERE fp = ?1",
+                params![fp.0.as_slice()],
+            )
+            .map_err(map_err)?;
+        if n == 0 {
+            return Err(CoreError::UnknownContact);
+        }
+        Ok(())
+    }
+
+    /// My current card: signed now under my display name, as
+    /// `contact_card` gives it, when this device holds the root unlocked,
+    /// and then stored as my own card (`META_OWN_CARD`), so that it carries
+    /// the current generation of each of my devices' bundles. Without the
+    /// root (`RootLocked`, `NotAdmin`): the stored one (kept by the link,
+    /// device list changes and the last signature here), that error if
+    /// none is stored. Any other signing error is returned.
     pub(super) fn current_card(&self) -> Result<ContactCard> {
-        match sync::own_card(&self.store)? {
-            Some(card) => Ok(card),
-            None => self.sign_card(&self.display_name()?),
+        match self.sign_card(&self.display_name()?) {
+            Ok(card) => {
+                self.store.put_meta(super::link::META_OWN_CARD, &card)?;
+                Ok(card)
+            }
+            Err(e @ (CoreError::RootLocked | CoreError::NotAdmin)) => {
+                sync::own_card(&self.store)?.ok_or(e)
+            }
+            Err(e) => Err(e),
         }
     }
 }
@@ -2206,16 +2716,20 @@ mod tests {
         }
     }
 
+    /// A held packet sealed by the device `[ik; 16]`.
     fn pending(id: u8, ik: u8, owner: Option<u8>, invite: bool) -> PendingInitial {
         PendingInitial {
             packet_id: PacketId([id; 16]),
             ik: [ik; 32],
             fp: owner.map(fp),
             session_id: [ik; 16],
-            message_id: (!invite).then_some(MessageId([id; 16])),
+            message_id: MessageId([id; 16]),
             bytes: vec![id; 5],
             received_at: u64::from(id),
             invite,
+            sealer: DeviceId([ik; 16]),
+            state: vec![id; 3],
+            card_hash: None,
         }
     }
 
@@ -2283,7 +2797,8 @@ mod tests {
         assert_eq!(by_ik.len(), 2);
         assert_eq!(by_ik[0], a);
         assert_eq!(by_ik[1].fp, None);
-        assert!(by_ik[1].invite && by_ik[1].message_id.is_none());
+        assert!(by_ik[1].invite);
+        assert_eq!(by_ik[1], pending(2, 9, None, true));
         assert!(delete_pending(&s, PacketId([1; 16])).unwrap());
         assert!(!delete_pending(&s, PacketId([1; 16])).unwrap());
         assert_eq!(count_pending_for_fp(&s, fp(1)).unwrap(), 0);
@@ -2296,37 +2811,39 @@ mod tests {
         insert_pending_initial(&s, &pending(2, 9, None, true)).unwrap();
         insert_pending_initial(&s, &pending(3, 8, None, false)).unwrap();
         insert_pending_initial(&s, &pending(4, 9, Some(5), false)).unwrap();
-        assert_eq!(attach_unknown_to_fp(&s, &[9; 32], fp(7), read).unwrap(), 2);
+        let sealer = DeviceId([9; 16]);
+        assert_eq!(
+            attach_unknown_to_fp(&s, &[9; 32], fp(7), sealer).unwrap(),
+            2
+        );
         assert_eq!(count_pending_for_fp(&s, fp(7)).unwrap(), 2);
         // The packet already attached to another request is left alone.
         assert_eq!(count_pending_for_fp(&s, fp(5)).unwrap(), 1);
         assert_eq!(count_unknown(&s).unwrap(), 1);
-        assert_eq!(attach_unknown_to_fp(&s, &[9; 32], fp(7), read).unwrap(), 0);
-    }
-
-    /// Every packet authenticates, with a message id from its packet id.
-    fn read(p: &PendingInitial) -> Result<Option<MessageId>> {
-        Ok(Some(MessageId(p.packet_id.0)))
+        assert_eq!(
+            attach_unknown_to_fp(&s, &[9; 32], fp(7), sealer).unwrap(),
+            0
+        );
     }
 
     #[test]
-    fn unauthenticated_packets_are_dropped_not_attached() {
+    fn packets_of_another_sealer_are_dropped_not_attached() {
         let (_d, s) = store();
         insert_pending_initial(&s, &pending(1, 9, Some(7), true)).unwrap();
         for id in 2..5 {
-            insert_pending_initial(&s, &pending(id, 9, None, false)).unwrap();
+            let mut p = pending(id, 9, None, false);
+            if id == 3 {
+                // Same X25519 key, another signing key: another device.
+                p.sealer = DeviceId([3; 16]);
+            }
+            insert_pending_initial(&s, &p).unwrap();
         }
-        // Packet 3 does not authenticate: dropped, and takes no slot.
-        let n = attach_unknown_to_fp(&s, &[9; 32], fp(7), |p| {
-            Ok((p.packet_id.0[0] != 3).then_some(MessageId([0xaa; 16])))
-        })
-        .unwrap();
+        // Packet 3 was sealed by another device: dropped, takes no slot.
+        let n = attach_unknown_to_fp(&s, &[9; 32], fp(7), DeviceId([9; 16])).unwrap();
         assert_eq!(n, 2);
         let held = list_pending_by_fp(&s, fp(7)).unwrap();
         let ids: Vec<u8> = held.iter().map(|p| p.packet_id.0[0]).collect();
         assert_eq!(ids, vec![1, 2, 4]);
-        // The message id of the authenticated content is recorded.
-        assert_eq!(held[1].message_id, Some(MessageId([0xaa; 16])));
         assert_eq!(count_unknown(&s).unwrap(), 0);
     }
 
@@ -2337,7 +2854,10 @@ mod tests {
         for id in 2..8 {
             insert_pending_initial(&s, &pending(id, 9, None, false)).unwrap();
         }
-        assert_eq!(attach_unknown_to_fp(&s, &[9; 32], fp(7), read).unwrap(), 3);
+        assert_eq!(
+            attach_unknown_to_fp(&s, &[9; 32], fp(7), DeviceId([9; 16])).unwrap(),
+            3
+        );
         let held: Vec<u8> = list_pending_by_fp(&s, fp(7))
             .unwrap()
             .iter()

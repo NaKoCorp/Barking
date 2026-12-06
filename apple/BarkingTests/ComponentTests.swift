@@ -345,6 +345,17 @@ final class ComponentTests: XCTestCase {
         XCTAssertNotEqual(DeliveryState.onNetwork.isDouble, DeliveryState.received.isDouble)
     }
 
+    /// `warn-strong`: warning-strong on Paper, on-dark on Ink; the banner title
+    /// and action read on `warnBg` in both themes.
+    func testWarnStrongMatchesTokensAndReadsOnWarnBg() {
+        XCTAssertEqual(hex(color("warnStrong", .light)), "#3F300A")
+        XCTAssertEqual(hex(color("warnStrong", .dark)), "#F2EFF7")
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let r = DesignSystemTests.ratio(color("warnStrong", style), color("warnBg", style))
+            XCTAssertGreaterThanOrEqual(r, 4.5, "warnStrong on warnBg, \(style == .dark ? "dark" : "light"): \(r)")
+        }
+    }
+
     func testPathColorsetsMatchTokens() {
         for (name, value) in [("pathSender", "#6640AF"), ("pathRecipient", "#1F7F55"), ("pathOwnDevices", "#4E3189")] {
             for style in [UIUserInterfaceStyle.light, .dark] {

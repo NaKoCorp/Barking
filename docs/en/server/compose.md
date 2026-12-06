@@ -64,11 +64,11 @@ The script ends with five lines to put in `apple/Local.xcconfig`:
 BARKING_RELAY_HOST = relay.example.org
 BARKING_RELAY_PORT = 4434
 BARKING_RELAY_ID = …
-BARKING_RELAY_SEAL_ID = 1
+BARKING_RELAY_SEAL_ID = 3
 BARKING_RELAY_SEAL_PUBLIC = …
 ```
 
-These values are built into the app: changing the host, the relay key or the seal key requires a new build. Prefer a stable DNS name (dynamic DNS for a home connection) to an IP address. See [Push relay](push.md#the-app-side).
+The seal key is a hybrid X25519 and ML-KEM-768 key, under identifier 3, and its public key is 2,432 hexadecimal characters long. These values are built into the app: changing the host, the relay key or the seal key requires a new build. Prefer a stable DNS name (dynamic DNS for a home connection) to an IP address. See [Push relay](push.md#the-app-side).
 
 It also writes `[info] probe_relays` for this relay into the node configuration it creates, so the node reports the state of the link to it; when it keeps an existing node configuration, it prints the line to add instead. A node that is already running keeps its key when you add `--relay` later.
 
@@ -121,6 +121,9 @@ If the node counts failed wake-ups while the relay is reachable from outside, th
    ```
 
    Add `--profile relay` if you run the relay. The volumes, and therefore the keys, are kept.
+
+> [!IMPORTANT]
+> Releases with post-quantum transport do not talk to earlier ones: update every node, the relay and the app together. A relay set up by an earlier release has an X25519 seal key (`seal1.key`) that it now refuses at startup: create a new key with `seal-keygen` under identifier 3, list it in `deploy/config/barking-push.toml` in place of the old one, ship an app build with its public key, then destroy the old file. See [Rotate the seal key](push.md#rotate-the-seal-key).
 
 ## Next
 

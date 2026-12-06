@@ -10,7 +10,7 @@ Barking is a prototype. Before you use it, know what it protects and what it doe
 
 ## What is protected
 
-- **The content of your messages.** Only the devices of the two correspondents can decrypt it. Sessions start with PQXDH (X25519 and ML-KEM-768), then run a Double Ratchet.
+- **The content of your messages.** Only the devices of the two correspondents can decrypt it. Sessions start with PQXDH (X25519 and ML-KEM-768), then run a Double Ratchet. Connections to relays use the hybrid TLS group `X25519MLKEM768`, and first messages and wake-up tokens are sealed with X25519 and ML-KEM-768 too. Signatures and the ratchet itself are not post-quantum.
 - **Your identity, towards relays.** A packet carries no sender identity, and a conversation's mailbox changes every day and can only be computed by the two correspondents: a relay learns neither your name nor your fingerprint from it.
 - **Your data at rest.** Each device stores its data in an encrypted SQLCipher database. The command-line client derives its key from your passphrase (Argon2id); the iPhone app keeps its key in the keychain, wrapped by the Secure Enclave when the phone has one.
 

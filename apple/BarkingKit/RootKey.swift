@@ -5,7 +5,8 @@ import Security
 /// This device's protection key of the root seed (security review M4): 32
 /// random bytes the core seals the seed to (`Device.protectRoot`). Kept
 /// behind the owner's presence, so neither a stolen database nor the
-/// notification extension can open the root.
+/// notification extension can open the root. One slot: the key of the
+/// hybrid seal (spec PQ §4).
 public protocol RootKeyStoring: Sendable {
     /// The phone has a passcode: without one, the key cannot be stored.
     var canProtect: Bool { get }
@@ -29,13 +30,14 @@ public enum RootKey {
     public struct Failure: Error, Equatable { public let status: OSStatus }
 }
 
-/// The generic password `root-protection`: "when passcode set, this device
-/// only", user presence required. In the app's own keychain group: the
-/// extension, which shares only `BarkingKeychainGroup`, never sees it. iOS
-/// deletes it if the passcode is removed (`resealRoot` then).
+/// The generic password `root-protection-v2`: "when passcode set, this
+/// device only", user presence
+/// required. In the app's own keychain group: the extension, which shares
+/// only `BarkingKeychainGroup`, never sees it. iOS deletes it if the
+/// passcode is removed (`resealRoot` then).
 public struct RootKeyStore: RootKeyStoring {
     static let service = "com.nakocorp.barking.root"
-    static let account = "root-protection"
+    static let account = "root-protection-v2"
 
     let accessGroup: String?
 

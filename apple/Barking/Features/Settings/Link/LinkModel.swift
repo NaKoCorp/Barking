@@ -12,17 +12,30 @@ final class LinkModel {
         case confirm(name: String)
         case share(URL)
         case refused(String)
+        /// Face ID refused before the code: the sheet closes, nothing shown.
+        case cancelled
     }
 
     private let core: CoreService
     private let inspect: (Data) throws -> String
+    private let owner: (String) async -> Bool
     private(set) var state: State = .idle
     private var request: Data?
     private var accepting = false
+    /// The owner was checked before the code on screen (F2).
+    private var ownerConfirmed = false
+    /// Checked by the button that opened the flow: the first code asks
+    /// nothing more, a new one asks again.
+    private var confirmedOnEntry: Bool
 
-    init(core: CoreService, inspect: @escaping (Data) throws -> String = { try inspectLinkRequest(request: $0) }) {
+    init(core: CoreService,
+         inspect: @escaping (Data) throws -> String = { try inspectLinkRequest(request: $0) },
+         owner: @escaping (String) async -> Bool = Owner.check,
+         confirmed: Bool = false) {
         self.core = core
+        self.confirmedOnEntry = confirmed
         self.inspect = inspect
+        self.owner = owner
     }
 
     static func text(for reason: LinkReason) -> String {
@@ -41,7 +54,19 @@ final class LinkModel {
         else { state = .refused("Something went wrong. Your data is safe.") }
     }
 
+    /// Every code shown is preceded by the owner's check (F2), the first
+    /// one by the button's: a refusal closes the flow without a word.
     func start() async {
+        ownerConfirmed = false
+        let entry = confirmedOnEntry
+        confirmedOnEntry = false
+        if !entry {
+            guard await SensitiveAction.confirm(.link, owner: owner) else {
+                state = .cancelled
+                return
+            }
+        }
+        ownerConfirmed = true
         do { state = .offer(try await core.linkOffer()) } catch { fail(error) }
     }
 
@@ -58,6 +83,11 @@ final class LinkModel {
         guard !accepting, let request, case .confirm(let name) = state else { return }
         accepting = true
         defer { accepting = false }
+        // A flow that got here without a checked start asks now.
+        if !ownerConfirmed {
+            guard await SensitiveAction.confirm(.link, owner: owner) else { return }
+            ownerConfirmed = true
+        }
         do {
             let package = try await core.linkDevice(request: request, history: history)
             let url = FileManager.default.temporaryDirectory.appending(path: Self.fileName(for: name))

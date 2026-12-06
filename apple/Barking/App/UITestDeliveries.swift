@@ -752,6 +752,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }
+    func maintainPrekeys() throws { try device.maintainPrekeys() }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
         seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
@@ -854,6 +855,13 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         if !faked { try device.markRequestsSeen() }
     }
+    func takeRequestOverflow() throws -> RequestOverflow {
+        if lock.withLock({ fakeRequests }) != nil { return RequestOverflow(evicted: 0, ignored: 0) }
+        return try device.takeRequestOverflow()
+    }
+    func markRequestOpened(fingerprint: String) throws {
+        if lock.withLock({ fakeRequests }) == nil { try device.markRequestOpened(fingerprint: fingerprint) }
+    }
     func invite(contact: String) throws {
         if let inviteFailure { throw inviteFailure }
         try device.invite(contact: contact)
@@ -868,7 +876,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return try contacts().map { DeviceChange(contact: $0.fingerprint, at: at) }
     }
     func protectRoot(key: Data) throws -> RootState { try device.protectRoot(key: key) }
-    func unlockRoot(key: Data) throws -> RootState { try device.unlockRoot(key: key) }
+    func unlockRoot(key: Data) throws { try device.unlockRoot(key: key) }
     func lockRoot() { device.lockRoot() }
     func rootState() throws -> RootState { try device.rootState() }
     func rootProtected() throws -> Bool { try device.rootProtected() }

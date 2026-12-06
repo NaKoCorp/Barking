@@ -101,7 +101,7 @@ fn protected_root_needs_the_protection_key() {
     // A wrong key does not open it.
     assert!(other.unlock_root(vec![8; 32]).is_err());
     assert_eq!(other.root_state().unwrap(), RootState::Locked);
-    assert_eq!(other.unlock_root(vec![7; 32]).unwrap(), RootState::Unlocked);
+    other.unlock_root(vec![7; 32]).unwrap();
     assert_eq!(other.root_state().unwrap(), RootState::Unlocked);
     other.lock_root();
     assert_eq!(other.root_state().unwrap(), RootState::Locked);

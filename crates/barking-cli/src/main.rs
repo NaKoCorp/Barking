@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::contact::ContactCard;
+use barking_core::core::{MaintainOutcome, R_UNDECRYPTABLE};
 use barking_core::identity::{Fingerprint, safety_number};
 use barking_core::packet::Packet;
 use barking_core::store::{Direction, MessageStatus};
@@ -603,6 +604,7 @@ fn run(cli: Cli) -> CliResult<()> {
 /// then what was received and a summary.
 fn sync(home: &Path) -> CliResult<()> {
     let mut core = nodes::open(home)?;
+    before_sync(&mut core, now());
     let opts = barking_net::SyncOptions {
         allow_private: nodes::allow_private(),
         ..barking_net::SyncOptions::default()
@@ -619,6 +621,7 @@ fn sync(home: &Path) -> CliResult<()> {
     if let Some(e) = &report.error {
         return fail(format!("Sync failed: {e}"));
     }
+    after_sync(&mut core, now());
     for outcome in std::mem::take(&mut report.received) {
         show_outcome(&core, "network", outcome, AckSink::Queued)?;
     }
@@ -662,6 +665,39 @@ fn sync(home: &Path) -> CliResult<()> {
         println!("network unreachable, nothing is lost");
     }
     Ok(())
+}
+
+/// Key maintenance at the start of `barking sync`, as the app does when it
+/// comes to the front (spec PQ §5.2): a rotation of this device's key
+/// packets when due (every 7 days), the destruction of the retired ones past
+/// their keep, and the queueing of the new bundle for my contacts and my
+/// other devices, each after a random delay. An error is shown and stops
+/// nothing: the sync still runs.
+fn before_sync(core: &mut Core, now: u64) -> MaintainOutcome {
+    match core.maintain_prekeys(now, &mut rand::rng()) {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("Key maintenance failed: {e}");
+            MaintainOutcome::default()
+        }
+    }
+}
+
+/// What `barking sync` queues once its deposits are done, as the app does
+/// (spec PQ §5.6): the key bundles set aside are observed again
+/// (`Core::recheck_bundles`) and the key bundle updates whose random delay
+/// is over are sealed (`Core::send_due_bundle_updates`); they leave with
+/// the next sync's deposits. An error is shown and stops nothing.
+fn after_sync(core: &mut Core, now: u64) {
+    let rng = &mut rand::rng();
+    if let Err(e) = core.recheck_bundles(now, rng) {
+        eprintln!("Key bundles not rechecked: {e}");
+    }
+    match core.send_due_bundle_updates(now, rng) {
+        Ok(0) => {}
+        Ok(dropped) => eprintln!("{dropped} key bundle update(s) dropped"),
+        Err(e) => eprintln!("Key bundle updates not queued: {e}"),
+    }
 }
 
 fn link(home: &Path, cmd: LinkCommand) -> CliResult<()> {
@@ -1163,6 +1199,10 @@ fn show_outcome(
 fn receive(home: &Path, files: &[PathBuf], out: Option<&Path>) -> CliResult<()> {
     let mut core = open_core(home)?;
     let mut failed = false;
+    // A packet that does not open may be the card of an invite whose first
+    // packet comes later among the files (their names do not keep the
+    // order): taken again once, after the others, as the next poll would.
+    let mut again = Vec::new();
     for file in files {
         let label = file.display();
         let bytes = match fs::read(file) {
@@ -1174,7 +1214,15 @@ fn receive(home: &Path, files: &[PathBuf], out: Option<&Path>) -> CliResult<()> 
             }
         };
         let outcome = core.receive(&bytes, "file", now(), &mut rand::rng())?;
+        if matches!(&outcome, ReceiveOutcome::Quarantined { reason } if reason == R_UNDECRYPTABLE) {
+            again.push((label.to_string(), bytes));
+            continue;
+        }
         show_outcome(&core, &label.to_string(), outcome, AckSink::from(out))?;
+    }
+    for (label, bytes) in again {
+        let outcome = core.receive(&bytes, "file", now(), &mut rand::rng())?;
+        show_outcome(&core, &label, outcome, AckSink::from(out))?;
     }
     if failed {
         return fail("Some files could not be read");
@@ -1345,6 +1393,40 @@ mod tests {
         );
         assert_eq!(render_message("bob", "x"), "[bob] x\n");
         assert_eq!(render_message("bob", "a\r\n"), "[bob] a\u{FFFD}\n  │ \n");
+    }
+
+    /// `barking sync` rotates the keys like the app does (spec PQ §5.2):
+    /// the key maintenance before the network sync rotates a generation
+    /// past 7 days, and the after-deposit step seals the update once its
+    /// random delay is over. (The binary cannot control its clock: the
+    /// steps are exercised here, at the helper level.)
+    #[test]
+    fn sync_steps_rotate_after_a_week() {
+        use barking_core::core::MAX_BUNDLE_UPDATE_DELAY_SECS;
+        use barking_core::handshake::ring::ROTATE_AFTER_SECS;
+        const T0: u64 = 1_800_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let key = [7u8; 32];
+        let mut rng = rand::rng();
+        let (mut alice, _) =
+            Core::create(&dir.path().join("a.db"), &key, "tel-a", T0, &mut rng).unwrap();
+        let (bob, _) = Core::create(&dir.path().join("b.db"), &key, "tel-b", T0, &mut rng).unwrap();
+        alice.contact_card("Alice").unwrap();
+        let bob_card = bob.contact_card("Bob").unwrap();
+        let bob_fp = alice.add_contact(&bob_card, None, T0, &mut rng).unwrap();
+        alice.invite(&bob_fp, T0, &mut rng).unwrap();
+
+        // Before a week: nothing to rotate.
+        assert!(!before_sync(&mut alice, T0 + 60).rotated);
+        let t1 = T0 + ROTATE_AFTER_SECS + 60;
+        assert!(before_sync(&mut alice, t1).rotated);
+        assert!(!before_sync(&mut alice, t1 + 60).rotated);
+
+        // Past the longest delay, the update for Bob is sealed.
+        let t2 = t1 + MAX_BUNDLE_UPDATE_DELAY_SECS + 60;
+        let queued = alice.pending_outbox(t2).unwrap().len();
+        after_sync(&mut alice, t2);
+        assert_eq!(alice.pending_outbox(t2).unwrap().len(), queued + 1);
     }
 
     /// Spec §8.3: past the receipt grace window, writing the receipt of a

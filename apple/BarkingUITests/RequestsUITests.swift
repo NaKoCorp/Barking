@@ -62,7 +62,7 @@ final class RequestsUITests: XCTestCase {
         let confirm = app.buttons["request.refuse.confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "a confirmation, not an immediate refusal")
         // The dialog says whom it refuses and what follows (§11.2).
-        XCTAssertTrue(app.staticTexts["Decline “Alice”’s invitation?"].exists, "the confirmation's title")
+        XCTAssertTrue(app.staticTexts["Decline \u{201C}\u{2068}Alice\u{2069}\u{201D}\u{2019}s invitation?"].exists, "the confirmation's title")
         XCTAssertTrue(app.staticTexts["They aren’t told. If they invite you again, the invitation will come back here."]
             .exists, "the confirmation's message")
         confirm.tap()

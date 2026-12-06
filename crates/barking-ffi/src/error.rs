@@ -90,6 +90,22 @@ pub enum BarkingError {
     /// Added last.
     #[error("root locked")]
     RootLocked,
+    /// The contact's card is too old to open a session: nothing was sent.
+    /// The app says so where the action failed and offers no retry; only a
+    /// new card helps. Added last.
+    #[error("card too old")]
+    StaleCard,
+    /// A device of the card already belongs to another contact (spec B4):
+    /// `name` is that contact's declared name (empty when unknown), shown
+    /// with `fingerprint` by `DeclaredName.quoted`. Nothing was written.
+    /// Added last.
+    #[error("device already belongs to another contact")]
+    DeviceTaken { name: String, fingerprint: String },
+    /// The database was written by an earlier version of Barking and is not
+    /// read (no migration): the app erases it, as a wipe does, and starts
+    /// onboarding again. Added last.
+    #[error("database from an earlier version")]
+    IncompatibleStore,
 }
 
 /// Why a media call failed (spec GIF §6.6, §7; spec media §6.4).
@@ -219,6 +235,14 @@ impl From<CoreError> for BarkingError {
             CoreError::NotAdmin => BarkingError::NotAdmin,
             CoreError::RestorePending => BarkingError::RestorePending,
             CoreError::RootLocked => BarkingError::RootLocked,
+            CoreError::StaleCard => BarkingError::StaleCard,
+            CoreError::IncompatibleStore => BarkingError::IncompatibleStore,
+            // The name needs the store: `device::device_taken` fills it in
+            // where a card is added.
+            CoreError::DeviceTaken { by } => BarkingError::DeviceTaken {
+                name: String::new(),
+                fingerprint: by.to_string(),
+            },
             _ => BarkingError::Internal { detail },
         }
     }
@@ -265,6 +289,36 @@ mod tests {
             BarkingError::LinkRefused {
                 reason: LinkReason::NotAdmin
             }
+        ));
+    }
+
+    /// A database of an earlier version keeps its own variant: the app
+    /// erases it and starts onboarding again.
+    #[test]
+    fn incompatible_store_keeps_its_own_variant() {
+        assert!(matches!(
+            BarkingError::from(CoreError::IncompatibleStore),
+            BarkingError::IncompatibleStore
+        ));
+    }
+
+    /// A card too old for a session keeps its own variant (it was `Internal`).
+    #[test]
+    fn stale_card_keeps_its_own_variant() {
+        assert!(matches!(
+            BarkingError::from(CoreError::StaleCard),
+            BarkingError::StaleCard
+        ));
+    }
+
+    /// A device conflict keeps its own variant and names the holder.
+    #[test]
+    fn device_taken_names_the_holder() {
+        let by = barking_core::identity::Fingerprint([7; 32]);
+        assert!(matches!(
+            BarkingError::from(CoreError::DeviceTaken { by }),
+            BarkingError::DeviceTaken { name, fingerprint }
+                if name.is_empty() && fingerprint == by.to_string()
         ));
     }
 

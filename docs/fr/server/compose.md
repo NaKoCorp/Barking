@@ -64,11 +64,11 @@ Le script se termine par cinq lignes à mettre dans `apple/Local.xcconfig` :
 BARKING_RELAY_HOST = relay.example.org
 BARKING_RELAY_PORT = 4434
 BARKING_RELAY_ID = …
-BARKING_RELAY_SEAL_ID = 1
+BARKING_RELAY_SEAL_ID = 3
 BARKING_RELAY_SEAL_PUBLIC = …
 ```
 
-Ces valeurs sont intégrées à l'app : changer d'hôte, de clé de relais ou de clé de scellement impose un nouveau build. Préférez un nom DNS stable (un DNS dynamique pour une connexion domestique) à une adresse IP. Voir [Relais de push](push.md#côté-app).
+La clé de scellement est une clé hybride X25519 et ML-KEM-768, sous l'identifiant 3, et sa clé publique compte 2 432 caractères hexadécimaux. Ces valeurs sont intégrées à l'app : changer d'hôte, de clé de relais ou de clé de scellement impose un nouveau build. Préférez un nom DNS stable (un DNS dynamique pour une connexion domestique) à une adresse IP. Voir [Relais de push](push.md#côté-app).
 
 Il écrit aussi `[info] probe_relays` pour ce relais dans la configuration du nœud qu'il crée, pour que le nœud rende compte de l'état du lien ; s'il garde une configuration de nœud existante, il affiche plutôt la ligne à ajouter. Un nœud déjà en marche garde sa clé si vous ajoutez `--relay` plus tard.
 
@@ -121,6 +121,9 @@ Si le nœud compte des réveils en échec alors que le relais est joignable depu
    ```
 
    Ajoutez `--profile relay` si vous faites tourner le relais. Les volumes, et donc les clés, sont conservés.
+
+> [!IMPORTANT]
+> Les versions au transport post-quantique ne communiquent pas avec les précédentes : mettez à jour ensemble tous les nœuds, le relais et l'app. Un relais installé par une version précédente a une clé de scellement X25519 (`seal1.key`) qu'il refuse désormais au démarrage : créez une nouvelle clé avec `seal-keygen` sous l'identifiant 3, listez-la dans `deploy/config/barking-push.toml` à la place de l'ancienne, publiez un build de l'app avec sa clé publique, puis détruisez l'ancien fichier. Voir [Changer de clé de scellement](push.md#changer-de-clé-de-scellement).
 
 ## Pour la suite
 
