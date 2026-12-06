@@ -74,7 +74,7 @@ struct PhraseView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Eyebrow("step 2 of 2")
+                Eyebrow("step 2 of 3")
                 ScreenTitle("Your recovery phrase", size: 26)
                 Text("24 words. They alone let you recover your identity on a new phone.")
                     .font(BarkingFont.sans(.body, size: 15))

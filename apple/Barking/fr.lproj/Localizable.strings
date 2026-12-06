@@ -145,7 +145,7 @@
 "not verified" = "non vérifié";
 "receive, write, send" = "recevoir, écrire, envoyer";
 "sent" = "envoyé";
-"step 2 of 2" = "étape 2 sur 2";
+"step 2 of 3" = "étape 2 sur 3";
 "this device" = "cet appareil";
 "verified" = "vérifié";
 "welcome" = "bienvenue";
@@ -702,10 +702,11 @@
 "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0 license" = "IP Geolocation by DB-IP (https://db-ip.com), licence CC BY 4.0";
 "Fira Code font" = "Police Fira Code";
 
-/* Settings › GitHub: two rows that open the public repository. */
-"Source code" = "Code source";
+/* Settings › GitHub: a star on the public repository, and its GitHub Sponsors page. */
 "Star Barking on GitHub" = "Mettre une étoile à Barking sur GitHub";
-"Then tap the star on its GitHub page" = "Puis touche l’étoile sur sa page GitHub";
+"Its code is open: a star helps others find it" = "Son code est ouvert : une étoile aide d’autres personnes à le trouver";
+"Sponsor Barking" = "Soutenir Barking";
+"Fund its development through GitHub Sponsors" = "Finance son développement avec GitHub Sponsors";
 
 /* Contact requests: the chat list, the Invitations entry and screen. */
 "Invitation" = "Invitation";
@@ -948,3 +949,22 @@
 "Your contact list is over 1 MB and can’t be backed up." = "Ta liste de contacts dépasse 1 Mo et ne peut pas être sauvegardée.";
 "Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write." = "Désactivée. Aucun nœud n’a pu être joint : ta sauvegarde reste sur le réseau jusqu’à son expiration, 90 jours après la dernière écriture.";
 "Retry erasing" = "Réessayer l’effacement";
+
+/* My code: the identity is sealed and its key is gone (the 24 words seal it again). */
+"Your identity is locked: the key that opened it on this iPhone is gone." = "Ton identité est verrouillée : la clé qui l’ouvrait sur cet iPhone a disparu.";
+
+/* Onboarding › lock step: Face ID explained before its system prompt. */
+"step 3 of 3" = "étape 3 sur 3";
+"Lock your identity on this iPhone" = "Verrouille ton identité sur cet iPhone";
+"Lock your identity" = "Verrouiller ton identité";
+"Use Face ID" = "Utiliser Face ID";
+"Use Touch ID" = "Utiliser Touch ID";
+"Use Optic ID" = "Utiliser Optic ID";
+"Use the passcode" = "Utiliser le code";
+"Your identity signs your code and holds your rescue key. Face ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Face ID la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Your identity signs your code and holds your rescue key. Touch ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Touch ID la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Your identity signs your code and holds your rescue key. Optic ID keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Optic ID la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Your identity signs your code and holds your rescue key. The iPhone passcode keeps it closed if someone else has your phone." = "Ton identité signe ton code et garde ta clé de secours. Le code de l’iPhone la garde fermée si quelqu’un d’autre a ton téléphone.";
+"Asked again when you come back to Barking or show your code." = "Redemandé quand tu reviens dans Barking ou montres ton code.";
+"Set a passcode on the iPhone to lock it" = "Définis un code sur l’iPhone pour la verrouiller";
+"Until then, your identity is protected like the phone’s data." = "D’ici là, ton identité est protégée comme les données du téléphone.";

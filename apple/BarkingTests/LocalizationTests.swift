@@ -24,7 +24,11 @@ final class LocalizationTests: XCTestCase {
                     "Your backup was found but couldn’t be opened. Try again later.",
                     "Looking for your backup on the nodes…", "Continue without",
                     "Internet relay · %@", "%@'s phone", "Path not recorded",
-                    "Source code", "Star Barking on GitHub", "Then tap the star on its GitHub page",
+                    "Star Barking on GitHub", "Its code is open: a star helps others find it",
+                    "Sponsor Barking", "Fund its development through GitHub Sponsors",
+                    "Your identity is locked: the key that opened it on this iPhone is gone.",
+                    "Lock your identity on this iPhone", "Use Face ID", "step 3 of 3",
+                    "Set a passcode on the iPhone to lock it",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
@@ -1181,7 +1185,8 @@ final class LocalizationTests: XCTestCase {
         "received",
         "received %@",
         "sent %@",
-        "step 2 of 2",
+        "step 2 of 3",
+        "step 3 of 3",
         "strong",
         "strong, accepted",
         "synced %@",
