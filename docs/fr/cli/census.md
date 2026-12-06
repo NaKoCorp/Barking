@@ -52,7 +52,7 @@ Le recensement d'un seul relais de test :
       "asn": null,
       "as_name": null,
       "origin": "unverifiable",
-      "software": "0.11.0",
+      "software": "0.12.0",
       "protocol": 6,
       "uptime_secs": 0,
       "storage": "low",

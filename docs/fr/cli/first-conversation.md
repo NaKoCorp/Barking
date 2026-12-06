@@ -5,7 +5,7 @@ description: Créer deux identités sur une machine, échanger des paquets sous 
 
 Ce tutoriel déroule une conversation complète sur une seule machine : deux identités, Alice et Bob, dans deux répertoires de données. Les paquets passent de l'une à l'autre sous forme de fichiers, sans aucun relais. La dernière partie montre le même échange à travers un relais, avec `barking sync`.
 
-Toutes les sorties ci-dessous viennent d'une exécution réelle de `barking` 0.11.0 (pour la partie relais, une compilation de débogage reliée à un relais sur la même machine). Les empreintes, les noms de paquets et les dates seront différents chez vous. <!-- x-release-please-version -->
+Toutes les sorties ci-dessous viennent d'une exécution réelle de `barking` 0.12.0 (pour la partie relais, une compilation de débogage reliée à un relais sur la même machine). Les empreintes, les noms de paquets et les dates seront différents chez vous. <!-- x-release-please-version -->
 
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe, et les relais voient l'adresse IP des clients qui s'y connectent. Voir [Limites](../start/limits.md).

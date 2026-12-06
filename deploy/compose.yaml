@@ -20,8 +20,8 @@ services:
       context: ../dist
       dockerfile: ../docker/node.Dockerfile
       args:
-        VERSION: ${BARKING_VERSION:-0.11.0} # x-release-please-version
-    image: barking-node:${BARKING_VERSION:-0.11.0} # x-release-please-version
+        VERSION: ${BARKING_VERSION:-0.12.0} # x-release-please-version
+    image: barking-node:${BARKING_VERSION:-0.12.0} # x-release-please-version
     command: ["run", "--config", "/etc/barking-node.toml"]
     ports: ["4433:4433/udp"]
     volumes:
@@ -43,8 +43,8 @@ services:
       additional_contexts:
         apk: ../docker/apk
       args:
-        VERSION: ${BARKING_VERSION:-0.11.0} # x-release-please-version
-    image: barking-push:${BARKING_VERSION:-0.11.0} # x-release-please-version
+        VERSION: ${BARKING_VERSION:-0.12.0} # x-release-please-version
+    image: barking-push:${BARKING_VERSION:-0.12.0} # x-release-please-version
     ports: ["4434:4434/udp"]
     volumes:
       # node.key, seal3.key and apns.p8 (mode 0600, owned by 65532). Not a bind
