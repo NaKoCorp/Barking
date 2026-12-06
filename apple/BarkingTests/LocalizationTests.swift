@@ -26,6 +26,7 @@ final class LocalizationTests: XCTestCase {
                     "Internet relay · %@", "%@'s phone", "Path not recorded",
                     "Star Barking on GitHub", "Its code is open: a star helps others find it",
                     "Sponsor Barking", "Fund its development through GitHub Sponsors",
+                    "Your identity is locked: the key that opened it on this iPhone is gone.",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }

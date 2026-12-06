@@ -949,3 +949,6 @@
 "Your contact list is over 1 MB and can’t be backed up." = "Ta liste de contacts dépasse 1 Mo et ne peut pas être sauvegardée.";
 "Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write." = "Désactivée. Aucun nœud n’a pu être joint : ta sauvegarde reste sur le réseau jusqu’à son expiration, 90 jours après la dernière écriture.";
 "Retry erasing" = "Réessayer l’effacement";
+
+/* My code: the identity is sealed and its key is gone (the 24 words seal it again). */
+"Your identity is locked: the key that opened it on this iPhone is gone." = "Ton identité est verrouillée : la clé qui l’ouvrait sur cet iPhone a disparu.";
