@@ -74,7 +74,7 @@ struct LockIdentityView: View {
                     .padding(.vertical, Space.s4)
                 if root.canProtect {
                     PrimaryButton(method.button, isLoading: busy, identifier: "lock.use") { Task { await lock() } }
-                    Text("Asked again when you come back to Barking or show your code.")
+                    Text("Asked again only when you show your code or add a device.")
                         .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgMuted)
                 } else {
                     Banner(kind: .warning, title: "Set a passcode on the iPhone to lock it",
