@@ -194,6 +194,10 @@ public enum AuthContexts {
         }
     }
 
+    /// The owner was checked a moment ago (the app lock's cover): the root
+    /// opens on that check, with no prompt of its own.
+    public static var fresh: Bool { recent() != nil }
+
     /// After the app is left: nothing is reused across a return.
     public static func forget() {
         slot.lock.withLock {

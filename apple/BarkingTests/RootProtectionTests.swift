@@ -330,30 +330,45 @@ final class RootProtectionTests: XCTestCase {
 
     // MARK: Controller
 
-    /// Coming back: provisioned, then opened once; a cancel does not ask
-    /// again on the next activation (the prompt itself toggles the scene),
-    /// only after the app was left.
+    /// A return to the app asks nothing: the root stays closed until an
+    /// operation needs it, then Face ID opens it.
     @MainActor
-    func testControllerPromptsOncePerReturn() async {
+    func testControllerPromptsOnlyOnDemand() async {
         let d = FakeDevice()
         let key = Data(repeating: 1, count: 32)
         d.rootKey = key
         d.root = .locked
         let keys = FakeRootKeys(stored: key)
-        keys.readError = RootKey.Cancelled()
         let root = RootController(keys: keys)
         root.mayPrompt = { true }
+        root.ownerJustChecked = { false }
         let c = core(d)
         await root.activated(c)
         await root.activated(c)
-        XCTAssertEqual(keys.reads, 1)
+        XCTAssertEqual(keys.reads, 0)
         XCTAssertEqual(root.status, .locked)
-        await root.backgrounded(c)
-        keys.readError = nil
-        await root.activated(c)
-        XCTAssertEqual(keys.reads, 2)
+        let ok = await root.unlockOnDemand(c)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(keys.reads, 1)
         XCTAssertEqual(root.status, .unlocked)
+        await root.backgrounded(c)
         XCTAssertEqual(d.rootCalls.filter { $0 == "lock" }.count, 1)
+    }
+
+    /// The app lock's check, just passed, opens the root at once: one Face ID.
+    @MainActor
+    func testControllerOpensOnTheAppLockCheck() async {
+        let d = FakeDevice()
+        let key = Data(repeating: 1, count: 32)
+        d.rootKey = key
+        d.root = .locked
+        let keys = FakeRootKeys(stored: key)
+        let root = RootController(keys: keys)
+        root.mayPrompt = { true }
+        root.ownerJustChecked = { true }
+        await root.activated(core(d))
+        XCTAssertEqual(keys.reads, 1)
+        XCTAssertEqual(root.status, .unlocked)
     }
 
     /// Not in front: nothing is asked, even on demand.
@@ -416,6 +431,7 @@ final class RootProtectionTests: XCTestCase {
     func testRootLines() {
         XCTAssertNil(SecuritySettingsView.rootLine(.unknown, canProtect: true))
         XCTAssertEqual(SecuritySettingsView.rootLine(.unlocked, canProtect: true), "Protected by Face ID")
+        XCTAssertEqual(SecuritySettingsView.rootLine(.locked, canProtect: true), "Protected by Face ID")
         XCTAssertEqual(SecuritySettingsView.rootLine(.unprotected, canProtect: false),
                        "Not protected: no passcode on the iPhone")
         XCTAssertEqual(SecuritySettingsView.rootLine(.keyMissing, canProtect: true), "Locked: its key is gone")
