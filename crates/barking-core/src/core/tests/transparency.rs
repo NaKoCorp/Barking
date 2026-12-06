@@ -54,10 +54,15 @@ fn key_changes(c: &Core) -> usize {
 }
 
 #[test]
-fn ten_thousand_card_updates_keep_proofs() {
+// End to end: a card flood keeps the key change and logs one counted line.
+// The row caps themselves (10 000 per class, none for proofs) are the store's
+// `log_cap_spares_security_events` and `log_proof_class_has_no_row_cap`; an
+// update costs ~7 ms in debug (two ML-DSA signatures and their checks), so
+// 10 000 here outran the CI's 240 s.
+fn a_thousand_card_updates_keep_proofs() {
     let mut p = bob_with_security_events();
     let a_fp = p.a.fingerprint();
-    flood_card_updates(&mut p, 10_000);
+    flood_card_updates(&mut p, 1_000);
     assert_eq!(key_changes(&p.b), 1);
     assert_eq!(
         count_events(&p.b, |e| matches!(
@@ -67,12 +72,12 @@ fn ten_thousand_card_updates_keep_proofs() {
         1
     );
     // One line per hour, the others counted on it.
-    assert_eq!(logged(&p.b, KIND_CONTACT_CARD_UPDATED, a_fp), (1, 10_000));
+    assert_eq!(logged(&p.b, KIND_CONTACT_CARD_UPDATED, a_fp), (1, 1_000));
 }
 
 #[test]
-// Throttling only: proof survival under a 10 000-row flood is
-// `ten_thousand_card_updates_keep_proofs` (a session costs ~15 ms in debug).
+// Throttling only: proof survival under a full log is the store's
+// `log_cap_spares_security_events` (a session costs ~15 ms in debug).
 fn a_thousand_sessions_log_one_line() {
     let mut p = bob_with_security_events();
     let (a_fp, b_fp) = (p.a.fingerprint(), p.b.fingerprint());
