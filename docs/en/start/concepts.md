@@ -25,13 +25,15 @@ Each device has its own keys (an Ed25519 signing key and an X25519 key agreement
 
 ## Contact card
 
-The contact card is what you give someone so they can write to you. It is signed by your root key and holds your public keys, the list of your devices, the keys needed to open a first session with each device, and up to three relay hints. As text, it starts with `barking1:`. `barking card` prints yours.
+The contact card is what you give someone so they can write to you. It is signed by your root key and holds your public keys, the list of your devices, the keys needed to open a first session with each device, and up to three relay hints. As text, it starts with `barking2:`. `barking card` prints yours.
+
+The keys for a first session rotate every week, so a card is valid for about a month: past 37 days, it is no longer used to write to you, and the app says the card is too old. Contacts you already have learn your new keys on their own.
 
 A card carries no secret. Sharing it lets someone write to you; it does not let them read your messages.
 
 ## Invitation and contact requests
 
-Adding someone from their card sends them an **invitation**: the first packets of a session. On their side, it shows up as a **contact request** until they decide.
+Adding someone from their card sends them an **invitation**: the first packets of a session, three per device (one that announces the card, the card, and padding). On their side, it shows up as a **contact request** until they decide.
 
 - **Accept** adds you as a contact, shows the messages held with the request and answers you.
 - **Refuse** closes the request. Nothing is sent back to you.

@@ -7,6 +7,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+use crate::addr::embeds_ipv4;
 use crate::node_id::{NODE_PUZZLE_BITS, NodeId};
 
 /// Context of a record signature.
@@ -148,14 +149,6 @@ impl NodeRecord {
     }
 }
 
-/// True if `ip` carries an IPv4: `::ffff:0:0/96` (encapsulated IPv4) or
-/// `::/96` (IPv4-compatible, obsolete, unspecified address included).
-/// `::1` (loopback) is not one.
-pub fn embeds_ipv4(ip: &Ipv6Addr) -> bool {
-    let s = ip.segments();
-    s[..5] == [0; 5] && (s[5] == 0xffff || (s[5] == 0 && !ip.is_loopback()))
-}
-
 fn routable_v4(ip: &Ipv4Addr) -> bool {
     let o = ip.octets();
     !(ip.is_private()
@@ -170,7 +163,11 @@ fn routable_v4(ip: &Ipv4Addr) -> bool {
         // 100.64.0.0/10: shared operator space.
         || (o[0] == 100 && (o[1] & 0xc0) == 64)
         // 240.0.0.0/4: reserved.
-        || o[0] >= 240)
+        || o[0] >= 240
+        // 198.18.0.0/15: benchmarking.
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
+        // 192.0.0.0/24: IETF protocol assignments.
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0))
 }
 
 fn routable_v6(ip: &Ipv6Addr) -> bool {
@@ -187,7 +184,9 @@ fn routable_v6(ip: &Ipv6Addr) -> bool {
         // fc00::/7 unique local addresses.
         || (s[0] & 0xfe00) == 0xfc00
         // 2001:db8::/32 documentation.
-        || (s[0] == 0x2001 && s[1] == 0x0db8))
+        || (s[0] == 0x2001 && s[1] == 0x0db8)
+        // 100::/64 discard-only.
+        || (s[0] == 0x100 && s[1..4] == [0; 3]))
 }
 
 /// True if the address is reachable from the Internet (neither private, nor local,
@@ -373,6 +372,48 @@ mod tests {
         assert!(rec.verify(NOW, &lax()).is_ok());
         assert!(!embeds_ipv4(&"::1".parse().unwrap()));
         assert!(!embeds_ipv4(&"2a01::ffff:1.2.3.4".parse().unwrap()));
+    }
+
+    #[test]
+    fn record_rejects_nat64_6to4_teredo() {
+        let private_ok = RecordPolicy {
+            allow_private: true,
+            puzzle_bits: 0,
+        };
+        for bad in [
+            "[64:ff9b::a00:1]:4433",
+            "[64:ff9b:1::1]:4433",
+            "[2002:a00:1::1]:4433",
+            "[2001:0:a00:1::1]:4433",
+        ] {
+            let rec = NodeRecord::sign(&any_key(), None, Some(bad.parse().unwrap()), NOW);
+            for p in [lax(), private_ok] {
+                assert_eq!(rec.verify(NOW, &p), Err(RecordError::Unroutable), "{bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn record_rejects_benchmark_and_ietf_v4() {
+        for bad in [
+            "198.18.0.1:4433",
+            "198.19.255.255:4433",
+            "192.0.0.1:4433",
+            "192.0.0.255:4433",
+        ] {
+            let rec = NodeRecord::sign(&any_key(), v4(bad), None, NOW);
+            assert_eq!(
+                rec.verify(NOW, &lax()),
+                Err(RecordError::Unroutable),
+                "{bad}"
+            );
+            assert!(!routable(&bad.parse().unwrap()), "{bad}");
+        }
+        for ok in ["198.17.0.1:4433", "198.20.0.1:4433", "192.0.1.1:4433"] {
+            assert!(routable(&ok.parse().unwrap()), "{ok}");
+        }
+        assert!(!routable(&"[100::1]:4433".parse().unwrap()));
+        assert!(routable(&"[100:0:0:1::1]:4433".parse().unwrap()));
     }
 
     #[test]

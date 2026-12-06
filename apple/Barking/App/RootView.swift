@@ -13,6 +13,10 @@ struct RootView: View {
             .accessibilityHidden(lock.covered)
             .onChange(of: phase) { _, now in lock.phaseChanged(to: now) }
             .task(id: phase) { if phase == .active { await lock.keepOpen() } }
+            // The clock was changed: time away no longer counts (F9).
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                lock.significantTimeChange()
+            }
             // The cover is a window above everything, sheets and alerts included.
             .onAppear {
                 router.lock = lock

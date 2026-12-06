@@ -10,19 +10,21 @@ use barking_node::testing::{
     start_node, stop_all,
 };
 use barking_node::wake::WakeConfig;
-use barking_packet::{DEFAULT_HOPS, Kind, MailboxId, Packet, PacketId, Tier, ack, intro_mailbox};
+use barking_packet::{
+    DEFAULT_HOPS, Kind, MailboxId, Packet, PacketId, Tier, ack, blind_public, intro_mailbox,
+    sign_blinded,
+};
 use barking_proto::push::{
-    ApnsEnv, OwnerProof, SubKind, Subscription, WakeReason, WakeToken, cancel_hash, open,
+    ApnsEnv, OwnerProof, SealKey, SubKind, Subscription, WakeReason, WakeToken, cancel_hash, open,
     owner_message, seal,
 };
 use barking_proto::{ErrorReason, Request, Response};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use tokio::time::timeout;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use x25519_dalek::{PublicKey, StaticSecret};
 
 const SEAL_KEY_ID: u8 = 1;
 const COLLAPSE: [u8; 16] = [0xC0; 16];
@@ -40,8 +42,8 @@ fn today() -> u32 {
 
 /// The test client's sealing key: the fake relay does not open tokens, the
 /// test does.
-fn seal_secret() -> StaticSecret {
-    StaticSecret::from([0x5E; 32])
+fn seal_key() -> SealKey {
+    SealKey::from_secret(&[0x5E; 32])
 }
 
 fn token() -> WakeToken {
@@ -73,7 +75,7 @@ fn subscription_of(
         SubKind::Messages => WakeReason::Message,
         SubKind::Acks => WakeReason::Receipt,
     };
-    let public = PublicKey::from(&seal_secret()).to_bytes();
+    let key = seal_key();
     // Nodes refuse literal private addresses at subscription time: the fake
     // relay is reached by name, resolved to 127.0.0.1 (allowed by the harness).
     let mut relay_ref = relay.relay_ref();
@@ -81,7 +83,12 @@ fn subscription_of(
     Subscription {
         mailbox,
         relay: relay_ref,
-        sealed: seal(&public, SEAL_KEY_ID, &token_for(reason), &mut rand::rng()),
+        sealed: seal(
+            key.public(),
+            SEAL_KEY_ID,
+            &token_for(reason),
+            &mut rand::rng(),
+        ),
         cancel_hash: cancel_hash(&[secret_byte; 32]),
         expires_day: today() + 1,
         kind,
@@ -89,7 +96,7 @@ fn subscription_of(
 }
 
 fn opened(sealed: &[u8]) -> Option<WakeToken> {
-    open(&[(SEAL_KEY_ID, seal_secret())], sealed)
+    open(&[(SEAL_KEY_ID, seal_key())], sealed)
 }
 
 fn message_in(mailbox: MailboxId, id: PacketId) -> Vec<u8> {
@@ -332,9 +339,8 @@ async fn third_party_cannot_lock_intro_mailbox() {
 
     let signing = SigningKey::from_bytes(&[0x0A; 32]);
     let sig = signing.verifying_key().to_bytes();
-    let dh = [0x0D; 32];
     let day = today();
-    let mailbox = intro_mailbox(&sig, &dh, day);
+    let mailbox = intro_mailbox(&sig, day).unwrap();
 
     for i in 0..4u8 {
         subscribe(&node, &subscription(&attacker_relay, mailbox, 0x20 + i)).await;
@@ -347,11 +353,12 @@ async fn third_party_cannot_lock_intro_mailbox() {
         timeout(LONG, s.subscribe(&sub)).await.unwrap().unwrap(),
         Err(ErrorReason::MailboxFull)
     );
+    let blinded = blind_public(&sig, day).unwrap();
+    let (_, proof) = sign_blinded(&signing, day, &owner_message(&sub, day, &blinded));
     let owner = OwnerProof {
-        sig,
-        dh,
         day,
-        signature: signing.sign(&owner_message(&sub, day)).to_bytes(),
+        blinded,
+        sig: proof,
     };
     assert_eq!(
         timeout(LONG, s.subscribe_owned(&sub, &owner))

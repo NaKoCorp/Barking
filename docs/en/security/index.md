@@ -16,16 +16,19 @@ Four boundaries matter: your devices, which hold the keys; the relays, which hol
 
 - **Session setup.** PQXDH: X25519 key agreements combined with an ML-KEM-768 encapsulation, so that recording traffic today and breaking X25519 later is not enough to read it.
 - **Messages.** A Double Ratchet with encrypted headers: each message has its own key, and keys move forward as the conversation goes on.
-- **First message.** The PQXDH message is itself sealed to the recipient's key, so relays do not see the sender's identity key.
+- **First message.** The PQXDH message is itself sealed to the recipient's key with a hybrid X25519 and ML-KEM-768 seal, so relays do not see the sender's identity key, even if they break X25519 later.
+- **Key rotation.** Each device renews its signed prekey and its ML-KEM key every 7 days (the app while in the foreground, the command-line client at each `barking sync`), keeps the retired ones for 30 days, then destroys them. Contacts learn the new keys on their own. A card more than 37 days old is no longer used to open a session.
 - **Identity.** Ed25519 keys. The root key is derived from the 24-word recovery phrase and signs the certificate of each device and the list of devices.
-- **Relay connections.** QUIC, with TLS 1.3 for the handshake. A client accepts a relay only if its key matches the node identifier it expects; no certificate authority is involved.
+- **Relay connections.** QUIC, with TLS 1.3 for the handshake and only the hybrid group `X25519MLKEM768`, with no fallback to X25519 alone. A client accepts a relay only if its key matches the node identifier it expects; no certificate authority is involved.
+- **Not post-quantum.** Signatures (Ed25519), the Double Ratchet once a session runs, the Secure Enclave key that wraps the iPhone's database key (P-256), and the connections to Apple and Klipy, which Barking does not control. Rescue keys, derived from the recovery phrase, do not rotate.
+- **No older versions.** This version does not talk to apps, relays or local databases of releases before these changes: an earlier database is treated as absent, and cards and invitations made before are refused.
 
 ## Your devices
 
 Your devices are the only place where messages exist in the clear, and where the keys live.
 
 - **Storage.** An encrypted SQLCipher database. The command-line client derives its key from your passphrase with Argon2id (64 MiB, 3 passes). The iPhone app keeps its database key in the keychain, available after the first unlock and on this device only, wrapped by a Secure Enclave key when the phone has one.
-- **The root key on iPhone.** The seed of the root key is sealed with a key that needs Face ID or the passcode, so neither a stolen database nor the notification extension can open it.
+- **The root key on iPhone.** The seed of the root key is sealed, with a hybrid X25519 and ML-KEM-768 seal, to a key that needs Face ID or the passcode, so neither a stolen database nor the notification extension can open it.
 - **The recovery phrase.** Whoever holds it holds your identity. Keep it offline.
 - **A compromised device** (malware, an unlocked phone in someone else's hands) is out of scope: it sees what you see.
 
@@ -50,10 +53,10 @@ The relay software (`barking-node`) never writes an IP address to its logs. Some
 
 ## The push path (iPhone)
 
-- The app seals its push token to the key of a push relay (`barking-push`) and leaves it on the relay that holds its mailbox. That relay cannot open the token.
-- When a packet arrives, the relay forwards the sealed token to the push relay, at most once a minute per subscription. The push relay opens it and asks Apple's push service (APNs) to wake the phone.
+- The app seals its push token to the hybrid X25519 and ML-KEM-768 key of a push relay (`barking-push`) and leaves it on the relay that holds its mailbox. That relay cannot open the token.
+- When a packet arrives, the relay forwards the sealed token to the push relay, at most once a minute per subscription. The push relay, which accepts tokens only from relays, opens it and asks Apple's push service (APNs) to wake the phone.
 - The push relay sees your device's push token and when it is woken. It stores nothing and logs no address, mailbox or token.
-- Apple sees that your phone is woken, and when. The notification carries no message content: the phone fetches and decrypts the packet itself.
+- Apple sees that your phone is woken, and when, under at most two labels per device and day (messages and receipts), which name no mailbox. The notification carries no message content: the phone fetches and decrypts the packet itself.
 
 ## GIFs, stickers, clips and memes (iPhone, off by default)
 

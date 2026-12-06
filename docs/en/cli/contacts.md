@@ -16,19 +16,21 @@ Commands that take a `<contact>` accept the contact's alias or their fingerprint
 barking add "<card>" --alias bob --out outgoing
 ```
 
-`add` checks the card's signature, adds the contact and writes the invitation packets to `outgoing`, one `.pkt` file per device of the contact:
+`add` checks the card's signature, adds the contact and writes the invitation packets to `outgoing`, three `.pkt` files per device of the contact:
 
 ```text
 Contact added: 2bhy-7tms-ghqz-fyjo-zshn-duub-umi5-ux72-psw7-vcso-hidk-g75d-sjba
 outgoing/50f7cb0160052f68d401dbbed5150fcd.pkt
+outgoing/1c9e04b7d2a85f3361e0c4a9b7f20d58.pkt
+outgoing/93b1e6f0a47c2d85e9f3061b8a5d7c24.pkt
 ```
 
-The invitation carries your contact card, encrypted for each of their devices, and the display name you gave `barking card`. The packets are also kept in the send queue, so `barking sync` deposits them too. Carry the files or sync, whichever reaches your contact.
+The invitation carries your contact card, encrypted for each of their devices, and the display name you gave `barking card`. For each device it is three packets of the same size: one that announces the card, the card, and padding, so that their shape reveals nothing. The packets are also kept in the send queue, so `barking sync` deposits them too. Carry the files or sync, whichever reaches your contact.
 
 - **`--alias`** gives the contact a local name. Aliases are at most 64 bytes, and two contacts cannot share one.
 - **`--no-invite`** adds the contact without inviting them (then `--out` is not needed). Use it when they invited you already, or to invite later with `barking invite`.
 
-A malformed or wrongly signed card stops the command with `Invalid contact card: <reason>`, and nothing is added. If the output directory cannot be written, nothing is added either.
+A malformed or wrongly signed card stops the command with `Invalid contact card: <reason>`, and nothing is added. A card of an earlier release (`barking1:`) gives `Invalid contact card: malformed data: old card format`, and a display name with control, invisible or line-break characters gives `malformed data: display name`: ask for a new card. A card whose keys are more than 37 days old is added, but no invitation leaves (`Error: contact card too old`): ask your contact for a fresh card. If the output directory cannot be written, nothing is added either.
 
 You can write to a contact right after adding them: their client holds up to 4 of your first packets with the invitation until they accept.
 

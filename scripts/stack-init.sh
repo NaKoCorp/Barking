@@ -26,7 +26,10 @@ node_volume="barking_node-data"
 relay_volume="barking_relay-secrets"
 node_port=4433
 relay_port=4434
-seal_id=1
+# Id of the relay's v3 (hybrid) seal key. v3 key ids must not reuse v2 ids
+# (v2 used 1 and 2): the id alone tells the relay which key a token was
+# sealed to.
+seal_id=3
 
 usage() {
   sed -n '5,7p' "$0" | sed 's/^# \{0,1\}//' >&2
@@ -225,17 +228,22 @@ EOF
   relay_id="$(dc --profile relay run --rm --entrypoint /barking-push relay \
     keygen-node --out /var/lib/barking-push/node.key | sed -n 's/^node id *: //p')"
   [ -n "$relay_id" ] || fail "barking-push keygen-node printed no node id"
+  dc --profile relay run --rm --entrypoint /barking-push relay \
+    seal-keygen --out "/var/lib/barking-push/seal$seal_id.key" >/dev/null
+  # The hybrid public key: 1216 bytes, printed as bare hex (2432 characters).
   seal_public="$(dc --profile relay run --rm --entrypoint /barking-push relay \
-    keygen-seal --out "/var/lib/barking-push/seal$seal_id.key" --id "$seal_id" \
-    | sed -n 's/^public key *: //p')"
-  [ -n "$seal_public" ] || fail "barking-push keygen-seal printed no public key"
+    seal-public --key "/var/lib/barking-push/seal$seal_id.key")"
+  # (A regex bound of 2432 exceeds RE_DUP_MAX on macOS: length and charset.)
+  [ "${#seal_public}" -eq 2432 ] && [[ "$seal_public" =~ ^[0-9a-f]+$ ]] \
+    || fail "barking-push seal-public printed no 1216-byte public key"
   # The relay refuses a key readable by others: install it owned by the
   # container user, mode 0600, from a throwaway container.
   docker run --rm --network none --user 0:0 \
     -v "$relay_volume:/s" --mount "type=bind,src=$apns_key,dst=/in/apns.p8,readonly" "$alpine" \
     install -m 0600 -o 65532 -g 65532 /in/apns.p8 /s/apns.p8
   echo
-  echo "Relay initialized. Put these lines in apple/Local.xcconfig, then build the app:"
+  echo "Relay initialized. Put these lines in apple/Local.xcconfig, then build the app."
+  echo "The seal id is the v3 key's id: v3 key ids must not reuse v2 ids."
   echo
   echo "BARKING_RELAY_HOST = $relay_host"
   echo "BARKING_RELAY_PORT = $relay_port"

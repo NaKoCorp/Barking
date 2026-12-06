@@ -1,6 +1,8 @@
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
+use barking_proto::push::{SealKey, open};
+
 use super::*;
 use crate::test_support::{id_of, subject};
 
@@ -11,6 +13,10 @@ const A: SubKind = SubKind::Acks;
 fn today() -> u32 {
     day_of(NOW)
 }
+
+/// The relay's sealing key of `cfg`, from a test-only secret.
+static SEAL_KEY: std::sync::LazyLock<SealKey> =
+    std::sync::LazyLock::new(|| SealKey::from_secret(&[5; 32]));
 
 fn mb(n: u8) -> MailboxId {
     MailboxId([n; 16])
@@ -23,7 +29,7 @@ fn cfg(token: u8) -> PushConfig {
             port: 443,
             id: id_of(9),
         },
-        seal_public: [7; 32],
+        seal_public: Box::new(*SEAL_KEY.public()),
         seal_key_id: 1,
         apns_token: vec![token; 32],
         env: ApnsEnv::Sandbox,
@@ -46,9 +52,8 @@ fn subbed(s: &mut PushState, m: MailboxId, day: u32, nodes: &[usize]) {
 }
 
 fn subbed_kind(s: &mut PushState, m: MailboxId, kind: SubKind, day: u32, nodes: &[usize]) {
-    let mut rng = StdRng::seed_from_u64(1);
     for &n in nodes {
-        s.note_subscribed(m, kind, day, id_of(n), [n as u8; 32], &mut rng);
+        s.note_subscribed(m, kind, day, id_of(n), [n as u8; 32]);
     }
 }
 
@@ -193,23 +198,71 @@ fn past_days_are_forgotten_without_unsubscribe() {
 }
 
 #[test]
-fn same_collapse_tag_for_both_nodes_of_a_mailbox() {
+fn collapse_same_for_all_mailboxes_same_day() {
     let c = cfg(1);
-    let mut rng = StdRng::seed_from_u64(3);
     let mut s = state_for(&c);
-    let tag = s.collapse_for(mb(1), M, today(), &mut rng);
-    s.note_subscribed(mb(1), M, today(), id_of(0), [0; 32], &mut rng);
-    s.note_subscribed(mb(1), M, today(), id_of(1), [1; 32], &mut rng);
-    assert_eq!(s.subs[&(mb(1), M)].collapse, tag);
+    let tag = s.collapse_for(WakeReason::Message, today());
+    // Nothing of the mailbox enters the label, and noting subscriptions
+    // never changes it.
+    s.note_subscribed(mb(1), M, today(), id_of(0), [0; 32]);
+    s.note_subscribed(mb(1), M, today(), id_of(1), [1; 32]);
+    s.note_subscribed(mb(2), M, today(), id_of(0), [0; 32]);
+    assert_eq!(s.collapse_for(WakeReason::Message, today()), tag);
     assert_eq!(s.subs[&(mb(1), M)].nodes.len(), 2);
-    // A second mailbox gets its own label.
-    let other = s.collapse_for(mb(2), M, today(), &mut rng);
-    assert_ne!(other, tag);
-    // Unsubscribing the last node drops the mailbox.
+    // Unsubscribing the last node drops the mailbox, not the label.
     s.note_unsubscribed(&mb(1), M, &id_of(0));
-    assert_eq!(s.subs[&(mb(1), M)].collapse, tag);
     s.note_unsubscribed(&mb(1), M, &id_of(1));
     assert!(!s.subs.contains_key(&(mb(1), M)));
+    assert_eq!(s.collapse_for(WakeReason::Message, today()), tag);
+}
+
+#[test]
+fn collapse_differs_by_reason_and_day() {
+    let s = state_for(&cfg(1));
+    let msg = s.collapse_for(WakeReason::Message, today());
+    assert_ne!(msg, s.collapse_for(WakeReason::Receipt, today()));
+    assert_ne!(msg, s.collapse_for(WakeReason::Message, today() + 1));
+    assert_ne!(
+        s.collapse_for(WakeReason::Receipt, today()),
+        s.collapse_for(WakeReason::Receipt, today() + 1)
+    );
+    // Stable for the same reason and day.
+    assert_eq!(msg, s.collapse_for(WakeReason::Message, today()));
+}
+
+#[test]
+fn collapse_differs_between_devices() {
+    let c = cfg(1);
+    let (a, b) = (state_for(&c), state_for(&c));
+    assert_ne!(a.label_key, b.label_key);
+    assert_ne!(
+        a.collapse_for(WakeReason::Message, today()),
+        b.collapse_for(WakeReason::Message, today())
+    );
+}
+
+#[test]
+fn collapse_label_is_the_keyed_hash_of_reason_and_day() {
+    let s = PushState {
+        label_key: [0x5A; 32],
+        ..PushState::default()
+    };
+    let mut msg = b"barking/v1/apns-collapse".to_vec();
+    msg.push(1);
+    msg.extend_from_slice(&20_000u32.to_le_bytes());
+    let want = blake3::keyed_hash(&[0x5A; 32], &msg);
+    assert_eq!(
+        s.collapse_for(WakeReason::Receipt, 20_000),
+        want.as_bytes()[..16]
+    );
+}
+
+#[test]
+fn label_key_survives_save_and_load() {
+    let (_dir, mut core) = subject(NOW);
+    let s = state_for(&cfg(1));
+    s.save(&mut core).unwrap();
+    assert_eq!(PushState::load(&core).unwrap().label_key, s.label_key);
 }
 
 #[test]
@@ -221,17 +274,16 @@ fn expires_day_is_day_plus_one() {
     assert_eq!(sub.mailbox, mb(1));
     assert_eq!(sub.relay, c.relay);
     assert_eq!(sub.cancel_hash, cancel_hash(&secret));
+    assert!(!sub.sealed.is_empty());
     assert!(sub.sealed.len() <= barking_proto::push::MAX_SEALED);
 }
 
 #[test]
 fn sealed_token_carries_expiry_and_collapse() {
-    let secret = x25519_dalek::StaticSecret::from([5u8; 32]);
-    let mut c = cfg(1);
-    c.seal_public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+    let c = cfg(1);
     let mut rng = StdRng::seed_from_u64(4);
     let (sub, _) = build_subscription(&c, mb(1), 100, M, [8; 16], &mut rng);
-    let token = barking_proto::push::open(&[(1, secret)], &sub.sealed).unwrap();
+    let token = open(&[(1, SEAL_KEY.clone())], &sub.sealed).unwrap();
     assert_eq!(token.expires_day, 101);
     assert_eq!(token.collapse, [8; 16]);
     assert_eq!(token.apns_token, c.apns_token);
@@ -289,7 +341,10 @@ fn apply_config_sets_hash_and_clears_subs() {
 #[test]
 fn load_save_roundtrip_and_unreadable_state() {
     let (_dir, mut core) = subject(NOW);
-    assert_eq!(PushState::load(&core).unwrap(), PushState::default());
+    assert_eq!(
+        PushState::load(&core).unwrap().subs,
+        PushState::default().subs
+    );
     let c = cfg(1);
     let mut s = state_for(&c);
     subbed(&mut s, mb(1), today(), &[0, 1]);
@@ -298,7 +353,8 @@ fn load_save_roundtrip_and_unreadable_state() {
     assert_eq!(PushState::load(&core).unwrap(), s);
     core.set_transport_state(PUSH_STATE_KEY, b"\xff\xfe garbage")
         .unwrap();
-    assert_eq!(PushState::load(&core).unwrap(), PushState::default());
+    let fresh = PushState::load(&core).unwrap();
+    assert_eq!(fresh, with_key(PushState::default(), &fresh));
     let mut bytes = s.encode();
     bytes[0] = FORMAT + 1;
     assert!(PushState::decode(&bytes).is_none());
@@ -311,13 +367,13 @@ fn hex(b: &[u8]) -> String {
 fn golden_state() -> PushState {
     let mut s = PushState {
         config_hash: Some([0xAB; 32]),
+        label_key: [0x5A; 32],
         ..PushState::default()
     };
     s.subs.insert(
         (MailboxId([1; 16]), M),
         BoxSubs {
             day: 20_000,
-            collapse: [2; 16],
             nodes: vec![(NodeId([3; 32]), [4; 32]), (NodeId([5; 32]), [6; 32])],
         },
     );
@@ -325,68 +381,63 @@ fn golden_state() -> PushState {
     s
 }
 
-const FORMAT_1: &str = "0101abababababababababababababababababababababababababababababababab0101010101010101010101010101010101a09c010202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050505050505050505060606060606060606060606060606060606060606060606060606060606060601070707070707070707070707070707070707070707070707070707070707070780c7acda06";
+const FORMAT_1_HEX: &str = "0101abababababababababababababababababababababababababababababababab0101010101010101010101010101010101a09c010202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050505050505050505060606060606060606060606060606060606060606060606060606060606060601070707070707070707070707070707070707070707070707070707070707070780c7acda06";
 
-/// `golden_state` plus an `Acks` entry: what format 2 adds.
+/// `golden_state` plus an `Acks` entry: what format 2 added.
 fn golden_state_2() -> PushState {
     let mut s = golden_state();
     s.subs.insert(
         (MailboxId([8; 16]), A),
         BoxSubs {
             day: 20_001,
-            collapse: [9; 16],
             nodes: vec![(NodeId([10; 32]), [11; 32])],
         },
     );
     s
 }
 
-const FORMAT_2: &str = "0201abababababababababababababababababababababababababababababababab020101010101010101010101010101010100a09c01020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c0109090909090909090909090909090909010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
+const FORMAT_2_HEX: &str = "0201abababababababababababababababababababababababababababababababab020101010101010101010101010101010100a09c01020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c0109090909090909090909090909090909010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
 
-#[test]
-fn push_state_golden_bytes() {
-    assert_eq!(FORMAT, 2);
-    let bytes = golden_state_2().encode();
-    assert_eq!(
-        hex(&bytes),
-        FORMAT_2,
-        "the stored push state changed: bump FORMAT and migrate"
-    );
-    let back = PushState::decode(&data_encoding::HEXLOWER.decode(FORMAT_2.as_bytes()).unwrap())
-        .expect("format 2 reads");
-    assert_eq!(back, golden_state_2());
+const FORMAT_3_HEX: &str = "0301abababababababababababababababababababababababababababababababab5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a020101010101010101010101010101010100a09c010203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c01010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
+
+/// `s` with the label key of `back` (a fresh state draws its own).
+fn with_key(mut s: PushState, back: &PushState) -> PushState {
+    s.label_key = back.label_key;
+    s
 }
 
 #[test]
-fn push_state_format_1_reads_as_messages() {
-    let bytes = data_encoding::HEXLOWER.decode(FORMAT_1.as_bytes()).unwrap();
-    // Every subscription of format 1 was a `Messages` one: none is lost.
-    let back = PushState::decode(&bytes).expect("format 1 still reads");
-    assert_eq!(back, golden_state());
-    assert_eq!(back.subs.len(), 1);
-    assert!(back.subs.keys().all(|(_, kind)| *kind == M));
-    // Read through the core's database too, and written back as format 2.
-    let (_dir, mut core) = subject(NOW);
-    core.set_transport_state(PUSH_STATE_KEY, &bytes).unwrap();
-    let loaded = PushState::load(&core).unwrap();
-    assert_eq!(loaded, golden_state());
-    loaded.save(&mut core).unwrap();
-    let saved = core.transport_state(PUSH_STATE_KEY).unwrap().unwrap();
-    assert_eq!(saved[0], FORMAT);
-    assert_eq!(PushState::decode(&saved), Some(golden_state()));
-    // The plan keeps the old subscriptions where they are.
-    let c = cfg(1);
-    let mut st = loaded;
-    st.config_hash = Some(PushState::config_hash_of(&c));
-    let wanted = [(MailboxId([1; 16]), 20_000, M)];
-    let plan = plan_push(
-        &st,
-        Some(&c),
-        &wanted,
-        |_| vec![NodeId([3; 32]), NodeId([5; 32])],
-        20_000 * 86_400,
+fn push_state_golden_bytes() {
+    assert_eq!(FORMAT, 3);
+    let bytes = golden_state_2().encode();
+    assert_eq!(
+        hex(&bytes),
+        FORMAT_3_HEX,
+        "the stored push state changed: bump FORMAT and migrate"
     );
-    assert_eq!(plan, PushPlan::default());
+    let back = PushState::decode(
+        &data_encoding::HEXLOWER
+            .decode(FORMAT_3_HEX.as_bytes())
+            .unwrap(),
+    )
+    .expect("format 3 reads");
+    assert_eq!(back, golden_state_2());
+}
+
+/// Blank slate: only the current format reads. The bytes formats 1 and
+/// 2 wrote (a collapse label per mailbox, no label key) read as no state:
+/// the next sync starts from an empty one.
+#[test]
+fn push_state_old_formats_are_absent() {
+    for old in [FORMAT_1_HEX, FORMAT_2_HEX] {
+        let bytes = data_encoding::HEXLOWER.decode(old.as_bytes()).unwrap();
+        assert_eq!(PushState::decode(&bytes), None);
+        let (_dir, mut core) = subject(NOW);
+        core.set_transport_state(PUSH_STATE_KEY, &bytes).unwrap();
+        let loaded = PushState::load(&core).unwrap();
+        assert!(loaded.subs.is_empty());
+        assert_eq!(loaded.config_hash, None);
+    }
 }
 
 #[test]
@@ -419,15 +470,7 @@ fn plan_push_keeps_kinds_apart() {
         vec![(mb(1), A, id_of(3), [3; 32]), (mb(1), A, id_of(4), [4; 32])]
     );
     assert_eq!(plan.forget, vec![(mb(1), A)]);
-    // Each kind has its own collapse label and its own nodes.
-    let mut rng = StdRng::seed_from_u64(5);
-    let mut fresh = state_for(&c);
-    let labels = [
-        fresh.collapse_for(mb(1), M, today(), &mut rng),
-        fresh.collapse_for(mb(1), A, today(), &mut rng),
-    ];
-    assert_ne!(labels[0], labels[1]);
-    assert_eq!(fresh.subs.len(), 2);
+    // Each kind has its own nodes.
     s.note_unsubscribed(&mb(1), A, &id_of(3));
     s.note_unsubscribed(&mb(1), A, &id_of(4));
     assert!(!s.subs.contains_key(&(mb(1), A)));
@@ -467,14 +510,12 @@ fn acks_of_yesterday_are_still_subscribed() {
 
 #[test]
 fn subscription_carries_its_kind_and_the_wake_reason() {
-    let secret = x25519_dalek::StaticSecret::from([5u8; 32]);
-    let mut c = cfg(1);
-    c.seal_public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+    let c = cfg(1);
     let mut rng = StdRng::seed_from_u64(4);
     for (kind, reason) in [(M, WakeReason::Message), (A, WakeReason::Receipt)] {
         let (sub, _) = build_subscription(&c, mb(1), 100, kind, [8; 16], &mut rng);
         assert_eq!(sub.kind, kind);
-        let token = barking_proto::push::open(&[(1, secret.clone())], &sub.sealed).unwrap();
+        let token = open(&[(1, SEAL_KEY.clone())], &sub.sealed).unwrap();
         assert_eq!(token.reason, reason);
         // Acks outlive the message lifetime by a day: the expiry purge may
         // run past the next midnight.
@@ -543,18 +584,80 @@ fn push_config_load_store_and_clear() {
     assert_eq!(PushConfig::load(&core).unwrap(), None);
 }
 
-const PUSH_CONFIG_GOLDEN: &str = "011172656c61792e6578616d706c652e6f7267bb03f5954b3061ca9baf0b2000d6b900dcc5584bd887d0a41ce6d21290fd2df2733a07070707070707070707070707070707070707070707070707070707070707070120040404040404040404040404040404040404040404040404040404040404040400";
+/// Format 1 of the configuration (an X25519-only sealing key of 32 bytes):
+/// `cfg(4)` with `seal_public` [7; 32], as format 1 stored it.
+const PUSH_CONFIG_V1: &str = "011172656c61792e6578616d706c652e6f7267bb03f5954b3061ca9baf0b2000d6b900dcc5584bd887d0a41ce6d21290fd2df2733a07070707070707070707070707070707070707070707070707070707070707070120040404040404040404040404040404040404040404040404040404040404040400";
+
+/// `cfg(4)` with `seal_public` [7; 1216] (a well-formed hybrid key): format
+/// 2, then the relay, the key as 1216 bytes without a length prefix, the key
+/// id, the APNs token and the environment.
+fn push_config_golden() -> String {
+    [
+        "02",
+        "1172656c61792e6578616d706c652e6f7267bb03",
+        "f5954b3061ca9baf0b2000d6b900dcc5584bd887d0a41ce6d21290fd2df2733a",
+        &"07".repeat(SEAL_PUBLIC_LEN),
+        "01",
+        "200404040404040404040404040404040404040404040404040404040404040404",
+        "00",
+    ]
+    .concat()
+}
 
 #[test]
 fn push_config_golden_bytes() {
     let (_dir, mut core) = subject(NOW);
-    PushConfig::store(&mut core, Some(&cfg(4))).unwrap();
+    let c = PushConfig {
+        seal_public: Box::new([7; SEAL_PUBLIC_LEN]),
+        ..cfg(4)
+    };
+    assert!(barking_proto::push::relay_public_ok(&c.seal_public));
+    PushConfig::store(&mut core, Some(&c)).unwrap();
     let bytes = core.transport_state(PUSH_CONFIG_KEY).unwrap().unwrap();
     assert_eq!(
         hex(&bytes),
-        PUSH_CONFIG_GOLDEN,
+        push_config_golden(),
         "the stored push config changed: bump its format and migrate"
     );
+    assert_eq!(PushConfig::load(&core).unwrap(), Some(c));
+}
+
+/// Blank slate: only the current format reads. Format 1 (an X25519-only
+/// key) and a format byte this version does not know read as push off; the
+/// app sets the configuration again at launch.
+#[test]
+fn push_config_unknown_format_is_absent() {
+    let (_dir, mut core) = subject(NOW);
+    let v1 = data_encoding::HEXLOWER
+        .decode(PUSH_CONFIG_V1.as_bytes())
+        .unwrap();
+    core.set_transport_state(PUSH_CONFIG_KEY, &v1).unwrap();
+    assert_eq!(PushConfig::load(&core).unwrap(), None);
+    let mut other = data_encoding::HEXLOWER
+        .decode(push_config_golden().as_bytes())
+        .unwrap();
+    for format in [0u8, 1, 3, 0xff] {
+        other[0] = format;
+        core.set_transport_state(PUSH_CONFIG_KEY, &other).unwrap();
+        assert_eq!(PushConfig::load(&core).unwrap(), None, "format {format}");
+    }
+    other[0] = 2;
+    core.set_transport_state(PUSH_CONFIG_KEY, &other).unwrap();
+    assert!(PushConfig::load(&core).unwrap().is_some());
+}
+
+/// A stored key clients cannot seal to (here, an ML-KEM part that does not
+/// decode) reads as push off: `seal` is never handed it.
+#[test]
+fn push_config_with_an_unusable_key_reads_as_off() {
+    let (_dir, mut core) = subject(NOW);
+    let bad = PushConfig {
+        seal_public: Box::new([0xff; SEAL_PUBLIC_LEN]),
+        ..cfg(4)
+    };
+    assert!(!barking_proto::push::relay_public_ok(&bad.seal_public));
+    PushConfig::store(&mut core, Some(&bad)).unwrap();
+    assert_eq!(PushConfig::load(&core).unwrap(), None);
 }
 
 fn wake_prefs() -> PushPrefs {
@@ -612,19 +715,14 @@ fn push_prefs_golden_bytes() {
     );
 }
 
-/// Format 1 had no `invites`: it reads with invitation notifications on.
+/// Blank slate: format 1 (no `invites`) reads as no preferences, the
+/// defaults.
 #[test]
-fn push_prefs_v1_reads_with_invites_on() {
+fn push_prefs_old_format_is_absent() {
     let (_dir, mut core) = subject(NOW);
     let v1 = [0x01, 0x00, 0x01, 0x01, 0xe0, 0x8a, 0xdb, 0xc8, 0x06];
     core.set_transport_state(PUSH_PREFS_KEY, &v1).unwrap();
-    assert_eq!(
-        PushPrefs::load(&core).unwrap(),
-        PushPrefs {
-            invites: true,
-            ..wake_prefs()
-        }
-    );
+    assert_eq!(PushPrefs::load(&core).unwrap(), PushPrefs::default());
 }
 
 #[test]
@@ -718,4 +816,17 @@ fn prefer_long_lived_puts_old_nodes_last_and_only_to_fill() {
     // All old: the best WAKE_NODES of them.
     let all: HashSet<NodeId> = ranked.iter().copied().collect();
     assert_eq!(prefer_long_lived(ranked, &all), vec![n(1), n(2), n(3)]);
+}
+
+#[test]
+fn debug_redacts_label_key() {
+    // Final review M4: the collapse label key never leaves the device, nor
+    // shows in a log.
+    let s = PushState {
+        label_key: [0xab; 32],
+        ..PushState::default()
+    };
+    let shown = format!("{s:?}");
+    assert!(shown.contains("label_key"), "{shown}");
+    assert!(!shown.contains("171"), "{shown}");
 }

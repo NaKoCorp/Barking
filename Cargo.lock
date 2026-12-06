@@ -260,7 +260,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "toml",
  "zeroize",
 ]
 
@@ -268,6 +267,7 @@ dependencies = [
 name = "barking-core"
 version = "0.11.0"
 dependencies = [
+ "barking-hybrid",
  "barking-packet",
  "bip39",
  "blake3",
@@ -324,8 +324,23 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uniffi",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "barking-hybrid"
+version = "0.11.0"
+dependencies = [
+ "hex-literal",
+ "hkdf",
+ "ml-kem",
+ "rand",
+ "rand_core",
+ "sha2",
+ "x25519-dalek",
  "zeroize",
 ]
 
@@ -351,12 +366,10 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
  "url",
  "webpki-roots",
- "x25519-dalek",
 ]
 
 [[package]]
@@ -384,7 +397,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -393,11 +405,15 @@ name = "barking-packet"
 version = "0.11.0"
 dependencies = [
  "blake3",
+ "curve25519-dalek",
+ "ed25519-dalek",
  "proptest",
  "rand",
  "rand_core",
  "serde",
+ "sha2",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -405,7 +421,9 @@ name = "barking-proto"
 version = "0.11.0"
 dependencies = [
  "argon2",
+ "barking-hybrid",
  "barking-packet",
+ "barking-proto",
  "blake3",
  "chacha20poly1305",
  "data-encoding",
@@ -423,6 +441,8 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "x25519-dalek",
  "zeroize",
 ]
@@ -453,7 +473,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "x25519-dalek",
  "zeroize",
 ]
 

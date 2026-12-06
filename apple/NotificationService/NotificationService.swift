@@ -28,8 +28,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 self.deliver(request.content)
                 return
             }
-            FailureNotifier().postFromExtension(summary)
-            let shown = NotificationContent.apply(summary, to: content, preview: preview, locked: AppLock.isLockedForExtension)
+            let locked = AppLock.isLockedForExtension
+            FailureNotifier().postFromExtension(summary, privacy: NotificationPrivacy(locked: locked, generic: preview == .generic))
+            let shown = NotificationContent.apply(summary, to: content, preview: preview, locked: locked)
             if record.outcome.isEmpty { record.outcome = shown }
             // `suppressed`: an empty content, which the system drops where
             // the filtering entitlement is granted (spec §5.5). The code does

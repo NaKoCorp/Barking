@@ -25,13 +25,15 @@ Chaque appareil a ses propres clés (une clé de signature Ed25519 et une clé d
 
 ## Carte de contact
 
-La carte de contact est ce que vous donnez à quelqu'un pour qu'il puisse vous écrire. Signée par votre clé racine, elle contient vos clés publiques, la liste de vos appareils, les clés nécessaires pour ouvrir une première session avec chacun, et jusqu'à trois indications de relais. Sous forme de texte, elle commence par `barking1:`. `barking card` affiche la vôtre.
+La carte de contact est ce que vous donnez à quelqu'un pour qu'il puisse vous écrire. Signée par votre clé racine, elle contient vos clés publiques, la liste de vos appareils, les clés nécessaires pour ouvrir une première session avec chacun, et jusqu'à trois indications de relais. Sous forme de texte, elle commence par `barking2:`. `barking card` affiche la vôtre.
+
+Les clés d'une première session changent chaque semaine : une carte vaut donc environ un mois. Au-delà de 37 jours, elle ne sert plus à vous écrire, et l'app indique que la carte est trop ancienne. Les contacts que vous avez déjà apprennent vos nouvelles clés d'eux-mêmes.
 
 Une carte ne contient aucun secret. La partager permet de vous écrire, pas de lire vos messages.
 
 ## Invitation et demandes de contact
 
-Ajouter quelqu'un à partir de sa carte lui envoie une **invitation** : les premiers paquets d'une session. De son côté, elle apparaît comme une **demande de contact** jusqu'à ce qu'il décide.
+Ajouter quelqu'un à partir de sa carte lui envoie une **invitation** : les premiers paquets d'une session, trois par appareil (un qui annonce la carte, la carte, et un remplissage). De son côté, elle apparaît comme une **demande de contact** jusqu'à ce qu'il décide.
 
 - **Accepter** vous ajoute comme contact, affiche les messages retenus avec la demande et vous répond.
 - **Refuser** clôt la demande. Rien ne vous est renvoyé.

@@ -79,11 +79,13 @@ The fingerprint is a digest of your public root key, in base32 by groups of four
 barking card --display-name Alice
 ```
 
-The card is one line of text starting with `barking1:`. Give it to the people who should be able to write to you: by message, email, a QR code you generate yourself, or on paper. It holds no secret.
+The card is one line of text starting with `barking2:`. Give it to the people who should be able to write to you: by message, email, a QR code you generate yourself, or on paper. It holds no secret.
 
 `--display-name` is the name you present to contacts. It is required, it is stored, and it is written into the invitations you send afterwards. Run `card` once with your name before you add your first contact; otherwise your invitations carry an empty name.
 
 The card also lists your devices and, after a few syncs, up to three relays your contacts can use to reach the network. Print it again after you link a device or when your relays change. A contact who already has you gets your device list updates on their own; the card matters for new contacts.
+
+The keys a card carries to open a first session rotate every 7 days, at `barking sync`, and a card more than 37 days old is refused for a first contact. Print a fresh card for each new contact rather than reusing an old one. Cards from releases before `barking2:` are refused.
 
 ## Next
 

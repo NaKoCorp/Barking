@@ -21,7 +21,7 @@ Barking has no directory and no phone numbers. You add people you know, from the
 
 In **My code**, **Share my link** shares a `barking://card#…` link that holds your card. Send it through a channel you trust. When your contact opens it on an iPhone with Barking, the add screen opens with your card, as if they had scanned your code.
 
-A card carries no secret: it lets someone write to you, not read your messages. But a link from a channel you do not trust could carry someone else's card. That is why you compare the safety code afterwards.
+A card is valid for about a month: its keys change every week, and past 37 days the app refuses it with **This card is too old. Ask for a new one.** Send a fresh link rather than an old one. A card carries no secret: it lets someone write to you, not read your messages. But a link from a channel you do not trust could carry someone else's card. That is why you compare the safety code afterwards.
 
 ## Invitations
 

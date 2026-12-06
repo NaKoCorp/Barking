@@ -85,7 +85,8 @@ enum LogGlyph: Equatable {
         case "log.contact_key_changed", "log.decrypt_failed", "log.rescue_key_refused": .warning
         case "log.node_avoided", "log.node_blocked", "log.node_unblocked": .node
         case "log.device_linked", "log.link_finished", "log.sync_applied", "log.sync_skipped",
-             "log.contact_card_updated", "log.history_imported", "log.own_devices_updated", "log.seal_skipped",
+             "log.contact_card_updated", "log.bundle_updated", "log.history_imported", "log.own_devices_updated", "log.seal_skipped",
+             "log.card_skipped",
              "log.admin_transfer_started", "log.admin_transferred", "log.admin_received",
              "log.this_device_removed", "log.device_removed", "log.remove_requested": .devices
         // Session, rejected frame, and any key a newer core adds: a glyph

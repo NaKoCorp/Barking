@@ -3,13 +3,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use barking_proto::client::{Client, ClientError};
-use barking_proto::push::{ApnsEnv, WakeReason, WakeToken, seal};
-use barking_proto::{ErrorReason, MAX_WAKE_ITEMS, NodeId, Request, Response};
+use barking_proto::client::{Client, ClientError, Session};
+use barking_proto::push::{ApnsEnv, SealKey, WakeReason, WakeToken, seal};
+use barking_proto::{ErrorReason, MAX_WAKE_ITEMS, NodeId, Request, Response, tls};
 use barking_push::{ConnLimits, PushOutcome, Pusher, RelayStats, bind, serve};
 use ed25519_dalek::SigningKey;
 use tokio::sync::{Notify, watch};
-use x25519_dalek::{PublicKey, StaticSecret};
 
 /// A key that solves the node puzzle (first key of the node test harness).
 const SEED: [u8; 32] = [
@@ -39,7 +38,7 @@ struct Relay {
     id: NodeId,
     pusher: Arc<Recorder>,
     stats: Arc<RelayStats>,
-    secret: StaticSecret,
+    key: SealKey,
     stop: watch::Sender<bool>,
 }
 
@@ -76,16 +75,17 @@ async fn start_with<P: Pusher>(
     let id = NodeId::from_public_key(&key.verifying_key());
     let endpoints = bind(&["127.0.0.1:0".to_string()], &key).unwrap();
     let addr = endpoints[0].local_addr().unwrap();
-    let secret = StaticSecret::from([7u8; 32]);
+    let key = SealKey::from_secret(&[7u8; 32]);
     let pusher = recorder;
     let stats = Arc::new(RelayStats::default());
     let (stop, rx) = watch::channel(false);
     tokio::spawn(serve(
         endpoints,
         id,
-        vec![(3, secret.clone())],
+        vec![(3, key.clone())],
         served,
         stats.clone(),
+        vec![ApnsEnv::Sandbox, ApnsEnv::Production],
         limits,
         rx,
     ));
@@ -94,19 +94,22 @@ async fn start_with<P: Pusher>(
         id,
         pusher,
         stats,
-        secret,
+        key,
         stop,
     }
 }
 
 impl Relay {
+    /// A session presenting a node certificate, as nodes connect for `Wake`.
+    async fn node_session(&self) -> Session {
+        let identity = tls::NodeIdentity::new(&SigningKey::from_bytes(&SEED));
+        Client::connect_as(self.addr, self.id, &identity)
+            .await
+            .unwrap()
+    }
+
     fn sealed(&self, t: &WakeToken) -> Vec<u8> {
-        seal(
-            PublicKey::from(&self.secret).as_bytes(),
-            3,
-            t,
-            &mut rand::rng(),
-        )
+        seal(self.key.public(), 3, t, &mut rand::rng())
     }
 
     async fn wait_pushed(&self, n: usize) {
@@ -123,7 +126,7 @@ impl Relay {
 async fn valid_wake_reaches_pusher() {
     let relay = start(ConnLimits::default()).await;
     let t = token(1, today() + 1);
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     session.wake(vec![relay.sealed(&t)]).await.unwrap();
     relay.wait_pushed(1).await;
     assert_eq!(relay.pusher.got.lock().unwrap().as_slice(), &[t]);
@@ -137,7 +140,7 @@ async fn eighty_byte_token_reaches_pusher() {
     let relay = start(ConnLimits::default()).await;
     let mut t = token(4, today() + 1);
     t.apns_token = (0..80).collect();
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     session.wake(vec![relay.sealed(&t)]).await.unwrap();
     relay.wait_pushed(1).await;
     assert_eq!(relay.pusher.got.lock().unwrap().as_slice(), &[t]);
@@ -149,7 +152,7 @@ async fn receipt_reason_reaches_pusher() {
     let relay = start(ConnLimits::default()).await;
     let mut t = token(2, today() + 1);
     t.reason = WakeReason::Receipt;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     session.wake(vec![relay.sealed(&t)]).await.unwrap();
     relay.wait_pushed(1).await;
     assert_eq!(relay.pusher.got.lock().unwrap().as_slice(), &[t]);
@@ -159,22 +162,17 @@ async fn receipt_reason_reaches_pusher() {
 #[tokio::test]
 async fn invalid_expired_and_unknown_key_are_counted() {
     let relay = start(ConnLimits::default()).await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
 
     let expired = relay.sealed(&token(2, today().saturating_sub(1)));
     let unknown_key = seal(
-        PublicKey::from(&relay.secret).as_bytes(),
+        relay.key.public(),
         9, // no such key id
         &token(3, today() + 1),
         &mut rand::rng(),
     );
-    let other = StaticSecret::from([8u8; 32]);
-    let wrong_key = seal(
-        PublicKey::from(&other).as_bytes(),
-        3,
-        &token(4, today() + 1),
-        &mut rand::rng(),
-    );
+    let other = SealKey::from_secret(&[8u8; 32]);
+    let wrong_key = seal(other.public(), 3, &token(4, today() + 1), &mut rand::rng());
     let garbage = vec![0xAB; 50];
     for item in [expired, unknown_key, wrong_key, garbage] {
         session.wake(vec![item]).await.unwrap();
@@ -186,9 +184,9 @@ async fn invalid_expired_and_unknown_key_are_counted() {
 }
 
 #[tokio::test]
-async fn more_than_100_items_is_malformed() {
+async fn more_than_max_wake_items_is_malformed() {
     let relay = start(ConnLimits::default()).await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     let item = relay.sealed(&token(5, today() + 1));
     let err = session
         .wake(vec![item.clone(); MAX_WAKE_ITEMS + 1])
@@ -202,15 +200,17 @@ async fn more_than_100_items_is_malformed() {
 }
 
 #[tokio::test]
-async fn exactly_100_items_is_accepted() {
+async fn exactly_max_wake_items_is_accepted() {
     let relay = start(ConnLimits::default()).await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
-    let item = relay.sealed(&token(5, today() + 1));
-    assert_eq!(MAX_WAKE_ITEMS, 100);
-    session.wake(vec![item; MAX_WAKE_ITEMS]).await.unwrap();
+    let session = relay.node_session().await;
+    // Distinct seals of one device token: no replay, the device limit.
+    let t = token(5, today() + 1);
+    let items: Vec<_> = (0..MAX_WAKE_ITEMS).map(|_| relay.sealed(&t)).collect();
+    assert_eq!(MAX_WAKE_ITEMS, 40);
+    session.wake(items).await.unwrap();
     relay.wait_pushed(6).await; // the bucket of 6; the rest is limited
     let s = relay.stats.snapshot();
-    assert_eq!((s.wakes_in, s.limited), (100, 94));
+    assert_eq!((s.wakes_in, s.limited), (40, 34));
     let _ = relay.stop.send(true);
 }
 
@@ -228,7 +228,7 @@ impl Pusher for Hung {
 #[tokio::test]
 async fn ok_returns_while_push_is_pending() {
     let relay = start_with(ConnLimits::default(), Arc::new(Hung), Arc::default()).await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     let item = relay.sealed(&token(7, today() + 1));
     tokio::time::timeout(Duration::from_secs(5), session.wake(vec![item]))
         .await
@@ -259,7 +259,7 @@ impl Pusher for Scripted {
 #[tokio::test]
 async fn apns_errors_are_counted_by_code() {
     let relay = start_with(ConnLimits::default(), Arc::new(Scripted), Arc::default()).await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     let items: Vec<_> = (1..=6u8)
         .map(|b| relay.sealed(&token(b, today() + 1)))
         .collect();
@@ -358,7 +358,7 @@ async fn clients_connect_through_retry() {
         max_connections_per_ip: 1,
     })
     .await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     session
         .wake(vec![relay.sealed(&token(8, today() + 1))])
         .await
@@ -386,9 +386,12 @@ async fn other_requests_are_unsupported() {
 #[tokio::test]
 async fn repeated_token_is_rate_limited() {
     let relay = start(ConnLimits::default()).await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
-    let item = relay.sealed(&token(6, today() + 1));
-    session.wake(vec![item; 8]).await.unwrap();
+    let session = relay.node_session().await;
+    let t = token(6, today() + 1);
+    session
+        .wake((0..8).map(|_| relay.sealed(&t)).collect())
+        .await
+        .unwrap();
     relay.wait_pushed(6).await;
     let s = relay.stats.snapshot();
     assert_eq!((s.wakes_in, s.limited), (8, 2));
@@ -416,19 +419,170 @@ async fn per_ip_connection_cap_refuses_extra_connections() {
 #[tokio::test]
 async fn one_peer_cannot_exceed_its_intake_budget() {
     let relay = start(ConnLimits::default()).await;
-    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let session = relay.node_session().await;
     // Junk is opened (and fails) only within the peer's budget: 400 in a
     // burst, 200 more per second.
     let junk = vec![0xAB; 50];
-    for _ in 0..10 {
-        session
-            .wake(vec![junk.clone(); MAX_WAKE_ITEMS])
-            .await
-            .unwrap();
+    let mut node_full = 0;
+    for _ in 0..1000 / MAX_WAKE_ITEMS {
+        match session.wake(vec![junk.clone(); MAX_WAKE_ITEMS]).await {
+            Ok(()) => {}
+            // Items dropped over budget: the node is told, and reroutes.
+            Err(ClientError::Refused(ErrorReason::NodeFull)) => node_full += 1,
+            Err(e) => panic!("{e:?}"),
+        }
     }
     let s = relay.stats.snapshot();
     assert_eq!(s.wakes_in, 1000);
     assert!(s.over_budget > 0, "{s:?}");
+    assert!(node_full > 0);
     assert_eq!(s.invalid + s.over_budget, 1000, "{s:?}");
+    let _ = relay.stop.send(true);
+}
+
+/// F1: `Wake` is only taken from a connection with a node certificate;
+/// anyone may still say `Hello`.
+#[tokio::test]
+async fn wake_without_node_cert_refused() {
+    let relay = start(ConnLimits::default()).await;
+    let session = Client::connect(relay.addr, relay.id).await.unwrap();
+    let err = session
+        .wake(vec![relay.sealed(&token(1, today() + 1))])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ClientError::Refused(ErrorReason::Unsupported)),
+        "{err:?}"
+    );
+    // Refused unopened, nothing pushed.
+    assert_eq!(relay.stats.snapshot(), Default::default());
+    assert!(relay.pusher.got.lock().unwrap().is_empty());
+    let _ = relay.stop.send(true);
+}
+
+/// F4, F34: items shed for lack of permits are answered `NodeFull`, not `Ok`.
+#[tokio::test]
+async fn shed_items_answer_node_full() {
+    let relay = start_with(ConnLimits::default(), Arc::new(Hung), Arc::default()).await;
+    let session = relay.node_session().await;
+    // Distinct devices: 32 pushes hang, holding this group's permits.
+    let items: Vec<_> = (0..40u8)
+        .map(|b| relay.sealed(&token(b, today() + 1)))
+        .collect();
+    let err = session.wake(items).await.unwrap_err();
+    assert!(
+        matches!(err, ClientError::Refused(ErrorReason::NodeFull)),
+        "{err:?}"
+    );
+    let s = relay.stats.snapshot();
+    assert_eq!((s.wakes_in, s.shed), (40, 8));
+    let _ = relay.stop.send(true);
+}
+
+/// F16: a sealed token sent again within a minute is not pushed again (and
+/// the node is still answered `Ok`: nothing was lost).
+#[tokio::test]
+async fn same_sealed_token_replayed_within_60s_pushed_once() {
+    let relay = start(ConnLimits::default()).await;
+    let session = relay.node_session().await;
+    let item = relay.sealed(&token(9, today() + 1));
+    session.wake(vec![item.clone()]).await.unwrap();
+    session.wake(vec![item]).await.unwrap();
+    relay.wait_pushed(1).await;
+    let s = relay.stats.snapshot();
+    assert_eq!((s.wakes_in, s.replayed, s.limited), (2, 1, 0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(relay.pusher.got.lock().unwrap().len(), 1);
+    let _ = relay.stop.send(true);
+}
+
+/// What the relay answers a connection it closes after the handshake: the
+/// application close code.
+async fn close_code(conn: &quinn::Connection) -> u32 {
+    let e = tokio::time::timeout(Duration::from_secs(10), conn.closed())
+        .await
+        .expect("closed in time");
+    match e {
+        quinn::ConnectionError::ApplicationClosed(c) => {
+            u32::try_from(c.error_code.into_inner()).expect("small code")
+        }
+        other => panic!("not an application close: {other:?}"),
+    }
+}
+
+/// The 16-per-node cap is applied once the handshake has shown the node:
+/// real connections, the 17th is closed with `CLOSE_CAPS`.
+#[tokio::test]
+async fn node_connection_cap_applies_after_handshake() {
+    let relay = start(ConnLimits {
+        max_connections: 1_000,
+        max_connections_per_ip: 100,
+    })
+    .await;
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        held.push(relay.node_session().await);
+    }
+    let identity = tls::NodeIdentity::new(&SigningKey::from_bytes(&SEED));
+    let ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls::node_client_config_for(
+        relay.id, &identity,
+    ))
+    .unwrap();
+    let conn = ep
+        .connect_with(
+            quinn::ClientConfig::new(Arc::new(crypto)),
+            relay.addr,
+            tls::CERT_NAME,
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        close_code(&conn).await,
+        barking_push::server::CLOSE_CAPS,
+        "the 17th connection of a node is closed"
+    );
+    // The held ones are untouched, and a freed slot is usable again.
+    held[0]
+        .wake(vec![relay.sealed(&token(1, today() + 1))])
+        .await
+        .unwrap();
+    held.pop();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if Client::connect_as(relay.addr, relay.id, &identity)
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "slot never freed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = relay.stop.send(true);
+}
+
+/// An anonymous connection beyond 80 % of `max_connections` is closed after
+/// its handshake with `CLOSE_CAPS`, while a node still gets in.
+#[tokio::test]
+async fn anonymous_in_reserve_is_closed_after_handshake() {
+    let relay = start(ConnLimits {
+        max_connections: 10,
+        max_connections_per_ip: 100,
+    })
+    .await;
+    let mut anon = Vec::new();
+    for _ in 0..8 {
+        anon.push(Client::connect(relay.addr, relay.id).await.unwrap());
+    }
+    let (_ep, conn) = barking_proto::client::open_connection(relay.addr, relay.id)
+        .await
+        .unwrap();
+    assert_eq!(close_code(&conn).await, barking_push::server::CLOSE_CAPS);
+    let node = relay.node_session().await;
+    node.wake(vec![relay.sealed(&token(2, today() + 1))])
+        .await
+        .unwrap();
     let _ = relay.stop.send(true);
 }

@@ -21,7 +21,7 @@ Barking n'a ni annuaire ni numéros de téléphone. Vous ajoutez des personnes q
 
 Dans **Mon code**, **Partager mon lien** partage un lien `barking://card#…` qui contient votre carte. Envoyez-le par un canal de confiance. Quand votre contact l'ouvre sur un iPhone équipé de Barking, l'écran d'ajout s'ouvre avec votre carte, comme s'il avait scanné votre code.
 
-Une carte ne contient aucun secret : elle permet de vous écrire, pas de lire vos messages. Mais un lien reçu par un canal douteux pourrait contenir la carte de quelqu'un d'autre. C'est pour cela que vous comparez ensuite le code de sécurité.
+Une carte vaut environ un mois : ses clés changent chaque semaine, et au-delà de 37 jours l'app la refuse avec **Carte trop ancienne. Demande-en une nouvelle.** Envoyez un lien récent plutôt qu'un ancien. Une carte ne contient aucun secret : elle permet de vous écrire, pas de lire vos messages. Mais un lien reçu par un canal douteux pourrait contenir la carte de quelqu'un d'autre. C'est pour cela que vous comparez ensuite le code de sécurité.
 
 ## Invitations
 

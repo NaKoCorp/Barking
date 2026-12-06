@@ -82,6 +82,20 @@ pub enum CoreError {
     /// device passcode). Added last.
     #[error("root key locked")]
     RootLocked,
+    /// The contact's key bundle is too old to open a session with (issued
+    /// more than 37 days ago, spec §2): the contact has to send a newer
+    /// card. Added last.
+    #[error("contact card too old")]
+    StaleCard,
+    /// A device of the card (its full `DeviceId`) already belongs to the
+    /// contact `by` (spec B4): the app names that contact. Added last.
+    #[error("device already associated with another contact")]
+    DeviceTaken { by: crate::identity::Fingerprint },
+    /// The database was written by an earlier version of Barking: nothing
+    /// is migrated (blank slate), it is refused untouched. The app erases
+    /// it and starts onboarding again. Added last.
+    #[error("database written by an earlier version")]
+    IncompatibleStore,
 }
 
 impl From<barking_packet::PacketError> for CoreError {

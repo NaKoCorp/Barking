@@ -231,6 +231,19 @@ pub enum TransparencyEvent {
     /// My contacts backup was turned off and its deletion asked of the
     /// nodes. Added last.
     BackupDeleted,
+    /// Device `device` of `contact` sent the new key bundle it publishes
+    /// for first messages (`BundleUpdate`), accepted: new sessions with it
+    /// use it (`contact` my own fingerprint for one of my devices).
+    /// Routine: a contact can send them at will, logged at most once per
+    /// contact and hour. Added last.
+    BundleUpdated {
+        contact: Fingerprint,
+        device: DeviceId,
+    },
+    /// My card was not sent to `contact`: too large for a packet. Added last.
+    CardSkipped {
+        contact: Fingerprint,
+    },
 }
 
 /// `RescueReceived::outcome`: the messages of a contact's rescue copy were
@@ -249,11 +262,16 @@ pub enum RequestResolution {
     Refused,
     /// The sender was blocked.
     Blocked,
-    /// No new packet for too long: deleted.
+    /// No new packet for `REQUEST_RETENTION_SECS` (30 days): deleted, with
+    /// its packets.
     Expired,
     /// The sender was added as a contact (here or on another of my
     /// devices): its held packets were replayed.
     AddedDirectly,
+    /// Never opened, it gave its place to a new sender's request in a full
+    /// list (spec B8): deleted, with its packets. Appended last: the stored
+    /// tags of the variants above do not move.
+    Evicted,
 }
 
 /// A `bool` added at the end of a stored variant. The log stores postcard,
@@ -331,27 +349,67 @@ fn tier_label(tier: Tier) -> &'static str {
     }
 }
 
+/// Class of a log entry (column `class`): what may evict it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogClass {
+    /// Regular entry, subject to the `LOG_MAX_ROWS` cap.
+    Routine = 0,
+    /// Security entry (an established session, a contact's new card, a
+    /// finished linking...), subject to the separate
+    /// `LOG_MAX_SECURITY_ROWS` cap. A contact can trigger some of them:
+    /// those are throttled per contact (`log_per_contact`).
+    Security = 1,
+    /// Proof (spec B5): only my actions or my root's create one. Purged by
+    /// age only, never by row count, so no third party can flush it.
+    Proof = 2,
+}
+
+/// Stored type of a `SessionEstablished` entry (column `kind`).
+pub const KIND_SESSION_ESTABLISHED: u32 = 0;
+/// Stored type of a `ContactKeyChanged` entry (column `kind`).
+pub const KIND_CONTACT_KEY_CHANGED: u32 = 7;
+/// Stored type of a `ContactCardUpdated` entry (column `kind`).
+pub const KIND_CONTACT_CARD_UPDATED: u32 = 13;
+/// Stored type of a `BundleUpdated` entry (column `kind`).
+pub const KIND_BUNDLE_UPDATED: u32 = 39;
+
 impl TransparencyEvent {
-    /// Security proof: an established session, a changed contact
-    /// key, a contact's updated device list, a device linked to my account (administrator side) or a
-    /// finished linking (new device side: it is the proof of the identity
-    /// it has joined). These entries have their own cap in the log; the
-    /// others (which a third party can trigger in bulk) never evict them.
-    pub fn is_security(&self) -> bool {
-        matches!(
-            self,
+    /// Class of the entry (spec B5). Proof: a changed contact key, a device
+    /// linked to or removed from my account, my device list updated, the
+    /// root key handed over, this device removed. Security: an established
+    /// session, a contact's updated device list, a finished linking, the
+    /// root key received, a removal asked by one of my devices. The
+    /// others are routine (a third party can trigger them in bulk).
+    pub fn class(&self) -> LogClass {
+        match self {
+            Self::ContactKeyChanged { .. }
+            | Self::DeviceLinked { .. }
+            | Self::DeviceRemoved { .. }
+            | Self::OwnDevicesUpdated { .. }
+            | Self::AdminTransferred { .. }
+            | Self::ThisDeviceRemoved { .. } => LogClass::Proof,
             Self::SessionEstablished { .. }
-                | Self::ContactKeyChanged { .. }
-                | Self::DeviceLinked { .. }
-                | Self::LinkFinished { .. }
-                | Self::ContactCardUpdated { .. }
-                | Self::OwnDevicesUpdated { .. }
-                | Self::AdminTransferred { .. }
-                | Self::AdminReceived
-                | Self::ThisDeviceRemoved { .. }
-                | Self::DeviceRemoved { .. }
-                | Self::RemoveRequested { .. }
-        )
+            | Self::LinkFinished { .. }
+            | Self::ContactCardUpdated { .. }
+            | Self::AdminReceived
+            | Self::RemoveRequested { .. } => LogClass::Security,
+            _ => LogClass::Routine,
+        }
+    }
+
+    /// Shown as a security entry: of the security or proof class.
+    pub fn is_security(&self) -> bool {
+        self.class() != LogClass::Routine
+    }
+
+    /// Stored type of the entry (column `kind`): the index of its variant,
+    /// the first field of its postcard form. The variants are only ever
+    /// added last, so an index never changes.
+    pub fn kind(&self) -> u32 {
+        postcard::to_allocvec(self)
+            .ok()
+            .and_then(|b| postcard::take_from_bytes::<u32>(&b).ok().map(|(k, _)| k))
+            .unwrap_or(u32::MAX)
     }
 
     /// English text intended for the user. Never includes message
@@ -613,6 +671,10 @@ impl TransparencyEvent {
                     "Contact request from {contact} closed: {contact} was added as a \
                      contact, and the messages it held were opened."
                 ),
+                RequestResolution::Evicted => format!(
+                    "Contact request from {contact} removed: never opened, it made room \
+                     for a new one in a full list."
+                ),
             },
             Self::GifConsent {
                 provider,
@@ -670,6 +732,15 @@ impl TransparencyEvent {
             Self::BackupDeleted => "Your contacts backup was erased: it is turned off, and the \
                 nodes were asked to delete it."
                 .to_owned(),
+            Self::BundleUpdated { contact, device } => format!(
+                "Device {} of {contact} renewed the keys it publishes for first messages. \
+                 New sessions with it use them; open sessions do not change.",
+                hex(&device.0[..4])
+            ),
+            Self::CardSkipped { contact } => format!(
+                "Your card was not sent to {contact}: too large for a packet. \
+                 They keep the card they have."
+            ),
         }
     }
 }
@@ -880,6 +951,10 @@ mod tests {
                 contact: fp(16),
                 how: RequestResolution::AddedDirectly,
             },
+            TransparencyEvent::ContactRequestResolved {
+                contact: fp(16),
+                how: RequestResolution::Evicted,
+            },
             TransparencyEvent::SyncApplied {
                 kind: SyncKind::GifSettings,
             },
@@ -911,6 +986,11 @@ mod tests {
                 nodes: 5,
             },
             TransparencyEvent::BackupDeleted,
+            TransparencyEvent::BundleUpdated {
+                contact: fp(21),
+                device: DeviceId([12; 16]),
+            },
+            TransparencyEvent::CardSkipped { contact: fp(22) },
         ]
     }
 
@@ -1177,6 +1257,51 @@ mod tests {
                 | TransparencyEvent::RemoveRequested { .. }
                 | TransparencyEvent::OwnDevicesUpdated { .. }
         )));
+    }
+
+    #[test]
+    fn proof_class_is_the_six_types_of_spec_b5() {
+        let proofs: Vec<_> = all()
+            .into_iter()
+            .filter(|e| e.class() == LogClass::Proof)
+            .collect();
+        assert_eq!(proofs.len(), 6);
+        assert!(proofs.iter().all(|e| matches!(
+            e,
+            TransparencyEvent::ContactKeyChanged { .. }
+                | TransparencyEvent::DeviceLinked { .. }
+                | TransparencyEvent::DeviceRemoved { .. }
+                | TransparencyEvent::OwnDevicesUpdated { .. }
+                | TransparencyEvent::AdminTransferred { .. }
+                | TransparencyEvent::ThisDeviceRemoved { .. }
+        )));
+        // A contact's events are never proofs.
+        for e in all() {
+            if matches!(
+                e,
+                TransparencyEvent::SessionEstablished { .. }
+                    | TransparencyEvent::ContactCardUpdated { .. }
+            ) {
+                assert_eq!(e.class(), LogClass::Security);
+            }
+            if matches!(e, TransparencyEvent::BundleUpdated { .. }) {
+                assert_eq!(e.class(), LogClass::Routine);
+            }
+        }
+    }
+
+    #[test]
+    fn kind_constants_match_variant_index() {
+        for e in all() {
+            let expected = match e {
+                TransparencyEvent::SessionEstablished { .. } => KIND_SESSION_ESTABLISHED,
+                TransparencyEvent::ContactKeyChanged { .. } => KIND_CONTACT_KEY_CHANGED,
+                TransparencyEvent::ContactCardUpdated { .. } => KIND_CONTACT_CARD_UPDATED,
+                TransparencyEvent::BundleUpdated { .. } => KIND_BUNDLE_UPDATED,
+                _ => continue,
+            };
+            assert_eq!(e.kind(), expected, "{e:?}");
+        }
     }
 
     #[test]

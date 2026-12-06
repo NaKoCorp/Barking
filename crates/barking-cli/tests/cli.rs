@@ -1237,25 +1237,6 @@ mod node {
         assert!(ok(&a, &["sync"]).contains("delivered"));
     }
 
-    /// An old plaintext state file is migrated into the database then erased.
-    #[test]
-    fn legacy_plaintext_state_is_migrated_and_removed() {
-        let node = TestNode::start(0);
-        let (_d, home) = party("tel");
-        node_add(&home, node.addr, &node.id);
-        let legacy = format!(
-            "[[node]]\nid = \"{}\"\n[[node.deposited]]\nid = \"{}\"\nat = 1\n",
-            node.id,
-            "ab".repeat(16)
-        );
-        fs::write(home.join("sync_state.toml"), &legacy).unwrap();
-        fs::write(home.join("fetch_cursors.toml"), "[[node]]\nid = \"x\"\n").unwrap();
-        assert!(ok(&home, &["sync"]).contains("Poll recorded"));
-        assert!(!home.join("sync_state.toml").exists());
-        assert!(!home.join("fetch_cursors.toml").exists());
-        assert_no_ids_in(&home, &[[0xab; 16]]);
-    }
-
     /// The introduction poll has its own share of the deadline: when exceeded,
     /// it is partial, without preventing sessions, deposits or `mark_polled`.
     #[test]
@@ -1456,15 +1437,6 @@ mod node {
         assert!(ok(&home, &["node", "list"]).contains("No known node"));
     }
 
-    /// A leftover temporary file of the old node list is erased too.
-    #[test]
-    fn nodes_toml_tmp_leftover_is_removed() {
-        let (_d, home) = party("tel");
-        fs::write(home.join("nodes.toml.tmp"), "[[node]]\n").unwrap();
-        ok(&home, &["node", "list"]);
-        assert!(!home.join("nodes.toml.tmp").exists());
-    }
-
     /// Nodes learned from the network are listed without their address:
     /// only those added by hand show one.
     #[test]
@@ -1558,26 +1530,6 @@ mod node {
         assert!(!s.contains("Poll recorded"), "{s}");
         let pending = ok(&a, &["outbox", "--out", path_arg(&da.path().join("again"))]);
         assert!(pending.contains("1 packet pending"), "{pending}");
-    }
-
-    /// The old plaintext node list enters the view as nodes added by hand,
-    /// then the file is removed.
-    #[test]
-    fn nodes_toml_migrated_then_removed() {
-        let node = TestNode::start(0);
-        let (_d, home) = party("tel");
-        fs::write(
-            home.join("nodes.toml"),
-            format!("[[node]]\naddr = \"{}\"\nid = \"{}\"\n", node.addr, node.id),
-        )
-        .unwrap();
-        let line = list_line(&home, &node.id);
-        assert!(line.contains("candidate"), "{line}");
-        assert!(line.ends_with(&format!("manual {}", node.addr)), "{line}");
-        assert!(!home.join("nodes.toml").exists());
-        // The sync reaches it and confirms it.
-        assert!(ok(&home, &["sync"]).contains("Poll recorded"));
-        assert!(list_line(&home, &node.id).contains("confirmed"));
     }
 }
 

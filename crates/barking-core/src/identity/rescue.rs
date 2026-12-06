@@ -27,20 +27,20 @@ impl RescueKeys {
     pub fn from_seed(seed: &[u8; 32]) -> Result<RescueKeys> {
         let mut dev = Zeroizing::new([0u8; 64]);
         hkdf_sha256(None, seed, labels::RESCUE_DEVICE, &mut *dev)?;
-        let mut sig = [0u8; 32];
-        let mut dh = [0u8; 32];
+        let mut sig = Zeroizing::new([0u8; 32]);
+        let mut dh = Zeroizing::new([0u8; 32]);
         sig.copy_from_slice(&dev[..32]);
         dh.copy_from_slice(&dev[32..]);
-        let device = DeviceKeys::from_secrets(sig, dh);
+        let device = DeviceKeys::from_secrets(*sig, *dh);
 
         // spk(32) || ML-KEM seed d||z (64)
         let mut pre = Zeroizing::new([0u8; 96]);
         hkdf_sha256(None, seed, labels::RESCUE_PREKEYS, &mut *pre)?;
-        let mut spk = [0u8; 32];
+        let mut spk = Zeroizing::new([0u8; 32]);
         let mut pq_seed = Zeroizing::new([0u8; 64]);
         spk.copy_from_slice(&pre[..32]);
         pq_seed.copy_from_slice(&pre[32..]);
-        let prekeys = PrekeySecrets::from_parts(RESCUE_PREKEY_ID, spk, RESCUE_PREKEY_ID, &pq_seed);
+        let prekeys = PrekeySecrets::from_parts(RESCUE_PREKEY_ID, *spk, RESCUE_PREKEY_ID, &pq_seed);
         Ok(RescueKeys { device, prekeys })
     }
 

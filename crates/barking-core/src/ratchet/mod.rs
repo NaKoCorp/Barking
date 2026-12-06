@@ -25,6 +25,11 @@ pub(crate) use state::STATE_CLONES;
 /// Maximum number of skipped message keys within a single chain.
 pub const MAX_SKIP: u32 = 1000;
 
+/// Highest message number (`n`, and `pn`) a held first message may carry
+/// (`RatchetState::hold_first`): the keys before it are set aside with the
+/// held state, so the sender must not choose how many.
+pub const MAX_HELD_INDEX: u32 = 32;
+
 /// Maximum number of skipped keys kept in total; beyond that, the oldest are dropped.
 pub const MAX_SKIPPED_TOTAL: usize = 2000;
 

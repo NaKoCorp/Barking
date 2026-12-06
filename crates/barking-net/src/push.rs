@@ -16,9 +16,10 @@ use barking_core::{Core, CoreError};
 use barking_packet::{DEFAULT_TTL_SECS, MailboxId};
 use barking_proto::NodeId;
 use barking_proto::push::{
-    ApnsEnv, RelayRef, SubKind, Subscription, WakeReason, WakeToken, cancel_hash, seal,
+    ApnsEnv, RelayRef, SEAL_PUBLIC_LEN, SubKind, Subscription, WakeReason, WakeToken, cancel_hash,
+    relay_public_ok, seal,
 };
-use rand_core::CryptoRng;
+use rand_core::{CryptoRng, Rng};
 use serde::{Deserialize, Serialize};
 
 /// Days ahead of today whose mailboxes are subscribed.
@@ -33,42 +34,100 @@ pub const PUSH_STATE_KEY: &str = "push";
 /// How long a node that did not wake is left out of the plan.
 pub const NO_WAKE_SECS: u64 = 86_400;
 
-/// Version of the encoding. Format 1 (no kind: every subscription was a
-/// `Messages` one) still reads, as `Messages`; it is written back as the
-/// current format on the next save. Any other value reads as an unreadable
-/// state. Frozen: any change to `Stored` must bump `FORMAT` and migrate the
-/// older formats (`push_state_golden_bytes` holds the bytes of format 2,
-/// `push_state_format_1_reads_as_messages` those of format 1).
-const FORMAT: u8 = 2;
-const FORMAT_1: u8 = 1;
+/// Version of the encoding. Only this format reads: any other value (the
+/// formats 1 and 2 of earlier versions included) reads as no state. Frozen:
+/// any change to `Stored` must bump `FORMAT` (`push_state_golden_bytes`
+/// holds its bytes).
+const FORMAT: u8 = 3;
+/// Domain of the APNs collapse label (see `PushState::collapse_for`).
+const COLLAPSE_DOMAIN: &[u8] = b"barking/v1/apns-collapse";
 
 /// What the relay and the sealing key are, and the device token to wake.
+///
+/// `seal_public` is the relay's hybrid sealing key (`x25519_pub || mlkem_ek`,
+/// `SEAL_PUBLIC_LEN` bytes). Build one from outside input only after
+/// `relay_public_ok`: `build_subscription` seals to it and `seal` panics on
+/// a key that fails it. `seal_key_id` names that key at the relay; v3 key ids
+/// must not reuse v2 ids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushConfig {
     pub relay: RelayRef,
-    pub seal_public: [u8; 32],
+    #[serde(with = "seal_public_bytes")]
+    pub seal_public: Box<[u8; SEAL_PUBLIC_LEN]>,
     pub seal_key_id: u8,
     pub apns_token: Vec<u8>,
     pub env: ApnsEnv,
 }
 
+/// Serde has no `[u8; 1216]` impl: a tuple of `SEAL_PUBLIC_LEN` bytes, which
+/// postcard writes without a length prefix.
+mod seal_public_bytes {
+    use std::fmt;
+
+    use barking_proto::push::SEAL_PUBLIC_LEN;
+    use serde::de::{Error, SeqAccess, Visitor};
+    use serde::ser::SerializeTuple;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        bytes: &[u8; SEAL_PUBLIC_LEN],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut t = s.serialize_tuple(SEAL_PUBLIC_LEN)?;
+        for b in bytes {
+            t.serialize_element(b)?;
+        }
+        t.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Box<[u8; SEAL_PUBLIC_LEN]>, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Box<[u8; SEAL_PUBLIC_LEN]>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "{SEAL_PUBLIC_LEN} bytes")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Box::new([0u8; SEAL_PUBLIC_LEN]);
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = seq
+                        .next_element()?
+                        .ok_or_else(|| A::Error::invalid_length(i, &self))?;
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_tuple(SEAL_PUBLIC_LEN, V)
+    }
+}
+
 /// Key of the configuration in the core's database.
 pub const PUSH_CONFIG_KEY: &str = "push-config";
 /// Version of the stored configuration. Frozen: any change to `PushConfig`
-/// must bump it and migrate (`push_config_golden_bytes` holds its bytes).
-const CONFIG_FORMAT: u8 = 1;
+/// must bump it (`push_config_golden_bytes` holds its bytes). Only this
+/// format reads: any other reads as push off
+/// (`push_config_unknown_format_is_absent`), and the app sets the
+/// configuration again at its next launch.
+const CONFIG_FORMAT: u8 = 2;
 
 impl PushConfig {
     /// Reads the configuration the app set (`None`: push off). An unreadable
-    /// one reads as push off: the next sync cancels what it held, the app
-    /// sets it again at its next launch.
+    /// one, of another format, or whose sealing key fails `relay_public_ok`
+    /// reads as push off: the next sync cancels what it held, the app sets it
+    /// again at its next launch.
     pub fn load(core: &Core) -> Result<Option<PushConfig>, CoreError> {
         let bytes = core.transport_state(PUSH_CONFIG_KEY)?.unwrap_or_default();
         if bytes.is_empty() {
             return Ok(None);
         }
         let cfg = match bytes.split_first() {
-            Some((&CONFIG_FORMAT, rest)) => postcard::from_bytes(rest).ok(),
+            Some((&CONFIG_FORMAT, rest)) => postcard::from_bytes::<PushConfig>(rest)
+                .ok()
+                .filter(|cfg| relay_public_ok(&cfg.seal_public)),
             _ => None,
         };
         if cfg.is_none() {
@@ -129,36 +188,16 @@ impl Default for PushPrefs {
     }
 }
 
-/// Format 1 of the preferences: no `invites` (read as on).
-#[derive(Deserialize)]
-struct PushPrefsV1 {
-    instant: bool,
-    preview: Preview,
-    last_wake: Option<u64>,
-}
-
-impl From<PushPrefsV1> for PushPrefs {
-    fn from(p: PushPrefsV1) -> Self {
-        PushPrefs {
-            instant: p.instant,
-            preview: p.preview,
-            last_wake: p.last_wake,
-            invites: true,
-        }
-    }
-}
-
 /// Key of the preferences in the core's database.
 pub const PUSH_PREFS_KEY: &str = "push-prefs";
 /// Version of the stored preferences. Frozen: any change to `PushPrefs` must
-/// bump it and migrate (`push_prefs_golden_bytes` holds its bytes). Format 1
-/// (no `invites`) still reads, with `invites` on; it is written back as the
-/// current format on the next store.
+/// bump it (`push_prefs_golden_bytes` holds its bytes). Only this format
+/// reads: any other reads as the defaults.
 const PREFS_FORMAT: u8 = 2;
-const PREFS_FORMAT_1: u8 = 1;
 
 impl PushPrefs {
-    /// Reads the preferences; absent or unreadable ones read as the defaults.
+    /// Reads the preferences; absent, unreadable or of another format, they
+    /// read as the defaults.
     pub fn load(core: &Core) -> Result<PushPrefs, CoreError> {
         let bytes = core.transport_state(PUSH_PREFS_KEY)?.unwrap_or_default();
         if bytes.is_empty() {
@@ -166,9 +205,6 @@ impl PushPrefs {
         }
         let prefs = match bytes.split_first() {
             Some((&PREFS_FORMAT, rest)) => postcard::from_bytes(rest).ok(),
-            Some((&PREFS_FORMAT_1, rest)) => postcard::from_bytes::<PushPrefsV1>(rest)
-                .ok()
-                .map(PushPrefs::from),
             _ => None,
         };
         Ok(prefs.unwrap_or_else(|| {
@@ -190,44 +226,61 @@ impl PushPrefs {
 pub struct BoxSubs {
     /// Day of the mailbox.
     pub day: u32,
-    /// Collapse label, the same on every node of the mailbox.
-    pub collapse: [u8; 16],
     /// Nodes holding a subscription, with the secret that cancels it.
     pub nodes: Vec<(NodeId, [u8; 32])>,
 }
 
-/// Subscriptions kept between runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Subscriptions kept between runs. `Debug` leaves out the secrets: the
+/// label key, and the subscriptions' cancel secrets (counted only).
+#[derive(Clone, PartialEq, Eq)]
 pub struct PushState {
     /// BLAKE3 of the encoded `PushConfig` the subscriptions were made with;
     /// `None` when push is off.
     pub config_hash: Option<[u8; 32]>,
+    /// 32 random bytes, made once per device and kept: the key of the APNs
+    /// collapse labels (`collapse_for`). Never leaves the device.
+    pub label_key: [u8; 32],
     /// By mailbox and kind: the two kinds of a mailbox are distinct
-    /// subscriptions on the node, with their own secrets and labels.
+    /// subscriptions on the node, with their own secrets.
     pub subs: BTreeMap<(MailboxId, SubKind), BoxSubs>,
     /// End of the time a node is left out, by node.
     pub no_wake: BTreeMap<NodeId, u64>,
 }
 
-/// Mailbox, kind, day, collapse label, nodes with their cancel secret.
-type StoredBox = (MailboxId, SubKind, u32, [u8; 16], Vec<(NodeId, [u8; 32])>);
+impl std::fmt::Debug for PushState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushState")
+            .field("config_hash", &self.config_hash)
+            .field("label_key", &"<redacted>")
+            .field("subs", &self.subs.len())
+            .field("no_wake", &self.no_wake)
+            .finish()
+    }
+}
+
+impl Default for PushState {
+    /// An empty state with a fresh random label key.
+    fn default() -> Self {
+        let mut label_key = [0u8; 32];
+        rand::rng().fill_bytes(&mut label_key);
+        PushState {
+            config_hash: None,
+            label_key,
+            subs: BTreeMap::new(),
+            no_wake: BTreeMap::new(),
+        }
+    }
+}
+
+/// Mailbox, kind, day, nodes with their cancel secret.
+type StoredBox = (MailboxId, SubKind, u32, Vec<(NodeId, [u8; 32])>);
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
     format: u8,
     config_hash: Option<[u8; 32]>,
+    label_key: [u8; 32],
     subs: Vec<StoredBox>,
-    no_wake: Vec<(NodeId, u64)>,
-}
-
-/// Format 1: mailbox, day, collapse label, nodes (all `Messages`).
-type StoredBox1 = (MailboxId, u32, [u8; 16], Vec<(NodeId, [u8; 32])>);
-
-#[derive(Deserialize)]
-struct Stored1 {
-    format: u8,
-    config_hash: Option<[u8; 32]>,
-    subs: Vec<StoredBox1>,
     no_wake: Vec<(NodeId, u64)>,
 }
 
@@ -276,53 +329,34 @@ impl PushState {
         let stored = Stored {
             format: FORMAT,
             config_hash: self.config_hash,
+            label_key: self.label_key,
             subs: self
                 .subs
                 .iter()
-                .map(|((m, k), b)| (*m, *k, b.day, b.collapse, b.nodes.clone()))
+                .map(|((m, k), b)| (*m, *k, b.day, b.nodes.clone()))
                 .collect(),
             no_wake: self.no_wake.iter().map(|(n, t)| (*n, *t)).collect(),
         };
         postcard::to_allocvec(&stored).expect("a push state always encodes")
     }
 
-    /// Rebuilds a state from `encode` output; `None` if unreadable.
-    /// Format 1 reads with every entry as `Messages`.
+    /// Rebuilds a state from `encode` output; `None` if unreadable or of
+    /// another format.
     pub fn decode(bytes: &[u8]) -> Option<PushState> {
         // `format` comes first, and postcard writes a `u8` as one byte.
-        let (config_hash, subs, no_wake): (_, Vec<StoredBox>, _) = match *bytes.first()? {
-            FORMAT => {
-                let s: Stored = postcard::from_bytes(bytes).ok()?;
-                (s.config_hash, s.subs, s.no_wake)
-            }
-            FORMAT_1 => {
-                let s: Stored1 = postcard::from_bytes(bytes).ok()?;
-                debug_assert_eq!(s.format, FORMAT_1);
-                let subs = s
-                    .subs
-                    .into_iter()
-                    .map(|(m, day, collapse, nodes)| (m, SubKind::Messages, day, collapse, nodes))
-                    .collect();
-                (s.config_hash, subs, s.no_wake)
-            }
-            _ => return None,
-        };
+        if *bytes.first()? != FORMAT {
+            return None;
+        }
+        let s: Stored = postcard::from_bytes(bytes).ok()?;
         Some(PushState {
-            config_hash,
-            subs: subs
+            config_hash: s.config_hash,
+            label_key: s.label_key,
+            subs: s
+                .subs
                 .into_iter()
-                .map(|(m, kind, day, collapse, nodes)| {
-                    (
-                        (m, kind),
-                        BoxSubs {
-                            day,
-                            collapse,
-                            nodes,
-                        },
-                    )
-                })
+                .map(|(m, kind, day, nodes)| ((m, kind), BoxSubs { day, nodes }))
                 .collect(),
-            no_wake: no_wake.into_iter().collect(),
+            no_wake: s.no_wake.into_iter().collect(),
         })
     }
 
@@ -340,33 +374,24 @@ impl PushState {
         self.subs.clear();
     }
 
-    /// Collapse label of `mailbox` for `kind`, created (with an entry that
-    /// holds no node yet) the first time, so that the label sealed into the
-    /// first subscription is the one `note_subscribed` keeps.
-    pub fn collapse_for(
-        &mut self,
-        mailbox: MailboxId,
-        kind: SubKind,
-        day: u32,
-        rng: &mut impl CryptoRng,
-    ) -> [u8; 16] {
-        self.subs
-            .entry((mailbox, kind))
-            .or_insert_with(|| {
-                let mut collapse = [0u8; 16];
-                rng.fill_bytes(&mut collapse);
-                BoxSubs {
-                    day,
-                    collapse,
-                    nodes: Vec::new(),
-                }
-            })
-            .collapse
+    /// APNs collapse label for a wake of `reason` on `day`:
+    /// `BLAKE3-keyed(label_key, "barking/v1/apns-collapse" || reason || day LE)`
+    /// truncated to 16 bytes. The mailbox does not enter it, so Apple sees at
+    /// most one label per reason and per day on this device, never one per
+    /// conversation; the key differs per device, so labels do not link
+    /// devices either.
+    pub fn collapse_for(&self, reason: WakeReason, day: u32) -> [u8; 16] {
+        let mut hasher = blake3::Hasher::new_keyed(&self.label_key);
+        hasher.update(COLLAPSE_DOMAIN);
+        hasher.update(&[reason as u8]);
+        hasher.update(&day.to_le_bytes());
+        let mut label = [0u8; 16];
+        label.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+        label
     }
 
     /// `node` accepted the subscription of `mailbox` for `kind`; `secret`
-    /// cancels it. The collapse label is created with the first node of the
-    /// entry.
+    /// cancels it.
     pub fn note_subscribed(
         &mut self,
         mailbox: MailboxId,
@@ -374,13 +399,11 @@ impl PushState {
         day: u32,
         node: NodeId,
         secret: [u8; 32],
-        rng: &mut impl CryptoRng,
     ) {
-        self.collapse_for(mailbox, kind, day, rng);
-        let b = self
-            .subs
-            .get_mut(&(mailbox, kind))
-            .expect("entry just ensured");
+        let b = self.subs.entry((mailbox, kind)).or_insert_with(|| BoxSubs {
+            day,
+            nodes: Vec::new(),
+        });
         match b.nodes.iter_mut().find(|(n, _)| *n == node) {
             Some(entry) => entry.1 = secret,
             None => b.nodes.push((node, secret)),
@@ -556,16 +579,26 @@ pub fn expires_day(day: u32, kind: SubKind) -> u32 {
     }
 }
 
+/// Wake reason a subscription of `kind` carries in its sealed token.
+pub fn wake_reason(kind: SubKind) -> WakeReason {
+    match kind {
+        SubKind::Messages => WakeReason::Message,
+        SubKind::Acks => WakeReason::Receipt,
+    }
+}
+
 /// Builds the subscription of `mailbox` (of `day`) for `kind` to send to a
 /// node, and the secret that cancels it. The sealed token carries the wake
 /// reason of the kind (`Messages` → `Message`, `Acks` → `Receipt`), so that
 /// the relay sends a receipt wake as a background push. `collapse` comes
-/// from `PushState::collapse_for`, called first. A `Messages` subscription
+/// from `PushState::collapse_for` (see `wake_reason`). A `Messages` subscription
 /// expires the day after the mailbox's day, so that a node a day ahead still
 /// takes it. An `Acks` one expires `lifetime_days() + 1` days after: a
 /// message sealed just before midnight expires a lifetime later, just
 /// before a midnight, and the node's purge that notices it may run just
 /// after; the subscriber must still be there to be woken.
+///
+/// Panics if `cfg.seal_public` fails `relay_public_ok` (see `PushConfig`).
 pub fn build_subscription(
     cfg: &PushConfig,
     mailbox: MailboxId,
@@ -580,10 +613,7 @@ pub fn build_subscription(
         env: cfg.env,
         collapse,
         expires_day,
-        reason: match kind {
-            SubKind::Messages => WakeReason::Message,
-            SubKind::Acks => WakeReason::Receipt,
-        },
+        reason: wake_reason(kind),
     };
     let sealed = seal(&cfg.seal_public, cfg.seal_key_id, &token, rng);
     let mut secret = [0u8; 32];

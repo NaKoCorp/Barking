@@ -70,7 +70,7 @@ final class AppDelegateTests: XCTestCase {
         push.info = [
             "BarkingRelayHost": "relay.local", "BarkingRelayPort": "4434",
             "BarkingRelayId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            "BarkingRelaySealId": "1", "BarkingRelaySealPublic": String(repeating: "5e", count: 32),
+            "BarkingRelaySealId": "1", "BarkingRelaySealPublic": String(repeating: "5e", count: 1216),
         ]
         push.authorization = { status }
         push.token = token

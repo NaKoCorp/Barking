@@ -1,4 +1,4 @@
-//! `barking-push`: `run`, `keygen-seal`, `keygen-node`.
+//! `barking-push`: `run`, `seal-keygen`, `seal-public`, `keygen-node`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -8,18 +8,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use barking_proto::push::SealKey;
 use barking_proto::{NodeId, generate_node_key};
 use barking_push::config::{self, RelayConfig};
 use barking_push::{ApnsPusher, ConnLimits, RelayStats, bind, report_loop, serve};
 use clap::{Parser, Subcommand};
 use rand::Rng;
 use tokio::sync::watch;
-use tracing::level_filters::LevelFilter;
-use tracing_subscriber::filter::Targets;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{Layer, registry};
-use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -40,14 +35,16 @@ enum Cmd {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Writes a new X25519 seal key (raw 32 bytes, mode 0600); prints its id
-    /// and public key (hex), to be published for clients.
-    KeygenSeal {
+    /// Writes a new hybrid seal key file (`BKPS3` + 32-byte secret, mode
+    /// 0600); prints its public key (hex), to be published for clients.
+    SealKeygen {
         #[arg(long)]
         out: PathBuf,
-        /// Key identifier (0 to 255), unique among the configured keys.
+    },
+    /// Prints the public key (hex, 1216 bytes) of a seal key file.
+    SealPublic {
         #[arg(long)]
-        id: u8,
+        key: PathBuf,
     },
     /// Writes a new relay identity (node key format, mode 0600); prints the
     /// NodeId.
@@ -74,18 +71,23 @@ fn create_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     res
 }
 
-fn keygen_seal(out: &Path, id: u8) -> Result<(), BoxError> {
-    let mut raw = Zeroizing::new([0u8; 32]);
-    rand::rng().fill_bytes(raw.as_mut_slice());
-    let secret = StaticSecret::from(*raw);
-    create_private(out, raw.as_slice())?;
-    let public = PublicKey::from(&secret);
-    println!("id         : {id}");
-    println!(
-        "public key : {}",
-        data_encoding::HEXLOWER.encode(public.as_bytes())
-    );
+fn seal_keygen(out: &Path) -> Result<(), BoxError> {
+    let mut file = Zeroizing::new(Vec::with_capacity(config::SEAL_KEY_MAGIC.len() + 32));
+    file.extend_from_slice(config::SEAL_KEY_MAGIC);
+    file.resize(config::SEAL_KEY_MAGIC.len() + 32, 0);
+    rand::rng().fill_bytes(&mut file[config::SEAL_KEY_MAGIC.len()..]);
+    create_private(out, &file)?;
+    print_seal_public(&config::load_seal_key(out)?);
     Ok(())
+}
+
+fn seal_public(key: &Path) -> Result<(), BoxError> {
+    print_seal_public(&config::load_seal_key(key)?);
+    Ok(())
+}
+
+fn print_seal_public(key: &SealKey) {
+    println!("{}", data_encoding::HEXLOWER.encode(key.public()));
 }
 
 /// Writes the key (base32 text, like `barking-node`'s node.key) to a
@@ -115,24 +117,6 @@ fn keygen_node(out: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
-fn init_logging() {
-    let filter = Targets::new()
-        .with_default(LevelFilter::OFF)
-        .with_target("barking_push", LevelFilter::INFO)
-        .with_target("barking_proto", LevelFilter::WARN)
-        .with_target("quinn", LevelFilter::WARN)
-        .with_target("quinn_proto", LevelFilter::WARN);
-    registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
-                .with_ansi(false)
-                .without_time()
-                .with_filter(filter),
-        )
-        .init();
-}
-
 async fn shutdown_signal() {
     use tokio::signal::unix::{SignalKind, signal};
     match (
@@ -160,8 +144,9 @@ fn run(config_path: &Path) -> Result<(), BoxError> {
         max_connections_per_ip: cfg.max_connections_per_ip,
     };
     let every = Duration::from_secs(cfg.log_interval_secs);
+    let served = cfg.apns_environments.clone();
 
-    init_logging();
+    barking_push::logging::init_stderr();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -171,7 +156,9 @@ fn run(config_path: &Path) -> Result<(), BoxError> {
         let (stop_tx, stop_rx) = watch::channel(false);
         tracing::info!("relay {id} started");
         let reporter = tokio::spawn(report_loop(stats.clone(), every, stop_rx.clone()));
-        let server = tokio::spawn(serve(endpoints, id, keys, pusher, stats, limits, stop_rx));
+        let server = tokio::spawn(serve(
+            endpoints, id, keys, pusher, stats, served, limits, stop_rx,
+        ));
         shutdown_signal().await;
         let _ = stop_tx.send(true);
         let _ = server.await;
@@ -189,7 +176,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.cmd {
         Cmd::Run { config } => run(&config),
-        Cmd::KeygenSeal { out, id } => keygen_seal(&out, id),
+        Cmd::SealKeygen { out } => seal_keygen(&out),
+        Cmd::SealPublic { key } => seal_public(&key),
         Cmd::KeygenNode { out } => keygen_node(&out),
     };
     match r {

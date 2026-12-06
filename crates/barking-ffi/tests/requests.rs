@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use barking_core::{Core, parse_fingerprint};
-use barking_ffi::{BarkingError, ContactRequestInfo, Device, InviteStatus};
+use barking_ffi::{BarkingError, ContactRequestInfo, Device, InviteStatus, RequestOverflow};
 use common::{config, device};
 
 fn now() -> u64 {
@@ -179,6 +179,26 @@ fn hide_and_seen_flags() {
     assert!(only_request(&s.bob).hidden);
     s.bob.mark_requests_seen().unwrap();
     assert!(!only_request(&s.bob).unseen);
+}
+
+/// Spec B8: nothing to tell while the list never filled up (the core
+/// counts are tested in barking-core); a request's page opened is recorded,
+/// an unknown one refused.
+#[test]
+fn request_overflow_taken_and_request_opened() {
+    let s = alice_invited_bob();
+    let none = RequestOverflow {
+        evicted: 0,
+        ignored: 0,
+    };
+    assert_eq!(s.bob.take_request_overflow().unwrap(), none);
+    assert_eq!(s.bob.take_request_overflow().unwrap(), none);
+    s.bob.mark_request_opened(s.fa.clone()).unwrap();
+    let other = s.bob.fingerprint().unwrap();
+    assert!(matches!(
+        s.bob.mark_request_opened(other),
+        Err(BarkingError::NotFound)
+    ));
 }
 
 #[test]

@@ -31,6 +31,7 @@ mod removed;
 mod requests;
 mod rescue;
 mod root_lock;
+mod rotation;
 mod route;
 mod send;
 mod sync;
@@ -46,8 +47,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::contact::ContactCard;
 use crate::fragment::Reassembler;
+use crate::handshake::VersionedBundle;
 use crate::handshake::pqxdh::InitialMessage;
-use crate::handshake::{PrekeyBundle, PrekeySecrets};
+use crate::handshake::ring::{self, PrekeyRing};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint, RecoveryPhrase,
     RescueKeys, RootIdentity, safety_number,
@@ -55,7 +57,7 @@ use crate::identity::{
 use crate::mailbox::{MailboxId, day_of, intro_mailbox, session_mailbox};
 use crate::packet::{DEFAULT_TTL_SECS, Kind, Packet, PacketId};
 use crate::ratchet::RatchetState;
-use crate::store::{EventClass, MessageId, MessageRow, MessageStatus, Queries, Store};
+use crate::store::{MessageId, MessageRow, MessageStatus, Queries, Store};
 use crate::transparency::TransparencyEvent;
 use crate::{CoreError, Result};
 
@@ -85,8 +87,12 @@ pub use receive::{
 };
 pub use remove::LeaveState;
 pub use removed::Removed;
-pub use requests::{Accepted, ContactRequest, InviteOutcome, InviteState};
+pub use requests::{
+    Accepted, ContactRequest, InviteOutcome, InviteState, R_AWAITING_CARD, R_CARD_MISMATCH,
+    RequestOverflow,
+};
 pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
+pub use rotation::{MAX_BUNDLE_UPDATE_DELAY_SECS, MaintainOutcome};
 pub use route::{RouteEntry, RouteStep};
 
 use log_limit::LogLimiter;
@@ -100,8 +106,8 @@ const META_DEVICE_NAME: &str = "device_name";
 const META_DISPLAY_NAME: &str = "display_name";
 /// Node hints carried by my contact card (`set_card_nodes`).
 pub(super) const META_CARD_NODES: &str = "card_nodes";
-const META_PREKEYS: &str = "prekeys";
 const META_DEVICE_LIST: &str = "device_list";
+/// Versioned key packets of my other devices (`Vec<VersionedBundle>`).
 const META_LINKED_BUNDLES: &str = "linked_bundles";
 /// Last day (day number) on which this device polled its mailboxes.
 const META_LAST_POLLED: &str = "last_polled_day";
@@ -339,11 +345,11 @@ impl fmt::Debug for ReceiveOutcome {
     }
 }
 
-/// Proof that a device owns its introduction mailbox: its public keys and
-/// an Ed25519 signature by the device signing key.
+/// Proof that a device owns its introduction mailbox of a day: the device
+/// signing key blinded for that day and an Ed25519 signature under it
+/// (`barking_packet::sign_blinded`). No long-term key.
 pub struct IntroOwnerSignature {
-    pub sig: [u8; 32],
-    pub dh: [u8; 32],
+    pub blinded: [u8; 32],
     pub signature: [u8; 64],
 }
 
@@ -371,12 +377,11 @@ pub struct Core {
     /// (`assemble`, `reload_root`): absent with it.
     rescue: Option<RescueKeys>,
     device: DeviceKeys,
-    prekeys: PrekeySecrets,
     /// My signed device list (the most recent one I know).
     devices: DeviceList,
-    /// Key packets of my other devices (`link_device` on
+    /// Versioned key packets of my other devices (`link_device` on
     /// the admin, link packet on a linked device).
-    linked_bundles: Vec<PrekeyBundle>,
+    linked_bundles: Vec<VersionedBundle>,
     /// Awaiting link (`begin_link` without `finish_link`): `devices`
     /// is then a dummy list (see `link.rs`) and any operation that
     /// requires a linked device returns `CoreError::LinkPending`.
@@ -392,6 +397,8 @@ pub struct Core {
     /// Sent messages whose delivery changed since the last
     /// `take_delivery_changes`, as `(contact, row id)`, in memory.
     delivery_changes: delivery::ChangeList,
+    /// Introduction mailboxes already computed, in memory.
+    intro_memo: crate::mailbox::IntroMemo,
 }
 
 impl fmt::Debug for Core {
@@ -466,19 +473,19 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<Core> {
         let device = DeviceKeys::generate(rng);
-        // No one-time key: cards are public and reused.
-        let prekeys = PrekeySecrets::generate(rng, 0);
+        // Generation 0 issued now (`ring::META_PREKEYS_V2`).
+        let key_ring = PrekeyRing::new(rng, now);
         let cert = DeviceCertificate::issue(&root, &device, device_name, now)?;
         // Version = timestamp (at least 1): a later recovery
         // replaces the contacts' known list, `link_device` stays monotonic.
         let devices = DeviceList::sign(&root, now.max(1), vec![cert])?;
-        let linked_bundles: Vec<PrekeyBundle> = Vec::new();
+        let linked_bundles: Vec<VersionedBundle> = Vec::new();
         store.transaction(|tx| {
             root_lock::store_seed(tx, &root.to_seed())?;
             let dev = Zeroizing::new(device.to_bytes().to_vec());
             tx.put_meta(META_DEVICE, &*dev)?;
             tx.put_meta(META_DEVICE_NAME, &device_name)?;
-            tx.put_meta(META_PREKEYS, &prekeys)?;
+            ring::create_ring(tx, &key_ring)?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
             if restoring {
                 tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
@@ -489,24 +496,15 @@ impl Core {
             tx.put_meta(rescue::META_RESCUE_ANNOUNCED, &true)?;
             tx.put_meta(META_LINKED_BUNDLES, &linked_bundles)
         })?;
-        Core::assemble(
-            store,
-            Some(root),
-            device,
-            prekeys,
-            devices,
-            linked_bundles,
-            false,
-        )
+        Core::assemble(store, Some(root), device, devices, linked_bundles, false)
     }
 
     fn assemble(
         store: Store,
         root: Option<RootIdentity>,
         device: DeviceKeys,
-        prekeys: PrekeySecrets,
         devices: DeviceList,
-        linked_bundles: Vec<PrekeyBundle>,
+        linked_bundles: Vec<VersionedBundle>,
         pending: bool,
     ) -> Result<Core> {
         let rescue = rescue_keys_of(root.as_ref())?;
@@ -516,7 +514,6 @@ impl Core {
             root,
             rescue,
             device,
-            prekeys,
             devices,
             linked_bundles,
             pending,
@@ -524,6 +521,7 @@ impl Core {
             log_limiter: LogLimiter::default(),
             failed_notices: delivery::ChangeList::default(),
             delivery_changes: delivery::ChangeList::default(),
+            intro_memo: crate::mailbox::IntroMemo::default(),
         })
     }
 
@@ -571,9 +569,6 @@ impl Core {
         let device = DeviceKeys::from_bytes(&dev_bytes);
         // A sealed seed stays sealed until `unlock_root`.
         let root = root_lock::clear_seed(&store)?.map(|seed| RootIdentity::from_seed(&seed));
-        let prekeys = store
-            .get_meta::<PrekeySecrets>(META_PREKEYS)?
-            .ok_or_else(|| CoreError::Store("key packets missing".into()))?;
         // Device awaiting link: no signed list yet.
         let pending_root = link::pending_root(&store)?;
         let devices = match pending_root {
@@ -583,13 +578,12 @@ impl Core {
                 .ok_or_else(|| CoreError::Store("device list missing".into()))?,
         };
         let linked_bundles = store
-            .get_meta::<Vec<PrekeyBundle>>(META_LINKED_BUNDLES)?
+            .get_meta::<Vec<VersionedBundle>>(META_LINKED_BUNDLES)?
             .unwrap_or_default();
         Core::assemble(
             store,
             root,
             device,
-            prekeys,
             devices,
             linked_bundles,
             pending_root.is_some(),
@@ -658,18 +652,34 @@ impl Core {
     /// linked devices and my node hints. Writes nothing.
     pub(super) fn sign_card(&self, display_name: &str) -> Result<ContactCard> {
         let root = self.admin_root()?;
-        let mut bundles = vec![self.prekeys.bundle(&self.device, false)];
+        let mut bundles = vec![self.own_bundle(&self.store)?];
+        // As stored now: another opening of the database may have taken a
+        // newer bundle of one of my devices since this one read them.
+        let linked = OwnDevices::read(&self.store)?
+            .map_or_else(|| self.linked_bundles.clone(), |own| own.bundles);
         bundles.extend(
-            self.linked_bundles
+            linked
                 .iter()
-                .filter(|b| self.devices.certs.iter().any(|c| c.device == b.device))
+                .filter(|b| {
+                    self.devices
+                        .certs
+                        .iter()
+                        .any(|c| c.device == b.bundle.device)
+                })
                 .cloned(),
         );
+        crate::contact::require_bundles(&self.devices, &bundles)?;
         let nodes = self
             .store
             .get_meta::<Vec<Vec<u8>>>(META_CARD_NODES)?
             .unwrap_or_default();
         ContactCard::sign(root, display_name, self.devices.clone(), bundles, nodes)
+    }
+
+    /// This device's current key packet: the current generation of the
+    /// ring as stored now, versioned and signed by this device.
+    pub(super) fn own_bundle(&self, q: &impl Queries) -> Result<VersionedBundle> {
+        own_bundle(q, &self.device)
     }
 
     /// Sets the node hints carried by my contact card (opaque to the core:
@@ -707,10 +717,15 @@ impl Core {
 
     /// Changes my display name, carried by the cards the core signs
     /// itself (link packet, card update sent to
-    /// contacts). More than 64 bytes: `TooLarge`.
+    /// contacts). More than 64 bytes: `TooLarge`; a control, format or
+    /// default-ignorable character (`display_name_ok`): `Malformed("display
+    /// name")`.
     pub fn set_display_name(&mut self, name: &str) -> Result<()> {
         if name.len() > crate::identity::device::MAX_NAME_LEN {
             return Err(CoreError::TooLarge);
+        }
+        if !crate::contact::display_name_ok(name) {
+            return Err(CoreError::Malformed("display name"));
         }
         self.store.put_meta(META_DISPLAY_NAME, &name)
     }
@@ -756,14 +771,14 @@ impl Core {
             }
         };
         let rescue = self.rescue_device();
-        for &d in &days {
-            push(&mut g.intro, intro_mailbox(&me, d));
+        for m in days.iter().filter_map(|&d| intro_mailbox(&me, d)) {
+            push(&mut g.intro, m);
         }
         // The rescue device's introduction mailbox (spec §7.3), watched only
         // where the root is: no other device can open what lands there.
         if let Some(rescue) = &rescue {
-            for &d in &days {
-                push(&mut g.intro, intro_mailbox(rescue, d));
+            for m in days.iter().filter_map(|&d| intro_mailbox(rescue, d)) {
+                push(&mut g.intro, m);
             }
         }
         let sessions = self.store.all_sessions()?;
@@ -837,9 +852,11 @@ impl Core {
             }
         };
         for &d in days {
-            push(intro_mailbox(&me, d), d);
-            if let Some(rescue) = &rescue {
-                push(intro_mailbox(rescue, d), d);
+            if let Some(m) = intro_mailbox(&me, d) {
+                push(m, d);
+            }
+            if let Some(m) = rescue.as_ref().and_then(|r| intro_mailbox(r, d)) {
+                push(m, d);
             }
             for s in &sessions {
                 push(session_mailbox(&s.mailbox_secret, &my_id, d), d);
@@ -886,9 +903,11 @@ impl Core {
                     out.push(m);
                 }
             };
-            push(intro_mailbox(&me, d));
-            if let Some(rescue) = &rescue {
-                push(intro_mailbox(rescue, d));
+            if let Some(m) = intro_mailbox(&me, d) {
+                push(m);
+            }
+            if let Some(m) = rescue.as_ref().and_then(|r| intro_mailbox(r, d)) {
+                push(m);
             }
         }
         out
@@ -947,10 +966,11 @@ impl Core {
     /// called on every device, admin or not, as soon as the platform has the
     /// key. The root stays usable until `lock_root`. A device already
     /// protected: `Crypto` unless `k` opens its sealed seed (a key replaced
-    /// by the platform). The freed pages are overwritten (`secure_delete`)
+    /// by the platform). The seal is hybrid (spec PQ §4). The freed pages are overwritten (`secure_delete`)
     /// and the write-ahead log truncated, so the clear seed is gone from disk.
     pub fn protect_root(&mut self, k: &[u8; 32]) -> Result<()> {
-        self.store.transaction(|tx| root_lock::protect(tx, k))?;
+        self.store
+            .immediate_transaction(|tx| root_lock::protect(tx, k))?;
         self.store.checkpoint_truncate()
     }
 
@@ -960,11 +980,14 @@ impl Core {
     /// received meanwhile are carried out. `Crypto` if `k` is not this
     /// device's key; `NotAdmin` on a device that does not hold the root.
     pub fn unlock_root(&mut self, k: &[u8; 32], now: u64, rng: &mut impl CryptoRng) -> Result<()> {
-        let seed = root_lock::open_seed(&self.store, k)?.ok_or(CoreError::NotAdmin)?;
+        let mine = self.devices.root;
+        let opened = self.store.immediate_transaction(|tx| {
+            root_lock::unlock(tx, k, |seed| RootIdentity::from_seed(seed).public() == mine)
+        })?;
+        let Some(seed) = opened else {
+            return Err(CoreError::NotAdmin);
+        };
         let root = RootIdentity::from_seed(&seed);
-        if self.devices.root != root.public() {
-            return Err(CoreError::Crypto);
-        }
         self.rescue = rescue_keys_of(Some(&root))?;
         self.root = Some(root);
         let Core {
@@ -972,7 +995,6 @@ impl Core {
             root,
             rescue,
             device,
-            prekeys,
             ..
         } = self;
         store.transaction(|tx| {
@@ -981,13 +1003,13 @@ impl Core {
                 .get_meta::<Vec<DeviceId>>(remove::META_DEFERRED_REMOVALS)?
                 .unwrap_or_default();
             tx.delete_meta(remove::META_DEFERRED_REMOVALS)?;
-            let admin = root.as_ref().map(|r| (r, &*prekeys));
             for sender in waiting {
-                remove::on_remove_me(tx, device, admin, sender, None, now, rng)?;
+                remove::on_remove_me(tx, device, root.as_ref(), sender, None, now, rng)?;
             }
             Ok(())
         })?;
-        self.reload_own_devices()
+        self.reload_own_devices()?;
+        Ok(())
     }
 
     /// Seals the root again from the recovery `phrase`, to the new
@@ -1010,13 +1032,8 @@ impl Core {
             return Err(CoreError::NotAdmin);
         }
         let seed = root.to_seed();
-        self.store.transaction(|tx| {
-            tx.put_meta(
-                root_lock::META_ROOT_SEAL_PUB,
-                &root_lock::protection_public(k),
-            )?;
-            root_lock::store_seed(tx, &seed)
-        })?;
+        self.store
+            .immediate_transaction(|tx| root_lock::reseal(tx, &seed, k))?;
         self.store.checkpoint_truncate()?;
         self.unlock_root(k, now, rng)
     }
@@ -1043,7 +1060,7 @@ impl Core {
         };
         self.watched_days(now)
             .into_iter()
-            .map(|d| (intro_mailbox(&rescue, d), d))
+            .filter_map(|d| Some((intro_mailbox(&rescue, d)?, d)))
             .collect()
     }
 
@@ -1061,16 +1078,18 @@ impl Core {
         };
         Ok(own
             .into_iter()
-            .filter(|(m, d)| *m != intro_mailbox(&rescue, *d))
+            .filter(|(m, d)| Some(*m) != intro_mailbox(&rescue, *d))
             .collect())
     }
 
     /// Signs the owner message of a push subscription (`subscription_hash`,
     /// see `barking_packet::owner_message`) to prove this device owns
-    /// `mailbox`, its introduction mailbox for `day`. The message is derived
-    /// here, so no key ever signs caller-chosen bytes. `None` while awaiting
-    /// the link, or for any other mailbox: my rescue device's mailbox
-    /// included, which gets no wake subscription (`own_wake_mailboxes`).
+    /// `mailbox`, its introduction mailbox for `day`, with the device key
+    /// blinded for `day` (spec B3): the proof shows that day's blinded key
+    /// only, never the device's long-term keys. The message is derived here,
+    /// so no key ever signs caller-chosen bytes. `None` while awaiting the
+    /// link, or for any other mailbox: my rescue device's mailbox included,
+    /// which gets no wake subscription (`own_wake_mailboxes`).
     pub fn sign_intro_ownership(
         &self,
         mailbox: &MailboxId,
@@ -1080,16 +1099,14 @@ impl Core {
         if self.pending {
             return None;
         }
-        let me = self.device.public();
-        if *mailbox != intro_mailbox(&me, day) {
+        let blinded = barking_packet::blind_public(&self.device.public().sig, day)?;
+        if *mailbox != barking_packet::intro_mailbox_blinded(&blinded, day) {
             return None;
         }
-        let message = barking_packet::owner_message(subscription_hash, day);
-        Some(IntroOwnerSignature {
-            sig: me.sig,
-            dh: me.dh,
-            signature: self.device.sign_raw(&message),
-        })
+        let message = barking_packet::owner_message(subscription_hash, day, &blinded);
+        let (signed_by, signature) = self.device.sign_blinded(day, &message);
+        debug_assert_eq!(signed_by, blinded);
+        Some(IntroOwnerSignature { blinded, signature })
     }
 
     /// Records that the mailboxes were polled at `now`. To be called after
@@ -1130,6 +1147,25 @@ impl Core {
     pub fn transparency_log(&self, limit: usize) -> Result<Vec<(u64, TransparencyEvent)>> {
         self.store
             .recent_events(limit)?
+            .into_iter()
+            .map(|(at, bytes)| {
+                postcard::from_bytes(&bytes)
+                    .map(|e| (at, e))
+                    .map_err(|_| CoreError::Store("unreadable event".into()))
+            })
+            .collect()
+    }
+
+    /// Entries of type `kind` (`TransparencyEvent::kind`) dated `since` or
+    /// later, oldest first.
+    ///
+    /// Read by type, never through the window of the newest rows: a
+    /// contact's routine noise cannot push a proof out of it (spec B5). A
+    /// proof (`LogClass::Proof`) stays until it is 30 days old; a security
+    /// entry within its own cap.
+    pub fn events_of_kind(&self, kind: u32, since: u64) -> Result<Vec<(u64, TransparencyEvent)>> {
+        self.store
+            .events_of_kind(kind, since)?
             .into_iter()
             .map(|(at, bytes)| {
                 postcard::from_bytes(&bytes)
@@ -1336,13 +1372,24 @@ fn log(
     packet: Option<PacketId>,
     event: &TransparencyEvent,
 ) -> Result<()> {
+    log_about(q, at, packet, None, event)
+}
+
+/// `log`, the entry filed under `contact` (the contact that triggered it,
+/// `log_limit::log_per_contact`).
+fn log_about(
+    q: &impl Queries,
+    at: u64,
+    packet: Option<PacketId>,
+    contact: Option<Fingerprint>,
+    event: &TransparencyEvent,
+) -> Result<()> {
     let bytes = postcard::to_allocvec(event).map_err(|_| CoreError::Store("event".into()))?;
-    let class = if event.is_security() {
-        EventClass::Security
-    } else {
-        EventClass::Routine
-    };
-    q.append_event(at, packet, class, &bytes)
+    // The variant index heads the postcard form (`TransparencyEvent::kind`).
+    let kind = postcard::take_from_bytes::<u32>(&bytes)
+        .ok()
+        .map(|(k, _)| k);
+    q.append_event_as(at, packet, event.class(), kind, contact, &bytes)
 }
 
 /// My devices as stored: my signed list and the key packets
@@ -1351,7 +1398,7 @@ fn log(
 /// pending.
 pub(super) struct OwnDevices {
     pub list: DeviceList,
-    pub bundles: Vec<PrekeyBundle>,
+    pub bundles: Vec<VersionedBundle>,
 }
 
 impl OwnDevices {
@@ -1360,23 +1407,35 @@ impl OwnDevices {
             return Ok(None);
         };
         let bundles = q
-            .get_meta::<Vec<PrekeyBundle>>(META_LINKED_BUNDLES)?
+            .get_meta::<Vec<VersionedBundle>>(META_LINKED_BUNDLES)?
             .unwrap_or_default();
         Ok(Some(OwnDevices { list, bundles }))
     }
 
-    /// My other devices (all except `me`), with their key packet if known.
-    pub fn others(&self, me: &DevicePublic) -> Vec<(DevicePublic, Option<PrekeyBundle>)> {
+    /// My other devices (all except `me`), with their versioned key packet
+    /// if known.
+    pub fn others(&self, me: &DevicePublic) -> Vec<(DevicePublic, Option<VersionedBundle>)> {
         self.list
             .certs
             .iter()
             .filter(|c| c.device != *me)
             .map(|c| {
-                let bundle = self.bundles.iter().find(|b| b.device == c.device).cloned();
+                let bundle = self
+                    .bundles
+                    .iter()
+                    .find(|b| b.bundle.device == c.device)
+                    .cloned();
                 (c.device, bundle)
             })
             .collect()
     }
+}
+
+/// The current key packet of `device`: the current generation of the ring
+/// read in `q` (never a copy kept in memory), versioned and signed by
+/// `device`.
+pub(super) fn own_bundle(q: &impl Queries, device: &DeviceKeys) -> Result<VersionedBundle> {
+    Ok(ring::load_ring(q)?.current_bundle(device))
 }
 
 fn load_card(bytes: &[u8]) -> Result<ContactCard> {
@@ -1397,7 +1456,6 @@ fn ser_init(init: &InitialMessage) -> Result<Vec<u8>> {
         .map_err(|_| CoreError::Store("serialization".into()))
 }
 
-/// Also reads a `pending_initial` stored by 0.6.0 (`sig: None`).
 fn de_init(bytes: &[u8]) -> Result<InitialMessage> {
     InitialMessage::decode(bytes).map_err(|_| CoreError::Store("corrupted session".into()))
 }
