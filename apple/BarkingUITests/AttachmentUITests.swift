@@ -65,4 +65,79 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@",
                                                                             "albumBubble.")).count, 0)
     }
+
+    // MARK: The viewer (spec partie H "Visionneuse")
+
+    /// The `album` seed read as sent (`-BarkingUITestAlbumSent`), its
+    /// conversation open: its photos open in the viewer.
+    private func openSentAlbum(extra: [String] = [], askPhotosAgain: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication.seeded("album", extra: ["-BarkingUITestAlbumSent"] + extra)
+        if askPhotosAgain { app.resetAuthorizationStatus(for: .photos) }
+        app.launch()
+        app.tabBars.buttons["Chats"].tap()
+        openChat(app, "Sam")
+        XCTAssertTrue(album(app, "ready").waitForExistence(timeout: 10), "no sent album")
+        return app
+    }
+
+    /// Taps the album's first cell (its top-left quarter) and waits for the viewer.
+    private func openViewer(_ app: XCUIApplication) {
+        album(app, "ready").coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.2)).tap()
+        XCTAssertTrue(app.buttons["viewer.close"].waitForExistence(timeout: 5), "the viewer did not open")
+    }
+
+    private func title(_ app: XCUIApplication) -> String {
+        app.descendants(matching: .any)["viewer.title"].label
+    }
+
+    func testViewerPagingLocksWhileZoomedAndSwipeDownCloses() {
+        let app = openSentAlbum()
+        openViewer(app)
+        XCTAssertEqual(title(app), "1 of 5")
+        // VoiceOver reaches every control of the bars.
+        for id in ["viewer.close", "viewer.details", "viewer.share", "viewer.save", "viewer.reply"] {
+            XCTAssertTrue(app.buttons[id].isHittable, "\(id) is not reachable")
+        }
+        let page = app.descendants(matching: .any)["viewer.page.0"]
+        page.pinch(withScale: 3, velocity: 2)
+        page.swipeLeft()
+        XCTAssertEqual(title(app), "1 of 5", "a swipe on a zoomed photo turned the page")
+        // A double tap brings the photo back to its fitted size: paging again.
+        page.doubleTap()
+        page.swipeLeft()
+        XCTAssertTrue(app.descendants(matching: .any)["viewer.title"].waitUntil({ $0.label == "2 of 5" }),
+                      "the page did not turn: \(title(app))")
+        app.descendants(matching: .any)["viewer.page.1"].swipeDown(velocity: .fast)
+        XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 5), "a swipe down did not close")
+        XCTAssertTrue(album(app, "ready").exists)
+    }
+
+    func testViewerSaveAsksOnceAndReplyLandsInComposer() {
+        let app = openSentAlbum(askPhotosAgain: true)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        openViewer(app)
+        let saved = app.descendants(matching: .any)["viewer.saved"]
+        // The add-only prompt shows in the app's tree or SpringBoard's.
+        let allow = NSPredicate(format: "label == %@", "Allow")
+        let prompts = [app, springboard].map { $0.alerts.buttons.matching(allow).firstMatch }
+        var asked = 0
+        for attempt in 1...2 {
+            app.buttons["viewer.save"].tap()
+            // The note stays 2 s: watched for together with a prompt.
+            XCTAssertTrue(saved.waitUntil({ note in
+                if let prompt = prompts.first(where: \.exists) {
+                    asked += 1
+                    prompt.tap()
+                }
+                return note.exists
+            }), "save \(attempt) did not say saved")
+            XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertLessThanOrEqual(asked, 1, "the permission was asked twice")
+        app.buttons["viewer.reply"].tap()
+        XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 5), "Reply did not close the viewer")
+        let banner = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Replying to")).firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "Reply did not land in the composer")
+        XCTAssertTrue(app.textFields["Message"].hasKeyboardFocus || app.textFields["Message"].isHittable)
+    }
 }
