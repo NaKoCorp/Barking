@@ -138,11 +138,14 @@ final class AttachmentUITests: XCTestCase {
             }), "save \(attempt) did not say saved")
             XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
         }
-        XCTAssertLessThanOrEqual(asked, 1, "the permission was asked twice")
+        // Reset before launch: asked at the first save, never again.
+        XCTAssertEqual(asked, 1, "the permission was asked \(asked) times")
         app.buttons["viewer.reply"].tap()
         XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 5), "Reply did not close the viewer")
         let banner = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Replying to")).firstMatch
         XCTAssertTrue(banner.waitForExistence(timeout: 5), "Reply did not land in the composer")
-        XCTAssertTrue(app.textFields["Message"].hasKeyboardFocus || app.textFields["Message"].isHittable)
+        // The reply waits in the composer, which is on screen again. Reply
+        // does not raise the keyboard (nor does it from a bubble's menu).
+        XCTAssertTrue(app.textFields["Message"].isHittable, "the composer is not on screen")
     }
 }
