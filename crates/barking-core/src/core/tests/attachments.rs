@@ -895,7 +895,7 @@ fn downloads_follow_policy() {
     assert_eq!(views.len(), 1);
     assert!(!views[0].auto);
     assert_eq!(views[0].phase, AttachmentPhase::ToDownload);
-    assert_eq!(views[0].kind, MediaKind::Video);
+    assert_eq!(views[0].kind, Some(MediaKind::Video));
     assert_eq!((views[0].width, views[0].height), (1280, 720));
     assert_eq!(views[0].done_bytes, 0);
     assert_eq!(views[0].holders, 2);
@@ -1275,7 +1275,7 @@ fn received_album_shows_at_once() {
     assert_eq!(views.len(), 3);
     for (i, v) in views.iter().enumerate() {
         assert_eq!(usize::from(v.index), i);
-        assert_eq!(v.kind, MediaKind::Photo);
+        assert_eq!(v.kind, Some(MediaKind::Photo));
         assert_eq!(v.phase, AttachmentPhase::ToDownload);
         assert_eq!((v.width, v.height), (640, 480));
         assert_eq!(v.blurhash.as_deref(), Some("LEHV6nWB2yk8"));
@@ -1464,7 +1464,7 @@ fn history_import_marks_unavailable() {
         assert_eq!(views.len(), 3);
         for v in &views {
             assert_eq!(v.phase, AttachmentPhase::Unavailable);
-            assert_eq!(v.kind, MediaKind::Photo);
+            assert_eq!(v.kind, Some(MediaKind::Photo));
             assert_eq!((v.width, v.height), (640, 480));
             assert_eq!(v.blurhash.as_deref(), Some("LEHV6nWB2yk8"));
             assert_eq!(v.holders, 0);
@@ -1546,4 +1546,94 @@ fn same_reference_from_another_sender_gets_its_own_rows() {
     let files: std::collections::HashSet<_> =
         downloads(&jobs).iter().map(|d| d.file.clone()).collect();
     assert_eq!(files.len(), 6, "one file per row");
+}
+
+/// An album item of a kind or a source this client does not know is kept:
+/// its bubble says unavailable with its raw kind; it is never downloaded,
+/// and a history export carries it as it came.
+#[test]
+fn unknown_album_item_shows_unavailable() {
+    let (_dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let mut unknown_kind = received_photo(4, vec![holder(1)], NOW + LIFETIME_SECS);
+    unknown_kind.kind = 9;
+    let unknown_source = MediaRef {
+        kind: MediaKind::Photo.as_u8(),
+        source: MediaSource::Unknown {
+            tag: 7,
+            payload: vec![1, 2, 3],
+        },
+        width: 30,
+        height: 20,
+    };
+    let body = ExtContent::Attachments {
+        items: vec![
+            received_photo(3, vec![holder(1)], NOW + LIFETIME_SECS),
+            unknown_kind,
+            unknown_source,
+        ],
+        caption: CAPTION.into(),
+        reply_to: None,
+        ttl_secs: None,
+    }
+    .to_body();
+    let out = seal_body(
+        &mut a,
+        &send::Target::Contact(bob),
+        &body,
+        MessageId([0x93; 16]),
+        &mut rng,
+    );
+    assert!(matches!(
+        deliver(&mut b, &out[0].0, &mut rng),
+        ReceiveOutcome::Message { .. }
+    ));
+    let row = album_rows(&b, &alice)[0].id;
+    let views = b.attachment_views(row, NOW, NetKind::Wifi).unwrap();
+    let shown: Vec<_> = views
+        .iter()
+        .map(|v| (v.index, v.kind, v.raw_kind, v.phase))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (0, Some(MediaKind::Photo), 5, AttachmentPhase::ToDownload),
+            (1, None, 9, AttachmentPhase::Unavailable),
+            (2, Some(MediaKind::Photo), 5, AttachmentPhase::Unavailable),
+        ]
+    );
+    assert_eq!((views[2].width, views[2].height), (30, 20));
+    // Never downloaded, even when asked; a cancel changes nothing.
+    b.request_download(row, 1).unwrap();
+    b.request_download(row, 2).unwrap();
+    b.cancel_transfer(row, 2, NOW).unwrap();
+    let jobs = b.next_transfers(NOW, NetKind::Wifi).unwrap();
+    assert_eq!(downloads(&jobs).len(), 1);
+    assert_eq!(
+        b.attachment_views(row, NOW, NetKind::Wifi).unwrap()[1].phase,
+        AttachmentPhase::Unavailable
+    );
+    // Through a history export: still three items, the unknown ones as
+    // they came.
+    let history = history::export(&b.store, &std::collections::HashSet::from([alice])).unwrap();
+    let bytes = postcard::to_allocvec(&history).unwrap();
+    let history: history::History = postcard::from_bytes(&bytes).unwrap();
+    history::check_entries(&history, &std::collections::HashSet::from([alice])).unwrap();
+    let (_dn, n) = party("n", 11);
+    history::import(&n.store, &history, bob, NOW).unwrap();
+    let row = album_rows(&n, &alice)[0].id;
+    let shown: Vec<_> = n
+        .attachment_views(row, NOW, NetKind::Wifi)
+        .unwrap()
+        .iter()
+        .map(|v| (v.raw_kind, v.phase))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (5, AttachmentPhase::Unavailable),
+            (9, AttachmentPhase::Unavailable),
+            (5, AttachmentPhase::Unavailable),
+        ]
+    );
 }

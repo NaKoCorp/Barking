@@ -325,15 +325,13 @@ pub(super) fn export(q: &impl Queries, contacts: &HashSet<Fingerprint>) -> Resul
 }
 
 /// The attachments linked to the message row `row`, as an archive carries
-/// them: key zeroed, no holder.
+/// them (`attachments::stripped`): key zeroed, no holder; an item of a
+/// kind or source this client does not know as it came.
 fn exported_attachments(q: &impl Queries, row: i64) -> Result<Vec<MediaRef>> {
-    let mut refs = super::attachments::linked_refs(q, row)?;
-    for media in &mut refs {
-        let a = super::attachments::attachment_of(media)?;
-        a.key = [0; 32];
-        a.holders.clear();
-    }
-    Ok(refs)
+    Ok(super::attachments::linked_refs(q, row)?
+        .iter()
+        .map(super::attachments::stripped)
+        .collect())
 }
 
 /// Encrypts the archive with the key derived from the link secret, signed by
@@ -427,8 +425,9 @@ pub(super) fn open_archive(
 /// Each entry and each reaction concerns a contact of `contacts` (those of
 /// the link packet), message identifiers are unique and every emoji set is
 /// valid, as is every media reference and every attachment (at most
-/// `MAX_ALBUM`, each passing `check_attachment`); otherwise the whole
-/// archive is refused.
+/// `MAX_ALBUM`, each passing `check_album_item`: an item of a kind or
+/// source this client does not know is kept); otherwise the whole archive
+/// is refused.
 pub(super) fn check_entries(history: &History, contacts: &HashSet<Fingerprint>) -> Result<()> {
     let mut ids = HashSet::with_capacity(history.entries.len());
     for e in &history.entries {
@@ -444,7 +443,7 @@ pub(super) fn check_entries(history: &History, contacts: &HashSet<Fingerprint>) 
         if e.attachments.len() > MAX_ALBUM
             || e.attachments
                 .iter()
-                .any(|m| crate::content::check_attachment(m).is_err())
+                .any(|m| crate::content::check_album_item(m).is_err())
         {
             return Err(BAD_HISTORY);
         }
@@ -497,7 +496,6 @@ pub(super) fn import(
                 super::attachments::record_imported_attachments(
                     q,
                     row,
-                    message_id,
                     sender,
                     &e.attachments,
                     now,

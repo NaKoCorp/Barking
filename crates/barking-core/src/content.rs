@@ -593,7 +593,7 @@ fn check_album(items: &[MediaRef], caption: &str) -> Result<()> {
 /// checked whole ([`check_attachment`]); a kind or a source this client
 /// does not know is kept, shown as unavailable, as for a media. Kind 0, a
 /// provider's kind and a provider source are refused.
-fn check_album_item(media: &MediaRef) -> Result<()> {
+pub(crate) fn check_album_item(media: &MediaRef) -> Result<()> {
     if media.kind == 0 {
         return Err(CoreError::Malformed("attachment kind"));
     }

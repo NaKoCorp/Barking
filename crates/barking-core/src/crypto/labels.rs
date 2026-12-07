@@ -150,10 +150,11 @@ pub const ATTACHMENT_PLACE: &str = "barking/v1/attachment-place";
 /// `direction ‖ sender fingerprint ‖ wire id` (`attachment::files::LocalId`).
 pub const ATTACHMENT_LOCAL: &str = "barking/v1/attachment-local";
 
-/// BLAKE3 context of the stand-in wire id of an attachment imported from a
-/// history archive (whose key is not exported), over `message id ‖
-/// position`.
-pub const ATTACHMENT_HISTORY_ID: &str = "barking/v1/attachment-history-id";
+/// BLAKE3 context of the stand-in wire id of an attachment whose key is
+/// unknown here (imported from a history archive, which does not export
+/// it, or of a kind or source this client does not know), over `message
+/// id ‖ position`.
+pub const ATTACHMENT_STAND_IN_ID: &str = "barking/v1/attachment-stand-in-id";
 
 /// Associated data of an attachment chunk, followed by the chunk count
 /// (`u16` LE) and the padded size (`u64` LE): a chunk of another layout does

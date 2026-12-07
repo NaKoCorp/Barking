@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::attachments::{attachment_of, bitmap_len, has_bit, linked, store_ref};
+use super::attachments::{attachment_of, bitmap_len, has_bit, known, linked, store_ref};
 use super::log_limit::log_per_contact;
 use super::{Core, ephemeral};
 use crate::attachment::crypto::{DeleteKey, FileKey, placement};
@@ -130,7 +130,10 @@ pub enum AttachmentPhase {
 pub struct AttachmentView {
     /// Position in the album.
     pub index: u8,
-    pub kind: MediaKind,
+    /// `None` for a kind this client does not know (`raw_kind`).
+    pub kind: Option<MediaKind>,
+    /// The kind number as received, known or not.
+    pub raw_kind: u8,
     pub phase: AttachmentPhase,
     pub size: u64,
     /// Bytes of the file uploaded (on `MIN_HOLDERS` holders) or downloaded.
@@ -422,6 +425,10 @@ impl Core {
             let row = load_row(tx, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
             if row.direction != Direction::In {
                 return Err(CoreError::Malformed("attachment"));
+            }
+            // An item this client cannot read: nothing to download.
+            if known(&row.media).is_none() {
+                return Ok(());
             }
             tx.conn()
                 .execute(
@@ -958,6 +965,35 @@ fn delete_unlinked(q: &impl Queries, id: i64) -> Result<Option<LocalId>> {
     )))
 }
 
+/// The view of an album item of a kind or source this client does not
+/// know (`attachments::record_received_attachments`): unavailable, its raw
+/// kind and dimensions, nothing else.
+fn unknown_view(row: &Row, index: u8) -> AttachmentView {
+    AttachmentView {
+        index,
+        kind: MediaKind::from_u8(row.media.kind),
+        raw_kind: row.media.kind,
+        phase: AttachmentPhase::Unavailable,
+        size: 0,
+        done_bytes: 0,
+        mime: String::new(),
+        width: row.media.width,
+        height: row.media.height,
+        duration_ms: None,
+        waveform: None,
+        file_name: None,
+        blurhash: None,
+        path: None,
+        holders: 0,
+        expires_at: 0,
+        erased_at: None,
+        original_bytes: None,
+        stripped: 0,
+        auto: false,
+        asks_left: 0,
+    }
+}
+
 /// The view of the attachment `row` at position `index`.
 fn view(
     q: &impl Queries,
@@ -966,6 +1002,9 @@ fn view(
     now: u64,
     net: NetKind,
 ) -> Result<AttachmentView> {
+    if known(&row.media).is_none() {
+        return Ok(unknown_view(&row, index));
+    }
     let kind = row.kind()?;
     let (width, height) = (row.media.width, row.media.height);
     let a = attachment_of(&mut row.media)?;
@@ -1012,7 +1051,8 @@ fn view(
         .filter(|p| p.is_file());
     Ok(AttachmentView {
         index,
-        kind,
+        kind: Some(kind),
+        raw_kind: kind.as_u8(),
         phase,
         size: a.size,
         done_bytes,

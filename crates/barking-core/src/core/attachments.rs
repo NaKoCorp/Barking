@@ -260,8 +260,12 @@ impl Core {
 /// sent from another device): one `In` attachment row per item, in album
 /// order, `Announced`, or `Unavailable` when it has no holder or is
 /// expired at `now`. Nothing is downloaded nor any file created here (the
-/// download creates it). An item of a kind or a source this client does
-/// not know gets no row: a bubble could not show it.
+/// download creates it).
+///
+/// An item of a kind or a source this client does not know is kept,
+/// `Unavailable` (never downloaded, confirmed nor erased), as received: its
+/// bubble says "unavailable" with its raw kind. Its wire id is a stand-in
+/// ([`stand_in_id`]).
 ///
 /// Rows are per `(sender, wire id)`: the same reference from another
 /// sender gets its own row (and directory, `LocalId`); from the same
@@ -275,58 +279,91 @@ pub(super) fn record_received_attachments(
     items: &[MediaRef],
     now: u64,
 ) -> Result<()> {
-    let known = items.iter().filter_map(|media| match &media.source {
-        MediaSource::Attachment(a)
-            if MediaKind::from_u8(media.kind).is_some_and(MediaKind::is_attachment) =>
-        {
-            Some((media, a))
-        }
-        _ => None,
-    });
-    for (idx, (media, a)) in known.enumerate() {
-        let state = if a.holders.is_empty() || a.expires_at <= now {
-            AttachmentState::Unavailable
-        } else {
-            AttachmentState::Announced
+    for (idx, media) in items.iter().enumerate() {
+        let (wire, state) = match known(media) {
+            Some(a) => {
+                let state = if a.holders.is_empty() || a.expires_at <= now {
+                    AttachmentState::Unavailable
+                } else {
+                    AttachmentState::Announced
+                };
+                (wire_id(&FileKey(a.key)), state)
+            }
+            None => (
+                stand_in_id(q, message_row, idx)?,
+                AttachmentState::Unavailable,
+            ),
         };
-        let wire = wire_id(&FileKey(a.key));
         link_received(q, message_row, idx, sender, &wire, media, state, now)?;
     }
     Ok(())
 }
 
-/// Records the attachments of the message row `message_row`
-/// (`message_id`) imported from a history archive (`history::import`):
-/// `Unavailable` rows, never downloaded nor confirmed, their key zeroed
-/// and no holder whatever the archive says. Their wire id is unknown (the
-/// key is not exported): each gets one derived from `message_id` and its
-/// position (`ATTACHMENT_HISTORY_ID`), unique per message.
+/// The attachment of `media` when this client knows its kind (an
+/// attachment kind) and its source.
+pub(super) fn known(media: &MediaRef) -> Option<&AttachmentRef> {
+    match &media.source {
+        MediaSource::Attachment(a)
+            if MediaKind::from_u8(media.kind).is_some_and(MediaKind::is_attachment) =>
+        {
+            Some(a)
+        }
+        _ => None,
+    }
+}
+
+/// `media` as a history archive carries it: an attachment source has its
+/// key zeroed and no holder; any other source is kept as is.
+pub(super) fn stripped(media: &MediaRef) -> MediaRef {
+    let mut media = media.clone();
+    if let MediaSource::Attachment(a) = &mut media.source {
+        a.key = [0; 32];
+        a.holders.clear();
+    }
+    media
+}
+
+/// The stand-in wire id of item `idx` of the message row `message_row`,
+/// for an attachment whose key is unknown here (`ATTACHMENT_STAND_IN_ID`
+/// over `message id ‖ position`): unique per message.
+fn stand_in_id(q: &impl Queries, message_row: i64, idx: usize) -> Result<[u8; 16]> {
+    let message_id: Vec<u8> = q
+        .conn()
+        .query_row(
+            "SELECT message_id FROM messages WHERE id = ?1",
+            params![message_row],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    let mut input = message_id;
+    input.push(u8::try_from(idx).unwrap_or(u8::MAX));
+    let derived = blake3::derive_key(crate::crypto::labels::ATTACHMENT_STAND_IN_ID, &input);
+    let mut wire = [0u8; 16];
+    wire.copy_from_slice(&derived[..16]);
+    Ok(wire)
+}
+
+/// Records the attachments of the message row `message_row` imported from
+/// a history archive (`history::import`): `Unavailable` rows, never
+/// downloaded nor confirmed, stripped ([`stripped`]) whatever the archive
+/// says. Their wire id is unknown (the key is not exported): each gets a
+/// stand-in ([`stand_in_id`]).
 pub(super) fn record_imported_attachments(
     q: &impl Queries,
     message_row: i64,
-    message_id: crate::store::MessageId,
     sender: Fingerprint,
     items: &[MediaRef],
     now: u64,
 ) -> Result<()> {
     for (idx, item) in items.iter().enumerate() {
-        let mut media = item.clone();
-        let a = attachment_of(&mut media)?;
-        a.key = [0; 32];
-        a.holders.clear();
-        let mut input = [0u8; 17];
-        input[..16].copy_from_slice(&message_id.0);
-        input[16] = u8::try_from(idx).unwrap_or(u8::MAX);
-        let derived = blake3::derive_key(crate::crypto::labels::ATTACHMENT_HISTORY_ID, &input);
-        let mut wire = [0u8; 16];
-        wire.copy_from_slice(&derived[..16]);
+        let wire = stand_in_id(q, message_row, idx)?;
         link_received(
             q,
             message_row,
             idx,
             sender,
             &wire,
-            &media,
+            &stripped(item),
             AttachmentState::Unavailable,
             now,
         )?;
