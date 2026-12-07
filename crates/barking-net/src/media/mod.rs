@@ -120,14 +120,16 @@ pub fn providers() -> [&'static dyn MediaProvider; 1] {
     [klipy()]
 }
 
-/// The provider used for search and trending of each kind. Changing the
-/// provider of a kind is done here only.
+/// The provider used for search and trending of each kind; `None` for an
+/// attachment kind, which no provider serves. Changing the provider of a
+/// kind is done here only.
 #[must_use]
-pub fn active_provider(kind: MediaKind) -> MediaProviderId {
+pub fn active_provider(kind: MediaKind) -> Option<MediaProviderId> {
     match kind {
         MediaKind::Gif | MediaKind::Sticker | MediaKind::Clip | MediaKind::Meme => {
-            MediaProviderId::Klipy
+            Some(MediaProviderId::Klipy)
         }
+        MediaKind::Photo | MediaKind::Video | MediaKind::Voice | MediaKind::File => None,
     }
 }
 
@@ -216,7 +218,7 @@ struct Route<'a> {
 /// one is [`Table::live`]; tests build their own.
 struct Table<'a> {
     routes: Vec<Route<'a>>,
-    active: &'a dyn Fn(MediaKind) -> u8,
+    active: &'a dyn Fn(MediaKind) -> Option<u8>,
 }
 
 impl Table<'static> {
@@ -229,7 +231,7 @@ impl Table<'static> {
                     provider: p,
                 })
                 .collect(),
-            active: &|kind| active_provider(kind).as_u8(),
+            active: &|kind| active_provider(kind).map(MediaProviderId::as_u8),
         }
     }
 }
@@ -242,8 +244,8 @@ impl<'a> Table<'a> {
     /// The active provider of `kind`, which must serve it: `Unsupported`
     /// otherwise, before anything is sent.
     fn active_for(&self, kind: MediaKind) -> Result<Route<'a>, MediaError> {
-        let route = self
-            .route((self.active)(kind))
+        let route = (self.active)(kind)
+            .and_then(|number| self.route(number))
             .ok_or(MediaError::Unsupported)?;
         serves(route, kind)?;
         Ok(route)

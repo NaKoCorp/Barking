@@ -22596,3 +22596,5 @@ fn refused_invites_are_purged_after_the_resend_horizon() {
 }
 
 mod transparency;
+
+mod attachments;

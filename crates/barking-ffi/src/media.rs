@@ -13,7 +13,7 @@ use std::time::Duration;
 use barking_core::MyDevice;
 use barking_core::core::{MediaUsageDay, MediaUse};
 use barking_core::identity::DeviceId;
-use barking_core::media::{MediaKind, MediaRef, MediaSettings, MediaSource};
+use barking_core::media::{MediaKind, MediaProviderId, MediaRef, MediaSettings, MediaSource};
 use barking_net::media::{
     self as net, HttpsTransport, MediaError, MediaFormat, MediaGate, MediaKeys, MediaPage,
     MediaProvider, MediaSlot, MediaTransport, active_provider,
@@ -37,6 +37,13 @@ pub enum MediaKindInfo {
 
 impl MediaKindInfo {
     const ALL: [Self; 4] = [Self::Gif, Self::Sticker, Self::Clip, Self::Meme];
+
+    /// The provider serving this kind. Every kind the app picks has one
+    /// (`every_picker_kind_has_a_provider`); Klipy stands in should the
+    /// table ever lose one.
+    fn provider(self) -> MediaProviderId {
+        active_provider(self.into()).unwrap_or(MediaProviderId::Klipy)
+    }
 }
 
 impl From<MediaKindInfo> for MediaKind {
@@ -50,13 +57,17 @@ impl From<MediaKindInfo> for MediaKind {
     }
 }
 
-impl From<MediaKind> for MediaKindInfo {
-    fn from(k: MediaKind) -> Self {
+/// A kind the app can pick; an attachment kind is not one.
+impl TryFrom<MediaKind> for MediaKindInfo {
+    type Error = MediaKind;
+
+    fn try_from(k: MediaKind) -> Result<Self, MediaKind> {
         match k {
-            MediaKind::Gif => MediaKindInfo::Gif,
-            MediaKind::Sticker => MediaKindInfo::Sticker,
-            MediaKind::Clip => MediaKindInfo::Clip,
-            MediaKind::Meme => MediaKindInfo::Meme,
+            MediaKind::Gif => Ok(MediaKindInfo::Gif),
+            MediaKind::Sticker => Ok(MediaKindInfo::Sticker),
+            MediaKind::Clip => Ok(MediaKindInfo::Clip),
+            MediaKind::Meme => Ok(MediaKindInfo::Meme),
+            MediaKind::Photo | MediaKind::Video | MediaKind::Voice | MediaKind::File => Err(k),
         }
     }
 }
@@ -121,8 +132,9 @@ pub struct MediaUnavailableInfo {
 }
 
 /// What a message row exposes of its media: a provider source as
-/// [`MediaInfo`], any other source as [`MediaUnavailableInfo`]; at most one
-/// of the two.
+/// [`MediaInfo`], any other source (an attachment in `Media` is refused on
+/// receipt, so only an unknown one) as [`MediaUnavailableInfo`]; at most
+/// one of the two.
 pub(crate) fn message_media(
     media: Option<MediaRef>,
 ) -> (Option<MediaInfo>, Option<MediaUnavailableInfo>) {
@@ -145,7 +157,7 @@ pub(crate) fn message_media(
         ),
         Some(MediaRef {
             kind,
-            source: MediaSource::Unknown { .. },
+            source: MediaSource::Unknown { .. } | MediaSource::Attachment(_),
             width,
             height,
         }) => (
@@ -262,7 +274,7 @@ fn provider_info(p: &dyn MediaProvider) -> MediaProviderInfo {
         privacy_url: p.privacy_url().to_owned(),
         kinds: MediaKindInfo::ALL
             .into_iter()
-            .filter(|k| active_provider((*k).into()) == p.id())
+            .filter(|k| k.provider() == p.id())
             .collect(),
     }
 }
@@ -578,7 +590,7 @@ impl Device {
     pub fn media_providers(&self) -> Vec<MediaProviderInfo> {
         let mut out: Vec<MediaProviderInfo> = Vec::new();
         for kind in MediaKindInfo::ALL {
-            let p = net::provider(active_provider(kind.into()));
+            let p = net::provider(kind.provider());
             if !out.iter().any(|o| o.id == p.id().as_u8()) {
                 out.push(provider_info(p));
             }
@@ -589,14 +601,14 @@ impl Device {
     /// The provider of `kind`: what its tab's warning sheet names and
     /// links.
     pub fn media_provider_for(&self, kind: MediaKindInfo) -> MediaProviderInfo {
-        provider_info(net::provider(active_provider(kind.into())))
+        provider_info(net::provider(kind.provider()))
     }
 
     /// The settings, consent being the one of the provider of GIFs.
     pub fn media_settings(&self) -> Result<MediaSettingsInfo, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
-                let provider = active_provider(MediaKind::Gif).as_u8();
+                let provider = MediaKindInfo::Gif.provider().as_u8();
                 let settings = core.media_settings()?;
                 let enabled = core.media_allowed(provider)?;
                 Ok(settings_info(
@@ -928,6 +940,22 @@ mod tests {
             d.enable_media_provider(0, 1),
             Err(BarkingError::InvalidInput { .. })
         ));
+    }
+
+    #[test]
+    fn every_picker_kind_has_a_provider() {
+        for kind in MediaKindInfo::ALL {
+            assert!(active_provider(kind.into()).is_some(), "{kind:?}");
+            assert_eq!(MediaKindInfo::try_from(MediaKind::from(kind)), Ok(kind));
+        }
+        for kind in [
+            MediaKind::Photo,
+            MediaKind::Video,
+            MediaKind::Voice,
+            MediaKind::File,
+        ] {
+            assert_eq!(MediaKindInfo::try_from(kind), Err(kind));
+        }
     }
 
     #[test]

@@ -11,12 +11,16 @@ use core::fmt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::attachment::crypto::{chunk_count, padded_size};
+use crate::attachment::{HOLDERS, MAX_ALBUM, MAX_ATTACHMENT_BYTES};
 use crate::contact::ContactCard;
 use crate::emoji;
 use crate::envelope::{Body, MAX_TEXT_LEN};
 use crate::handshake::VersionedBundle;
 use crate::identity::{Fingerprint, RescueCert};
-use crate::media::{MAX_MEDIA_ID_LEN, MediaProviderId, MediaRef, MediaSettings, MediaSource};
+use crate::media::{
+    HolderNode, MAX_MEDIA_ID_LEN, MediaKind, MediaProviderId, MediaRef, MediaSettings, MediaSource,
+};
 use crate::store::MessageId;
 use crate::{CoreError, Result};
 
@@ -65,6 +69,25 @@ pub const KIND_BUNDLE_UPDATE: u16 = 23;
 pub const KIND_CONTACT_REQUEST_CARD: u16 = 24;
 /// Kind number of [`ExtContent::Padding`].
 pub const KIND_PADDING: u16 = 25;
+/// Kind number of [`ExtContent::Attachments`].
+pub const KIND_ATTACHMENTS: u16 = 26;
+/// Kind number of [`ExtContent::SyncAttachments`].
+pub const KIND_SYNC_ATTACHMENTS: u16 = 27;
+/// Kind number of [`ExtContent::AttachmentReceived`].
+pub const KIND_ATTACHMENT_RECEIVED: u16 = 28;
+/// Kind number of [`ExtContent::AttachmentAsk`].
+pub const KIND_ATTACHMENT_ASK: u16 = 29;
+/// Kind number of [`ExtContent::AttachmentRenewed`].
+pub const KIND_ATTACHMENT_RENEWED: u16 = 30;
+
+/// Longest MIME type of an attachment, in bytes.
+pub const MAX_MIME_LEN: usize = 64;
+/// Longest file name of an attachment, in bytes.
+pub const MAX_FILE_NAME_LEN: usize = 255;
+/// Longest BlurHash of an attachment, in bytes.
+pub const MAX_BLURHASH_LEN: usize = 64;
+/// Longest voice message: 30 minutes, in milliseconds.
+pub const MAX_VOICE_MS: u32 = 1_800_000;
 
 /// The fingerprint of a card that a first packet announces and the
 /// `ContactRequestCard` that follows must match: BLAKE3 of
@@ -291,6 +314,37 @@ pub enum ExtContent {
     /// The sender device's new key bundle (kind 23, spec §5.6): taken in
     /// by `observe_bundle` only, from that very device.
     BundleUpdate { bundle: Box<VersionedBundle> },
+    /// 1 to [`MAX_ALBUM`] attachments with a caption, answering `reply_to`
+    /// or not, erased `ttl_secs` after they are seen when that is set
+    /// (kind 26).
+    Attachments {
+        items: Vec<MediaRef>,
+        caption: String,
+        reply_to: Option<MessageRef>,
+        ttl_secs: Option<u32>,
+    },
+    /// Copy of an `Attachments` I sent to `to` from another of my devices
+    /// (kind 27).
+    SyncAttachments {
+        to: Fingerprint,
+        items: Vec<MediaRef>,
+        caption: String,
+        reply_to: Option<MessageRef>,
+        ttl_secs: Option<u32>,
+    },
+    /// Attachments this device downloaded whole (kind 28): 1 to
+    /// [`MAX_ALBUM`] wire identifiers (`attachment::crypto::wire_id`).
+    AttachmentReceived { ids: Vec<[u8; 16]> },
+    /// "Ask again": the recipient asks the sender to upload attachment `id`
+    /// again (kind 29).
+    AttachmentAsk { id: [u8; 16] },
+    /// Attachment `id` was uploaded again, to `holders` until `expires_at`
+    /// (kind 30).
+    AttachmentRenewed {
+        id: [u8; 16],
+        holders: Vec<HolderNode>,
+        expires_at: u64,
+    },
 }
 
 /// Body of a [`RescuedMessage`]: only plain text or a reply, never
@@ -403,6 +457,19 @@ impl fmt::Debug for ExtContent {
                     settings.enabled.len()
                 )
             }
+            ExtContent::Attachments { items, .. } => {
+                write!(f, "Attachments(<{} items>)", items.len())
+            }
+            ExtContent::SyncAttachments { items, .. } => {
+                write!(f, "SyncAttachments(<{} items>)", items.len())
+            }
+            ExtContent::AttachmentReceived { ids } => {
+                write!(f, "AttachmentReceived(<{} ids>)", ids.len())
+            }
+            ExtContent::AttachmentAsk { .. } => write!(f, "AttachmentAsk"),
+            ExtContent::AttachmentRenewed { holders, .. } => {
+                write!(f, "AttachmentRenewed(<{} holders>)", holders.len())
+            }
         }
     }
 }
@@ -427,16 +494,19 @@ fn canonical(emojis: &[String]) -> Vec<String> {
     emojis.iter().map(|e| emoji::canonical(e)).collect()
 }
 
-/// A media reference with a kind other than 0 and, for a provider source, a
-/// provider number other than 0 and an identifier of 1 to
-/// [`MAX_MEDIA_ID_LEN`] printable ASCII bytes; Klipy's are `[A-Za-z0-9-]`.
-/// An unknown kind or source is kept.
+/// A media reference with a kind other than 0, not an attachment (those
+/// travel in `Attachments`), and, for a provider source, a provider number
+/// other than 0 and an identifier of 1 to [`MAX_MEDIA_ID_LEN`] printable
+/// ASCII bytes; Klipy's are `[A-Za-z0-9-]`. An unknown kind or source is
+/// kept.
 pub(crate) fn check_media(media: &MediaRef) -> Result<()> {
     if media.kind == 0 {
         return Err(CoreError::Malformed("media kind"));
     }
-    let MediaSource::Provider { provider, id } = &media.source else {
-        return Ok(());
+    let (provider, id) = match &media.source {
+        MediaSource::Provider { provider, id } => (provider, id),
+        MediaSource::Attachment(_) => return Err(CoreError::Malformed("attachment as media")),
+        MediaSource::Unknown { .. } => return Ok(()),
     };
     if *provider == 0 {
         return Err(CoreError::Malformed("media provider"));
@@ -453,6 +523,72 @@ pub(crate) fn check_media(media: &MediaRef) -> Result<()> {
         return Err(CoreError::Malformed("Klipy media identifier"));
     }
     Ok(())
+}
+
+/// An attachment reference (spec partie B, "Référence dans le message"):
+/// an attachment kind and source; a size of at most
+/// [`MAX_ATTACHMENT_BYTES`] with the padded size and chunk count it gives;
+/// at most [`HOLDERS`] holders; a MIME type of at most [`MAX_MIME_LEN`]
+/// printable ASCII bytes; a file name (files only) of at most
+/// [`MAX_FILE_NAME_LEN`] bytes without control character; a BlurHash
+/// (photos and videos only) of at most [`MAX_BLURHASH_LEN`] bytes of its
+/// alphabet; a waveform for voice messages only, of at most
+/// [`MAX_VOICE_MS`].
+pub(crate) fn check_attachment(media: &MediaRef) -> Result<()> {
+    let kind = MediaKind::from_u8(media.kind)
+        .filter(|k| k.is_attachment())
+        .ok_or(CoreError::Malformed("attachment kind"))?;
+    let MediaSource::Attachment(a) = &media.source else {
+        return Err(CoreError::Malformed("attachment source"));
+    };
+    if a.size > MAX_ATTACHMENT_BYTES {
+        return Err(CoreError::Malformed("attachment size"));
+    }
+    if a.padded_size != padded_size(a.size) || a.chunks != chunk_count(a.padded_size) {
+        return Err(CoreError::Malformed("attachment layout"));
+    }
+    if a.holders.len() > HOLDERS {
+        return Err(CoreError::Malformed("number of attachment holders"));
+    }
+    if a.mime.len() > MAX_MIME_LEN || !a.mime.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err(CoreError::Malformed("attachment MIME type"));
+    }
+    if let Some(name) = &a.file_name
+        && (kind != MediaKind::File
+            || name.len() > MAX_FILE_NAME_LEN
+            || name.chars().any(char::is_control))
+    {
+        return Err(CoreError::Malformed("attachment file name"));
+    }
+    if let Some(hash) = &a.blurhash
+        && (!matches!(kind, MediaKind::Photo | MediaKind::Video)
+            || hash.len() > MAX_BLURHASH_LEN
+            || !hash.bytes().all(is_blurhash_byte))
+    {
+        return Err(CoreError::Malformed("attachment BlurHash"));
+    }
+    if a.waveform.is_some() && kind != MediaKind::Voice {
+        return Err(CoreError::Malformed("attachment waveform"));
+    }
+    if kind == MediaKind::Voice && a.duration_ms.is_some_and(|d| d > MAX_VOICE_MS) {
+        return Err(CoreError::Malformed("voice message length"));
+    }
+    Ok(())
+}
+
+/// A byte of the BlurHash alphabet (base 83).
+fn is_blurhash_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"#$%*+,-.:;=?@[]^_{|}~".contains(&b)
+}
+
+/// An album: 1 to [`MAX_ALBUM`] attachments, each valid
+/// ([`check_attachment`]), and a caption of at most `MAX_TEXT_LEN`.
+fn check_album(items: &[MediaRef], caption: &str) -> Result<()> {
+    if !(1..=MAX_ALBUM).contains(&items.len()) {
+        return Err(CoreError::Malformed("number of attachments"));
+    }
+    items.iter().try_for_each(check_attachment)?;
+    check_text(caption)
 }
 
 fn check_text(text: &str) -> Result<()> {
@@ -601,6 +737,42 @@ impl ExtContent {
                 KIND_SYNC_MEDIA_SETTINGS,
                 UnknownPolicy::Ignore,
                 encode(&(settings, at)),
+            ),
+            ExtContent::Attachments {
+                items,
+                caption,
+                reply_to,
+                ttl_secs,
+            } => (
+                KIND_ATTACHMENTS,
+                UnknownPolicy::ShowUpdate,
+                encode(&(items, caption, reply_to, ttl_secs)),
+            ),
+            ExtContent::SyncAttachments {
+                to,
+                items,
+                caption,
+                reply_to,
+                ttl_secs,
+            } => (
+                KIND_SYNC_ATTACHMENTS,
+                UnknownPolicy::Ignore,
+                encode(&(to, items, caption, reply_to, ttl_secs)),
+            ),
+            ExtContent::AttachmentReceived { ids } => {
+                (KIND_ATTACHMENT_RECEIVED, UnknownPolicy::Ignore, encode(ids))
+            }
+            ExtContent::AttachmentAsk { id } => {
+                (KIND_ATTACHMENT_ASK, UnknownPolicy::Ignore, encode(id))
+            }
+            ExtContent::AttachmentRenewed {
+                id,
+                holders,
+                expires_at,
+            } => (
+                KIND_ATTACHMENT_RENEWED,
+                UnknownPolicy::Ignore,
+                encode(&(id, holders, expires_at)),
             ),
             ExtContent::SyncBackup(sync) => (
                 KIND_SYNC_BACKUP,
@@ -787,6 +959,35 @@ impl ExtContent {
                 let (settings, at) = parse(data)?;
                 ExtContent::SyncMediaSettings { settings, at }
             }
+            KIND_ATTACHMENTS => {
+                let (items, caption, reply_to, ttl_secs) = parse(data)?;
+                ExtContent::Attachments {
+                    items,
+                    caption,
+                    reply_to,
+                    ttl_secs,
+                }
+            }
+            KIND_SYNC_ATTACHMENTS => {
+                let (to, items, caption, reply_to, ttl_secs) = parse(data)?;
+                ExtContent::SyncAttachments {
+                    to,
+                    items,
+                    caption,
+                    reply_to,
+                    ttl_secs,
+                }
+            }
+            KIND_ATTACHMENT_RECEIVED => ExtContent::AttachmentReceived { ids: parse(data)? },
+            KIND_ATTACHMENT_ASK => ExtContent::AttachmentAsk { id: parse(data)? },
+            KIND_ATTACHMENT_RENEWED => {
+                let (id, holders, expires_at) = parse(data)?;
+                ExtContent::AttachmentRenewed {
+                    id,
+                    holders,
+                    expires_at,
+                }
+            }
             _ => return Ok(None),
         };
         content.validate()?;
@@ -842,6 +1043,39 @@ impl ExtContent {
                     Err(CoreError::Malformed("ephemeral delay"))
                 }
             }
+            ExtContent::Attachments {
+                items,
+                caption,
+                ttl_secs,
+                ..
+            }
+            | ExtContent::SyncAttachments {
+                items,
+                caption,
+                ttl_secs,
+                ..
+            } => {
+                check_album(items, caption)?;
+                if ttl_in_bounds(*ttl_secs) {
+                    Ok(())
+                } else {
+                    Err(CoreError::Malformed("ephemeral delay"))
+                }
+            }
+            ExtContent::AttachmentReceived { ids } => {
+                if (1..=MAX_ALBUM).contains(&ids.len()) {
+                    Ok(())
+                } else {
+                    Err(CoreError::Malformed("number of received attachments"))
+                }
+            }
+            ExtContent::AttachmentRenewed { holders, .. } => {
+                if holders.len() <= HOLDERS {
+                    Ok(())
+                } else {
+                    Err(CoreError::Malformed("number of attachment holders"))
+                }
+            }
             // Provider 0 is refused everywhere; an unknown one is kept.
             ExtContent::SyncMediaSettings { settings, .. } => {
                 if settings.enabled.contains_key(&0) {
@@ -877,6 +1111,7 @@ impl ExtContent {
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::RescueKey { .. }
+            | ExtContent::AttachmentAsk { .. }
             | ExtContent::SyncBackup(_) => Ok(()),
         }
     }
@@ -1408,7 +1643,7 @@ mod tests {
     #[test]
     fn media_unknown_source_is_kept() {
         let data = encode(&(
-            (1u8, 2u8, vec![1u8, 2, 3], 480u16, 270u16),
+            (1u8, 3u8, vec![1u8, 2, 3], 480u16, 270u16),
             None::<MessageRef>,
             None::<u32>,
         ));
@@ -1420,7 +1655,7 @@ mod tests {
         assert_eq!(
             media.source,
             MediaSource::Unknown {
-                tag: 2,
+                tag: 3,
                 payload: vec![1, 2, 3]
             }
         );
@@ -1721,5 +1956,322 @@ mod tests {
         assert_eq!(kind, KIND_SYNC_BACKUP);
         assert_eq!(ExtContent::decode(kind, &data).unwrap(), Some(c.clone()));
         assert_eq!(format!("{c:?}"), "SyncBackup(<2 nodes>)");
+    }
+
+    /// A valid attachment of `kind` and `size` bytes, with the display data
+    /// its kind allows.
+    fn attachment(kind: MediaKind, size: u64) -> MediaRef {
+        let padded = padded_size(size);
+        let mut a = crate::media::AttachmentRef {
+            key: [7; 32],
+            chunks: chunk_count(padded),
+            padded_size: padded,
+            size,
+            mime: "application/octet-stream".into(),
+            duration_ms: None,
+            waveform: None,
+            file_name: None,
+            blurhash: None,
+            holders: vec![HolderNode {
+                id: [8; 32],
+                addr: "192.0.2.1:4433".parse().unwrap(),
+            }],
+            expires_at: 1_700_604_800,
+        };
+        match kind {
+            MediaKind::Photo => {
+                a.mime = "image/jpeg".into();
+                a.blurhash = Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into());
+            }
+            MediaKind::Video => {
+                a.mime = "video/mp4".into();
+                a.duration_ms = Some(61_000);
+                a.blurhash = Some("L6PZfSi_.AyE_3t7t7R**0o#DgR4".into());
+            }
+            MediaKind::Voice => {
+                a.mime = "audio/mp4".into();
+                a.duration_ms = Some(MAX_VOICE_MS);
+                a.waveform = Some([0x5a; 32]);
+            }
+            _ => a.file_name = Some("rapport final.pdf".into()),
+        }
+        MediaRef {
+            kind: kind.as_u8(),
+            source: MediaSource::Attachment(Box::new(a)),
+            width: 1280,
+            height: 720,
+        }
+    }
+
+    /// `media` with its attachment reference changed by `f`.
+    fn with_ref(mut media: MediaRef, f: impl FnOnce(&mut crate::media::AttachmentRef)) -> MediaRef {
+        let MediaSource::Attachment(a) = &mut media.source else {
+            panic!("attachment expected")
+        };
+        f(a);
+        media
+    }
+
+    fn album(items: Vec<MediaRef>) -> ExtContent {
+        ExtContent::Attachments {
+            items,
+            caption: "Vacances".into(),
+            reply_to: None,
+            ttl_secs: None,
+        }
+    }
+
+    #[test]
+    fn attachments_round_trip_each_kind() {
+        for (kind, size) in [
+            (MediaKind::Photo, 2_000_000),
+            (MediaKind::Video, 10_000_000),
+            (MediaKind::Voice, 40_000),
+            (MediaKind::File, crate::attachment::MAX_ATTACHMENT_BYTES),
+        ] {
+            let c = ExtContent::Attachments {
+                items: vec![attachment(kind, size)],
+                caption: "Regarde".into(),
+                reply_to: Some(MessageRef {
+                    id: [4; 16],
+                    by_sender: true,
+                }),
+                ttl_secs: Some(3600),
+            };
+            let (k, unknown, data) = body_of(&c);
+            assert_eq!((k, unknown), (KIND_ATTACHMENTS, UnknownPolicy::ShowUpdate));
+            assert_eq!(ExtContent::decode(k, &data).unwrap(), Some(c), "{kind:?}");
+        }
+        let all = vec![
+            attachment(MediaKind::Photo, 1),
+            attachment(MediaKind::Video, 1 << 20),
+            attachment(MediaKind::Voice, 0),
+            attachment(MediaKind::File, (4 << 20) + 1),
+        ];
+        let sync = ExtContent::SyncAttachments {
+            to: Fingerprint([3; 32]),
+            items: all,
+            caption: String::new(),
+            reply_to: None,
+            ttl_secs: None,
+        };
+        let (k, unknown, data) = body_of(&sync);
+        assert_eq!((k, unknown), (KIND_SYNC_ATTACHMENTS, UnknownPolicy::Ignore));
+        assert_eq!(ExtContent::decode(k, &data).unwrap(), Some(sync.clone()));
+        assert_eq!(format!("{sync:?}"), "SyncAttachments(<4 items>)");
+    }
+
+    #[test]
+    fn attachment_signals_round_trip() {
+        let holders = vec![
+            HolderNode {
+                id: [1; 32],
+                addr: "192.0.2.1:4433".parse().unwrap(),
+            },
+            HolderNode {
+                id: [2; 32],
+                addr: "[2001:db8::1]:4433".parse().unwrap(),
+            },
+        ];
+        for (c, kind) in [
+            (
+                ExtContent::AttachmentReceived {
+                    ids: vec![[5; 16]; MAX_ALBUM],
+                },
+                KIND_ATTACHMENT_RECEIVED,
+            ),
+            (
+                ExtContent::AttachmentAsk { id: [6; 16] },
+                KIND_ATTACHMENT_ASK,
+            ),
+            (
+                ExtContent::AttachmentRenewed {
+                    id: [6; 16],
+                    holders,
+                    expires_at: 1_700_604_800,
+                },
+                KIND_ATTACHMENT_RENEWED,
+            ),
+        ] {
+            let (k, unknown, data) = body_of(&c);
+            assert_eq!((k, unknown), (kind, UnknownPolicy::Ignore));
+            assert_eq!(ExtContent::decode(k, &data).unwrap(), Some(c));
+        }
+        let bad = |c: ExtContent| {
+            let (k, _, data) = body_of(&c);
+            matches!(ExtContent::decode(k, &data), Err(CoreError::Malformed(_)))
+        };
+        assert!(bad(ExtContent::AttachmentReceived { ids: vec![] }));
+        assert!(bad(ExtContent::AttachmentReceived {
+            ids: vec![[5; 16]; MAX_ALBUM + 1]
+        }));
+        assert!(bad(ExtContent::AttachmentRenewed {
+            id: [6; 16],
+            holders: vec![
+                HolderNode {
+                    id: [1; 32],
+                    addr: "192.0.2.1:4433".parse().unwrap(),
+                };
+                HOLDERS + 1
+            ],
+            expires_at: 0,
+        }));
+    }
+
+    #[test]
+    fn attachment_ref_checks() {
+        let bad = |c: ExtContent| {
+            let (k, _, data) = body_of(&c);
+            matches!(ExtContent::decode(k, &data), Err(CoreError::Malformed(_)))
+        };
+        let one = |media: MediaRef| bad(album(vec![media]));
+        let photo = || attachment(MediaKind::Photo, 2_000_000);
+        assert!(!one(photo()), "valid");
+        assert!(
+            one(with_ref(photo(), |a| a.padded_size += 1)),
+            "padded not a bucket"
+        );
+        assert!(one(with_ref(photo(), |a| a.chunks += 1)), "chunk count");
+        assert!(
+            one(with_ref(photo(), |a| {
+                let h = a.holders[0];
+                a.holders = vec![h; HOLDERS + 1];
+            })),
+            "4 holders"
+        );
+        assert!(
+            one(with_ref(photo(), |a| a.mime = "a".repeat(MAX_MIME_LEN + 1))),
+            "MIME of 65 bytes"
+        );
+        assert!(
+            !one(with_ref(photo(), |a| a.mime = "a".repeat(MAX_MIME_LEN))),
+            "MIME of 64 bytes"
+        );
+        assert!(
+            one(with_ref(attachment(MediaKind::File, 10), |a| {
+                a.file_name = Some("a\nb.txt".into());
+            })),
+            "file name with a newline"
+        );
+        assert!(
+            one(with_ref(photo(), |a| a.waveform = Some([0; 32]))),
+            "waveform on a photo"
+        );
+        assert!(
+            one(with_ref(attachment(MediaKind::Voice, 40_000), |a| {
+                a.duration_ms = Some(MAX_VOICE_MS + 1);
+            })),
+            "voice of 1_800_001 ms"
+        );
+        assert!(bad(album(vec![photo(); MAX_ALBUM + 1])), "11 items");
+        assert!(!bad(album(vec![photo(); MAX_ALBUM])), "10 items");
+        assert!(bad(album(vec![])), "no item");
+        assert!(
+            bad(album(vec![photo(), media_ref(1, 1, "hello-hi-662")])),
+            "a provider source inside Attachments"
+        );
+        assert!(
+            bad(ExtContent::Media {
+                media: photo(),
+                reply_to: None,
+                ttl_secs: None,
+            }),
+            "an attachment source inside Media"
+        );
+        // The other limits of a reference.
+        assert!(
+            one(with_ref(photo(), |a| {
+                a.size = crate::attachment::MAX_ATTACHMENT_BYTES + 1;
+                a.padded_size = padded_size(a.size);
+                a.chunks = chunk_count(a.padded_size);
+            })),
+            "201 MiB"
+        );
+        assert!(
+            one(with_ref(photo(), |a| a.file_name = Some("p.jpg".into()))),
+            "file name on a photo"
+        );
+        assert!(
+            one(with_ref(attachment(MediaKind::File, 10), |a| {
+                a.file_name = Some("a".repeat(MAX_FILE_NAME_LEN + 1));
+            })),
+            "file name of 256 bytes"
+        );
+        assert!(
+            one(with_ref(attachment(MediaKind::Voice, 10), |a| {
+                a.blurhash = Some("LEHV6nWB".into());
+            })),
+            "BlurHash on a voice message"
+        );
+        assert!(
+            one(with_ref(photo(), |a| a.blurhash = Some("a".repeat(65)))),
+            "BlurHash of 65 bytes"
+        );
+        assert!(
+            one(with_ref(photo(), |a| a.blurhash = Some("ab cd".into()))),
+            "BlurHash outside its alphabet"
+        );
+        assert!(
+            one(with_ref(photo(), |a| a.mime = "image/\u{e9}".into())),
+            "MIME not ASCII"
+        );
+        let mut gif_kind = photo();
+        gif_kind.kind = MediaKind::Gif.as_u8();
+        assert!(one(gif_kind), "a provider kind with an attachment source");
+        assert!(
+            matches!(
+                ExtContent::decode(
+                    KIND_ATTACHMENTS,
+                    &encode(&(
+                        vec![photo()],
+                        "a".repeat(MAX_TEXT_LEN + 1),
+                        None::<MessageRef>,
+                        None::<u32>
+                    ))
+                ),
+                Err(CoreError::TooLarge)
+            ),
+            "long caption"
+        );
+    }
+
+    #[test]
+    fn attachment_ref_debug_hides_key_name_and_holders() {
+        let media = attachment(MediaKind::File, 10);
+        let shown = format!("{media:?}");
+        assert!(!shown.contains("rapport"), "{shown}");
+        assert!(!shown.contains("192.0.2.1"), "{shown}");
+        assert!(!shown.contains("[7, 7"), "{shown}");
+        assert!(shown.contains("holders: 1"), "{shown}");
+        assert_eq!(
+            format!("{:?}", album(vec![media])),
+            "Attachments(<1 items>)"
+        );
+    }
+
+    #[test]
+    fn preview_kind_and_count() {
+        use crate::media::{AttachmentPreview, attachment_preview};
+        let photo = attachment(MediaKind::Photo, 10);
+        assert_eq!(
+            attachment_preview(&[photo.clone(), photo.clone(), photo.clone()]),
+            Some(AttachmentPreview {
+                kind: MediaKind::Photo,
+                count: 3,
+                mixed: false
+            })
+        );
+        assert_eq!(
+            attachment_preview(&[photo.clone(), attachment(MediaKind::Video, 10)]),
+            Some(AttachmentPreview {
+                kind: MediaKind::Photo,
+                count: 2,
+                mixed: true
+            })
+        );
+        assert_eq!(attachment_preview(&[]), None);
+        assert_eq!(attachment_preview(&[media_ref(1, 1, "a")]), None);
+        assert_eq!(MediaKind::Voice.preview(), "Voice message");
+        assert!(MediaKind::File.is_attachment() && !MediaKind::Meme.is_attachment());
     }
 }
