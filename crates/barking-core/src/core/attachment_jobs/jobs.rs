@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use super::reupload::reupload_allowed;
 use super::{DownloadJob, EraseJob, HolderProgress, UploadJob, load_row, mine};
-use crate::attachment::crypto::{DeleteKey, FileKey, placement};
+use crate::attachment::crypto::{DeleteKey, placement};
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{CHUNK_BYTES, DownloadPolicy, HOLDERS, NetKind, download_policy};
 use crate::core::attachments::{attachment_of, has_bit};
@@ -96,7 +96,7 @@ pub(super) fn upload_job(
         return Ok(None);
     };
     let delete_public = delete.public();
-    let key = FileKey(a.key);
+    let key = a.key.clone();
     Ok(Some(UploadJob {
         attachment: id,
         placement: placement(&key),
@@ -154,7 +154,7 @@ pub(super) fn download_job(
     };
     Ok(Some(DownloadJob {
         attachment: id,
-        key: FileKey(a.key),
+        key: a.key.clone(),
         file,
         size: a.size,
         padded: a.padded_size,

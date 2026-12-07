@@ -19,6 +19,7 @@ use std::fmt;
 
 use ed25519_dalek::{Signer, SigningKey};
 use rand_core::CryptoRng;
+use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::{CHUNK_BYTES, MAX_ATTACHMENT_BYTES};
@@ -34,7 +35,13 @@ const TAG_LEN: u64 = 16;
 
 /// The random key of one attachment: every subkey, id and nonce derives
 /// from it. Never logged; zeroized on drop.
-#[derive(Zeroize, ZeroizeOnDrop)]
+///
+/// It is also the key an [`AttachmentRef`](crate::media::AttachmentRef)
+/// carries (`#[serde(transparent)]`: on the wire it is the bare 32 bytes,
+/// as the plain array it replaced), so every clone is a copy that is wiped
+/// on drop too.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct FileKey(pub [u8; 32]);
 
 impl fmt::Debug for FileKey {
@@ -49,6 +56,11 @@ impl FileKey {
         let mut key = FileKey([0; 32]);
         rng.fill_bytes(&mut key.0);
         key
+    }
+
+    /// The all-zero key a history export carries: it never downloads.
+    pub fn zero() -> FileKey {
+        FileKey([0; 32])
     }
 
     fn subkey(&self, context: &str) -> Zeroizing<[u8; 32]> {
@@ -215,6 +227,16 @@ mod tests {
 
     fn rng() -> StdRng {
         StdRng::seed_from_u64(4)
+    }
+
+    #[test]
+    fn file_key_serializes_as_32_bytes() {
+        assert_eq!(
+            postcard::to_allocvec(&FileKey([7; 32])).unwrap(),
+            postcard::to_allocvec(&[7u8; 32]).unwrap()
+        );
+        let back: FileKey = postcard::from_bytes(&[7u8; 32]).unwrap();
+        assert_eq!(back, FileKey([7; 32]));
     }
 
     fn hex(b: &[u8]) -> String {
