@@ -207,6 +207,13 @@ impl Drop for PendingInitial {
 pub(super) struct InviteRow {
     pub at: u64,
     pub accepted_at: Option<u64>,
+    /// Message identifier of the invitation this device sent last, kept
+    /// by its automatic resends (`reinvite`); `None` once another of my
+    /// devices invited later (`apply_sync_invite`): that device resends.
+    pub message_id: Option<MessageId>,
+    /// Automatic resends of that invitation (`AUTO_RESEND_MAX`), back to
+    /// 0 on a manual `invite`.
+    pub auto_resends: u8,
 }
 
 const REQUEST_COLUMNS: &str =
@@ -1010,18 +1017,31 @@ pub(super) fn delete_refusal(q: &impl Queries, fp: Fingerprint) -> Result<bool> 
 
 /// The invite I sent to `fp`, if any.
 pub(super) fn get_invite(q: &impl Queries, fp: Fingerprint) -> Result<Option<InviteRow>> {
-    Ok(q.conn()
+    let Some((at, accepted, message_id, resends)) = q
+        .conn()
         .query_row(
-            "SELECT at, accepted_at FROM invites WHERE fp = ?1",
+            "SELECT at, accepted_at, message_id, auto_resends FROM invites WHERE fp = ?1",
             params![fp.0.as_slice()],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
         )
         .optional()
         .map_err(map_err)?
-        .map(|(at, accepted)| InviteRow {
-            at: to_u64(at),
-            accepted_at: accepted.map(to_u64),
-        }))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(InviteRow {
+        at: to_u64(at),
+        accepted_at: accepted.map(to_u64),
+        message_id: message_id.map(|v| arr(v).map(MessageId)).transpose()?,
+        auto_resends: u8::try_from(resends).unwrap_or(u8::MAX),
+    }))
 }
 
 /// Records that I invited `fp` at `at`, keeping an existing acceptance.
@@ -1031,6 +1051,26 @@ pub(super) fn put_invite_at(q: &impl Queries, fp: Fingerprint, at: u64) -> Resul
             "INSERT INTO invites (fp, at) VALUES (?1, ?2)
              ON CONFLICT(fp) DO UPDATE SET at = excluded.at",
             params![fp.0.as_slice(), to_i64(at)],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Records that this device invited `fp` at `at` under `message_id` (a
+/// manual `invite`), keeping an existing acceptance: its automatic
+/// resends start a new cycle (`auto_resends` back to 0).
+fn put_invite_sent(
+    q: &impl Queries,
+    fp: Fingerprint,
+    at: u64,
+    message_id: MessageId,
+) -> Result<()> {
+    q.conn()
+        .execute(
+            "INSERT INTO invites (fp, at, message_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT(fp) DO UPDATE SET at = excluded.at,
+                message_id = excluded.message_id, auto_resends = 0, auto_resent_at = NULL",
+            params![fp.0.as_slice(), to_i64(at), message_id.0.as_slice()],
         )
         .map_err(map_err)?;
     Ok(())
@@ -1179,12 +1219,21 @@ fn acceptance_outlived(q: &impl Queries, fp: Fingerprint, waiting: &Waiting) -> 
 /// Applies a `SyncInvite { to, at }` from one of my devices: the invite
 /// date of `to` becomes the later of the two (last writer wins), so that
 /// the 24-hour cap holds for the account. The contact need not exist: the
-/// date outlives its removal. Returns whether anything was written.
+/// date outlives its removal. A later date is another device's invitation:
+/// this one forgets its own (`message_id`), whose automatic resends are
+/// that device's (only the sending device resends). Returns whether
+/// anything was written.
 pub(super) fn apply_sync_invite(q: &impl Queries, to: Fingerprint, at: u64) -> Result<bool> {
     if get_invite(q, to)?.is_some_and(|row| row.at >= at) {
         return Ok(false);
     }
     put_invite_at(q, to, at)?;
+    q.conn()
+        .execute(
+            "UPDATE invites SET message_id = NULL WHERE fp = ?1",
+            params![to.0.as_slice()],
+        )
+        .map_err(map_err)?;
     Ok(true)
 }
 
@@ -1694,6 +1743,17 @@ fn on_invitation(
         return Ok(ReceiveOutcome::Ignored);
     }
     let existing = get_request(q, fp)?;
+    let message_id = sent.id;
+    let new_invite = !list_pending_by_fp(q, fp)?
+        .iter()
+        .any(|p| p.invite && p.message_id == message_id);
+    // The invitation I hold already, resent under the same identifier (an
+    // automatic resend, spec pièces jointes partie A): dropped in silence,
+    // the request as it was (not seen again, not notified, not kept
+    // longer).
+    if existing.is_some() && !new_invite {
+        return Ok(ReceiveOutcome::Ignored);
+    }
     if existing.is_none() && count_requests(q)? >= MAX_PENDING_REQUESTS {
         // Spec B8: room made by the oldest request never opened, otherwise
         // the invitation is ignored; either way counted for the user.
@@ -1718,10 +1778,6 @@ fn on_invitation(
     if let Some(row) = &existing {
         drop_unlisted_on_supersede(q, row, card, now)?;
     }
-    let message_id = sent.id;
-    let new_invite = !list_pending_by_fp(q, fp)?
-        .iter()
-        .any(|p| p.invite && p.message_id == message_id);
     let resent = existing.is_some();
     let mut row = match existing {
         Some(mut row) => {
@@ -2242,6 +2298,98 @@ pub(super) fn send_acceptance_invite(
     )?))
 }
 
+/// Seals my invitation `card` under `message_id` for the devices of `fp`
+/// in `target` (`seal_invitation`), in the caller's transaction, and
+/// remembers each device's first packet as an invite packet: its ack is
+/// the invite's. No device reachable: nothing sealed, an empty list, or
+/// `StaleCard` if the contact's card is too old to open a session
+/// (`refuse_if_stale`).
+#[allow(clippy::too_many_arguments)]
+fn seal_invite_packets(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    target: &Target,
+    card: &ContactCard,
+    message_id: MessageId,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Sealed>> {
+    let sealed = seal_invitation(q, device, target, card, message_id, now, rng)?;
+    if sealed.is_empty() {
+        refuse_if_stale(q, fp, now)?;
+        return Ok(sealed);
+    }
+    for s in &sealed {
+        insert_invite_packet(q, s.packet.id, fp)?;
+    }
+    Ok(sealed)
+}
+
+/// The copy of an invite to `fp` dated `now` for my other devices
+/// (`SyncInvite`), sealed in the caller's transaction.
+fn seal_invite_copy(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Packet>> {
+    let copy = ExtContent::SyncInvite { to: fp, at: now }.to_body();
+    sync::seal_to_own(
+        q,
+        device,
+        &copy,
+        SyncKind::Contact,
+        random_message_id(rng),
+        SealTime::at(now),
+        rng,
+    )
+}
+
+/// An automatic resend of my invitation to the contact `fp` (spec pièces
+/// jointes, partie A), in the caller's transaction: my stored card
+/// (`sync::own_card`, refreshed by the caller) sealed again under the
+/// **same** `message_id`, as `Core::invite` seals it, for the devices still
+/// waiting for a first answer, a new invite packet each; the invite is
+/// dated `now` (the next expiry counts from it) and the date shared with my
+/// other devices (`SyncInvite`). No `INVITE_INTERVAL_SECS` check, an
+/// acceptance is never cleared, and the counter of automatic resends is
+/// the caller's.
+///
+/// Nothing sealed, an empty list: no stored card, no device waiting (every
+/// device answered: new sessions are the user's call, `Core::invite`), or
+/// none reachable. `StaleCard` if the contact's card is too old to open a
+/// session, `TooLarge` if my card does not fit.
+pub(super) fn reinvite(
+    tx: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    message_id: MessageId,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<Packet>> {
+    let Some(card) = sync::own_card(tx)? else {
+        return Ok(Vec::new());
+    };
+    if !invitation_fits(&card) {
+        return Err(CoreError::TooLarge);
+    }
+    let waiting = waiting_devices(tx, fp)?;
+    if waiting.devices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let target = Target::ContactDevices(fp, waiting.devices);
+    let sealed = seal_invite_packets(tx, device, fp, &target, &card, message_id, now, rng)?;
+    if sealed.is_empty() {
+        return Ok(Vec::new());
+    }
+    put_invite_at(tx, fp, now)?;
+    let mut out = flatten(sealed);
+    out.extend(seal_invite_copy(tx, device, fp, now, rng)?);
+    Ok(out)
+}
+
 impl Core {
     /// Invites `to`, a contact: my current card (`ContactRequest`) sealed
     /// for each of its devices still waiting for a first answer (a first
@@ -2251,6 +2399,9 @@ impl Core {
     /// ack is recognised, and is remembered as an invite packet. The invite
     /// date is shared with my other devices (`SyncInvite`), whose packets
     /// come after the contact's. Everything is written in one transaction.
+    /// Each call draws a new message identifier, which the automatic
+    /// resends keep (`reinvite`), and starts a new cycle of them
+    /// (`auto_resends` back to 0).
     ///
     /// When every device already answered, the contact may have removed me
     /// since, and dropped our sessions without telling me: the invite then
@@ -2305,18 +2456,14 @@ impl Core {
             } else {
                 Target::ContactDevices(fp, waiting.devices)
             };
-            let sealed = seal_invitation(tx, device, &target, &card, message_id, now, rng)?;
+            let sealed = seal_invite_packets(tx, device, fp, &target, &card, message_id, now, rng)?;
             // No device reachable: no invite went out, the cap is not spent;
             // a card too old says so (`StaleCard`).
             if sealed.is_empty() {
-                refuse_if_stale(tx, fp, now)?;
                 return Ok(Vec::new());
             }
-            // The first packet's ack is the invite's.
-            for s in &sealed {
-                insert_invite_packet(tx, s.packet.id, fp)?;
-            }
-            put_invite_at(tx, fp, now)?;
+            // A new invitation: its automatic resends start a new cycle.
+            put_invite_sent(tx, fp, now, message_id)?;
             if tx.get_meta::<bool>(&invite_outcome_key(fp))?.is_some() {
                 tx.put_meta(&invite_outcome_key(fp), &true)?;
             }
@@ -2331,18 +2478,8 @@ impl Core {
                 None,
                 &TransparencyEvent::InviteSent { contact: fp },
             )?;
-            let copy = ExtContent::SyncInvite { to: fp, at: now }.to_body();
-            let mine = sync::seal_to_own(
-                tx,
-                device,
-                &copy,
-                SyncKind::Contact,
-                random_message_id(rng),
-                SealTime::at(now),
-                rng,
-            )?;
             let mut out = flatten(sealed);
-            out.extend(mine);
+            out.extend(seal_invite_copy(tx, device, fp, now, rng)?);
             Ok(out)
         })
     }
@@ -2890,7 +3027,9 @@ mod tests {
             get_invite(&s, fp(1)).unwrap(),
             Some(InviteRow {
                 at: 10,
-                accepted_at: None
+                accepted_at: None,
+                message_id: None,
+                auto_resends: 0
             })
         );
         assert!(set_invite_accepted(&s, fp(1), 20).unwrap());
@@ -2901,7 +3040,9 @@ mod tests {
             get_invite(&s, fp(1)).unwrap(),
             Some(InviteRow {
                 at: 30,
-                accepted_at: Some(20)
+                accepted_at: Some(20),
+                message_id: None,
+                auto_resends: 0
             })
         );
     }

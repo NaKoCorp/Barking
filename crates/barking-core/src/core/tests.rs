@@ -9314,9 +9314,14 @@ fn invite_seals_one_initial_per_device_in_tier_l() {
         requests::get_invite(&a.store, bob).unwrap(),
         Some(requests::InviteRow {
             at: NOW,
-            accepted_at: None
+            accepted_at: None,
+            message_id: invite_resends(&a, bob)
+                .0
+                .map(|v| MessageId(v.try_into().unwrap())),
+            auto_resends: 0
         })
     );
+    assert!(invite_resends(&a, bob).0.is_some());
     assert_eq!(
         count_events(&a, |e| matches!(
             e,
@@ -21925,6 +21930,235 @@ fn recipient_dedups_resent_message() {
             .filter(|m| m.body == "once")
             .collect();
     assert_eq!(rows.len(), 1);
+}
+
+// --- Automatic resends: invitations.
+
+/// `(message_id, auto_resends, auto_resent_at, at)` of my invite to `fp`.
+fn invite_resends(c: &Core, fp: Fingerprint) -> (Option<Vec<u8>>, i64, Option<i64>, i64) {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT message_id, auto_resends, auto_resent_at, at FROM invites WHERE fp = ?1",
+            [fp.0.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+}
+
+/// Message identifiers of the invite packets (first packets) `c` sealed at
+/// `at`.
+fn invite_ids_sealed_at(c: &Core, at: u64) -> Vec<Vec<u8>> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare(
+            "SELECT d.message_id FROM invite_packets ip \
+             JOIN deliveries d ON d.packet_id = ip.packet_id \
+             WHERE d.own = 0 AND d.sealed_at = ?1",
+        )
+        .unwrap();
+    stmt.query_map([i(at)], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// When the invitation `c` sent last at `at` is due for an automatic
+/// resend: its packets expired and their ack grace passed.
+const fn invite_due(at: u64) -> u64 {
+    at + DEFAULT_TTL_SECS + ACK_GRACE_SECS
+}
+
+#[test]
+fn auto_pass_reinvites_with_same_id() {
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    let first = invite_one(&mut a, bob, NOW, &mut rng);
+    let (id, resends, resent_at, at) = invite_resends(&a, bob);
+    let id = id.unwrap();
+    assert_eq!((resends, resent_at, at), (0, None, i(NOW)));
+    assert_eq!(invite_ids_sealed_at(&a, NOW), vec![id.clone()]);
+    assert!(a.store.is_my_packet(first.id).unwrap());
+    // Not before its packets expired and their ack grace passed.
+    let due = invite_due(NOW);
+    assert_eq!(
+        a.send_auto_resends(due - 1, &mut rng).unwrap(),
+        AutoResendReport::default()
+    );
+    let report = a.send_auto_resends(due, &mut rng).unwrap();
+    assert_eq!(
+        report,
+        AutoResendReport {
+            messages: 0,
+            invites: 1,
+            stopped: 0
+        }
+    );
+    // Same message identifier, dated now: the next expiry counts from it.
+    assert_eq!(invite_ids_sealed_at(&a, due), vec![id.clone()]);
+    assert_eq!(invite_resends(&a, bob), (Some(id), 1, Some(i(due)), i(due)));
+    assert_eq!(
+        a.invite_state(&bob, due).unwrap(),
+        InviteState::Sent { at: due }
+    );
+    // The invitation's three packets wait in the send queue.
+    assert_eq!(queued_messages(&mut a, due).len(), 3);
+    assert_eq!(
+        count_events(&a, |e| matches!(
+            e,
+            TransparencyEvent::AutoResent { contact, attempt: 1 } if *contact == bob
+        )),
+        1
+    );
+    // Its budget is spent like a message's.
+    assert_eq!(send::resend_budget_used(&a.store, bob, due).unwrap(), 3);
+    // Not again before the new attempt expires.
+    assert_eq!(
+        a.send_auto_resends(due + 60, &mut rng).unwrap(),
+        AutoResendReport::default()
+    );
+}
+
+#[test]
+fn auto_pass_reinvites_three_times_at_most() {
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    let mut at = NOW;
+    for attempt in 1..=auto_resend::AUTO_RESEND_MAX {
+        at = invite_due(at);
+        assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().invites, 1);
+        assert_eq!(invite_resends(&a, bob).1, i64::from(attempt));
+    }
+    let late = invite_due(at);
+    assert_eq!(
+        a.send_auto_resends(late, &mut rng).unwrap(),
+        AutoResendReport::default()
+    );
+    assert_eq!(invite_ids_sealed_at(&a, late), Vec::<Vec<u8>>::new());
+    assert_eq!(invite_resends(&a, bob).1, 3);
+    // Capped, it shows unanswered: no stop logged, the manual resend stays.
+    assert_eq!(
+        a.invite_state(&bob, late).unwrap(),
+        InviteState::Unanswered { at }
+    );
+    assert_eq!(auto_resent(&a), 3);
+    assert_eq!(
+        count_events(&a, |e| matches!(
+            e,
+            TransparencyEvent::AutoResendStopped { .. }
+        )),
+        0
+    );
+    assert!(!a.invite(&bob, late, &mut rng).unwrap().is_empty());
+}
+
+#[test]
+fn auto_pass_skips_accepted_blocked_removed_invites() {
+    let due = invite_due(NOW);
+    let none = AutoResendReport::default();
+    // Accepted.
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    assert!(requests::set_invite_accepted(&a.store, bob, NOW + 1).unwrap());
+    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap(), none);
+    // Blocked.
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    a.block_contact(&bob, NOW + 1, &mut rng).unwrap();
+    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap(), none);
+    // Removed: the invite row outlives the contact.
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    a.remove_contact(&bob, NOW + 1, &mut rng).unwrap();
+    assert!(requests::get_invite(&a.store, bob).unwrap().is_some());
+    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap(), none);
+    // Invited last by another of my devices: that device resends it.
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    assert!(requests::apply_sync_invite(&a.store, bob, NOW + 10).unwrap());
+    assert_eq!(invite_resends(&a, bob).0, None);
+    assert_eq!(
+        a.send_auto_resends(invite_due(NOW + 10), &mut rng).unwrap(),
+        none
+    );
+}
+
+#[test]
+fn manual_invite_resets_auto_counter_and_id() {
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    let old = invite_resends(&a, bob).0.unwrap();
+    let first = invite_due(NOW);
+    let second = invite_due(first);
+    assert_eq!(a.send_auto_resends(first, &mut rng).unwrap().invites, 1);
+    assert_eq!(a.send_auto_resends(second, &mut rng).unwrap().invites, 1);
+    assert_eq!(
+        invite_resends(&a, bob),
+        (Some(old.clone()), 2, Some(i(second)), i(second))
+    );
+    // An automatic resend keeps the 24-hour cap of the manual one.
+    assert!(matches!(
+        a.invite(&bob, second + 60, &mut rng),
+        Err(CoreError::TooSoon { .. })
+    ));
+    let manual = second + 86_400;
+    invite_one(&mut a, bob, manual, &mut rng);
+    let (id, resends, resent_at, at) = invite_resends(&a, bob);
+    let id = id.unwrap();
+    assert_ne!(id, old);
+    assert_eq!((resends, resent_at, at), (0, None, i(manual)));
+    assert_eq!(invite_ids_sealed_at(&a, manual), vec![id]);
+}
+
+#[test]
+fn recipient_ignores_repeated_invite() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let first = invite_one(&mut a, bob, NOW, &mut rng);
+    request_outcome(first.deliver(&mut b, NOW, &mut rng));
+    let row = requests::get_request(&b.store, alice).unwrap().unwrap();
+    let held = requests::list_pending_by_fp(&b.store, alice).unwrap();
+    let received = count_events(&b, |e| {
+        matches!(e, TransparencyEvent::ContactRequestReceived { .. })
+    });
+    let due = invite_due(NOW);
+    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap().invites, 1);
+    let again = queued_messages(&mut a, due);
+    assert_eq!(again.len(), 3);
+    // Bob holds that invitation already: he sees nothing new.
+    for p in &again {
+        let got = b.receive(&p.encode(), "t", due, &mut rng).unwrap();
+        assert!(
+            !matches!(got, ReceiveOutcome::ContactRequest { .. }),
+            "{got:?}"
+        );
+    }
+    assert_eq!(requests::list_requests(&b.store).unwrap().len(), 1);
+    let after = requests::get_request(&b.store, alice).unwrap().unwrap();
+    assert_eq!(after, row);
+    assert_eq!(
+        (after.invite_count, after.last_seen, after.last_notified),
+        (1, NOW, Some(NOW))
+    );
+    assert_eq!(requests::list_pending_by_fp(&b.store, alice).unwrap(), held);
+    assert_eq!(
+        count_events(&b, |e| {
+            matches!(e, TransparencyEvent::ContactRequestReceived { .. })
+        }),
+        received
+    );
+    // Nothing waits for its card: the repeat is gone for good.
+    assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
+    // He still accepts it.
+    let accepted = b.accept_request(&alice, None, due + 10, &mut rng).unwrap();
+    assert_eq!(accepted.contact, alice);
 }
 
 mod transparency;

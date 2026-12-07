@@ -11,6 +11,12 @@
 //! The per-message cap is applied here (`Candidate::capped`); the pass
 //! (`Core::send_auto_resends`) applies the guards per contact: the silence
 //! guard (`contact_alive`) and the daily budget (`send::MAX_RESENT`).
+//!
+//! An invitation not accepted goes again once the packets of its last
+//! attempt expired past their ack grace (`invite_candidates`), under the
+//! same message identifier (`requests::reinvite`): its recipient never
+//! acks it before accepting, and drops a repeat in silence. Same cap and
+//! daily budget, no silence guard (I never heard of that person).
 
 use std::collections::HashMap;
 
@@ -18,10 +24,10 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
 use super::send::{self, MAX_RESENT};
-use super::{Core, delivery, log};
+use super::{Core, delivery, log, requests};
 use crate::identity::{DeviceKeys, Fingerprint};
 use crate::packet::{ACK_GRACE_SECS, DEFAULT_TTL_SECS};
-use crate::store::{Direction, MessageStatus, Queries, arr, map_err, to_i64, to_u64};
+use crate::store::{Direction, MessageId, MessageStatus, Queries, arr, map_err, to_i64, to_u64};
 use crate::transparency::{AutoResendStop, TransparencyEvent};
 use crate::{CoreError, Result};
 
@@ -148,6 +154,56 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
     Ok(out)
 }
 
+/// An invitation that may go again (`invite_candidates`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InviteCandidate {
+    pub contact: Fingerprint,
+    /// The identifier its every attempt carries (`invites.message_id`).
+    pub message_id: MessageId,
+}
+
+/// My invitations that may go again automatically at `now`, oldest
+/// attempt first (`invites.at`): not accepted, sent last by this device
+/// (`message_id` set: another device that invited later resends its own),
+/// below the cap (`AUTO_RESEND_MAX`), the packets of the last attempt
+/// expired past the nodes' ack grace (`at + DEFAULT_TTL_SECS +
+/// ACK_GRACE_SECS <= now`), to a contact still known and not blocked. A
+/// capped invitation is not listed: it shows unanswered and waits for a
+/// manual `invite`.
+pub(super) fn invite_candidates(q: &impl Queries, now: u64) -> Result<Vec<InviteCandidate>> {
+    let mut stmt = q
+        .conn()
+        .prepare(
+            "SELECT i.fp, i.message_id FROM invites i JOIN contacts c ON c.fp = i.fp \
+             WHERE i.accepted_at IS NULL AND i.message_id IS NOT NULL \
+             AND i.auto_resends < ?1 AND i.at + ?2 <= ?3 \
+             AND NOT EXISTS (SELECT 1 FROM contact_blocks b \
+             WHERE b.fp = i.fp AND b.blocked <> 0) \
+             ORDER BY i.at, i.fp",
+        )
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map(
+            params![
+                i64::from(AUTO_RESEND_MAX),
+                to_i64(DEFAULT_TTL_SECS + ACK_GRACE_SECS),
+                to_i64(now),
+            ],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(map_err)?;
+    rows.into_iter()
+        .map(|(fp, id)| {
+            Ok(InviteCandidate {
+                contact: Fingerprint(arr(fp)?),
+                message_id: MessageId(arr(id)?),
+            })
+        })
+        .collect()
+}
+
 /// Whether the contact `fp` sent me anything recently enough for an
 /// automatic resend at `now`: its last packet received on any session
 /// (`sessions.last_rx`), or its addition when later (`contacts.added_at`:
@@ -187,10 +243,10 @@ pub struct AutoResendReport {
     pub stopped: u32,
 }
 
-/// The turn of one candidate in the pass (`resend_one`).
-enum Resend {
-    /// Sealed again: its packets, and its change.
-    Sealed(u32, delivery::Change),
+/// The turn of one candidate in the pass (`within_budget`).
+enum Resend<T> {
+    /// Sealed again: its packets, and what the resealing returned.
+    Sealed(u32, T),
     /// Left as it was: no device to seal for, or the contact's daily
     /// budget would be overrun.
     Skipped,
@@ -224,8 +280,18 @@ impl Core {
     ///    (`auto_resends`, `auto_resent_at` = `now`) and `AutoResent` is
     ///    logged.
     ///
-    /// The counter is untouched by every step but the last. Returns what
-    /// was done. To be called by the synchronisation.
+    /// The counter is untouched by every step but the last.
+    ///
+    /// Then, unless the pass is full, my invitations not accepted
+    /// (`invite_candidates`), oldest first, each in its own transaction,
+    /// under the same pass and daily budgets (steps 3 and 4): sealed again
+    /// under their message identifier (`requests::reinvite`, my card
+    /// refreshed once before), their counter up (`invites.auto_resends`,
+    /// `auto_resent_at`) and `AutoResent` logged with their attempt. A
+    /// capped invitation is not listed, and no stop is logged for it: it
+    /// shows unanswered, a manual `invite` starts a new cycle.
+    ///
+    /// Returns what was done. To be called by the synchronisation.
     pub fn send_auto_resends(
         &mut self,
         now: u64,
@@ -235,6 +301,7 @@ impl Core {
         let mut report = AutoResendReport::default();
         let mut alive: HashMap<Fingerprint, bool> = HashMap::new();
         let mut sealed = 0u32;
+        let mut full = false;
         for candidate in message_candidates(&self.store, now)? {
             let contact = candidate.contact;
             if candidate.capped {
@@ -278,6 +345,7 @@ impl Core {
             }
             let room = MAX_RESENT.saturating_sub(sealed);
             if room == 0 {
+                full = true;
                 break;
             }
             let Core { store, device, .. } = self;
@@ -288,11 +356,124 @@ impl Core {
                     self.note_changes([change]);
                 }
                 Resend::Skipped => {}
+                Resend::PassFull => {
+                    full = true;
+                    break;
+                }
+            }
+        }
+        if full {
+            return Ok(report);
+        }
+        let invites = invite_candidates(&self.store, now)?;
+        if invites.is_empty() {
+            return Ok(report);
+        }
+        // The card `reinvite` seals is the stored one: refreshed here, as
+        // `invite` signs it (a locked root keeps the one stored).
+        match self.current_card() {
+            Ok(_) | Err(CoreError::RootLocked | CoreError::NotAdmin) => {}
+            Err(e) => return Err(e),
+        }
+        for candidate in invites {
+            let room = MAX_RESENT.saturating_sub(sealed);
+            if room == 0 {
+                break;
+            }
+            let Core { store, device, .. } = self;
+            match store.transaction(|tx| reinvite_one(tx, device, candidate, room, now, rng))? {
+                Resend::Sealed(packets, ()) => {
+                    sealed = sealed.saturating_add(packets);
+                    report.invites += 1;
+                }
+                Resend::Skipped => {}
                 Resend::PassFull => break,
             }
         }
         Ok(report)
     }
+}
+
+/// Runs `reseal` for `contact` in the caller's transaction, with at most
+/// `room` packets left to this pass, and keeps it only when its packets
+/// fit both `room` and the contact's daily budget (`MAX_RESENT`, spent
+/// here): otherwise it is rolled back to before it. `reseal` returns how
+/// many packets it sealed and its result, `None` when it sealed nothing
+/// (rolled back too). A contact whose budget is spent is skipped without
+/// running it.
+fn within_budget<T>(
+    q: &impl Queries,
+    contact: Fingerprint,
+    room: u32,
+    now: u64,
+    reseal: impl FnOnce() -> Result<Option<(u32, T)>>,
+) -> Result<Resend<T>> {
+    let used = send::resend_budget_used(q, contact, now)?;
+    if used >= MAX_RESENT {
+        return Ok(Resend::Skipped);
+    }
+    q.conn()
+        .execute_batch("SAVEPOINT auto_resend")
+        .map_err(map_err)?;
+    let rollback = || {
+        q.conn()
+            .execute_batch("ROLLBACK TO auto_resend")
+            .map_err(map_err)
+    };
+    let Some((count, out)) = reseal()? else {
+        rollback()?;
+        return Ok(Resend::Skipped);
+    };
+    if count > room || used.saturating_add(count) > MAX_RESENT {
+        rollback()?;
+        return Ok(if count > room {
+            Resend::PassFull
+        } else {
+            Resend::Skipped
+        });
+    }
+    send::spend_resend_budget(q, contact, now, count)?;
+    Ok(Resend::Sealed(count, out))
+}
+
+fn packet_count<T>(packets: &[T]) -> u32 {
+    u32::try_from(packets.len()).unwrap_or(u32::MAX)
+}
+
+/// Steps 3 and 4 of `Core::send_auto_resends` for the invitation
+/// `candidate` (`within_budget`), then its counter and `AutoResent`, in
+/// the caller's transaction. With nothing to seal (`requests::reinvite`
+/// empty, `StaleCard`, `TooLarge`) it is left as it was.
+fn reinvite_one(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    candidate: InviteCandidate,
+    room: u32,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Resend<()>> {
+    let contact = candidate.contact;
+    let resent = within_budget(q, contact, room, now, || {
+        match requests::reinvite(q, device, contact, candidate.message_id, now, rng) {
+            Ok(packets) if packets.is_empty() => Ok(None),
+            Ok(packets) => Ok(Some((packet_count(&packets), ()))),
+            Err(CoreError::StaleCard | CoreError::TooLarge) => Ok(None),
+            Err(e) => Err(e),
+        }
+    })?;
+    if matches!(resent, Resend::Sealed(..)) {
+        let attempt: i64 = q
+            .conn()
+            .query_row(
+                "UPDATE invites SET auto_resends = auto_resends + 1, auto_resent_at = ?2 \
+                 WHERE fp = ?1 RETURNING auto_resends",
+                params![contact.0.as_slice(), to_i64(now)],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        log_resent(q, contact, attempt, now)?;
+    }
+    Ok(resent)
 }
 
 /// Steps 4 to 6 of `Core::send_auto_resends` for `candidate`, in the
@@ -306,43 +487,34 @@ fn resend_one(
     room: u32,
     now: u64,
     rng: &mut impl CryptoRng,
-) -> Result<Resend> {
+) -> Result<Resend<delivery::Change>> {
     let contact = candidate.contact;
-    let used = send::resend_budget_used(q, contact, now)?;
-    if used >= MAX_RESENT {
-        return Ok(Resend::Skipped);
-    }
-    q.conn()
-        .execute_batch("SAVEPOINT auto_resend")
-        .map_err(map_err)?;
-    let (packets, change) = match send::reseal_failed(q, device, candidate.row_id, true, now, rng) {
-        Ok(sealed) => sealed,
-        Err(CoreError::NoSession | CoreError::StaleCard | CoreError::NothingToRetry) => {
-            return Ok(Resend::Skipped);
+    let resent = within_budget(q, contact, room, now, || {
+        match send::reseal_failed(q, device, candidate.row_id, true, now, rng) {
+            Ok((packets, change)) => Ok(Some((packet_count(&packets), change))),
+            Err(CoreError::NoSession | CoreError::StaleCard | CoreError::NothingToRetry) => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
-        Err(e) => return Err(e),
-    };
-    let count = u32::try_from(packets.len()).unwrap_or(u32::MAX);
-    if count > room || used.saturating_add(count) > MAX_RESENT {
-        q.conn()
-            .execute_batch("ROLLBACK TO auto_resend")
+    })?;
+    if matches!(resent, Resend::Sealed(..)) {
+        let attempt: i64 = q
+            .conn()
+            .query_row(
+                "UPDATE messages SET auto_resends = auto_resends + 1, auto_resent_at = ?2 \
+                 WHERE id = ?1 RETURNING auto_resends",
+                params![candidate.row_id, to_i64(now)],
+                |r| r.get(0),
+            )
             .map_err(map_err)?;
-        return Ok(if count > room {
-            Resend::PassFull
-        } else {
-            Resend::Skipped
-        });
+        log_resent(q, contact, attempt, now)?;
     }
-    send::spend_resend_budget(q, contact, now, count)?;
-    let attempt: i64 = q
-        .conn()
-        .query_row(
-            "UPDATE messages SET auto_resends = auto_resends + 1, auto_resent_at = ?2 \
-             WHERE id = ?1 RETURNING auto_resends",
-            params![candidate.row_id, to_i64(now)],
-            |r| r.get(0),
-        )
-        .map_err(map_err)?;
+    Ok(resent)
+}
+
+/// Logs `AutoResent` for `contact`, at its `attempt`.
+fn log_resent(q: &impl Queries, contact: Fingerprint, attempt: i64, now: u64) -> Result<()> {
     log(
         q,
         now,
@@ -351,8 +523,7 @@ fn resend_one(
             contact,
             attempt: u8::try_from(attempt).unwrap_or(u8::MAX),
         },
-    )?;
-    Ok(Resend::Sealed(count, change))
+    )
 }
 
 /// Prefix of the per-contact mark of a silence already logged: when the
