@@ -171,16 +171,81 @@ private struct PhotoSourcesModifier: ViewModifier {
     }
 }
 
+/// A screen's dismissal under way, as `PresentedScreens.settled` waits for it.
+@MainActor
+protocol DismissalTransition: AnyObject {
+    /// Calls `completion` when the dismissal ends; false when no transition
+    /// runs, so that `completion` will never be called.
+    func whenDone(_ completion: @escaping @Sendable () -> Void) -> Bool
+}
+
+/// UIKit's coordinator of a dismissal: its completion runs at the end.
+private final class CoordinatedDismissal: DismissalTransition {
+    let coordinator: any UIViewControllerTransitionCoordinator
+
+    init(_ coordinator: any UIViewControllerTransitionCoordinator) { self.coordinator = coordinator }
+
+    func whenDone(_ completion: @escaping @Sendable () -> Void) -> Bool {
+        coordinator.animate(alongsideTransition: nil) { _ in completion() }
+    }
+}
+
 /// The screens UIKit presents over the app (the system photo picker).
 @MainActor
 enum PresentedScreens {
     /// Returns once no presented screen is being dismissed: presenting the
-    /// next one during a dismissal leaves it without its safe area.
+    /// next one during a dismissal leaves it without its safe area. It
+    /// waits 1 s at most: a dismissal that never reports its end does not
+    /// hold the photos back. Timing: it looks once, when called; a
+    /// dismissal not started yet is not waited for (the picked files load
+    /// after the picker began to go, so it has started by then).
     static func settled() async {
-        while let leaving = dismissing(), let coordinator = leaving.transitionCoordinator {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                coordinator.animate(alongsideTransition: nil) { _ in done.resume() }
+        await settled(timeout: .seconds(1)) { leaving().map(CoordinatedDismissal.init) }
+    }
+
+    /// `settled` with the dismissals `dismissing` reports, in turn, until
+    /// it reports none or `timeout` has passed.
+    static func settled(timeout: Duration, dismissing: () -> (any DismissalTransition)?) async {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline, let transition = dismissing() {
+            guard await ended(transition, before: deadline) else { return }
+        }
+    }
+
+    /// Waits for `transition`'s end: false when none will come (no
+    /// transition runs) or `deadline` passed first. Resumes once, however
+    /// many times the completion is called.
+    private static func ended(_ transition: any DismissalTransition,
+                              before deadline: ContinuousClock.Instant) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            let once = Once(done, deadline: deadline)
+            if !transition.whenDone({ once.resume(true) }) { once.resume(false) }
+        }
+    }
+
+    /// A continuation resumed by whichever comes first: the end, or false
+    /// at the deadline.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Bool, Never>?
+        private var timer: Task<Void, Never>?
+
+        init(_ continuation: CheckedContinuation<Bool, Never>, deadline: ContinuousClock.Instant) {
+            self.continuation = continuation
+            let timer = Task {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                self.resume(false)
             }
+            lock.withLock { self.timer = timer }
+        }
+
+        func resume(_ value: Bool) {
+            let (taken, timer) = lock.withLock {
+                defer { (continuation, self.timer) = (nil, nil) }
+                return (continuation, self.timer)
+            }
+            timer?.cancel()
+            taken?.resume(returning: value)
         }
     }
 
@@ -190,5 +255,10 @@ enum PresentedScreens {
         guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return nil }
         while let next = top.presentedViewController { top = next }
         return top.isBeingDismissed ? top : nil
+    }
+
+    /// The coordinator of the screen being dismissed, if any.
+    private static func leaving() -> (any UIViewControllerTransitionCoordinator)? {
+        dismissing()?.transitionCoordinator
     }
 }
