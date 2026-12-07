@@ -153,8 +153,8 @@ final class FakeVideos: @unchecked Sendable {
 
     /// The closure `AttachmentSender` takes as `probeVideo`.
     var probe: @Sendable (URL) async throws -> VideoProbe {
-        { [self] url in
-            let key = url.lastPathComponent
+        { [self] movie in
+            let key = movie.lastPathComponent
             if unreadable.contains(key) { throw VideoPreparationError.unreadable }
             let big = tooLarge.contains(key)
             return VideoProbe(durationMs: 3000, width: 1280, height: 720,
@@ -166,8 +166,8 @@ final class FakeVideos: @unchecked Sendable {
 
     /// The closure `AttachmentSender` takes as `prepareVideo`.
     var prepare: AttachmentSender.VideoPreparation {
-        { [self] url, probe, isActive, progress in
-            try await run(url, probe: probe, active: isActive(), progress: progress)
+        { [self] movie, probed, active, report in
+            try await run(movie, probed: probed, active: active(), report: report)
         }
     }
 
@@ -175,9 +175,9 @@ final class FakeVideos: @unchecked Sendable {
     var activeSeen: [Bool] { lock.withLock { _activeSeen } }
     private var _activeSeen: [Bool] = []
 
-    private func run(_ url: URL, probe: VideoProbe, active: Bool,
-                     progress: @Sendable (Double) -> Void) async throws -> PreparedVideo {
-        let key = url.lastPathComponent
+    private func run(_ movie: URL, probed: VideoProbe, active: Bool,
+                     report: @Sendable (Double) -> Void) async throws -> PreparedVideo {
+        let key = movie.lastPathComponent
         let failure: (any Error)? = lock.withLock {
             _activeSeen.append(active)
             _running += 1
@@ -187,16 +187,16 @@ final class FakeVideos: @unchecked Sendable {
         }
         defer { lock.withLock { _running -= 1 } }
         if let failure { throw failure }
-        for value in self.progress { progress(value) }
+        for value in progress { report(value) }
         do {
             while lock.withLock({ held }) { try await Task.sleep(for: .milliseconds(2)) }
         } catch {
             lock.withLock { _cancelled += 1 }
             throw error
         }
-        return PreparedVideo(url: Self.output(key), mime: "video/mp4", width: probe.width, height: probe.height,
-                             durationMs: probe.durationMs, blurhash: probe.blurhash, originalBytes: 1000,
-                             stripped: probe.stripped)
+        return PreparedVideo(url: Self.output(key), mime: "video/mp4", width: probed.width, height: probed.height,
+                             durationMs: probed.durationMs, blurhash: probed.blurhash, originalBytes: 1000,
+                             stripped: probed.stripped)
     }
 }
 
