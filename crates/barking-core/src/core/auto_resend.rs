@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
-use super::attachment_jobs::{ResendReady, answer_asks, attachments_ready};
+use super::attachment_jobs::{ResendReady, attachments_ready};
 use super::log_limit::log_per_contact;
 use super::send::{self, MAX_RESENT};
 use super::{Core, delivery, requests};
@@ -321,9 +321,10 @@ enum Resend<T> {
 }
 
 impl Core {
-    /// First, in one transaction, the "Demander à nouveau" asks owed get
-    /// their answer, or an upload again planned on `net` under the same
-    /// guards and budget as a resend's (`attachment_jobs::answer_asks`;
+    /// First, each in its own transaction, the "Demander à nouveau" asks
+    /// owed get their answer, or an upload again planned on `net` under the
+    /// same guards and budget as a resend's (`Core::answer_asks`, an ask
+    /// that fails left owed;
     /// `reuploads` counts those plans too): an ask is not a resend, no
     /// message goes again for it.
     ///
@@ -385,8 +386,7 @@ impl Core {
     ) -> Result<AutoResendReport> {
         self.ensure_active()?;
         let mut report = AutoResendReport::default();
-        let Core { store, device, .. } = self;
-        report.reuploads += store.transaction(|tx| answer_asks(tx, device, Some(net), now, rng))?;
+        report.reuploads += self.answer_asks(Some(net), now, rng);
         let mut alive: HashMap<Fingerprint, bool> = HashMap::new();
         let mut full = false;
         for candidate in message_candidates(&self.store, now)? {

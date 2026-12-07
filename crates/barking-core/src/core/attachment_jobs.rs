@@ -44,7 +44,7 @@ use super::attachments::{
     attachment_of, bitmap_len, has_bit, known, linked, log_stored, rebuild_ref, store_ref,
 };
 use super::log_limit::log_per_contact;
-use super::send::Target;
+use super::send::{Target, nothing_sealed};
 use super::{Core, ephemeral, sync};
 use crate::attachment::crypto::{DeleteKey, FileKey, placement};
 use crate::attachment::files::{AttachmentFiles, LocalId};
@@ -639,7 +639,8 @@ impl Core {
     /// `MessageNotFound`; `Malformed` for no such attachment, one I send, a
     /// copy of mine from another device of mine, one of a kind this client
     /// does not know, or one not expired; `UnknownContact` or
-    /// `ContactBlocked` for its sender.
+    /// `ContactBlocked` for its sender; `NoSession` or `StaleCard` when no
+    /// device of the sender could be sealed for (nothing spent).
     pub fn ask_again(
         &mut self,
         message_row: i64,
@@ -694,7 +695,11 @@ impl Core {
                 return Err(CoreError::ContactBlocked);
             }
             let body = ExtContent::AttachmentAsk { id: row.wire_id }.to_body();
-            sync::seal_rowless(tx, device, &Target::Contact(sender), &body, now, rng)?;
+            if sync::seal_rowless(tx, device, &Target::Contact(sender), &body, now, rng)?.is_empty()
+            {
+                // Nothing left: the ask is not spent.
+                return Err(nothing_sealed(tx, sender, now)?);
+            }
             tx.conn()
                 .execute(
                     "UPDATE attachments SET asks = asks + 1, asked_at = ?2 WHERE id = ?1",
@@ -703,6 +708,53 @@ impl Core {
                 .map_err(map_err)?;
             Ok(AskOutcome::Sent)
         })
+    }
+
+    /// Answers the asks owed (`record_ask`), oldest first, at `now`, each in
+    /// its own transaction (`answer_ask`): one that fails is left owed, tried
+    /// again by the next pass (and lapses in time), without stopping the
+    /// others nor undoing the caller's work. Returns the uploads again it
+    /// planned. For each:
+    ///
+    /// - its contact gone or blocked: no answer (nothing goes to a blocked
+    ///   contact), the ask no longer owed;
+    /// - owed for `LIFETIME_SECS` already (an upload again still waiting for
+    ///   its network or budget, or running): it lapses unanswered, nothing
+    ///   more charged for it; the asker may ask again within its limits;
+    /// - its attachment `Uploaded` and held for a while yet (`held_fresh`):
+    ///   its reference rebuilt from its holders (`rebuild_ref`) and sent as
+    ///   `AttachmentRenewed { id, holders, expires_at }`, to the asker's
+    ///   devices only (none reachable: still owed);
+    ///   `AttachmentStored { again: true }` logged when it was uploaded
+    ///   again since the ask;
+    /// - its chunks erased from the nodes (every device expected confirmed
+    ///   it), or its prepared file gone (`ReuploadPlan::NoFile`):
+    ///   `AttachmentRenewed { id, holders: [], expires_at: 0 }`, "plus
+    ///   disponible";
+    /// - otherwise, on `net` (`None`: a pass that plans nothing), an upload
+    ///   again (`plan_reupload`, `ReuploadCause::Ask`) through the guards and
+    ///   budget of a resend's: the answer waits for it, or for a pass where
+    ///   it may run.
+    pub(super) fn answer_asks(
+        &mut self,
+        net: Option<NetKind>,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> u32 {
+        let Ok(owed) = owed_asks(&self.store) else {
+            return 0;
+        };
+        let mut planned = 0u32;
+        for (id, contact, asked_at) in owed {
+            let Core { store, device, .. } = self;
+            let answered = store
+                .transaction(|tx| answer_ask(tx, device, id, &contact, asked_at, net, now, rng));
+            // An error leaves the ask owed: the next pass tries it again.
+            if let Ok(true) = answered {
+                planned += 1;
+            }
+        }
+        planned
     }
 
     /// The attachments of `message_row` in album order, as its bubble
@@ -1485,97 +1537,88 @@ pub(super) fn record_ask(
     Ok(())
 }
 
-/// Answers the asks owed (`record_ask`), oldest first, at `now`, in the
-/// caller's transaction; returns the uploads again it planned. For each:
-///
-/// - its contact gone or blocked: no answer (nothing goes to a blocked
-///   contact), the ask no longer owed;
-/// - owed for `LIFETIME_SECS` already (an upload again still waiting for
-///   its network or budget, or running): it lapses unanswered, nothing
-///   more charged for it; the asker may ask again within its limits;
-/// - its attachment `Uploaded` and held for a while yet (`held_fresh`):
-///   its reference rebuilt from its holders (`rebuild_ref`) and sent as
-///   `AttachmentRenewed { id, holders, expires_at }`, to the asker's
-///   devices only; `AttachmentStored { again: true }` logged when it was
-///   uploaded again since the ask;
-/// - its chunks erased from the nodes (every device expected confirmed
-///   it), or its prepared file gone (`ReuploadPlan::NoFile`):
-///   `AttachmentRenewed { id, holders: [], expires_at: 0 }`, "plus
-///   disponible";
-/// - otherwise, on `net` (`None`: a pass that plans nothing), an upload
-///   again (`plan_reupload`, `ReuploadCause::Ask`) through the guards and
-///   budget of a resend's: the answer waits for it, or for a pass where
-///   it may run.
-pub(super) fn answer_asks(
+/// The asks owed an answer (`record_ask`), oldest first:
+/// `(attachment, contact, last_at)`.
+fn owed_asks(q: &impl Queries) -> Result<Vec<(i64, Vec<u8>, u64)>> {
+    let mut stmt = q
+        .conn()
+        .prepare(
+            "SELECT attachment, contact, last_at FROM attachment_asks \
+             WHERE owed = 1 ORDER BY last_at, attachment, contact",
+        )
+        .map_err(map_err)?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?)))
+        .map_err(map_err)?
+        .map(|r| r.map(|(id, contact, at)| (id, contact, to_u64(at))))
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)
+}
+
+/// Answers the ask of `contact` for my attachment `id`, honoured at
+/// `asked_at` (`Core::answer_asks`), in the caller's transaction. Returns
+/// whether it planned an upload again.
+#[allow(clippy::too_many_arguments)]
+fn answer_ask(
     q: &impl Queries,
     device: &DeviceKeys,
+    id: i64,
+    contact: &[u8],
+    asked_at: u64,
     net: Option<NetKind>,
     now: u64,
     rng: &mut impl CryptoRng,
-) -> Result<u32> {
-    let owed: Vec<(i64, Vec<u8>, i64)> = {
-        let mut stmt = q
-            .conn()
-            .prepare(
-                "SELECT attachment, contact, last_at FROM attachment_asks \
-                 WHERE owed = 1 ORDER BY last_at, attachment, contact",
-            )
-            .map_err(map_err)?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map_err(map_err)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(map_err)?
-    };
-    let mut planned = 0u32;
-    for (id, contact, asked_at) in owed {
-        let contact = Fingerprint(arr(contact)?);
-        let reachable = q.get_contact(contact)?.is_some() && !q.block_state(contact)?.blocked;
-        let lapsed = to_u64(asked_at).saturating_add(LIFETIME_SECS) <= now;
-        let row = match load_row(q, id)? {
-            Some(row) if reachable && !lapsed && row.direction == Direction::Out => row,
-            _ => {
-                settle_ask(q, id, contact)?;
-                continue;
-            }
-        };
-        let held = if row.erased_at.is_some() {
-            false
-        } else if held_fresh(q, &row, now)? {
-            true
-        } else {
-            let Some(net) = net else {
-                continue;
-            };
-            match plan_reupload(q, id, ReuploadCause::Ask(contact), net, now)? {
-                ReuploadPlan::Planned => {
-                    planned += 1;
-                    continue;
-                }
-                ReuploadPlan::Running | ReuploadPlan::Waiting => continue,
-                ReuploadPlan::NoFile => false,
-            }
-        };
-        let (holders, expires_at) = if held {
-            rebuild_ref(q, id)?;
-            let mut row = mine(q, id)?;
-            let a = attachment_of(&mut row.media)?;
-            (std::mem::take(&mut a.holders), a.expires_at)
-        } else {
-            (Vec::new(), 0)
-        };
-        let body = ExtContent::AttachmentRenewed {
-            id: row.wire_id,
-            holders,
-            expires_at,
-        }
-        .to_body();
-        sync::seal_rowless(q, device, &Target::Contact(contact), &body, now, rng)?;
-        if held && row.reupload_at.is_some_and(|at| at >= to_u64(asked_at)) {
-            log_stored(q, &[id], contact, true, now)?;
-        }
+) -> Result<bool> {
+    let contact = Fingerprint(arr(contact.to_vec())?);
+    let reachable = q.get_contact(contact)?.is_some() && !q.block_state(contact)?.blocked;
+    if !reachable || asked_at.saturating_add(LIFETIME_SECS) <= now {
         settle_ask(q, id, contact)?;
+        return Ok(false);
     }
-    Ok(planned)
+    let row = match load_row(q, id)? {
+        Some(row) if row.direction == Direction::Out => row,
+        _ => {
+            settle_ask(q, id, contact)?;
+            return Ok(false);
+        }
+    };
+    let held = if row.erased_at.is_some() {
+        false
+    } else if held_fresh(q, &row, now)? {
+        true
+    } else {
+        let Some(net) = net else {
+            return Ok(false);
+        };
+        match plan_reupload(q, id, ReuploadCause::Ask(contact), net, now)? {
+            ReuploadPlan::Planned => return Ok(true),
+            ReuploadPlan::Running | ReuploadPlan::Waiting => return Ok(false),
+            ReuploadPlan::NoFile => false,
+        }
+    };
+    let (holders, expires_at) = if held {
+        rebuild_ref(q, id)?;
+        let mut row = mine(q, id)?;
+        let a = attachment_of(&mut row.media)?;
+        (std::mem::take(&mut a.holders), a.expires_at)
+    } else {
+        (Vec::new(), 0)
+    };
+    let body = ExtContent::AttachmentRenewed {
+        id: row.wire_id,
+        holders,
+        expires_at,
+    }
+    .to_body();
+    let sealed = sync::seal_rowless(q, device, &Target::Contact(contact), &body, now, rng)?;
+    // No device of the asker reachable now: still owed, tried again.
+    if sealed.is_empty() {
+        return Ok(false);
+    }
+    if held && row.reupload_at.is_some_and(|at| at >= asked_at) {
+        log_stored(q, &[id], contact, true, now)?;
+    }
+    settle_ask(q, id, contact)?;
+    Ok(false)
 }
 
 /// The ask of `contact` for attachment `id` is no longer owed an answer.
@@ -1592,8 +1635,8 @@ fn settle_ask(q: &impl Queries, id: i64, contact: Fingerprint) -> Result<()> {
 /// Applies the `AttachmentRenewed` of `from` to the attachment `id` it sent
 /// me (`direction = In`, `sender_fp = from`; anything else is ignored): its
 /// reference gets `holders` and `expires_at`, and it becomes `Announced`
-/// to download again, or `Unavailable` with no holder or already expired
-/// at `now`. A `Downloaded` one, or one of a kind this client does not
+/// to download again, `Unavailable` with no holder, or `Expired` (still
+/// to ask again) when already past its expiry at `now`. A `Downloaded` one, or one of a kind this client does not
 /// know, is left as it is.
 pub(super) fn apply_renewal(
     q: &impl Queries,
@@ -1618,8 +1661,10 @@ pub(super) fn apply_renewal(
     if row.state == AttachmentState::Downloaded || known(&row.media).is_none() {
         return Ok(());
     }
-    let state = if holders.is_empty() || expires_at <= now {
+    let state = if holders.is_empty() {
         AttachmentState::Unavailable
+    } else if expires_at <= now {
+        AttachmentState::Expired
     } else {
         AttachmentState::Announced
     };

@@ -17,7 +17,7 @@ use zeroize::Zeroize;
 
 use super::log_limit::log_per_contact;
 use super::send::{SealTime, Target, new_message_id, quote_ref, seal_for, stored_bodies};
-use super::{Core, attachment_jobs, delivery, ephemeral, route, sync};
+use super::{Core, delivery, ephemeral, route, sync};
 use crate::attachment::crypto::{DeleteKey, FileKey, chunk_count, padded_size, wire_id};
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{
@@ -234,10 +234,10 @@ impl Core {
     /// for (the contact's and mine) are recorded as expected to confirm
     /// each attachment, and `AttachmentStored` is logged once per message.
     /// A message whose contact is gone or blocked, or for whom no device
-    /// could be sealed, waits. Then the asks owed whose attachment is
-    /// uploaded again get their answer (`attachment_jobs::answer_asks`,
-    /// planning nothing). One transaction; the packets wait in the send
-    /// queue. Returns the messages sealed.
+    /// could be sealed, waits. One transaction; the packets wait in the
+    /// send queue. Then, once committed, the asks owed whose attachment is
+    /// uploaded again get their answer (`Core::answer_asks`, planning
+    /// nothing). Returns the messages sealed.
     pub fn seal_ready_attachments(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<u32> {
         self.ensure_active()?;
         let me = self.fingerprint();
@@ -249,9 +249,10 @@ impl Core {
                     changes.push(change);
                 }
             }
-            attachment_jobs::answer_asks(tx, device, None, now, rng)?;
             Ok(changes)
         })?;
+        // After the commit: an ask that fails never holds a message back.
+        self.answer_asks(None, now, rng);
         let sealed = u32::try_from(changes.len()).unwrap_or(u32::MAX);
         self.note_changes(changes);
         Ok(sealed)

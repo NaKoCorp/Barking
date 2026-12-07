@@ -3096,3 +3096,148 @@ fn owed_ask_lapses_after_a_lifetime() {
     assert_eq!(honoured(&p.a)[0].2, 2);
     assert_eq!(owed(&p.a), 1);
 }
+
+/// A renewal with holders but already past its expiry leaves the
+/// attachment `Expired`, still to ask again, never "plus disponible".
+#[test]
+fn late_renewal_with_holders_is_expired() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let (row, attachment) = received_stub(&mut p.a, bob, MediaKind::Photo, 1_000, 0x53);
+    let renewed = ExtContent::AttachmentRenewed {
+        id: wire_of(&p.a, attachment),
+        holders: vec![holder(7)],
+        expires_at: EXPIRED - 1,
+    };
+    let alice = p.a.fingerprint();
+    let packets = ext_to(&mut p.b, alice, &renewed, 0x65, EXPIRED, &mut p.rng);
+    take_in(&mut p.a, &packets, EXPIRED, &mut p.rng);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Expired as i64);
+    assert_eq!(stored_ref(&p.a, attachment).holders, vec![holder(7)]);
+    let view = &p.a.attachment_views(row, EXPIRED, NetKind::Wifi).unwrap()[0];
+    assert_eq!(view.phase, AttachmentPhase::Expired);
+    assert_eq!(view.asks_left, MAX_ASKS);
+}
+
+/// An ask that reaches no device of the sender is not spent.
+#[test]
+fn unsealable_ask_is_not_spent() {
+    let mut p = settled_pair();
+    let alice = p.a.fingerprint();
+    let (row, attachment) = received_stub(&mut p.b, alice, MediaKind::Photo, 1_000, 0x54);
+    no_session_with(&p.b, alice);
+    assert_eq!(
+        p.b.ask_again(row, 0, EXPIRED, &mut p.rng),
+        Err(CoreError::NoSession)
+    );
+    let (asks, asked_at): (i64, Option<i64>) =
+        p.b.store
+            .conn()
+            .query_row(
+                "SELECT asks, asked_at FROM attachments WHERE id = ?1",
+                [attachment],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+    assert_eq!((asks, asked_at), (0, None));
+    assert!(rowless_to(&p.b, p.a.device.public().id(), EXPIRED).is_empty());
+    assert_eq!(
+        p.b.attachment_views(row, EXPIRED, NetKind::Wifi).unwrap()[0].asks_left,
+        MAX_ASKS
+    );
+}
+
+/// An answer that reaches no device of the asker leaves the ask owed.
+#[test]
+fn unsealable_answer_stays_owed() {
+    let mut p = settled_pair();
+    let (_, attachment, theirs, _) = received_not_downloaded(&mut p);
+    let file: String =
+        p.a.store
+            .conn()
+            .query_row(
+                "SELECT file FROM attachments WHERE id = ?1",
+                [attachment],
+                |r| r.get(0),
+            )
+            .unwrap();
+    std::fs::remove_file(file).unwrap();
+    bob_asks(&mut p, theirs, EXPIRED);
+    let bob = p.b.fingerprint();
+    no_session_with(&p.a, bob);
+    let rowless = "SELECT count(*) FROM deliveries \
+         WHERE message_id NOT IN (SELECT message_id FROM messages)";
+    let before = count(&p.a, rowless);
+    p.a.send_auto_resends(EXPIRED, NetKind::Wifi, &mut p.rng)
+        .unwrap();
+    assert_eq!(count(&p.a, rowless), before, "nothing sealed");
+    assert_eq!(
+        count(&p.a, "SELECT count(*) FROM attachment_asks WHERE owed = 1"),
+        1,
+        "still owed"
+    );
+}
+
+/// An ask whose answer fails neither holds a ready message back nor ends
+/// the automatic pass; it stays owed.
+#[test]
+fn failing_ask_does_not_hold_messages() {
+    let mut p = settled_pair();
+    let (_, attachment, _, _) = received_not_downloaded(&mut p);
+    let bob = p.b.fingerprint();
+    p.a.store
+        .conn()
+        .execute(
+            "INSERT INTO attachment_asks(attachment, contact, count, last_at, owed) \
+             VALUES (?1, ?2, 1, ?3, 1)",
+            rusqlite::params![attachment, bob.0.as_slice(), i(NOW)],
+        )
+        .unwrap();
+    // Its reference unreadable: answering it fails.
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE attachments SET ref = x'ff' WHERE id = ?1",
+            [attachment],
+        )
+        .unwrap();
+    let dir = p._d.0.path().to_path_buf();
+    let (row, second) = send_photo(&dir, &mut p.a, &p.b, 1_000, &mut p.rng);
+    store_on_two(&mut p.a, second, NOW);
+    assert_eq!(p.a.seal_ready_attachments(NOW, &mut p.rng).unwrap(), 1);
+    assert_eq!(queued(&p.a, row, false).len(), 1);
+    p.a.send_auto_resends(NOW + 1, NetKind::Wifi, &mut p.rng)
+        .unwrap();
+    assert_eq!(
+        count(&p.a, "SELECT count(*) FROM attachment_asks WHERE owed = 1"),
+        1
+    );
+}
+
+/// "Demander à nouveau" is between contacts: an ask or a renewal from one
+/// of my own devices is unexpected.
+#[test]
+fn ask_and_renewal_from_my_devices_unexpected() {
+    let (_dir, mut a, mut t, _b, mut rng) = album_parties();
+    for (i, content) in [
+        ExtContent::AttachmentAsk { id: [3; 16] },
+        ExtContent::AttachmentRenewed {
+            id: [3; 16],
+            holders: vec![holder(1)],
+            expires_at: NOW + LIFETIME_SECS,
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = seal_body(
+            &mut t,
+            &send::Target::OwnDevices,
+            &content.to_body(),
+            MessageId([0x66 + u8::try_from(i).unwrap(); 16]),
+            &mut rng,
+        );
+        let r = a.receive(&out[0].0.encode(), "t", NOW, &mut rng).unwrap();
+        assert_eq!(reason(r), "unexpected content for this mailbox");
+    }
+}
