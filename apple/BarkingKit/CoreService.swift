@@ -125,12 +125,15 @@ public actor CoreService {
     /// One device call, never retried: syncs (the core skips what needs the
     /// root while it is locked, and a sync must never raise a prompt) and
     /// the root's own calls.
-    private func rawCall<T: Sendable>(_ name: String, _ body: @escaping @Sendable (any DeviceHandle) throws -> T) async throws -> T {
+    /// `onExpire`: what stops the call if the background time ends first.
+    private func rawCall<T: Sendable>(_ name: String, onExpire: (@Sendable () -> Void)? = nil,
+                                      _ body: @escaping @Sendable (any DeviceHandle) throws -> T) async throws -> T {
         if closed { throw CancellationError() }
         let device = self.device
         running += 1
         defer { running -= 1 }
-        return try await runner.run(name) { try body(device) }
+        guard let onExpire else { return try await runner.run(name) { try body(device) } }
+        return try await runner.run(name, onExpire: onExpire) { try body(device) }
     }
 
     /// Stops using the device before its files are erased (reset of a device
@@ -714,7 +717,14 @@ public actor CoreService {
     /// Messages whose attachments are all up are sealed by the run: they
     /// leave with a sync at once rather than the next timer.
     private func runTransfers(deadlineMs: UInt64) async {
-        let summary = try? await rawCall("transfers") { try $0.runAttachmentTransfers(deadlineMs: deadlineMs) }
+        // The background time running out stops the run within one piece
+        // (memory only, never the lock): no chunk is written under the
+        // database lock while the app is suspended (final review R1). Its
+        // jobs resume at the next run.
+        let device = self.device
+        let summary = try? await rawCall("transfers", onExpire: { device.stopAttachmentTransfers() }) {
+            try $0.runAttachmentTransfers(deadlineMs: deadlineMs)
+        }
         transfersRunning = false
         transferTicker?.cancel()
         transferTicker = nil

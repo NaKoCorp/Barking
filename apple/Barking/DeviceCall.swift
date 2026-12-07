@@ -7,8 +7,11 @@ import UIKit
 /// foundations §3.3: otherwise iOS kills the app, `0xdead10cc`). Calls fit
 /// the background time (`Budget`).
 enum DeviceCall {
-    static func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
-        let task = await BackgroundTask(name: name)
+    /// `onExpire` runs when iOS ends the background time before the call:
+    /// it must stop the call within that last moment.
+    static func run<T: Sendable>(_ name: String, onExpire: (@Sendable () -> Void)? = nil,
+                                 _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        let task = await BackgroundTask(name: name, onExpire: onExpire)
         defer { Task { @MainActor in task.end() } }
         return try await Task.detached(priority: .userInitiated) { try body() }.value
     }
@@ -20,8 +23,9 @@ enum DeviceCall {
 private final class BackgroundTask {
     private var id: UIBackgroundTaskIdentifier = .invalid
 
-    init(name: String) {
+    init(name: String, onExpire: (@Sendable () -> Void)? = nil) {
         id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            onExpire?()
             MainActor.assumeIsolated { self?.end() }
         }
     }
@@ -37,5 +41,9 @@ private final class BackgroundTask {
 struct AppCallRunner: CallRunner {
     func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await DeviceCall.run(name, body)
+    }
+    func run<T: Sendable>(_ name: String, onExpire: @escaping @Sendable () -> Void,
+                          _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await DeviceCall.run(name, onExpire: onExpire, body)
     }
 }

@@ -443,6 +443,23 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
 
+    /// iOS ends the background time while a run goes: the run is stopped
+    /// at once (memory only, never the lock), so that no chunk is written
+    /// under the database lock while the app is suspended (final review R1).
+    func testBackgroundExpiryStopsTheTransfers() async throws {
+        let d = FakeDevice()
+        d.holdTransfers = true
+        let runner = ExpiringRunner()
+        let core = CoreService(device: d, runner: runner, network: FakeNetwork(.wifi))
+        try await core.downloadAttachment(7, index: 0)
+        await eventually { d.transfersHeld == 1 }
+        XCTAssertEqual(runner.expiring, ["transfers"], "only the run stops on expiry")
+        XCTAssertEqual(d.stopCalls, 0)
+        runner.expire()
+        XCTAssertEqual(d.stopCalls, 1)
+        _ = core
+    }
+
     /// No run starts once `close` began: neither the one a network change
     /// asked for during the stopped run, nor one asked after it.
     func testCloseThenNoRunStarts() async throws {
@@ -480,6 +497,23 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(d.stopCalls, 2, "\(d.events)")
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
+}
+
+/// Runs calls directly and keeps the expiration handler each one came
+/// with; `expire` plays iOS ending the background time.
+final class ExpiringRunner: CallRunner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handlers: [(name: String, handler: @Sendable () -> Void)] = []
+    var expiring: [String] { lock.withLock { handlers.map(\.name) } }
+    func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached { try body() }.value
+    }
+    func run<T: Sendable>(_ name: String, onExpire: @escaping @Sendable () -> Void,
+                          _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        lock.withLock { handlers.append((name, onExpire)) }
+        return try await run(name, body)
+    }
+    func expire() { for h in lock.withLock({ handlers }) { h.handler() } }
 }
 
 /// Holds a transfer run 100 ms between the core's closed check and the

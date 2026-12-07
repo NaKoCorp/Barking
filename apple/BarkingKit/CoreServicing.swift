@@ -201,6 +201,18 @@ extension Device: DeviceHandle {}
 /// extension's framework); tests run it directly.
 public protocol CallRunner: Sendable {
     func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T
+    /// The same; `onExpire` runs if the background time ends first (the
+    /// app's runner: iOS's expiration handler), to stop the call quickly.
+    func run<T: Sendable>(_ name: String, onExpire: @escaping @Sendable () -> Void,
+                          _ body: @escaping @Sendable () throws -> T) async throws -> T
+}
+
+public extension CallRunner {
+    /// Without a background time to run out (tests, the extension): the call alone.
+    func run<T: Sendable>(_ name: String, onExpire: @escaping @Sendable () -> Void,
+                          _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(name, body)
+    }
 }
 
 /// What changed, for the screen models to reload.
