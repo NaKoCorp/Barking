@@ -799,12 +799,13 @@ final class ConversationModel {
 
     // MARK: Attachments (spec partie C; plan, Decisions "album actions")
 
+    /// The `.transfers` ticks read the albums once at a time.
+    @ObservationIgnored private let transferTicks = CoalescedRefresh()
+
     /// Reads again the attachments of the rows on screen whose album can
     /// still move on its own (one core call each), patched in place. A row
     /// off screen is read when it appears (`bubbleAppeared`): a thread of
     /// many albums to download costs nothing at each tick.
-    @ObservationIgnored private let transferTicks = CoalescedRefresh()
-
     func refreshTransfers() async {
         for id in items.filter({ onScreen.contains($0.id) && movingAlbum($0) }).map(\.id) {
             await refreshAttachments(id)
