@@ -13,9 +13,11 @@
 //! (storage of contact requests), `sync.rs`
 //! (synchronization between my devices), `backup.rs` (contacts backup on
 //! the nodes, and its restore), `attachments.rs` (sending attachments,
-//! sealed once uploaded).
+//! sealed once uploaded), `attachment_jobs.rs` (their transfer jobs and
+//! progress).
 
 mod admin;
+mod attachment_jobs;
 mod attachments;
 mod auto_resend;
 mod backup;
@@ -67,6 +69,9 @@ use crate::{CoreError, Result};
 
 pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_LEN};
 pub use crate::transparency::{AutoResendStop, RequestResolution, SyncKind};
+pub use attachment_jobs::{
+    AttachmentPhase, AttachmentView, DownloadJob, EraseJob, HolderProgress, TransferJob, UploadJob,
+};
 pub use attachments::AttachmentInput;
 pub use auto_resend::AutoResendReport;
 pub use backup::{

@@ -1,0 +1,1015 @@
+//! Attachment transfers (spec partie B, "Cycle de vie"; plan, "no lock
+//! during transfers"): the core hands self-contained jobs (keys, paths,
+//! holders, signed deletions) to a runner that works outside the database
+//! lock, and records each chunk as it goes.
+//!
+//! - Upload: my `Uploading` attachments, and my `Uploaded` ones, not erased
+//!   nor expired, while a chunk sits on fewer than `HOLDERS` holders (the
+//!   third keeps filling after the seal). One with no chunk accepted for
+//!   `UPLOAD_GIVE_UP_SECS` becomes `UploadFailed` until a manual retry.
+//! - Download: received attachments `Announced` or `Downloading` that the
+//!   automatic download table allows on this network, or that the user
+//!   asked for, on a message still stored, with a holder, not expired.
+//! - Erase: my attachments every expected device confirmed, signed here
+//!   (the deletion key never leaves the core).
+//!
+//! `attachment_views` gives what a bubble shows (spec partie H, "Bulles").
+
+use std::path::PathBuf;
+
+use rusqlite::{OptionalExtension, params};
+use zeroize::Zeroize;
+
+use super::attachments::{attachment_of, bitmap_len, has_bit, linked, store_ref};
+use super::log_limit::log_per_contact;
+use super::{Core, ephemeral};
+use crate::attachment::crypto::{DeleteKey, FileKey, placement};
+use crate::attachment::files::{AttachmentFiles, LocalId};
+use crate::attachment::{
+    CHUNK_BYTES, DownloadPolicy, HOLDERS, LIFETIME_SECS, MAX_ASKS, MIN_HOLDERS, NetKind,
+    UPLOAD_GIVE_UP_SECS, download_policy,
+};
+use crate::identity::Fingerprint;
+use crate::media::{HolderNode, MediaKind, MediaRef};
+use crate::store::{
+    AttachmentState, Direction, MessageStatus, Queries, arr, map_err, to_i64, to_u64,
+};
+use crate::transparency::TransparencyEvent;
+use crate::{CoreError, Result};
+
+/// A node holding chunks of an attachment I send, and the chunks it
+/// accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HolderProgress {
+    pub node: HolderNode,
+    /// Indices of the chunks it accepted, ascending.
+    pub done: Vec<u16>,
+}
+
+/// Chunks of my attachment to put on its holders: each holder gets the
+/// chunks not in its `done`, read from `file` and sealed with `key` just
+/// before sending; the runner completes `holders` to `HOLDERS` with nodes
+/// around `placement`.
+pub struct UploadJob {
+    pub attachment: i64,
+    pub key: FileKey,
+    /// The prepared plaintext.
+    pub file: PathBuf,
+    pub size: u64,
+    pub padded: u64,
+    /// The mailbox the holders are chosen around.
+    pub placement: [u8; 16],
+    /// The public deletion key the nodes keep with the chunks.
+    pub delete_public: [u8; 32],
+    /// The expiry asked of the nodes (they clamp it to 7 days).
+    pub expires_at: u64,
+    /// The holders known so far, in the order they were added.
+    pub holders: Vec<HolderProgress>,
+    /// An upload again (re-upload), not the first one.
+    pub again: bool,
+}
+
+/// Chunks of a received attachment to fetch, each opened with `key` and
+/// written at its offset in `file` once authenticated.
+pub struct DownloadJob {
+    pub attachment: i64,
+    pub key: FileKey,
+    /// The local file, created empty (sparse) for the download.
+    pub file: PathBuf,
+    pub size: u64,
+    pub padded: u64,
+    /// The holders of the reference, in its order.
+    pub holders: Vec<HolderNode>,
+    /// Indices of the chunks already written, ascending.
+    pub done: Vec<u16>,
+    pub expires_at: u64,
+}
+
+/// The deletion of my attachment's chunks from its holders, signed at `at`
+/// by its deletion key over `delete_signed_bytes(delete_public, at)`.
+pub struct EraseJob {
+    pub attachment: i64,
+    pub holders: Vec<HolderNode>,
+    pub delete_public: [u8; 32],
+    pub at: u64,
+    pub sig: [u8; 64],
+}
+
+/// A transfer for the runner (`Core::next_transfers`).
+pub enum TransferJob {
+    Upload(UploadJob),
+    Download(DownloadJob),
+    Erase(EraseJob),
+}
+
+/// What a bubble shows of an attachment (spec partie H, "États").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentPhase {
+    /// Mine, its chunks going to the holders: "Envoi", a ring, cancel.
+    Uploading,
+    /// Mine, sealed: the delivery states under the bubble.
+    Sent,
+    /// Received, not downloaded: "Toucher pour télécharger".
+    ToDownload,
+    /// Received, chunks coming: a ring, cancel.
+    Downloading,
+    /// The file is here.
+    Ready,
+    /// An upload or a download failed: "Réessayer".
+    Failed,
+    /// Expired, never downloaded: "Expiré", "Demander à nouveau".
+    Expired,
+    /// No holder, or a device that cannot fetch it: "Plus disponible".
+    Unavailable,
+}
+
+/// One attachment of a message, for its bubble (`Core::attachment_views`).
+/// No `Debug`: it holds a file name and a path.
+#[derive(Clone, PartialEq)]
+pub struct AttachmentView {
+    /// Position in the album.
+    pub index: u8,
+    pub kind: MediaKind,
+    pub phase: AttachmentPhase,
+    pub size: u64,
+    /// Bytes of the file uploaded (on `MIN_HOLDERS` holders) or downloaded.
+    pub done_bytes: u64,
+    pub mime: String,
+    pub width: u16,
+    pub height: u16,
+    pub duration_ms: Option<u32>,
+    pub waveform: Option<[u8; 32]>,
+    pub file_name: Option<String>,
+    pub blurhash: Option<String>,
+    /// The local file: set only once `Ready`, or for my own sent file.
+    pub path: Option<PathBuf>,
+    /// Nodes holding it: my holder rows, or the reference's holders.
+    pub holders: u8,
+    pub expires_at: u64,
+    /// When its chunks were erased from the nodes (mine).
+    pub erased_at: Option<u64>,
+    /// Size before compression (mine).
+    pub original_bytes: Option<u64>,
+    /// Metadata removed (`attachment::STRIPPED_*`, mine).
+    pub stripped: u8,
+    /// Downloaded without a touch on this network.
+    pub auto: bool,
+    /// "Demander à nouveau" left (received).
+    pub asks_left: u8,
+}
+
+/// An attachment row.
+struct Row {
+    id: i64,
+    direction: Direction,
+    sender_fp: Option<Fingerprint>,
+    wire_id: [u8; 16],
+    media: MediaRef,
+    state: AttachmentState,
+    file: Option<String>,
+    done: Vec<u8>,
+    requested: bool,
+    original_bytes: Option<u64>,
+    stripped: u8,
+    asks: u8,
+    erased_at: Option<u64>,
+}
+
+impl Row {
+    fn kind(&self) -> Result<MediaKind> {
+        MediaKind::from_u8(self.media.kind).ok_or(CoreError::Store("attachment kind".into()))
+    }
+}
+
+impl Core {
+    /// The transfers to run now on `net` (module doc), uploads first, then
+    /// downloads, then erasures, each by attachment row. An `Uploading`
+    /// attachment with no chunk accepted for `UPLOAD_GIVE_UP_SECS` (since
+    /// its last chunk, else its creation) becomes `UploadFailed` here and is
+    /// not listed. A download's local file is created (empty) here when it
+    /// has none; without an attachment directory nothing is downloaded.
+    pub fn next_transfers(&mut self, now: u64, net: NetKind) -> Result<Vec<TransferJob>> {
+        self.ensure_active()?;
+        let files = self.attachment_files.clone();
+        self.store.transaction(|tx| {
+            give_up_uploads(tx, now)?;
+            let mut jobs = Vec::new();
+            for id in ids(
+                tx,
+                "direction = ?1 AND state IN (?2, ?3) AND erased_at IS NULL",
+                params![
+                    Direction::Out as i64,
+                    AttachmentState::Uploading as i64,
+                    AttachmentState::Uploaded as i64
+                ],
+            )? {
+                if let Some(job) = upload_job(tx, id, now)? {
+                    jobs.push(TransferJob::Upload(job));
+                }
+            }
+            if let Some(files) = &files {
+                for id in ids(
+                    tx,
+                    "direction = ?1 AND state IN (?2, ?3) AND EXISTS (SELECT 1 FROM \
+                     message_attachments ma JOIN messages m ON m.id = ma.message_row \
+                     WHERE ma.attachment = attachments.id)",
+                    params![
+                        Direction::In as i64,
+                        AttachmentState::Announced as i64,
+                        AttachmentState::Downloading as i64
+                    ],
+                )? {
+                    if let Some(job) = download_job(tx, files, id, now, net)? {
+                        jobs.push(TransferJob::Download(job));
+                    }
+                }
+            }
+            for id in ids(
+                tx,
+                "direction = ?1 AND delete_key IS NOT NULL AND erased_at IS NULL \
+                 AND EXISTS (SELECT 1 FROM attachment_expected e \
+                     WHERE e.attachment = attachments.id) \
+                 AND NOT EXISTS (SELECT 1 FROM attachment_expected e \
+                     WHERE e.attachment = attachments.id AND e.confirmed_at IS NULL) \
+                 AND EXISTS (SELECT 1 FROM attachment_holders h \
+                     WHERE h.attachment = attachments.id)",
+                params![Direction::Out as i64],
+            )? {
+                jobs.push(TransferJob::Erase(erase_job(tx, id, now)?));
+            }
+            Ok(jobs)
+        })
+    }
+
+    /// Forgets the node `node` as a holder of my attachment `attachment`
+    /// (it refused or failed), so another node can take its place. A holder
+    /// that accepted every chunk is kept: nothing changes. An unknown holder
+    /// is no error; `Malformed` for an attachment that is not one I send.
+    pub fn drop_holder(&mut self, attachment: i64, node: [u8; 32]) -> Result<()> {
+        self.ensure_active()?;
+        self.store.transaction(|tx| {
+            let row = mine(tx, attachment)?;
+            let chunks = chunks_of(&row)?;
+            let done: Option<Vec<u8>> = tx
+                .conn()
+                .query_row(
+                    "SELECT done FROM attachment_holders WHERE attachment = ?1 AND node = ?2",
+                    params![attachment, node.as_slice()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(map_err)?;
+            let Some(done) = done else {
+                return Ok(());
+            };
+            if (0..chunks).all(|i| has_bit(&done, i)) {
+                return Ok(());
+            }
+            tx.conn()
+                .execute(
+                    "DELETE FROM attachment_holders WHERE attachment = ?1 AND node = ?2",
+                    params![attachment, node.as_slice()],
+                )
+                .map_err(map_err)?;
+            Ok(())
+        })
+    }
+
+    /// Records that chunk `index` of the received attachment `attachment`
+    /// is written and authenticated: it becomes `Downloading`, and
+    /// `Downloaded` once every chunk is. Nothing for a row gone or not
+    /// downloading (`Announced`, `Downloading`); `Malformed` for an
+    /// attachment I send or a chunk past its last.
+    pub fn record_chunk_downloaded(&mut self, attachment: i64, index: u16, now: u64) -> Result<()> {
+        self.ensure_active()?;
+        self.store.transaction(|tx| {
+            let Some(row) = load_row(tx, attachment)? else {
+                return Ok(());
+            };
+            if row.direction != Direction::In {
+                return Err(CoreError::Malformed("attachment"));
+            }
+            if !matches!(
+                row.state,
+                AttachmentState::Announced | AttachmentState::Downloading
+            ) {
+                return Ok(());
+            }
+            let chunks = chunks_of(&row)?;
+            if index >= chunks {
+                return Err(CoreError::Malformed("chunk index"));
+            }
+            let mut done = row.done;
+            done.resize(bitmap_len(chunks), 0);
+            done[usize::from(index / 8)] |= 1 << (index % 8);
+            let state = if (0..chunks).all(|i| has_bit(&done, i)) {
+                AttachmentState::Downloaded
+            } else {
+                AttachmentState::Downloading
+            };
+            tx.conn()
+                .execute(
+                    "UPDATE attachments SET done = ?2, state = ?3, progress_at = ?4 WHERE id = ?1",
+                    params![attachment, done, state as i64, to_i64(now)],
+                )
+                .map_err(map_err)?;
+            Ok(())
+        })
+    }
+
+    /// Records that the download of `attachment` failed: `Expired` when
+    /// every holder answered "not found" (`expired`) and its reference is
+    /// past its expiry, else `DownloadFailed` ("Réessayer"). Nothing for a
+    /// row gone or not downloading; `Malformed` for an attachment I send.
+    pub fn record_download_failed(
+        &mut self,
+        attachment: i64,
+        expired: bool,
+        now: u64,
+    ) -> Result<()> {
+        self.ensure_active()?;
+        self.store.transaction(|tx| {
+            let Some(mut row) = load_row(tx, attachment)? else {
+                return Ok(());
+            };
+            if row.direction != Direction::In {
+                return Err(CoreError::Malformed("attachment"));
+            }
+            if !matches!(
+                row.state,
+                AttachmentState::Announced | AttachmentState::Downloading
+            ) {
+                return Ok(());
+            }
+            let state = if expired && now >= attachment_of(&mut row.media)?.expires_at {
+                AttachmentState::Expired
+            } else {
+                AttachmentState::DownloadFailed
+            };
+            set_state(tx, attachment, state)
+        })
+    }
+
+    /// Records that the chunks of my attachment `attachment` were erased
+    /// from `nodes` holders: `erased_at = now`, and `AttachmentErased`
+    /// logged for each contact a message linking it went to. Once only:
+    /// nothing for an attachment already erased. `Malformed` for an
+    /// attachment that is not one I send.
+    pub fn record_erased(&mut self, attachment: i64, nodes: u8, now: u64) -> Result<()> {
+        self.ensure_active()?;
+        self.store.transaction(|tx| {
+            let row = mine(tx, attachment)?;
+            if row.erased_at.is_some() {
+                return Ok(());
+            }
+            tx.conn()
+                .execute(
+                    "UPDATE attachments SET erased_at = ?2 WHERE id = ?1",
+                    params![attachment, to_i64(now)],
+                )
+                .map_err(map_err)?;
+            let contacts: Vec<Vec<u8>> = {
+                let mut stmt = tx
+                    .conn()
+                    .prepare(
+                        "SELECT DISTINCT m.contact_fp FROM message_attachments ma \
+                         JOIN messages m ON m.id = ma.message_row \
+                         WHERE ma.attachment = ?1 ORDER BY m.contact_fp",
+                    )
+                    .map_err(map_err)?;
+                stmt.query_map(params![attachment], |r| r.get(0))
+                    .map_err(map_err)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(map_err)?
+            };
+            for contact in contacts {
+                let contact = Fingerprint(arr(contact)?);
+                log_per_contact(
+                    tx,
+                    contact,
+                    &TransparencyEvent::AttachmentErased { contact, nodes },
+                    now,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The user asks for attachment `index` of the received message
+    /// `message_row`: it downloads whatever the network
+    /// (`requested = 1`). `MessageNotFound`, or `Malformed` for no such
+    /// attachment or one I send.
+    pub fn request_download(&mut self, message_row: i64, index: u8) -> Result<()> {
+        self.ensure_active()?;
+        self.store.transaction(|tx| {
+            let id = attachment_at(tx, message_row, index)?;
+            let row = load_row(tx, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
+            if row.direction != Direction::In {
+                return Err(CoreError::Malformed("attachment"));
+            }
+            tx.conn()
+                .execute(
+                    "UPDATE attachments SET requested = 1 WHERE id = ?1",
+                    params![id],
+                )
+                .map_err(map_err)?;
+            Ok(())
+        })
+    }
+
+    /// Cancels the transfer of attachment `index` of `message_row`. A
+    /// download: no longer requested, back to `Announced` if it was
+    /// `Downloading`, its chunks already written kept. An upload of a
+    /// message still `Uploading`: the message is deleted, with its
+    /// attachments no other message links (rows and files; chunks already
+    /// on nodes expire there). Nothing for a message already sealed.
+    /// `MessageNotFound`, or `Malformed` for no such attachment.
+    pub fn cancel_transfer(&mut self, message_row: i64, index: u8) -> Result<()> {
+        self.ensure_active()?;
+        let (change, removed) = self.store.transaction(|tx| {
+            let id = attachment_at(tx, message_row, index)?;
+            let row = load_row(tx, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
+            if row.direction == Direction::In {
+                tx.conn()
+                    .execute(
+                        "UPDATE attachments SET requested = 0, \
+                         state = CASE WHEN state = ?2 THEN ?3 ELSE state END WHERE id = ?1",
+                        params![
+                            id,
+                            AttachmentState::Downloading as i64,
+                            AttachmentState::Announced as i64
+                        ],
+                    )
+                    .map_err(map_err)?;
+                return Ok((None, Vec::new()));
+            }
+            let Some(mut message) = tx.message_by_row(message_row)? else {
+                return Err(CoreError::MessageNotFound);
+            };
+            message.body.zeroize();
+            if message.status != MessageStatus::Uploading {
+                return Ok((None, Vec::new()));
+            }
+            let links = linked(tx, message_row)?;
+            // The message never left: its tombstone is dated its creation.
+            ephemeral::erase_row(tx, message_row, message.at)?;
+            tx.conn()
+                .execute(
+                    "DELETE FROM message_attachments WHERE message_row = ?1",
+                    params![message_row],
+                )
+                .map_err(map_err)?;
+            let mut removed = Vec::new();
+            for attachment in links {
+                if let Some(local) = delete_unlinked(tx, attachment)? {
+                    removed.push(local);
+                }
+            }
+            Ok((Some((message.contact_fp, message_row)), removed))
+        })?;
+        if let Some(files) = &self.attachment_files {
+            for local in &removed {
+                // A file left behind is swept later.
+                let _ = files.remove(local);
+            }
+        }
+        self.note_changes(change);
+        Ok(())
+    }
+
+    /// "Réessayer" on `message_row`: each attachment `UploadFailed` uploads
+    /// again (`Uploading`, its reference expiring at `now + LIFETIME_SECS`,
+    /// its holders kept but their chunks and expiries cleared: the nodes
+    /// take each chunk again under the new expiry), each `DownloadFailed`
+    /// downloads again (`Downloading`, requested). `MessageNotFound`.
+    pub fn retry_transfer(&mut self, message_row: i64, now: u64) -> Result<()> {
+        self.ensure_active()?;
+        self.store.transaction(|tx| {
+            if tx.message_by_row(message_row)?.is_none() {
+                return Err(CoreError::MessageNotFound);
+            }
+            for id in linked(tx, message_row)? {
+                let Some(mut row) = load_row(tx, id)? else {
+                    continue;
+                };
+                match row.state {
+                    AttachmentState::UploadFailed => {
+                        let chunks = chunks_of(&row)?;
+                        attachment_of(&mut row.media)?.expires_at =
+                            now.saturating_add(LIFETIME_SECS);
+                        store_ref(tx, id, &row.media)?;
+                        tx.conn()
+                            .execute(
+                                "UPDATE attachment_holders SET done = ?2, expires_at = NULL \
+                                 WHERE attachment = ?1",
+                                params![id, vec![0u8; bitmap_len(chunks)]],
+                            )
+                            .map_err(map_err)?;
+                        tx.conn()
+                            .execute(
+                                "UPDATE attachments SET state = ?2, progress_at = ?3 \
+                                 WHERE id = ?1",
+                                params![id, AttachmentState::Uploading as i64, to_i64(now)],
+                            )
+                            .map_err(map_err)?;
+                    }
+                    AttachmentState::DownloadFailed => {
+                        tx.conn()
+                            .execute(
+                                "UPDATE attachments SET state = ?2, requested = 1 WHERE id = ?1",
+                                params![id, AttachmentState::Downloading as i64],
+                            )
+                            .map_err(map_err)?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The attachments of `message_row` in album order, as its bubble
+    /// shows them at `now` on `net` (empty for a message without any). A
+    /// received attachment not downloaded past its expiry shows `Expired`.
+    pub fn attachment_views(
+        &self,
+        message_row: i64,
+        now: u64,
+        net: NetKind,
+    ) -> Result<Vec<AttachmentView>> {
+        let q = &self.store;
+        linked(q, message_row)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let row = load_row(q, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
+                view(q, row, u8::try_from(index).unwrap_or(u8::MAX), now, net)
+            })
+            .collect()
+    }
+}
+
+/// Columns `load_row` reads, in `Row` order.
+const ROW_COLUMNS: &str = "id, direction, sender_fp, wire_id, ref, state, file, done, \
+     requested, original_bytes, stripped, asks, erased_at";
+
+fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
+    type Raw = (
+        i64,
+        i64,
+        Option<Vec<u8>>,
+        Vec<u8>,
+        Vec<u8>,
+        i64,
+        Option<String>,
+        Option<Vec<u8>>,
+        bool,
+        Option<i64>,
+        u8,
+        i64,
+        Option<i64>,
+    );
+    let raw: Option<Raw> = q
+        .conn()
+        .query_row(
+            &format!("SELECT {ROW_COLUMNS} FROM attachments WHERE id = ?1"),
+            params![id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(map_err)?;
+    let Some((
+        id,
+        direction,
+        sender_fp,
+        wire_id,
+        media,
+        state,
+        file,
+        done,
+        requested,
+        original_bytes,
+        stripped,
+        asks,
+        erased_at,
+    )) = raw
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Row {
+        id,
+        direction: if direction == Direction::Out as i64 {
+            Direction::Out
+        } else {
+            Direction::In
+        },
+        sender_fp: sender_fp.map(arr).transpose()?.map(Fingerprint),
+        wire_id: arr(wire_id)?,
+        media: postcard::from_bytes(&media).map_err(|_| CoreError::Store("reference".into()))?,
+        state: AttachmentState::from_i64(state)?,
+        file,
+        done: done.unwrap_or_default(),
+        requested,
+        original_bytes: original_bytes.map(to_u64),
+        stripped,
+        asks: u8::try_from(asks).unwrap_or(u8::MAX),
+        erased_at: erased_at.map(to_u64),
+    }))
+}
+
+/// My attachment row `id`; `Malformed` for a received one or none.
+fn mine(q: &impl Queries, id: i64) -> Result<Row> {
+    match load_row(q, id)? {
+        Some(row) if row.direction == Direction::Out => Ok(row),
+        _ => Err(CoreError::Malformed("attachment")),
+    }
+}
+
+fn chunks_of(row: &Row) -> Result<u16> {
+    let mut media = row.media.clone();
+    Ok(attachment_of(&mut media)?.chunks)
+}
+
+fn set_state(q: &impl Queries, id: i64, state: AttachmentState) -> Result<()> {
+    q.conn()
+        .execute(
+            "UPDATE attachments SET state = ?2 WHERE id = ?1",
+            params![id, state as i64],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// The attachment rows matching `condition`, by id.
+fn ids(q: &impl Queries, condition: &str, args: impl rusqlite::Params) -> Result<Vec<i64>> {
+    let mut stmt = q
+        .conn()
+        .prepare(&format!(
+            "SELECT id FROM attachments WHERE {condition} ORDER BY id"
+        ))
+        .map_err(map_err)?;
+    stmt.query_map(args, |r| r.get(0))
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)
+}
+
+/// The attachment at `index` of the message row `message_row`.
+fn attachment_at(q: &impl Queries, message_row: i64, index: u8) -> Result<i64> {
+    let exists: bool = q
+        .conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+            params![message_row],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if !exists {
+        return Err(CoreError::MessageNotFound);
+    }
+    q.conn()
+        .query_row(
+            "SELECT attachment FROM message_attachments WHERE message_row = ?1 AND idx = ?2",
+            params![message_row, index],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?
+        .ok_or(CoreError::Malformed("attachment index"))
+}
+
+/// My `Uploading` attachments with no chunk accepted for
+/// `UPLOAD_GIVE_UP_SECS` (since the last one, else since their creation)
+/// become `UploadFailed`.
+fn give_up_uploads(q: &impl Queries, now: u64) -> Result<()> {
+    q.conn()
+        .execute(
+            "UPDATE attachments SET state = ?3 \
+             WHERE direction = ?1 AND state = ?2 \
+             AND coalesce(progress_at, created_at) <= ?4",
+            params![
+                Direction::Out as i64,
+                AttachmentState::Uploading as i64,
+                AttachmentState::UploadFailed as i64,
+                to_i64(now.saturating_sub(UPLOAD_GIVE_UP_SECS)),
+            ],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// The holder rows of my attachment `id`, in the order they were added,
+/// with their chunk bitmaps.
+fn holder_rows(q: &impl Queries, id: i64) -> Result<Vec<(HolderNode, Vec<u8>)>> {
+    let rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT node, addr, done FROM attachment_holders \
+                 WHERE attachment = ?1 ORDER BY rowid",
+            )
+            .map_err(map_err)?;
+        stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    rows.into_iter()
+        .map(|(node, addr, done)| {
+            let node = HolderNode {
+                id: arr(node)?,
+                addr: postcard::from_bytes(&addr)
+                    .map_err(|_| CoreError::Store("address".into()))?,
+            };
+            Ok((node, done))
+        })
+        .collect()
+}
+
+/// The indices set in the bitmap `map` of `chunks` chunks.
+fn indices(map: &[u8], chunks: u16) -> Vec<u16> {
+    (0..chunks).filter(|i| has_bit(map, *i)).collect()
+}
+
+/// Plaintext bytes of a file of `size` bytes the chunks `done` cover.
+fn bytes_of(size: u64, done: impl IntoIterator<Item = u16>) -> u64 {
+    done.into_iter()
+        .map(|i| {
+            let start = u64::from(i).saturating_mul(CHUNK_BYTES);
+            size.min(start.saturating_add(CHUNK_BYTES)) - size.min(start)
+        })
+        .sum()
+}
+
+/// The upload job of my attachment `id` (`Uploading`, or `Uploaded` with
+/// a chunk on fewer than `HOLDERS` holders and not expired), `None` when
+/// there is nothing to send or nothing to send from (no prepared file).
+fn upload_job(q: &impl Queries, id: i64, now: u64) -> Result<Option<UploadJob>> {
+    let Some(mut row) = load_row(q, id)? else {
+        return Ok(None);
+    };
+    let a = attachment_of(&mut row.media)?;
+    let holders = holder_rows(q, id)?;
+    if row.state == AttachmentState::Uploaded {
+        let short =
+            (0..a.chunks).any(|i| holders.iter().filter(|(_, m)| has_bit(m, i)).count() < HOLDERS);
+        if !short || a.expires_at <= now {
+            return Ok(None);
+        }
+    }
+    let Some(file) = row.file.map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let secret: Option<Vec<u8>> = q
+        .conn()
+        .query_row(
+            "SELECT delete_key FROM attachments WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    let Some(secret) = secret else {
+        return Ok(None);
+    };
+    let delete_public = DeleteKey::from_bytes(arr(secret)?).public();
+    let key = FileKey(a.key);
+    Ok(Some(UploadJob {
+        attachment: id,
+        placement: placement(&key),
+        key,
+        file,
+        size: a.size,
+        padded: a.padded_size,
+        delete_public,
+        expires_at: a.expires_at,
+        holders: holders
+            .into_iter()
+            .map(|(node, done)| HolderProgress {
+                node,
+                done: indices(&done, a.chunks),
+            })
+            .collect(),
+        again: row.state == AttachmentState::Reuploading,
+    }))
+}
+
+/// The download job of the received attachment `id`, when the download
+/// table allows it on `net` or the user asked, it has a holder and is not
+/// expired. Its local file is created here if it has none.
+fn download_job(
+    q: &impl Queries,
+    files: &AttachmentFiles,
+    id: i64,
+    now: u64,
+    net: NetKind,
+) -> Result<Option<DownloadJob>> {
+    let Some(mut row) = load_row(q, id)? else {
+        return Ok(None);
+    };
+    let kind = row.kind()?;
+    let a = attachment_of(&mut row.media)?;
+    let wanted = row.requested || download_policy(kind, a.size, net) == DownloadPolicy::Auto;
+    if !wanted || a.holders.is_empty() || now >= a.expires_at {
+        return Ok(None);
+    }
+    let file = match row.file {
+        Some(file) => PathBuf::from(file),
+        None => {
+            let local = LocalId::of(row.direction, row.sender_fp.as_ref(), &row.wire_id);
+            let path = files.create(&local)?;
+            let text = path.to_str().ok_or(CoreError::File("path"))?;
+            q.conn()
+                .execute(
+                    "UPDATE attachments SET file = ?2 WHERE id = ?1",
+                    params![id, text],
+                )
+                .map_err(map_err)?;
+            path
+        }
+    };
+    Ok(Some(DownloadJob {
+        attachment: id,
+        key: FileKey(a.key),
+        file,
+        size: a.size,
+        padded: a.padded_size,
+        holders: a.holders.clone(),
+        done: indices(&row.done, a.chunks),
+        expires_at: a.expires_at,
+    }))
+}
+
+/// The erase job of my attachment `id`, signed at `now`.
+fn erase_job(q: &impl Queries, id: i64, now: u64) -> Result<EraseJob> {
+    let secret: Vec<u8> = q
+        .conn()
+        .query_row(
+            "SELECT delete_key FROM attachments WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    let key = DeleteKey::from_bytes(arr(secret)?);
+    Ok(EraseJob {
+        attachment: id,
+        holders: holder_rows(q, id)?.into_iter().map(|(n, _)| n).collect(),
+        delete_public: key.public(),
+        at: now,
+        sig: key.sign_delete(now),
+    })
+}
+
+/// Deletes my attachment `id` when no message links it any more: its row,
+/// holders, expected devices and asks. Returns the local id of its files,
+/// for the caller to remove after the commit.
+fn delete_unlinked(q: &impl Queries, id: i64) -> Result<Option<LocalId>> {
+    let linked: bool = q
+        .conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM message_attachments WHERE attachment = ?1)",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if linked {
+        return Ok(None);
+    }
+    let Some(row) = load_row(q, id)? else {
+        return Ok(None);
+    };
+    for table in [
+        "attachment_holders",
+        "attachment_expected",
+        "attachment_asks",
+    ] {
+        q.conn()
+            .execute(
+                &format!("DELETE FROM {table} WHERE attachment = ?1"),
+                params![id],
+            )
+            .map_err(map_err)?;
+    }
+    q.conn()
+        .execute("DELETE FROM attachments WHERE id = ?1", params![id])
+        .map_err(map_err)?;
+    Ok(Some(LocalId::of(
+        row.direction,
+        row.sender_fp.as_ref(),
+        &row.wire_id,
+    )))
+}
+
+/// The view of the attachment `row` at position `index`.
+fn view(
+    q: &impl Queries,
+    mut row: Row,
+    index: u8,
+    now: u64,
+    net: NetKind,
+) -> Result<AttachmentView> {
+    let kind = row.kind()?;
+    let (width, height) = (row.media.width, row.media.height);
+    let a = attachment_of(&mut row.media)?;
+    let expired = now >= a.expires_at;
+    let phase = match row.state {
+        AttachmentState::Uploading | AttachmentState::Reuploading => AttachmentPhase::Uploading,
+        AttachmentState::Uploaded => AttachmentPhase::Sent,
+        AttachmentState::UploadFailed | AttachmentState::DownloadFailed => AttachmentPhase::Failed,
+        AttachmentState::Announced | AttachmentState::Downloading if expired => {
+            AttachmentPhase::Expired
+        }
+        AttachmentState::Announced => AttachmentPhase::ToDownload,
+        AttachmentState::Downloading => AttachmentPhase::Downloading,
+        AttachmentState::Downloaded => AttachmentPhase::Ready,
+        AttachmentState::Expired => AttachmentPhase::Expired,
+        AttachmentState::Unavailable => AttachmentPhase::Unavailable,
+    };
+    let (done_bytes, holders) = if row.direction == Direction::Out {
+        let rows = holder_rows(q, row.id)?;
+        let done = if row.state == AttachmentState::Uploaded {
+            a.size
+        } else {
+            bytes_of(
+                a.size,
+                (0..a.chunks)
+                    .filter(|i| rows.iter().filter(|(_, m)| has_bit(m, *i)).count() >= MIN_HOLDERS),
+            )
+        };
+        (done, rows.len())
+    } else {
+        let done = if row.state == AttachmentState::Downloaded {
+            a.size
+        } else {
+            bytes_of(a.size, indices(&row.done, a.chunks))
+        };
+        (done, a.holders.len())
+    };
+    let shows_file = row.direction == Direction::Out || phase == AttachmentPhase::Ready;
+    let path = row
+        .file
+        .take()
+        .filter(|_| shows_file)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+    Ok(AttachmentView {
+        index,
+        kind,
+        phase,
+        size: a.size,
+        done_bytes,
+        mime: a.mime.clone(),
+        width,
+        height,
+        duration_ms: a.duration_ms,
+        waveform: a.waveform,
+        file_name: a.file_name.clone(),
+        blurhash: a.blurhash.clone(),
+        path,
+        holders: u8::try_from(holders).unwrap_or(u8::MAX),
+        expires_at: a.expires_at,
+        erased_at: row.erased_at,
+        original_bytes: row.original_bytes,
+        stripped: row.stripped,
+        auto: download_policy(kind, a.size, net) == DownloadPolicy::Auto,
+        asks_left: if row.direction == Direction::In {
+            MAX_ASKS.saturating_sub(row.asks)
+        } else {
+            0
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_of_stops_at_the_file_end() {
+        let size = 2 * CHUNK_BYTES + 10;
+        assert_eq!(bytes_of(size, []), 0);
+        assert_eq!(bytes_of(size, [0]), CHUNK_BYTES);
+        assert_eq!(bytes_of(size, [2]), 10);
+        assert_eq!(bytes_of(size, [0, 1, 2]), size);
+        // A chunk of padding only adds nothing.
+        assert_eq!(bytes_of(10, [1]), 0);
+    }
+}

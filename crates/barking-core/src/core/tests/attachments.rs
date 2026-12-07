@@ -572,3 +572,526 @@ fn each_send_draws_its_own_key() {
     };
     assert_ne!(key(&keys[0]), key(&keys[1]));
 }
+
+// --- Task 8: transfer jobs and progress.
+
+use crate::attachment::crypto::{delete_signed_bytes, placement};
+use crate::attachment::{NetKind, UPLOAD_GIVE_UP_SECS};
+use crate::core::{AttachmentPhase, TransferJob};
+use crate::store::MessageInsert;
+
+fn holder(b: u8) -> HolderNode {
+    HolderNode {
+        id: [b; 32],
+        addr: format!("192.0.2.{b}:4433").parse().unwrap(),
+    }
+}
+
+/// Bob answers Alice: her session with him is no longer an Initial.
+fn bob_answers(a: &mut Core, b: &mut Core, rng: &mut StdRng) {
+    let hello = seal_body(
+        b,
+        &send::Target::ContactDevices(a.fingerprint(), vec![a.device.public().id()]),
+        &Body::Text("hello".into()),
+        MessageId([0x70; 16]),
+        rng,
+    );
+    deliver(a, &hello[0].0, rng);
+}
+
+/// Alice sends Bob a photo of `len` bytes; returns its message row and
+/// attachment row.
+fn send_photo(dir: &Path, a: &mut Core, b: &Core, len: usize, rng: &mut StdRng) -> (i64, i64) {
+    let src = prepared(dir, "send.jpg", len);
+    let rows = a
+        .send_attachments(
+            &[b.fingerprint()],
+            vec![photo(src)],
+            "",
+            None,
+            None,
+            NOW,
+            rng,
+        )
+        .unwrap();
+    let attachment = a
+        .store
+        .conn()
+        .query_row(
+            "SELECT attachment FROM message_attachments WHERE message_row = ?1",
+            [rows[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (rows[0], attachment)
+}
+
+fn uploads(jobs: &[TransferJob]) -> Vec<&crate::core::UploadJob> {
+    jobs.iter()
+        .filter_map(|j| match j {
+            TransferJob::Upload(u) => Some(u),
+            _ => None,
+        })
+        .collect()
+}
+
+fn downloads(jobs: &[TransferJob]) -> Vec<&crate::core::DownloadJob> {
+    jobs.iter()
+        .filter_map(|j| match j {
+            TransferJob::Download(d) => Some(d),
+            _ => None,
+        })
+        .collect()
+}
+
+fn erasures(jobs: &[TransferJob]) -> Vec<&crate::core::EraseJob> {
+    jobs.iter()
+        .filter_map(|j| match j {
+            TransferJob::Erase(e) => Some(e),
+            _ => None,
+        })
+        .collect()
+}
+
+fn state_of(c: &Core, attachment: i64) -> i64 {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT state FROM attachments WHERE id = ?1",
+            [attachment],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// What receiving would store (Task 9 receives for real): a message from
+/// `from` carrying one attachment of `kind` and `size` bytes on two
+/// holders, `Announced`. Returns its message row and attachment row.
+fn received_stub(
+    c: &mut Core,
+    from: Fingerprint,
+    kind: MediaKind,
+    size: u64,
+    seed: u8,
+) -> (i64, i64) {
+    let key = FileKey([seed; 32]);
+    let padded = padded_size(size);
+    let media = MediaRef {
+        kind: kind.as_u8(),
+        source: MediaSource::Attachment(Box::new(AttachmentRef {
+            key: key.0,
+            chunks: chunk_count(padded),
+            padded_size: padded,
+            size,
+            mime: "video/mp4".into(),
+            duration_ms: Some(3_000),
+            waveform: None,
+            file_name: None,
+            blurhash: None,
+            holders: vec![holder(1), holder(2)],
+            expires_at: NOW + LIFETIME_SECS,
+        })),
+        width: 1280,
+        height: 720,
+    };
+    c.store
+        .transaction(|tx| {
+            tx.insert_message_row(&MessageInsert {
+                contact_fp: from,
+                direction: Direction::In,
+                body: String::new(),
+                status: MessageStatus::Received,
+                at: NOW,
+                message_id: MessageId([seed; 16]),
+                wire_id: Some([seed; 16]),
+                reply_to: None,
+                reply_ref: None,
+                placeholder: false,
+                ttl_secs: None,
+                seen_at: None,
+                expire_at: None,
+                media: None,
+            })?;
+            let row: i64 = tx
+                .conn()
+                .query_row(
+                    "SELECT id FROM messages WHERE message_id = ?1",
+                    [[seed; 16].as_slice()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            tx.conn().execute(
+                "INSERT INTO attachments(wire_id, direction, sender_fp, ref, state, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    crate::attachment::crypto::wire_id(&key).as_slice(),
+                    Direction::In as i64,
+                    from.0.as_slice(),
+                    postcard::to_allocvec(&media).unwrap(),
+                    AttachmentState::Announced as i64,
+                    NOW as i64,
+                ],
+            ).unwrap();
+            let attachment = tx.conn().last_insert_rowid();
+            tx.conn().execute(
+                "INSERT INTO message_attachments(message_row, idx, attachment) VALUES (?1, 0, ?2)",
+                [row, attachment],
+            ).unwrap();
+            Ok((row, attachment))
+        })
+        .unwrap()
+}
+
+/// Review Focus 1: the app killed mid-upload and reopened resumes at the
+/// next chunk not on a holder, and seals the message once.
+#[test]
+fn upload_resumes_at_the_next_chunk() {
+    let (dir, mut a, _t, mut b, _v1, mut rng) = alice_tablet_bob();
+    let att = dir.path().join("att");
+    a.set_attachments_dir(att.clone());
+    bob_answers(&mut a, &mut b, &mut rng);
+    let (row, attachment) = send_photo(dir.path(), &mut a, &b, 9 << 20, &mut rng);
+    for h in [holder(1), holder(2)] {
+        for i in 0..2 {
+            a.record_chunk_stored(attachment, h, i, NOW + LIFETIME_SECS, NOW)
+                .unwrap();
+        }
+    }
+    drop(a);
+    let mut a = Core::open(&dir.path().join("a"), &[1; 32], NOW + 60).unwrap();
+    a.set_attachments_dir(att);
+    let jobs = a.next_transfers(NOW + 60, NetKind::Cellular).unwrap();
+    assert_eq!(jobs.len(), 1);
+    let up = uploads(&jobs)[0];
+    assert_eq!(up.attachment, attachment);
+    assert_eq!(up.size, 9 << 20);
+    assert_eq!(up.padded, padded_size(9 << 20));
+    assert_eq!(up.expires_at, NOW + LIFETIME_SECS);
+    assert_eq!(up.placement, placement(&up.key));
+    assert!(!up.again);
+    assert!(up.file.is_file());
+    let progress: Vec<_> = up
+        .holders
+        .iter()
+        .map(|h| (h.node, h.done.clone()))
+        .collect();
+    assert_eq!(
+        progress,
+        vec![(holder(1), vec![0, 1]), (holder(2), vec![0, 1])]
+    );
+    for h in [holder(1), holder(2)] {
+        a.record_chunk_stored(attachment, h, 2, NOW + LIFETIME_SECS, NOW + 70)
+            .unwrap();
+    }
+    assert_eq!(a.seal_ready_attachments(NOW + 70, &mut rng).unwrap(), 1);
+    assert_eq!(a.seal_ready_attachments(NOW + 70, &mut rng).unwrap(), 0);
+    let message = a.store.message_by_row(row).unwrap().unwrap();
+    assert_eq!(message.status, MessageStatus::Pending);
+    let views = a.attachment_views(row, NOW + 70, NetKind::Wifi).unwrap();
+    assert_eq!(views[0].phase, AttachmentPhase::Sent);
+    assert_eq!(views[0].done_bytes, 9 << 20);
+    assert_eq!(views[0].holders, 2);
+    assert!(views[0].path.is_some(), "my own sent file");
+}
+
+/// Plan, "message state while uploading": the third holder keeps filling
+/// after the seal, and a holder that is not complete can be replaced.
+#[test]
+fn third_holder_keeps_uploading() {
+    let (dir, mut a, _t, mut b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    bob_answers(&mut a, &mut b, &mut rng);
+    let (_row, attachment) = send_photo(dir.path(), &mut a, &b, 5 << 20, &mut rng);
+    for h in [holder(1), holder(2)] {
+        for i in 0..2 {
+            a.record_chunk_stored(attachment, h, i, NOW + LIFETIME_SECS, NOW)
+                .unwrap();
+        }
+    }
+    assert_eq!(a.seal_ready_attachments(NOW, &mut rng).unwrap(), 1);
+    a.record_chunk_stored(attachment, holder(3), 0, NOW + LIFETIME_SECS, NOW)
+        .unwrap();
+    let jobs = a.next_transfers(NOW + 10, NetKind::Wifi).unwrap();
+    let ups = uploads(&jobs);
+    assert_eq!(ups.len(), 1);
+    let done: Vec<_> = ups[0]
+        .holders
+        .iter()
+        .map(|h| (h.node, h.done.clone()))
+        .collect();
+    assert_eq!(
+        done,
+        vec![
+            (holder(1), vec![0, 1]),
+            (holder(2), vec![0, 1]),
+            (holder(3), vec![0])
+        ]
+    );
+    // A complete holder is kept, an incomplete one goes.
+    a.drop_holder(attachment, holder(1).id).unwrap();
+    a.drop_holder(attachment, holder(3).id).unwrap();
+    let jobs = a.next_transfers(NOW + 20, NetKind::Wifi).unwrap();
+    let nodes: Vec<_> = uploads(&jobs)[0].holders.iter().map(|h| h.node).collect();
+    assert_eq!(nodes, vec![holder(1), holder(2)]);
+    // Once on three holders, nothing left to upload.
+    for i in 0..2 {
+        a.record_chunk_stored(attachment, holder(4), i, NOW + LIFETIME_SECS, NOW + 30)
+            .unwrap();
+    }
+    let jobs = a.next_transfers(NOW + 40, NetKind::Wifi).unwrap();
+    assert!(uploads(&jobs).is_empty());
+    assert_eq!(state_of(&a, attachment), AttachmentState::Uploaded as i64);
+}
+
+#[test]
+fn upload_gives_up_after_a_day() {
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let (row, attachment) = send_photo(dir.path(), &mut a, &b, 5 << 20, &mut rng);
+    a.record_chunk_stored(attachment, holder(1), 0, NOW + LIFETIME_SECS, NOW)
+        .unwrap();
+    // Just under a day: still going.
+    let jobs = a
+        .next_transfers(NOW + UPLOAD_GIVE_UP_SECS - 1, NetKind::Wifi)
+        .unwrap();
+    assert_eq!(uploads(&jobs).len(), 1);
+    let later = NOW + 86_401;
+    let jobs = a.next_transfers(later, NetKind::Wifi).unwrap();
+    assert!(uploads(&jobs).is_empty());
+    assert_eq!(
+        state_of(&a, attachment),
+        AttachmentState::UploadFailed as i64
+    );
+    let views = a.attachment_views(row, later, NetKind::Wifi).unwrap();
+    assert_eq!(views[0].phase, AttachmentPhase::Failed);
+    let now = later + 5;
+    a.retry_transfer(row, now).unwrap();
+    assert_eq!(state_of(&a, attachment), AttachmentState::Uploading as i64);
+    let jobs = a.next_transfers(now, NetKind::Wifi).unwrap();
+    let ups = uploads(&jobs);
+    assert_eq!(ups.len(), 1);
+    assert_eq!(ups[0].expires_at, now + 604_800);
+    // The holder is kept, its chunks to be put again under the new expiry.
+    assert_eq!(ups[0].holders.len(), 1);
+    assert!(ups[0].holders[0].done.is_empty());
+    let expiry: Option<i64> = a
+        .store
+        .conn()
+        .query_row("SELECT expires_at FROM attachment_holders", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(expiry, None);
+}
+
+#[test]
+fn downloads_follow_policy() {
+    let (dir, mut a, _t, b, _v1, _rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let bob = b.fingerprint();
+    let (row, attachment) = received_stub(&mut a, bob, MediaKind::Video, 5 << 20, 0x41);
+    assert!(downloads(&a.next_transfers(NOW, NetKind::Cellular).unwrap()).is_empty());
+    let views = a.attachment_views(row, NOW, NetKind::Cellular).unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(!views[0].auto);
+    assert_eq!(views[0].phase, AttachmentPhase::ToDownload);
+    assert_eq!(views[0].kind, MediaKind::Video);
+    assert_eq!((views[0].width, views[0].height), (1280, 720));
+    assert_eq!(views[0].done_bytes, 0);
+    assert_eq!(views[0].holders, 2);
+    assert_eq!(views[0].asks_left, 3);
+    assert!(views[0].path.is_none());
+    a.request_download(row, 0).unwrap();
+    let jobs = a.next_transfers(NOW, NetKind::Cellular).unwrap();
+    let downs = downloads(&jobs);
+    assert_eq!(downs.len(), 1);
+    assert_eq!(downs[0].attachment, attachment);
+    assert_eq!(downs[0].holders, vec![holder(1), holder(2)]);
+    assert!(downs[0].done.is_empty());
+    assert!(downs[0].file.is_file(), "created for the download");
+    // On Wi-Fi a video goes without a touch.
+    let (row2, _) = received_stub(&mut a, bob, MediaKind::Video, 5 << 20, 0x42);
+    assert!(a.attachment_views(row2, NOW, NetKind::Wifi).unwrap()[0].auto);
+    assert_eq!(
+        downloads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).len(),
+        2
+    );
+    // Chunk by chunk to `Ready`; the path shows only then.
+    a.record_chunk_downloaded(attachment, 1, NOW).unwrap();
+    let view = &a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0];
+    assert_eq!(view.phase, AttachmentPhase::Downloading);
+    assert_eq!(view.done_bytes, 1 << 20);
+    assert!(view.path.is_none());
+    let job = downloads(&a.next_transfers(NOW, NetKind::Cellular).unwrap())
+        .into_iter()
+        .find(|d| d.attachment == attachment)
+        .map(|d| d.done.clone());
+    assert_eq!(job, Some(vec![1]));
+    // Cancelled: back to waiting for a touch, the chunk kept.
+    a.cancel_transfer(row, 0).unwrap();
+    assert!(downloads(&a.next_transfers(NOW, NetKind::Cellular).unwrap()).is_empty());
+    assert_eq!(state_of(&a, attachment), AttachmentState::Announced as i64);
+    a.request_download(row, 0).unwrap();
+    a.record_chunk_downloaded(attachment, 0, NOW).unwrap();
+    let view = &a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0];
+    assert_eq!(view.phase, AttachmentPhase::Ready);
+    assert_eq!(view.done_bytes, 5 << 20);
+    assert!(view.path.is_some());
+    // Failed, then retried; expired past its expiry.
+    a.record_download_failed(row2_attachment(&a, row2), false, NOW)
+        .unwrap();
+    assert_eq!(
+        a.attachment_views(row2, NOW, NetKind::Wifi).unwrap()[0].phase,
+        AttachmentPhase::Failed
+    );
+    a.retry_transfer(row2, NOW).unwrap();
+    assert_eq!(
+        state_of(&a, row2_attachment(&a, row2)),
+        AttachmentState::Downloading as i64
+    );
+    let past = NOW + LIFETIME_SECS;
+    assert!(downloads(&a.next_transfers(past, NetKind::Wifi).unwrap()).is_empty());
+    a.record_download_failed(row2_attachment(&a, row2), true, past)
+        .unwrap();
+    assert_eq!(
+        a.attachment_views(row2, past, NetKind::Wifi).unwrap()[0].phase,
+        AttachmentPhase::Expired
+    );
+}
+
+fn row2_attachment(c: &Core, row: i64) -> i64 {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT attachment FROM message_attachments WHERE message_row = ?1",
+            [row],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn erase_job_only_when_all_confirmed() {
+    let (dir, mut a, _t, mut b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    bob_answers(&mut a, &mut b, &mut rng);
+    let (_row, attachment) = send_photo(dir.path(), &mut a, &b, 1_000, &mut rng);
+    for h in [holder(1), holder(2)] {
+        a.record_chunk_stored(attachment, h, 0, NOW + LIFETIME_SECS, NOW)
+            .unwrap();
+    }
+    assert_eq!(a.seal_ready_attachments(NOW, &mut rng).unwrap(), 1);
+    assert_eq!(
+        count(&a, "SELECT count(*) FROM attachment_expected"),
+        2,
+        "Bob's device and my tablet"
+    );
+    assert!(erasures(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).is_empty());
+    let confirm = |c: &Core, limit: &str| {
+        c.store
+            .conn()
+            .execute(
+                &format!(
+                    "UPDATE attachment_expected SET confirmed_at = {NOW} \
+                     WHERE rowid IN (SELECT rowid FROM attachment_expected \
+                     WHERE confirmed_at IS NULL {limit})"
+                ),
+                [],
+            )
+            .unwrap();
+    };
+    confirm(&a, "LIMIT 1");
+    assert!(erasures(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).is_empty());
+    confirm(&a, "");
+    let at = NOW + 5;
+    let jobs = a.next_transfers(at, NetKind::Wifi).unwrap();
+    let erase = erasures(&jobs);
+    assert_eq!(erase.len(), 1);
+    let e = erase[0];
+    assert_eq!(e.attachment, attachment);
+    assert_eq!(e.at, at);
+    assert_eq!(e.holders, vec![holder(1), holder(2)]);
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&e.delete_public).unwrap();
+    key.verify_strict(
+        &delete_signed_bytes(&e.delete_public, at),
+        &ed25519_dalek::Signature::from_bytes(&e.sig),
+    )
+    .unwrap();
+    // Erased: logged once per contact, never listed again.
+    a.record_erased(attachment, 2, at).unwrap();
+    a.record_erased(attachment, 2, at + 1).unwrap();
+    assert!(erasures(&a.next_transfers(at + 2, NetKind::Wifi).unwrap()).is_empty());
+    let erased: Vec<TransparencyEvent> = a
+        .transparency_log(100_000)
+        .unwrap()
+        .into_iter()
+        .map(|(_, e)| e)
+        .filter(|e| matches!(e, TransparencyEvent::AttachmentErased { .. }))
+        .collect();
+    assert_eq!(
+        erased,
+        vec![TransparencyEvent::AttachmentErased {
+            contact: b.fingerprint(),
+            nodes: 2
+        }]
+    );
+}
+
+#[test]
+fn cancel_upload_deletes_the_message() {
+    let (da, mut a) = party("a", 1);
+    let att = da.path().join("att");
+    a.set_attachments_dir(att.clone());
+    let (_db, b) = befriend(&mut a, "b", 2);
+    let (_dc, c) = befriend(&mut a, "c", 3);
+    let mut rng = StdRng::seed_from_u64(6);
+    // A shared photo and a photo of Bob's alone.
+    let shared = a
+        .send_attachments(
+            &[b.fingerprint(), c.fingerprint()],
+            vec![photo(prepared(da.path(), "s.jpg", 1_000))],
+            "",
+            None,
+            None,
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+    let alone = a
+        .send_attachments(
+            &[b.fingerprint()],
+            vec![photo(prepared(da.path(), "x.jpg", 1_000))],
+            "",
+            None,
+            None,
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+    assert_eq!(entries(&att), 2);
+    // Bob's copy of the shared photo goes; Carol's keeps the attachment.
+    a.cancel_transfer(shared[0], 0).unwrap();
+    assert!(a.store.message_by_row(shared[0]).unwrap().is_none());
+    assert_eq!(count(&a, "SELECT count(*) FROM attachments"), 2);
+    assert_eq!(entries(&att), 2);
+    // Bob's own photo goes with its file.
+    let (_, alone_attachment) = (alone[0], row2_attachment(&a, alone[0]));
+    a.record_chunk_stored(alone_attachment, holder(1), 0, NOW + 100, NOW)
+        .unwrap();
+    a.cancel_transfer(alone[0], 0).unwrap();
+    assert!(a.store.message_by_row(alone[0]).unwrap().is_none());
+    assert_eq!(count(&a, "SELECT count(*) FROM attachments"), 1);
+    assert_eq!(count(&a, "SELECT count(*) FROM attachment_holders"), 0);
+    assert_eq!(count(&a, "SELECT count(*) FROM message_attachments"), 1);
+    assert_eq!(entries(&att), 1);
+    assert!(uploads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).len() == 1);
+    // A message gone or an index past the album.
+    assert!(matches!(
+        a.cancel_transfer(alone[0], 0),
+        Err(CoreError::MessageNotFound)
+    ));
+    assert!(matches!(
+        a.cancel_transfer(shared[1], 1),
+        Err(CoreError::Malformed(_))
+    ));
+}

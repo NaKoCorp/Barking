@@ -1,10 +1,12 @@
 //! Attachments (spec partie B): files of up to 200 MiB, encrypted end to
 //! end in 4 MiB chunks stored on 3 nodes; the message carries only a
 //! reference. This module holds the limits, the chunk crypto and the local
-//! files.
+//! files, and the automatic download policy.
 
 pub mod crypto;
 pub mod files;
+
+use crate::media::MediaKind;
 
 /// Largest file an attachment carries: 200 MiB.
 pub const MAX_ATTACHMENT_BYTES: u64 = 200 << 20;
@@ -40,3 +42,75 @@ pub const STRIPPED_LOCATION: u8 = 1;
 pub const STRIPPED_DEVICE: u8 = 2;
 /// Metadata removed before sending: capture date.
 pub const STRIPPED_DATE: u8 = 4;
+
+/// The network a transfer would use, as the app sees it (plan, "network
+/// kind"): Low Data Mode is `Constrained` whatever the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetKind {
+    Wifi,
+    Cellular,
+    Constrained,
+}
+
+/// Whether a received attachment downloads by itself or waits for a touch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadPolicy {
+    Auto,
+    OnDemand,
+}
+
+/// The automatic download table of the spec (partie B, "Téléchargement
+/// automatique") for an attachment of `kind` and `size` bytes on `net`:
+/// a photo on Wi-Fi and cellular, a voice message always, a video on Wi-Fi
+/// only, a file of at most `AUTO_FILE_MAX` on Wi-Fi and cellular, a larger
+/// file never; nothing but a voice message in Low Data Mode. A kind that is
+/// no attachment waits.
+#[must_use]
+pub fn download_policy(kind: MediaKind, size: u64, net: NetKind) -> DownloadPolicy {
+    let auto = match kind {
+        MediaKind::Voice => true,
+        MediaKind::Photo => net != NetKind::Constrained,
+        MediaKind::Video => net == NetKind::Wifi,
+        MediaKind::File => size <= AUTO_FILE_MAX && net != NetKind::Constrained,
+        MediaKind::Gif | MediaKind::Sticker | MediaKind::Clip | MediaKind::Meme => false,
+    };
+    if auto {
+        DownloadPolicy::Auto
+    } else {
+        DownloadPolicy::OnDemand
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 15 cells of the spec table, a file at the limit and one byte
+    /// over it among them.
+    #[test]
+    fn download_policy_table() {
+        use DownloadPolicy::{Auto, OnDemand};
+        let small = AUTO_FILE_MAX;
+        let big = AUTO_FILE_MAX + 1;
+        let table = [
+            (MediaKind::Photo, 1_000, [Auto, Auto, OnDemand]),
+            (MediaKind::Voice, 1_000, [Auto, Auto, Auto]),
+            (MediaKind::Video, 1_000, [Auto, OnDemand, OnDemand]),
+            (MediaKind::File, small, [Auto, Auto, OnDemand]),
+            (MediaKind::File, big, [OnDemand, OnDemand, OnDemand]),
+        ];
+        for (kind, size, row) in table {
+            for (net, want) in [NetKind::Wifi, NetKind::Cellular, NetKind::Constrained]
+                .into_iter()
+                .zip(row)
+            {
+                assert_eq!(
+                    download_policy(kind, size, net),
+                    want,
+                    "{kind:?} {size} {net:?}"
+                );
+            }
+        }
+        assert_eq!(small, 10 << 20);
+    }
+}

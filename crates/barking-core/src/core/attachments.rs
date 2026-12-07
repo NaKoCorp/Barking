@@ -226,6 +226,7 @@ impl Core {
         expires_at: u64,
         now: u64,
     ) -> Result<()> {
+        self.ensure_active()?;
         self.store
             .transaction(|tx| record_chunk(tx, attachment, &node, index, expires_at, now))
     }
@@ -382,14 +383,14 @@ fn load_ref(q: &impl Queries, id: i64) -> Result<Option<(MediaRef, AttachmentSta
 }
 
 /// The attachment part of a stored reference.
-fn attachment_of(media: &mut MediaRef) -> Result<&mut AttachmentRef> {
+pub(super) fn attachment_of(media: &mut MediaRef) -> Result<&mut AttachmentRef> {
     match &mut media.source {
         MediaSource::Attachment(a) => Ok(a),
         _ => Err(CoreError::Store("not an attachment".into())),
     }
 }
 
-fn store_ref(q: &impl Queries, id: i64, media: &MediaRef) -> Result<()> {
+pub(super) fn store_ref(q: &impl Queries, id: i64, media: &MediaRef) -> Result<()> {
     let bytes = postcard::to_allocvec(media).map_err(|_| CoreError::Store("reference".into()))?;
     q.conn()
         .execute(
@@ -401,11 +402,11 @@ fn store_ref(q: &impl Queries, id: i64, media: &MediaRef) -> Result<()> {
 }
 
 /// Bytes of a bitmap of `chunks` chunks.
-fn bitmap_len(chunks: u16) -> usize {
+pub(super) fn bitmap_len(chunks: u16) -> usize {
     usize::from(chunks).div_ceil(8)
 }
 
-fn has_bit(map: &[u8], i: u16) -> bool {
+pub(super) fn has_bit(map: &[u8], i: u16) -> bool {
     map.get(usize::from(i / 8))
         .is_some_and(|b| b & (1 << (i % 8)) != 0)
 }
@@ -552,7 +553,7 @@ fn ready_messages(q: &impl Queries) -> Result<Vec<i64>> {
 }
 
 /// The attachment rows linked to the message row `row`, in album order.
-fn linked(q: &impl Queries, row: i64) -> Result<Vec<i64>> {
+pub(super) fn linked(q: &impl Queries, row: i64) -> Result<Vec<i64>> {
     let mut stmt = q
         .conn()
         .prepare("SELECT attachment FROM message_attachments WHERE message_row = ?1 ORDER BY idx")
