@@ -33,6 +33,7 @@
 "log.card_skipped" = "Your card was not sent to %1$@: too large for a packet. They keep the card they have.";
 "log.auto_resent" = "Message sent again automatically to %1$@ (attempt %2$@ of 3): no device of theirs confirmed it.";
 "log.auto_resend_stopped" = "Automatic resends to %1$@ stopped: %2$@.";
+"log.auto_reinvited" = "Invitation sent again automatically to %1$@ (attempt %2$@ of 3): it was not accepted before its packets expired.";
 "log.admin_transfer_started" = "The root key was sent, encrypted, to your device %1$@. This device keeps it until that device confirms, then erases it.";
 "log.admin_transferred" = "Your device %1$@ is now the administrator. This device erased its copy of the root key.";
 "log.admin_received" = "This device is now the administrator: it received the root key from another of your devices.";
@@ -133,6 +134,7 @@
 "log.title.card_skipped" = "Card not sent to %1$@";
 "log.title.auto_resent" = "Message sent again to %1$@";
 "log.title.auto_resend_stopped" = "Automatic resends to %1$@ stopped";
+"log.title.auto_reinvited" = "Invitation sent again to %1$@";
 "log.title.admin_transfer_started" = "Root key sent to %1$@";
 "log.title.admin_transferred" = "Admin is now %1$@";
 "log.title.admin_received" = "This device is the admin";

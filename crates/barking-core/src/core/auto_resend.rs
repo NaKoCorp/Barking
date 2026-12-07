@@ -25,8 +25,9 @@ use std::collections::HashMap;
 use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
+use super::log_limit::log_per_contact;
 use super::send::{self, MAX_RESENT};
-use super::{Core, delivery, log, requests};
+use super::{Core, delivery, requests};
 use crate::identity::{DeviceKeys, Fingerprint};
 use crate::packet::{ACK_GRACE_SECS, DEFAULT_TTL_SECS};
 use crate::store::{Direction, MessageId, MessageStatus, Queries, arr, map_err, to_i64, to_u64};
@@ -333,7 +334,8 @@ impl Core {
     ///    is left as it was.
     /// 6. Its packets are spent from both budgets, its counter goes up
     ///    (`auto_resends`, `auto_resent_at` = `now`) and `AutoResent` is
-    ///    logged.
+    ///    logged. Every event of the pass is logged per contact and hour
+    ///    (`log_auto`, spec B5).
     ///
     /// The counter is untouched by every step but the last.
     ///
@@ -342,7 +344,7 @@ impl Core {
     /// under the same hourly and daily budgets (steps 3 and 4): sealed again
     /// under their message identifier (`requests::reinvite`, my card
     /// refreshed once before), their counter up (`invites.auto_resends`,
-    /// `auto_resent_at`) and `AutoResent` logged with their attempt. A
+    /// `auto_resent_at`) and `AutoReinvited` logged with their attempt. A
     /// capped invitation is not listed, and no stop is logged for it: it
     /// shows unanswered, a manual `invite` starts a new cycle.
     ///
@@ -523,7 +525,7 @@ fn packet_count<T>(packets: &[T]) -> u32 {
 }
 
 /// Steps 3 and 4 of `Core::send_auto_resends` for the invitation
-/// `candidate` (`within_budget`), then its counter and `AutoResent`, in
+/// `candidate` (`within_budget`), then its counter and `AutoReinvited`, in
 /// the caller's transaction. With nothing to seal (`requests::reinvite`
 /// empty, `StaleCard`, `TooLarge`) it is left as it was.
 fn reinvite_one(
@@ -552,7 +554,13 @@ fn reinvite_one(
                 |r| r.get(0),
             )
             .map_err(map_err)?;
-        log_resent(q, contact, attempt, now)?;
+        let attempt = u8::try_from(attempt).unwrap_or(u8::MAX);
+        log_auto(
+            q,
+            contact,
+            &TransparencyEvent::AutoReinvited { contact, attempt },
+            now,
+        )?;
     }
     Ok(resent)
 }
@@ -588,22 +596,26 @@ fn resend_one(
                 |r| r.get(0),
             )
             .map_err(map_err)?;
-        log_resent(q, contact, attempt, now)?;
+        let attempt = u8::try_from(attempt).unwrap_or(u8::MAX);
+        log_auto(
+            q,
+            contact,
+            &TransparencyEvent::AutoResent { contact, attempt },
+            now,
+        )?;
     }
     Ok(resent)
 }
 
-/// Logs `AutoResent` for `contact`, at its `attempt`.
-fn log_resent(q: &impl Queries, contact: Fingerprint, attempt: i64, now: u64) -> Result<()> {
-    log(
-        q,
-        now,
-        None,
-        &TransparencyEvent::AutoResent {
-            contact,
-            attempt: u8::try_from(attempt).unwrap_or(u8::MAX),
-        },
-    )
+/// Logs `event`, an automatic resend to `contact` or its stop, at most
+/// once per contact, type and hour (`log_per_contact`, spec B5).
+fn log_auto(
+    q: &impl Queries,
+    contact: Fingerprint,
+    event: &TransparencyEvent,
+    now: u64,
+) -> Result<()> {
+    log_per_contact(q, contact, event, now)
 }
 
 /// Prefix of the per-contact mark of a silence already logged: when the
@@ -637,16 +649,18 @@ fn note_silence(q: &impl Queries, contact: Fingerprint, now: u64) -> Result<(boo
     Ok((false, true))
 }
 
-fn log_stop(
+/// Logs `AutoResendStopped` for `contact` (`reason`), per contact and hour
+/// (`log_auto`).
+pub(super) fn log_stop(
     q: &impl Queries,
     contact: Fingerprint,
     reason: AutoResendStop,
     now: u64,
 ) -> Result<()> {
-    log(
+    log_auto(
         q,
-        now,
-        None,
+        contact,
         &TransparencyEvent::AutoResendStopped { contact, reason },
+        now,
     )
 }

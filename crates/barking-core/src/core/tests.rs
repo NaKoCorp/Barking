@@ -21787,6 +21787,63 @@ fn auto_pass_capped_lost_becomes_not_delivered() {
     assert_eq!(auto_counter(&p.a, row).0, 3);
 }
 
+/// `(rows, events)` of the log entries of `kind` in `c`: one row stands
+/// for `count` events (spec B5).
+fn log_rows_of_kind(c: &Core, kind: u32) -> (i64, i64) {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT count(*), coalesce(sum(count), 0) FROM transparency WHERE kind = ?1",
+            [i64::from(kind)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn auto_pass_logs_per_contact_and_hour() {
+    use crate::transparency::AutoResendStop;
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let resent = TransparencyEvent::AutoResent {
+        contact: bob,
+        attempt: 1,
+    }
+    .kind();
+    let stopped = TransparencyEvent::AutoResendStopped {
+        contact: bob,
+        reason: AutoResendStop::Cap,
+    }
+    .kind();
+    for k in 0..3 {
+        p.a.send_text(&bob, &format!("m{k}"), NOW + k, &mut p.rng)
+            .unwrap();
+    }
+    let at = NOW + DEFAULT_TTL_SECS + 10;
+    p.a.expire_due(at).unwrap();
+    assert_eq!(p.a.send_auto_resends(at, &mut p.rng).unwrap().messages, 3);
+    // Three resends to Bob within the hour: one entry, counting three.
+    assert_eq!(log_rows_of_kind(&p.a, resent), (1, 3));
+    // Three stops at the cap within the hour: one entry too.
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET auto_resends = ?1",
+            [i64::from(auto_resend::AUTO_RESEND_MAX)],
+        )
+        .unwrap();
+    let late = at + DEFAULT_TTL_SECS + 1;
+    p.a.expire_due(late).unwrap();
+    assert_eq!(p.a.send_auto_resends(late, &mut p.rng).unwrap().stopped, 3);
+    assert_eq!(log_rows_of_kind(&p.a, stopped), (1, 3));
+    // A stop for another reason within the hour keeps its own entry.
+    p.a.store
+        .transaction(|tx| auto_resend::log_stop(tx, bob, AutoResendStop::Silent, late + 1))
+        .unwrap();
+    assert_eq!(log_rows_of_kind(&p.a, stopped), (2, 4));
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 1);
+}
+
 #[test]
 fn auto_pass_respects_silence() {
     use crate::transparency::AutoResendStop;
@@ -22317,13 +22374,15 @@ fn auto_pass_reinvites_with_same_id() {
     );
     // The invitation's three packets wait in the send queue.
     assert_eq!(queued_messages(&mut a, due).len(), 3);
+    // Logged as an invitation, not as a message.
     assert_eq!(
         count_events(&a, |e| matches!(
             e,
-            TransparencyEvent::AutoResent { contact, attempt: 1 } if *contact == bob
+            TransparencyEvent::AutoReinvited { contact, attempt: 1 } if *contact == bob
         )),
         1
     );
+    assert_eq!(auto_resent(&a), 0);
     // Its budget is spent like a message's.
     assert_eq!(send::resend_budget_used(&a.store, bob, due).unwrap(), 3);
     // Not again before the new attempt expires.
@@ -22356,7 +22415,10 @@ fn auto_pass_reinvites_three_times_at_most() {
         a.invite_state(&bob, late).unwrap(),
         InviteState::Unanswered { at }
     );
-    assert_eq!(auto_resent(&a), 3);
+    assert_eq!(
+        count_events(&a, |e| matches!(e, TransparencyEvent::AutoReinvited { .. })),
+        3
+    );
     assert_eq!(
         count_events(&a, |e| matches!(
             e,

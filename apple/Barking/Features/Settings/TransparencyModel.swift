@@ -79,7 +79,7 @@ enum LogGlyph: Equatable {
     static func of(key: String) -> LogGlyph {
         switch key {
         case "log.packet_sealed", "log.ack_emitted", "log.node_deposit", "log.rescue_sent",
-             "log.backup_written", "log.backup_deleted", "log.auto_resent": .sent
+             "log.backup_written", "log.backup_deleted", "log.auto_resent", "log.auto_reinvited": .sent
         case "log.packet_opened", "log.node_fetch", "log.duplicate_ignored", "log.rescue_received": .received
         case "log.ack_verified": .verified
         case "log.contact_key_changed", "log.decrypt_failed", "log.rescue_key_refused": .warning

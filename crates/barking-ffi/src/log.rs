@@ -44,7 +44,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 43;
+const VARIANTS: usize = 44;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -93,6 +93,7 @@ const KEYS: [&str; VARIANTS] = [
     "log.card_skipped",
     "log.auto_resent",
     "log.auto_resend_stopped",
+    "log.auto_reinvited",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -143,6 +144,7 @@ fn index(e: &TransparencyEvent) -> usize {
         E::CardSkipped { .. } => 40,
         E::AutoResent { .. } => 41,
         E::AutoResendStopped { .. } => 42,
+        E::AutoReinvited { .. } => 43,
     }
 }
 
@@ -451,7 +453,7 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
         E::BackupDeleted => ("node", Vec::new()),
         E::BundleUpdated { contact, device } => ("session", vec![name(contact), hex4(&device.0)]),
         E::CardSkipped { contact } => ("session", vec![name(contact)]),
-        E::AutoResent { contact, attempt } => {
+        E::AutoResent { contact, attempt } | E::AutoReinvited { contact, attempt } => {
             ("session", vec![name(contact), n(u32::from(*attempt))])
         }
         E::AutoResendStopped { contact, reason } => (
@@ -717,6 +719,10 @@ mod tests {
             E::AutoResendStopped {
                 contact: fp(1),
                 reason: AutoResendStop::Silent,
+            },
+            E::AutoReinvited {
+                contact: fp(1),
+                attempt: 1,
             },
         ]
     }

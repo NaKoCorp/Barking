@@ -258,6 +258,14 @@ pub enum TransparencyEvent {
         contact: Fingerprint,
         reason: AutoResendStop,
     },
+    /// An invitation to `contact`, not accepted before the packets of its
+    /// last attempt expired, was sealed again by the automatic pass, its
+    /// `attempt`-th automatic resend (of 3). Same message identifier: a
+    /// recipient who holds it already sees nothing. Added last.
+    AutoReinvited {
+        contact: Fingerprint,
+        attempt: u8,
+    },
 }
 
 /// Why automatic resends to a contact stopped (`AutoResendStopped`).
@@ -777,6 +785,10 @@ impl TransparencyEvent {
                     "Automatic resends to {contact} stopped: nothing came from them for 30 days."
                 ),
             },
+            Self::AutoReinvited { contact, attempt } => format!(
+                "Invitation sent again automatically to {contact} (attempt {attempt} of 3): \
+                 it was not accepted before its packets expired."
+            ),
         }
     }
 }
@@ -1038,6 +1050,10 @@ mod tests {
             TransparencyEvent::AutoResendStopped {
                 contact: fp(25),
                 reason: AutoResendStop::Silent,
+            },
+            TransparencyEvent::AutoReinvited {
+                contact: fp(26),
+                attempt: 1,
             },
         ]
     }
@@ -1480,10 +1496,23 @@ mod tests {
             stopped(AutoResendStop::Silent).describe(),
             format!("Automatic resends to {bob} stopped: nothing came from them for 30 days.")
         );
+        let reinvited = TransparencyEvent::AutoReinvited {
+            contact: bob,
+            attempt: 3,
+        };
+        assert!(!reinvited.is_security());
+        assert_eq!(
+            reinvited.describe(),
+            format!(
+                "Invitation sent again automatically to {bob} (attempt 3 of 3): \
+                 it was not accepted before its packets expired."
+            )
+        );
         // Appended last: the stored tags of the variants before do not move.
         let card = TransparencyEvent::CardSkipped { contact: bob }.kind();
         assert_eq!(resent.kind(), card + 1);
         assert_eq!(stopped(AutoResendStop::Cap).kind(), card + 2);
+        assert_eq!(reinvited.kind(), card + 3);
     }
 
     #[test]
