@@ -27,10 +27,11 @@ final class MessageSheetModelTests: XCTestCase {
 
     private func sheet(_ d: Delivery, devices: [DeviceDelivery] = [], relays: [RelayHop] = [],
                        own: OwnCopies = OwnCopies(total: 0, left: 0, waiting: 0), rescueSentAt: UInt64? = nil,
-                       rescueState: DeliveryState? = nil, awaitingAcceptance: Bool = false) -> MessageDelivery {
+                       rescueState: DeliveryState? = nil, awaitingAcceptance: Bool = false,
+                       autoResends: UInt8 = 0, autoResentAt: UInt64? = nil) -> MessageDelivery {
         MessageDelivery(messageId: 7, delivery: d, devices: devices, relays: relays, ownCopies: own,
-                        rescueSentAt: rescueSentAt, rescueState: rescueState,
-                        awaitingAcceptance: awaitingAcceptance)
+                        rescueSentAt: rescueSentAt, autoResends: autoResends, autoResentAt: autoResentAt,
+                        rescueState: rescueState, awaitingAcceptance: awaitingAcceptance)
     }
 
     private func lang(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
@@ -678,6 +679,30 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertFalse(m.devices.contains { $0.name == "Removed device" })
         XCTAssertFalse(m.lines.contains { $0.title.contains("Removed device") })
         XCTAssertNil(m.devicesSentence)
+    }
+
+    // MARK: Automatic resend (spec renvoi automatique)
+
+    /// Never resent automatically: no line, nothing changes in the timeline.
+    func testAutoResendLineHiddenAtZero() throws {
+        let md = sheet(delivery(.onNetwork, deposited: t0 + 34, left: 1), autoResends: 0, autoResentAt: rescueAt)
+        XCTAssertFalse(try lines(md).contains { $0.id == "auto-resend" })
+    }
+
+    /// "Sent again automatically (2/3) · <day and time>", after the rescue line.
+    func testAutoResendLineShowsCountAndTime() throws {
+        let md = sheet(delivery(.rescued, deposited: t0 + 34, left: 1),
+                       devices: [device("a1b2", "Alice’s iPhone", .onNetwork, deposited: t0 + 34)],
+                       relays: [RelayHop(node: "K7QX2M4A", at: t0 + 34, size: 1024)],
+                       rescueSentAt: rescueAt, rescueState: .onNetwork, autoResends: 2, autoResentAt: rescueAt)
+        let en = try lines(md)
+        XCTAssertEqual(en.map(\.id), ["sealed", "relay-K7QX2M4A", "rescue", "auto-resend", "received"])
+        let line = try XCTUnwrap(en.first { $0.id == "auto-resend" })
+        XCTAssertEqual(line.title, "Sent again automatically (2/3) · Nov 27 at \(clock(rescueAt, try lang("en").locale))")
+        XCTAssertEqual(line.at, Date(timeIntervalSince1970: TimeInterval(rescueAt)))
+        XCTAssertEqual(line.phase, .done)
+        let fr = try XCTUnwrap(try lines(md, "fr").first { $0.id == "auto-resend" })
+        XCTAssertEqual(fr.title, "Renvoyé automatiquement (2/3) · 27 nov. à 14:02")
     }
 
     /// Unanswered invitation: the legend's "On the network" reads "Awaiting acceptance".

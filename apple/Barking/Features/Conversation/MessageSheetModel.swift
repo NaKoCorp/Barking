@@ -416,6 +416,7 @@ final class MessageSheetModel {
             out.append(Line(id: "deposit", glyph: .onNetwork, title: deposit, at: nil, detail: nil, phase: .done))
         }
         if let rescue = rescueLine(md, bundle: bundle, locale: locale) { out.append(rescue) }
+        if let again = autoResendLine(md, bundle: bundle, locale: locale, timeZone: timeZone) { out.append(again) }
 
         if d.state == .notDelivered {
             let expiry = d.expiredAt.map(date)
@@ -518,6 +519,20 @@ final class MessageSheetModel {
                          bundle: bundle, locale: locale)
         return Line(id: "rescue", glyph: .rescued, title: title, at: Date(timeIntervalSince1970: TimeInterval(sent)),
                     detail: saw, phase: .done, privacy: true)
+    }
+
+    /// The automatic resend's step (spec renvoi automatique), nil when the
+    /// message was never resent on its own: "Sent again automatically
+    /// (2/3) · Nov 27 at 14:02", the time of the latest resend. The core
+    /// writes the count and the time together, so no time means no line.
+    private static func autoResendLine(_ md: MessageDelivery, bundle: Bundle, locale: Locale,
+                                       timeZone: TimeZone) -> Line? {
+        guard md.autoResends > 0, let sent = md.autoResentAt else { return nil }
+        let at = Date(timeIntervalSince1970: TimeInterval(sent))
+        let on = dayAndTime(at, bundle: bundle, locale: locale, timeZone: timeZone)
+        let count = Int(md.autoResends)
+        let title = String(localized: "Sent again automatically (\(count)/3) · \(on)", bundle: bundle, locale: locale)
+        return Line(id: "auto-resend", glyph: nil, title: title, at: at, detail: nil, phase: .done)
     }
 
     /// The verdict of a rescued message: no device of the contact
