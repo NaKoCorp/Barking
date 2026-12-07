@@ -113,7 +113,9 @@ use crate::config::DhtConfig;
 use crate::dht::replicate::{self, PassReport};
 use crate::dht::{Dht, maintain};
 use crate::info::{InfoState, info_loop};
-use crate::limits::{ConnectionSlot, GroupDbJob, GroupTokens, LimitConfig, Limiter, SlotLimits};
+use crate::limits::{
+    ChunkLimits, ConnectionSlot, GroupDbJob, GroupTokens, LimitConfig, Limiter, SlotLimits,
+};
 use crate::origin::{HickoryLookup, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
 use crate::store::{
@@ -174,6 +176,8 @@ pub struct ServerConfig {
     pub limits: LimitConfig,
     /// Caps on the durable slots held (protocol 6).
     pub slot_limits: SlotLimits,
+    /// Quota and per-group budget of attachment chunks (protocol 7).
+    pub chunk_limits: ChunkLimits,
     /// Cost of the slot proof the node requires (`ProofParams::SLOT`;
     /// test networks `LIGHT`, with clients that agree).
     pub slot_proof: ProofParams,
@@ -626,6 +630,7 @@ impl ServerConfig {
             key,
             limits: LimitConfig::default(),
             slot_limits: SlotLimits::default(),
+            chunk_limits: ChunkLimits::default(),
             slot_proof: ProofParams::SLOT,
             hello_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(60),

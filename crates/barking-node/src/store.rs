@@ -43,6 +43,15 @@
 //! than tombstones (a tombstone takes no room: a deletion cannot turn a young
 //! slot into one that is never evicted). On open, `slot_bytes` is rebuilt if
 //! missing and `slot_count` recounted.
+//!
+//! Attachment chunks (protocol 7) have a row each in `chunks` (deletion key,
+//! length, when stored, expiry) and their bytes in a file of their own
+//! (`chunk_store`). Their total length is kept in `meta('chunk_bytes')`, in
+//! the same transactions as the rows, against `attachments_max_bytes`.
+//!
+//! The node migrates one schema back only: a schema 5 database gains the
+//! chunk tables and loses its `peers` rows (the node records changed form);
+//! an older one is refused (`SchemaVersion`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,9 +67,9 @@ use crate::{Error, Result};
 /// Index of the largest of `SLOT_BUCKETS`, the bucket of a legacy slot.
 const LAST_BUCKET: usize = SLOT_BUCKETS.len() - 1;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 /// Previous schema, migrated at startup by `NodeStore::open`.
-const PREVIOUS_SCHEMA_VERSION: i64 = 4;
+const PREVIOUS_SCHEMA_VERSION: i64 = 5;
 /// Maximum number of rows kept in `peers` (spec §7).
 pub const MAX_PEER_ROWS: usize = 1024;
 /// Wait for a lock held by another process (`status` during `run`).
@@ -231,6 +240,11 @@ CREATE TABLE IF NOT EXISTS slot_meta(
     slot BLOB PRIMARY KEY, created_at INTEGER NOT NULL, proven_epoch INTEGER NOT NULL,
     bucket INTEGER NOT NULL, grown_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS slot_meta_created ON slot_meta(created_at);
+CREATE TABLE IF NOT EXISTS chunks(
+    id BLOB PRIMARY KEY, delete_key BLOB NOT NULL, len INTEGER NOT NULL,
+    stored_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS chunks_expires ON chunks(expires_at);
+CREATE INDEX IF NOT EXISTS chunks_delete_key ON chunks(delete_key);
 ";
 
 impl NodeStore {
@@ -240,8 +254,8 @@ impl NodeStore {
 
     /// Read-only opening (`status`): no write, neither schema nor persistent
     /// pragma. The database must exist and have the right schema: a
-    /// version 4 database, which must be migrated first, yields
-    /// `SchemaVersion(4)`.
+    /// version 5 database, which must be migrated first, yields
+    /// `SchemaVersion(5)`.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<NodeStore> {
         let conn = Connection::open_with_flags(
             path,
@@ -307,24 +321,21 @@ impl NodeStore {
         conn.pragma_update(None, "mmap_size", MMAP_BYTES)?;
         conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
         conn.set_prepared_statement_cache_capacity(crate::rules::STATEMENT_CACHE);
-        // Creation or migration, in a single transaction. A schema 5
-        // database written before slots gains their tables here, and one
-        // written before `slot_meta` an established row for each slot it
-        // holds, free to grow (legacy slots); `slot_count` is recounted. The subscriptions
-        // of a migrated database stay unproved (`owned = 0`); `SCHEMA` does
-        // not touch existing tables. The `owned` column is the last one of
-        // `subscriptions`, as in a fresh database.
-        let alter = if migrate {
-            "ALTER TABLE subscriptions ADD COLUMN owned INTEGER NOT NULL DEFAULT 0;"
-        } else {
-            ""
-        };
+        // Creation or migration, in a single transaction. A database
+        // written before slots gains their tables here, and one written
+        // before `slot_meta` an established row for each slot it holds,
+        // free to grow (legacy slots); `slot_count` is recounted. A schema 5
+        // database gains `chunks` and loses its `peers` rows, signed in a
+        // form protocol 7 no longer verifies; the table refills from the
+        // network. `SCHEMA` does not touch existing tables.
+        let migration = if migrate { "DELETE FROM peers;" } else { "" };
         conn.execute_batch(&format!(
-            "BEGIN; {alter} {SCHEMA}
+            "BEGIN; {SCHEMA} {migration}
              INSERT OR IGNORE INTO meta(k,v) VALUES('schema_version', {SCHEMA_VERSION}), ('stored_bytes', 0);
              INSERT OR IGNORE INTO meta(k,v) VALUES
                  ('slot_bytes', (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts)),
-                 ('slot_count', 0);
+                 ('slot_count', 0),
+                 ('chunk_bytes', (SELECT COALESCE(SUM(len), 0) FROM chunks));
              INSERT OR IGNORE INTO slot_meta(slot,created_at,proven_epoch,bucket,grown_at)
                  SELECT slot, 0, CAST(strftime('%s','now') AS INTEGER) >> 21, {LAST_BUCKET}, 0
                  FROM (SELECT slot FROM slots UNION SELECT slot FROM slot_parts);
@@ -999,7 +1010,7 @@ impl NodeStore {
 
 /// Seconds or `seq` as SQLite stores them (saturated at `i64::MAX`; the
 /// server refuses a `seq` above `MAX_SLOT_SEQ`).
-fn sql(n: u64) -> i64 {
+pub(crate) fn sql(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
@@ -1010,14 +1021,14 @@ pub(crate) fn slot_parts_per_batch(limit: usize) -> usize {
     (limit / 3).max(1)
 }
 
-fn meta_value(conn: &Connection, key: &str) -> Result<u64> {
+pub(crate) fn meta_value(conn: &Connection, key: &str) -> Result<u64> {
     let n: i64 = conn
         .prepare_cached("SELECT COALESCE((SELECT v FROM meta WHERE k=?1), 0)")?
         .query_row(params![key], |r| r.get(0))?;
     Ok(u64::try_from(n).unwrap_or(0))
 }
 
-fn add_meta(conn: &Connection, key: &str, delta: i64) -> Result<()> {
+pub(crate) fn add_meta(conn: &Connection, key: &str, delta: i64) -> Result<()> {
     if delta != 0 {
         conn.prepare_cached("UPDATE meta SET v = MAX(v + ?2, 0) WHERE k=?1")?
             .execute(params![key, delta])?;
@@ -1303,38 +1314,50 @@ mod tests {
         assert_eq!(busy, 5_000);
     }
 
-    /// Schema 4 as it was before the migration.
-    const SCHEMA_V4: &str = "
-        CREATE TABLE packets(
+    /// Schema 5 as it was before the migration (no `chunks`).
+    const SCHEMA_V5: &str = "
+        CREATE TABLE IF NOT EXISTS packets(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             id BLOB NOT NULL, mailbox BLOB NOT NULL, kind INTEGER NOT NULL,
             tier INTEGER NOT NULL, expires_at INTEGER NOT NULL,
             received_at INTEGER NOT NULL, hash BLOB NOT NULL, bytes BLOB NOT NULL,
             pow INTEGER NOT NULL DEFAULT 0,
             UNIQUE(id, hash));
-        CREATE INDEX packets_mailbox ON packets(mailbox);
-        CREATE INDEX packets_expires ON packets(expires_at);
-        CREATE TABLE acks(
+        CREATE INDEX IF NOT EXISTS packets_mailbox ON packets(mailbox);
+        CREATE INDEX IF NOT EXISTS packets_expires ON packets(expires_at);
+        CREATE TABLE IF NOT EXISTS acks(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             packet_id BLOB NOT NULL, mailbox BLOB NOT NULL,
             expires_at INTEGER NOT NULL, bytes BLOB NOT NULL,
             UNIQUE(packet_id, mailbox));
-        CREATE INDEX acks_packet ON acks(packet_id);
-        CREATE INDEX acks_mailbox ON acks(mailbox);
-        CREATE INDEX acks_expires ON acks(expires_at);
-        CREATE TABLE peers(
+        CREATE INDEX IF NOT EXISTS acks_packet ON acks(packet_id);
+        CREATE INDEX IF NOT EXISTS acks_mailbox ON acks(mailbox);
+        CREATE INDEX IF NOT EXISTS acks_expires ON acks(expires_at);
+        CREATE TABLE IF NOT EXISTS peers(
             node_id BLOB PRIMARY KEY, record BLOB NOT NULL,
             first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-        CREATE TABLE meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
-        CREATE TABLE subscriptions(
+        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS subscriptions(
             mailbox BLOB NOT NULL, relay BLOB NOT NULL, sealed BLOB NOT NULL,
             cancel_hash BLOB NOT NULL, expires_day INTEGER NOT NULL,
             last_wake INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0,
-            kind INTEGER NOT NULL DEFAULT 0,
+            kind INTEGER NOT NULL DEFAULT 0, owned INTEGER NOT NULL DEFAULT 0,
             UNIQUE(mailbox, cancel_hash));
-        CREATE INDEX subscriptions_mailbox ON subscriptions(mailbox);
-        CREATE INDEX subscriptions_pending ON subscriptions(pending, last_wake);
-        INSERT INTO meta VALUES('schema_version', 4), ('stored_bytes', 0);";
+        CREATE INDEX IF NOT EXISTS subscriptions_mailbox ON subscriptions(mailbox);
+        CREATE INDEX IF NOT EXISTS subscriptions_pending ON subscriptions(pending, last_wake);
+        CREATE TABLE IF NOT EXISTS slots(
+            slot BLOB PRIMARY KEY, owner BLOB NOT NULL, seq INTEGER NOT NULL,
+            parts INTEGER NOT NULL, stored_at INTEGER NOT NULL, sig BLOB);
+        CREATE INDEX IF NOT EXISTS slots_stored ON slots(stored_at);
+        CREATE TABLE IF NOT EXISTS slot_parts(
+            slot BLOB, seq INTEGER, part INTEGER, data BLOB, received_at INTEGER, sig BLOB,
+            PRIMARY KEY(slot, seq, part));
+        CREATE INDEX IF NOT EXISTS slot_parts_received ON slot_parts(received_at);
+        CREATE TABLE IF NOT EXISTS slot_meta(
+            slot BLOB PRIMARY KEY, created_at INTEGER NOT NULL, proven_epoch INTEGER NOT NULL,
+            bucket INTEGER NOT NULL, grown_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS slot_meta_created ON slot_meta(created_at);
+        INSERT INTO meta VALUES('schema_version', 5), ('stored_bytes', 0);";
 
     const T0: u64 = 1_800_000_000;
 
@@ -1342,7 +1365,7 @@ mod tests {
 
     use crate::limits::SlotLimits;
 
-    fn v4_packet() -> barking_packet::Packet {
+    fn sample_packet() -> barking_packet::Packet {
         use barking_packet::{DEFAULT_HOPS, Kind, Packet, PacketId, Tier};
         Packet {
             kind: Kind::Message,
@@ -1355,11 +1378,11 @@ mod tests {
         }
     }
 
-    /// (columns of `packets` and `subscriptions`, index definitions): the shape of the schema.
+    /// (columns of `packets`, `subscriptions` and `chunks`, index definitions): the shape of the schema.
     fn shape(s: &NodeStore) -> (Vec<String>, Vec<(String, String)>) {
         let cols = s
             .conn()
-            .prepare("SELECT 'packets.' || name || ' ' || type || ' ' || \"notnull\" || ' ' || COALESCE(dflt_value,'') FROM pragma_table_info('packets') UNION ALL SELECT 'subscriptions.' || name || ' ' || type || ' ' || \"notnull\" || ' ' || COALESCE(dflt_value,'') FROM pragma_table_info('subscriptions')")
+            .prepare("SELECT 'packets.' || name || ' ' || type || ' ' || \"notnull\" || ' ' || COALESCE(dflt_value,'') FROM pragma_table_info('packets') UNION ALL SELECT 'subscriptions.' || name || ' ' || type || ' ' || \"notnull\" || ' ' || COALESCE(dflt_value,'') FROM pragma_table_info('subscriptions') UNION ALL SELECT 'chunks.' || name || ' ' || type || ' ' || \"notnull\" || ' ' || COALESCE(dflt_value,'') FROM pragma_table_info('chunks')")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -2172,14 +2195,14 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v4_keeps_subscriptions() {
+    fn migrates_v5_to_v6() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("v4.db");
-        let p = v4_packet();
+        let path = dir.path().join("v5.db");
+        let p = sample_packet();
         let bytes = p.encode();
         {
             let c = Connection::open(&path).unwrap();
-            c.execute_batch(SCHEMA_V4).unwrap();
+            c.execute_batch(SCHEMA_V5).unwrap();
             c.execute(
                 "INSERT INTO packets(id,mailbox,kind,tier,expires_at,received_at,hash,bytes,pow) VALUES(?1,?2,0,0,?3,0,?4,?5,7)",
                 params![
@@ -2197,16 +2220,18 @@ mod tests {
             )
             .unwrap();
             c.execute(
-                "INSERT INTO subscriptions(mailbox,relay,sealed,cancel_hash,expires_day,last_wake,pending,kind) VALUES(?1,x'01',x'02',x'03',99999,5,1,1)",
-                params![&p.mailbox.0[..]],
+                "INSERT INTO peers(node_id,record,first_seen,last_seen) VALUES(?1,x'0102',5,6)",
+                params![&[3u8; 32][..]],
             )
             .unwrap();
         }
-        // `status` refuses version 4 without modifying it.
+        // `status` refuses version 5 without modifying it.
+        let before = std::fs::read(&path).unwrap();
         assert!(matches!(
             NodeStore::open_read_only(&path),
-            Err(Error::SchemaVersion(4))
+            Err(Error::SchemaVersion(5))
         ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let s = NodeStore::open(&path).unwrap();
         let version: i64 = s
             .conn()
@@ -2214,26 +2239,22 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version, 5);
-        // The subscription is kept unproved, kind and state included.
-        let sub: (i64, i64, i64, i64) = s
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 6);
+        // The peer records changed form: the table starts empty.
+        assert!(s.load_peers().unwrap().is_empty());
+        // The chunk table exists, empty, with its counter.
+        let chunks: i64 = s
             .conn()
-            .query_row(
-                "SELECT kind, last_wake, pending, owned FROM subscriptions",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
+            .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(sub, (1, 5, 1, 0));
+        assert_eq!(chunks, 0);
+        assert_eq!(s.chunk_bytes().unwrap(), 0);
+        // Packets are kept.
         let (page, _) = crate::rules::fetch(&s, &[p.mailbox], None, 1 << 20)
             .unwrap()
             .unwrap();
         assert_eq!(page, vec![bytes.clone()]);
-        let items = crate::rules::copy_items(&s, &p.mailbox, T0)
-            .unwrap()
-            .unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].pow, 7);
         assert_eq!(s.stats().unwrap().bytes, bytes.len() as u64);
         // Same shape as a fresh database (columns and indexes).
         assert_eq!(shape(&s), shape(&NodeStore::open_in_memory().unwrap()));
@@ -2243,24 +2264,50 @@ mod tests {
         assert!(NodeStore::open_read_only(&path).is_ok());
     }
 
+    /// The node migrates one schema back only: a version 4 database is
+    /// refused, by `run` as by `status`, and left as it was.
+    #[test]
+    fn v4_database_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v4.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
+                 INSERT INTO meta VALUES('schema_version', 4), ('stored_bytes', 0);",
+            )
+            .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            NodeStore::open(&path),
+            Err(Error::SchemaVersion(4))
+        ));
+        assert!(matches!(
+            NodeStore::open_read_only(&path),
+            Err(Error::SchemaVersion(4))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
     #[test]
     fn unknown_schema_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("v6.db");
+        let path = dir.path().join("v7.db");
         {
             let s = NodeStore::open(&path).unwrap();
             s.conn()
-                .execute("UPDATE meta SET v=6 WHERE k='schema_version'", [])
+                .execute("UPDATE meta SET v=7 WHERE k='schema_version'", [])
                 .unwrap();
         }
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(
             NodeStore::open(&path),
-            Err(Error::SchemaVersion(6))
+            Err(Error::SchemaVersion(7))
         ));
         assert!(matches!(
             NodeStore::open_read_only(&path),
-            Err(Error::SchemaVersion(6))
+            Err(Error::SchemaVersion(7))
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
@@ -2276,7 +2323,7 @@ mod tests {
         };
         // Two packets in mailbox 9, one in mailbox 3.
         for (n, mb) in [(1u8, 9u8), (2, 9), (3, 3)] {
-            let mut p = v4_packet();
+            let mut p = sample_packet();
             p.id = barking_packet::PacketId([n; 16]);
             p.mailbox = MailboxId([mb; 16]);
             let nonce = barking_proto::pow::solve(

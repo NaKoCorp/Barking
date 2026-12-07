@@ -150,6 +150,38 @@ impl Default for SlotLimits {
     }
 }
 
+/// Limits on the attachment chunks a node holds and serves (protocol 7).
+/// Chunks have their own quota, apart from `storage_max_bytes` and the
+/// slots, and their own per-group budget, apart from the message bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkLimits {
+    /// Most bytes of chunks held (`attachments_max_bytes`); 0 disables
+    /// attachments.
+    pub max_bytes: u64,
+    /// Chunk bytes an address group (IPv4 /32, IPv6 /64) may deposit per
+    /// day (`attachments_bytes_per_ip_per_day`).
+    pub bytes_per_ip_per_day: u64,
+    /// Chunk streams open at once, all peers combined.
+    pub streams: usize,
+    /// Chunk streams open at once per address group.
+    pub streams_per_group: u32,
+    /// Chunk bytes per second per address group, both directions, in a
+    /// bucket of its own.
+    pub bytes_per_sec_per_group: u64,
+}
+
+impl Default for ChunkLimits {
+    fn default() -> Self {
+        ChunkLimits {
+            max_bytes: 20 << 30,
+            bytes_per_ip_per_day: 2 << 30,
+            streams: 64,
+            streams_per_group: 4,
+            bytes_per_sec_per_group: 8 << 20,
+        }
+    }
+}
+
 /// Tracked groups beyond which the full creation buckets are forgotten.
 const CREATIONS_SWEEP_AT: usize = 1024;
 
