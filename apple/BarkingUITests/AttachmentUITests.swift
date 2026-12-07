@@ -107,7 +107,10 @@ final class AttachmentUITests: XCTestCase {
         page.swipeLeft()
         XCTAssertTrue(app.descendants(matching: .any)["viewer.title"].waitUntil({ $0.label == "2 of 5" }),
                       "the page did not turn: \(title(app))")
-        app.descendants(matching: .any)["viewer.page.1"].swipeDown(velocity: .fast)
+        // Once the page has settled: a drag while the pager still moves is the pager's.
+        let second = app.descendants(matching: .any)["viewer.page.1"]
+        XCTAssertTrue(second.waitUntilStill(), "the second page did not settle")
+        second.swipeDown(velocity: .fast)
         XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 5), "a swipe down did not close")
         XCTAssertTrue(album(app, "ready").exists)
     }
@@ -128,6 +131,8 @@ final class AttachmentUITests: XCTestCase {
                 if let prompt = prompts.first(where: \.exists) {
                     asked += 1
                     prompt.tap()
+                    // Counted once: gone before the next poll looks again.
+                    _ = prompt.waitForNonExistence(timeout: 5)
                 }
                 return note.exists
             }), "save \(attempt) did not say saved")
