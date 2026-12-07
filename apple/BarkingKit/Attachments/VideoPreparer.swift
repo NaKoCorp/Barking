@@ -275,10 +275,11 @@ extension VideoPreparer {
     /// first, no metadata. Refuses a video over 200 MiB by `probe` before
     /// anything is read, and one without the room to write it (`freeBytes`
     /// nil means unknown: it goes ahead). `progress` comes from the writer's
-    /// queue, at most every 250 ms, then once with 1.0. A writer or reader
-    /// failure while `isActive()` is false is `.interrupted`, never a
-    /// failure. Task cancellation stops both at once. Nothing is left in
-    /// `dir` on any throw.
+    /// queue, at most every 250 ms, then once with 1.0. The disk filling up
+    /// while writing is `.noSpace`; any other writer or reader failure
+    /// while `isActive()` is false is `.interrupted`, never a failure. Task
+    /// cancellation stops both at once. Nothing is left in `dir` on any
+    /// throw.
     public static func prepare(_ source: URL, probe: VideoProbe, into dir: URL,
                                freeBytes: (URL) -> UInt64? = VideoPreparer.freeBytes,
                                isActive: @Sendable () -> Bool = { true },
@@ -297,6 +298,34 @@ extension VideoPreparer {
         case writerFailsUnseen(afterFrames: Int)
         /// The task cancelled once the writer is finishing the file.
         case cancelledWhileFinishing
+    }
+
+    /// What stopped a reader or a writer.
+    enum FailureKind: Equatable {
+        /// The system took the encoder back (`AVError.operationInterrupted`).
+        case interrupted
+        /// The disk is full: AVFoundation's, Cocoa's or POSIX's word for it,
+        /// on the error or one it wraps.
+        case noSpace
+        case other
+    }
+
+    static func failureKind(_ error: Error?) -> FailureKind {
+        var next = error.map { $0 as NSError }
+        for _ in 0..<4 {
+            guard let current = next else { break }
+            switch (current.domain, current.code) {
+            case (AVFoundationErrorDomain, AVError.Code.diskFull.rawValue),
+                 (NSCocoaErrorDomain, NSFileWriteOutOfSpaceError),
+                 (NSPOSIXErrorDomain, Int(ENOSPC)):
+                return .noSpace
+            case (AVFoundationErrorDomain, AVError.Code.operationInterrupted.rawValue):
+                return .interrupted
+            default:
+                next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+        }
+        return .other
     }
 
     /// `prepare`, with a writer failure injected (tests only, F34).
@@ -337,8 +366,10 @@ extension VideoPreparer {
         switch outcome {
         case .cancelled:
             throw CancellationError()
-        case .failed(let interrupted):
-            throw interrupted || !isActive() ? VideoPreparationError.interrupted : .unreadable
+        case .failed(.noSpace):
+            throw VideoPreparationError.noSpace
+        case .failed(let kind):
+            throw kind == .interrupted || !isActive() ? VideoPreparationError.interrupted : .unreadable
         case .completed:
             break
         }
@@ -443,9 +474,7 @@ private final class Compression: @unchecked Sendable {
     enum Outcome {
         case completed
         case cancelled
-        /// `interrupted`: the system stopped the reader or the writer
-        /// (`AVError.operationInterrupted`).
-        case failed(interrupted: Bool)
+        case failed(VideoPreparer.FailureKind)
     }
 
     private struct Pump {
@@ -599,7 +628,7 @@ private final class Compression: @unchecked Sendable {
                 frames += 1
                 switch fault {
                 case .writerFails(let afterFrames) where frames > afterFrames:
-                    return stop(.failed(interrupted: false))
+                    return stop(.failed(.other))
                 case .writerFailsUnseen(let afterFrames) where frames > afterFrames:
                     faulted = true
                     return
@@ -648,7 +677,7 @@ private final class Compression: @unchecked Sendable {
     }
 
     private func failure(_ error: Error?) -> Outcome {
-        .failed(interrupted: (error as? AVError)?.code == .operationInterrupted)
+        .failed(VideoPreparer.failureKind(error))
     }
 
     private func stop(_ result: Outcome) {

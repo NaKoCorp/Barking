@@ -382,6 +382,22 @@ final class VideoPreparerTests: XCTestCase {
         XCTAssertEqual(try outputs(), [])
     }
 
+    /// What a reader or writer error means (review M3): the disk full is
+    /// "no space", the system stopping it is an interruption.
+    func testFailureKinds() {
+        XCTAssertEqual(VideoPreparer.failureKind(AVError(.diskFull)), .noSpace)
+        XCTAssertEqual(VideoPreparer.failureKind(NSError(domain: NSCocoaErrorDomain,
+                                                         code: NSFileWriteOutOfSpaceError)), .noSpace)
+        let underlying = NSError(domain: AVFoundationErrorDomain, code: AVError.Code.diskFull.rawValue,
+                                 userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain,
+                                                                          code: Int(ENOSPC))])
+        XCTAssertEqual(VideoPreparer.failureKind(underlying), .noSpace)
+        XCTAssertEqual(VideoPreparer.failureKind(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))), .noSpace)
+        XCTAssertEqual(VideoPreparer.failureKind(AVError(.operationInterrupted)), .interrupted)
+        XCTAssertEqual(VideoPreparer.failureKind(AVError(.unknown)), .other)
+        XCTAssertEqual(VideoPreparer.failureKind(nil), .other)
+    }
+
     func testRefusals() async throws {
         let source = try await VideoFixture.write(.init(), to: dir)
         let probe = try await VideoPreparer.probe(source)
