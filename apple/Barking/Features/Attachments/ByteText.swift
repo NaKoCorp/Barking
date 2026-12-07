@@ -2,9 +2,9 @@ import Foundation
 
 /// Sizes as the attachment bubbles say them (plan, Decisions "units"):
 /// binary, `KB`/`MB` in English and `Ko`/`Mo` in French, the locale's
-/// decimal separator. Under 1 MiB whole KiB rounded up (at least 1; the
-/// done side of a progress rounded down, from 0); under 10 MiB one
-/// decimal; above, whole.
+/// decimal separator. Under 1 MiB whole KiB rounded up (at least 1);
+/// under 10 MiB one decimal; above, whole. The done side of a progress is
+/// rounded down, from 0, and reads the total only once all is done.
 enum ByteText {
     private static let kib: UInt64 = 1 << 10
     private static let mib: UInt64 = 1 << 20
@@ -36,7 +36,7 @@ enum ByteText {
             let (d, t) = (Int64(doneKilobytes(done, total)), Int64(kilobytes(total)))
             return String(localized: "\(d) / \(t) KB", bundle: bundle, locale: locale)
         case .mega(let decimals):
-            let (d, t) = (megabytes(min(done, total), decimals, locale), megabytes(total, decimals, locale))
+            let (d, t) = (doneMegabytes(done, total, decimals, locale), megabytes(total, decimals, locale))
             return String(localized: "\(d) / \(t) MB", bundle: bundle, locale: locale)
         }
     }
@@ -48,7 +48,7 @@ enum ByteText {
             let (d, t) = (Int64(doneKilobytes(done, total)), Int64(kilobytes(total)))
             return String(localized: "\(d) of \(t) KB", bundle: bundle, locale: locale)
         case .mega(let decimals):
-            let (d, t) = (megabytes(min(done, total), decimals, locale), megabytes(total, decimals, locale))
+            let (d, t) = (doneMegabytes(done, total, decimals, locale), megabytes(total, decimals, locale))
             return String(localized: "\(d) of \(t) MB", bundle: bundle, locale: locale)
         }
     }
@@ -69,6 +69,19 @@ enum ByteText {
     /// the total once all of it is.
     private static func doneKilobytes(_ done: UInt64, _ total: UInt64) -> UInt64 {
         done >= total ? kilobytes(total) : done / kib
+    }
+
+    /// The done side in MiB, in the total's precision: rounded down, and
+    /// a step under the total as shown until all of it is done (a total
+    /// of 48.4 MiB reads "48", so 48.3 done reads "47"), the total once
+    /// all of it is.
+    private static func doneMegabytes(_ done: UInt64, _ total: UInt64, _ decimals: Int, _ locale: Locale) -> String {
+        guard done < total else { return megabytes(total, decimals, locale) }
+        let step = pow(10, Double(decimals))
+        // The formatter rounds the total half to even.
+        let shownTotal = (Double(total) / Double(mib) * step).rounded(.toNearestOrEven)
+        let units = min((Double(done) / Double(mib) * step).rounded(.down), max(shownTotal - 1, 0))
+        return (units / step).formatted(.number.precision(.fractionLength(decimals)).locale(locale))
     }
 
     private static func megabytes(_ bytes: UInt64, _ decimals: Int, _ locale: Locale) -> String {

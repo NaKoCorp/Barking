@@ -38,7 +38,7 @@ final class ByteTextTests: XCTestCase {
 
     func testProgressUsesTheTotalsUnit() throws {
         XCTAssertEqual(try progress(12 << 20, 48 << 20, "fr"), "12 / 48 Mo")
-        XCTAssertEqual(try progress(400 << 10, 2_411_725, "fr"), "0,4 / 2,3 Mo")
+        XCTAssertEqual(try progress(400 << 10, 2_411_725, "fr"), "0,3 / 2,3 Mo", "0.39 MiB done, rounded down")
         XCTAssertEqual(try progress(100 << 10, 300 << 10, "en"), "100 / 300 KB")
     }
 
@@ -51,6 +51,24 @@ final class ByteTextTests: XCTestCase {
         XCTAssertEqual(try progress(0, 48 << 20, "fr"), "0 / 48 Mo")
         XCTAssertEqual(ByteText.spokenProgress(done: 0, total: 33 << 10, bundle: try bundle("en"),
                                                locale: Locale(identifier: "en")), "0 of 33 KB")
+    }
+
+    /// The MiB side counts what is done, rounded down: it reads the total
+    /// only once all of it is, even when the total itself rounds down.
+    func testProgressInMegabytesReadsTheTotalOnlyWhenDone() throws {
+        let total: UInt64 = 50_331_648 // 48.0 MiB
+        XCTAssertEqual(try progress(total - 1, total, "en"), "47 / 48 MB")
+        XCTAssertEqual(try progress(total - (total / 100), total, "en"), "47 / 48 MB", "47.5 MiB is not 48 yet")
+        XCTAssertEqual(try progress(total, total, "en"), "48 / 48 MB")
+        let odd: UInt64 = 50_750_000 // 48.4 MiB reads 48
+        XCTAssertEqual(try progress(odd - 100_000, odd, "en"), "47 / 48 MB", "48.3 MiB done is not 48 of 48")
+        XCTAssertEqual(try progress(odd, odd, "en"), "48 / 48 MB")
+        let small: UInt64 = 2_411_725 // 2.3 MiB
+        XCTAssertEqual(try progress(2_400_000, small, "en"), "2.2 / 2.3 MB", "2.29 MiB is not 2.3")
+        XCTAssertEqual(try progress(1_350_000, small, "en"), "1.2 / 2.3 MB", "1.29 MiB rounded down, not up")
+        XCTAssertEqual(try progress(small, small, "en"), "2.3 / 2.3 MB")
+        XCTAssertEqual(ByteText.spokenProgress(done: total - 1, total: total, bundle: try bundle("en"),
+                                               locale: Locale(identifier: "en")), "47 of 48 MB")
     }
 
     func testSpokenProgress() throws {
