@@ -93,6 +93,24 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(AttachMenu.delayValue(nil), "")
     }
 
+    /// The full screen viewer (spec partie H "Plein écran").
+    func testPhotoViewerStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "%lld of %lld": "%1$lld sur %2$lld",
+            "Next photo": "Photo suivante",
+            "Previous photo": "Photo précédente",
+            "Share": "Partager",
+            "Save to Photos": "Enregistrer dans Photos",
+            "Details": "Détails",
+            "Reply": "Répondre",
+            "You": "Toi",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+    }
+
     /// The camera takes photos and scans codes; the library is only
     /// written to (add-only), in both languages (plan Decisions).
     func testInfoPlistStrings() throws {

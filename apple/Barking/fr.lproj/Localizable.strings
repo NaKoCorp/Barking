@@ -1015,3 +1015,10 @@
 "Photo, selected" = "Photo sélectionnée";
 "Disappearing messages, %@" = "Messages éphémères, %@";
 "Remove photo %lld" = "Retirer la photo %lld";
+
+/* The full screen viewer (partie C). */
+"%lld of %lld" = "%1$lld sur %2$lld";
+"Next photo" = "Photo suivante";
+"Previous photo" = "Photo précédente";
+"Share" = "Partager";
+"Save to Photos" = "Enregistrer dans Photos";

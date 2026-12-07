@@ -67,6 +67,8 @@ struct ConversationView: View {
     @State private var sender: AttachmentSender
     /// The preview sheet open, with its photos.
     @State private var preview: SendPreviewModel?
+    /// The album open full screen, at the photo tapped.
+    @State private var viewing: PhotoViewerModel?
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: MediaSettingsModel
@@ -301,6 +303,11 @@ struct ConversationView: View {
                     }
                 }
             }
+            .fullScreenCover(item: $viewing) { viewer in
+                PhotoViewer(model: viewer, fades: reduceMotion, onClose: closeViewer) {
+                    viewerDetails(viewer)
+                }
+            }
             .onChange(of: pickedPhotos) { _, items in
                 guard !items.isEmpty else { return }
                 pickedPhotos = []
@@ -342,6 +349,8 @@ struct ConversationView: View {
             // The message went meanwhile (deleted elsewhere): nothing to confirm (§9).
             .onChange(of: model.items.map(\.id)) { _, ids in
                 if let c = confirming, !ids.contains(c.id) { confirming = nil }
+                // Deleted or erased (an ephemeral) while open: nothing left to show.
+                if let shown = viewing?.messageId, !ids.contains(shown) { closeViewer(animated: false) }
             }
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -878,11 +887,32 @@ struct ConversationView: View {
         }
     }
 
-    /// A photo of the album, tapped. Until the full screen viewer, its
-    /// message's details.
+    /// A photo of the album, tapped: the album full screen at that photo
+    /// (spec partie H "Plein écran"). Under Reduce Motion the cover does
+    /// not slide: the viewer fades in.
     private func openPhoto(_ item: ConversationModel.Item, _ index: Int) {
         guard !item.local else { return }
-        sheetOf = SheetTarget(id: item.id)
+        let strings = Bundle.strings(for: locale)
+        let sender = item.outgoing ? String(localized: "You", bundle: strings, locale: locale) : model.name
+        let viewer = PhotoViewerModel(item: item, start: index, senderName: sender)
+        guard !viewer.pages.isEmpty else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = reduceMotion || UITestFlags.noAnimations
+        withTransaction(transaction) { viewing = viewer }
+    }
+
+    /// The viewer goes: sliding down, or at once once it has faded out.
+    private func closeViewer(animated: Bool) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = !animated
+        withTransaction(transaction) { viewing = nil }
+    }
+
+    /// The viewer's "Details": the message sheet, over it.
+    private func viewerDetails(_ viewer: PhotoViewerModel) -> some View {
+        MessageSheet(core: core, messageId: viewer.messageId, contact: model.contact, contactName: model.name) {
+            model.showDeleted($0)
+        }
     }
 
     /// The row above the menu: the six frequent emoji and "+" (§5.6). One of
