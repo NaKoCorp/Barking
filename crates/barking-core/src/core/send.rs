@@ -72,7 +72,7 @@ impl SealTime {
     }
 }
 
-fn new_message_id(rng: &mut impl CryptoRng) -> MessageId {
+pub(super) fn new_message_id(rng: &mut impl CryptoRng) -> MessageId {
     let mut id = [0u8; 16];
     rng.fill_bytes(&mut id);
     MessageId(id)
@@ -788,6 +788,33 @@ fn bodies_media(
     )
 }
 
+/// The contact's body and my devices' copy for the attachments `items`
+/// with `caption`: `Attachments` and `SyncAttachments`, with or without a
+/// quote or a delay.
+fn bodies_attachments(
+    to: Fingerprint,
+    items: Vec<MediaRef>,
+    caption: &str,
+    reply_to: Option<MessageRef>,
+    ttl_secs: Option<u32>,
+) -> (Body, Body) {
+    ext_bodies(
+        ExtContent::Attachments {
+            items: items.clone(),
+            caption: caption.to_owned(),
+            reply_to,
+            ttl_secs,
+        },
+        ExtContent::SyncAttachments {
+            to,
+            items,
+            caption: caption.to_owned(),
+            reply_to,
+            ttl_secs,
+        },
+    )
+}
+
 /// The `Body::Ext` of `ext` and of `copy`, their texts wiped: the
 /// encoded bodies are the only copies left.
 fn ext_bodies(mut ext: ExtContent, mut copy: ExtContent) -> (Body, Body) {
@@ -796,7 +823,9 @@ fn ext_bodies(mut ext: ExtContent, mut copy: ExtContent) -> (Body, Body) {
         if let ExtContent::Reply { text, .. }
         | ExtContent::SyncReply { text, .. }
         | ExtContent::Message { text, .. }
-        | ExtContent::SyncMessage { text, .. } = c
+        | ExtContent::SyncMessage { text, .. }
+        | ExtContent::Attachments { caption: text, .. }
+        | ExtContent::SyncAttachments { caption: text, .. } = c
         {
             text.zeroize();
         }
@@ -814,7 +843,7 @@ fn wipe_body(body: &mut Body) {
 }
 
 /// A body built from stored plaintext, wiped when dropped (`reseal`).
-struct Plain(Body);
+pub(super) struct Plain(pub(super) Body);
 
 impl Drop for Plain {
     fn drop(&mut self) {
@@ -925,17 +954,29 @@ impl Core {
 
 /// The contact's body and my devices' copy of my sent message `row`, built
 /// again from what is stored: a reply keeps its reference (the original may
-/// be deleted since), an ephemeral its delay, a media its reference. The
+/// be deleted since), an ephemeral its delay, a media its reference, a
+/// message with attachments (`message_attachments`) their current
+/// references (`Attachments`, `SyncAttachments`, the text as caption). The
 /// stored text is wiped from `row` and ends up in the two bodies only, both
 /// wiped when dropped.
-fn stored_bodies(row: &mut MessageRow) -> (Plain, Plain) {
+pub(super) fn stored_bodies(q: &impl Queries, row: &mut MessageRow) -> Result<(Plain, Plain)> {
     let contact = row.contact_fp;
+    let items = match super::attachments::linked_refs(q, row.id) {
+        Ok(items) => items,
+        Err(e) => {
+            row.body.zeroize();
+            return Err(e);
+        }
+    };
     let (body, copy) = match &row.media {
+        _ if !items.is_empty() => {
+            bodies_attachments(contact, items, &row.body, row.reply_ref, row.ttl_secs)
+        }
         Some(media) => bodies_media(contact, media, row.reply_ref, row.ttl_secs),
         None => bodies(contact, &row.body, row.reply_ref, row.ttl_secs),
     };
     row.body.zeroize();
-    (Plain(body), Plain(copy))
+    Ok((Plain(body), Plain(copy)))
 }
 
 /// Most messages `resend_unreceived` sends again in one go, and most
@@ -1057,7 +1098,7 @@ pub(super) fn resend_unreceived(
             continue;
         };
         let message_id = row.message_id;
-        let (body, _copy) = stored_bodies(&mut row);
+        let (body, _copy) = stored_bodies(q, &mut row)?;
         let sealed = seal_for(
             q,
             device,
@@ -1184,7 +1225,7 @@ pub(super) fn reseal_failed(
     }
     let contact = row.contact_fp;
     let message_id = row.message_id;
-    let (body, copy) = stored_bodies(&mut row);
+    let (body, copy) = stored_bodies(q, &mut row)?;
     let (body, copy) = (&body.0, &copy.0);
     // Failed (and, if asked, lost) contact deliveries, as (packet, device).
     let failed: Vec<(PacketId, DeviceId)> = {

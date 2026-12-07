@@ -12,9 +12,11 @@
 //! `history.rs` (history archive transferred at link time), `requests.rs`
 //! (storage of contact requests), `sync.rs`
 //! (synchronization between my devices), `backup.rs` (contacts backup on
-//! the nodes, and its restore).
+//! the nodes, and its restore), `attachments.rs` (sending attachments,
+//! sealed once uploaded).
 
 mod admin;
+mod attachments;
 mod auto_resend;
 mod backup;
 mod contacts;
@@ -65,6 +67,7 @@ use crate::{CoreError, Result};
 
 pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_LEN};
 pub use crate::transparency::{AutoResendStop, RequestResolution, SyncKind};
+pub use attachments::AttachmentInput;
 pub use auto_resend::AutoResendReport;
 pub use backup::{
     BACKUP_BUCKETS, BACKUP_MIN_INTERVAL_SECS, BACKUP_NODES, BACKUP_REFRESH_SECS, BackedContact,

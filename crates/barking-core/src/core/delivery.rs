@@ -41,7 +41,9 @@ use crate::transparency::{SyncKind, TransparencyEvent};
 /// too). Copies for my own devices never count. A message without any
 /// delivery to the contact (sent from another of my devices, imported
 /// history) and a received message are left as they are, as is an unknown
-/// identifier (a messageless delivery).
+/// identifier (a messageless delivery) and a message whose attachments are
+/// still uploading (`Uploading`: nothing sealed yet, its sealing sets it
+/// `Pending` first, `attachments::seal_ready`).
 pub(crate) fn recompute_message_status(q: &impl Queries, message_id: MessageId) -> Result<()> {
     q.conn()
         .execute(
@@ -56,7 +58,7 @@ pub(crate) fn recompute_message_status(q: &impl Queries, message_id: MessageId) 
                     ELSE (SELECT {SEND_STATE_SQL}
                           FROM deliveries d WHERE d.message_id = messages.message_id AND d.own = 0)
                     END
-                WHERE message_id = ?1 AND direction = 0
+                WHERE message_id = ?1 AND direction = 0 AND status <> ?6
                   AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = ?1 AND d.own = 0)",
                 RESCUE_HAS = rescue_exists_sql("?2"),
                 RESCUE_LIVE = rescue_exists_sql("?4, ?5"),
@@ -67,6 +69,7 @@ pub(crate) fn recompute_message_status(q: &impl Queries, message_id: MessageId) 
                 MessageStatus::Rescued as i64,
                 MessageStatus::Pending as i64,
                 MessageStatus::OnNetwork as i64,
+                MessageStatus::Uploading as i64,
             ],
         )
         .map_err(map_err)?;

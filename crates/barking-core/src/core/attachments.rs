@@ -1,0 +1,812 @@
+//! Sending attachments (spec partie B, "Envoi"): the prepared files are
+//! moved into the attachment directory under a fresh key each, the message
+//! rows wait (`MessageStatus::Uploading`) while the chunks go to the
+//! nodes, and a message is sealed once every chunk of each of its
+//! attachments sits on `MIN_HOLDERS` nodes (`seal_ready_attachments`).
+//!
+//! One upload is shared by every recipient of a send (plan, "shared
+//! upload"): one attachment row per file, one message row per recipient,
+//! each linked to the attachments (`message_attachments`).
+
+use core::fmt;
+use std::path::PathBuf;
+
+use rand_core::CryptoRng;
+use rusqlite::{OptionalExtension, params};
+use zeroize::Zeroize;
+
+use super::log_limit::log_per_contact;
+use super::send::{SealTime, Target, new_message_id, quote_ref, seal_for, stored_bodies};
+use super::{Core, delivery, ephemeral, route, sync};
+use crate::attachment::crypto::{DeleteKey, FileKey, chunk_count, padded_size, wire_id};
+use crate::attachment::files::{AttachmentFiles, LocalId};
+use crate::attachment::{
+    HOLDERS, LIFETIME_SECS, MAX_ALBUM, MAX_ATTACHMENT_BYTES, MAX_RECIPIENTS, MIN_HOLDERS,
+};
+use crate::content::{self, SeenEntry};
+use crate::envelope::MAX_TEXT_LEN;
+use crate::identity::Fingerprint;
+use crate::media::{AttachmentRef, HolderNode, MediaKind, MediaRef, MediaSource};
+use crate::store::{
+    AttachmentState, Direction, MessageInsert, MessageStatus, Queries, map_err, to_i64, to_u64,
+};
+use crate::transparency::{SyncKind, TransparencyEvent};
+use crate::{CoreError, Result};
+
+/// A prepared file to send (the app compressed it and removed its
+/// metadata): moved into the attachment directory by `send_attachments`.
+pub struct AttachmentInput {
+    /// The prepared file; moved away when the send is accepted.
+    pub path: PathBuf,
+    /// An attachment kind (`MediaKind::is_attachment`).
+    pub kind: MediaKind,
+    pub mime: String,
+    pub width: u16,
+    pub height: u16,
+    pub duration_ms: Option<u32>,
+    pub waveform: Option<[u8; 32]>,
+    /// Name of a file (`MediaKind::File` only).
+    pub file_name: Option<String>,
+    pub blurhash: Option<String>,
+    /// Size before compression, for the log.
+    pub original_bytes: u64,
+    /// Metadata removed (`attachment::STRIPPED_*` bits), for the log.
+    pub stripped: u8,
+}
+
+impl fmt::Debug for AttachmentInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // No path, no file name.
+        f.debug_struct("AttachmentInput")
+            .field("kind", &self.kind)
+            .field("mime", &self.mime)
+            .field("original_bytes", &self.original_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One item of a send, checked, before its file is imported.
+struct Prepared<'a> {
+    input: &'a AttachmentInput,
+    key: FileKey,
+    delete: DeleteKey,
+    media: MediaRef,
+}
+
+impl Core {
+    /// Sends `items` (1 to `MAX_ALBUM` prepared files) with `caption` to
+    /// each contact of `to` (1 to `MAX_RECIPIENTS`, none blocked, no
+    /// repeat), answering `reply_to` (a row of the conversation, one
+    /// recipient only) or not, ephemeral for `ttl_secs` or not.
+    ///
+    /// Each item gets one attachment row (`Uploading`, a fresh file key and
+    /// deletion key, no holder, `expires_at = now + LIFETIME_SECS`), its
+    /// file moved into the attachment directory and hashed
+    /// (`attachments.plain_hash`); each recipient one message row
+    /// (`Uploading`, body = caption) linked to every attachment, in order.
+    /// Nothing is sealed: `seal_ready_attachments` does it once uploaded.
+    /// Returns the message rows, in the order of `to`.
+    ///
+    /// Refused, writing nothing and leaving the files where they are:
+    /// `Malformed` (recipients, items, a reply to several, a reference
+    /// Task 5 refuses), `TooLarge` (a file over `MAX_ATTACHMENT_BYTES`, a
+    /// caption over `MAX_TEXT_LEN`), `InvalidTtl`, `UnknownContact`,
+    /// `ContactBlocked`, `MessageNotFound` (`reply_to`), `File` (a source
+    /// that is no file, no attachment directory). A failure once a file
+    /// was moved in removes every file moved in.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_attachments(
+        &mut self,
+        to: &[Fingerprint],
+        items: Vec<AttachmentInput>,
+        caption: &str,
+        reply_to: Option<i64>,
+        ttl_secs: Option<u32>,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Vec<i64>> {
+        self.ensure_active()?;
+        if !(1..=MAX_RECIPIENTS).contains(&to.len()) {
+            return Err(CoreError::Malformed("number of recipients"));
+        }
+        if to.iter().enumerate().any(|(i, fp)| to[..i].contains(fp)) {
+            return Err(CoreError::Malformed("repeated recipient"));
+        }
+        if !(1..=MAX_ALBUM).contains(&items.len()) {
+            return Err(CoreError::Malformed("number of attachments"));
+        }
+        if reply_to.is_some() && to.len() != 1 {
+            return Err(CoreError::Malformed("reply to several recipients"));
+        }
+        if caption.len() > MAX_TEXT_LEN {
+            return Err(CoreError::TooLarge);
+        }
+        if !content::ttl_in_bounds(ttl_secs) {
+            return Err(CoreError::InvalidTtl);
+        }
+        for fp in to {
+            self.store
+                .get_contact(*fp)?
+                .ok_or(CoreError::UnknownContact)?;
+            if self.store.block_state(*fp)?.blocked {
+                return Err(CoreError::ContactBlocked);
+            }
+        }
+        let reference = reply_to
+            .map(|id| quote_ref(&self.store, &to[0], id, now))
+            .transpose()?;
+        let files = self
+            .attachment_files
+            .clone()
+            .ok_or(CoreError::File("no attachment directory"))?;
+        let prepared = items
+            .iter()
+            .map(|input| prepare(input, now, rng))
+            .collect::<Result<Vec<_>>>()?;
+        let mut imported = Vec::with_capacity(prepared.len());
+        let result = import_all(&files, &prepared, &mut imported).and_then(|paths| {
+            self.store.transaction(|tx| {
+                let ids = prepared
+                    .iter()
+                    .zip(&paths)
+                    .map(|(p, (path, hash))| insert_attachment(tx, p, path, hash, now))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut rows = Vec::with_capacity(to.len());
+                for fp in to {
+                    let message_id = new_message_id(rng);
+                    let inserted = tx.insert_message_row(&MessageInsert {
+                        contact_fp: *fp,
+                        direction: Direction::Out,
+                        body: caption.to_owned(),
+                        status: MessageStatus::Uploading,
+                        at: now,
+                        message_id,
+                        wire_id: None,
+                        reply_to: reference.map(|r| r.resolve(true, fp)),
+                        reply_ref: reference,
+                        placeholder: false,
+                        ttl_secs,
+                        // Seen, hence counting down, once sealed.
+                        seen_at: None,
+                        expire_at: None,
+                        media: None,
+                    })?;
+                    // Identifier drawn on 128 bits: a collision is a local failure.
+                    if !inserted {
+                        return Err(CoreError::Store("duplicate message identifier".into()));
+                    }
+                    let row: i64 = tx
+                        .conn()
+                        .query_row(
+                            "SELECT id FROM messages WHERE message_id = ?1",
+                            params![message_id.0.as_slice()],
+                            |r| r.get(0),
+                        )
+                        .map_err(map_err)?;
+                    for (idx, attachment) in ids.iter().enumerate() {
+                        tx.conn()
+                            .execute(
+                                "INSERT INTO message_attachments(message_row, idx, attachment) \
+                                 VALUES (?1, ?2, ?3)",
+                                params![row, i64::try_from(idx).unwrap_or(i64::MAX), attachment],
+                            )
+                            .map_err(map_err)?;
+                    }
+                    rows.push(row);
+                }
+                Ok(rows)
+            })
+        });
+        match result {
+            Ok(rows) => {
+                self.note_changes(to.iter().copied().zip(rows.iter().copied()));
+                Ok(rows)
+            }
+            Err(e) => {
+                for id in &imported {
+                    let _ = files.remove(id);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Records that the node `node` accepted chunk `index` of my
+    /// attachment `attachment` and keeps it until `expires_at`: its holder
+    /// row is added if new (a fourth holder is `Malformed`), the chunk
+    /// marked, the holder's expiry lowered to `expires_at`, `progress_at`
+    /// set to `now`. An `Uploading` or `Reuploading` attachment becomes
+    /// `Uploaded` once every chunk has `MIN_HOLDERS` holders. `Malformed`
+    /// for an attachment that is not one I send, or a chunk past its last.
+    pub fn record_chunk_stored(
+        &mut self,
+        attachment: i64,
+        node: HolderNode,
+        index: u16,
+        expires_at: u64,
+        now: u64,
+    ) -> Result<()> {
+        self.store
+            .transaction(|tx| record_chunk(tx, attachment, &node, index, expires_at, now))
+    }
+
+    /// Seals each of my `Uploading` messages whose attachments are all
+    /// `Uploaded`, oldest first: each reference names every holder row,
+    /// complete or not, with the smallest expiry
+    /// (`attachments.ref` rewritten), the message goes as `Attachments` to
+    /// its contact's devices and as `SyncAttachments` to my other devices,
+    /// its state follows from its deliveries, and an ephemeral one is seen
+    /// from then on (`SyncSeen` to my other devices). The devices sealed
+    /// for (the contact's and mine) are recorded as expected to confirm
+    /// each attachment, and `AttachmentStored` is logged once per message.
+    /// A message whose contact is gone or blocked, or for whom no device
+    /// could be sealed, waits. One transaction; the packets wait in the
+    /// send queue. Returns the messages sealed.
+    pub fn seal_ready_attachments(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<u32> {
+        self.ensure_active()?;
+        let me = self.fingerprint();
+        let Core { store, device, .. } = self;
+        let changes = store.transaction(|tx| {
+            let mut changes = Vec::new();
+            for row in ready_messages(tx)? {
+                if let Some(change) = seal_ready(tx, device, me, row, now, rng)? {
+                    changes.push(change);
+                }
+            }
+            Ok(changes)
+        })?;
+        let sealed = u32::try_from(changes.len()).unwrap_or(u32::MAX);
+        self.note_changes(changes);
+        Ok(sealed)
+    }
+}
+
+/// Checks `input` and draws its keys: a regular file of at most
+/// `MAX_ATTACHMENT_BYTES` (`TooLarge`), its reference valid
+/// (`content::check_attachment`).
+fn prepare<'a>(
+    input: &'a AttachmentInput,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Prepared<'a>> {
+    let meta = std::fs::metadata(&input.path).map_err(|_| CoreError::File("missing file"))?;
+    if !meta.is_file() {
+        return Err(CoreError::File("not a file"));
+    }
+    let size = meta.len();
+    if size > MAX_ATTACHMENT_BYTES {
+        return Err(CoreError::TooLarge);
+    }
+    let key = FileKey::generate(rng);
+    let padded = padded_size(size);
+    let media = MediaRef {
+        kind: input.kind.as_u8(),
+        source: MediaSource::Attachment(Box::new(AttachmentRef {
+            key: key.0,
+            chunks: chunk_count(padded),
+            padded_size: padded,
+            size,
+            mime: input.mime.clone(),
+            duration_ms: input.duration_ms,
+            waveform: input.waveform,
+            file_name: input.file_name.clone(),
+            blurhash: input.blurhash.clone(),
+            holders: Vec::new(),
+            expires_at: now.saturating_add(LIFETIME_SECS),
+        })),
+        width: input.width,
+        height: input.height,
+    };
+    content::check_attachment(&media)?;
+    Ok(Prepared {
+        input,
+        key,
+        delete: DeleteKey::generate(rng),
+        media,
+    })
+}
+
+/// Moves each prepared file in (`AttachmentFiles::import`) and hashes it;
+/// the local id of each file moved in is pushed to `imported`, for the
+/// caller to remove on a later failure.
+fn import_all(
+    files: &AttachmentFiles,
+    prepared: &[Prepared<'_>],
+    imported: &mut Vec<LocalId>,
+) -> Result<Vec<(String, [u8; 32])>> {
+    let mut out = Vec::with_capacity(prepared.len());
+    for p in prepared {
+        let id = LocalId::of(Direction::Out, None, &wire_id(&p.key));
+        let path = files.import(&id, &p.input.path)?;
+        imported.push(id);
+        let hash = AttachmentFiles::plain_hash(&path)?;
+        let path = path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| CoreError::File("path"))?;
+        out.push((path, hash));
+    }
+    Ok(out)
+}
+
+/// Inserts the attachment row of `p` (`Uploading`), its file at `path`;
+/// returns its id.
+fn insert_attachment(
+    q: &impl Queries,
+    p: &Prepared<'_>,
+    path: &str,
+    hash: &[u8; 32],
+    now: u64,
+) -> Result<i64> {
+    let media =
+        postcard::to_allocvec(&p.media).map_err(|_| CoreError::Store("reference".into()))?;
+    let delete_key = p.delete.to_bytes();
+    q.conn()
+        .execute(
+            "INSERT INTO attachments(wire_id, direction, sender_fp, ref, delete_key, state, \
+             file, plain_hash, original_bytes, stripped, created_at) \
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                wire_id(&p.key).as_slice(),
+                Direction::Out as i64,
+                media,
+                delete_key.as_slice(),
+                AttachmentState::Uploading as i64,
+                path,
+                hash.as_slice(),
+                to_i64(p.input.original_bytes),
+                p.input.stripped,
+                to_i64(now),
+            ],
+        )
+        .map_err(map_err)?;
+    Ok(q.conn().last_insert_rowid())
+}
+
+/// The reference of the attachment row `id`, with its state.
+fn load_ref(q: &impl Queries, id: i64) -> Result<Option<(MediaRef, AttachmentState)>> {
+    let Some((bytes, state)) = q
+        .conn()
+        .query_row(
+            "SELECT ref, state FROM attachments WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(map_err)?
+    else {
+        return Ok(None);
+    };
+    let media = postcard::from_bytes(&bytes).map_err(|_| CoreError::Store("reference".into()))?;
+    Ok(Some((media, AttachmentState::from_i64(state)?)))
+}
+
+/// The attachment part of a stored reference.
+fn attachment_of(media: &mut MediaRef) -> Result<&mut AttachmentRef> {
+    match &mut media.source {
+        MediaSource::Attachment(a) => Ok(a),
+        _ => Err(CoreError::Store("not an attachment".into())),
+    }
+}
+
+fn store_ref(q: &impl Queries, id: i64, media: &MediaRef) -> Result<()> {
+    let bytes = postcard::to_allocvec(media).map_err(|_| CoreError::Store("reference".into()))?;
+    q.conn()
+        .execute(
+            "UPDATE attachments SET ref = ?2 WHERE id = ?1",
+            params![id, bytes],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Bytes of a bitmap of `chunks` chunks.
+fn bitmap_len(chunks: u16) -> usize {
+    usize::from(chunks).div_ceil(8)
+}
+
+fn has_bit(map: &[u8], i: u16) -> bool {
+    map.get(usize::from(i / 8))
+        .is_some_and(|b| b & (1 << (i % 8)) != 0)
+}
+
+/// `Core::record_chunk_stored` inside the caller's transaction.
+fn record_chunk(
+    q: &impl Queries,
+    attachment: i64,
+    node: &HolderNode,
+    index: u16,
+    expires_at: u64,
+    now: u64,
+) -> Result<()> {
+    let mine: Option<i64> = q
+        .conn()
+        .query_row(
+            "SELECT direction FROM attachments WHERE id = ?1",
+            params![attachment],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    if mine != Some(Direction::Out as i64) {
+        return Err(CoreError::Malformed("attachment"));
+    }
+    let (mut media, state) = load_ref(q, attachment)?.ok_or(CoreError::Malformed("attachment"))?;
+    let chunks = attachment_of(&mut media)?.chunks;
+    if index >= chunks {
+        return Err(CoreError::Malformed("chunk index"));
+    }
+    let done: Option<Vec<u8>> = q
+        .conn()
+        .query_row(
+            "SELECT done FROM attachment_holders WHERE attachment = ?1 AND node = ?2",
+            params![attachment, node.id.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    let mut done = match done {
+        Some(done) => done,
+        None => {
+            let holders: i64 = q
+                .conn()
+                .query_row(
+                    "SELECT count(*) FROM attachment_holders WHERE attachment = ?1",
+                    params![attachment],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if usize::try_from(holders).unwrap_or(usize::MAX) >= HOLDERS {
+                return Err(CoreError::Malformed("too many holders"));
+            }
+            let addr = postcard::to_allocvec(&node.addr)
+                .map_err(|_| CoreError::Store("address".into()))?;
+            q.conn()
+                .execute(
+                    "INSERT INTO attachment_holders(attachment, node, addr, done, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, NULL)",
+                    params![
+                        attachment,
+                        node.id.as_slice(),
+                        addr,
+                        vec![0u8; bitmap_len(chunks)]
+                    ],
+                )
+                .map_err(map_err)?;
+            vec![0u8; bitmap_len(chunks)]
+        }
+    };
+    done.resize(bitmap_len(chunks), 0);
+    done[usize::from(index / 8)] |= 1 << (index % 8);
+    q.conn()
+        .execute(
+            "UPDATE attachment_holders SET done = ?3, \
+             expires_at = min(coalesce(expires_at, ?4), ?4) \
+             WHERE attachment = ?1 AND node = ?2",
+            params![attachment, node.id.as_slice(), done, to_i64(expires_at)],
+        )
+        .map_err(map_err)?;
+    q.conn()
+        .execute(
+            "UPDATE attachments SET progress_at = ?2 WHERE id = ?1",
+            params![attachment, to_i64(now)],
+        )
+        .map_err(map_err)?;
+    if matches!(
+        state,
+        AttachmentState::Uploading | AttachmentState::Reuploading
+    ) && every_chunk_held(q, attachment, chunks)?
+    {
+        q.conn()
+            .execute(
+                "UPDATE attachments SET state = ?2 WHERE id = ?1",
+                params![attachment, AttachmentState::Uploaded as i64],
+            )
+            .map_err(map_err)?;
+    }
+    Ok(())
+}
+
+/// Whether each of the `chunks` chunks of `attachment` sits on
+/// `MIN_HOLDERS` holders.
+fn every_chunk_held(q: &impl Queries, attachment: i64, chunks: u16) -> Result<bool> {
+    let maps: Vec<Vec<u8>> = {
+        let mut stmt = q
+            .conn()
+            .prepare("SELECT done FROM attachment_holders WHERE attachment = ?1")
+            .map_err(map_err)?;
+        stmt.query_map(params![attachment], |r| r.get(0))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    Ok((0..chunks).all(|i| maps.iter().filter(|m| has_bit(m, i)).count() >= MIN_HOLDERS))
+}
+
+/// My `Uploading` messages whose attachments are all `Uploaded`, oldest
+/// first.
+fn ready_messages(q: &impl Queries) -> Result<Vec<i64>> {
+    let mut stmt = q
+        .conn()
+        .prepare(
+            "SELECT m.id FROM messages m \
+             WHERE m.direction = ?1 AND m.status = ?2 \
+             AND EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_row = m.id) \
+             AND NOT EXISTS (SELECT 1 FROM message_attachments ma \
+                 JOIN attachments a ON a.id = ma.attachment \
+                 WHERE ma.message_row = m.id AND a.state <> ?3) \
+             ORDER BY m.at, m.id",
+        )
+        .map_err(map_err)?;
+    stmt.query_map(
+        params![
+            Direction::Out as i64,
+            MessageStatus::Uploading as i64,
+            AttachmentState::Uploaded as i64
+        ],
+        |r| r.get(0),
+    )
+    .map_err(map_err)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(map_err)
+}
+
+/// The attachment rows linked to the message row `row`, in album order.
+fn linked(q: &impl Queries, row: i64) -> Result<Vec<i64>> {
+    let mut stmt = q
+        .conn()
+        .prepare("SELECT attachment FROM message_attachments WHERE message_row = ?1 ORDER BY idx")
+        .map_err(map_err)?;
+    stmt.query_map(params![row], |r| r.get(0))
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)
+}
+
+/// The current references of the attachments of the message row `row`,
+/// in album order; empty for a message without attachment.
+pub(super) fn linked_refs(q: &impl Queries, row: i64) -> Result<Vec<MediaRef>> {
+    linked(q, row)?
+        .into_iter()
+        .map(|id| {
+            load_ref(q, id)?
+                .map(|(m, _)| m)
+                .ok_or(CoreError::Store("missing attachment".into()))
+        })
+        .collect()
+}
+
+/// Rewrites the reference of attachment `id` from its holder rows, in the
+/// order they were added, complete or not: they all go in, and its expiry
+/// becomes the smallest of its own and theirs.
+fn rebuild_ref(q: &impl Queries, id: i64) -> Result<()> {
+    let (mut media, _) = load_ref(q, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
+    let rows: Vec<(Vec<u8>, Vec<u8>, Option<i64>)> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT node, addr, expires_at FROM attachment_holders \
+                 WHERE attachment = ?1 ORDER BY rowid",
+            )
+            .map_err(map_err)?;
+        stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    let a = attachment_of(&mut media)?;
+    a.holders.clear();
+    for (node, addr, expires_at) in rows {
+        a.holders.push(HolderNode {
+            id: crate::store::arr(node)?,
+            addr: postcard::from_bytes(&addr).map_err(|_| CoreError::Store("address".into()))?,
+        });
+        if let Some(e) = expires_at {
+            a.expires_at = a.expires_at.min(to_u64(e));
+        }
+    }
+    store_ref(q, id, &media)
+}
+
+/// Seals my `Uploading` message `row_id` (`seal_ready_attachments`), its
+/// attachments all `Uploaded`. Returns its change, `None` if it waits.
+fn seal_ready(
+    q: &impl Queries,
+    device: &crate::identity::DeviceKeys,
+    me: Fingerprint,
+    row_id: i64,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Option<delivery::Change>> {
+    let Some(mut row) = q.message_by_row(row_id)? else {
+        return Ok(None);
+    };
+    let contact = row.contact_fp;
+    if q.get_contact(contact)?.is_none() || q.block_state(contact)?.blocked {
+        row.body.zeroize();
+        return Ok(None);
+    }
+    let links = linked(q, row_id)?;
+    for id in &links {
+        rebuild_ref(q, *id)?;
+    }
+    let message_id = row.message_id;
+    let ttl_secs = row.ttl_secs;
+    let (body, copy) = stored_bodies(q, &mut row)?;
+    let sealed = seal_for(
+        q,
+        device,
+        &Target::Contact(contact),
+        &body.0,
+        message_id,
+        SealTime::at(now),
+        rng,
+    )?;
+    if sealed.is_empty() {
+        return Ok(None);
+    }
+    for (packet, peer) in &sealed {
+        q.add_delivery(
+            message_id,
+            packet.id,
+            *peer,
+            false,
+            now,
+            delivery::packet_size(packet),
+        )?;
+        route::record_sealed(q, packet, now)?;
+    }
+    // Sealed: no longer uploading; seen here as it leaves.
+    q.conn()
+        .execute(
+            "UPDATE messages SET status = ?2, \
+             seen_at = CASE WHEN ttl_secs IS NULL THEN seen_at ELSE ?3 END, \
+             expire_at = CASE WHEN ttl_secs IS NULL THEN expire_at ELSE ?3 + ttl_secs END \
+             WHERE id = ?1",
+            params![row_id, MessageStatus::Pending as i64, to_i64(now)],
+        )
+        .map_err(map_err)?;
+    delivery::recompute_message_status(q, message_id)?;
+    sync::seal_to_own(
+        q,
+        device,
+        &copy.0,
+        SyncKind::Sent,
+        message_id,
+        SealTime::at(now),
+        rng,
+    )?;
+    if ttl_secs.is_some() {
+        let seen = SeenEntry {
+            id: message_id,
+            contact,
+            at: now,
+        };
+        ephemeral::seal_seen(q, device, &[seen], now, rng)?;
+    }
+    record_expected(q, &links, message_id, contact, me)?;
+    log_stored(q, &links, contact, now)?;
+    Ok(Some((contact, row_id)))
+}
+
+/// Records the devices the message `message_id` was sealed for (its
+/// deliveries: the contact's, then my other devices') as expected to
+/// confirm each attachment of `links`.
+fn record_expected(
+    q: &impl Queries,
+    links: &[i64],
+    message_id: crate::store::MessageId,
+    contact: Fingerprint,
+    me: Fingerprint,
+) -> Result<()> {
+    let devices: Vec<(Vec<u8>, bool)> = {
+        let mut stmt = q
+            .conn()
+            .prepare("SELECT device, own FROM deliveries WHERE message_id = ?1")
+            .map_err(map_err)?;
+        stmt.query_map(params![message_id.0.as_slice()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)?
+    };
+    for attachment in links {
+        for (device, own) in &devices {
+            let account = if *own { me } else { contact };
+            q.conn()
+                .execute(
+                    "INSERT OR IGNORE INTO attachment_expected(attachment, account, device) \
+                     VALUES (?1, ?2, ?3)",
+                    params![attachment, account.0.as_slice(), device],
+                )
+                .map_err(map_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Logs `AttachmentStored` (first upload) for a message to `contact`
+/// carrying the attachments `links`: the kind of the first, the fewest
+/// holders and the smallest expiry among them, their sizes before
+/// compression and sent summed, the metadata removed from any.
+fn log_stored(q: &impl Queries, links: &[i64], contact: Fingerprint, now: u64) -> Result<()> {
+    let mut kind = 0;
+    let mut nodes = u8::MAX;
+    let mut expires_at = u64::MAX;
+    let (mut bytes_before, mut bytes_after, mut stripped) = (0u64, 0u64, 0u8);
+    for (i, id) in links.iter().enumerate() {
+        let (mut media, _) =
+            load_ref(q, *id)?.ok_or(CoreError::Store("missing attachment".into()))?;
+        let (original, removed): (Option<i64>, u8) = q
+            .conn()
+            .query_row(
+                "SELECT original_bytes, stripped FROM attachments WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(map_err)?;
+        if i == 0 {
+            kind = media.kind;
+        }
+        let a = attachment_of(&mut media)?;
+        nodes = nodes.min(u8::try_from(a.holders.len()).unwrap_or(u8::MAX));
+        expires_at = expires_at.min(a.expires_at);
+        bytes_before = bytes_before.saturating_add(original.map_or(a.size, to_u64));
+        bytes_after = bytes_after.saturating_add(a.size);
+        stripped |= removed;
+    }
+    log_per_contact(
+        q,
+        contact,
+        &TransparencyEvent::AttachmentStored {
+            contact,
+            kind,
+            nodes,
+            expires_at,
+            bytes_before,
+            bytes_after,
+            stripped,
+            again: false,
+        },
+        now,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitmaps_mark_each_chunk() {
+        assert_eq!(bitmap_len(1), 1);
+        assert_eq!(bitmap_len(8), 1);
+        assert_eq!(bitmap_len(9), 2);
+        assert_eq!(bitmap_len(50), 7);
+        let map = [0b1000_0001, 0b0000_0010];
+        assert!(has_bit(&map, 0) && has_bit(&map, 7) && has_bit(&map, 9));
+        assert!(!has_bit(&map, 1) && !has_bit(&map, 8) && !has_bit(&map, 49));
+    }
+
+    #[test]
+    fn input_debug_hides_path_and_name() {
+        let input = AttachmentInput {
+            path: "/secret/dir/holiday.jpg".into(),
+            kind: MediaKind::File,
+            mime: "application/pdf".into(),
+            width: 0,
+            height: 0,
+            duration_ms: None,
+            waveform: None,
+            file_name: Some("tax-return.pdf".into()),
+            blurhash: None,
+            original_bytes: 10,
+            stripped: 0,
+        };
+        let shown = format!("{input:?}");
+        assert!(
+            !shown.contains("secret") && !shown.contains("tax-return"),
+            "{shown}"
+        );
+    }
+}
