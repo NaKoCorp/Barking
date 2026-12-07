@@ -1,6 +1,8 @@
 //! Barking node: SQLite storage, deposit and fetch rules (network-free),
 //! anti-abuse limits and QUIC server.
 
+pub mod chunk_store;
+mod chunks;
 pub mod config;
 pub mod dht;
 pub mod info;
@@ -15,6 +17,7 @@ pub mod testing;
 pub mod wake;
 mod writer;
 
+pub use chunk_store::ChunkDir;
 pub use rules::{Policy, deposit, fetch};
 pub use store::{NodeStore, Stats};
 

@@ -266,6 +266,30 @@ pub enum TransparencyEvent {
         contact: Fingerprint,
         attempt: u8,
     },
+    /// The attachments of a message to `contact` were encrypted and stored
+    /// on `nodes` nodes until `expires_at` (spec partie B): `kind` the
+    /// `MediaKind` of the first, `bytes_before` their size before
+    /// compression, `bytes_after` the size sent, `stripped` the metadata
+    /// removed (`attachment::STRIPPED_*` bits), `again` a re-upload. No
+    /// key, chunk, node address nor file name. Routine, at most once per
+    /// contact and hour (`log_per_contact`). Added last.
+    AttachmentStored {
+        contact: Fingerprint,
+        kind: u8,
+        nodes: u8,
+        expires_at: u64,
+        bytes_before: u64,
+        bytes_after: u64,
+        stripped: u8,
+        again: bool,
+    },
+    /// An attachment sent to `contact` was erased from its `nodes` nodes:
+    /// every expected device confirmed it. Routine, at most once per
+    /// contact and hour. Added last.
+    AttachmentErased {
+        contact: Fingerprint,
+        nodes: u8,
+    },
 }
 
 /// Why automatic resends to a contact stopped (`AutoResendStopped`).
@@ -789,7 +813,71 @@ impl TransparencyEvent {
                 "Invitation sent again automatically to {contact} (attempt {attempt} of 3): \
                  it was not accepted before its packets expired."
             ),
+            Self::AttachmentStored {
+                nodes,
+                expires_at,
+                bytes_before,
+                bytes_after,
+                stripped,
+                again,
+                ..
+            } => format!(
+                "{} on {nodes} nodes until {} ({} before compression, {} sent; removed: {}).",
+                if *again {
+                    "Attachment sent again, encrypted"
+                } else {
+                    "Attachment encrypted"
+                },
+                format_utc(u32::try_from(*expires_at).unwrap_or(u32::MAX)),
+                format_bytes(*bytes_before),
+                format_bytes(*bytes_after),
+                stripped_list(*stripped),
+            ),
+            Self::AttachmentErased { nodes, .. } => {
+                format!("Attachment removed from {nodes} nodes: every expected device received it.")
+            }
         }
+    }
+}
+
+/// The metadata `stripped` names (`attachment::STRIPPED_*` bits), in
+/// English: "GPS, device model, date", "nothing" for none.
+fn stripped_list(stripped: u8) -> String {
+    use crate::attachment::{STRIPPED_DATE, STRIPPED_DEVICE, STRIPPED_LOCATION};
+    let names: Vec<&str> = [
+        (STRIPPED_LOCATION, "GPS"),
+        (STRIPPED_DEVICE, "device model"),
+        (STRIPPED_DATE, "date"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| stripped & bit != 0)
+    .map(|(_, name)| name)
+    .collect();
+    if names.is_empty() {
+        "nothing".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// A size in bytes, in binary units ("512 B", "1.5 MiB").
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    // Tenths of the unit, in integers: no float rounding surprise.
+    let mut unit = 0;
+    let mut scale: u64 = 1024;
+    while unit + 1 < UNITS.len() && bytes >= scale * 1024 {
+        scale *= 1024;
+        unit += 1;
+    }
+    let tenths = (u128::from(bytes) * 10 + u128::from(scale) / 2) / u128::from(scale);
+    if tenths % 10 == 0 {
+        format!("{} {}", tenths / 10, UNITS[unit])
+    } else {
+        format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
     }
 }
 
@@ -1054,6 +1142,20 @@ mod tests {
             TransparencyEvent::AutoReinvited {
                 contact: fp(26),
                 attempt: 1,
+            },
+            TransparencyEvent::AttachmentStored {
+                contact: fp(27),
+                kind: 5,
+                nodes: 3,
+                expires_at: 1_800_604_800,
+                bytes_before: 4_000_000,
+                bytes_after: 1_500_000,
+                stripped: 7,
+                again: false,
+            },
+            TransparencyEvent::AttachmentErased {
+                contact: fp(28),
+                nodes: 3,
             },
         ]
     }
@@ -1513,6 +1615,61 @@ mod tests {
         assert_eq!(resent.kind(), card + 1);
         assert_eq!(stopped(AutoResendStop::Cap).kind(), card + 2);
         assert_eq!(reinvited.kind(), card + 3);
+    }
+
+    #[test]
+    fn describe_attachment_events_exact() {
+        let bob = fp(1);
+        let stored = |stripped, again| TransparencyEvent::AttachmentStored {
+            contact: bob,
+            kind: 5,
+            nodes: 3,
+            expires_at: 951_782_400,
+            bytes_before: 4 << 20,
+            bytes_after: 1_572_864,
+            stripped,
+            again,
+        };
+        assert!(!stored(7, false).is_security());
+        assert_eq!(
+            stored(7, false).describe(),
+            "Attachment encrypted on 3 nodes until 2000-02-29 00:00 UTC (4 MiB before \
+             compression, 1.5 MiB sent; removed: GPS, device model, date)."
+        );
+        assert_eq!(
+            stored(0, true).describe(),
+            "Attachment sent again, encrypted on 3 nodes until 2000-02-29 00:00 UTC (4 MiB \
+             before compression, 1.5 MiB sent; removed: nothing)."
+        );
+        assert!(stored(5, false).describe().contains("removed: GPS, date)"));
+        let erased = TransparencyEvent::AttachmentErased {
+            contact: bob,
+            nodes: 2,
+        };
+        assert!(!erased.is_security());
+        assert_eq!(
+            erased.describe(),
+            "Attachment removed from 2 nodes: every expected device received it."
+        );
+        // Appended last: the stored tags of the variants before do not move.
+        let reinvited = TransparencyEvent::AutoReinvited {
+            contact: bob,
+            attempt: 1,
+        }
+        .kind();
+        assert_eq!(stored(0, false).kind(), reinvited + 1);
+        assert_eq!(erased.kind(), reinvited + 2);
+        assert_eq!(erased.kind(), 45);
+    }
+
+    #[test]
+    fn bytes_in_binary_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1 KiB");
+        assert_eq!(format_bytes(1536), "1.5 KiB");
+        assert_eq!(format_bytes(200 << 20), "200 MiB");
+        assert_eq!(format_bytes(u64::MAX), "16777216 TiB");
     }
 
     #[test]

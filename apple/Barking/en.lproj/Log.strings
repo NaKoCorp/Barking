@@ -34,6 +34,8 @@
 "log.auto_resent" = "Message sent again automatically to %1$@ (attempt %2$@ of 3): no device of theirs confirmed it.";
 "log.auto_resend_stopped" = "Automatic resends to %1$@ stopped: %2$@.";
 "log.auto_reinvited" = "Invitation sent again automatically to %1$@ (attempt %2$@ of 3): it was not accepted before its packets expired.";
+"log.attachment_stored" = "%1$@ on %2$@ nodes until %3$@ (%4$@ before compression, %5$@ sent; removed: %6$@).";
+"log.attachment_erased" = "Attachment removed from %1$@ nodes: every expected device received it.";
 "log.admin_transfer_started" = "The root key was sent, encrypted, to your device %1$@. This device keeps it until that device confirms, then erases it.";
 "log.admin_transferred" = "Your device %1$@ is now the administrator. This device erased its copy of the root key.";
 "log.admin_received" = "This device is now the administrator: it received the root key from another of your devices.";
@@ -86,6 +88,12 @@
 "log.arg.rescue_held" = "not a contact, its messages are kept unread with its invitation";
 "log.arg.auto_stop_cap" = "three attempts got no answer";
 "log.arg.auto_stop_silent" = "nothing came from them for 30 days";
+"log.arg.attachment_stored_first" = "Attachment encrypted";
+"log.arg.attachment_stored_again" = "Attachment sent again, encrypted";
+"log.arg.stripped_location" = "GPS";
+"log.arg.stripped_device" = "device model";
+"log.arg.stripped_date" = "date";
+"log.arg.stripped_none" = "nothing";
 "log.arg.reason_unknown_sender" = "unknown sender";
 "log.arg.reason_ambiguous_sender" = "ambiguous sender";
 "log.arg.reason_handshake" = "the session could not be opened";
@@ -135,6 +143,8 @@
 "log.title.auto_resent" = "Message sent again to %1$@";
 "log.title.auto_resend_stopped" = "Automatic resends to %1$@ stopped";
 "log.title.auto_reinvited" = "Invitation sent again to %1$@";
+"log.title.attachment_stored" = "Attachment stored on nodes";
+"log.title.attachment_erased" = "Attachment removed from nodes";
 "log.title.admin_transfer_started" = "Root key sent to %1$@";
 "log.title.admin_transferred" = "Admin is now %1$@";
 "log.title.admin_received" = "This device is the admin";

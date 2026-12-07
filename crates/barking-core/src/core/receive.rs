@@ -11,8 +11,8 @@ use super::route::{self, RouteStep};
 use super::send::SealTime;
 use super::{
     Core, MAX_AGE_SECS, MAX_FUTURE_SECS, OwnDevices, ReceiveOutcome, SEEN_RETENTION_SECS, admin,
-    contacts, de_state, ephemeral, load_card, log, reactions, remove, removed, requests, rescue,
-    ser_state, session_ad, session_id, sync,
+    attachment_jobs, attachments, contacts, de_state, ephemeral, load_card, log, reactions, remove,
+    removed, requests, rescue, ser_state, session_ad, session_id, sync,
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
@@ -24,7 +24,7 @@ use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
 use crate::mailbox::{day_of, session_mailbox};
-use crate::media::MediaRef;
+use crate::media::{HolderNode, MediaRef, attachment_preview};
 use crate::packet::{ACK_GRACE_SECS, Kind, Packet, PacketId, ack};
 use crate::ratchet::{RatchetMessage, RatchetState};
 use crate::store::{Direction, MessageId, MessageInsert, MessageStatus, Queries, SessionRow};
@@ -198,6 +198,18 @@ impl Core {
                         self.reload_own_devices()?;
                     }
                     self.reload_root()?;
+                }
+                // Messages deleted on another of my devices (`SyncDelete`),
+                // committed: the files of their attachments go now. A sweep
+                // that fails is done again at the next `next_transfers`.
+                if matches!(
+                    outcome,
+                    ReceiveOutcome::Synced {
+                        kind: SyncKind::Delete,
+                        ..
+                    }
+                ) {
+                    let _ = self.sweep_attachment_files(now);
                 }
                 // A contact added by another of my devices (`SyncContact`), or
                 // a known contact's card updated by its invite (spec §7.7):
@@ -973,16 +985,32 @@ fn accept(
         }
     };
     record_message(
-        q, limiter, packet, o, &env, text, None, None, None, transport, now, rng,
+        q,
+        limiter,
+        packet,
+        o,
+        &env,
+        text,
+        None,
+        None,
+        None,
+        &[],
+        transport,
+        now,
+        rng,
     )
 }
 
 /// A text (or a reply, `reply_ref`, or an ephemeral, `ttl_secs`, or a GIF,
-/// `gif` with an empty `text`) from a contact, once accepted: session
-/// written, message recorded, ack emitted. An ephemeral is not seen yet: it
-/// is erased `UNSEEN_CEILING_SECS` after `now` unless one of my devices
-/// shows it first. A GIF's outcome text is [`MediaRef::preview`], what its
-/// notification shows.
+/// `gif` with an empty `text`, or attachments with their caption as
+/// `text`) from a contact, once accepted: session written, message
+/// recorded with its attachment rows
+/// (`attachments::record_received_attachments`), ack emitted. An ephemeral
+/// is not seen yet: it is erased `UNSEEN_CEILING_SECS` after `now` unless
+/// one of my devices shows it first. A GIF's outcome text is
+/// [`MediaRef::preview`], what its notification shows; attachments keep
+/// their caption as text (possibly empty) and give their kind and count
+/// (`attachment_preview`), which the app words in its language.
 #[allow(clippy::too_many_arguments)]
 fn record_message(
     q: &impl Queries,
@@ -994,6 +1022,7 @@ fn record_message(
     reply_ref: Option<MessageRef>,
     ttl_secs: Option<u32>,
     media: Option<MediaRef>,
+    attachments: &[MediaRef],
     transport: &str,
     now: u64,
     rng: &mut impl CryptoRng,
@@ -1025,6 +1054,10 @@ fn record_message(
             expire_at: ttl_secs.map(|_| now.saturating_add(UNSEEN_CEILING_SECS)),
             media,
         })?;
+    if inserted && !attachments.is_empty() {
+        let message_row = attachments::message_row(q, message_id)?;
+        attachments::record_received_attachments(q, message_row, row.contact_fp, attachments, now)?;
+    }
     // Packet → message: found again through the emitted ack (`delete_contact`).
     q.record_inbound(packet.id, message_id, row.contact_fp)?;
     route::record(q, packet.id, RouteStep::Opened, now, None)?;
@@ -1068,6 +1101,7 @@ fn record_message(
         text: preview.map_or(text, str::to_owned),
         ack,
         ephemeral: ttl_secs.is_some(),
+        attachments: attachment_preview(attachments),
     })
 }
 
@@ -1080,20 +1114,24 @@ struct Ext<'a> {
 
 /// `Body::Ext` authenticated by a session. Sender x kind:
 ///
-/// | Sender | `Reply` / `Message` / `Reaction` / `Gif` | `SyncReply` / `SyncMessage` / `SyncReaction` / `SyncDelete` / `SyncSeen` / `SyncInvite` / `SyncRefused` / `SyncGif` / `SyncGifSettings` | Unknown |
+/// | Sender | `Reply` / `Message` / `Reaction` / `Gif` / `Attachments` | `SyncReply` / `SyncMessage` / `SyncReaction` / `SyncDelete` / `SyncSeen` / `SyncInvite` / `SyncRefused` / `SyncGif` / `SyncGifSettings` / `SyncAttachments` | Unknown |
 /// |---|---|---|---|
 /// | A contact | accepted | `R_NOT_MINE` | `unknown` policy |
 /// | One of my devices | `R_UNEXPECTED` | the sync path | `unknown` policy |
 ///
 /// Every `Ext` from my own fingerprint first requires the sending device to
-/// be in my current list. A `Reply`, a `Message` or a `Gif` is recorded like
-/// a text, a `Reaction` applied as the contact's (`accept_reaction`);
-/// `SyncReply`, `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`,
-/// `SyncInvite`, `SyncRefused`, `SyncGif`, `SyncGifSettings`,
+/// be in my current list. A `Reply`, a `Message`, a `Gif` or `Attachments`
+/// is recorded like a text (dropped likewise from a blocked contact), a
+/// `Reaction` applied as the contact's (`accept_reaction`); `SyncReply`,
+/// `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`, `SyncInvite`,
+/// `SyncRefused`, `SyncGif`, `SyncGifSettings`, `SyncAttachments`,
 /// `SyncRescue` and `SyncBackup` go through the sync path (`accept_sync`).
 /// A contact's `RescueKey` is stored if its root attests it
 /// (`rescue::on_rescue_key`) and acked; from one of my devices it is
-/// `R_UNEXPECTED`.
+/// `R_UNEXPECTED`. An `AttachmentReceived`, from a contact or one of my
+/// devices, is applied (`accept_attachment_note`) and acked; so are a
+/// contact's `AttachmentAsk` and `AttachmentRenewed` (from one of my
+/// devices they are `R_UNEXPECTED`).
 /// An unknown kind is acknowledged like a message (the sender stops
 /// resending it) and, per its `unknown` policy, ignored or shown as a
 /// placeholder asking for an update (never for my own devices: they would
@@ -1143,6 +1181,7 @@ fn accept_ext(
                 Some(reply_to),
                 None,
                 None,
+                &[],
                 transport,
                 now,
                 rng,
@@ -1161,7 +1200,19 @@ fn accept_ext(
                 return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
             }
             return record_message(
-                q, limiter, packet, o, env, text, reply_to, ttl_secs, None, transport, now, rng,
+                q,
+                limiter,
+                packet,
+                o,
+                env,
+                text,
+                reply_to,
+                ttl_secs,
+                None,
+                &[],
+                transport,
+                now,
+                rng,
             );
         }
         (
@@ -1186,9 +1237,28 @@ fn accept_ext(
                 reply_to,
                 ttl_secs,
                 Some(media),
+                &[],
                 transport,
                 now,
                 rng,
+            );
+        }
+        (
+            ExtContent::Attachments {
+                items,
+                caption,
+                reply_to,
+                ttl_secs,
+            },
+            false,
+        ) => {
+            // Blocked: dropped like a text (ratchet kept, no ack).
+            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
+                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            }
+            return record_message(
+                q, limiter, packet, o, env, caption, reply_to, ttl_secs, None, &items, transport,
+                now, rng,
             );
         }
         (ExtContent::Reaction { target, emojis }, false) => {
@@ -1228,6 +1298,33 @@ fn accept_ext(
             rescue::on_rescue_key(q, o.row.contact_fp, cert, now)?;
             return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
         }
+        // A device downloaded one of my attachments (a contact's, or one
+        // of mine for the synced copy).
+        (ExtContent::AttachmentReceived { ids }, from_me) => {
+            let note = AttachmentNote::Received(ids);
+            return accept_attachment_note(q, limiter, packet, o, env, note, from_me, now, rng);
+        }
+        // A contact asks again for an attachment I sent it.
+        (ExtContent::AttachmentAsk { id }, false) => {
+            let note = AttachmentNote::Ask(id);
+            return accept_attachment_note(q, limiter, packet, o, env, note, false, now, rng);
+        }
+        // A contact uploaded again an attachment it sent me.
+        (
+            ExtContent::AttachmentRenewed {
+                id,
+                holders,
+                expires_at,
+            },
+            false,
+        ) => {
+            let note = AttachmentNote::Renewed {
+                id,
+                holders,
+                expires_at,
+            };
+            return accept_attachment_note(q, limiter, packet, o, env, note, false, now, rng);
+        }
         // A contact device's new key bundle (spec §5.6).
         (ExtContent::BundleUpdate { bundle }, false) => {
             return accept_bundle_update(q, limiter, packet, o, env, &bundle, device, now, rng);
@@ -1242,6 +1339,7 @@ fn accept_ext(
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncMedia { .. }
             | ExtContent::SyncMediaSettings { .. }
+            | ExtContent::SyncAttachments { .. }
             | ExtContent::SyncRescue { .. }
             | ExtContent::SyncBackup(_)
             | ExtContent::BundleUpdate { .. },
@@ -1259,6 +1357,7 @@ fn accept_ext(
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncMedia { .. }
             | ExtContent::SyncMediaSettings { .. }
+            | ExtContent::SyncAttachments { .. }
             | ExtContent::SyncRescue { .. }
             | ExtContent::SyncBackup(_),
             false,
@@ -1389,6 +1488,84 @@ fn accept_answer(
     };
     emit_ack(q, packet, env, now, rng)?;
     Ok(outcome)
+}
+
+/// An attachment content without a bubble (`accept_attachment_note`).
+enum AttachmentNote {
+    /// `AttachmentReceived`: a contact's device, or one of mine.
+    Received(Vec<[u8; 16]>),
+    /// `AttachmentAsk`: a contact's.
+    Ask([u8; 16]),
+    /// `AttachmentRenewed`: a contact's.
+    Renewed {
+        id: [u8; 16],
+        holders: Vec<HolderNode>,
+        expires_at: u64,
+    },
+}
+
+/// An attachment content without a bubble (`AttachmentNote`): session
+/// written, packet marked seen, deduplicated by envelope identifier
+/// (`inbound`), applied, acked, `Ignored`: an `AttachmentReceived` records
+/// its confirmations (`attachment_jobs::record_confirmations`: only pairs
+/// of wire id and sending device expected here count), an
+/// `AttachmentAsk` its ask (`attachment_jobs::record_ask`: only from a
+/// recipient, within the limits), an `AttachmentRenewed` the new holders
+/// and expiry of the attachment that contact sent me
+/// (`attachment_jobs::apply_renewal`). Nothing is logged for it beyond its
+/// ack, whether it counted or not (a duplicate is logged like any). A
+/// blocked contact's is dropped like its texts.
+#[allow(clippy::too_many_arguments)]
+fn accept_attachment_note(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    packet: &Packet,
+    o: Opened,
+    env: &Envelope,
+    note: AttachmentNote,
+    from_me: bool,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<RxOut> {
+    if !from_me && q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
+        let id = Some(ack::packet_id_for(&env.ack_secret));
+        return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+    }
+    let device = o.row.contact_device;
+    let (row, _) = commit_session(q, o, now)?;
+    q.mark_seen(packet.id, now)?;
+    // For my own devices `row.contact_fp` is my fingerprint, as in `accept_sync`.
+    let from = row.contact_fp;
+    let received = MessageId::incoming(&from, &env.message_id);
+    let already = q.inbound_has_message(received)?;
+    q.record_inbound(packet.id, received, from)?;
+    route::record(q, packet.id, RouteStep::Opened, now, None)?;
+    if already {
+        log_limited(
+            q,
+            limiter,
+            now,
+            Some(packet.id),
+            &TransparencyEvent::DuplicateIgnored {
+                packet_id: packet.id,
+            },
+        )?;
+        emit_ack(q, packet, env, now, rng)?;
+        return Ok(ReceiveOutcome::Duplicate);
+    }
+    match note {
+        AttachmentNote::Received(ids) => {
+            attachment_jobs::record_confirmations(q, from, device, &ids, now)?;
+        }
+        AttachmentNote::Ask(id) => attachment_jobs::record_ask(q, from, &id, now)?,
+        AttachmentNote::Renewed {
+            id,
+            holders,
+            expires_at,
+        } => attachment_jobs::apply_renewal(q, from, &id, holders, expires_at, now)?,
+    }
+    emit_ack(q, packet, env, now, rng)?;
+    Ok(ReceiveOutcome::Ignored)
 }
 
 /// Unknown kind of `Body::Ext`: see `accept_ext`.

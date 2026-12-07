@@ -1265,3 +1265,475 @@ async fn end_to_end_rotation() {
     assert_eq!(got, ["from the tablet"]);
     stop_all(nodes).await;
 }
+
+// --- Attachments (spec partie B; plan, Task 14) ---
+//
+// Every node sits on 127.0.0.1, one address block: a client keeps at most
+// `MAX_PER_PREFIX` (2) of them per placement, so each attachment goes to
+// two holders here (enough to seal: `MIN_HOLDERS`).
+
+use barking_core::CoreError;
+use barking_core::attachment::NetKind;
+use barking_core::core::{AttachmentInput, AttachmentPhase, AttachmentView};
+use barking_core::media::{HolderNode, MediaKind};
+use barking_net::discover::Dialer;
+use barking_net::{TransferOptions, TransferReport, TransferSink, View, run_transfers};
+
+/// Nodes of the attachment tests.
+const ATTACHMENT_NODES: usize = 5;
+/// Longest transfer run of these tests.
+const TRANSFER_DEADLINE: Duration = Duration::from_secs(600);
+
+/// Records what a run reports in a core behind a lock, as the app does.
+/// A chunk the core refuses for a row gone (`Malformed`) cancels its job.
+struct CoreSink<'a> {
+    core: Mutex<&'a mut Core>,
+    cancelled: Mutex<HashSet<i64>>,
+    /// Chunks recorded as stored.
+    stored: std::sync::atomic::AtomicUsize,
+}
+
+impl<'a> CoreSink<'a> {
+    fn new(core: &'a mut Core) -> CoreSink<'a> {
+        CoreSink {
+            core: Mutex::new(core),
+            cancelled: Mutex::new(HashSet::new()),
+            stored: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+impl TransferSink for CoreSink<'_> {
+    fn chunk_stored(&self, attachment: i64, node: HolderNode, index: u16, expires_at: u64) {
+        let r = self.core.lock().unwrap().record_chunk_stored(
+            attachment,
+            node,
+            index,
+            expires_at,
+            now(),
+        );
+        match r {
+            Err(CoreError::Malformed(_)) => {
+                self.cancelled.lock().unwrap().insert(attachment);
+            }
+            r => r.unwrap(),
+        }
+        self.stored
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn holder_failed(&self, attachment: i64, node: [u8; 32]) {
+        self.core
+            .lock()
+            .unwrap()
+            .drop_holder(attachment, node)
+            .unwrap();
+    }
+
+    fn chunk_downloaded(&self, attachment: i64, index: u16) {
+        self.core
+            .lock()
+            .unwrap()
+            .record_chunk_downloaded(attachment, index, now(), &mut rand::rng())
+            .unwrap();
+    }
+
+    fn download_failed(&self, attachment: i64, expired: bool) {
+        self.core
+            .lock()
+            .unwrap()
+            .record_download_failed(attachment, expired, now())
+            .unwrap();
+    }
+
+    fn erased(&self, attachment: i64, nodes: Vec<[u8; 32]>) {
+        self.core
+            .lock()
+            .unwrap()
+            .record_erased(attachment, &nodes, now())
+            .unwrap();
+    }
+
+    fn bytes_moved(&self, _attachment: i64, _bytes: u64) {}
+
+    fn cancelled(&self, attachment: i64) -> bool {
+        self.cancelled.lock().unwrap().contains(&attachment)
+    }
+}
+
+/// A view holding the signed record of each of `nodes`.
+async fn view_of(nodes: &[TestNode]) -> View {
+    let mut view = View::new(true);
+    for n in nodes {
+        let record = QuicDialer.ping(n.id, &[n.addr]).await.unwrap();
+        assert!(record.attachments, "the test nodes store chunks");
+        view.insert(record, now());
+    }
+    view
+}
+
+/// The transfers `c` has to run on Wi-Fi, run within `deadline`.
+async fn transfer(c: &mut Client, view: &View, deadline: Duration) -> TransferReport {
+    let jobs = c.core.next_transfers(now(), NetKind::Wifi).unwrap();
+    let sink = CoreSink::new(&mut c.core);
+    let opts = TransferOptions {
+        deadline,
+        allow_private: true,
+        now: None,
+    };
+    run_transfers(view, jobs, &QuicDialer, &sink, opts).await
+}
+
+/// Hands every message packet of `from`'s send queue not handed yet
+/// (`handed`) to `to`, as the nodes would.
+fn hand(from: &mut Client, to: &mut Client, handed: &mut HashSet<Vec<u8>>) {
+    let rng = &mut rand::rng();
+    for p in message_packets(from) {
+        if handed.insert(p.clone()) {
+            to.core.receive(&p, "test", now(), rng).unwrap();
+        }
+    }
+}
+
+/// A prepared file of `len` bytes, its content drawn from `seed`.
+fn prepared(dir: &Path, name: &str, len: usize, seed: u8) -> (std::path::PathBuf, Vec<u8>) {
+    let bytes: Vec<u8> = (0..len)
+        .map(|i| (i as u64 * 31 + u64::from(seed)) as u8 ^ (i >> 12) as u8)
+        .collect();
+    let path = dir.join(name);
+    std::fs::write(&path, &bytes).unwrap();
+    (path, bytes)
+}
+
+fn item(path: std::path::PathBuf, kind: MediaKind, len: usize) -> AttachmentInput {
+    let (mime, duration_ms, waveform, file_name, blurhash) = match kind {
+        MediaKind::Photo => ("image/jpeg", None, None, None, Some("LEHV6nWB2yk8".into())),
+        MediaKind::Video => (
+            "video/mp4",
+            Some(12_500),
+            None,
+            None,
+            Some("LKO2?U%2Tw=w".into()),
+        ),
+        MediaKind::Voice => ("audio/mp4", Some(4_200), Some([0x3C; 32]), None, None),
+        _ => (
+            "application/pdf",
+            None,
+            None,
+            Some("relevé.pdf".into()),
+            None,
+        ),
+    };
+    AttachmentInput {
+        path,
+        kind,
+        mime: mime.into(),
+        width: if matches!(kind, MediaKind::Photo | MediaKind::Video) {
+            640
+        } else {
+            0
+        },
+        height: if matches!(kind, MediaKind::Photo | MediaKind::Video) {
+            480
+        } else {
+            0
+        },
+        duration_ms,
+        waveform,
+        file_name,
+        blurhash,
+        original_bytes: len as u64,
+        stripped: 0,
+    }
+}
+
+/// Alice and Bob acquainted, each with an attachment directory, the test
+/// nodes, and Alice's view of them.
+async fn attachment_parties() -> (
+    Client,
+    Client,
+    Fingerprint,
+    Fingerprint,
+    Vec<TestNode>,
+    View,
+) {
+    capture_logs();
+    let nodes = network(0..ATTACHMENT_NODES, |_| {
+        barking_node::config::DEFAULT_REPLICATION_BYTES_PER_HOUR
+    })
+    .await;
+    let view = view_of(&nodes).await;
+    let (mut alice, mut bob, fb, fa) = acquainted();
+    let dir = alice.home.path().join("attachments");
+    alice.core.set_attachments_dir(dir);
+    let dir = bob.home.path().join("attachments");
+    bob.core.set_attachments_dir(dir);
+    (alice, bob, fb, fa, nodes, view)
+}
+
+/// Alice sends `items` to Bob, uploads them and seals the message; Bob
+/// receives it and downloads what he may on Wi-Fi. Returns Bob's message
+/// row and the packets handed so far.
+async fn send_and_fetch(
+    alice: &mut Client,
+    bob: &mut Client,
+    (fb, fa): (&Fingerprint, &Fingerprint),
+    view: &View,
+    items: Vec<AttachmentInput>,
+) -> (i64, HashSet<Vec<u8>>) {
+    let rng = &mut rand::rng();
+    let count = items.len() as u32;
+    alice
+        .core
+        .send_attachments(&[*fb], items, "caption", None, None, now(), rng)
+        .unwrap();
+    let up = transfer(alice, view, TRANSFER_DEADLINE).await;
+    assert_eq!(up.uploaded, count, "{up:?}");
+    assert_eq!(up.failed, 0, "{up:?}");
+    assert_eq!(alice.core.seal_ready_attachments(now(), rng).unwrap(), 1);
+    let mut handed = HashSet::new();
+    hand(alice, bob, &mut handed);
+    let down = transfer(bob, &View::new(true), TRANSFER_DEADLINE).await;
+    assert_eq!(down.downloaded, count, "{down:?}");
+    let row = bob
+        .core
+        .messages_with(fa, now())
+        .unwrap()
+        .into_iter()
+        .rfind(|m| m.direction == barking_core::store::Direction::In)
+        .unwrap()
+        .id;
+    (row, handed)
+}
+
+fn views(c: &Client, row: i64) -> Vec<AttachmentView> {
+    c.core.attachment_views(row, now(), NetKind::Wifi).unwrap()
+}
+
+/// Nodes that hold chunks of these tests, by `chunk_puts`.
+fn holders(nodes: &[TestNode]) -> Vec<&TestNode> {
+    nodes.iter().filter(|n| n.chunk_puts() > 0).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_photo_round_trip() {
+    let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
+    let src = tempfile::tempdir().unwrap();
+    let (path, bytes) = prepared(src.path(), "photo.jpg", 300_000, 1);
+    let (row, _) = send_and_fetch(
+        &mut alice,
+        &mut bob,
+        (&fb, &fa),
+        &view,
+        vec![item(path, MediaKind::Photo, bytes.len())],
+    )
+    .await;
+    let got = views(&bob, row);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].phase, AttachmentPhase::Ready);
+    assert_eq!(got[0].kind, Some(MediaKind::Photo));
+    assert_eq!(got[0].blurhash.as_deref(), Some("LEHV6nWB2yk8"));
+    assert!(std::fs::read(got[0].path.as_ref().unwrap()).unwrap() == bytes);
+    // One chunk, on two holders (one address block).
+    let held = holders(&nodes);
+    assert_eq!(held.len(), 2);
+    for n in &held {
+        assert_eq!((n.chunk_puts(), n.stored_chunks()), (1, 1));
+    }
+    // Nothing logged where the chunks sit.
+    let logs = String::from_utf8_lossy(&capture_logs().lock().unwrap()).into_owned();
+    for n in &nodes {
+        assert!(
+            !logs.contains(&n.addr.to_string()),
+            "an address in the logs"
+        );
+    }
+    stop_all(nodes).await;
+}
+
+/// Spec: "photo, album, vidéo, vocal". Ten items of every kind; each one's
+/// bytes and metadata come through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_album_of_ten() {
+    let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
+    let src = tempfile::tempdir().unwrap();
+    let kinds = [
+        MediaKind::Photo,
+        MediaKind::Photo,
+        MediaKind::Video,
+        MediaKind::Photo,
+        MediaKind::Voice,
+        MediaKind::Photo,
+        MediaKind::File,
+        MediaKind::Photo,
+        MediaKind::Photo,
+        MediaKind::Photo,
+    ];
+    let mut sent = Vec::new();
+    let mut items = Vec::new();
+    for (i, kind) in kinds.iter().enumerate() {
+        let len = 20_000 + i * 7_000;
+        let (path, bytes) = prepared(src.path(), &format!("item{i}"), len, i as u8);
+        items.push(item(path, *kind, len));
+        sent.push(bytes);
+    }
+    let expected: Vec<AttachmentInput> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, k)| item(Default::default(), *k, 20_000 + i * 7_000))
+        .collect();
+    let (row, _) = send_and_fetch(&mut alice, &mut bob, (&fb, &fa), &view, items).await;
+    let got = views(&bob, row);
+    assert_eq!(got.len(), 10);
+    for (i, (v, want)) in got.iter().zip(&expected).enumerate() {
+        assert_eq!(usize::from(v.index), i);
+        assert_eq!(v.phase, AttachmentPhase::Ready, "{i}");
+        assert_eq!(v.kind, Some(want.kind), "{i}");
+        assert_eq!(v.mime, want.mime, "{i}");
+        assert_eq!((v.width, v.height), (want.width, want.height), "{i}");
+        assert_eq!(v.duration_ms, want.duration_ms, "{i}");
+        assert_eq!(v.waveform, want.waveform, "{i}");
+        assert_eq!(v.file_name, want.file_name, "{i}");
+        assert_eq!(v.blurhash, want.blurhash, "{i}");
+        assert_eq!(v.size, sent[i].len() as u64, "{i}");
+        assert!(
+            std::fs::read(v.path.as_ref().unwrap()).unwrap() == sent[i],
+            "{i}"
+        );
+    }
+    assert!(
+        got.iter()
+            .any(|v| v.kind == Some(MediaKind::Video) && v.duration_ms.is_some())
+    );
+    assert!(
+        got.iter()
+            .any(|v| v.kind == Some(MediaKind::Voice) && v.waveform.is_some())
+    );
+    stop_all(nodes).await;
+}
+
+/// Review Focus 1 on the network: a run cut after the first chunk, then a
+/// second run, sends each chunk once to each holder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_resume_after_cut() {
+    let _timing = TIMING.lock().await;
+    capture_logs();
+    // 1 MiB/s per node: a full chunk takes about four seconds.
+    let nodes = network_with(0..ATTACHMENT_NODES, |spec| spec.chunk_rate = Some(1 << 20)).await;
+    let view = view_of(&nodes).await;
+    let (mut alice, _bob, fb, _fa) = acquainted();
+    alice
+        .core
+        .set_attachments_dir(alice.home.path().join("attachments"));
+    let src = tempfile::tempdir().unwrap();
+    let (path, bytes) = prepared(src.path(), "photo.jpg", 9 << 20, 3);
+    let rng = &mut rand::rng();
+    alice
+        .core
+        .send_attachments(
+            &[fb],
+            vec![item(path, MediaKind::Photo, bytes.len())],
+            "",
+            None,
+            None,
+            now(),
+            rng,
+        )
+        .unwrap();
+    // The run is cut (dropped, as at its deadline) once chunk 0 is
+    // recorded on both holders: seconds before either takes chunk 1.
+    let jobs = alice.core.next_transfers(now(), NetKind::Wifi).unwrap();
+    {
+        let sink = CoreSink::new(&mut alice.core);
+        let opts = TransferOptions {
+            deadline: TRANSFER_DEADLINE,
+            allow_private: true,
+            now: None,
+        };
+        let first_chunk = async {
+            while sink.stored.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            r = run_transfers(&view, jobs, &QuicDialer, &sink, opts) => panic!("not cut: {r:?}"),
+            () = first_chunk => {}
+        }
+    }
+    let held = holders(&nodes);
+    assert_eq!(held.len(), 2);
+    for n in &held {
+        assert_eq!(n.chunk_puts(), 1, "chunk 0 only, before the cut");
+    }
+    let second = transfer(&mut alice, &view, TRANSFER_DEADLINE).await;
+    assert_eq!(second.uploaded, 1, "{second:?}");
+    for n in holders(&nodes) {
+        assert_eq!(n.chunk_puts(), 3, "each chunk once");
+        assert_eq!(n.stored_chunks(), 3);
+    }
+    assert_eq!(alice.core.seal_ready_attachments(now(), rng).unwrap(), 1);
+    stop_all(nodes).await;
+}
+
+/// Bob downloads and confirms; Alice's erasure then empties every holder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_erased_after_confirmations() {
+    let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
+    let src = tempfile::tempdir().unwrap();
+    let (path, bytes) = prepared(src.path(), "voice.m4a", 50_000, 4);
+    let (_, mut handed) = send_and_fetch(
+        &mut alice,
+        &mut bob,
+        (&fb, &fa),
+        &view,
+        vec![item(path, MediaKind::Voice, bytes.len())],
+    )
+    .await;
+    assert_eq!(holders(&nodes).len(), 2);
+    assert!(nodes.iter().map(TestNode::stored_chunks).sum::<u64>() > 0);
+    // Bob's confirmation reaches Alice.
+    hand(&mut bob, &mut alice, &mut handed);
+    let erase = transfer(&mut alice, &view, TRANSFER_DEADLINE).await;
+    assert_eq!(erase.erased, 1, "{erase:?}");
+    for n in &nodes {
+        assert_eq!(n.stored_chunks(), 0);
+    }
+    // Erased once: nothing left to run.
+    assert!(
+        alice
+            .core
+            .next_transfers(now(), NetKind::Wifi)
+            .unwrap()
+            .is_empty()
+    );
+    stop_all(nodes).await;
+}
+
+/// The largest file (200 MiB, 50 chunks) comes through whole (slow
+/// profile, as the whole binary).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_200_mib() {
+    let _timing = TIMING.lock().await;
+    let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
+    let src = tempfile::tempdir().unwrap();
+    let size = barking_core::attachment::MAX_ATTACHMENT_BYTES as usize;
+    let (path, bytes) = prepared(src.path(), "film.mp4", size, 5);
+    let hash = blake3::hash(&bytes);
+    drop(bytes);
+    let (row, _) = send_and_fetch(
+        &mut alice,
+        &mut bob,
+        (&fb, &fa),
+        &view,
+        vec![item(path, MediaKind::Video, size)],
+    )
+    .await;
+    for n in holders(&nodes) {
+        assert_eq!(n.chunk_puts(), 50);
+    }
+    let got = views(&bob, row);
+    let file = std::fs::read(got[0].path.as_ref().unwrap()).unwrap();
+    assert_eq!(file.len(), size);
+    assert_eq!(blake3::hash(&file), hash);
+    stop_all(nodes).await;
+}

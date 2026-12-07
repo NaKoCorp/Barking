@@ -575,7 +575,7 @@ fn cover_check(answers: &[NodeAnswer], written: u64) -> CoverCheck {
 /// nodes of a slot call are asked at once, so that the slowest one (a dial
 /// timing out) bounds the call, not their sum. Each future is polled only
 /// until it is ready.
-async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+pub(crate) async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
     let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
     let mut out: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
     std::future::poll_fn(|cx| {
@@ -599,7 +599,7 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
 }
 
 /// `now`, or the system clock.
-fn clock(now: Option<u64>) -> u64 {
+pub(crate) fn clock(now: Option<u64>) -> u64 {
     now.unwrap_or_else(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -685,7 +685,7 @@ async fn targets<D: Dialer + Sync>(
 }
 
 /// A connection to `id` within `deadline`, or `None`.
-async fn connect<D: Connector>(
+pub(crate) async fn connect<D: Connector>(
     dialer: &D,
     id: NodeId,
     addrs: &[SocketAddr],
@@ -701,7 +701,7 @@ async fn connect<D: Connector>(
 }
 
 /// Closes `conn`, waiting at most `CLOSE_WAIT`.
-async fn close<D: Connector>(dialer: &D, conn: D::Conn) {
+pub(crate) async fn close<D: Connector>(dialer: &D, conn: D::Conn) {
     let _ = tokio::time::timeout(CLOSE_WAIT, dialer.close(conn)).await;
 }
 

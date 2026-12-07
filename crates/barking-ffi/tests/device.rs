@@ -2,15 +2,15 @@
 
 use std::os::fd::AsRawFd;
 
+mod common;
+
 use barking_ffi::{BarkingError, Device, DeviceConfig};
 
+/// `common::config`, private node addresses refused.
 fn config(dir: &tempfile::TempDir, key_byte: u8) -> DeviceConfig {
     DeviceConfig {
-        db_path: dir.path().join("barking.db").display().to_string(),
-        lock_path: dir.path().join("barking.lock").display().to_string(),
-        db_key: vec![key_byte; 32],
-        lock_timeout_ms: 1_000,
         allow_private: false,
+        ..common::config(dir, key_byte)
     }
 }
 

@@ -221,7 +221,9 @@ impl From<CoreError> for BarkingError {
             | CoreError::InvalidTtl
             | CoreError::InvalidPhrase => BarkingError::InvalidInput { detail },
             CoreError::UnknownContact => BarkingError::NotFound,
-            CoreError::StoreLocked | CoreError::Store(_) => BarkingError::Storage { detail },
+            CoreError::StoreLocked | CoreError::Store(_) | CoreError::File(_) => {
+                BarkingError::Storage { detail }
+            }
             CoreError::AdminTransferPending => BarkingError::AdminTransferPending,
             CoreError::DeviceRemoved => BarkingError::DeviceRemoved,
             CoreError::IsAdmin => BarkingError::IsAdmin,

@@ -122,6 +122,61 @@ async fn failed_job_does_not_abort_batch() {
     assert_eq!(meta_rows(&reopen(&dir)), 2);
 }
 
+/// `run_then`: the actions follow the commit, in the order of the
+/// operations, and never run for a failed operation.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_commit_actions_run_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = writer(&dir, MAX_BATCH);
+    let held = w.clone();
+    let hold = tokio::spawn(async move { held.run(slow(), ()).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let seen: Arc<std::sync::Mutex<Vec<(usize, i64)>>> = Arc::default();
+    let mut set = JoinSet::new();
+    for n in 0..8 {
+        let w = w.clone();
+        let seen = Arc::clone(&seen);
+        let path = dir.path().join("node.db");
+        set.spawn(async move {
+            let after = move |_: &()| {
+                // The batch is committed: another connection sees the row.
+                let rows = meta_rows(&NodeStore::open(&path).unwrap());
+                seen.lock().unwrap().push((n, rows));
+            };
+            w.run_then(insert(n), after, ()).await
+        });
+        // One after the other into the writer's queue.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let bad = |s: &mut NodeStore, _: &Policy| -> Result<()> {
+        s.conn().execute("INSERT INTO nowhere VALUES(1)", [])?;
+        Ok(())
+    };
+    let ran = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ran);
+    let failed = w
+        .run_then(
+            bad,
+            move |_| {
+                counted.fetch_add(1, Ordering::Relaxed);
+            },
+            (),
+        )
+        .await;
+    assert!(matches!(failed, Some(Err(_))));
+    while let Some(r) = set.join_next().await {
+        assert!(matches!(r.unwrap(), Some(Ok(()))));
+    }
+    hold.await.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        (0..8).collect::<Vec<_>>()
+    );
+    assert!(seen.iter().all(|(n, rows)| *rows > *n as i64));
+    assert_eq!(ran.load(Ordering::Relaxed), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn panicking_job_is_isolated() {
     let dir = tempfile::tempdir().unwrap();

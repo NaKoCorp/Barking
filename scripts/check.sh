@@ -36,6 +36,13 @@ if grep -rn maintainPrekeys apple/NotificationService; then
   echo "error: the notification extension calls maintainPrekeys" >&2
   exit 1
 fi
+# Only the app runs the attachment transfers and sweeps their directory
+# (plan pièces jointes, "local files"): the extension opens the database
+# without an attachment directory and never runs a transfer.
+if grep -rn runAttachmentTransfers apple/NotificationService; then
+  echo "error: the notification extension calls runAttachmentTransfers" >&2
+  exit 1
+fi
 cargo clippy --all-targets --locked -- -D warnings
 # cargo-nextest runs the test binaries in parallel (cargo test runs them one
 # after the other); without it, fall back to the complete cargo test.

@@ -243,6 +243,21 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertTrue(many.hasPrefix("7 history messages copied"), many)
     }
 
+    /// Spec partie B: an attachment stored shows its sizes, its expiry and
+    /// the metadata removed, translated; no raw token or byte count.
+    func testAttachmentStoredIsReadable() {
+        let entry = LogEntry(id: 1, at: 0, family: "node", key: "log.attachment_stored",
+                             args: ["@attachment_stored_first", "3", "1800000000", "4194304", "1572864",
+                                    "@stripped_location,@stripped_date"], security: false)
+        let text = LogText.render(entry, locale: Locale(identifier: "en"))
+        XCTAssertFalse(text.contains("@") || text.contains("1800000000") || text.contains("4194304"), text)
+        XCTAssertTrue(text.hasPrefix("Attachment encrypted on 3 nodes until "), text)
+        XCTAssertTrue(text.contains("removed: GPS, date)."), text)
+        XCTAssertEqual(LogText.title(entry), "Attachment stored on nodes")
+        XCTAssertEqual(LogGlyph.of(key: "log.attachment_stored"), .sent)
+        XCTAssertEqual(LogGlyph.of(key: "log.attachment_erased"), .sent)
+    }
+
     func testReasonsAndTransportAreTranslated() {
         let text = LogText.render(LogEntry(id: 1, at: 0, family: "packet", key: "log.packet_opened",
                                            args: ["Sam", "@transport_node", ""], security: false))
@@ -272,8 +287,9 @@ final class TransparencyModelTests: XCTestCase {
 
     func testEveryCoreKeyRenders() {
         for key in logKeys() {
-            let text = LogText.render(LogEntry(id: 1, at: 0, family: "node", key: key, args: ["a", "b", "c", "d"],
-                                               security: false))
+            // As many args as the longest text has placeholders (attachment stored: 6).
+            let text = LogText.render(LogEntry(id: 1, at: 0, family: "node", key: key,
+                                               args: ["a", "b", "c", "d", "e", "f"], security: false))
             XCTAssertFalse(text.isEmpty, key)
             XCTAssertNotEqual(text, key)
             XCTAssertFalse(text.contains("%"), "\(key): \(text)")

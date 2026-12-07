@@ -939,7 +939,7 @@ impl Core {
             tx.delete_meta(META_PENDING_LINK)?;
             log(tx, now, None, &event)?;
             if let Some(entries) = &entries {
-                let count = history::import(tx, entries)?;
+                let count = history::import(tx, entries, my_fp, now)?;
                 log(tx, now, None, &TransparencyEvent::HistoryImported { count })?;
             }
             Ok(())

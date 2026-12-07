@@ -186,9 +186,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         return contactList.map { c in
             ChatSummary(contact: c, last: messageList[c.fingerprint]?.last,
                         unread: unread.first { $0.contact == c.fingerprint }?.count ?? 0,
-                        route: messageList[c.fingerprint]?.last?.route)
+                        route: messageList[c.fingerprint]?.last?.route,
+                        attachments: attachmentPreviews[c.fingerprint])
         }
     }
+    /// What the attachments of each contact's last message are (`ChatSummary.attachments`).
+    var attachmentPreviews: [String: AttachmentPreview] = [:]
     func markRead(contact: String, upTo: Int64) throws { reads.append((contact, upTo)) }
     func keyChanges(since: UInt64) throws -> [KeyChange] { keyChangeList }
     func transparencyLog(limit: UInt32, before: Int64?, securityOnly: Bool) throws -> [LogEntry] {
@@ -281,6 +284,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _syncCalls += 1
             _syncEvents.append("sync")
             _order.append("sync")
+            _events.append("sync")
             return _leaveReady && !_leaveExpired
         }
         defer { lock.withLock { _syncEvents.append("sync-done") } }
@@ -864,6 +868,32 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var gifPage = MediaPageInfo(slots: [], next: nil)
     var gifUsageDays: [MediaUsageDayInfo] = []
 
+    private var _networkCalls: [NetworkKind] = []
+    /// Each `setNetwork`, in order.
+    var networkCalls: [NetworkKind] { lock.withLock { _networkCalls } }
+    private var _events: [String] = []
+    /// `setNetwork`, `sync` and `transfers` calls, in order.
+    var events: [String] { lock.withLock { _events } }
+    private var _transferDeadlines: [UInt64] = []
+    /// Deadline of each `runAttachmentTransfers`, in call order.
+    var transferDeadlines: [UInt64] { lock.withLock { _transferDeadlines } }
+    private static let noTransfer = TransferSummary(sealed: 0, uploaded: 0, downloaded: 0, erased: 0, failed: 0)
+    /// What the next `runAttachmentTransfers` answers; the runs after it
+    /// find nothing to do.
+    var transferSummary = FakeDevice.noTransfer
+    /// How long a transfer run lasts.
+    var transferDelay: TimeInterval = 0
+    func setNetwork(kind: NetworkKind) {
+        lock.withLock { _networkCalls.append(kind); _events.append("network") }
+    }
+    func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary {
+        lock.withLock { _transferDeadlines.append(deadlineMs); _events.append("transfers") }
+        Thread.sleep(forTimeInterval: transferDelay)
+        return lock.withLock {
+            defer { transferSummary = Self.noTransfer }
+            return transferSummary
+        }
+    }
     func configureMedia(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
     /// The provider of a kind, when it is not `gifProviderInfo`.
     var kindProviders: [MediaKindInfo: MediaProviderInfo] = [:]

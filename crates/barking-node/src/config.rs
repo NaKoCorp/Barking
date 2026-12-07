@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 
 use barking_dht::{BootstrapEntry, parse_bootstrap};
 use barking_proto::NodeId;
+use barking_proto::chunk::MAX_CHUNK_BYTES;
 use barking_proto::pow::{DEFAULT_POW_BITS, MAX_POW_BITS};
 use barking_proto::push::RelayRef;
 use barking_proto::routable;
 use ed25519_dalek::SigningKey;
 use serde::Deserialize;
 
-use crate::limits::LimitConfig;
+use crate::limits::{ChunkLimits, LimitConfig};
 use crate::rules::Policy;
 use crate::server::{
     self, DEFAULT_MAX_DB_JOBS, DEFAULT_MAX_RESPONSE_BYTES_IN_FLIGHT,
@@ -229,6 +230,13 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Cap on stored bytes (packets + acks).
     pub storage_max_bytes: u64,
+    /// Cap on attachment chunk bytes held, apart from `storage_max_bytes`;
+    /// 0 disables attachments.
+    pub attachments_max_bytes: u64,
+    /// Attachment chunk bytes an IPv4 address (/32) or IPv6 /64 prefix may
+    /// deposit per day, at least one chunk (`MAX_CHUNK_BYTES`); an IPv6
+    /// /56 four times that, a /48 eight times (`limits::GroupTokens`).
+    pub attachments_bytes_per_ip_per_day: u64,
     /// Base proof-of-work difficulty, 1 to 24 bits.
     pub pow_bits: u8,
     pub max_connections: u32,
@@ -267,10 +275,13 @@ impl Default for Config {
     fn default() -> Self {
         let limits = LimitConfig::default();
         let policy = Policy::default();
+        let chunks = ChunkLimits::default();
         Config {
             listen: vec![DEFAULT_LISTEN.to_string()],
             data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             storage_max_bytes: policy.storage_max_bytes,
+            attachments_max_bytes: chunks.max_bytes,
+            attachments_bytes_per_ip_per_day: chunks.bytes_per_ip_per_day,
             pow_bits: DEFAULT_POW_BITS,
             max_connections: limits.max_connections,
             max_connections_per_ip: limits.max_connections_per_ip,
@@ -368,6 +379,11 @@ impl Config {
         if self.storage_max_bytes == 0 {
             return Err(bad("storage_max_bytes: at least 1"));
         }
+        if self.attachments_bytes_per_ip_per_day < u64::from(MAX_CHUNK_BYTES) {
+            return Err(bad(format!(
+                "attachments_bytes_per_ip_per_day: at least one chunk ({MAX_CHUNK_BYTES})"
+            )));
+        }
         if self.max_response_bytes_per_ip < MIN_RESPONSE_BYTES_PER_IP {
             return Err(bad("max_response_bytes_per_ip: at least 1 MiB (one page)"));
         }
@@ -429,6 +445,11 @@ impl Config {
             max_connections_per_ipv6_48: self.max_connections_per_ipv6_48,
             max_connections_per_ipv4_24: self.max_connections_per_ipv4_24,
             ..LimitConfig::default()
+        };
+        cfg.chunk_limits = ChunkLimits {
+            max_bytes: self.attachments_max_bytes,
+            bytes_per_ip_per_day: self.attachments_bytes_per_ip_per_day,
+            ..ChunkLimits::default()
         };
         cfg.wake = self.wake.clone();
         cfg.origin_lookup = self.info.origin_lookup;
@@ -704,6 +725,39 @@ mod tests {
         let w = Config::parse(&on).unwrap().wake;
         assert!(w.enabled);
         assert_eq!(w.max_subscriptions, 1_000_000);
+    }
+
+    #[test]
+    fn attachments_defaults_and_zero() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.attachments_max_bytes, 20 << 30);
+        assert_eq!(c.attachments_bytes_per_ip_per_day, 2 << 30);
+        let key = || SigningKey::from_bytes(&[1; 32]);
+        assert_eq!(
+            c.server_config(vec![], key()).chunk_limits,
+            ChunkLimits::default()
+        );
+        // 0 disables attachments.
+        let c = Config::parse("attachments_max_bytes = 0").unwrap();
+        assert_eq!(c.attachments_max_bytes, 0);
+        assert_eq!(c.server_config(vec![], key()).chunk_limits.max_bytes, 0);
+        let c = Config::parse(&format!(
+            "attachments_max_bytes = 1048576\nattachments_bytes_per_ip_per_day = {MAX_CHUNK_BYTES}"
+        ))
+        .unwrap();
+        let limits = c.server_config(vec![], key()).chunk_limits;
+        assert_eq!(
+            (limits.max_bytes, limits.bytes_per_ip_per_day),
+            (1 << 20, u64::from(MAX_CHUNK_BYTES))
+        );
+        assert_eq!(limits.streams, ChunkLimits::default().streams);
+        // A day's allowance below one chunk would refuse every chunk.
+        for bad in [
+            "attachments_bytes_per_ip_per_day = 1".to_string(),
+            format!("attachments_bytes_per_ip_per_day = {}", MAX_CHUNK_BYTES - 1),
+        ] {
+            assert!(Config::parse(&bad).is_err(), "{bad} must be rejected");
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use barking_core::Core;
+use barking_core::attachment::{STRIPPED_DATE, STRIPPED_DEVICE, STRIPPED_LOCATION};
 use barking_core::core::{
     R_AMBIGUOUS_SENDER, R_AWAITING_CARD, R_BAD_CONTENT, R_BLOCKED, R_CARD_MISMATCH, R_HANDSHAKE,
     R_ID_MISMATCH, R_ID_REUSED, R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE,
@@ -35,8 +36,10 @@ pub struct LogEntry {
     /// One of `log_keys()`: the app's text.
     pub key: String,
     /// Values of the text, in order. An arg starting with `@` is a token
-    /// (see `log_arg_tokens()`) the app translates; the others are
-    /// shown as they are (names, counts, short identifiers, Unix seconds).
+    /// (see `log_arg_tokens()`) the app translates, or a list of tokens
+    /// separated by `,` (each with its `@`) the app shows translated and
+    /// joined; the others are shown as they are (names, counts, short
+    /// identifiers, sizes in bytes, Unix seconds).
     pub args: Vec<String>,
     /// Security class of the log.
     pub security: bool,
@@ -44,7 +47,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 44;
+const VARIANTS: usize = 46;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -94,6 +97,8 @@ const KEYS: [&str; VARIANTS] = [
     "log.auto_resent",
     "log.auto_resend_stopped",
     "log.auto_reinvited",
+    "log.attachment_stored",
+    "log.attachment_erased",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -145,6 +150,8 @@ fn index(e: &TransparencyEvent) -> usize {
         E::AutoResent { .. } => 41,
         E::AutoResendStopped { .. } => 42,
         E::AutoReinvited { .. } => 43,
+        E::AttachmentStored { .. } => 44,
+        E::AttachmentErased { .. } => 45,
     }
 }
 
@@ -205,6 +212,12 @@ const TOKENS: &[&str] = &[
     "rescue_held",
     "auto_stop_cap",
     "auto_stop_silent",
+    "attachment_stored_first",
+    "attachment_stored_again",
+    "stripped_location",
+    "stripped_device",
+    "stripped_date",
+    "stripped_none",
 ];
 
 /// Keys of the log, for the app's translation check.
@@ -274,6 +287,26 @@ fn resolution_token(how: RequestResolution) -> String {
         RequestResolution::AddedDirectly => "request_added_directly",
         RequestResolution::Evicted => "request_evicted",
     })
+}
+
+/// Tokens of the metadata removed from an attachment
+/// (`attachment::STRIPPED_*` bits), joined by `,`; `@stripped_none` for
+/// none.
+fn stripped_tokens(stripped: u8) -> String {
+    let tokens: Vec<String> = [
+        (STRIPPED_LOCATION, "stripped_location"),
+        (STRIPPED_DEVICE, "stripped_device"),
+        (STRIPPED_DATE, "stripped_date"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| stripped & bit != 0)
+    .map(|(_, t)| token(t))
+    .collect();
+    if tokens.is_empty() {
+        token("stripped_none")
+    } else {
+        tokens.join(",")
+    }
 }
 
 fn sync_token(k: SyncKind) -> String {
@@ -466,6 +499,32 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
                 }),
             ],
         ),
+        // No contact: the text names none (nor any key, chunk, node
+        // address or file name).
+        E::AttachmentStored {
+            nodes,
+            expires_at,
+            bytes_before,
+            bytes_after,
+            stripped,
+            again,
+            ..
+        } => (
+            "node",
+            vec![
+                token(if *again {
+                    "attachment_stored_again"
+                } else {
+                    "attachment_stored_first"
+                }),
+                nodes.to_string(),
+                expires_at.to_string(),
+                bytes_before.to_string(),
+                bytes_after.to_string(),
+                stripped_tokens(*stripped),
+            ],
+        ),
+        E::AttachmentErased { nodes, .. } => ("node", vec![nodes.to_string()]),
         E::RescueReceived { from, outcome } => {
             let how = if *outcome == RESCUE_HELD {
                 "rescue_held"
@@ -724,6 +783,20 @@ mod tests {
                 contact: fp(1),
                 attempt: 1,
             },
+            E::AttachmentStored {
+                contact: fp(1),
+                kind: 5,
+                nodes: 3,
+                expires_at: 1_700_604_800,
+                bytes_before: 4_000_000,
+                bytes_after: 1_500_000,
+                stripped: STRIPPED_LOCATION | STRIPPED_DATE,
+                again: false,
+            },
+            E::AttachmentErased {
+                contact: fp(1),
+                nodes: 3,
+            },
         ]
     }
 
@@ -753,11 +826,65 @@ mod tests {
                     .contains(&entry.family.as_str())
             );
             assert_eq!(entry.security, e.is_security());
-            // Every token used is listed.
+            // Every token used is listed (a list of tokens: each one).
             for a in entry.args.iter().filter(|a| a.starts_with('@')) {
-                assert!(tokens.contains(a), "token {a} not listed");
+                for t in a.split(',') {
+                    assert!(tokens.contains(t), "token {t} not listed");
+                }
             }
         }
+    }
+
+    /// Spec partie B: the metadata removed is a list of tokens, the sizes
+    /// and the expiry raw numbers; no contact, key, node or file name.
+    #[test]
+    fn attachment_args() {
+        let names = HashMap::from([(fp(1), "Alice".to_owned())]);
+        let stored = |stripped, again| TransparencyEvent::AttachmentStored {
+            contact: fp(1),
+            kind: 5,
+            nodes: 2,
+            expires_at: 1_700_000_000,
+            bytes_before: 4_000_000,
+            bytes_after: 1_500_000,
+            stripped,
+            again,
+        };
+        let e = entry_of(
+            1,
+            1,
+            &stored(STRIPPED_LOCATION | STRIPPED_DATE, false),
+            &names,
+        );
+        assert_eq!(e.key, "log.attachment_stored");
+        assert_eq!(
+            e.args,
+            [
+                "@attachment_stored_first",
+                "2",
+                "1700000000",
+                "4000000",
+                "1500000",
+                "@stripped_location,@stripped_date"
+            ]
+        );
+        let e = entry_of(1, 1, &stored(0, true), &names);
+        assert_eq!(e.args[0], "@attachment_stored_again");
+        assert_eq!(e.args[5], "@stripped_none");
+        let all = STRIPPED_LOCATION | STRIPPED_DEVICE | STRIPPED_DATE;
+        assert_eq!(
+            entry_of(1, 1, &stored(all, false), &names).args[5],
+            "@stripped_location,@stripped_device,@stripped_date"
+        );
+        let erased = TransparencyEvent::AttachmentErased {
+            contact: fp(1),
+            nodes: 3,
+        };
+        let e = entry_of(1, 1, &erased, &names);
+        assert_eq!(
+            (e.key.as_str(), e.args),
+            ("log.attachment_erased", vec!["3".to_owned()])
+        );
     }
 
     /// Spec §5.1: the log says a deletion came from another of my devices.

@@ -72,10 +72,27 @@ impl Writer {
     /// the result is handed back, or when the operation is abandoned. `None`: the
     /// operation panicked, its batch was not committed (logged by the
     /// writer), or the writer has stopped.
+    #[cfg(test)]
     pub(crate) async fn run<T, F, H>(&self, f: F, hold: H) -> Option<Result<T>>
     where
         T: Send + 'static,
         F: FnOnce(&mut NodeStore, &Policy) -> Result<T> + Send + 'static,
+        H: Send + 'static,
+    {
+        self.run_then(f, |_| {}, hold).await
+    }
+
+    /// `run`, then `after` on the result of `f` once its batch is committed,
+    /// on the writer thread, before the result is handed back. The `after`
+    /// of the operations run in commit order, one at a time: the file
+    /// operations of the chunks (`chunks`) follow the rows they go with,
+    /// whatever the requests racing them. Never run for an error, nor for
+    /// a batch not committed. `after` must be short and must not panic.
+    pub(crate) async fn run_then<T, F, A, H>(&self, f: F, after: A, hold: H) -> Option<Result<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut NodeStore, &Policy) -> Result<T> + Send + 'static,
+        A: FnOnce(&T) + Send + 'static,
         H: Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
@@ -83,6 +100,9 @@ impl Writer {
             let r = f(store, policy);
             let ok = r.is_ok();
             let deliver: Deliver = Box::new(move || {
+                if let Ok(v) = &r {
+                    after(v);
+                }
                 // Slots first: a caller that sends its next request on this
                 // result must find them free.
                 drop(hold);

@@ -163,6 +163,14 @@ public protocol DeviceHandle: AnyObject, Sendable {
     func mediaPreview(kind: MediaKindInfo, url: String, utcOffsetSecs: Int32) throws -> Data
     func sendMedia(contact: String, media: MediaInfo, utcOffsetSecs: Int32, replyTo: Int64?, ttlSecs: UInt32?) throws
     func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo]
+
+    // Attachments (spec partie B)
+    /// The network the phone uses (`NetworkKindMonitor`), before the first
+    /// sync and on each change; memory only.
+    func setNetwork(kind: NetworkKind)
+    /// Uploads, downloads and erasures due, within `deadlineMs`. The app's
+    /// device only (`InvalidInput` without an attachment directory).
+    func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary
 }
 
 extension Device: DeviceHandle {}

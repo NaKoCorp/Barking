@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use barking_core::attachment::NetKind;
 use barking_core::contact::ContactCard;
 use barking_core::core::{InviteOutcome, MediaUse};
 use barking_core::identity::Fingerprint;
@@ -15,6 +16,7 @@ use barking_net::geo::IpDb;
 use barking_net::media::{HttpsTransport, MediaKeys};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::attachments::{AttachmentInfo, Transfers, message_attachments};
 use crate::delivery::{Delivery, DeliveryState, delivery_of, state_of};
 use crate::lock::DbLock;
 use crate::media::{MediaInfo, MediaUnavailableInfo, message_media};
@@ -35,6 +37,12 @@ pub struct DeviceConfig {
     pub lock_timeout_ms: u64,
     /// Accept non-routable node addresses (development builds only).
     pub allow_private: bool,
+    /// Directory of the attachment files, in the shared container (App
+    /// Group): the app's only. Empty in the notification and share
+    /// extensions: their core has no attachment directory, so it never
+    /// sweeps it (it could remove a file the app has just imported and not
+    /// yet linked) and runs no transfer (`run_attachment_transfers`).
+    pub attachments_dir: String,
 }
 
 /// Never prints the key.
@@ -46,6 +54,7 @@ impl std::fmt::Debug for DeviceConfig {
             .field("db_key", &"<redacted>")
             .field("lock_timeout_ms", &self.lock_timeout_ms)
             .field("allow_private", &self.allow_private)
+            .field("attachments_dir", &self.attachments_dir)
             .finish()
     }
 }
@@ -139,6 +148,11 @@ pub struct Message {
     /// "never shown" ceiling); `None` for a plain message.
     #[uniffi(default = None)]
     pub expire_at: Option<u64>,
+    /// The attachments of this message, in album order (`body` is then
+    /// its caption), as read on the network last given to `set_network`;
+    /// `Device::attachments` adds the progress of a running transfer.
+    #[uniffi(default = [])]
+    pub attachments: Vec<AttachmentInfo>,
     /// The media this message is, from a provider; `body` then reads its
     /// kind ("GIF", "Sticker"...; never its title). `None` for a text, and
     /// for a media from a source this client does not know (see
@@ -173,6 +187,32 @@ pub struct Device {
     /// while the app is in the foreground: each opening of the core unlocks
     /// the root with it. Never set in the notification extension.
     root_key: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    /// The network the app last reported (`set_network`), in memory only:
+    /// `Constrained` until it does. Read at the start of each automatic
+    /// resend pass (and each manual Retry) for the re-upload guards.
+    network: Mutex<NetworkKind>,
+    /// The attachment transfer run of this process, its progress and the
+    /// cancels it must see (in memory only).
+    pub(crate) transfers: Transfers,
+}
+
+/// The network the phone uses, as the app sees it (plan, "network kind"):
+/// Low Data Mode is `Constrained` whatever the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum NetworkKind {
+    Wifi,
+    Cellular,
+    Constrained,
+}
+
+impl From<NetworkKind> for NetKind {
+    fn from(k: NetworkKind) -> Self {
+        match k {
+            NetworkKind::Wifi => NetKind::Wifi,
+            NetworkKind::Cellular => NetKind::Cellular,
+            NetworkKind::Constrained => NetKind::Constrained,
+        }
+    }
 }
 
 /// Where the root of this device stands (security review M4).
@@ -263,6 +303,8 @@ impl Device {
             media_transport: Mutex::default(),
             media_uncounted: Mutex::default(),
             root_key: Mutex::default(),
+            network: Mutex::new(NetworkKind::Constrained),
+            transfers: Transfers::default(),
         })
     }
 
@@ -320,6 +362,26 @@ impl Device {
 
     pub(crate) fn allow_private(&self) -> bool {
         self.config.allow_private
+    }
+
+    /// The attachment directory, `None` in an extension (empty).
+    pub(crate) fn attachments_dir(&self) -> Option<PathBuf> {
+        let dir = &self.config.attachments_dir;
+        (!dir.is_empty()).then(|| PathBuf::from(dir))
+    }
+
+    /// Gives `core` the attachment directory, if this process has one: at
+    /// every opening.
+    fn attach_files(&self, core: &mut Core) {
+        if let Some(dir) = self.attachments_dir() {
+            core.set_attachments_dir(dir);
+        }
+    }
+
+    /// The network last reported by the app (`set_network`),
+    /// `Constrained` until then.
+    pub(crate) fn network(&self) -> NetKind {
+        (*self.network.lock().unwrap_or_else(PoisonError::into_inner)).into()
     }
 
     /// The IP base given to `set_ipdb_path`, opened at the first call that
@@ -391,6 +453,7 @@ impl Device {
             return self.run_on_core(lock, f);
         }
         let mut core = Core::open_read(&PathBuf::from(&self.config.db_path), &self.key)?;
+        self.attach_files(&mut core);
         let out = f(&mut core);
         drop(core);
         drop(lock);
@@ -405,6 +468,7 @@ impl Device {
         f: impl FnOnce(&mut Core) -> Result<T, BarkingError>,
     ) -> Result<T, BarkingError> {
         let mut core = Core::open(&PathBuf::from(&self.config.db_path), &self.key, now())?;
+        self.attach_files(&mut core);
         self.unlock_with_key(&mut core)?;
         let out = f(&mut core);
         drop(core);
@@ -493,6 +557,17 @@ impl Device {
     /// root is locked again at the next opening of the core.
     pub fn lock_root(&self) {
         *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The network the phone now uses (`NWPath`, Low Data Mode as
+    /// `Constrained`), given at start and on each change; kept in memory.
+    /// Until the first call the device behaves as on `Constrained`: no
+    /// attachment uploads again, nothing but voice messages downloads by
+    /// itself. The app calls it before its first `sync` (whose automatic
+    /// resends read it) and before any `run_attachment_transfers`; a run
+    /// reads it as it starts, so the app starts a new one on a change.
+    pub fn set_network(&self, kind: NetworkKind) {
+        *self.network.lock().unwrap_or_else(PoisonError::into_inner) = kind;
     }
 
     /// Where the root of this device stands.
@@ -644,11 +719,12 @@ impl Device {
 
     pub fn messages_with(&self, contact: String) -> Result<Vec<Message>, BarkingError> {
         guard(|| {
+            let net = self.network();
             self.with_core_read(|core| {
                 let fp = core.resolve(&contact)?;
                 core.messages_with_delivery(&fp, now())?
                     .into_iter()
-                    .map(|(m, d)| message_of(core, m, d))
+                    .map(|(m, d)| message_of(core, m, d, net))
                     .collect()
             })
         })
@@ -680,13 +756,16 @@ fn card_error(e: CoreError) -> BarkingError {
     }
 }
 
+/// The message row `m` as the apps show it, its attachments read on `net`.
 pub(crate) fn message_of(
     core: &Core,
     m: barking_core::store::MessageRow,
     delivery: Option<DeliverySummary>,
+    net: NetKind,
 ) -> Result<Message, BarkingError> {
     let (media, media_unavailable) = message_media(m.media.clone());
     Ok(Message {
+        attachments: message_attachments(core, m.id, net)?,
         route: crate::route::route_hint(core, m.id)?,
         reply_to: quote_of(core, &m)?,
         reactions: chips_of(core, &m)?,
@@ -731,6 +810,7 @@ mod tests {
             db_key: key,
             lock_timeout_ms: 0,
             allow_private: false,
+            attachments_dir: String::new(),
         }
     }
 
@@ -741,6 +821,18 @@ mod tests {
         let device = Device::new(config(vec![7; 32])).unwrap();
         assert!(device.config.db_key.iter().all(|b| *b == 0));
         assert_eq!(device.key, [7; 32]);
+    }
+
+    /// The network kind is `Constrained` until the app reports one (no
+    /// re-upload before), then the last one reported.
+    #[test]
+    fn network_constrained_until_set() {
+        let device = Device::new(config(vec![7; 32])).unwrap();
+        assert_eq!(device.network(), NetKind::Constrained);
+        device.set_network(NetworkKind::Cellular);
+        assert_eq!(device.network(), NetKind::Cellular);
+        device.set_network(NetworkKind::Wifi);
+        assert_eq!(device.network(), NetKind::Wifi);
     }
 
     /// Logs and panics never carry the key.

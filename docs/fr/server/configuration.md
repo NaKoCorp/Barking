@@ -24,7 +24,7 @@ Sous Linux, `[::]` accepte aussi l'IPv4 quand `net.ipv6.bindv6only=0`, le régla
 
 ### `data_dir`
 
-Répertoire de `node.key` (mode `0600`) et de `node.db`, créés par `barking-node init`. Par défaut : `/var/lib/barking-node`.
+Répertoire de `node.key` (mode `0600`) et de `node.db`, créés par `barking-node init`, et de `chunks/`, les morceaux de pièces jointes, créé au démarrage. Par défaut : `/var/lib/barking-node`.
 
 `run` et `init --config` le lisent ici. `status` et `peers` ne lisent pas la configuration : passez-leur `--data-dir` si vous l'avez changé.
 
@@ -33,6 +33,18 @@ Répertoire de `node.key` (mode `0600`) et de `node.db`, créés par `barking-no
 Plafond des octets stockés, paquets et accusés de réception confondus. Par défaut : `1073741824` (1 Gio). Petit appareil : `268435456` (256 Mio).
 
 Une fois plein, le nœud refuse les nouveaux paquets avec `NodeFull`. À mesure qu'il se remplit, la preuve de travail qu'il demande aux clients augmente aussi. Au moins 1.
+
+### `attachments_max_bytes`
+
+Plafond des octets de morceaux de pièces jointes gardés, à part de `storage_max_bytes`. Par défaut : `21474836480` (20 Gio). Petit appareil : `0`, ou quelques Gio sur un disque plutôt qu'une carte SD.
+
+Les morceaux sont des fragments chiffrés de 4 Mio au plus des fichiers que les gens envoient ; le nœud garde chacun 7 jours au plus, dans des fichiers sous `chunks/` dans `data_dir`. Une fois le plafond atteint, les nouveaux morceaux sont refusés avec `NodeFull`, et la preuve de travail demandée pour un morceau augmente à mesure qu'il se remplit. `0` désactive les pièces jointes : le nœud refuse les morceaux avec `Unsupported` et son enregistrement ne les annonce pas, les clients ne le choisissent donc pas.
+
+### `attachments_bytes_per_ip_per_day`
+
+Octets de morceaux de pièces jointes qu'une adresse IPv4, ou un préfixe IPv6 /64, peut déposer par jour. Par défaut : `2147483648` (2 Gio). Au moins un morceau, `4194320`.
+
+Au-delà, les morceaux de cette adresse sont refusés avec `RateLimited` jusqu'à ce que l'allocation se reconstitue au fil de la journée. Chaque adresse peut aussi avoir 4 transferts de morceaux à la fois et faire passer 8 Mio/s de morceaux ; le nœud, 64 transferts à la fois en tout.
 
 ### `pow_bits`
 

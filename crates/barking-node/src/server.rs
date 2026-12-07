@@ -34,9 +34,10 @@
 //!   /56, /48 and /24, in memory only; no address is logged. An evicted
 //!   connection (full table) is closed with the `CLOSE_EVICTED` code.
 //! - **Timeouts**: handshake and `Hello` under `hello_timeout` (5 s);
-//!   connection closed without a new request for `idle_timeout` (60 s, also
-//!   the QUIC idle timeout); reading a request under `request_timeout`
-//!   (10 s).
+//!   connection closed after `idle_timeout` (60 s, also the QUIC idle
+//!   timeout) without a new request nor a stream running (a chunk transfer
+//!   runs within its own deadline, `chunk::chunk_deadline`); reading a
+//!   request under `request_timeout` (10 s).
 //! - **Streams**: at most `max_streams` (4) simultaneous bidirectional
 //!   streams per connection, no unidirectional stream; reduced receive
 //!   (256 KiB) and send (2 MiB) windows: bounded memory per connection.
@@ -84,6 +85,11 @@
 //!   and no table task starts. With it, two background tasks: table
 //!   maintenance (`dht::maintain`) and replication between responsible
 //!   nodes (`dht::replicate`).
+//! - **Attachment chunks** (protocol 7): `PutChunk` and `GetChunk` stream
+//!   their bytes past the frame limits and are served by `chunks` before
+//!   the response reservation (after the throughput check of their frame);
+//!   `DeleteChunks` goes through `handle`. The chunk directory is opened,
+//!   and swept, before the node listens. See `chunks`.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -109,11 +115,15 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::chunk_store::ChunkDir;
+use crate::chunks::{self, Chunks};
 use crate::config::DhtConfig;
 use crate::dht::replicate::{self, PassReport};
 use crate::dht::{Dht, maintain};
 use crate::info::{InfoState, info_loop};
-use crate::limits::{ConnectionSlot, GroupDbJob, GroupTokens, LimitConfig, Limiter, SlotLimits};
+use crate::limits::{
+    ChunkLimits, ConnectionSlot, GroupDbJob, GroupTokens, LimitConfig, Limiter, SlotLimits,
+};
 use crate::origin::{HickoryLookup, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
 use crate::store::{
@@ -164,7 +174,7 @@ const CLOSE_PROTOCOL: u32 = 1;
 const CLOSE_IDLE: u32 = 2;
 const CLOSE_ABUSE: u32 = 3;
 const CLOSE_EVICTED: u32 = 4;
-const STREAM_REFUSED: u32 = 1;
+pub(crate) const STREAM_REFUSED: u32 = 1;
 
 pub struct ServerConfig {
     /// Already-bound UDP sockets (one per listen address).
@@ -174,6 +184,8 @@ pub struct ServerConfig {
     pub limits: LimitConfig,
     /// Caps on the durable slots held (protocol 6).
     pub slot_limits: SlotLimits,
+    /// Quota and per-group budget of attachment chunks (protocol 7).
+    pub chunk_limits: ChunkLimits,
     /// Cost of the slot proof the node requires (`ProofParams::SLOT`;
     /// test networks `LIGHT`, with clients that agree).
     pub slot_proof: ProofParams,
@@ -241,6 +253,11 @@ pub struct ServerConfig {
     /// Default: `None`.
     #[cfg(feature = "test-harness")]
     pub test_close_after_fetches: Option<u32>,
+    /// Tests only (feature `test-harness`): moves the bytes of each chunk
+    /// stream at this many bytes per second at most, both ways, on top of
+    /// the chunk bucket (the write deadline still applies). Default: `None`.
+    #[cfg(feature = "test-harness")]
+    pub test_chunk_rate: Option<u64>,
 }
 
 /// Gauge: current value and maximum reached.
@@ -302,6 +319,8 @@ pub struct ServerStats {
     wake_rerouted: AtomicU64,
     /// Refusals per reason (index: `reason_index`).
     refusals: [AtomicU64; REASONS.len()],
+    /// Chunk deposits accepted since startup (never drained).
+    chunk_puts: AtomicU64,
     /// Replication: since startup, and since the last `drain`.
     replication: Mutex<ReplicationStats>,
     replication_period: Mutex<ReplicationStats>,
@@ -387,6 +406,16 @@ impl ServerStats {
 
     pub fn deposit_ok(&self) {
         self.deposits_ok.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts an accepted chunk deposit.
+    pub fn chunk_stored(&self) {
+        self.chunk_puts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Chunk deposits accepted since startup.
+    pub fn chunk_puts(&self) -> u64 {
+        self.chunk_puts.load(Ordering::Relaxed)
     }
 
     pub fn fetch_served(&self) {
@@ -626,6 +655,7 @@ impl ServerConfig {
             key,
             limits: LimitConfig::default(),
             slot_limits: SlotLimits::default(),
+            chunk_limits: ChunkLimits::default(),
             slot_proof: ProofParams::SLOT,
             hello_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(60),
@@ -656,6 +686,8 @@ impl ServerConfig {
             test_purge_interval: None,
             #[cfg(feature = "test-harness")]
             test_close_after_fetches: None,
+            #[cfg(feature = "test-harness")]
+            test_chunk_rate: None,
         }
     }
 }
@@ -704,6 +736,8 @@ pub(crate) struct Shared {
     wake_sender: Option<WakeSender>,
     /// Precomputed `Info` report.
     info: Arc<InfoState>,
+    /// Attachment chunks (protocol 7).
+    pub(crate) chunks: Chunks,
     /// Tests only: see `ServerConfig::test_swallow_deposits`.
     #[cfg(feature = "test-harness")]
     swallow_deposits: bool,
@@ -766,7 +800,7 @@ impl Shared {
     }
 
     /// Write deadline of a response of `len` bytes.
-    fn write_deadline(&self, len: usize) -> Duration {
+    pub(crate) fn write_deadline(&self, len: usize) -> Duration {
         write_deadline(self.request_timeout, len, self.min_send_rate)
     }
 }
@@ -825,12 +859,25 @@ impl Shared {
         group: Option<&ConnectionSlot>,
         f: impl FnOnce(&mut NodeStore, &Policy) -> Result<T> + Send + 'static,
     ) -> Stored<T> {
+        self.with_store_then(wait, group, f, |_| {}).await
+    }
+
+    /// `with_store`, then `after` on the result once committed, on the
+    /// writer thread and in commit order (`Writer::run_then`): the file
+    /// operations of the chunks.
+    pub(crate) async fn with_store_then<T: Send + 'static>(
+        self: &Arc<Self>,
+        wait: bool,
+        group: Option<&ConnectionSlot>,
+        f: impl FnOnce(&mut NodeStore, &Policy) -> Result<T> + Send + 'static,
+        after: impl FnOnce(&T) + Send + 'static,
+    ) -> Stored<T> {
         let Some(slots) = self.db_slots(wait, group).await else {
             return Stored::Busy;
         };
         // The slots are returned when the result is handed back, after the
         // commit, even if the request was abandoned in the meantime.
-        match self.writer.run(f, slots).await {
+        match self.writer.run_then(f, after, slots).await {
             Some(Ok(v)) => Stored::Done(v),
             Some(Err(e)) => {
                 tracing::error!("internal storage error: {e}");
@@ -934,6 +981,21 @@ pub async fn run(
         ));
     }
 
+    // The chunk files beside the database, swept of what a crash left
+    // before the node listens; none for a database in memory.
+    let chunk_dir = match store.file_path() {
+        Some(db) => Some(ChunkDir::open(&chunks::data_dir_of(&db), &store)?),
+        None => None,
+    };
+    if chunk_dir.is_none() && config.chunk_limits.max_bytes > 0 {
+        tracing::warn!("database in memory: attachment chunks disabled");
+    }
+    #[cfg(feature = "test-harness")]
+    let chunk_rate = config.test_chunk_rate;
+    #[cfg(not(feature = "test-harness"))]
+    let chunk_rate = None;
+    let chunks = Chunks::new(chunk_dir, config.chunk_limits, chunk_rate);
+
     let mut qcfg = tls::quinn_server_config(&config.key);
     let mut transport = quinn::TransportConfig::default();
     transport
@@ -990,6 +1052,7 @@ pub async fn run(
             db_jobs_per_group(config.max_db_jobs),
             config.dht_tick,
             config.dht_diversity,
+            chunks.enabled(),
         ))
     });
 
@@ -1057,6 +1120,7 @@ pub async fn run(
         wake_signal: wake::WakeSignal::new(subscriptions_held),
         wake_sender,
         info: Arc::clone(&info),
+        chunks,
         #[cfg(feature = "test-harness")]
         swallow_deposits: config.test_swallow_deposits,
         #[cfg(feature = "test-harness")]
@@ -1147,8 +1211,14 @@ pub async fn run(
 }
 
 /// Purges all expired rows, one database operation per batch of
-/// `PURGE_BATCH`: deposits run between two batches.
+/// `PURGE_BATCH`: deposits run between two batches. Then the expired
+/// attachment chunks and their files (`chunks::purge`).
 async fn purge_all(shared: &Arc<Shared>) {
+    purge_rows(shared).await;
+    chunks::purge(shared).await;
+}
+
+async fn purge_rows(shared: &Arc<Shared>) {
     loop {
         let now = unix_now();
         match shared
@@ -1348,8 +1418,14 @@ async fn serve_connection(
     let mut streams = JoinSet::new();
     loop {
         while streams.try_join_next().is_some() {}
+        // Idle only without a stream running: a slow chunk transfer, within
+        // its own deadline, keeps the connection; the timer starts again
+        // once the last stream ends.
+        let busy = !streams.is_empty();
         let next = tokio::select! {
-            r = timeout(shared.idle_timeout, conn.accept_bi()) => r,
+            r = conn.accept_bi() => Ok(r),
+            () = tokio::time::sleep(shared.idle_timeout), if !busy => Err(()),
+            Some(_) = streams.join_next(), if busy => continue,
             _ = stop.changed() => {
                 conn.close(CLOSE_NORMAL.into(), b"arret");
                 break;
@@ -1478,7 +1554,7 @@ async fn read_request(
 /// Writes the response and waits for its complete acknowledgement, within
 /// `limit`; otherwise (timeout, stopped by the peer) the stream is reset.
 /// True if acknowledged.
-async fn respond(send: &mut SendStream, bytes: &[u8], limit: Duration) -> bool {
+pub(crate) async fn respond(send: &mut SendStream, bytes: &[u8], limit: Duration) -> bool {
     let sent = timeout(limit, async {
         send.write_all(bytes).await.ok()?;
         send.finish().ok()?;
@@ -1517,7 +1593,7 @@ async fn respond_paced(send: &mut SendStream, bytes: &[u8], limit: Duration, rat
     }
 }
 
-fn encode(resp: &Response) -> Vec<u8> {
+pub(crate) fn encode(resp: &Response) -> Vec<u8> {
     frame::encode(resp, MAX_RESPONSE_BYTES).unwrap_or_else(|_| {
         // A page is bounded under `MAX_RESPONSE_BYTES`: does not happen.
         frame::encode(&Response::Error(ErrorReason::NodeFull), MAX_RESPONSE_BYTES)
@@ -1557,6 +1633,7 @@ async fn hello(conn: &Connection, shared: &Arc<Shared>) -> bool {
                             max_request_bytes: MAX_REQUEST_BYTES as u32,
                             max_response_bytes: MAX_RESPONSE_BYTES as u32,
                             wake: shared.wake.enabled,
+                            max_chunk_bytes: shared.chunks.max_chunk_bytes(),
                         },
                     },
                     true,
@@ -1605,6 +1682,16 @@ async fn serve_stream(
         return;
     }
     state.refusals.store(0, Ordering::Relaxed);
+
+    // Chunk transfers carry their bytes on this stream: served apart,
+    // without a response reservation.
+    let req = match req {
+        Ok(req @ (Request::PutChunk { .. } | Request::GetChunk { .. })) => {
+            chunks::serve(req, send, recv, &shared, &state.slot, state.remote.ip()).await;
+            return;
+        }
+        other => other,
+    };
 
     // Response reservation taken before any work; cap reached: refusal.
     let reserve = match &req {
@@ -1875,6 +1962,16 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
         }
         // A node is not a relay.
         Request::Wake { .. } => Stored::Done(Response::Error(ErrorReason::Unsupported)),
+        Request::DeleteChunks {
+            delete_key,
+            at,
+            sig,
+            pow,
+        } => chunks::delete(shared, group, delete_key, at, sig, pow).await,
+        // Served by `chunks::serve` before `handle` (`serve_stream`).
+        Request::PutChunk { .. } | Request::GetChunk { .. } => {
+            Stored::Done(Response::Error(ErrorReason::Malformed))
+        }
         // From memory, through the same limiters as any request; not logged.
         Request::Info { relay } => Stored::Done(Response::Info(shared.info.snapshot(relay))),
         Request::Ping { .. }

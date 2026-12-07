@@ -311,12 +311,12 @@ async fn hello_announces_relay_limits() {
 }
 
 #[tokio::test]
-async fn hello_below_v6_refused() {
-    // Protocol 6 is the oldest a relay serves; a peer that reaches it is
+async fn hello_below_v7_refused() {
+    // Protocol 7 is the oldest a relay serves; a peer that reaches it is
     // served whatever its minimum.
     let relay = start(ConnLimits::default()).await;
     let session = Client::connect(relay.addr, relay.id).await.unwrap();
-    for (version, min_version) in [(2, 2), (5, 5), (6, 2)] {
+    for (version, min_version) in [(2, 2), (6, 6), (7, 2)] {
         let (mut send, mut recv) = session.connection().open_bi().await.unwrap();
         let hello = Request::Hello {
             version,
@@ -332,7 +332,7 @@ async fn hello_below_v6_refused() {
                 .unwrap();
         match (version, resp) {
             (
-                6,
+                7,
                 Response::Hello {
                     version,
                     min_version,
@@ -340,9 +340,9 @@ async fn hello_below_v6_refused() {
                 },
             ) => {
                 assert_eq!(version, barking_proto::PROTOCOL_VERSION);
-                assert_eq!(min_version, 6);
+                assert_eq!(min_version, 7);
             }
-            (v, Response::Error(barking_proto::ErrorReason::VersionTooOld)) if v < 6 => {}
+            (v, Response::Error(barking_proto::ErrorReason::VersionTooOld)) if v < 7 => {}
             (_, other) => panic!("unexpected answer to Hello: {other:?}"),
         }
     }

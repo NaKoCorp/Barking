@@ -34,6 +34,8 @@
 "log.auto_resent" = "Message renvoyé automatiquement à %1$@ (tentative %2$@ sur 3) : aucun de ses appareils ne l’a confirmé.";
 "log.auto_resend_stopped" = "Renvois automatiques à %1$@ arrêtés : %2$@.";
 "log.auto_reinvited" = "Invitation renvoyée automatiquement à %1$@ (tentative %2$@ sur 3) : elle n’a pas été acceptée avant l’expiration de ses paquets.";
+"log.attachment_stored" = "%1$@ sur %2$@ nœuds jusqu’au %3$@ (%4$@ avant compression, %5$@ envoyés ; retiré : %6$@).";
+"log.attachment_erased" = "Pièce jointe supprimée de %1$@ nœuds : tous les appareils attendus l’ont reçue.";
 "log.admin_transfer_started" = "La clé racine a été envoyée, chiffrée, à ton appareil %1$@. Cet appareil la garde jusqu’à sa confirmation, puis l’efface.";
 "log.admin_transferred" = "Ton appareil %1$@ est maintenant l’administrateur. Cet appareil a effacé sa copie de la clé racine.";
 "log.admin_received" = "Cet appareil est maintenant l’administrateur : il a reçu la clé racine d’un autre de tes appareils.";
@@ -86,6 +88,12 @@
 "log.arg.rescue_held" = "pas un contact, ses messages sont gardés non lus avec son invitation";
 "log.arg.auto_stop_cap" = "trois tentatives sont restées sans réponse";
 "log.arg.auto_stop_silent" = "rien n’est venu de cette personne depuis 30 jours";
+"log.arg.attachment_stored_first" = "Pièce jointe chiffrée";
+"log.arg.attachment_stored_again" = "Pièce jointe renvoyée, chiffrée";
+"log.arg.stripped_location" = "GPS";
+"log.arg.stripped_device" = "modèle de l’appareil";
+"log.arg.stripped_date" = "date";
+"log.arg.stripped_none" = "rien";
 "log.arg.reason_unknown_sender" = "expéditeur inconnu";
 "log.arg.reason_ambiguous_sender" = "expéditeur ambigu";
 "log.arg.reason_handshake" = "la session n’a pas pu s’ouvrir";
@@ -135,6 +143,8 @@
 "log.title.auto_resent" = "Message renvoyé à %1$@";
 "log.title.auto_resend_stopped" = "Renvois automatiques à %1$@ arrêtés";
 "log.title.auto_reinvited" = "Invitation renvoyée à %1$@";
+"log.title.attachment_stored" = "Pièce jointe déposée sur des nœuds";
+"log.title.attachment_erased" = "Pièce jointe retirée des nœuds";
 "log.title.admin_transfer_started" = "Clé racine envoyée à %1$@";
 "log.title.admin_transferred" = "%1$@ est l’administrateur";
 "log.title.admin_received" = "Cet appareil est l’administrateur";
