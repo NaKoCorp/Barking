@@ -89,7 +89,9 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   key), `ref` the postcard of its current `MediaRef`, `delete_key`
 ///   the deletion key (on the sending device only), `state`
 ///   (`AttachmentState`), `file` the local plaintext path (under
-///   `attachments_dir`, named by the wire id), `done` the bitmap of the
+///   `attachments_dir`, named by the wire id), `plain_hash` the BLAKE3 of
+///   the prepared plaintext (sending device only, recorded at import and
+///   checked before any re-encryption), `done` the bitmap of the
 ///   chunks downloaded, `requested` a download asked by the user,
 ///   `original_bytes` and `stripped` (size before compression, metadata
 ///   removed) for the log, `asks`/`asked_at` the "ask again" requests
@@ -339,6 +341,7 @@ CREATE TABLE attachments (
     delete_key BLOB,
     state INTEGER NOT NULL,
     file TEXT,
+    plain_hash BLOB,
     done BLOB,
     requested INTEGER NOT NULL DEFAULT 0,
     original_bytes INTEGER,

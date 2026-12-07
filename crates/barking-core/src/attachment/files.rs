@@ -7,8 +7,11 @@
 //! at its offset. A path is only ever built from a wire id, never from a
 //! name received in a reference. The sender's file never changes once
 //! imported (a re-upload encrypts it again under the same key and nonces):
-//! it is made read-only, and `read_plain` refuses a file whose length is
-//! not the one recorded. Errors name the operation, never the path.
+//! it is made read-only, its BLAKE3 hash (`plain_hash`) is recorded on the
+//! attachment row (`attachments.plain_hash`), and `verify_plain` checks the
+//! file against it before any re-encryption; `read_plain` refuses a file
+//! whose length is not the one recorded. Errors name the operation, never
+//! the path.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -133,6 +136,42 @@ impl AttachmentFiles {
         Ok(())
     }
 
+    /// BLAKE3 hash of the file at `path`, read in 64 KiB pieces (never
+    /// whole in memory). Recorded at import (`attachments.plain_hash`).
+    pub fn plain_hash(path: &Path) -> Result<[u8; 32]> {
+        let mut file = File::open(path).map_err(open_error)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return Err(CoreError::File("read")),
+            }
+        }
+        Ok(*hasher.finalize().as_bytes())
+    }
+
+    /// Checks that the prepared file at `path` is still the one imported:
+    /// `size` bytes long and hashing to `hash` (`plain_hash`). Called before
+    /// any re-encryption (same key, same nonces): a changed plaintext would
+    /// reuse a nonce. `File("file changed")` otherwise.
+    pub fn verify_plain(path: &Path, size: u64, hash: &[u8; 32]) -> Result<()> {
+        let actual = fs::metadata(path).map_err(open_error)?.len();
+        if actual != size {
+            return Err(CoreError::File("file changed"));
+        }
+        let found = Self::plain_hash(path)?;
+        // Not a secret: a plain comparison is enough.
+        if &found != hash {
+            return Err(CoreError::File("file changed"));
+        }
+        Ok(())
+    }
+
     /// Erases the attachment's directory and what it holds. Nothing there
     /// is not an error.
     pub fn remove(&self, wire_id: &[u8; 16]) -> Result<()> {
@@ -194,6 +233,44 @@ mod tests {
         assert_eq!(
             AttachmentFiles::read_plain(&path, 5_000, padded, 1),
             Err(CoreError::File("no such chunk"))
+        );
+    }
+
+    /// The hash recorded at import tells an intact prepared file from one
+    /// edited in place, even at the same length.
+    #[test]
+    fn verify_plain_detects_a_same_length_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = AttachmentFiles::new(dir.path().join("attachments"));
+        let src = dir.path().join("prepared.bin");
+        // Past one 64 KiB read piece.
+        let data = content(200_000);
+        std::fs::write(&src, &data).unwrap();
+        let path = files.import(&[3u8; 16], &src).unwrap();
+        let hash = AttachmentFiles::plain_hash(&path).unwrap();
+        assert_eq!(hash, *blake3::hash(&data).as_bytes());
+        AttachmentFiles::verify_plain(&path, 200_000, &hash).unwrap();
+        // The same length, one byte changed past the first piece.
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let mut edited = data.clone();
+        edited[150_000] ^= 1;
+        std::fs::write(&path, &edited).unwrap();
+        assert_eq!(
+            AttachmentFiles::verify_plain(&path, 200_000, &hash),
+            Err(CoreError::File("file changed"))
+        );
+        // A wrong length is caught before hashing.
+        assert_eq!(
+            AttachmentFiles::verify_plain(&path, 199_999, &hash),
+            Err(CoreError::File("file changed"))
+        );
+        files.remove(&[3u8; 16]).unwrap();
+        assert_eq!(
+            AttachmentFiles::verify_plain(&path, 200_000, &hash),
+            Err(CoreError::File("missing file"))
         );
     }
 

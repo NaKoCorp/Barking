@@ -1317,13 +1317,14 @@ fn attachment_tables_exist_in_v13() {
     let conn = store.conn();
     conn.execute(
         "INSERT INTO attachments(wire_id, direction, sender_fp, ref, delete_key, \
-         state, file, done, original_bytes, stripped, created_at) \
-         VALUES (?1, 0, NULL, ?2, ?3, ?4, 'ab/file', NULL, 9000, 3, 10)",
+         state, file, plain_hash, done, original_bytes, stripped, created_at) \
+         VALUES (?1, 0, NULL, ?2, ?3, ?4, 'ab/file', ?5, NULL, 9000, 3, 10)",
         params![
             [1u8; 16].as_slice(),
             b"ref".as_slice(),
             [2u8; 32].as_slice(),
-            AttachmentState::Uploading as i64
+            AttachmentState::Uploading as i64,
+            [4u8; 32].as_slice()
         ],
     )
     .unwrap();
