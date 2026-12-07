@@ -182,7 +182,11 @@ struct PhotoViewer<Details: View>: View {
     /// threshold, the photo springs back as the gesture state resets.
     private var pullDown: some Gesture {
         let blocked = zoomed || pinching
-        return DragGesture(minimumDistance: 12)
+        // Measured on the screen: the pager it is attached to moves with the
+        // pull, and its own space would take the offset off every move (the
+        // photo jittering at half the finger, a release read short of the
+        // threshold and too slow).
+        return DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($pull) { value, state, _ in
                 let kind = PhotoViewerModel.drag(state.kind, translation: value.translation, blocked: blocked)
                 state = Pull(kind: kind, offset: kind == .pull ? max(0, value.translation.height) : 0)
