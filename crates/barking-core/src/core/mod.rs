@@ -15,6 +15,7 @@
 //! the nodes, and its restore).
 
 mod admin;
+mod auto_resend;
 mod backup;
 mod contacts;
 pub(crate) mod delivery;
@@ -62,7 +63,8 @@ use crate::transparency::TransparencyEvent;
 use crate::{CoreError, Result};
 
 pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_LEN};
-pub use crate::transparency::{RequestResolution, SyncKind};
+pub use crate::transparency::{AutoResendStop, RequestResolution, SyncKind};
+pub use auto_resend::AutoResendReport;
 pub use backup::{
     BACKUP_BUCKETS, BACKUP_MIN_INTERVAL_SECS, BACKUP_NODES, BACKUP_REFRESH_SECS, BackedContact,
     BackupError, BackupKeys, BackupStatus, ContactsBackup, EraseProgress, NO_READABLE_BACKUP,
@@ -1242,11 +1244,18 @@ impl Core {
             if delivery::on_network(tx, packet.id)? {
                 return Ok((false, Vec::new()));
             }
-            let mut failed = vec![delivery::fail(tx, packet.id, MessageStatus::Pending, now)?];
+            let mut failed = vec![delivery::fail(
+                tx,
+                packet.id,
+                MessageStatus::Pending,
+                now,
+                now,
+            )?];
             failed.extend(delivery::fail_rescue(
                 tx,
                 packet.id,
                 MessageStatus::Pending,
+                now,
             )?);
             Ok((tx.outbox_remove(packet.id)?, failed))
         })?;

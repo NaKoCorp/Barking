@@ -273,7 +273,7 @@ impl Core {
             // The ack of one of my devices (`SyncSent` copy, `own`
             // delivery) does not make the message `Received`: only that of a
             // contact's device counts.
-            delivery::note_contact_ack(tx, acked)?;
+            delivery::note_contact_ack(tx, acked, now)?;
             let change = match tx.mark_delivered_by_packet(acked, now)? {
                 Some(message_id) => {
                     delivery::recompute_message_status(tx, message_id)?;
@@ -1822,7 +1822,8 @@ fn device_diff(old: &DeviceList, new: &DeviceList) -> (u32, u32) {
 
 /// Records the session that authenticated the message: new session
 /// (one-time key consumed in my ring, excess sessions deleted) or advanced
-/// state. Returns the written row and "first message of a session".
+/// state, and the contact heard of at `now` (`Queries::note_heard`).
+/// Returns the written row and "first message of a session".
 fn commit_session(q: &impl Queries, o: Opened, now: u64) -> Result<(SessionRow, bool)> {
     let Opened {
         mut row,
@@ -1857,6 +1858,9 @@ fn commit_session(q: &impl Queries, o: Opened, now: u64) -> Result<(SessionRow, 
     row.pending_initial = None;
     row.last_rx = now;
     q.put_session(&row)?;
+    // Kept apart from the session, which a newer one demotes and a prune
+    // deletes: the silence guard of the automatic resends reads it.
+    q.note_heard(row.contact_fp, now)?;
     Ok((row, first_contact))
 }
 

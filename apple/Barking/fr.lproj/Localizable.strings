@@ -435,6 +435,8 @@
 "Rescue sent on %@. Not received yet." = "Secours envoyé le %@. Pas encore reçu.";
 "Awaiting acceptance" = "En attente d’acceptation";
 "Rescue copy dropped off" = "Copie de secours déposée";
+/* Message sheet: the automatic resend step; the count is out of 3. */
+"Sent again automatically (%lld/3)" = "Renvoyé automatiquement (%lld/3)";
 "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off." = "A pu voir : un paquet scellé, pareil à une invitation, pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.";
 "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone." = "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours est partie le %2$@ : %1$@ pourra la lire même sur un nouveau téléphone.";
 

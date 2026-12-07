@@ -454,9 +454,10 @@ pub struct SyncReport {
     /// Wake subscriptions cancelled.
     pub unsubscribed: usize,
     /// Sent messages that became `NotDelivered` during this sync (expired
-    /// before any deposit, verdict, undeliverable packet), as
-    /// `(contact, row id)`: `Core::take_failed_notices`, taken from the
-    /// same core before the sync returns.
+    /// before any deposit, verdict, undeliverable packet) and that the
+    /// automatic resends will not send again, as `(contact, row id)`:
+    /// `Core::take_failed_notices`, taken from the same core before the
+    /// sync returns (the automatic pass, run after it, notes its own).
     pub failed: Vec<(Fingerprint, i64)>,
 }
 
