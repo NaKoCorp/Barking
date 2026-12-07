@@ -1,0 +1,51 @@
+import XCTest
+@testable import Barking
+
+/// Sizes in the bubbles (plan, Decisions "units"): binary, the locale's
+/// separator, the total's unit and precision for a progress pair.
+final class ByteTextTests: XCTestCase {
+    private func bundle(_ lang: String) throws -> Bundle {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: lang, ofType: "lproj"))
+        return try XCTUnwrap(Bundle(path: path))
+    }
+
+    private func size(_ bytes: UInt64, _ lang: String) throws -> String {
+        ByteText.size(bytes, bundle: try bundle(lang), locale: Locale(identifier: lang))
+    }
+
+    private func progress(_ done: UInt64, _ total: UInt64, _ lang: String) throws -> String {
+        ByteText.progress(done: done, total: total, bundle: try bundle(lang), locale: Locale(identifier: lang))
+    }
+
+    func testEnglishSizes() throws {
+        XCTAssertEqual(try size(500, "en"), "1 KB")
+        XCTAssertEqual(try size(2_411_725, "en"), "2.3 MB")
+        XCTAssertEqual(try size(50_331_648, "en"), "48 MB")
+    }
+
+    func testFrenchSizes() throws {
+        XCTAssertEqual(try size(2_411_725, "fr"), "2,3 Mo")
+        XCTAssertEqual(try size(50_331_648, "fr"), "48 Mo")
+        XCTAssertEqual(try size(839_680, "fr"), "820 Ko")
+    }
+
+    func testRoundingEdges() throws {
+        XCTAssertEqual(try size(0, "en"), "1 KB", "at least 1")
+        XCTAssertEqual(try size(1025, "en"), "2 KB", "rounded up")
+        XCTAssertEqual(try size(1 << 20, "en"), "1.0 MB")
+        XCTAssertEqual(try size(10_443_000, "en"), "10 MB", "9.96 MiB reads 10, not 10.0")
+    }
+
+    func testProgressUsesTheTotalsUnit() throws {
+        XCTAssertEqual(try progress(12 << 20, 48 << 20, "fr"), "12 / 48 Mo")
+        XCTAssertEqual(try progress(400 << 10, 2_411_725, "fr"), "0,4 / 2,3 Mo")
+        XCTAssertEqual(try progress(100 << 10, 300 << 10, "en"), "100 / 300 KB")
+    }
+
+    func testSpokenProgress() throws {
+        XCTAssertEqual(ByteText.spokenProgress(done: 12 << 20, total: 48 << 20, bundle: try bundle("fr"),
+                                               locale: Locale(identifier: "fr")), "12 sur 48 Mo")
+        XCTAssertEqual(ByteText.spokenProgress(done: 12 << 20, total: 48 << 20, bundle: try bundle("en"),
+                                               locale: Locale(identifier: "en")), "12 of 48 MB")
+    }
+}

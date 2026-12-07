@@ -977,5 +977,53 @@
 			<string>The list is full. %lld new invitations were ignored. Remove some to receive more.</string>
 		</dict>
 	</dict>
+	<key>%lld no longer available</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld no longer available</string>
+			<key>other</key>
+			<string>%lld no longer available</string>
+		</dict>
+	</dict>
+	<key>expired (%lld)</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>expired</string>
+			<key>other</key>
+			<string>expired</string>
+		</dict>
+	</dict>
+	<key>downloaded (%lld)</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>downloaded</string>
+			<key>other</key>
+			<string>downloaded</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

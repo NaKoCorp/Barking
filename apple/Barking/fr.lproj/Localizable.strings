@@ -969,3 +969,23 @@
 "Asked again only when you show your code or add a device." = "Redemandé seulement quand tu montres ton code ou ajoutes un appareil.";
 "Set a passcode on the iPhone to lock it" = "Définis un code sur l’iPhone pour la verrouiller";
 "Until then, your identity is protected like the phone’s data." = "D’ici là, ton identité est protégée comme les données du téléphone.";
+
+/* Attachment bubbles (partie C): sizes, the album's one state, VoiceOver. Sizes are binary. */
+"%@ MB" = "%@ Mo";
+"%@ / %@ MB" = "%1$@ / %2$@ Mo";
+"%lld / %lld KB" = "%1$lld / %2$lld Ko";
+"%@ of %@ MB" = "%1$@ sur %2$@ Mo";
+"%lld of %lld KB" = "%1$lld sur %2$lld Ko";
+"Preparing" = "Préparation";
+"Tap to download · %@" = "Toucher pour télécharger · %@";
+"Expired" = "Expiré";
+"Ask again" = "Demander à nouveau";
+"No longer available" = "Plus disponible";
+"Already asked today" = "Déjà demandé aujourd’hui";
+"Asked 3 times already" = "Déjà demandé 3 fois";
+"preparing" = "préparation";
+"uploading, %@" = "envoi, %@";
+"downloading, %@" = "téléchargement, %@";
+"failed" = "échec";
+"to download" = "à télécharger";
+"no longer available" = "plus disponible";

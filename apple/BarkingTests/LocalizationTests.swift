@@ -29,6 +29,10 @@ final class LocalizationTests: XCTestCase {
                     "Your identity is locked: the key that opened it on this iPhone is gone.",
                     "Lock your identity on this iPhone", "Use Face ID", "step 3 of 3",
                     "Set a passcode on the iPhone to lock it",
+                    "%@ MB", "%@ / %@ MB", "%lld / %lld KB", "%@ of %@ MB", "%lld of %lld KB",
+                    "Preparing", "Tap to download · %@", "Expired", "Ask again", "No longer available",
+                    "Already asked today", "Asked 3 times already", "preparing", "uploading, %@",
+                    "downloading, %@", "failed", "to download", "no longer available",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
