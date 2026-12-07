@@ -509,6 +509,12 @@ pub struct MessageDeliveryDetail {
     pub rescue_sent_at: Option<u64>,
     /// Status of the latest rescue packet carrying the message.
     pub rescue_state: Option<MessageStatus>,
+    /// Automatic resends done so far (`messages.auto_resends`, at most
+    /// `AUTO_RESEND_MAX`); a manual Retry resets it to 0.
+    pub auto_resends: u8,
+    /// When the latest automatic resend sealed (`messages.auto_resent_at`);
+    /// `None` if none did since the last reset.
+    pub auto_resent_at: Option<u64>,
 }
 
 /// Delivery detail of my current reaction send toward the contact on a
@@ -2950,6 +2956,14 @@ pub trait Queries {
         let (deliveries, relays, own_copies) =
             deliveries_and_relays(self.conn(), message.message_id)?;
         let (rescue_sent_at, rescue_state) = self.rescue_info(message.message_id)?;
+        let (auto_resends, auto_resent_at): (i64, Option<i64>) = self
+            .conn()
+            .query_row(
+                "SELECT auto_resends, auto_resent_at FROM messages WHERE id = ?1",
+                params![row_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(map_err)?;
         Ok(Some(MessageDeliveryDetail {
             row_id,
             contact: message.contact_fp,
@@ -2959,6 +2973,8 @@ pub trait Queries {
             own_copies,
             rescue_sent_at,
             rescue_state,
+            auto_resends: u8::try_from(auto_resends).unwrap_or(u8::MAX),
+            auto_resent_at: auto_resent_at.map(to_u64),
         }))
     }
 

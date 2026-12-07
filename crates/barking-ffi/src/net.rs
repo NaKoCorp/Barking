@@ -181,7 +181,8 @@ fn backup_time(deadline: Duration) -> Option<Duration> {
 
 /// What a full sync queues once its deposits are done (spec §7.2, §7.5,
 /// §8.5): my rescue certificate for the contacts that never got it, the
-/// rescue copies due, and the restore invitations due; then the key bundles
+/// rescue copies due, the automatic resends due (after a complete fetch too),
+/// and the restore invitations due; then the key bundles
 /// set aside are observed again (`Core::recheck_bundles`) and the key bundle
 /// updates whose random delay is over are sealed
 /// (`Core::send_due_bundle_updates`, spec PQ §5.6). They leave with the
@@ -196,6 +197,9 @@ fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
     }
     if fetched_all && let Err(e) = core.send_rescues(now, rng) {
         tracing::warn!("rescue copies not queued: {e}");
+    }
+    if fetched_all && let Err(e) = core.send_auto_resends(now, rng) {
+        tracing::warn!("automatic resends not queued: {e}");
     }
     if let Err(e) = core.send_restore_invites(now, rng) {
         tracing::warn!("restore invitations not queued: {e}");
@@ -1169,6 +1173,45 @@ mod tests {
         let mut a = alice_owes_bob_a_rescue(&dir);
         queue_after_deposits(&mut a, at, true);
         assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 0);
+    }
+
+    /// A message that expired unanswered is resent after a complete fetch
+    /// only (Partie A): its counter moves and its packet is queued after a
+    /// full sync, nothing after a partial one.
+    #[test]
+    fn auto_resends_queued_after_full_sync() {
+        let run = |fetched_all: bool| {
+            // No acknowledgement from Bob: no rescue certificate, so no rescue
+            // copy takes the message first.
+            let dir = tempfile::tempdir().unwrap();
+            let mut rng = rand::rng();
+            let (mut a, _) =
+                Core::create(&dir.path().join("a.db"), &[1; 32], "a-phone", T, &mut rng).unwrap();
+            let (b, _) =
+                Core::create(&dir.path().join("b.db"), &[2; 32], "b-phone", T, &mut rng).unwrap();
+            let bob = b.fingerprint();
+            a.add_contact(&b.contact_card("Bob").unwrap(), None, T, &mut rng)
+                .unwrap();
+            let sent = a.send_text(&bob, "never sent", T, &mut rng).unwrap();
+            let row = a
+                .messages_with(&bob, T)
+                .unwrap()
+                .iter()
+                .find(|m| m.body == "never sent")
+                .unwrap()
+                .id;
+            let at = u64::from(sent[0].expires_at) + 1;
+            a.expire_due(at).unwrap();
+            let before = a.pending_outbox(at).unwrap().len();
+            queue_after_deposits(&mut a, at, fetched_all);
+            let queued = a.pending_outbox(at).unwrap().len() - before;
+            let resends = a.message_delivery(row, at).unwrap().unwrap().auto_resends;
+            (resends, queued)
+        };
+        assert_eq!(run(false), (0, 0));
+        let (resends, queued) = run(true);
+        assert_eq!(resends, 1);
+        assert!(queued >= 1);
     }
 
     /// The key bundle updates whose delay is over leave with the sync's
