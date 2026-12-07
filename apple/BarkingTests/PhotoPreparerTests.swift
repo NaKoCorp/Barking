@@ -320,6 +320,29 @@ final class PhotoPreparerTests: XCTestCase {
         try assertNoMetadata(still.url)
     }
 
+    /// A few-byte GIF whose logical screen declares 10000 x 10000 (two 1 x 1
+    /// frames, built by hand) is refused before any frame is decoded.
+    func testHugeGifCanvasIsTooLarge() throws {
+        var bytes = Array("GIF89a".utf8)
+        bytes += [0x10, 0x27, 0x10, 0x27, 0x80, 0x00, 0x00]      // 10000 x 10000, 2-colour table
+        bytes += [0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF]            // black, white
+        for _ in 0..<2 {
+            bytes += [0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00] // delay 0.1 s
+            bytes += [0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]
+            bytes += [0x02, 0x02, 0x44, 0x01, 0x00]                // one pixel, LZW
+        }
+        bytes.append(0x3B)
+        let source = FileManager.default.temporaryDirectory.appending(path: "src-\(UUID().uuidString).gif")
+        try Data(bytes).write(to: source)
+        addTeardownBlock { try? FileManager.default.removeItem(at: source) }
+        let image = try XCTUnwrap(CGImageSourceCreateWithURL(source as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(image), 2, "the hand-built GIF is animated")
+        XCTAssertThrowsError(try PhotoPreparer.prepare(fileAt: source, into: dir)) { error in
+            XCTAssertEqual(error as? PhotoPreparationError, .tooLarge)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+    }
+
     // MARK: Reference and failures
 
     func testBlurHashAndOriginalBytes() throws {

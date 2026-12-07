@@ -48,6 +48,9 @@ public enum PhotoPreparer {
     public static let quality = 0.8
     /// An animated GIF is sent as is (no resize): at most the attachment limit.
     static let maxAnimatedBytes: UInt64 = 200 * 1024 * 1024
+    /// An animated GIF's canvas is decoded whole for each frame: a few-MB
+    /// file can declare 65535 x 65535, so a larger canvas is refused first.
+    static let maxAnimatedPixels = 50_000_000
 
     /// `attachment::STRIPPED_*` of the core.
     static let strippedLocation: UInt8 = 1
@@ -66,12 +69,13 @@ public enum PhotoPreparer {
               CGImageSourceGetCount(image) > 0
         else { throw PhotoPreparationError.unreadable }
         let originalBytes = size.uint64Value
-        let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any] ?? [:]
-        let stripped = strippedBits(properties) | xmpBits(CGImageSourceCopyMetadataAtIndex(image, 0, nil))
+        let primary = CGImageSourceGetPrimaryImageIndex(image)
+        let properties = CGImageSourceCopyPropertiesAtIndex(image, primary, nil) as? [CFString: Any] ?? [:]
+        let stripped = strippedBits(properties) | xmpBits(CGImageSourceCopyMetadataAtIndex(image, primary, nil))
 
         if type as String == UTType.gif.identifier, CGImageSourceGetCount(image) > 1 {
             guard originalBytes <= maxAnimatedBytes else { throw PhotoPreparationError.tooLarge }
-            return try remuxGIF(image, originalBytes: originalBytes, stripped: stripped, into: dir)
+            return try remuxGIF(image, primary: primary, originalBytes: originalBytes, stripped: stripped, into: dir)
         }
 
         let options: [CFString: Any] = [
@@ -80,7 +84,7 @@ public enum PhotoPreparer {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, options as CFDictionary) else {
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, primary, options as CFDictionary) else {
             throw PhotoPreparationError.unreadable
         }
         return try writeJPEG(try opaque(thumbnail), originalBytes: originalBytes, stripped: stripped, into: dir)
@@ -185,15 +189,20 @@ public enum PhotoPreparer {
     }
 
     /// Every frame of `source`, pixels unchanged, with only its delay; the
-    /// file keeps only its loop count.
-    private static func remuxGIF(_ source: CGImageSource, originalBytes: UInt64, stripped: UInt8,
+    /// file keeps only its loop count. The canvas size is checked from the
+    /// header before any frame is decoded.
+    private static func remuxGIF(_ source: CGImageSource, primary: Int, originalBytes: UInt64, stripped: UInt8,
                                  into dir: URL) throws -> PreparedPhoto {
         let count = CGImageSourceGetCount(source)
-        guard let first = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw PhotoPreparationError.unreadable
-        }
         let file = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
-        let loop = (file?[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFLoopCount]
+        let gifFile = file?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        let frame = CGImageSourceCopyPropertiesAtIndex(source, primary, nil) as? [CFString: Any]
+        guard let width = (gifFile?[kCGImagePropertyGIFCanvasPixelWidth] ?? frame?[kCGImagePropertyPixelWidth]) as? Int,
+              let height = (gifFile?[kCGImagePropertyGIFCanvasPixelHeight] ?? frame?[kCGImagePropertyPixelHeight]) as? Int,
+              width > 0, height > 0
+        else { throw PhotoPreparationError.unreadable }
+        guard width * height <= maxAnimatedPixels else { throw PhotoPreparationError.tooLarge }
+        let loop = gifFile?[kCGImagePropertyGIFLoopCount]
         let url = try write(into: dir, type: .gif, count: count) { destination in
             if let loop {
                 let properties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: loop]]
@@ -201,7 +210,7 @@ public enum PhotoPreparer {
             }
             for index in 0..<count {
                 try autoreleasepool {
-                    guard let frame = index == 0 ? first : CGImageSourceCreateImageAtIndex(source, index, nil) else {
+                    guard let frame = CGImageSourceCreateImageAtIndex(source, index, nil) else {
                         throw PhotoPreparationError.unreadable
                     }
                     let frameProperties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
@@ -215,9 +224,14 @@ public enum PhotoPreparer {
                 }
             }
         }
-        let preview = try? opaque(first)
-        return PreparedPhoto(url: url, mime: "image/gif", width: UInt16(clamping: first.width),
-                             height: UInt16(clamping: first.height), blurhash: preview.flatMap { BlurHash.encode($0) },
+        let options: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: 64,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+        ]
+        let preview = CGImageSourceCreateThumbnailAtIndex(source, primary, options as CFDictionary)
+            .flatMap { try? opaque($0) }
+        return PreparedPhoto(url: url, mime: "image/gif", width: UInt16(clamping: width),
+                             height: UInt16(clamping: height), blurhash: preview.flatMap { BlurHash.encode($0) },
                              originalBytes: originalBytes, stripped: stripped, animated: true)
     }
 
