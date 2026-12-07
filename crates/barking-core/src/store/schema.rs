@@ -1,4 +1,4 @@
-//! SQL storage schema (v12), created whole in a new database.
+//! SQL storage schema (v13), created whole in a new database.
 //!
 //! Blank slate (spec PQ "Contraintes"): there is no migration. A database
 //! written by an earlier version (a lower `schema_version`, or tables
@@ -7,7 +7,7 @@
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// The whole schema.
 ///
@@ -34,7 +34,13 @@ pub const SCHEMA_VERSION: u32 = 12;
 ///   the contact, whether it was a deletion, and the device that made it
 ///   (tie-breaker at equal date). Last writer wins between my devices.
 /// - `contacts.verified_at`: date of the last verification change;
-///   `ever_acked`: the contact acknowledged one of my messages.
+///   `ever_acked`: the contact acknowledged one of my messages;
+///   `added_at` (v13): when the contact was first stored (kept by upserts).
+/// - Automatic resends (v13): `messages.auto_resends` counts the automatic
+///   resends of an outgoing message, `messages.auto_resent_at` dates the
+///   last one; `invites.message_id` is the identifier kept across the
+///   resends of an invitation, `invites.auto_resends` and
+///   `invites.auto_resent_at` count and date them likewise.
 /// - `transparency`: the log. `class` (see `LogClass`); `kind`
 ///   (`TransparencyEvent::kind`), `contact` when a contact triggered the
 ///   entry, `count` the events it stands for (spec B5: one line per
@@ -82,7 +88,8 @@ CREATE TABLE contacts (
     alias TEXT NOT NULL,
     verified INTEGER NOT NULL,
     verified_at INTEGER NOT NULL DEFAULT 0,
-    ever_acked INTEGER NOT NULL DEFAULT 0
+    ever_acked INTEGER NOT NULL DEFAULT 0,
+    added_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE sessions (
     contact_device BLOB NOT NULL,
@@ -112,7 +119,9 @@ CREATE TABLE messages (
     seen_at INTEGER,
     expire_at INTEGER,
     rescue_sent_at INTEGER,
-    media BLOB
+    media BLOB,
+    auto_resends INTEGER NOT NULL DEFAULT 0,
+    auto_resent_at INTEGER
 );
 CREATE INDEX messages_delivery ON messages(contact_fp, direction, status, at);
 CREATE INDEX messages_expire ON messages(expire_at) WHERE expire_at IS NOT NULL;
@@ -231,7 +240,10 @@ CREATE INDEX pending_initials_fp ON pending_initials(fp);
 CREATE TABLE refused_requests (
     fp BLOB PRIMARY KEY NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE invites (
-    fp BLOB PRIMARY KEY NOT NULL, at INTEGER NOT NULL, accepted_at INTEGER);
+    fp BLOB PRIMARY KEY NOT NULL, at INTEGER NOT NULL, accepted_at INTEGER,
+    message_id BLOB,
+    auto_resends INTEGER NOT NULL DEFAULT 0,
+    auto_resent_at INTEGER);
 CREATE TABLE invite_packets (
     packet_id BLOB PRIMARY KEY NOT NULL, fp BLOB NOT NULL);
 CREATE TABLE contact_avatars (

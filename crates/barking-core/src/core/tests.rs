@@ -498,7 +498,7 @@ fn mixed_card_never_takes_a_senders_initial() {
     let card = mixed_card(&a.device.public(), None, &mut rng);
     // Alias sorted first: the old code would have chosen it.
     b.store
-        .upsert_contact(card.fingerprint(), &card.encode(), "aa-mallory", false)
+        .upsert_contact(card.fingerprint(), &card.encode(), "aa-mallory", false, 0)
         .unwrap();
     let p = a
         .send_text(&b.fingerprint(), "from Alice", NOW, &mut rng)
@@ -20588,7 +20588,7 @@ mod device_identity {
         let bundle = a.own_bundle(&a.store).unwrap();
         let card = card_listing(&mut m, a.device.public(), &a.device, bundle);
         b.store
-            .upsert_contact(card.fingerprint(), &card.encode(), "mallory", false)
+            .upsert_contact(card.fingerprint(), &card.encode(), "mallory", false, 0)
             .unwrap();
         let p = a
             .send_text(&b.fingerprint(), "from Alice", NOW, &mut rng)

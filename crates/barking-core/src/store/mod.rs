@@ -1087,13 +1087,23 @@ pub trait Queries {
         card: &[u8],
         alias: &str,
         verified: bool,
+        now: u64,
     ) -> Result<()> {
+        // `added_at` is written by the insert only: an upsert of a known
+        // contact keeps the date it was added.
         self.conn()
             .execute(
-                "INSERT INTO contacts(fp, card, alias, verified) VALUES (?1, ?2, ?3, ?4) \
+                "INSERT INTO contacts(fp, card, alias, verified, added_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
                  ON CONFLICT(fp) DO UPDATE SET card = excluded.card, \
                  alias = excluded.alias, verified = excluded.verified",
-                params![fp.0.as_slice(), card, alias, verified],
+                params![
+                    fp.0.as_slice(),
+                    card,
+                    alias,
+                    verified,
+                    i64::try_from(now).unwrap_or(i64::MAX)
+                ],
             )
             .map_err(map_err)?;
         Ok(())
