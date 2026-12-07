@@ -224,10 +224,11 @@ final class VideoPreparerTests: XCTestCase {
         // The writer puts the preparation time in `mvhd` (accepted residue,
         // no API clears it): never the source's capture date.
         let created = try await asset.load(.creationDate)
-        let date = try await created?.load(.dateValue)
+        let value = try await created?.load(.dateValue)
+        let date = try XCTUnwrap(value, "the writer's date, read as a date")
         let captured = try XCTUnwrap(ISO8601DateFormatter().date(from: VideoFixture.created))
         XCTAssertNotEqual(date, captured)
-        if let date { XCTAssertLessThan(abs(date.timeIntervalSinceNow), 600, "\(date)") }
+        XCTAssertLessThan(abs(date.timeIntervalSinceNow), 600, "\(date)")
         try assertNoMetadataBytes(prepared.url)
     }
 
