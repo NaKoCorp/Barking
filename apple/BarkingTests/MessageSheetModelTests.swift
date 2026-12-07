@@ -689,7 +689,7 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertFalse(try lines(md).contains { $0.id == "auto-resend" })
     }
 
-    /// "Sent again automatically (2/3) · <day and time>", after the rescue line.
+    /// "Sent again automatically (2/3)", dated by `at`, after the rescue line.
     func testAutoResendLineShowsCountAndTime() throws {
         let md = sheet(delivery(.rescued, deposited: t0 + 34, left: 1),
                        devices: [device("a1b2", "Alice’s iPhone", .onNetwork, deposited: t0 + 34)],
@@ -698,11 +698,11 @@ final class MessageSheetModelTests: XCTestCase {
         let en = try lines(md)
         XCTAssertEqual(en.map(\.id), ["sealed", "relay-K7QX2M4A", "rescue", "auto-resend", "received"])
         let line = try XCTUnwrap(en.first { $0.id == "auto-resend" })
-        XCTAssertEqual(line.title, "Sent again automatically (2/3) · Nov 27 at \(clock(rescueAt, try lang("en").locale))")
+        XCTAssertEqual(line.title, "Sent again automatically (2/3)")
         XCTAssertEqual(line.at, Date(timeIntervalSince1970: TimeInterval(rescueAt)))
         XCTAssertEqual(line.phase, .done)
         let fr = try XCTUnwrap(try lines(md, "fr").first { $0.id == "auto-resend" })
-        XCTAssertEqual(fr.title, "Renvoyé automatiquement (2/3) · 27 nov. à 14:02")
+        XCTAssertEqual(fr.title, "Renvoyé automatiquement (2/3)")
     }
 
     /// Unanswered invitation: the legend's "On the network" reads "Awaiting acceptance".
