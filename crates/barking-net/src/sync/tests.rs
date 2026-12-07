@@ -3954,16 +3954,6 @@ fn reply_status(e: &Expired) -> barking_core::store::MessageStatus {
         .status
 }
 
-fn reply_row(e: &Expired) -> i64 {
-    e.core
-        .messages_with(&e.alice, NOW)
-        .unwrap()
-        .into_iter()
-        .find(|m| m.body == "hi")
-        .unwrap()
-        .id
-}
-
 #[tokio::test(start_paused = true)]
 async fn verdict_when_a_responsible_answers_without_packet_or_ack() {
     use barking_core::store::MessageStatus;
@@ -3975,7 +3965,8 @@ async fn verdict_when_a_responsible_answers_without_packet_or_ack() {
             .any(|(_, m)| *m == e.mailbox)
     );
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed, vec![(e.alice, reply_row(&e))]);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
     assert!(e.core.awaiting_verdict(NOW).unwrap().is_empty());
     // The verdict mailbox does not hold back the poll record.
     assert!(report.polled_all_sessions);
@@ -4060,7 +4051,8 @@ async fn no_verdict_while_a_node_still_returns_the_packet() {
     e.net.mailbox_items.clear();
     let report = quick_sync(&mut e.core, &e.net, quick_opts()).await;
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed.len(), 1);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -4086,7 +4078,8 @@ async fn quick_sync_fetches_awaiting_verdict_mailboxes() {
             .any(|(_, m)| *m == e.mailbox)
     );
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed, vec![(e.alice, reply_row(&e))]);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -4137,7 +4130,8 @@ async fn too_far_in_future_packet_is_not_delivered() {
         .find(|m| m.body == "sealed")
         .unwrap();
     assert_eq!(sealed.status, MessageStatus::NotDelivered);
-    assert_eq!(report.failed, vec![(alice, sealed.id)]);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -4171,7 +4165,8 @@ async fn verdict_needs_the_accepting_node_and_every_responsible() {
     let before = e.net.calls().len();
     let report = quick_sync(&mut e.core, &e.net, quick_opts()).await;
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed.len(), 1);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
     let first = e.net.calls()[before..]
         .iter()
         .find_map(|c| match c {
@@ -4201,7 +4196,8 @@ async fn verdict_needs_the_accepting_node_and_every_responsible() {
     e.net.fail_fetch.clear();
     let report = sync(&mut e.core, &e.net, opts()).await;
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed.len(), 1);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -4226,7 +4222,8 @@ async fn no_verdict_while_another_holder_is_unreachable() {
     e.net.fail_fetch.remove(&r[1]);
     let report = quick_sync(&mut e.core, &e.net, quick_opts()).await;
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed.len(), 1);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -4311,7 +4308,8 @@ async fn no_verdict_while_a_current_responsible_is_unreachable() {
     e.net.rate_limit_fetch.clear();
     let report = quick_sync(&mut e.core, &e.net, quick_opts()).await;
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed.len(), 1);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
     let fetched: HashSet<NodeId> = fetched_pairs(&e.net.calls())
         .into_iter()
         .filter(|(_, m)| *m == e.mailbox)
@@ -4353,7 +4351,8 @@ async fn no_verdict_before_the_replication_slack() {
     );
     let report = sync(&mut e.core, &e.net, opts()).await;
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed.len(), 1);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -4491,7 +4490,8 @@ async fn a_shared_short_id_is_not_the_accepting_node() {
     e.net.fail_fetch.remove(&r[1]);
     let report = quick_sync(&mut e.core, &e.net, quick_opts()).await;
     assert_eq!(reply_status(&e), MessageStatus::NotDelivered);
-    assert_eq!(report.failed.len(), 1);
+    // Failed, but the automatic resends take it over: no notice yet.
+    assert!(report.failed.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

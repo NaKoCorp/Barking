@@ -913,7 +913,7 @@ impl Core {
                     return Err(BAD_CONTACT);
                 }
                 let bytes = card.encode();
-                tx.upsert_contact(fp, &bytes, alias, snap.verified)?;
+                tx.upsert_contact(fp, &bytes, alias, snap.verified, now)?;
                 // The card's bundles, then the newer ones the admin held:
                 // each observed (`observe_bundle`), a forged one refused.
                 let bundles: Vec<VersionedBundle> =

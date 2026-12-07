@@ -285,6 +285,16 @@ fn expire_queue(dir: &tempfile::TempDir, key_byte: u8) {
         .unwrap();
 }
 
+/// Puts every message of the device in `dir` at the automatic resend cap,
+/// so a sync that fails it leaves it `NotDelivered` instead of resending it.
+fn cap_auto_resends(dir: &tempfile::TempDir, key_byte: u8) {
+    let store = Store::open(&dir.path().join("barking.db"), &[key_byte; 32]).unwrap();
+    store
+        .conn()
+        .execute("UPDATE messages SET auto_resends = 3", ())
+        .unwrap();
+}
+
 fn message(d: &Device, contact: &str, body: &str) -> Message {
     d.messages_with(contact.to_owned())
         .unwrap()
@@ -404,6 +414,7 @@ async fn sync_and_quick_sync_report_expired_messages() {
             .send_text("bob".into(), "lost".into(), None, None)
             .unwrap();
         expire_queue(&da, 1);
+        cap_auto_resends(&da, 1);
         let s = alice.sync(30_000).unwrap();
         let lost = DeliveryChange {
             contact: fb.clone(),
@@ -416,6 +427,7 @@ async fn sync_and_quick_sync_report_expired_messages() {
             .send_text("bob".into(), "lost too".into(), None, None)
             .unwrap();
         expire_queue(&da, 1);
+        cap_auto_resends(&da, 1);
         let s = alice.quick_sync(20_000).unwrap();
         let lost_too = DeliveryChange {
             contact: fb,
@@ -475,6 +487,10 @@ async fn sync_reports_failed_after_verdict() {
                 "UPDATE outbox SET expires_at = CAST(strftime('%s', 'now') AS INTEGER) - 10800",
                 (),
             )
+            .unwrap();
+        store
+            .conn()
+            .execute("UPDATE messages SET auto_resends = 3", ())
             .unwrap();
         drop(store);
         let s = alice.sync(30_000).unwrap();

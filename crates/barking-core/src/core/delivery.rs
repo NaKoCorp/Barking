@@ -19,7 +19,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
 use super::Core;
-use super::{ephemeral, load_card, reactions, route, sync};
+use super::{auto_resend, ephemeral, load_card, reactions, route, sync};
 use crate::Result;
 use crate::content::{ExtContent, MAX_SYNC_DELETE_IDS};
 use crate::identity::{DeviceId, Fingerprint};
@@ -206,7 +206,13 @@ impl Core {
             let mut failed = Vec::new();
             for (id, expires_at) in expired {
                 let id = PacketId(arr(id)?);
-                failed.push(fail(tx, id, MessageStatus::Pending, to_u64(expires_at))?);
+                failed.push(fail(
+                    tx,
+                    id,
+                    MessageStatus::Pending,
+                    to_u64(expires_at),
+                    now,
+                )?);
                 // A reaction packet that never left: flagged here, before
                 // `outbox_purge_expired` below. `resend_reactions` reseals
                 // a copy for my devices; a send to the contact waits for the
@@ -238,7 +244,12 @@ impl Core {
                 .map_err(map_err)?
             };
             for id in rescues {
-                failed.extend(fail_rescue(tx, PacketId(arr(id)?), MessageStatus::Pending)?);
+                failed.extend(fail_rescue(
+                    tx,
+                    PacketId(arr(id)?),
+                    MessageStatus::Pending,
+                    now,
+                )?);
             }
             tx.outbox_purge_expired(now)?;
             Ok(failed)
@@ -341,8 +352,8 @@ impl Core {
             {
                 return Ok(None);
             }
-            let mut failed = vec![fail(tx, packet, MessageStatus::OnNetwork, expires_at)?];
-            failed.extend(fail_rescue(tx, packet, MessageStatus::OnNetwork)?);
+            let mut failed = vec![fail(tx, packet, MessageStatus::OnNetwork, expires_at, now)?];
+            failed.extend(fail_rescue(tx, packet, MessageStatus::OnNetwork, now)?);
             // A reaction packet lost on the network: flagged.
             // `resend_reactions` reseals a copy for my devices; a send to
             // the contact stays `NotDelivered` until the manual resend.
@@ -368,8 +379,11 @@ impl Core {
     }
 
     /// Sent messages that became `NotDelivered` (expiry before deposit,
-    /// verdict, undeliverable packet) since the last call, as
-    /// `(contact, row id)`: for the failure notification. Empties the list.
+    /// verdict, undeliverable packet, given up by the automatic pass) since
+    /// the last call and that the automatic pass will not send again
+    /// (`recompute_failed`), as `(contact, row id)`: for the failure
+    /// notification, once per message, when the app stops trying. Empties
+    /// the list.
     pub fn take_failed_notices(&mut self) -> Vec<(Fingerprint, i64)> {
         self.failed_notices.take()
     }
@@ -537,31 +551,34 @@ fn move_rescue_packet(
 }
 
 /// Fails the rescue packet `packet` if it is in state `from`:
-/// `NotDelivered`, each message it carries recomputed (a rescued message
-/// goes back to what its deliveries say, `NotDelivered` included). One
-/// `Failed` per message, as `fail` gives for a delivery.
+/// `NotDelivered`, each message it carries recomputed at `now` (a rescued
+/// message goes back to what its deliveries say, `NotDelivered`
+/// included). One `Failed` per message, as `fail` gives for a delivery.
 pub(super) fn fail_rescue(
     q: &impl Queries,
     packet: PacketId,
     from: MessageStatus,
+    now: u64,
 ) -> Result<Vec<Failed>> {
     move_rescue_packet(q, packet, from, MessageStatus::NotDelivered)?
         .into_iter()
-        .map(|m| recompute_failed(q, m))
+        .map(|m| recompute_failed(q, m, now))
         .collect()
 }
 
 /// Fails the delivery carrying `packet` if it is in state `from`:
-/// `NotDelivered`, `expired_at` = `expired_at`, its message recomputed.
-/// Returns the message's change, and its notice when the message itself
-/// just became `NotDelivered` and its contact is still known. The caller keeps both for after its
-/// transaction commits (`Core::settle`).
+/// `NotDelivered`, `expired_at` = `expired_at`, its message recomputed at
+/// `now`. Returns the message's change, and its notice when the message
+/// itself just became `NotDelivered` and the user is to be told
+/// (`recompute_failed`). The caller keeps both for after its transaction
+/// commits (`Core::settle`).
 /// Every delivery state change that fails a message goes through here.
 pub(super) fn fail(
     q: &impl Queries,
     packet: PacketId,
     from: MessageStatus,
     expired_at: u64,
+    now: u64,
 ) -> Result<Failed> {
     let message: Option<Vec<u8>> = q
         .conn()
@@ -581,13 +598,16 @@ pub(super) fn fail(
     let Some(message) = message else {
         return Ok(Failed::default());
     };
-    recompute_failed(q, MessageId(arr(message)?))
+    recompute_failed(q, MessageId(arr(message)?), now)
 }
 
 /// Recomputes `message` after one of its deliveries or rescue packets
-/// failed: its change, and its notice when it just became `NotDelivered`
-/// and its contact is still known.
-fn recompute_failed(q: &impl Queries, message: MessageId) -> Result<Failed> {
+/// failed at `now`: its change, and its notice when it just became
+/// `NotDelivered`, its contact is still known and the automatic pass will
+/// not send it again (`auto_resend::will_resend`): the user is told once,
+/// when the app stops trying (spec pièces jointes, partie A), not on each
+/// failure the pass takes over.
+pub(super) fn recompute_failed(q: &impl Queries, message: MessageId, now: u64) -> Result<Failed> {
     let before = outgoing_status(q, message)?;
     recompute_message_status(q, message)?;
     let after = outgoing_status(q, message)?;
@@ -596,7 +616,8 @@ fn recompute_failed(q: &impl Queries, message: MessageId) -> Result<Failed> {
         (Some((_, _, b)), Some((contact, row, a)))
             if a == MessageStatus::NotDelivered as i64
                 && b != a
-                && q.get_contact(contact)?.is_some() =>
+                && q.get_contact(contact)?.is_some()
+                && !auto_resend::will_resend(q, message, now)? =>
         {
             Some((contact, row))
         }
@@ -641,7 +662,7 @@ pub(super) fn fail_stranded(q: &impl Queries, fp: Fingerprint, now: u64) -> Resu
         .map_err(map_err)?
     };
     for packet in packets {
-        let failed = fail(q, PacketId(arr(packet)?), MessageStatus::Pending, now)?;
+        let failed = fail(q, PacketId(arr(packet)?), MessageStatus::Pending, now, now)?;
         if let Some((contact, row)) = failed.change {
             q.note_change(contact, row);
         }
@@ -858,10 +879,11 @@ fn reset_unanswered(q: &impl Queries, fp: Fingerprint) -> Result<()> {
 
 /// A verified acknowledgement of my delivery `packet` (not yet recorded):
 /// when it is a contact device's, not one of my own, the contact proved it
-/// can answer (`ever_acked`) and its unanswered rescue count goes back to 0.
+/// can answer (`ever_acked`), was heard of at `now` (`Queries::note_heard`)
+/// and its unanswered rescue count goes back to 0.
 /// The contact is the one of the message, or else the one whose session
 /// the device belongs to (a delivery without a message row).
-pub(super) fn note_contact_ack(q: &impl Queries, packet: PacketId) -> Result<()> {
+pub(super) fn note_contact_ack(q: &impl Queries, packet: PacketId, now: u64) -> Result<()> {
     let fp: Option<Option<Vec<u8>>> = q
         .conn()
         .query_row(
@@ -880,6 +902,7 @@ pub(super) fn note_contact_ack(q: &impl Queries, packet: PacketId) -> Result<()>
     };
     let fp = Fingerprint(arr(fp)?);
     q.set_ever_acked(fp)?;
+    q.note_heard(fp, now)?;
     reset_unanswered(q, fp)
 }
 

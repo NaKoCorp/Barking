@@ -244,6 +244,38 @@ pub enum TransparencyEvent {
     CardSkipped {
         contact: Fingerprint,
     },
+    /// A message to `contact` that no device of theirs confirmed was sealed
+    /// again by the automatic pass, its `attempt`-th automatic resend (of
+    /// 3). Same message identifier; no content. Added last.
+    AutoResent {
+        contact: Fingerprint,
+        attempt: u8,
+    },
+    /// The automatic pass stopped resending to `contact` (`reason`): a
+    /// message reached its three attempts, or the contact is silent. Added
+    /// last.
+    AutoResendStopped {
+        contact: Fingerprint,
+        reason: AutoResendStop,
+    },
+    /// An invitation to `contact`, not accepted before the packets of its
+    /// last attempt expired, was sealed again by the automatic pass, its
+    /// `attempt`-th automatic resend (of 3). Same message identifier: a
+    /// recipient who holds it already sees nothing. Added last.
+    AutoReinvited {
+        contact: Fingerprint,
+        attempt: u8,
+    },
+}
+
+/// Why automatic resends to a contact stopped (`AutoResendStopped`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoResendStop {
+    /// A message was sent again automatically three times without an
+    /// answer: it now waits for a manual Retry.
+    Cap,
+    /// Nothing came from the contact for 30 days.
+    Silent,
 }
 
 /// `RescueReceived::outcome`: the messages of a contact's rescue copy were
@@ -741,6 +773,22 @@ impl TransparencyEvent {
                 "Your card was not sent to {contact}: too large for a packet. \
                  They keep the card they have."
             ),
+            Self::AutoResent { contact, attempt } => format!(
+                "Message sent again automatically to {contact} (attempt {attempt} of 3): \
+                 no device of theirs confirmed it."
+            ),
+            Self::AutoResendStopped { contact, reason } => match reason {
+                AutoResendStop::Cap => {
+                    format!("Automatic resends to {contact} stopped: three attempts got no answer.")
+                }
+                AutoResendStop::Silent => format!(
+                    "Automatic resends to {contact} stopped: nothing came from them for 30 days."
+                ),
+            },
+            Self::AutoReinvited { contact, attempt } => format!(
+                "Invitation sent again automatically to {contact} (attempt {attempt} of 3): \
+                 it was not accepted before its packets expired."
+            ),
         }
     }
 }
@@ -991,6 +1039,22 @@ mod tests {
                 device: DeviceId([12; 16]),
             },
             TransparencyEvent::CardSkipped { contact: fp(22) },
+            TransparencyEvent::AutoResent {
+                contact: fp(23),
+                attempt: 2,
+            },
+            TransparencyEvent::AutoResendStopped {
+                contact: fp(24),
+                reason: AutoResendStop::Cap,
+            },
+            TransparencyEvent::AutoResendStopped {
+                contact: fp(25),
+                reason: AutoResendStop::Silent,
+            },
+            TransparencyEvent::AutoReinvited {
+                contact: fp(26),
+                attempt: 1,
+            },
         ]
     }
 
@@ -1402,6 +1466,53 @@ mod tests {
              Your introduction mailbox is computed from your public key: \
              fetching it links your identity to this IP address."
         );
+    }
+
+    #[test]
+    fn describe_auto_resend_events_exact() {
+        let bob = fp(1);
+        let resent = TransparencyEvent::AutoResent {
+            contact: bob,
+            attempt: 2,
+        };
+        assert!(!resent.is_security());
+        assert_eq!(
+            resent.describe(),
+            format!(
+                "Message sent again automatically to {bob} (attempt 2 of 3): \
+                 no device of theirs confirmed it."
+            )
+        );
+        let stopped = |reason| TransparencyEvent::AutoResendStopped {
+            contact: bob,
+            reason,
+        };
+        assert!(!stopped(AutoResendStop::Cap).is_security());
+        assert_eq!(
+            stopped(AutoResendStop::Cap).describe(),
+            format!("Automatic resends to {bob} stopped: three attempts got no answer.")
+        );
+        assert_eq!(
+            stopped(AutoResendStop::Silent).describe(),
+            format!("Automatic resends to {bob} stopped: nothing came from them for 30 days.")
+        );
+        let reinvited = TransparencyEvent::AutoReinvited {
+            contact: bob,
+            attempt: 3,
+        };
+        assert!(!reinvited.is_security());
+        assert_eq!(
+            reinvited.describe(),
+            format!(
+                "Invitation sent again automatically to {bob} (attempt 3 of 3): \
+                 it was not accepted before its packets expired."
+            )
+        );
+        // Appended last: the stored tags of the variants before do not move.
+        let card = TransparencyEvent::CardSkipped { contact: bob }.kind();
+        assert_eq!(resent.kind(), card + 1);
+        assert_eq!(stopped(AutoResendStop::Cap).kind(), card + 2);
+        assert_eq!(reinvited.kind(), card + 3);
     }
 
     #[test]
