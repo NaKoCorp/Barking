@@ -70,11 +70,12 @@ enum AlbumPhase: Equatable {
 
     /// What VoiceOver says of the bubble: the kind (and the size, for one
     /// item), then the state always, then the dimmed cells, then the caption.
-    static func spoken(_ items: [AttachmentInfo], phase: AlbumPhase, caption: String,
+    /// My own album, its photos here, reads "sent", not "downloaded".
+    static func spoken(_ items: [AttachmentInfo], phase: AlbumPhase, caption: String, outgoing: Bool = false,
                        bundle: Bundle = .main, locale: Locale = .current) -> String {
         var parts = [kinds(items, caption: "", locale: locale)]
         if items.count == 1, let only = items.first { parts.append(ByteText.size(only.size, bundle: bundle, locale: locale)) }
-        parts.append(state(phase, count: items.count, bundle: bundle, locale: locale))
+        parts.append(state(phase, count: items.count, outgoing: outgoing, bundle: bundle, locale: locale))
         let dimmed = items.filter { cellDimmed($0, in: phase) }.count
         if dimmed > 0 { parts.append(String(localized: "\(dimmed) no longer available", bundle: bundle, locale: locale)) }
         if !caption.isEmpty { parts.append(caption) }
@@ -89,7 +90,7 @@ enum AlbumPhase: Equatable {
         return NotificationContent.attachmentText(preview, caption: caption, bundle: NotificationContent.strings(for: locale))
     }
 
-    private static func state(_ phase: AlbumPhase, count: Int, bundle: Bundle, locale: Locale) -> String {
+    private static func state(_ phase: AlbumPhase, count: Int, outgoing: Bool, bundle: Bundle, locale: Locale) -> String {
         switch phase {
         case .preparing: String(localized: "preparing", bundle: bundle, locale: locale)
         case .uploading(let done, let total):
@@ -101,6 +102,7 @@ enum AlbumPhase: Equatable {
         case .failed: String(localized: "failed", bundle: bundle, locale: locale)
         case .toDownload: String(localized: "to download", bundle: bundle, locale: locale)
         case .expired: String(localized: "expired (\(count))", bundle: bundle, locale: locale)
+        case .ready where outgoing: String(localized: "sent (\(count))", bundle: bundle, locale: locale)
         case .ready: String(localized: "downloaded (\(count))", bundle: bundle, locale: locale)
         case .unavailable: String(localized: "no longer available", bundle: bundle, locale: locale)
         }

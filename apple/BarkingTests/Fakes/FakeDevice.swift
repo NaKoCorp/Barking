@@ -952,7 +952,13 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             return contacts.map { _ in nextSentId += 1; return nextSentId }
         }
     }
-    func attachments(messageId: Int64) throws -> [AttachmentInfo] { attachmentList[messageId] ?? [] }
+    private var _attachmentReads: [Int64] = []
+    /// The messages `attachments` was read for, in order.
+    var attachmentReads: [Int64] { lock.withLock { _attachmentReads } }
+    func attachments(messageId: Int64) throws -> [AttachmentInfo] {
+        lock.withLock { _attachmentReads.append(messageId) }
+        return attachmentList[messageId] ?? []
+    }
     func downloadAttachment(messageId: Int64, index: UInt8) throws {
         lock.withLock { _attachmentCalls.append("download:\(messageId):\(index)") }
     }

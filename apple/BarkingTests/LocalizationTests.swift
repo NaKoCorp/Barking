@@ -33,6 +33,8 @@ final class LocalizationTests: XCTestCase {
                     "Preparing", "Tap to download · %@", "Expired", "Ask again", "No longer available",
                     "Already asked today", "Asked 3 times already", "preparing", "uploading, %@",
                     "downloading, %@", "failed", "to download", "no longer available",
+                    "Open", "Download", "Double-tap to open the photo", "Double-tap to download",
+                    "Double-tap to retry", "Double-tap to ask again", "Double-tap to cancel",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
@@ -146,7 +148,8 @@ final class LocalizationTests: XCTestCase {
     func testPluralsInBothLanguages() throws {
         for lang in ["en", "fr"] {
             let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
-            for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays"] {
+            for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
+                        "downloaded (%lld)", "sent (%lld)"] {
                 let rule = (d[key] as? NSDictionary)?["n"] as? NSDictionary
                 XCTAssertNotNil(rule?["one"], "\(lang) \(key)")
                 XCTAssertNotNil(rule?["other"], "\(lang) \(key)")

@@ -38,6 +38,32 @@ final class ConversationModel {
         /// The GIF this message is (its `text` then reads "GIF"); nil for a
         /// text. Its media is never here: the bubble holds it while shown.
         var gif: MediaInfo?
+        /// The photos (and other attachments) of this message, in album
+        /// order; its `text` is then their caption (spec partie C).
+        var attachments: [AttachmentInfo] = []
+        /// My album while its photos are prepared, before the core has them:
+        /// their sizes reserve the bubble at its final shape at once.
+        var preparing: [LocalPhoto]?
+
+        /// The album's one state; nil for a message without attachments.
+        var phase: AlbumPhase? {
+            if preparing != nil { return .preparing }
+            return attachments.isEmpty ? nil : AlbumPhase.of(attachments, preparing: false)
+        }
+
+        /// What a list, a quote or a banner shows of an album: "3 photos ·
+        /// Plage" (`caption`: its own by default); nil for a message without
+        /// attachments.
+        func attachmentText(caption: String? = nil, bundle: Bundle = .main, locale: Locale = .current) -> String? {
+            let kinds: [AttachmentKind] = preparing.map { $0.map { _ in .photo } }
+                // A kind this version does not know reads as a file, as the chats list does.
+                ?? attachments.map { $0.kind ?? .file }
+            guard let first = kinds.first else { return nil }
+            let preview = AttachmentPreview(kind: first, count: UInt8(clamping: kinds.count),
+                                            mixed: Set(kinds).count > 1)
+            return NotificationContent.attachmentText(preview, caption: caption ?? text,
+                                                      bundle: NotificationContent.strings(for: locale))
+        }
 
         /// Seconds left before it disappears at `now`: the whole delay while
         /// unseen (the countdown has not started), else until `expireAt`.
@@ -57,8 +83,11 @@ final class ConversationModel {
 
         /// Copy is not offered on an ephemeral (the pasteboard would keep
         /// its text after the message is erased), nor on a GIF (its text is
-        /// only the word "GIF").
-        var canCopy: Bool { canReplyOrReact && ttl == nil && gif == nil }
+        /// only the word "GIF"), nor on an album without a caption (an
+        /// album's copy is its caption).
+        var canCopy: Bool {
+            canReplyOrReact && ttl == nil && gif == nil && (attachments.isEmpty || !text.isEmpty)
+        }
 
         /// The state under the bubble; nil shows the time only.
         var state: DeliveryState? { outgoing ? delivery?.state : nil }
@@ -250,8 +279,10 @@ final class ConversationModel {
     /// override, not only the device's).
     func replyBanner(bundle: Bundle = .main, locale: Locale = .current) -> (name: String, excerpt: String)? {
         guard let item = replyingTo else { return nil }
-        // A media reads as its kind, in the language asked for.
-        let text = item.gif.map { MediaKind.previewName($0.kind, bundle: bundle, locale: locale) } ?? item.text
+        // A media reads as its kind, an album as its photos and caption, in
+        // the language asked for.
+        let text = item.gif.map { MediaKind.previewName($0.kind, bundle: bundle, locale: locale) }
+            ?? item.attachmentText(bundle: bundle, locale: locale) ?? item.text
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return (item.outgoing ? String(localized: "You", bundle: bundle, locale: locale) : name,
                 String(line.prefix(Self.bannerChars)))
@@ -276,6 +307,10 @@ final class ConversationModel {
         // asked for (the core's excerpt is its English word).
         if quote.excerpt != nil, let id = quote.id, let kind = mediaKinds[id] {
             quote.excerpt = MediaKind.previewName(kind, bundle: bundle, locale: locale)
+        } else if quote.excerpt != nil, let id = quote.id,
+                  let album = items.first(where: { $0.id == id })?.attachmentText(bundle: bundle, locale: locale) {
+            // An album shown here reads as its photos and caption, as the banner.
+            quote.excerpt = album
         }
         return QuoteLine(quote: quote,
                          author: quote.authorIsMe ? String(localized: "You", bundle: bundle, locale: locale) : name)
@@ -556,6 +591,8 @@ final class ConversationModel {
             await refreshContact()
             await refreshAwaiting()
         case .expired(let ids) where items.contains(where: { ids.contains($0.id) }): await reload()
+        // Published every 250 ms while a transfer run goes.
+        case .transfers: await refreshTransfers()
         default: break
         }
     }
@@ -614,7 +651,7 @@ final class ConversationModel {
                  at: Date(timeIntervalSince1970: TimeInterval($0.at)), delivery: $0.delivery,
                  quote: $0.replyTo, reactions: $0.reactions, needsUpdate: $0.needsUpdate,
                  myReactionState: $0.myReactionState, ttl: $0.ttlSecs, seenAt: $0.seenAt, expireAt: $0.expireAt,
-                 gif: Self.bubbleMedia($0))
+                 gif: Self.bubbleMedia($0), attachments: $0.attachments)
         } + [shownAtSend].compactMap { $0 }
         // The row being answered left (deleted): nothing to answer any more.
         if let target = replyingTo, !items.contains(where: { $0.id == target.id }) { replyingTo = nil }
@@ -653,6 +690,76 @@ final class ConversationModel {
         guard received + notDelivered > 0 else { return }
         announcements.add(received: received, notDelivered: notDelivered)
         flushAnnouncements()
+    }
+
+    // MARK: Attachments (spec partie C; plan, Decisions "album actions")
+
+    /// Reads again the attachments of the rows whose album can still move
+    /// on its own (one core call each), patched in place.
+    func refreshTransfers() async {
+        for id in items.filter({ $0.phase?.moves == true && !$0.local }).map(\.id) {
+            await refreshAttachments(id)
+        }
+    }
+
+    private func refreshAttachments(_ id: Int64) async {
+        guard let fresh = try? await core.attachments(of: id),
+              let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].attachments = fresh
+    }
+
+    private func attachments(of id: Int64) -> [AttachmentInfo] {
+        items.first { $0.id == id }?.attachments ?? []
+    }
+
+    /// "Tap to download": every item still to download.
+    func download(_ id: Int64) async {
+        let indices = attachments(of: id).filter { $0.phase == .toDownload }.map(\.index)
+        guard !indices.isEmpty else { return }
+        for index in indices { try? await core.downloadAttachment(id, index: index) }
+        await refreshAttachments(id)
+    }
+
+    /// The ring's cancel. Uploading: the first uploading item, for which
+    /// the core erases the message not sealed yet (nothing was sent), so the
+    /// conversation reloads. Downloading: each downloading item.
+    func cancelTransfer(_ id: Int64) async {
+        let album = attachments(of: id)
+        if let first = album.first(where: { $0.phase == .uploading }) {
+            try? await core.cancelAttachment(id, index: first.index, contact: contact)
+            await reload()
+            return
+        }
+        let downloading = album.filter { $0.phase == .downloading }.map(\.index)
+        guard !downloading.isEmpty else { return }
+        for index in downloading { try? await core.cancelAttachment(id, index: index, contact: contact) }
+        await refreshAttachments(id)
+    }
+
+    /// "Retry": the failed transfers of the message.
+    func retryTransfer(_ id: Int64) async {
+        try? await core.retryAttachment(id)
+        await refreshAttachments(id)
+    }
+
+    /// What the last "Ask again" of each row got, for its bubble to say.
+    private var askOutcomes: [Int64: AskOutcome] = [:]
+
+    func askOutcome(_ id: Int64) -> AskOutcome? { askOutcomes[id] }
+
+    /// "Ask again" for each expired item. The outcome the bubble shows is
+    /// the first refusal, else `sent`; nil when the core failed.
+    @discardableResult
+    func askAgain(_ id: Int64) async -> AskOutcome? {
+        let indices = attachments(of: id).filter { $0.phase == .expired }.map(\.index)
+        var outcomes: [AskOutcome] = []
+        for index in indices {
+            if let outcome = try? await core.askAgain(id, index: index) { outcomes.append(outcome) }
+        }
+        guard !outcomes.isEmpty else { return nil }
+        let outcome = outcomes.first { $0 != .sent } ?? .sent
+        askOutcomes[id] = outcome
+        return outcome
     }
 
     func bubbleAppeared(_ id: Int64) { onScreen.insert(id) }
@@ -931,6 +1038,16 @@ final class ConversationModel {
         }
         return shown
     }
+}
+
+/// A photo of my album while it is prepared (plan, Decisions "preparation
+/// runs in the app"): its pixel size, so the bubble takes its final shape
+/// at once, and its BlurHash once known.
+struct LocalPhoto: Equatable, Identifiable {
+    let id: UUID
+    let width: UInt16
+    let height: UInt16
+    let blurhash: String?
 }
 
 /// VoiceOver announcements of state changes (§8): at most one every 3 s;

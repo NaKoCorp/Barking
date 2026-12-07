@@ -108,4 +108,15 @@ final class AlbumPhaseTests: XCTestCase {
         XCTAssertEqual(try spoken([item(.ready), item(.unavailable), item(.unavailable)], "en"),
                        "3 photos, downloaded, 2 no longer available")
     }
+
+    /// My own album, sent: "sent", never "downloaded".
+    func testSpokenOutgoingSaysSent() throws {
+        func mine(_ items: [AttachmentInfo], _ lang: String) throws -> String {
+            AlbumPhase.spoken(items, phase: .of(items, preparing: false), caption: "", outgoing: true,
+                              bundle: try bundle(lang), locale: Locale(identifier: lang))
+        }
+        XCTAssertEqual(try mine([item(.sent), item(.sent)], "fr"), "2 photos, envoyées")
+        XCTAssertEqual(try mine([item(.sent, size: 2_411_725)], "fr"), "Photo, 2,3 Mo, envoyée")
+        XCTAssertEqual(try mine([item(.sent), item(.ready)], "en"), "2 photos, sent")
+    }
 }

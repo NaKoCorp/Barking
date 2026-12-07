@@ -12,8 +12,10 @@ struct AnimatedImage: @unchecked Sendable {
     static let maxFrames = 300
 
     /// Nil when ImageIO reads no image from `data`. `maxPixelSize` scales
-    /// large frames down (a sticker shows at 160 pt at most).
-    static func decode(_ data: Data, maxPixelSize: Int? = nil) -> AnimatedImage? {
+    /// large frames down (a sticker shows at 160 pt at most). `maxBytes`
+    /// keeps frames while all of them decoded (4 bytes a pixel) fit; the
+    /// first frame always stays.
+    static func decode(_ data: Data, maxPixelSize: Int? = nil, maxBytes: Int? = nil) -> AnimatedImage? {
         guard !data.isEmpty,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
@@ -21,9 +23,12 @@ struct AnimatedImage: @unchecked Sendable {
         guard count > 0 else { return nil }
         var frames: [CGImage] = []
         var delays: [TimeInterval] = []
+        var bytes = 0
         frames.reserveCapacity(count)
         for index in 0..<count {
             guard let frame = image(source, at: index, maxPixelSize: maxPixelSize) else { break }
+            bytes += frame.width * frame.height * 4
+            if let maxBytes, bytes > maxBytes, !frames.isEmpty { break }
             frames.append(frame)
             delays.append(delay(frameDelay(source, at: index)))
         }
@@ -81,18 +86,40 @@ struct AnimatedImage: @unchecked Sendable {
 }
 
 /// An image from memory, animated when it has frames and `play` holds;
-/// otherwise still on its first frame. Decoded away from the main thread;
-/// nothing shows until it is.
+/// otherwise still on its first frame. From bytes, decoded away from the
+/// main thread, nothing showing until it is; or already decoded
+/// (`AttachmentImages.animated`), so a bubble and the viewer share one
+/// decode.
 struct AnimatedImageView: View {
-    let data: Data
+    private let data: Data?
+    private let given: AnimatedImage?
     var play = true
     /// Frames scaled down to this many pixels at most.
     var maxPixelSize = 480
     /// Told the number of frames once decoded (0: unreadable).
     var onDecoded: (Int) -> Void = { _ in }
-    @State private var image: AnimatedImage?
+    /// Fit (a sticker, a meme) or fill (an album cell).
+    var contentMode: ContentMode = .fit
+    @State private var decoded: AnimatedImage?
     /// When the loop started: the first frame shows first.
     @State private var start = Date()
+
+    init(data: Data, play: Bool = true, maxPixelSize: Int = 480, onDecoded: @escaping (Int) -> Void = { _ in }) {
+        self.data = data
+        given = nil
+        self.play = play
+        self.maxPixelSize = maxPixelSize
+        self.onDecoded = onDecoded
+    }
+
+    init(image: AnimatedImage, play: Bool = true, contentMode: ContentMode = .fit) {
+        data = nil
+        given = image
+        self.play = play
+        self.contentMode = contentMode
+    }
+
+    private var image: AnimatedImage? { given ?? decoded }
 
     var body: some View {
         Group {
@@ -110,18 +137,20 @@ struct AnimatedImageView: View {
         }
         .accessibilityHidden(true)
         .task(id: data) {
-            let data = data, size = maxPixelSize
-            let decoded = await Task.detached(priority: .userInitiated) {
-                AnimatedImage.decode(data, maxPixelSize: size)
+            guard let bytes = data else { return }
+            let size = maxPixelSize
+            let result = await Task.detached(priority: .userInitiated) {
+                AnimatedImage.decode(bytes, maxPixelSize: size)
             }.value
             guard !Task.isCancelled else { return }
-            image = decoded
-            onDecoded(decoded?.frames.count ?? 0)
+            decoded = result
+            onDecoded(result?.frames.count ?? 0)
             start = Date()
         }
     }
 
     private func frame(_ image: AnimatedImage, _ index: Int) -> some View {
-        Image(decorative: image.frames[index], scale: 1).resizable().interpolation(.medium).scaledToFit()
+        Image(decorative: image.frames[index], scale: 1).resizable().interpolation(.medium)
+            .aspectRatio(contentMode: contentMode)
     }
 }

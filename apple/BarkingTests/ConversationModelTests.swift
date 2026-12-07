@@ -1230,6 +1230,129 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertTrue(m2.offersResend)
     }
 
+    // MARK: Attachments (partie C)
+
+    private func photo(_ phase: AttachmentPhase, index: UInt8 = 0, size: UInt64 = 1_000,
+                       done: UInt64 = 0) -> AttachmentInfo {
+        AttachmentInfo(index: index, kind: .photo, rawKind: 1, phase: phase, size: size, doneBytes: done,
+                       mime: "image/jpeg", width: 400, height: 300, durationMs: nil, waveform: nil,
+                       fileName: nil, blurhash: nil, path: nil, holders: 3, expiresAt: 0, erasedAt: nil,
+                       originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
+    }
+
+    private func album(_ id: Int64, outgoing: Bool = false, caption: String = "",
+                       _ items: [AttachmentInfo]) -> Message {
+        Message(id: id, outgoing: outgoing, body: caption, at: UInt64(id), attachments: items)
+    }
+
+    /// The bubble's size and state come with the row, before anything is
+    /// downloaded; the caption is the row's text.
+    func testAttachmentsShownWithReservedPhase() async {
+        let items = (0..<3).map { photo(.toDownload, index: UInt8($0)) }
+        let (_, m) = await loaded([album(5, caption: "Plage", items)])
+        XCTAssertEqual(m.items[0].attachments, items)
+        XCTAssertEqual(m.items[0].phase, .toDownload(total: 3_000))
+        XCTAssertEqual(m.items[0].text, "Plage")
+        XCTAssertNil(m.items[0].preparing)
+        let (_, plain) = await loaded([Message(id: 6, outgoing: false, body: "hi", at: 1)])
+        XCTAssertNil(plain.items[0].phase, "a text has no album state")
+    }
+
+    /// A transfers change reads the attachments of the rows that can still
+    /// move, nothing else, and no full reload.
+    func testTransfersRefreshesMovingRowsOnly() async {
+        let (d, m) = await loaded([album(5, outgoing: true, [photo(.uploading, size: 100, done: 10)]),
+                                   album(6, [photo(.ready)])])
+        let reloads = d.messagesCalls
+        XCTAssertEqual(m.items[0].phase, .uploading(done: 10, total: 100))
+        d.attachmentList[5] = [photo(.ready, size: 100, done: 100)]
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5])
+        XCTAssertEqual(m.items[0].phase, .ready)
+        XCTAssertEqual(m.items[1].phase, .ready)
+        XCTAssertEqual(d.messagesCalls, reloads, "patched in place")
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5], "nothing moves any more")
+    }
+
+    /// Cancel during an upload not sealed yet: the core erases the message
+    /// (nothing was sent), so the conversation reloads without it.
+    func testCancelUnsealedUploadReloads() async {
+        let (d, m) = await loaded([album(5, outgoing: true, [photo(.sent), photo(.uploading, index: 1),
+                                                             photo(.uploading, index: 2)])])
+        d.messageList["b"] = []
+        await m.cancelTransfer(5)
+        XCTAssertEqual(d.attachmentCalls, ["cancel:5:1"], "the first uploading index only")
+        XCTAssertTrue(m.items.isEmpty)
+    }
+
+    /// Cancel during a download stops each downloading item.
+    func testCancelDownloadStopsEachDownloadingItem() async {
+        let (d, m) = await loaded([album(5, [photo(.downloading, index: 0), photo(.ready, index: 1),
+                                             photo(.downloading, index: 2)])])
+        d.attachmentList[5] = [photo(.toDownload, index: 0), photo(.ready, index: 1), photo(.toDownload, index: 2)]
+        await m.cancelTransfer(5)
+        XCTAssertEqual(d.attachmentCalls, ["cancel:5:0", "cancel:5:2"])
+        XCTAssertEqual(m.items[0].phase, .toDownload(total: 2_000))
+    }
+
+    /// "Tap to download" asks the core for every item still to download,
+    /// then shows what it answers.
+    func testDownloadCallsCore() async {
+        let (d, m) = await loaded([album(5, [photo(.toDownload, index: 0), photo(.ready, index: 1),
+                                             photo(.toDownload, index: 2)])])
+        d.attachmentList[5] = [photo(.downloading, index: 0), photo(.ready, index: 1),
+                               photo(.downloading, index: 2)]
+        await m.download(5)
+        XCTAssertEqual(d.attachmentCalls, ["download:5:0", "download:5:2"])
+        XCTAssertEqual(m.items[0].phase, .downloading(done: 0, total: 2_000))
+    }
+
+    func testRetryCallsCore() async {
+        let (d, m) = await loaded([album(5, outgoing: true, [photo(.failed)])])
+        d.attachmentList[5] = [photo(.uploading)]
+        await m.retryTransfer(5)
+        XCTAssertEqual(d.attachmentCalls, ["retry:5"])
+        XCTAssertEqual(m.items[0].phase, .uploading(done: 0, total: 1_000))
+    }
+
+    /// "Ask again" on each expired item; "too soon" is kept for the bubble.
+    func testAskAgainTooSoonSurfaces() async {
+        let (d, m) = await loaded([album(5, [photo(.expired, index: 0), photo(.ready, index: 1),
+                                             photo(.expired, index: 2)])])
+        d.askOutcome = .tooSoon
+        let outcome = await m.askAgain(5)
+        XCTAssertEqual(outcome, .tooSoon)
+        XCTAssertEqual(m.askOutcome(5), .tooSoon)
+        XCTAssertEqual(d.attachmentCalls, ["ask:5:0", "ask:5:2"])
+    }
+
+    /// The quote and the reply banner of a photo message say what it is,
+    /// and its caption, in the language asked for.
+    func testQuoteOfPhotoMessage() async {
+        let en = (bundle: Bundle.strings(for: Locale(identifier: "en")), locale: Locale(identifier: "en"))
+        let fr = (bundle: Bundle.strings(for: Locale(identifier: "fr")), locale: Locale(identifier: "fr"))
+        let three = (0..<3).map { photo(.ready, index: UInt8($0)) }
+        let (_, m) = await loaded([
+            album(5, three),
+            album(6, caption: "Plage", three),
+            Message(id: 7, outgoing: true, body: "ok", at: 7, replyTo: Quote(id: 6, authorIsMe: false, excerpt: "Plage")),
+        ])
+        m.startReply(5)
+        XCTAssertEqual(m.replyBanner(bundle: en.bundle, locale: en.locale)?.excerpt, "3 photos")
+        m.startReply(6)
+        XCTAssertEqual(m.replyBanner(bundle: en.bundle, locale: en.locale)?.excerpt, "3 photos · Plage")
+        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.excerpt, "3 photos · Plage")
+        XCTAssertEqual(m.quoteLine(for: m.items[2], bundle: en.bundle, locale: en.locale)?.excerpt, "3 photos · Plage")
+    }
+
+    /// Copy copies the caption; an album without one has nothing to copy.
+    func testCopyOfAnAlbumIsItsCaption() async {
+        let (_, m) = await loaded([album(5, [photo(.ready)]), album(6, caption: "Plage", [photo(.ready)])])
+        XCTAssertFalse(m.items[0].canCopy)
+        XCTAssertTrue(m.items[1].canCopy)
+    }
+
     private func bundle(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
         let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
         return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))

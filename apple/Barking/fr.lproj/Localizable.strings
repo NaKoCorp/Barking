@@ -989,3 +989,10 @@
 "failed" = "échec";
 "to download" = "à télécharger";
 "no longer available" = "plus disponible";
+"Open" = "Ouvrir";
+"Download" = "Télécharger";
+"Double-tap to open the photo" = "Touche deux fois pour ouvrir la photo";
+"Double-tap to download" = "Touche deux fois pour télécharger";
+"Double-tap to retry" = "Touche deux fois pour réessayer";
+"Double-tap to ask again" = "Touche deux fois pour demander à nouveau";
+"Double-tap to cancel" = "Touche deux fois pour annuler";

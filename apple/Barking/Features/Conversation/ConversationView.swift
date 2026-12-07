@@ -591,8 +591,10 @@ struct ConversationView: View {
         let acts = item.canReplyOrReact
         let strings = Bundle.strings(for: locale)
         let gifState = gifLoads.state(item.id)
+        // An album's own taps open its photos or run its transfer: never the sheet.
+        let album = albumParts(item)
         return bubbleContent(item, strings: strings)
-            .onTapGesture { if saved, item.gif == nil { sheetOf = SheetTarget(id: item.id) } }
+            .onTapGesture { if saved, item.gif == nil, album == nil { sheetOf = SheetTarget(id: item.id) } }
             .swipeToReply(enabled: acts, outgoing: item.outgoing) { model.startReply(item.id) }
             .contextMenu {
                 if acts {
@@ -622,9 +624,17 @@ struct ConversationView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, strings: strings)))
-            .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved))
-            .accessibilityIdentifier(item.gif == nil ? "" : MediaBubble.identifier(gifState))
+            .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved, album: album))
+            .accessibilityIdentifier(item.gif != nil ? MediaBubble.identifier(gifState)
+                                        : album.map { AlbumBubble.identifier($0.phase) } ?? "")
+            .albumDoubleTap(album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
             .accessibilityActions {
+                if let album {
+                    if case .open(let index)? = album.doubleTap { Button("Open") { openPhoto(item, index) } }
+                    ForEach(album.actions, id: \.self) { action in
+                        Button(Self.albumActionName(action)) { albumAction(item, action) }
+                    }
+                }
                 if acts {
                     Button("Reply") { model.startReply(item.id) }
                     Button("React") { reactingTo = SheetTarget(id: item.id) }
@@ -652,7 +662,12 @@ struct ConversationView: View {
         let quote = model.quoteLine(for: item, bundle: strings, locale: locale)
         let highlighted = model.highlighted == item.id
         let onQuote = { if let quote = item.quote { scrollTarget = model.jump(to: quote) } }
-        if let media = item.gif, !item.needsUpdate {
+        if let phase = item.phase, !item.needsUpdate, item.gif == nil {
+            AlbumBubble(items: item.attachments, preparing: item.preparing, caption: item.text,
+                        outgoing: item.outgoing, phase: phase, quote: quote, highlighted: highlighted,
+                        askOutcome: model.askOutcome(item.id), onQuote: onQuote,
+                        onOpen: { openPhoto(item, $0) }, onAction: { albumAction(item, $0) })
+        } else if let media = item.gif, !item.needsUpdate {
             MediaBubble(media: media, outgoing: item.outgoing, state: gifLoads.state(item.id),
                         providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
                         sounding: clipAudio?.sounding == item.id, autoSound: gifLoads.soundOnItsOwn(item.id),
@@ -685,8 +700,11 @@ struct ConversationView: View {
     }
 
     /// What a double-tap does: a GIF's own hint until it is loaded, then
-    /// the message's, as any bubble.
-    private func bubbleHint(_ item: ConversationModel.Item, gif: MediaLoad?, saved: Bool) -> Text {
+    /// the message's, as any bubble. An album's by its state (pre-flight
+    /// F20): its tap never opens the details.
+    private func bubbleHint(_ item: ConversationModel.Item, gif: MediaLoad?, saved: Bool,
+                            album: AlbumParts?) -> Text {
+        if let album { return album.doubleTap.map { Text($0.hint) } ?? Text(verbatim: "") }
         if let media = item.gif, let hint = MediaBubble.hintKey(gif, kind: MediaKind(info: media), now: .now) {
             return Text(hint)
         }
@@ -699,12 +717,81 @@ struct ConversationView: View {
     private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, strings: Bundle) -> String {
         let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
                                locale: locale)
+        if let album = Self.spokenAlbum(item, bundle: strings, locale: locale) { return "\(album), \(base)" }
         guard let media = item.gif,
               let caption = MediaBubble.caption(gif, kind: MediaKind(info: media),
                                                 providerName: gifs.provider?.name ?? "", now: .now,
                                                 bundle: strings, locale: locale)
         else { return base }
         return "\(caption), \(base)"
+    }
+
+    // MARK: Albums (spec partie C)
+
+    /// What the row's album offers VoiceOver; nil for a message without one.
+    private struct AlbumParts: Equatable {
+        let phase: AlbumPhase
+        let doubleTap: AlbumBubble.DoubleTap?
+        let actions: [AlbumAction]
+    }
+
+    private func albumParts(_ item: ConversationModel.Item) -> AlbumParts? {
+        guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
+        let outcome = model.askOutcome(item.id)
+        return AlbumParts(
+            phase: phase,
+            doubleTap: AlbumBubble.doubleTap(items: item.attachments, preparing: item.preparing, phase: phase,
+                                             askOutcome: outcome),
+            actions: AlbumBubble.actions(phase, askOutcome: outcome))
+    }
+
+    /// What VoiceOver says of an album first (`AlbumPhase.spoken`); nil for
+    /// a message without one.
+    static func spokenAlbum(_ item: ConversationModel.Item, bundle: Bundle = .main,
+                            locale: Locale = .current) -> String? {
+        guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
+        guard item.preparing == nil else {
+            // Not in the core yet: its photos, being prepared, and the caption.
+            let kinds = item.attachmentText(caption: "", bundle: bundle, locale: locale)
+            return [kinds, String(localized: "preparing", bundle: bundle, locale: locale), item.text]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        return AlbumPhase.spoken(item.attachments, phase: phase, caption: item.text, outgoing: item.outgoing,
+                                 bundle: bundle, locale: locale)
+    }
+
+    static func albumActionName(_ action: AlbumAction) -> LocalizedStringKey {
+        switch action {
+        case .download: "Download"
+        case .cancel: "Cancel"
+        case .retry: "Retry"
+        case .askAgain: "Ask again"
+        }
+    }
+
+    private func albumAction(_ item: ConversationModel.Item, _ action: AlbumAction) {
+        Task {
+            switch action {
+            case .download: await model.download(item.id)
+            case .cancel: await model.cancelTransfer(item.id)
+            case .retry: await model.retryTransfer(item.id)
+            case .askAgain: await model.askAgain(item.id)
+            }
+        }
+    }
+
+    private func albumDoubleTap(_ item: ConversationModel.Item, _ tap: AlbumBubble.DoubleTap) {
+        switch tap {
+        case .open(let index): openPhoto(item, index)
+        case .act(let action): albumAction(item, action)
+        }
+    }
+
+    /// A photo of the album, tapped. Until the full screen viewer, its
+    /// message's details.
+    private func openPhoto(_ item: ConversationModel.Item, _ index: Int) {
+        guard !item.local else { return }
+        sheetOf = SheetTarget(id: item.id)
     }
 
     /// The row above the menu: the six frequent emoji and "+" (§5.6). One of
@@ -1012,8 +1099,27 @@ private struct SwipeToReply: ViewModifier {
 }
 
 extension View {
+    /// VoiceOver's double-tap on an album's bubble does what its hint says
+    /// (nothing in a state without one); nil, any other bubble, is left as
+    /// it is.
+    fileprivate func albumDoubleTap(_ action: (() -> Void)?) -> some View {
+        modifier(AlbumDoubleTap(action: action))
+    }
+
     fileprivate func swipeToReply(enabled: Bool, outgoing: Bool, reply: @escaping () -> Void) -> some View {
         modifier(SwipeToReply(enabled: enabled, outgoing: outgoing, reply: reply))
+    }
+}
+
+private struct AlbumDoubleTap: ViewModifier {
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction(.default, action)
+        } else {
+            content
+        }
     }
 }
 
