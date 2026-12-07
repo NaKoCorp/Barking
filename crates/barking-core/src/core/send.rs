@@ -2,9 +2,10 @@
 //! for each of my other devices.
 
 use rand_core::CryptoRng;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroize;
 
+use super::auto_resend;
 use super::log_limit::log_per_contact;
 use super::media::MediaUse;
 use super::{
@@ -17,11 +18,11 @@ use crate::handshake::{PrekeyBundle, VersionedBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
 use crate::media::{MediaRef, MediaSource};
-use crate::packet::{Packet, PacketId, Tier, ack};
+use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId, Tier, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
     Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, SessionRow, arr,
-    map_err,
+    map_err, to_i64,
 };
 use crate::transparency::{SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
@@ -844,7 +845,11 @@ impl Core {
     ) -> Result<Vec<Packet>> {
         self.ensure_active()?;
         let Core { store, device, .. } = self;
-        let (packets, change) = store.transaction(|tx| reseal(tx, device, row_id, now, rng))?;
+        let (packets, change) = store.transaction(|tx| {
+            let sealed = reseal(tx, device, row_id, now, rng)?;
+            reset_auto_resends(tx, row_id)?;
+            Ok(sealed)
+        })?;
         self.note_changes([change]);
         Ok(packets)
     }
@@ -894,6 +899,7 @@ impl Core {
             for row in rows {
                 match reseal(tx, device, row, now, rng) {
                     Ok((_, change)) => {
+                        reset_auto_resends(tx, row)?;
                         sent += 1;
                         changes.push(change);
                     }
@@ -1073,6 +1079,81 @@ fn reseal(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<(Vec<Packet>, delivery::Change)> {
+    reseal_failed(q, device, row_id, false, now, rng)
+}
+
+/// A manual Retry starts a new cycle of automatic resends: the message
+/// has none behind it (`auto_resends`, `auto_resent_at`).
+fn reset_auto_resends(q: &impl Queries, row_id: i64) -> Result<()> {
+    q.conn()
+        .execute(
+            "UPDATE messages SET auto_resends = 0, auto_resent_at = NULL WHERE id = ?1",
+            params![row_id],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Turns every lost contact delivery of the message `row_id` into
+/// `NotDelivered` (`expired_at` = its sealing plus the packet lifetime,
+/// when it expired), leaving the ones already failed alone, and recomputes
+/// the message. Returns its change, or `None` if nothing is lost at `now`. The
+/// automatic pass ends a message that reached its cap this way: it then
+/// waits for a manual Retry (`lost_delivery_sql`).
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the resend pass"))]
+pub(super) fn fail_lost(
+    q: &impl Queries,
+    row_id: i64,
+    now: u64,
+) -> Result<Option<delivery::Change>> {
+    let Some((contact, message_id)) = q
+        .conn()
+        .query_row(
+            "SELECT contact_fp, message_id FROM messages WHERE id = ?1 AND direction = ?2",
+            params![row_id, Direction::Out as i64],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()
+        .map_err(map_err)?
+    else {
+        return Ok(None);
+    };
+    let failed = q
+        .conn()
+        .execute(
+            &format!(
+                "UPDATE deliveries AS d SET status = ?3, expired_at = d.sealed_at + {ttl} \
+                 WHERE d.message_id = ?1 AND {lost}",
+                ttl = DEFAULT_TTL_SECS,
+                lost = auto_resend::lost_delivery_sql("?2"),
+            ),
+            params![
+                message_id.as_slice(),
+                to_i64(now),
+                MessageStatus::NotDelivered as i64
+            ],
+        )
+        .map_err(map_err)?;
+    if failed == 0 {
+        return Ok(None);
+    }
+    delivery::recompute_message_status(q, MessageId(arr(message_id)?))?;
+    Ok(Some((Fingerprint(arr(contact)?), row_id)))
+}
+
+/// `reseal` that may also take the deliveries lost at `now`
+/// (`include_lost`, the automatic pass; `lost_delivery_sql`) for failed
+/// ones: a message may mix both, and each gives way to a new `Pending`
+/// delivery. Without it, only the `NotDelivered` ones go again (manual
+/// Retry). The message keeps its identifier.
+pub(super) fn reseal_failed(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    row_id: i64,
+    include_lost: bool,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<(Vec<Packet>, delivery::Change)> {
     let Some(mut row) = q
         .message_by_row(row_id)?
         .filter(|m| m.direction == Direction::Out)
@@ -1088,18 +1169,25 @@ fn reseal(
     let message_id = row.message_id;
     let (body, copy) = stored_bodies(&mut row);
     let (body, copy) = (&body.0, &copy.0);
-    // Failed contact deliveries, as (packet, device).
+    // Failed (and, if asked, lost) contact deliveries, as (packet, device).
     let failed: Vec<(PacketId, DeviceId)> = {
         let mut stmt = q
             .conn()
-            .prepare(
-                "SELECT packet_id, device FROM deliveries \
-                 WHERE message_id = ?1 AND own = 0 AND status = ?2",
-            )
+            .prepare(&format!(
+                "SELECT d.packet_id, d.device FROM deliveries d \
+                 WHERE d.message_id = ?1 AND d.own = 0 \
+                 AND (d.status = ?2 OR (?4 AND {lost}))",
+                lost = auto_resend::lost_delivery_sql("?3"),
+            ))
             .map_err(map_err)?;
         let rows: Vec<(Vec<u8>, Vec<u8>)> = stmt
             .query_map(
-                params![message_id.0.as_slice(), MessageStatus::NotDelivered as i64],
+                params![
+                    message_id.0.as_slice(),
+                    MessageStatus::NotDelivered as i64,
+                    to_i64(now),
+                    include_lost
+                ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(map_err)?

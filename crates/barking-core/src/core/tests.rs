@@ -21320,4 +21320,120 @@ fn contact_alive_counts_from_added_at() {
     assert!(!auto_resend::contact_alive(&a.store, Fingerprint([9; 32]), t0).unwrap());
 }
 
+// --- Automatic resends: resealing lost deliveries.
+
+#[test]
+fn reseal_failed_includes_lost_when_asked() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let old = send_lost(&mut p, "lost");
+    let row = row_of(&p.a, &bob, "lost");
+    let mid = message_id_of(&p.a, &bob, "lost");
+    let Core { store, device, .. } = &mut p.a;
+    // Without the flag a lost delivery is not a failed one.
+    let none = store
+        .transaction(|tx| Ok(send::reseal_failed(tx, device, row, false, LOST, &mut p.rng).err()));
+    assert!(matches!(none.unwrap(), Some(CoreError::NothingToRetry)));
+    let (packets, change) = store
+        .transaction(|tx| send::reseal_failed(tx, device, row, true, LOST, &mut p.rng))
+        .unwrap();
+    assert_eq!(change, (bob, row));
+    assert_eq!(packets.len(), 1);
+    assert_ne!(packets[0].id, old.id);
+    assert_eq!(message_id_of(&p.a, &bob, "lost"), mid);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Pending);
+}
+
+#[test]
+fn reseal_failed_with_lost_takes_mixed_deliveries() {
+    // A message with one delivery failed and one lost: both go again.
+    let (_dir, a, _tablet, mut rng) = linked();
+    let (_dc, mut c) = party("c", 3);
+    let alice = a.fingerprint();
+    c.add_contact(
+        &a.contact_card("Alice").unwrap(),
+        Some("alice"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    let sent = c.send_text(&alice, "mixed", NOW, &mut rng).unwrap();
+    assert_eq!(sent.len(), 2);
+    c.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    c.expire_due(LOST).unwrap();
+    let row = row_of(&c, &alice, "mixed");
+    let Core { store, device, .. } = &mut c;
+    let (packets, _) = store
+        .transaction(|tx| send::reseal_failed(tx, device, row, true, LOST, &mut rng))
+        .unwrap();
+    assert_eq!(packets.len(), 2);
+}
+
+#[test]
+fn fail_lost_marks_not_delivered() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let old = send_lost(&mut p, "lost");
+    let row = row_of(&p.a, &bob, "lost");
+    let change =
+        p.a.store
+            .transaction(|tx| send::fail_lost(tx, row, LOST))
+            .unwrap();
+    assert_eq!(change, Some((bob, row)));
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
+    let (status, _, _, expired_at) = delivery_state(&p.a, old.id);
+    assert_eq!(status, MessageStatus::NotDelivered as i64);
+    assert_eq!(
+        expired_at,
+        Some(i64::try_from(NOW + DEFAULT_TTL_SECS).unwrap())
+    );
+    // Nothing lost any more: nothing to do.
+    let again =
+        p.a.store
+            .transaction(|tx| send::fail_lost(tx, row, LOST))
+            .unwrap();
+    assert_eq!(again, None);
+    let packets = p.a.retry_message(row, LOST, &mut p.rng).unwrap();
+    assert_eq!(packets.len(), 1);
+}
+
+#[test]
+fn manual_retry_resets_auto_counter() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "failed", NOW, &mut p.rng).unwrap();
+    p.a.expire_due(u64::from(sent[0].expires_at) + 1).unwrap();
+    let row = row_of(&p.a, &bob, "failed");
+    let set = |c: &Core| {
+        c.store
+            .conn()
+            .execute(
+                "UPDATE messages SET auto_resends = 2, auto_resent_at = 5",
+                [],
+            )
+            .unwrap();
+    };
+    let counter = |c: &Core| -> (i64, Option<i64>) {
+        c.store
+            .conn()
+            .query_row(
+                "SELECT auto_resends, auto_resent_at FROM messages WHERE id = ?1",
+                [row],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    set(&p.a);
+    let at = u64::from(sent[0].expires_at) + 2;
+    p.a.retry_message(row, at, &mut p.rng).unwrap();
+    assert_eq!(counter(&p.a), (0, None));
+    // `retry_all` too.
+    p.a.expire_due(at + DEFAULT_TTL_SECS + 1).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "failed"), MessageStatus::NotDelivered);
+    set(&p.a);
+    p.a.retry_all(&bob, at + DEFAULT_TTL_SECS + 2, &mut p.rng)
+        .unwrap();
+    assert_eq!(counter(&p.a), (0, None));
+}
+
 mod transparency;
