@@ -22161,4 +22161,63 @@ fn recipient_ignores_repeated_invite() {
     assert_eq!(accepted.contact, alice);
 }
 
+#[test]
+fn refused_invite_resent_stays_refused() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let alice = a.fingerprint();
+    let bob = b.fingerprint();
+    let first = invite_one(&mut a, bob, NOW, &mut rng);
+    request_outcome(first.deliver(&mut b, NOW, &mut rng));
+    b.refuse_request(&alice, NOW + 10, &mut rng).unwrap();
+    assert!(b.requests().unwrap().is_empty());
+    let received = count_events(&b, |e| {
+        matches!(e, TransparencyEvent::ContactRequestReceived { .. })
+    });
+    // Every automatic resend, dated after the refusal, under the same
+    // identifier: Bob sees none of them.
+    let mut at = NOW;
+    for _ in 0..auto_resend::AUTO_RESEND_MAX {
+        at = invite_due(at);
+        assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().invites, 1);
+        for p in queued_messages(&mut a, at) {
+            let got = b.receive(&p.encode(), "t", at, &mut rng).unwrap();
+            assert!(
+                !matches!(got, ReceiveOutcome::ContactRequest { .. }),
+                "{got:?}"
+            );
+        }
+        a.expire_due(at + DEFAULT_TTL_SECS + 1).unwrap();
+    }
+    assert!(b.requests().unwrap().is_empty());
+    assert_eq!(requests::count_unknown(&b.store).unwrap(), 0);
+    assert_eq!(
+        count_events(&b, |e| {
+            matches!(e, TransparencyEvent::ContactRequestReceived { .. })
+        }),
+        received
+    );
+    // A new invitation (a manual one, new identifier) still comes through.
+    let manual = at + 86_400;
+    let again = invite_one(&mut a, bob, manual, &mut rng);
+    assert!(matches!(
+        again.deliver(&mut b, manual, &mut rng),
+        ReceiveOutcome::ContactRequest { .. }
+    ));
+}
+
+#[test]
+fn refused_invites_are_purged_after_the_resend_horizon() {
+    let (_da, mut a, _db, mut b, mut rng) = alice_knows_bob();
+    let alice = a.fingerprint();
+    let bob = b.fingerprint();
+    let first = invite_one(&mut a, bob, NOW, &mut rng);
+    request_outcome(first.deliver(&mut b, NOW, &mut rng));
+    b.refuse_request(&alice, NOW + 10, &mut rng).unwrap();
+    let horizon = NOW + 10 + requests::REFUSED_INVITE_RETENTION_SECS;
+    requests::purge_requests(&b.store, horizon).unwrap();
+    assert_eq!(count_table(&b, "refused_invites"), 1);
+    requests::purge_requests(&b.store, horizon + 1).unwrap();
+    assert_eq!(count_table(&b, "refused_invites"), 0);
+}
+
 mod transparency;

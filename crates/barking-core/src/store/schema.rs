@@ -64,7 +64,9 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   unknown senders; each names the device that sealed it, `sealer`, spec
 ///   B7, and keeps its responder state, spec §5.5; `card_hash`: an invite
 ///   whose card has not followed yet), `refused_requests`, `invites`,
-///   `invite_packets`.
+///   `invite_packets`; `refused_invites` (v13): the envelope identifiers
+///   of the invitations held when their request was refused, so that
+///   their automatic resends, dated after the refusal, stay dropped.
 /// - `contact_avatars`: a register per contact synchronized between my
 ///   devices (`SyncOp::Avatar`); a cleared avatar is a tombstone (`kind` and
 ///   `data` NULL, `at` kept).
@@ -241,6 +243,9 @@ CREATE INDEX pending_initials_ik ON pending_initials(ik);
 CREATE INDEX pending_initials_fp ON pending_initials(fp);
 CREATE TABLE refused_requests (
     fp BLOB PRIMARY KEY NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE refused_invites (
+    fp BLOB NOT NULL, message_id BLOB NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (fp, message_id));
 CREATE TABLE invites (
     fp BLOB PRIMARY KEY NOT NULL, at INTEGER NOT NULL, accepted_at INTEGER,
     message_id BLOB,

@@ -17,6 +17,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
+use super::auto_resend::AUTO_RESEND_MAX;
 use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::receive::{
     HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_PENDING_REQUEST, R_REQUEST_FORGED,
@@ -33,7 +34,7 @@ use crate::content::{self, ExtContent, MAX_REPLAYED, RescuedMessage};
 use crate::envelope::{self, Body, Envelope};
 use crate::handshake::pqxdh::InitialMessage;
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint, safety_number};
-use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId};
+use crate::packet::{ACK_GRACE_SECS, DEFAULT_TTL_SECS, Packet, PacketId};
 use crate::ratchet::RatchetMessage;
 use crate::store::{ContactRow, HeldRow, MessageId, Queries, arr, map_err, to_i64, to_u64};
 use crate::transparency::{RequestResolution, SyncKind, TransparencyEvent};
@@ -57,6 +58,15 @@ pub(super) const UNKNOWN_RETENTION_SECS: u64 = MAX_AGE_SECS;
 pub(super) const REQUEST_RETENTION_SECS: u64 = 30 * 86_400;
 /// How long a refusal is remembered.
 pub(super) const REFUSAL_RETENTION_SECS: u64 = MAX_AGE_SECS;
+/// How long the identifiers of the invitations held at a refusal are
+/// remembered (`refused_invites`): their sender may resend each one
+/// automatically, under the same identifier and dated after the refusal,
+/// up to `AUTO_RESEND_MAX` times, each once the last attempt's packets
+/// expired past their ack grace, and the last one may still arrive as
+/// late as an envelope is accepted (`MAX_AGE_SECS`). 32 days from the
+/// refusal, which came after the first attempt.
+pub(super) const REFUSED_INVITE_RETENTION_SECS: u64 =
+    AUTO_RESEND_MAX as u64 * (DEFAULT_TTL_SECS + ACK_GRACE_SECS) + MAX_AGE_SECS;
 /// Minimum delay between two invites to the same person.
 pub(super) const INVITE_INTERVAL_SECS: u64 = 86_400;
 /// Minimum delay between two notifications for the same request.
@@ -471,8 +481,19 @@ fn drop_for_good(
 
 /// Refuses `fp`: its request and packets are dropped, and the refusal is
 /// dated `at` (never moved back), so that an invitation sealed before it is
-/// dropped on arrival (spec §7.4).
+/// dropped on arrival (spec §7.4). The identifiers of the invitations held
+/// for it are kept (`refused_invites`, `REFUSED_INVITE_RETENTION_SECS`):
+/// an automatic resend of one is dated after the refusal, and is dropped
+/// by its identifier instead (spec pièces jointes, partie A).
 fn refuse_in(q: &impl Queries, fp: Fingerprint, at: u64, now: u64) -> Result<()> {
+    q.conn()
+        .execute(
+            "INSERT INTO refused_invites (fp, message_id, at) \
+             SELECT fp, message_id, ?2 FROM pending_initials WHERE fp = ?1 AND invite <> 0 \
+             ON CONFLICT(fp, message_id) DO UPDATE SET at = excluded.at",
+            params![fp.0.as_slice(), to_i64(now)],
+        )
+        .map_err(map_err)?;
     close_request(q, fp, RequestResolution::Refused, now)?;
     let at = get_refusal(q, fp)?.map_or(at, |known| known.max(at));
     put_refusal(q, fp, at)
@@ -533,6 +554,12 @@ pub(super) fn purge_requests(q: &impl Queries, now: u64) -> Result<()> {
         .execute(
             "DELETE FROM refused_requests WHERE at + ?1 < ?2",
             params![to_i64(REFUSAL_RETENTION_SECS), to_i64(now)],
+        )
+        .map_err(map_err)?;
+    q.conn()
+        .execute(
+            "DELETE FROM refused_invites WHERE at + ?1 < ?2",
+            params![to_i64(REFUSED_INVITE_RETENTION_SECS), to_i64(now)],
         )
         .map_err(map_err)?;
     Ok(())
@@ -987,6 +1014,18 @@ pub(super) fn get_refusal(q: &impl Queries, fp: Fingerprint) -> Result<Option<u6
         .optional()
         .map_err(map_err)?
         .map(to_u64))
+}
+
+/// Whether the invitation `message_id` of `fp` was held when `fp` was
+/// refused (`refuse_in`): an automatic resend of it, dropped.
+fn invite_refused(q: &impl Queries, fp: Fingerprint, message_id: MessageId) -> Result<bool> {
+    q.conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM refused_invites WHERE fp = ?1 AND message_id = ?2)",
+            params![fp.0.as_slice(), message_id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .map_err(map_err)
 }
 
 /// Records (or refreshes) the refusal of `fp` at `at`.
@@ -1739,7 +1778,10 @@ fn on_invitation(
     if block.blocked {
         drop_queued_of_card(q, card, now)?;
     }
-    if block.drops(sent.at) || get_refusal(q, fp)?.is_some_and(|at| sent.at <= at) {
+    if block.drops(sent.at)
+        || get_refusal(q, fp)?.is_some_and(|at| sent.at <= at)
+        || invite_refused(q, fp, sent.id)?
+    {
         return Ok(ReceiveOutcome::Ignored);
     }
     let existing = get_request(q, fp)?;
