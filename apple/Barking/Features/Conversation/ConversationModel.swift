@@ -218,7 +218,9 @@ final class ConversationModel {
     private var retrying: Set<Int64> = []
     /// Rows whose manual reaction resend is running.
     private var retryingReaction: Set<Int64> = []
-    private var visible = false
+    /// On screen: from `onAppear` to `onDisappear` (the conversation left,
+    /// or a full-screen cover over it).
+    private(set) var visible = false
     private(set) var sendError: String?
     /// Said to VoiceOver when it appears: the banner itself is not focused.
     private(set) var notice: Notice? {

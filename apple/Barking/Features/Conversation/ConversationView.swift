@@ -455,6 +455,11 @@ struct ConversationView: View {
         // The picker may still be going away: a cover presented meanwhile
         // gets no safe area and is built twice (as the camera's hand-off).
         await PresentedScreens.settled()
+        // Left meanwhile: no sheet will show them, so nothing is prepared.
+        guard model.visible else {
+            for file in files { AttachmentSender.removePickedCopy(.file(file)) }
+            return
+        }
         preview(files)
         if failed > 0 { preview?.someNotLoaded = true }
     }
