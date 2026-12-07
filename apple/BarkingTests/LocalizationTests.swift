@@ -43,6 +43,47 @@ final class LocalizationTests: XCTestCase {
         XCTAssertNil(fr["Your contacts backup is also encrypted with your phrase"], "the phrase-export line is gone")
     }
 
+    /// The composer's "+" menu and the camera's permission alert (spec
+    /// partie H "Barre de saisie", plan Decisions).
+    func testAttachMenuStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "Attach": "Joindre",
+            "Photos": "Photos",
+            "Camera": "Appareil photo",
+            "Disappearing messages": "Messages éphémères",
+            "Voice message": "Message vocal",
+            "Barking can’t use the camera. Allow it in Settings.":
+                "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.",
+            "Open Settings": "Ouvrir Réglages",
+            "Cancel": "Annuler",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+        // English is the key itself: no English table overrides these.
+        let en = table("en")
+        for key in expected.keys { XCTAssertNil(en?[key], "English override for \(key)") }
+    }
+
+    /// The camera takes photos and scans codes; the library is only
+    /// written to (add-only), in both languages (plan Decisions).
+    func testInfoPlistStrings() throws {
+        let en = try XCTUnwrap(table("en", "InfoPlist"))
+        let fr = try XCTUnwrap(table("fr", "InfoPlist"))
+        XCTAssertEqual(en["NSCameraUsageDescription"] as? String,
+                       "Take photos to send, and scan a contact's or a relay's Barking code.")
+        XCTAssertEqual(fr["NSCameraUsageDescription"] as? String,
+                       "Prends des photos à envoyer et scanne le code Barking d’un contact ou d’un relais.")
+        XCTAssertEqual(en["NSPhotoLibraryAddUsageDescription"] as? String,
+                       "Save the photos you receive to your library.")
+        XCTAssertEqual(fr["NSPhotoLibraryAddUsageDescription"] as? String,
+                       "Enregistre dans ta photothèque les photos reçues.")
+        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription"),
+                     "the picker needs no library access: never ask to read it")
+        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription"))
+    }
+
     /// Every key the core can log (`logKeys()`) and every arg token has an
     /// English and a French text (in Log.strings, or Log.stringsdict for a
     /// plural), with the same placeholders.

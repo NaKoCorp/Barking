@@ -16,8 +16,6 @@
 	<string>$(BARKING_KEYCHAIN_GROUP)</string>
 	<key>BarkingKlipyKey</key>
 	<string>$(BARKING_KLIPY_KEY)</string>
-	<key>BarkingRootKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>BarkingRelayHost</key>
 	<string>$(BARKING_RELAY_HOST)</string>
 	<key>BarkingRelayId</key>
@@ -28,6 +26,8 @@
 	<string>$(BARKING_RELAY_SEAL_ID)</string>
 	<key>BarkingRelaySealPublic</key>
 	<string>$(BARKING_RELAY_SEAL_PUBLIC)</string>
+	<key>BarkingRootKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -75,9 +75,11 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan a contact's or a relay's Barking code.</string>
+	<string>Take photos to send, and scan a contact's or a relay's Barking code.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Confirm it’s you before a sensitive action</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save the photos you receive to your library.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>FiraCode-Regular.ttf</string>

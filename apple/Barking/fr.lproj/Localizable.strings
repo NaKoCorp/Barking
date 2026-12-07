@@ -995,3 +995,12 @@
 "Double-tap to download" = "Touche deux fois pour télécharger";
 "Double-tap to retry" = "Touche deux fois pour réessayer";
 "Double-tap to ask again" = "Touche deux fois pour demander à nouveau";
+
+/* The composer's "+" menu and its sources (partie C). */
+"Attach" = "Joindre";
+"Photos" = "Photos";
+"Camera" = "Appareil photo";
+"Disappearing messages" = "Messages éphémères";
+"Voice message" = "Message vocal";
+"Barking can’t use the camera. Allow it in Settings." = "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.";
+"Open Settings" = "Ouvrir Réglages";

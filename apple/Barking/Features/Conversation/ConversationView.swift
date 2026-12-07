@@ -1,4 +1,6 @@
+import AVFoundation
 import BarkingKit
+import PhotosUI
 import SwiftUI
 
 /// Screen 4 of the mockup, without the "Send from" chooser. Each bubble
@@ -53,6 +55,15 @@ struct ConversationView: View {
     @State private var pinned = true
 
     private struct SheetTarget: Identifiable { let id: Int64 }
+
+    /// The "+" menu's sources (spec partie C): the photo picker and what was
+    /// picked in it, the camera, the alert when the camera was refused.
+    @State private var pickingPhotos = false
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var capturing = false
+    @State private var cameraDenied = false
+    /// Photos in one send (`MAX_ALBUM`).
+    private static let albumMax = 10
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: MediaSettingsModel
@@ -111,7 +122,8 @@ struct ConversationView: View {
             if let e = model.sendError {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
-            ComposerView(model: model) { openMedia() }
+            ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
+                         onCamera: CameraAccess.current() == .unavailable ? nil : { openCamera() })
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -272,6 +284,13 @@ struct ConversationView: View {
     /// The sheets, the delete confirmation and the toolbar.
     private func presentations(_ view: some View) -> some View {
         view
+            .photoSources(picking: $pickingPhotos, selection: $pickedPhotos, remaining: Self.albumMax,
+                          capturing: $capturing, cameraDenied: $cameraDenied) { captured($0) }
+            .onChange(of: pickedPhotos) { _, items in
+                guard !items.isEmpty else { return }
+                pickedPhotos = []
+                Task { await picked(items) }
+            }
             .sheet(isPresented: $verifying) {
                 NavigationStack {
                     SafetyCodeView(core: core, contact: model.contact)
@@ -373,6 +392,42 @@ struct ConversationView: View {
             gifSheet = .picker
         }
     }
+
+    /// The "+" menu's camera row: the camera once allowed, the system's
+    /// question the first time, Settings once refused (plan Decisions).
+    private func openCamera() {
+        switch CameraAccess.current() {
+        case .allowed:
+            capturing = true
+        case .ask:
+            Task {
+                if await AVCaptureDevice.requestAccess(for: .video) { capturing = true }
+            }
+        case .denied:
+            cameraDenied = true
+        case .unavailable:
+            break
+        }
+    }
+
+    /// The photos picked, copied into the preparation folder in the order
+    /// tapped; one the system could not hand over is left out.
+    private func picked(_ items: [PhotosPickerItem]) async {
+        var files: [URL] = []
+        for item in items {
+            if let image = try? await item.loadTransferable(type: PickedImage.self) { files.append(image.url) }
+        }
+        preview(files)
+    }
+
+    /// Where the picked photos and the camera's go next: the preview sheet
+    /// and `AttachmentSender` (Task 12). Until then the copies are removed
+    /// and a shot is dropped.
+    private func preview(_ files: [URL]) {
+        for file in files { try? FileManager.default.removeItem(at: file) }
+    }
+
+    private func captured(_ result: CameraResult) {}
 
     /// The GIF messages, in the conversation's order.
     private var gifItems: [(id: Int64, media: MediaInfo)] {
@@ -929,11 +984,16 @@ private struct ChatHeader: View {
     }
 }
 
-/// Text field with its media icon, byte counter and send button.
+/// The "+" menu, the text field with its media icon, the byte counter and
+/// the send button (spec partie H "Barre de saisie").
 struct ComposerView: View {
     @Bindable var model: ConversationModel
     /// The media icon: the same whether media are on or off (spec §9.1).
     var onMedia: () -> Void = {}
+    /// The "+" menu's Photos row.
+    var onPhotos: () -> Void = {}
+    /// The "+" menu's camera row; nil hides it (no camera).
+    var onCamera: (() -> Void)?
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -960,27 +1020,35 @@ struct ComposerView: View {
                     .font(BarkingFont.mono(.caption2, size: 11))
                     .foregroundStyle(model.byteCount > ConversationModel.maxBytes ? Color.danger : Color.fgSoft)
             }
-            HStack(spacing: 8) {
-                EphemeralMenu(model: model)
+            // The "+" and the right circle sit on the field's last line, as
+            // the media icon does.
+            HStack(alignment: .bottom, spacing: 8) {
+                AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera)
+                    .padding(.bottom, sideLift)
                 field
-                Button {
+                ComposerTrailingControl(
+                    mode: ComposerTrailing.mode(draftEmpty: model.draft.isEmpty,
+                                                voiceAvailable: ComposerTrailing.voiceAvailable),
+                    canSend: model.canSend
+                ) {
                     Haptic.send.play()
                     Task { await model.send() }
-                } label: {
-                    // Disabled is a slot, never a translucent purple (U-3).
-                    Image(systemName: "arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(model.canSend ? Color.white : Color.fgDisabled)
-                        .frame(width: 44, height: 44)
-                        .background(model.canSend ? Color.accentFill : Color.fillDisabled, in: .circle)
-                        .overlay { if !model.canSend { Circle().strokeBorder(Color.borderDisabled, lineWidth: 1) } }
                 }
-                .disabled(!model.canSend)
-                .accessibilityLabel(Text("Send"))
+                .padding(.bottom, sideLift)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.surfaceCard)
         .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
+    }
+
+    /// How far above the field's bottom a 44 pt control beside it sits so
+    /// that it is centred on the last line, like the media icon: nothing
+    /// while one line is about as tall as the control.
+    private var sideLift: CGFloat {
+        _ = dynamicType
+        let line = UIFont.preferredFont(forTextStyle: .body).lineHeight
+        return max(0, Field.vertical + line / 2 - Field.target / 2)
     }
 
     /// The text field and, inside its capsule at the trailing end, the
