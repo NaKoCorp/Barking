@@ -31,8 +31,8 @@
 "log.backup_deleted" = "Sauvegarde des contacts effacée : elle est désactivée, et les nœuds ont reçu la demande de la supprimer.";
 "log.bundle_updated" = "L’appareil %2$@ de %1$@ a renouvelé les clés qu’il publie pour les premiers messages. Les nouvelles sessions avec lui les utilisent ; les sessions ouvertes ne changent pas.";
 "log.card_skipped" = "Ta carte n’a pas été envoyée à %1$@ : trop grosse pour un paquet. Cette personne garde la carte qu’elle a.";
-"log.auto_resent" = "Message renvoyé automatiquement à %1$@ (tentative %2$@ sur 3) : aucun de ses appareils ne l’a confirmé.";
-"log.auto_resend_stopped" = "Renvois automatiques à %1$@ arrêtés : %2$@.";
+"log.auto_resent" = "Message renvoyé automatiquement à %1$@ (tentative %2$@ sur 3) : aucun de ses appareils ne l’a confirmé.";
+"log.auto_resend_stopped" = "Renvois automatiques à %1$@ arrêtés : %2$@.";
 "log.admin_transfer_started" = "La clé racine a été envoyée, chiffrée, à ton appareil %1$@. Cet appareil la garde jusqu’à sa confirmation, puis l’efface.";
 "log.admin_transferred" = "Ton appareil %1$@ est maintenant l’administrateur. Cet appareil a effacé sa copie de la clé racine.";
 "log.admin_received" = "Cet appareil est maintenant l’administrateur : il a reçu la clé racine d’un autre de tes appareils.";
