@@ -114,4 +114,16 @@ final class VideoPreparerTests: XCTestCase {
             XCTAssertEqual(error as? VideoPreparationError, .unreadable)
         }
     }
+
+    /// Hostile values from a crafted file never trap: they clamp.
+    func testHostileValuesClamp() {
+        XCTAssertEqual(VideoPreparer.durationMs(seconds: 1e20), UInt32.max)
+        XCTAssertEqual(VideoPreparer.durationMs(seconds: .infinity), UInt32.max)
+        XCTAssertEqual(VideoPreparer.durationMs(seconds: 0.0001), 1)
+        XCTAssertEqual(VideoPreparer.durationMs(seconds: 2.5), 2500)
+        XCTAssertEqual(VideoPreparer.videoBitRate(source: 1e30), VideoPreparer.targetVideoBitRate)
+        XCTAssertEqual(VideoPreparer.estimatedBytes(durationMs: .max, videoBitRate: .max, audioBitRate: .max), .max)
+        XCTAssertGreaterThan(VideoPreparer.estimatedBytes(durationMs: .max, videoBitRate: 1_200_000, audioBitRate: 96_000),
+                             VideoPreparer.maxBytes)
+    }
 }

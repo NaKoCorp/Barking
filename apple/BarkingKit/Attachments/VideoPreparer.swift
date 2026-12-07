@@ -88,17 +88,27 @@ public enum VideoPreparer {
     /// The source's own rate when lower, 1.2 Mbit/s otherwise or when unknown.
     static func videoBitRate(source: Float) -> Int {
         guard source.isFinite, source >= 1 else { return targetVideoBitRate }
-        return min(targetVideoBitRate, Int(source))
+        return Int(min(Float(targetVideoBitRate), source))
+    }
+
+    /// Whole milliseconds of `seconds`, at least 1, clamped to `UInt32`:
+    /// a hostile 64-bit duration never traps.
+    static func durationMs(seconds: Double) -> UInt32 {
+        guard seconds.isFinite else { return UInt32.max }
+        return UInt32(min(max((seconds * 1000).rounded(), 1), Double(UInt32.max)))
     }
 
     /// ceil(duration × (video + audio) / 8 × 1.05) + 32 KiB: 5 % for the
     /// encoder's overshoot, plus the container. Integer arithmetic, so a
     /// minute at full rate is 10 238 768 bytes exactly.
     public static func estimatedBytes(durationMs: UInt32, videoBitRate: Int, audioBitRate: Int?) -> UInt64 {
-        let bits = UInt64(max(0, videoBitRate)) + UInt64(max(0, audioBitRate ?? 0))
-        let scaled = UInt64(durationMs) * bits * 105
+        let (bits, o1) = UInt64(max(0, videoBitRate)).addingReportingOverflow(UInt64(max(0, audioBitRate ?? 0)))
+        let (timed, o2) = UInt64(durationMs).multipliedReportingOverflow(by: bits)
+        let (scaled, o3) = timed.multipliedReportingOverflow(by: 105)
+        // Out of range (never for the app's own rates): as large as can be.
+        guard !o1, !o2, !o3 else { return UInt64.max }
         let divisor: UInt64 = 1000 * 8 * 100
-        return (scaled + divisor - 1) / divisor + containerBytes
+        return scaled / divisor + (scaled % divisor == 0 ? 0 : 1) + containerBytes
     }
 
     // MARK: Metadata
@@ -170,7 +180,7 @@ public enum VideoPreparer {
             }
             let duration = try await asset.load(.duration)
             guard duration.isNumeric, duration.seconds > 0 else { throw VideoPreparationError.unreadable }
-            let durationMs = UInt32(clamping: Int64((duration.seconds * 1000).rounded()))
+            let durationMs = durationMs(seconds: duration.seconds)
 
             let (natural, transform, sourceRate) = try await video.load(.naturalSize, .preferredTransform,
                                                                         .estimatedDataRate)
@@ -179,7 +189,10 @@ public enum VideoPreparer {
 
             let audioBitRate = try await audioBitRate(tracks)
             let rate = videoBitRate(source: sourceRate)
-            let poster = try? await VideoPoster.image(url: source, mime: mime, maxPixel: 64)
+            let poster: CGImage?
+            do { poster = try await VideoPoster.image(url: source, mime: mime, maxPixel: 64) }
+            catch is CancellationError { throw CancellationError() }
+            catch { poster = nil }
             return VideoProbe(
                 durationMs: durationMs, width: UInt16(size.width), height: UInt16(size.height),
                 estimatedBytes: estimatedBytes(durationMs: durationMs, videoBitRate: rate,
