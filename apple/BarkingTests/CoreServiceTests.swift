@@ -460,6 +460,25 @@ final class CoreServiceTests: XCTestCase {
         _ = core
     }
 
+    /// A run stopped by the background time running out starts no other
+    /// run, even one a network change asked for: it would get no time.
+    func testExpiredRunStartsNoOther() async throws {
+        let d = FakeDevice()
+        d.holdTransfers = true
+        let runner = ExpiringRunner()
+        let network = FakeNetwork(.wifi)
+        let core = CoreService(device: d, runner: runner, network: network)
+        _ = await core.sync(reason: .pull)
+        await eventually { d.transfersHeld == 1 }
+        network.change()
+        try await Task.sleep(for: .milliseconds(50))
+        d.holdTransfers = false
+        runner.expire()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(d.transferDeadlines.count, 1, "\(d.events)")
+        _ = core
+    }
+
     /// No run starts once `close` began: neither the one a network change
     /// asked for during the stopped run, nor one asked after it.
     func testCloseThenNoRunStarts() async throws {

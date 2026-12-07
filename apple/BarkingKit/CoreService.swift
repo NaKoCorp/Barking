@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The only holder of the `Device` (spec iOS messaging §4.1). Calls go one at
 /// a time through the runner, syncs are never concurrent, and every
@@ -722,9 +723,16 @@ public actor CoreService {
         // database lock while the app is suspended (final review R1). Its
         // jobs resume at the next run.
         let device = self.device
-        let summary = try? await rawCall("transfers", onExpire: { device.stopAttachmentTransfers() }) {
+        let expired = OSAllocatedUnfairLock(initialState: false)
+        let summary = try? await rawCall("transfers", onExpire: {
+            expired.withLock { $0 = true }
+            device.stopAttachmentTransfers()
+        }) {
             try $0.runAttachmentTransfers(deadlineMs: deadlineMs)
         }
+        // Out of background time: no new run until the next sync (the
+        // return to the foreground starts one), which would get no time.
+        if expired.withLock({ $0 }) { transfersAgain = false }
         transfersRunning = false
         transferTicker?.cancel()
         transferTicker = nil
