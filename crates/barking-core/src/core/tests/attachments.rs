@@ -1121,3 +1121,52 @@ fn cancelled_auto_download_sticks() {
     a.request_download(row, 0).unwrap();
     assert!(listed(&mut a));
 }
+
+/// A chunk the runner still records after a cancel is kept, but the
+/// download stays cancelled; a touch then finds it whole.
+#[test]
+fn chunk_after_cancel_keeps_download_cancelled() {
+    let (dir, mut a, _t, b, _v1, _rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let (row, attachment) = received_stub(&mut a, b.fingerprint(), MediaKind::Photo, 1_000, 0x44);
+    assert_eq!(
+        downloads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).len(),
+        1
+    );
+    a.cancel_transfer(row, 0, NOW).unwrap();
+    a.record_chunk_downloaded(attachment, 0, NOW).unwrap();
+    assert_eq!(state_of(&a, attachment), AttachmentState::Announced as i64);
+    assert_eq!(
+        a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0].phase,
+        AttachmentPhase::ToDownload
+    );
+    assert!(downloads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).is_empty());
+    a.request_download(row, 0).unwrap();
+    assert_eq!(state_of(&a, attachment), AttachmentState::Downloaded as i64);
+}
+
+/// Once every expected device confirmed, the erasure takes the attachment
+/// and the third holder is no longer filled in the same run.
+#[test]
+fn no_third_holder_once_all_confirmed() {
+    let (dir, mut a, _t, mut b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    bob_answers(&mut a, &mut b, &mut rng);
+    let (_row, attachment) = send_photo(dir.path(), &mut a, &b, 1_000, &mut rng);
+    for h in [holder(1), holder(2)] {
+        a.record_chunk_stored(attachment, h, 0, NOW + LIFETIME_SECS, NOW)
+            .unwrap();
+    }
+    assert_eq!(a.seal_ready_attachments(NOW, &mut rng).unwrap(), 1);
+    assert_eq!(
+        uploads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).len(),
+        1
+    );
+    a.store
+        .conn()
+        .execute("UPDATE attachment_expected SET confirmed_at = 1", [])
+        .unwrap();
+    let jobs = a.next_transfers(NOW, NetKind::Wifi).unwrap();
+    assert!(uploads(&jobs).is_empty());
+    assert_eq!(erasures(&jobs).len(), 1);
+}

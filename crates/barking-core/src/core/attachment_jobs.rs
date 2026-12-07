@@ -19,7 +19,7 @@
 use std::path::PathBuf;
 
 use rusqlite::{OptionalExtension, params};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::attachments::{attachment_of, bitmap_len, has_bit, linked, store_ref};
 use super::log_limit::log_per_contact;
@@ -31,7 +31,7 @@ use crate::attachment::{
     UPLOAD_GIVE_UP_SECS, download_policy,
 };
 use crate::identity::Fingerprint;
-use crate::media::{HolderNode, MediaKind, MediaRef};
+use crate::media::{HolderNode, MediaKind, MediaRef, MediaSource};
 use crate::store::{
     AttachmentState, Direction, MessageStatus, Queries, arr, map_err, to_i64, to_u64,
 };
@@ -199,7 +199,13 @@ impl Core {
             let mut jobs = Vec::new();
             for id in ids(
                 tx,
-                "direction = ?1 AND state IN (?2, ?3) AND erased_at IS NULL",
+                // Not once every expected device confirmed: the erasure
+                // takes it, a holder filled later would keep its chunks.
+                "direction = ?1 AND state IN (?2, ?3) AND erased_at IS NULL \
+                 AND NOT (EXISTS (SELECT 1 FROM attachment_expected e \
+                         WHERE e.attachment = attachments.id) \
+                     AND NOT EXISTS (SELECT 1 FROM attachment_expected e \
+                         WHERE e.attachment = attachments.id AND e.confirmed_at IS NULL))",
                 params![
                     Direction::Out as i64,
                     AttachmentState::Uploading as i64,
@@ -280,7 +286,9 @@ impl Core {
 
     /// Records that chunk `index` of the received attachment `attachment`
     /// is written and authenticated: it becomes `Downloading`, and
-    /// `Downloaded` once every chunk is. Nothing for a row gone or not
+    /// `Downloaded` once every chunk is; one the user cancelled (declined,
+    /// not asked again) keeps the chunk but stays `Announced`. Nothing for
+    /// a row gone or not
     /// downloading (`Announced`, `Downloading`); `Malformed` for an
     /// attachment I send or a chunk past its last.
     pub fn record_chunk_downloaded(&mut self, attachment: i64, index: u16, now: u64) -> Result<()> {
@@ -305,7 +313,11 @@ impl Core {
             let mut done = row.done;
             done.resize(bitmap_len(chunks), 0);
             done[usize::from(index / 8)] |= 1 << (index % 8);
-            let state = if (0..chunks).all(|i| has_bit(&done, i)) {
+            let state = if row.declined && !row.requested {
+                // A chunk still in flight when the user cancelled: kept,
+                // the download stays cancelled.
+                AttachmentState::Announced
+            } else if (0..chunks).all(|i| has_bit(&done, i)) {
                 AttachmentState::Downloaded
             } else {
                 AttachmentState::Downloading
@@ -417,6 +429,15 @@ impl Core {
                     params![id],
                 )
                 .map_err(map_err)?;
+            // Every chunk came in while it was cancelled: nothing to fetch.
+            let chunks = chunks_of(&row)?;
+            if matches!(
+                row.state,
+                AttachmentState::Announced | AttachmentState::Downloading
+            ) && (0..chunks).all(|i| has_bit(&row.done, i))
+            {
+                set_state(tx, id, AttachmentState::Downloaded)?;
+            }
             Ok(())
         })
     }
@@ -653,8 +674,10 @@ fn mine(q: &impl Queries, id: i64) -> Result<Row> {
 }
 
 fn chunks_of(row: &Row) -> Result<u16> {
-    let mut media = row.media.clone();
-    Ok(attachment_of(&mut media)?.chunks)
+    match &row.media.source {
+        MediaSource::Attachment(a) => Ok(a.chunks),
+        _ => Err(CoreError::Store("not an attachment".into())),
+    }
 }
 
 fn set_state(q: &impl Queries, id: i64, state: AttachmentState) -> Result<()> {
@@ -790,18 +813,10 @@ fn upload_job(q: &impl Queries, id: i64, now: u64) -> Result<Option<UploadJob>> 
     if !file.is_file() {
         return Ok(None);
     }
-    let secret: Option<Vec<u8>> = q
-        .conn()
-        .query_row(
-            "SELECT delete_key FROM attachments WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .map_err(map_err)?;
-    let Some(secret) = secret else {
+    let Some(delete) = delete_key(q, id)? else {
         return Ok(None);
     };
-    let delete_public = DeleteKey::from_bytes(arr(secret)?).public();
+    let delete_public = delete.public();
     let key = FileKey(a.key);
     Ok(Some(UploadJob {
         attachment: id,
@@ -870,17 +885,30 @@ fn download_job(
     }))
 }
 
-/// The erase job of my attachment `id`, signed at `now`.
-fn erase_job(q: &impl Queries, id: i64, now: u64) -> Result<EraseJob> {
-    let secret: Vec<u8> = q
+/// The deletion key of my attachment `id`, if it has one; the stored
+/// secret is wiped after use.
+fn delete_key(q: &impl Queries, id: i64) -> Result<Option<DeleteKey>> {
+    let secret: Option<Zeroizing<Vec<u8>>> = q
         .conn()
         .query_row(
             "SELECT delete_key FROM attachments WHERE id = ?1",
             params![id],
-            |r| r.get(0),
+            |r| Ok(r.get::<_, Option<Vec<u8>>>(0)?.map(Zeroizing::new)),
         )
         .map_err(map_err)?;
-    let key = DeleteKey::from_bytes(arr(secret)?);
+    let Some(secret) = secret else {
+        return Ok(None);
+    };
+    let bytes: &[u8; 32] = secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| CoreError::Store("invalid field length".into()))?;
+    Ok(Some(DeleteKey::from_bytes(*bytes)))
+}
+
+/// The erase job of my attachment `id`, signed at `now`.
+fn erase_job(q: &impl Queries, id: i64, now: u64) -> Result<EraseJob> {
+    let key = delete_key(q, id)?.ok_or(CoreError::Store("missing deletion key".into()))?;
     Ok(EraseJob {
         attachment: id,
         holders: holder_rows(q, id)?.into_iter().map(|(n, _)| n).collect(),
