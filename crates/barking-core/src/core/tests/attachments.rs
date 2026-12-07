@@ -3870,3 +3870,56 @@ fn partial_erasure_stops_at_expiry() {
     );
     assert!(erasures(&a.next_transfers(last + 1, NetKind::Wifi).unwrap()).is_empty());
 }
+
+/// `AttachmentStored { again: true }` entries of `c`'s log.
+fn stored_again(c: &Core) -> usize {
+    c.transparency_log(100_000)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, e)| matches!(e, TransparencyEvent::AttachmentStored { again: true, .. }))
+        .count()
+}
+
+/// An upload again before an automatic resend is logged when the message
+/// leaves with it, once: a later resend of the same upload logs nothing.
+#[test]
+fn reupload_logged_at_its_resend() {
+    let mut p = settled_pair();
+    let (row, attachment, at) = not_delivered_photo(&mut p, 3 << 20);
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!(report.reuploads, 1);
+    store_on_two(&mut p.a, attachment, at + 20);
+    assert_eq!(stored_again(&p.a), 0);
+    let report =
+        p.a.send_auto_resends(at + 30, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!(report.messages, 1);
+    assert_eq!(stored_again(&p.a), 1);
+    // Lost again; a manual Retry while the holders keep it: sealed again
+    // as it is, nothing more logged.
+    let message_id = p.a.store.message_by_row(row).unwrap().unwrap().message_id;
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE deliveries SET status = ?2 WHERE message_id = ?1 AND own = 0",
+            rusqlite::params![message_id.0.as_slice(), MessageStatus::NotDelivered as i64],
+        )
+        .unwrap();
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET status = ?2 WHERE id = ?1",
+            rusqlite::params![row, MessageStatus::NotDelivered as i64],
+        )
+        .unwrap();
+    let later = at + 7_200;
+    assert_eq!(
+        p.a.retry_message(row, later, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(stored_again(&p.a), 1);
+}

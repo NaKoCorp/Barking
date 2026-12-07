@@ -24,7 +24,7 @@ use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId, Tier, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
     Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, SessionRow, arr,
-    map_err, to_i64,
+    map_err, to_i64, to_u64,
 };
 use crate::transparency::{SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
@@ -1347,7 +1347,9 @@ pub(super) fn check_resealable(
 /// (`include_lost`, the automatic pass; `lost_delivery_sql`) for failed
 /// ones: a message may mix both, and each gives way to a new `Pending`
 /// delivery. Without it, only the `NotDelivered` ones go again (manual
-/// Retry). The message keeps its identifier.
+/// Retry). The message keeps its identifier. Its attachments uploaded
+/// again since it was last sealed are logged (`AttachmentStored { again:
+/// true }`, `attachments::log_uploaded_again`), once.
 pub(super) fn reseal_failed(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -1376,6 +1378,14 @@ pub(super) fn reseal_failed(
     if failed.is_empty() {
         return Err(CoreError::NothingToRetry);
     }
+    let last_sealed: Option<i64> = q
+        .conn()
+        .query_row(
+            "SELECT max(sealed_at) FROM deliveries WHERE message_id = ?1 AND own = 0",
+            params![message_id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
     let devices: Vec<DeviceId> = failed.iter().map(|(_, d)| *d).collect();
     // Devices out of the contact's card are left out by `ContactDevices`.
     let sealed = seal_for(
@@ -1433,6 +1443,7 @@ pub(super) fn reseal_failed(
             rng,
         )?);
     }
+    super::attachments::log_uploaded_again(q, row_id, contact, last_sealed.map(to_u64), now)?;
     delivery::recompute_message_status(q, message_id)?;
     Ok((out, (contact, row_id)))
 }

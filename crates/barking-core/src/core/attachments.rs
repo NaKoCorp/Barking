@@ -1095,6 +1095,39 @@ fn record_expected(
     Ok(())
 }
 
+/// Logs `AttachmentStored { again: true }` for the attachments of my
+/// message `row` uploaded again since it was last sealed (`reupload_at`
+/// after `last_sealed`; any, for a message never sealed before), as it is
+/// sealed again for `contact` at `now` (`send::reseal_failed`): once per
+/// upload again, the next sealing finding it older. Nothing for a message
+/// without one.
+pub(super) fn log_uploaded_again(
+    q: &impl Queries,
+    row: i64,
+    contact: Fingerprint,
+    last_sealed: Option<u64>,
+    now: u64,
+) -> Result<()> {
+    let mut again = Vec::new();
+    for id in linked(q, row)? {
+        let reupload_at: Option<i64> = q
+            .conn()
+            .query_row(
+                "SELECT reupload_at FROM attachments WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(map_err)?;
+        if reupload_at.is_some_and(|at| last_sealed.is_none_or(|last| to_u64(at) > last)) {
+            again.push(id);
+        }
+    }
+    if again.is_empty() {
+        return Ok(());
+    }
+    log_stored(q, &again, contact, true, now)
+}
+
 /// Logs `AttachmentStored` for the attachments `links` sent to `contact`
 /// (a message's, or one uploaded again to answer its ask: `again`): the
 /// kind of the first, the fewest holders and the smallest expiry among
