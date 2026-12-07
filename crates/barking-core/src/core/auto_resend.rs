@@ -74,9 +74,26 @@ pub(super) fn lost_delivery_sql(now: &str) -> String {
     )
 }
 
+/// SQL condition on my message aliased `m`, joined to its contact `c`, at
+/// the time bound to `now` (a parameter, `"?1"`): nothing about the
+/// message or its contact rules out an automatic resend. Not an ephemeral
+/// due at `now`; sent since the contact was last added (`added_at`: what
+/// failed before a removal stays as it was); the contact not blocked, and
+/// the message sent since its last block or unblock (`contact_blocks.at`:
+/// what failed before an unblock stays as it was). The contact being
+/// known is the join.
+fn open_message_sql(now: &str) -> String {
+    format!(
+        "(m.expire_at IS NULL OR m.expire_at > {now}) AND m.at >= c.added_at \
+         AND NOT EXISTS (SELECT 1 FROM contact_blocks b \
+         WHERE b.fp = m.contact_fp AND (b.blocked <> 0 OR b.at > m.at))"
+    )
+}
+
 /// My sent messages that may go again automatically at `now`, oldest first
 /// (`messages.at`, then `messages.id`): direction `Out`, to a contact still
-/// known and not blocked, not an ephemeral due at `now`, neither `Rescued`
+/// known and not blocked, sent since its addition and its last unblock
+/// (`open_message_sql`), not an ephemeral due at `now`, neither `Rescued`
 /// (a rescue packet is a try in flight) nor `Received`, and either failed
 /// (state `NotDelivered`, as for `retry_all`, with a `NotDelivered`
 /// delivery to the contact) or lost: a delivery to the contact lost
@@ -104,13 +121,11 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
              AND d.own = 0 AND (d.status = ?6 OR (d.status = ?7 AND NOT {lost}))) \
              AS in_flight \
              FROM messages m JOIN contacts c ON c.fp = m.contact_fp \
-             WHERE m.direction = ?3 AND m.status NOT IN (?4, ?5) \
-             AND (m.expire_at IS NULL OR m.expire_at > ?1) \
-             AND NOT EXISTS (SELECT 1 FROM contact_blocks b \
-             WHERE b.fp = m.contact_fp AND b.blocked <> 0)) \
+             WHERE m.direction = ?3 AND m.status NOT IN (?4, ?5) AND {open}) \
              WHERE (status = ?2 AND failed) OR (lost AND NOT in_flight) \
              ORDER BY at, id",
             lost = lost_delivery_sql("?1"),
+            open = open_message_sql("?1"),
         ))
         .map_err(map_err)?;
     let rows = stmt
@@ -167,18 +182,20 @@ pub(super) struct InviteCandidate {
 /// (`message_id` set: another device that invited later resends its own),
 /// below the cap (`AUTO_RESEND_MAX`), the packets of the last attempt
 /// expired past the nodes' ack grace (`at + DEFAULT_TTL_SECS +
-/// ACK_GRACE_SECS <= now`), to a contact still known and not blocked. A
-/// capped invitation is not listed: it shows unanswered and waits for a
-/// manual `invite`.
+/// ACK_GRACE_SECS <= now`), to a contact still known and not blocked, the
+/// last attempt made since the contact was last added and since its last
+/// block or unblock (as `open_message_sql` for a message). A capped
+/// invitation is not listed: it shows unanswered and waits for a manual
+/// `invite`.
 pub(super) fn invite_candidates(q: &impl Queries, now: u64) -> Result<Vec<InviteCandidate>> {
     let mut stmt = q
         .conn()
         .prepare(
             "SELECT i.fp, i.message_id FROM invites i JOIN contacts c ON c.fp = i.fp \
              WHERE i.accepted_at IS NULL AND i.message_id IS NOT NULL \
-             AND i.auto_resends < ?1 AND i.at + ?2 <= ?3 \
+             AND i.auto_resends < ?1 AND i.at + ?2 <= ?3 AND i.at >= c.added_at \
              AND NOT EXISTS (SELECT 1 FROM contact_blocks b \
-             WHERE b.fp = i.fp AND b.blocked <> 0) \
+             WHERE b.fp = i.fp AND (b.blocked <> 0 OR b.at > i.at)) \
              ORDER BY i.at, i.fp",
         )
         .map_err(map_err)?;

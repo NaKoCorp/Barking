@@ -21153,6 +21153,75 @@ fn auto_candidates_skip_received_blocked_removed_ephemeral_rescued() {
 }
 
 #[test]
+fn auto_candidates_skip_what_failed_before_a_readd_or_an_unblock() {
+    // Removed, then added again: what failed before stays as it was.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let card = p.b.contact_card("Bob").unwrap();
+    send_lost(&mut p, "lost before");
+    let failed =
+        p.a.send_text(&bob, "failed before", NOW, &mut p.rng)
+            .unwrap();
+    p.a.expire_due(u64::from(failed[0].expires_at) + 1).unwrap();
+    assert_eq!(auto_candidates(&p.a, &bob, LOST).len(), 2);
+    p.a.remove_contact(&bob, LOST, &mut p.rng).unwrap();
+    p.a.add_contact(&card, Some("bob"), LOST + 1, &mut p.rng)
+        .unwrap();
+    assert!(auto_candidates(&p.a, &bob, LOST + 2).is_empty());
+    // Blocked, then unblocked: likewise.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    send_lost(&mut p, "lost before");
+    let failed =
+        p.a.send_text(&bob, "failed before", NOW, &mut p.rng)
+            .unwrap();
+    p.a.expire_due(u64::from(failed[0].expires_at) + 1).unwrap();
+    p.a.block_contact(&bob, LOST, &mut p.rng).unwrap();
+    p.a.unblock_contact(&bob, LOST + 1, &mut p.rng).unwrap();
+    assert!(auto_candidates(&p.a, &bob, LOST + 2).is_empty());
+    // A message sent after the unblock goes again as usual.
+    let after = p.a.send_text(&bob, "after", LOST + 2, &mut p.rng).unwrap();
+    let at = u64::from(after[0].expires_at) + 1;
+    p.a.expire_due(at).unwrap();
+    assert_eq!(
+        auto_candidates(&p.a, &bob, at),
+        vec![("after".to_string(), false, false)]
+    );
+}
+
+#[test]
+fn auto_pass_skips_invites_from_before_a_readd_or_an_unblock() {
+    let due = invite_due(NOW + 2);
+    // Removed, then added again.
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    let card = a.store.get_contact(bob).unwrap().unwrap().card;
+    invite_one(&mut a, bob, NOW, &mut rng);
+    a.remove_contact(&bob, NOW + 1, &mut rng).unwrap();
+    a.add_contact(
+        &crate::contact::ContactCard::decode(&card).unwrap(),
+        Some("bob"),
+        NOW + 2,
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(
+        a.send_auto_resends(due, &mut rng).unwrap(),
+        AutoResendReport::default()
+    );
+    // Blocked, then unblocked.
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    a.block_contact(&bob, NOW + 1, &mut rng).unwrap();
+    a.unblock_contact(&bob, NOW + 2, &mut rng).unwrap();
+    assert_eq!(
+        a.send_auto_resends(due, &mut rng).unwrap(),
+        AutoResendReport::default()
+    );
+}
+
+#[test]
 fn auto_candidates_capped() {
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
@@ -21909,7 +21978,7 @@ fn auto_pass_commits_per_item() {
         .unwrap();
     p.a.store
         .conn()
-        .execute("UPDATE contacts SET added_at = ?1", [i(late)])
+        .execute("UPDATE contacts SET last_heard = ?1", [i(late)])
         .unwrap();
     let report = p.a.send_auto_resends(late, &mut p.rng).unwrap();
     assert_eq!(report.messages, 1);
