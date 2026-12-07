@@ -338,6 +338,34 @@ final class VideoPreparerTests: XCTestCase {
         XCTAssertEqual(try outputs(), [])
     }
 
+    /// An encoder failing on its own thread asks for no more data: the job
+    /// still ends, as a failure, with nothing left (review I1).
+    func testWriterFailingUnseenEnds() async throws {
+        let source = try await VideoFixture.write(.init(), to: dir)
+        let probe = try await VideoPreparer.probe(source)
+        let output = out!
+        let task = Task {
+            try await VideoPreparer.prepare(source, probe: probe, into: output, freeBytes: { _ in nil },
+                                            isActive: { false }, fault: .writerFailsUnseen(afterFrames: 5),
+                                            progress: { _ in })
+        }
+        let ended = expectation(description: "ended")
+        let watcher = Task {
+            _ = await task.result
+            ended.fulfill()
+        }
+        await fulfillment(of: [ended], timeout: 10)
+        task.cancel()
+        await watcher.value
+        do {
+            _ = try await task.value
+            XCTFail("the writer failed")
+        } catch {
+            XCTAssertEqual(error as? VideoPreparationError, .interrupted, "\(error)")
+        }
+        XCTAssertEqual(try outputs(), [])
+    }
+
     func testRefusals() async throws {
         let source = try await VideoFixture.write(.init(), to: dir)
         let probe = try await VideoPreparer.probe(source)
@@ -363,12 +391,12 @@ final class VideoPreparerTests: XCTestCase {
         // The writer failing while the app is not active: interrupted, not failed (F34).
         await expect(.interrupted) {
             try await VideoPreparer.prepare(source, probe: probe, into: output, freeBytes: { _ in nil },
-                                            isActive: { false }, failAfterFrames: 5, progress: { _ in })
+                                            isActive: { false }, fault: .writerFails(afterFrames: 5), progress: { _ in })
         }
         // The same failure while active is a failure.
         await expect(.unreadable) {
             try await VideoPreparer.prepare(source, probe: probe, into: output, freeBytes: { _ in nil },
-                                            isActive: { true }, failAfterFrames: 5, progress: { _ in })
+                                            isActive: { true }, fault: .writerFails(afterFrames: 5), progress: { _ in })
         }
 
         let garbage = dir.appending(path: "garbage.mp4")

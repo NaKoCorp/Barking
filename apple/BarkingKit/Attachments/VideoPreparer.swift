@@ -284,14 +284,23 @@ extension VideoPreparer {
                                isActive: @Sendable () -> Bool = { true },
                                progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
         try await prepare(source, probe: probe, into: dir, freeBytes: freeBytes, isActive: isActive,
-                          failAfterFrames: nil, progress: progress)
+                          fault: nil, progress: progress)
     }
 
-    /// `prepare`, with the writer made to fail once `failAfterFrames` video
-    /// frames are in (tests only, F34).
+    /// A writer failure made on purpose (tests only, F34), once `afterFrames`
+    /// video frames are in.
+    enum Fault {
+        /// Seen while appending, as `append` returning false.
+        case writerFails(afterFrames: Int)
+        /// Seen only in the writer's status, as an encoder failing on its
+        /// own thread: no further request for data comes.
+        case writerFailsUnseen(afterFrames: Int)
+    }
+
+    /// `prepare`, with a writer failure injected (tests only, F34).
     static func prepare(_ source: URL, probe: VideoProbe, into dir: URL,
                         freeBytes: (URL) -> UInt64? = VideoPreparer.freeBytes,
-                        isActive: @Sendable () -> Bool = { true }, failAfterFrames: Int?,
+                        isActive: @Sendable () -> Bool = { true }, fault: Fault?,
                         progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
         guard !probe.tooLarge else { throw VideoPreparationError.tooLarge }
         let (needed, overflow) = probe.estimatedBytes.addingReportingOverflow(spaceMargin)
@@ -314,7 +323,7 @@ extension VideoPreparer {
         let job: Compression
         do {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
-            job = try Compression(setup, output: written, failAfterFrames: failAfterFrames, progress: progress)
+            job = try Compression(setup, output: written, fault: fault, progress: progress)
         } catch {
             throw VideoPreparationError.unreadable
         }
@@ -444,13 +453,17 @@ private final class Compression: @unchecked Sendable {
     }
 
     private static let progressInterval: UInt64 = 250_000_000
+    /// How often the watchdog looks for a side that failed on its own.
+    private static let watchdogInterval = DispatchTimeInterval.milliseconds(500)
 
     private let queue = DispatchQueue(label: "barking.video-compression", qos: .userInitiated)
     private let reader: AVAssetReader
     private let writer: AVAssetWriter
     private let pumps: [Pump]
     private let duration: Double
-    private let failAfterFrames: Int?
+    private let fault: VideoPreparer.Fault?
+    /// `fault` made the writer fail: what `writer.status == .failed` says.
+    private var faulted = false
     private let progress: @Sendable (Double) -> Void
 
     private var outcome: Outcome?
@@ -458,15 +471,16 @@ private final class Compression: @unchecked Sendable {
     private var unfinished = 0
     private var frames = 0
     private var reported: (at: UInt64, value: Double)?
+    private var watchdog: DispatchSourceTimer?
 
-    init(_ setup: Setup, output url: URL, failAfterFrames: Int?,
+    init(_ setup: Setup, output url: URL, fault: VideoPreparer.Fault?,
          progress: @escaping @Sendable (Double) -> Void) throws {
         reader = try AVAssetReader(asset: setup.composition)
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
         writer.metadata = []
         duration = setup.duration.seconds
-        self.failAfterFrames = failAfterFrames
+        self.fault = fault
         self.progress = progress
 
         let videoOutput = AVAssetReaderVideoCompositionOutput(videoTracks: [setup.videoTrack], videoSettings: [
@@ -550,6 +564,13 @@ private final class Compression: @unchecked Sendable {
         guard reader.startReading() else { return stop(failure(reader.error)) }
         guard writer.startWriting() else { return stop(failure(writer.error)) }
         writer.startSession(atSourceTime: .zero)
+        // An encoder or decoder failing on its own thread (a background
+        // expiry, -11847) asks for no more data: nothing else would notice.
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.watchdogInterval, repeating: Self.watchdogInterval)
+        timer.setEventHandler { [weak self] in self?.stopIfFailed() }
+        timer.resume()
+        watchdog = timer
         unfinished = pumps.count
         for index in pumps.indices {
             pumps[index].input.requestMediaDataWhenReady(on: queue) { [weak self] in self?.drain(index) }
@@ -558,7 +579,7 @@ private final class Compression: @unchecked Sendable {
 
     private func drain(_ index: Int) {
         let pump = pumps[index]
-        while outcome == nil, pump.input.isReadyForMoreMediaData {
+        while outcome == nil, !faulted, pump.input.isReadyForMoreMediaData {
             guard let sample = pump.output.copyNextSampleBuffer() else {
                 guard reader.status != .failed else { return stop(failure(reader.error)) }
                 pump.input.markAsFinished()
@@ -568,10 +589,28 @@ private final class Compression: @unchecked Sendable {
             }
             if pump.isVideo {
                 frames += 1
-                if let failAfterFrames, frames > failAfterFrames { return stop(.failed(interrupted: false)) }
+                switch fault {
+                case .writerFails(let afterFrames) where frames > afterFrames:
+                    return stop(.failed(interrupted: false))
+                case .writerFailsUnseen(let afterFrames) where frames > afterFrames:
+                    faulted = true
+                    return
+                default:
+                    break
+                }
                 report(CMSampleBufferGetPresentationTimeStamp(sample))
             }
             guard pump.input.append(sample) else { return stop(failure(writer.error)) }
+        }
+        stopIfFailed()
+    }
+
+    /// Ends the job when the reader or the writer has failed.
+    private func stopIfFailed() {
+        if writer.status == .failed || faulted {
+            stop(failure(writer.error))
+        } else if reader.status == .failed {
+            stop(failure(reader.error))
         }
     }
 
@@ -601,6 +640,8 @@ private final class Compression: @unchecked Sendable {
     private func stop(_ result: Outcome) {
         guard outcome == nil else { return }
         outcome = result
+        watchdog?.cancel()
+        watchdog = nil
         switch result {
         case .completed:
             break
