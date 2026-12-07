@@ -30,8 +30,9 @@
 //! for it was `NotFound`. One a holder failed only in passing (unreachable,
 //! connection lost, `RateLimited`) fails nothing: the next run asks again.
 //!
-//! **Erase.** The signed deletion goes to every holder; each one that takes
-//! it counts. None taking it leaves the erasure for the next run.
+//! **Erase.** The signed deletion goes to every holder of the job; those
+//! that take it are reported, the core lists the others again next run.
+//! None taking it leaves the erasure for the next run.
 //!
 //! `cancelled` is asked between chunks: a job the user cancelled, or one
 //! whose row the sink could not record (a deleted message), stops there.
@@ -153,8 +154,8 @@ pub trait TransferSink: Sync {
     /// A chunk of a received attachment failed on every holder; `expired`
     /// when every answer for it was "not found".
     fn download_failed(&self, attachment: i64, expired: bool);
-    /// The chunks of my attachment are erased from `nodes` holders.
-    fn erased(&self, attachment: i64, nodes: u8);
+    /// The holders `nodes` of my attachment took its deletion.
+    fn erased(&self, attachment: i64, nodes: Vec<[u8; 32]>);
     /// `bytes` of the attachment went over the network (progress).
     fn bytes_moved(&self, attachment: i64, bytes: u64);
     /// The attachment's job must stop (asked between chunks).
@@ -674,23 +675,20 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
 
     async fn erase(&self, job: &EraseJob) -> JobEnd {
         let erased = join_all(job.holders.iter().map(|h| async move {
-            let Some(mut conn) = self.open(NodeId(h.id), &[h.addr]).await else {
-                return false;
-            };
+            let mut conn = self.open(NodeId(h.id), &[h.addr]).await?;
             let answer = self
                 .dialer
                 .delete_chunks(&mut conn, job.delete_public, job.at, job.sig)
                 .await;
             close(self.dialer, conn).await;
-            matches!(answer, Ok(Ok(())))
+            matches!(answer, Ok(Ok(()))).then_some(h.id)
         }))
         .await;
-        let nodes = erased.into_iter().filter(|ok| *ok).count();
-        if nodes == 0 {
+        let nodes: Vec<[u8; 32]> = erased.into_iter().flatten().collect();
+        if nodes.is_empty() {
             return JobEnd::Failed;
         }
-        self.sink
-            .erased(job.attachment, u8::try_from(nodes).unwrap_or(u8::MAX));
+        self.sink.erased(job.attachment, nodes);
         JobEnd::Done
     }
 }

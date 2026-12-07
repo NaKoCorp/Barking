@@ -208,7 +208,8 @@ impl Core {
     /// Records that the node `node` accepted chunk `index` of my
     /// attachment `attachment` and keeps it until `expires_at`: its holder
     /// row is added if new (a fourth holder is `Malformed`), the chunk
-    /// marked, the holder's expiry lowered to `expires_at`, `progress_at`
+    /// marked, the holder's expiry lowered to `expires_at` (one that took
+    /// the deletion holds chunks again), `progress_at`
     /// set to `now`. An `Uploading` or `Reuploading` attachment becomes
     /// `Uploaded` once every chunk has `MIN_HOLDERS` holders. `Malformed`
     /// for an attachment that is not one I send, or a chunk past its last.
@@ -848,7 +849,7 @@ fn record_chunk(
     q.conn()
         .execute(
             "UPDATE attachment_holders SET done = ?3, \
-             expires_at = min(coalesce(expires_at, ?4), ?4) \
+             expires_at = min(coalesce(expires_at, ?4), ?4), erased_at = NULL \
              WHERE attachment = ?1 AND node = ?2",
             params![attachment, node.id.as_slice(), done, to_i64(expires_at)],
         )
@@ -944,8 +945,9 @@ pub(super) fn linked_refs(q: &impl Queries, row: i64) -> Result<Vec<MediaRef>> {
 }
 
 /// Rewrites the reference of attachment `id` from its holder rows, in the
-/// order they were added, complete or not: they all go in, and its expiry
-/// becomes the smallest of its own and theirs.
+/// order they were added, complete or not (but not those that took its
+/// deletion: they hold nothing): they all go in, and its expiry becomes
+/// the smallest of its own and theirs.
 pub(super) fn rebuild_ref(q: &impl Queries, id: i64) -> Result<()> {
     let (mut media, _) = load_ref(q, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
     let rows: Vec<(Vec<u8>, Vec<u8>, Option<i64>)> = {
@@ -953,7 +955,7 @@ pub(super) fn rebuild_ref(q: &impl Queries, id: i64) -> Result<()> {
             .conn()
             .prepare(
                 "SELECT node, addr, expires_at FROM attachment_holders \
-                 WHERE attachment = ?1 ORDER BY rowid",
+                 WHERE attachment = ?1 AND erased_at IS NULL ORDER BY rowid",
             )
             .map_err(map_err)?;
         stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))

@@ -513,7 +513,7 @@ enum Record {
     },
     Erased {
         attachment: i64,
-        nodes: u8,
+        nodes: Vec<[u8; 32]>,
         at: u64,
     },
 }
@@ -530,30 +530,30 @@ impl Record {
     }
 
     fn apply(&self, core: &mut Core) -> Result<(), CoreError> {
-        match *self {
+        match self {
             Record::Stored {
                 attachment,
                 node,
                 index,
                 expires_at,
                 at,
-            } => core.record_chunk_stored(attachment, node, index, expires_at, at),
-            Record::HolderFailed { attachment, node } => core.drop_holder(attachment, node),
+            } => core.record_chunk_stored(*attachment, *node, *index, *expires_at, *at),
+            Record::HolderFailed { attachment, node } => core.drop_holder(*attachment, *node),
             Record::Downloaded {
                 attachment,
                 index,
                 at,
-            } => core.record_chunk_downloaded(attachment, index, at, &mut rand::rng()),
+            } => core.record_chunk_downloaded(*attachment, *index, *at, &mut rand::rng()),
             Record::DownloadFailed {
                 attachment,
                 expired,
                 at,
-            } => core.record_download_failed(attachment, expired, at),
+            } => core.record_download_failed(*attachment, *expired, *at),
             Record::Erased {
                 attachment,
                 nodes,
                 at,
-            } => core.record_erased(attachment, nodes, at),
+            } => core.record_erased(*attachment, nodes, *at),
         }
     }
 }
@@ -659,7 +659,7 @@ impl TransferSink for DeviceSink<'_> {
         });
     }
 
-    fn erased(&self, attachment: i64, nodes: u8) {
+    fn erased(&self, attachment: i64, nodes: Vec<[u8; 32]>) {
         self.record(Record::Erased {
             attachment,
             nodes,

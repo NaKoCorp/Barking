@@ -111,8 +111,9 @@ pub struct DownloadJob {
     pub expires_at: u64,
 }
 
-/// The deletion of my attachment's chunks from its holders, signed at `at`
-/// by its deletion key over `delete_signed_bytes(delete_public, at)`.
+/// The deletion of my attachment's chunks from its holders that have not
+/// taken it yet, signed at `at` by its deletion key over
+/// `delete_signed_bytes(delete_public, at)`.
 pub struct EraseJob {
     pub attachment: i64,
     pub holders: Vec<HolderNode>,
@@ -308,14 +309,16 @@ impl Core {
                      JOIN messages m ON m.id = ma.message_row \
                      WHERE ma.attachment = attachments.id AND m.status = ?3) \
                  AND EXISTS (SELECT 1 FROM attachment_holders h \
-                     WHERE h.attachment = attachments.id)",
+                     WHERE h.attachment = attachments.id AND h.erased_at IS NULL)",
                 params![
                     Direction::Out as i64,
                     AttachmentState::Reuploading as i64,
                     MessageStatus::Uploading as i64
                 ],
             )? {
-                jobs.push(TransferJob::Erase(erase_job(tx, id, now)?));
+                if let Some(job) = erase_job(tx, id, now)? {
+                    jobs.push(TransferJob::Erase(job));
+                }
             }
             Ok(jobs)
         })
@@ -449,13 +452,17 @@ impl Core {
         })
     }
 
-    /// Records that the chunks of my attachment `attachment` were erased
-    /// from `nodes` holders: `erased_at = now`, and `AttachmentErased`
-    /// logged for each contact it went to (a message linking it, or a
-    /// contact expected to confirm it: the message may be deleted here
-    /// already). Once only: nothing for an attachment already erased.
-    /// `Malformed` for an attachment that is not one I send.
-    pub fn record_erased(&mut self, attachment: i64, nodes: u8, now: u64) -> Result<()> {
+    /// Records that the holders `nodes` of my attachment `attachment` took
+    /// its deletion at `now`: each holds nothing any more (`erased_at`, its
+    /// chunks and expiry cleared); one not a holder, or erased already,
+    /// changes nothing. The others stay listed for the erasure
+    /// (`next_transfers`). Once every holder took it, the attachment is
+    /// erased (`erased_at = now`) and `AttachmentErased` is logged, with
+    /// the holders that took it, for each contact it went to (a message
+    /// linking it, or a contact expected to confirm it: the message may be
+    /// deleted here already). Once only: nothing for an attachment already
+    /// erased. `Malformed` for an attachment that is not one I send.
+    pub fn record_erased(&mut self, attachment: i64, nodes: &[[u8; 32]], now: u64) -> Result<()> {
         self.ensure_active()?;
         let me = self.fingerprint();
         self.store.transaction(|tx| {
@@ -463,6 +470,36 @@ impl Core {
             if row.erased_at.is_some() {
                 return Ok(());
             }
+            let chunks = chunks_of(&row)?;
+            for node in nodes {
+                tx.conn()
+                    .execute(
+                        "UPDATE attachment_holders SET erased_at = ?3, done = ?4, \
+                         expires_at = NULL \
+                         WHERE attachment = ?1 AND node = ?2 AND erased_at IS NULL",
+                        params![
+                            attachment,
+                            node.as_slice(),
+                            to_i64(now),
+                            vec![0u8; bitmap_len(chunks)]
+                        ],
+                    )
+                    .map_err(map_err)?;
+            }
+            let (left, erased): (i64, i64) = tx
+                .conn()
+                .query_row(
+                    "SELECT count(*) FILTER (WHERE erased_at IS NULL), \
+                     count(*) FILTER (WHERE erased_at IS NOT NULL) \
+                     FROM attachment_holders WHERE attachment = ?1",
+                    params![attachment],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(map_err)?;
+            if left > 0 || erased == 0 {
+                return Ok(());
+            }
+            let nodes = u8::try_from(erased).unwrap_or(u8::MAX);
             tx.conn()
                 .execute(
                     "UPDATE attachments SET erased_at = ?2 WHERE id = ?1",
@@ -1541,16 +1578,47 @@ fn delete_key(q: &impl Queries, id: i64) -> Result<Option<DeleteKey>> {
     Ok(Some(DeleteKey::from_bytes(*bytes)))
 }
 
-/// The erase job of my attachment `id`, signed at `now`.
-fn erase_job(q: &impl Queries, id: i64, now: u64) -> Result<EraseJob> {
+/// The erase job of my attachment `id`, signed at `now`: its holders that
+/// have not taken the deletion yet, while their chunks may still be there
+/// (before the expiry they returned, else the reference's); `None` when
+/// none is left.
+fn erase_job(q: &impl Queries, id: i64, now: u64) -> Result<Option<EraseJob>> {
+    let mut row = mine(q, id)?;
+    let fallback = attachment_of(&mut row.media)?.expires_at;
+    let rows: Vec<(Vec<u8>, Vec<u8>, Option<i64>)> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT node, addr, expires_at FROM attachment_holders \
+                 WHERE attachment = ?1 AND erased_at IS NULL ORDER BY rowid",
+            )
+            .map_err(map_err)?;
+        stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    let mut holders = Vec::new();
+    for (node, addr, expires_at) in rows {
+        if expires_at.map_or(fallback, to_u64) <= now {
+            continue;
+        }
+        holders.push(HolderNode {
+            id: arr(node)?,
+            addr: postcard::from_bytes(&addr).map_err(|_| CoreError::Store("address".into()))?,
+        });
+    }
+    if holders.is_empty() {
+        return Ok(None);
+    }
     let key = delete_key(q, id)?.ok_or(CoreError::Store("missing deletion key".into()))?;
-    Ok(EraseJob {
+    Ok(Some(EraseJob {
         attachment: id,
-        holders: holder_rows(q, id)?.into_iter().map(|(n, _)| n).collect(),
+        holders,
         delete_public: key.public(),
         at: now,
         sig: key.sign_delete(now),
-    })
+    }))
 }
 
 /// Seals `AttachmentReceived { ids: [its wire id] }` for the sender of

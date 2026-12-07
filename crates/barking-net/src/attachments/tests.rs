@@ -196,7 +196,7 @@ enum Event {
     HolderFailed(NodeId),
     Downloaded(u16),
     DownloadFailed(bool),
-    Erased(u8),
+    Erased(Vec<NodeId>),
 }
 
 type Hook = Box<dyn Fn(u16) + Send + Sync>;
@@ -251,8 +251,8 @@ impl TransferSink for Sink {
         self.push(Event::DownloadFailed(expired));
     }
 
-    fn erased(&self, _attachment: i64, nodes: u8) {
-        self.push(Event::Erased(nodes));
+    fn erased(&self, _attachment: i64, nodes: Vec<[u8; 32]>) {
+        self.push(Event::Erased(nodes.into_iter().map(NodeId).collect()));
     }
 
     fn bytes_moved(&self, _attachment: i64, bytes: u64) {
@@ -617,7 +617,7 @@ async fn swept_file_stops_download() {
     assert!(!path.exists());
 }
 
-/// The erasure goes to every holder; those that take it count.
+/// The erasure goes to every holder; those that take it are reported.
 #[tokio::test]
 async fn erase_counts_holders_that_took_it() {
     let net = ChunkNet {
@@ -641,12 +641,20 @@ async fn erase_counts_holders_that_took_it() {
     )
     .await;
     assert_eq!(report.erased, 1);
-    assert_eq!(sink.events(), [Event::Erased(2)]);
+    let reported = match &sink.events()[..] {
+        [Event::Erased(nodes)] => {
+            let mut nodes = nodes.clone();
+            nodes.sort_by_key(|id| id.0);
+            nodes
+        }
+        other => panic!("{other:?}"),
+    };
     let mut deletes = net.deletes.lock().unwrap().clone();
     deletes.sort_by_key(|id| id.0);
     let mut expected = vec![id_of(1), id_of(2)];
     expected.sort_by_key(|id| id.0);
     assert_eq!(deletes, expected);
+    assert_eq!(reported, expected);
 }
 
 /// The job's holders come first (their recorded address first), then the

@@ -1092,8 +1092,8 @@ fn erase_job_only_when_all_confirmed() {
     )
     .unwrap();
     // Erased: logged once per contact, never listed again.
-    a.record_erased(attachment, 2, at).unwrap();
-    a.record_erased(attachment, 2, at + 1).unwrap();
+    a.record_erased(attachment, &BOTH_HOLDERS, at).unwrap();
+    a.record_erased(attachment, &BOTH_HOLDERS, at + 1).unwrap();
     assert!(erasures(&a.next_transfers(at + 2, NetKind::Wifi).unwrap()).is_empty());
     let erased: Vec<TransparencyEvent> = a
         .transparency_log(100_000)
@@ -1955,8 +1955,8 @@ fn record_erased_logs_once() {
     assert_eq!(erase.len(), 1);
     let attachment = erase[0].attachment;
     let at = LATER + 5;
-    a.record_erased(attachment, 3, at).unwrap();
-    a.record_erased(attachment, 3, at + 1).unwrap();
+    a.record_erased(attachment, &BOTH_HOLDERS, at).unwrap();
+    a.record_erased(attachment, &BOTH_HOLDERS, at + 1).unwrap();
     assert_eq!(
         count(
             &a,
@@ -1976,7 +1976,7 @@ fn record_erased_logs_once() {
         .iter()
         .map(|contact| TransparencyEvent::AttachmentErased {
             contact: *contact,
-            nodes: 3,
+            nodes: 2,
         })
         .collect();
     let key = |e: &TransparencyEvent| format!("{e:?}");
@@ -3409,7 +3409,8 @@ fn deleting_message_erases_files() {
     assert_eq!(erase.len(), 1);
     let attachment = erase[0].attachment;
     // Logged for Bob, though the message is gone here.
-    a.record_erased(attachment, 2, LATER + 1).unwrap();
+    a.record_erased(attachment, &BOTH_HOLDERS, LATER + 1)
+        .unwrap();
     assert_eq!(
         erased_events(&a),
         vec![TransparencyEvent::AttachmentErased {
@@ -3678,6 +3679,9 @@ fn failed_sweep_keeps_transfers_going() {
 
 // --- Final review: erasure and new cycles.
 
+/// The node ids of `holder(1)` and `holder(2)`.
+const BOTH_HOLDERS: [[u8; 32]; 2] = [[1; 32], [2; 32]];
+
 use crate::core::attachment_jobs::{ResendReady, attachments_ready, record_ask};
 
 /// Alice sent Bob one photo (holders 1 and 2), Bob and her tablet
@@ -3697,7 +3701,7 @@ fn erased_photo(
     assert_eq!(download_and_confirm(t, a, rng), 1);
     let jobs = a.next_transfers(LATER, NetKind::Wifi).unwrap();
     let attachment = erasures(&jobs)[0].attachment;
-    a.record_erased(attachment, 2, LATER).unwrap();
+    a.record_erased(attachment, &BOTH_HOLDERS, LATER).unwrap();
     assert!(
         count(
             a,
@@ -3798,4 +3802,71 @@ fn erased_attachment_uploads_again_for_an_ask() {
     }
     assert_eq!(state_of(&a, attachment), AttachmentState::Uploaded as i64);
     assert!(erasures(&a.next_transfers(at, NetKind::Wifi).unwrap()).is_empty());
+}
+
+/// An erasure taken by one holder only is not the end: the other stays
+/// listed (and nothing is logged) until it takes it too; then the
+/// attachment is erased, logged once with every holder that took it.
+#[test]
+fn partial_erasure_is_retried() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let bob = b.fingerprint();
+    let rows = send_album(dir.path(), &mut a, &[bob], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    deliver(&mut t, &queued(&a, rows[0], true)[0], &mut rng);
+    assert_eq!(download_and_confirm(&mut b, &mut a, &mut rng), 1);
+    assert_eq!(download_and_confirm(&mut t, &mut a, &mut rng), 1);
+    let attachment = linked_attachments(&a, rows[0])[0];
+    let erased_at = |a: &Core| -> Option<i64> {
+        a.store
+            .conn()
+            .query_row(
+                "SELECT erased_at FROM attachments WHERE id = ?1",
+                [attachment],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    a.record_erased(attachment, &[holder(1).id], LATER).unwrap();
+    assert_eq!(erased_at(&a), None);
+    assert!(erased_events(&a).is_empty());
+    let jobs = a.next_transfers(LATER + 1, NetKind::Wifi).unwrap();
+    let erase = erasures(&jobs);
+    assert_eq!(erase.len(), 1);
+    assert_eq!(erase[0].holders, vec![holder(2)]);
+    // Taken again by the first: nothing more.
+    a.record_erased(attachment, &[holder(1).id], LATER + 1)
+        .unwrap();
+    assert_eq!(erased_at(&a), None);
+    a.record_erased(attachment, &[holder(2).id], LATER + 2)
+        .unwrap();
+    assert_eq!(erased_at(&a), Some(i(LATER + 2)));
+    assert_eq!(
+        erased_events(&a),
+        vec![TransparencyEvent::AttachmentErased {
+            contact: bob,
+            nodes: 2
+        }]
+    );
+    assert!(erasures(&a.next_transfers(LATER + 3, NetKind::Wifi).unwrap()).is_empty());
+}
+
+/// A holder that never takes the erasure is listed until its chunks
+/// expire there, not after.
+#[test]
+fn partial_erasure_stops_at_expiry() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let rows = send_album(dir.path(), &mut a, &[b.fingerprint()], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    deliver(&mut t, &queued(&a, rows[0], true)[0], &mut rng);
+    assert_eq!(download_and_confirm(&mut b, &mut a, &mut rng), 1);
+    assert_eq!(download_and_confirm(&mut t, &mut a, &mut rng), 1);
+    let attachment = linked_attachments(&a, rows[0])[0];
+    a.record_erased(attachment, &[holder(1).id], LATER).unwrap();
+    let last = NOW + LIFETIME_SECS - 1;
+    assert_eq!(
+        erasures(&a.next_transfers(last, NetKind::Wifi).unwrap()).len(),
+        1
+    );
+    assert!(erasures(&a.next_transfers(last + 1, NetKind::Wifi).unwrap()).is_empty());
 }

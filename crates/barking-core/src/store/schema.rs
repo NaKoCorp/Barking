@@ -100,11 +100,12 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   `original_bytes` and `stripped` (size before compression, metadata
 ///   removed) for the log, `asks`/`asked_at` the "ask again" requests
 ///   sent, `progress_at` the last chunk accepted or received,
-///   `reupload_at` the start of a re-upload, `erased_at` the nodes
+///   `reupload_at` the start of a re-upload, `erased_at` every holder
 ///   erased; `message_attachments` links a message row to its attachments
 ///   in album order (`idx`); `attachment_holders` the nodes holding one
 ///   (full node id, a socket address, `done` the bitmap of the chunks they
-///   accepted, `expires_at` the smallest expiry they returned);
+///   accepted, `expires_at` the smallest expiry they returned,
+///   `erased_at` once it took the deletion: it holds nothing any more);
 ///   `attachment_expected` the devices `(account, device)` expected to
 ///   confirm a download, `confirmed_at` once they did;
 ///   `attachment_asks` the asks honoured by the sender, per contact
@@ -373,6 +374,7 @@ CREATE TABLE attachment_holders (
     addr BLOB NOT NULL,
     done BLOB NOT NULL,
     expires_at INTEGER,
+    erased_at INTEGER,
     PRIMARY KEY (attachment, node)
 );
 CREATE TABLE attachment_expected (

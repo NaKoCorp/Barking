@@ -1346,11 +1346,11 @@ impl TransferSink for CoreSink<'_> {
             .unwrap();
     }
 
-    fn erased(&self, attachment: i64, nodes: u8) {
+    fn erased(&self, attachment: i64, nodes: Vec<[u8; 32]>) {
         self.core
             .lock()
             .unwrap()
-            .record_erased(attachment, nodes, now())
+            .record_erased(attachment, &nodes, now())
             .unwrap();
     }
 
