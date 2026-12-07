@@ -135,6 +135,24 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(banner.waitForExistence(timeout: 5), "the viewer dropped the delay")
     }
 
+    /// The album deleted while the viewer shows it (here from its Details,
+    /// as from another device): the viewer closes with it (final review I2).
+    func testViewerClosesWhenItsAlbumIsDeleted() {
+        let app = openSentAlbum()
+        openViewer(app)
+        app.buttons["viewer.details"].tap()
+        let delete = app.buttons["sheet.delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "the details did not open")
+        delete.tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND identifier != %@",
+                                                       "Delete", "sheet.delete")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "the deletion did not ask")
+        confirm.tap()
+        XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 10),
+                      "the viewer stayed open on a deleted album")
+        XCTAssertTrue(album(app, "ready").waitForNonExistence(timeout: 5), "the album is still in the thread")
+    }
+
     func testViewerSaveAsksOnceAndReplyLandsInComposer() {
         let app = openSentAlbum(askPhotosAgain: true)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
