@@ -582,9 +582,9 @@ private final class Compression: @unchecked Sendable {
 
     /// Runs to the end, a failure or a cancellation.
     func run() async -> Outcome {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
+        await withCheckedContinuation { (waiting: CheckedContinuation<Outcome, Never>) in
             queue.async {
-                self.continuation = continuation
+                self.continuation = waiting
                 if self.outcome == nil { self.start() } else { self.resume() }
             }
         }
@@ -698,8 +698,8 @@ private final class Compression: @unchecked Sendable {
     }
 
     private func resume() {
-        guard let continuation, let outcome else { return }
-        self.continuation = nil
-        continuation.resume(returning: outcome)
+        guard let waiting = continuation, let outcome else { return }
+        continuation = nil
+        waiting.resume(returning: outcome)
     }
 }
