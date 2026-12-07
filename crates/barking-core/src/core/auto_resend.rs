@@ -154,7 +154,7 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
 /// a contact that has not answered yet gets its 30 days too), is less than
 /// `CONTACT_SILENCE_SECS` old. An unknown contact is not.
 pub(super) fn contact_alive(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<bool> {
-    Ok(last_heard(q, fp)?.is_some_and(|h| alive_at(h, now)))
+    Ok(last_heard(q, fp)?.is_some_and(|h| h.saturating_add(CONTACT_SILENCE_SECS) > now))
 }
 
 /// When I last heard of the contact `fp`: its last packet received on any
@@ -172,11 +172,6 @@ fn last_heard(q: &impl Queries, fp: Fingerprint) -> Result<Option<u64>> {
         .optional()
         .map_err(map_err)?;
     Ok(heard.map(to_u64))
-}
-
-/// Whether a contact last heard of at `heard` is still alive at `now`.
-fn alive_at(heard: u64, now: u64) -> bool {
-    heard.saturating_add(CONTACT_SILENCE_SECS) > now
 }
 
 /// What one automatic pass did (`Core::send_auto_resends`).
@@ -376,12 +371,12 @@ fn silent_key(fp: Fingerprint) -> String {
 /// was added again), whatever happened to its messages in between.
 /// Returns `(alive, logged)`.
 fn note_silence(q: &impl Queries, contact: Fingerprint, now: u64) -> Result<(bool, bool)> {
+    if contact_alive(q, contact, now)? {
+        return Ok((true, false));
+    }
     let Some(heard) = last_heard(q, contact)? else {
         return Ok((false, false));
     };
-    if alive_at(heard, now) {
-        return Ok((true, false));
-    }
     let key = silent_key(contact);
     if q.get_meta::<u64>(&key)? == Some(heard) {
         return Ok((false, false));
