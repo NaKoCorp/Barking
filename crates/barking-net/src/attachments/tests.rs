@@ -1,0 +1,664 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+
+use barking_core::attachment::crypto::padded_size;
+use barking_core::core::HolderProgress;
+use barking_proto::NodeRecord;
+
+use super::*;
+use crate::test_support::{addr, id_of, key};
+
+const NOW: u64 = 1_800_000_000;
+const EXPIRES: u64 = NOW + 604_800;
+/// Two chunks: 4 MiB, then 1 MiB (padded to 5 MiB).
+const TWO_CHUNKS: u64 = (4 << 20) + 1_000;
+/// Three chunks: 4 MiB, 4 MiB, 1 MiB.
+const THREE_CHUNKS: u64 = 9 << 20;
+
+/// The attachment's key in these tests.
+fn file_key() -> FileKey {
+    FileKey([9; 32])
+}
+
+/// Another attachment's key.
+fn other_key() -> FileKey {
+    FileKey([10; 32])
+}
+
+/// Record of node `n` at `10.0.n.1:4000`, storing chunks or not.
+fn record_of(n: usize, attachments: bool) -> NodeRecord {
+    NodeRecord::sign_with(
+        &key(n),
+        Some(addr(0, u8::try_from(n).unwrap(), 1)),
+        None,
+        attachments,
+        NOW,
+    )
+}
+
+fn holder_of(n: usize) -> HolderNode {
+    HolderNode {
+        id: id_of(n).0,
+        addr: SocketAddr::V4(addr(0, u8::try_from(n).unwrap(), 1)),
+    }
+}
+
+/// The plaintext of a file of `size` bytes.
+fn content(size: u64) -> Vec<u8> {
+    (0..size).map(|i| (i * 7 % 251) as u8).collect()
+}
+
+/// Writes the prepared file of `size` bytes in `dir`.
+fn prepared(dir: &Path, size: u64) -> PathBuf {
+    let path = dir.join("file");
+    std::fs::write(&path, content(size)).unwrap();
+    path
+}
+
+/// The sealed chunks of a file of `size` bytes under `key`.
+fn sealed_chunks(key: &FileKey, size: u64) -> Vec<Vec<u8>> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = prepared(dir.path(), size);
+    let padded = padded_size(size);
+    (0..chunk_count(padded))
+        .map(|i| {
+            let plain = AttachmentFiles::read_plain(&path, size, padded, i).unwrap();
+            seal_chunk(key, i, padded, &plain).unwrap()
+        })
+        .collect()
+}
+
+/// Chunk bytes by node and chunk id.
+type Held = HashMap<(NodeId, [u8; 32]), Vec<u8>>;
+
+/// Nodes in memory: what each holds, which are down or full, and what
+/// was asked of them.
+#[derive(Default)]
+struct ChunkNet {
+    down: HashSet<NodeId>,
+    full: HashSet<NodeId>,
+    held: Mutex<Held>,
+    connects: Mutex<Vec<NodeId>>,
+    puts: Mutex<Vec<(NodeId, u16)>>,
+    deletes: Mutex<Vec<NodeId>>,
+}
+
+impl ChunkNet {
+    /// `node` serves `bytes` as chunk `index` of the test attachment.
+    fn serve(&self, node: NodeId, index: u16, bytes: Vec<u8>) {
+        self.held
+            .lock()
+            .unwrap()
+            .insert((node, chunk_id(&file_key(), index)), bytes);
+    }
+
+    fn puts(&self) -> Vec<(NodeId, u16)> {
+        self.puts.lock().unwrap().clone()
+    }
+}
+
+impl Dialer for ChunkNet {
+    async fn ping(&self, _id: NodeId, _addrs: &[SocketAddr]) -> Result<NodeRecord, DialError> {
+        Err(DialError::Unreachable)
+    }
+
+    async fn find_node(
+        &self,
+        _id: NodeId,
+        _addrs: &[SocketAddr],
+        _target: [u8; 32],
+    ) -> Result<Vec<NodeRecord>, DialError> {
+        Err(DialError::Unreachable)
+    }
+}
+
+impl Connector for ChunkNet {
+    type Conn = NodeId;
+
+    async fn connect(&self, id: NodeId, _addrs: &[SocketAddr]) -> Result<NodeId, DialError> {
+        self.connects.lock().unwrap().push(id);
+        if self.down.contains(&id) {
+            Err(DialError::Unreachable)
+        } else {
+            Ok(id)
+        }
+    }
+
+    async fn close(&self, _conn: NodeId) {}
+
+    fn remote_addr(&self, _conn: &NodeId) -> Option<SocketAddr> {
+        None
+    }
+}
+
+impl Chunker for ChunkNet {
+    async fn put_chunk(
+        &self,
+        conn: &mut NodeId,
+        chunk: [u8; 32],
+        _delete_key: [u8; 32],
+        expires_at: u64,
+        data: &[u8],
+    ) -> Result<Result<u64, ErrorReason>, DialError> {
+        if self.full.contains(conn) {
+            return Ok(Err(ErrorReason::NodeFull));
+        }
+        let index = (0..50)
+            .find(|i| chunk_id(&file_key(), *i) == chunk)
+            .expect("a chunk of the test attachment");
+        self.puts.lock().unwrap().push((*conn, index));
+        self.held
+            .lock()
+            .unwrap()
+            .insert((*conn, chunk), data.to_vec());
+        Ok(Ok(expires_at))
+    }
+
+    async fn get_chunk(&self, conn: &mut NodeId, chunk: [u8; 32]) -> Result<ChunkRead, DialError> {
+        Ok(match self.held.lock().unwrap().get(&(*conn, chunk)) {
+            Some(bytes) => ChunkRead::Data {
+                bytes: bytes.clone(),
+                expires_at: EXPIRES,
+            },
+            None => ChunkRead::NotFound,
+        })
+    }
+
+    async fn delete_chunks(
+        &self,
+        conn: &mut NodeId,
+        _delete_key: [u8; 32],
+        _at: u64,
+        _sig: [u8; 64],
+    ) -> Result<Result<(), ErrorReason>, DialError> {
+        self.deletes.lock().unwrap().push(*conn);
+        self.held
+            .lock()
+            .unwrap()
+            .retain(|(node, _), _| node != conn);
+        Ok(Ok(()))
+    }
+}
+
+/// What the runner reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Event {
+    Stored(NodeId, u16),
+    HolderFailed(NodeId),
+    Downloaded(u16),
+    DownloadFailed(bool),
+    Erased(u8),
+}
+
+type Hook = Box<dyn Fn(u16) + Send + Sync>;
+
+/// A sink keeping the events; it cancels the job at the first chunk
+/// stored if asked, and runs `on_downloaded` at each chunk downloaded.
+#[derive(Default)]
+struct Sink {
+    events: Mutex<Vec<Event>>,
+    bytes: AtomicU64,
+    cancel_on_stored: bool,
+    cancelled: AtomicBool,
+    on_downloaded: Option<Hook>,
+}
+
+impl Sink {
+    fn events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn push(&self, e: Event) {
+        self.events.lock().unwrap().push(e);
+    }
+}
+
+impl TransferSink for Sink {
+    fn chunk_stored(&self, attachment: i64, node: HolderNode, index: u16, expires_at: u64) {
+        assert_eq!((attachment, expires_at), (1, EXPIRES));
+        self.push(Event::Stored(NodeId(node.id), index));
+        if self.cancel_on_stored {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn holder_failed(&self, _attachment: i64, node: [u8; 32]) {
+        self.push(Event::HolderFailed(NodeId(node)));
+    }
+
+    fn chunk_downloaded(&self, _attachment: i64, index: u16) {
+        self.push(Event::Downloaded(index));
+        if let Some(hook) = &self.on_downloaded {
+            hook(index);
+        }
+    }
+
+    fn download_failed(&self, _attachment: i64, expired: bool) {
+        self.push(Event::DownloadFailed(expired));
+    }
+
+    fn erased(&self, _attachment: i64, nodes: u8) {
+        self.push(Event::Erased(nodes));
+    }
+
+    fn bytes_moved(&self, _attachment: i64, bytes: u64) {
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn cancelled(&self, _attachment: i64) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+fn opts(allow_private: bool) -> TransferOptions {
+    TransferOptions {
+        deadline: Duration::from_secs(60),
+        allow_private,
+        now: Some(NOW),
+    }
+}
+
+/// A view of the nodes `capable` (storing chunks) and `plain` (not).
+fn view_of(capable: &[usize], plain: &[usize]) -> View {
+    let mut view = View::new(true);
+    for &n in capable {
+        assert!(view.insert(record_of(n, true), NOW));
+    }
+    for &n in plain {
+        assert!(view.insert(record_of(n, false), NOW));
+    }
+    view
+}
+
+/// The upload of the prepared file at `file` (`size` bytes) of the test
+/// attachment, with `holders` known.
+fn upload_job(file: PathBuf, size: u64, holders: Vec<HolderProgress>) -> UploadJob {
+    UploadJob {
+        attachment: 1,
+        key: file_key(),
+        file,
+        size,
+        padded: padded_size(size),
+        placement: [0x5A; 16],
+        delete_public: [3; 32],
+        expires_at: EXPIRES,
+        holders,
+        again: false,
+    }
+}
+
+/// The download of the test attachment (`size` bytes) from `holders`
+/// into a new empty file under `dir`.
+fn download_job(dir: &Path, size: u64, holders: Vec<HolderNode>) -> DownloadJob {
+    let file = dir.join("download");
+    std::fs::write(&file, b"").unwrap();
+    DownloadJob {
+        attachment: 1,
+        key: file_key(),
+        file,
+        size,
+        padded: padded_size(size),
+        holders,
+        done: Vec::new(),
+        expires_at: EXPIRES,
+    }
+}
+
+/// `bytes` with one bit flipped.
+fn flipped(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes[100] ^= 1;
+    bytes
+}
+
+/// Review Focus 2: holder A serves altered bytes and holder C another
+/// attachment's chunk under the asked id; both are rejected, the chunks
+/// come from B, and the file never holds their bytes (checked at each
+/// chunk recorded, the first one included).
+#[tokio::test]
+async fn bad_bytes_fall_back_to_next_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, c, b) = (id_of(1), id_of(2), id_of(3));
+    let good = sealed_chunks(&file_key(), TWO_CHUNKS);
+    let foreign = sealed_chunks(&other_key(), TWO_CHUNKS);
+    let net = ChunkNet::default();
+    for i in 0..2u16 {
+        net.serve(a, i, flipped(good[usize::from(i)].clone()));
+        net.serve(c, i, foreign[usize::from(i)].clone());
+        net.serve(b, i, good[usize::from(i)].clone());
+    }
+    let job = download_job(
+        dir.path(),
+        TWO_CHUNKS,
+        vec![holder_of(1), holder_of(2), holder_of(3)],
+    );
+    let path = job.file.clone();
+    let expected = content(TWO_CHUNKS);
+    let checked = std::sync::Arc::new(AtomicU64::new(0));
+    let seen = std::sync::Arc::clone(&checked);
+    let sink = Sink {
+        on_downloaded: Some(Box::new(move |index| {
+            let file = std::fs::read(&path).unwrap();
+            let start = usize::from(index) * (4 << 20);
+            let end = (start + (4 << 20)).min(expected.len());
+            assert_eq!(&file[start..end], &expected[start..end], "chunk {index}");
+            seen.fetch_add(1, Ordering::Relaxed);
+        })),
+        ..Sink::default()
+    };
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(
+        report,
+        TransferReport {
+            downloaded: 1,
+            ..TransferReport::default()
+        }
+    );
+    assert_eq!(checked.load(Ordering::Relaxed), 2);
+    let mut events = sink.events();
+    events.sort_by_key(|e| format!("{e:?}"));
+    assert_eq!(events, [Event::Downloaded(0), Event::Downloaded(1)]);
+    let file = std::fs::read(dir.path().join("download")).unwrap();
+    assert!(file == content(TWO_CHUNKS), "the file is the original");
+}
+
+/// Every holder serves bytes that do not open: the download fails, not as
+/// expired, and the file stays empty.
+#[tokio::test]
+async fn every_holder_bad_fails_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let size = 3_000;
+    let good = sealed_chunks(&file_key(), size);
+    let foreign = sealed_chunks(&other_key(), size);
+    let net = ChunkNet::default();
+    net.serve(id_of(1), 0, flipped(good[0].clone()));
+    net.serve(id_of(2), 0, foreign[0].clone());
+    let job = download_job(dir.path(), size, vec![holder_of(1), holder_of(2)]);
+    let sink = Sink::default();
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.failed, 1);
+    assert_eq!(sink.events(), [Event::DownloadFailed(false)]);
+    assert!(
+        std::fs::read(dir.path().join("download"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Every holder answers "not found": the download fails as expired.
+#[tokio::test]
+async fn all_not_found_fails_as_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = download_job(dir.path(), 3_000, vec![holder_of(1), holder_of(2)]);
+    let sink = Sink::default();
+    run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &ChunkNet::default(),
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(sink.events(), [Event::DownloadFailed(true)]);
+}
+
+/// A holder named at a private address is never dialed outside the tests'
+/// private networks: a reference must not make a recipient dial its own
+/// network.
+#[tokio::test]
+async fn private_holder_never_dialed() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = ChunkNet::default();
+    let job = download_job(dir.path(), 3_000, vec![holder_of(1)]);
+    let sink = Sink::default();
+    run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(false),
+    )
+    .await;
+    assert!(net.connects.lock().unwrap().is_empty());
+    assert_eq!(sink.events(), [Event::DownloadFailed(false)]);
+}
+
+/// The closest capable node refuses (full): it is reported and the next
+/// candidate takes its place; every chunk ends on three holders, sealed
+/// under the attachment's key.
+#[tokio::test]
+async fn upload_replaces_refusing_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[1, 2, 3, 4], &[]);
+    let job = upload_job(prepared(dir.path(), TWO_CHUNKS), TWO_CHUNKS, Vec::new());
+    let order = view.closest_capable(&MailboxId(job.placement), HOLDER_CANDIDATES, NOW);
+    assert_eq!(order.len(), 4);
+    let refusing = order[0];
+    let net = ChunkNet {
+        full: HashSet::from([refusing]),
+        ..ChunkNet::default()
+    };
+    let sink = Sink::default();
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(
+        report,
+        TransferReport {
+            uploaded: 1,
+            ..TransferReport::default()
+        }
+    );
+    let events = sink.events();
+    assert!(events.contains(&Event::HolderFailed(refusing)));
+    for holder in &order[1..] {
+        for i in 0..2 {
+            assert!(events.contains(&Event::Stored(*holder, i)), "{i}");
+        }
+    }
+    assert!(!events.contains(&Event::Stored(refusing, 0)));
+    assert_eq!(net.puts().len(), 6, "each chunk once per holder");
+    let good = sealed_chunks(&file_key(), TWO_CHUNKS);
+    let held = net.held.lock().unwrap();
+    for holder in &order[1..] {
+        for i in 0..2u16 {
+            let bytes = &held[&(*holder, chunk_id(&file_key(), i))];
+            assert_eq!(bytes, &good[usize::from(i)]);
+        }
+    }
+    assert_eq!(
+        sink.bytes.load(Ordering::Relaxed),
+        3 * good.iter().map(|c| c.len() as u64).sum::<u64>()
+    );
+}
+
+/// A known holder that has every chunk keeps its place and is not dialed;
+/// one that has some gets only the rest.
+#[tokio::test]
+async fn upload_sends_only_missing_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[1, 2, 3], &[]);
+    let holders = vec![
+        HolderProgress {
+            node: holder_of(1),
+            done: vec![0, 1, 2],
+        },
+        HolderProgress {
+            node: holder_of(2),
+            done: vec![0],
+        },
+    ];
+    let job = upload_job(prepared(dir.path(), THREE_CHUNKS), THREE_CHUNKS, holders);
+    let net = ChunkNet::default();
+    let sink = Sink::default();
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.uploaded, 1);
+    let mut puts = net.puts();
+    puts.sort_by_key(|(id, i)| (id.0, *i));
+    let mut expected = vec![
+        (id_of(2), 1),
+        (id_of(2), 2),
+        (id_of(3), 0),
+        (id_of(3), 1),
+        (id_of(3), 2),
+    ];
+    expected.sort_by_key(|(id, i)| (id.0, *i));
+    assert_eq!(puts, expected);
+    assert!(!net.connects.lock().unwrap().contains(&id_of(1)));
+}
+
+/// The job cancelled after its first chunk: nothing more is sent.
+#[tokio::test]
+async fn cancel_stops_between_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[1], &[]);
+    let job = upload_job(prepared(dir.path(), THREE_CHUNKS), THREE_CHUNKS, Vec::new());
+    let net = ChunkNet::default();
+    let sink = Sink {
+        cancel_on_stored: true,
+        ..Sink::default()
+    };
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report, TransferReport::default());
+    assert_eq!(net.puts(), [(id_of(1), 0)]);
+    assert_eq!(sink.events(), [Event::Stored(id_of(1), 0)]);
+}
+
+/// The file swept after the first chunk: the download stops as cancelled,
+/// fails nothing and never creates the file again.
+#[tokio::test]
+async fn swept_file_stops_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = sealed_chunks(&file_key(), THREE_CHUNKS);
+    let net = ChunkNet::default();
+    for (i, chunk) in good.iter().enumerate() {
+        net.serve(id_of(1), u16::try_from(i).unwrap(), chunk.clone());
+    }
+    let job = download_job(dir.path(), THREE_CHUNKS, vec![holder_of(1)]);
+    let path = job.file.clone();
+    let swept = path.clone();
+    let sink = Sink {
+        on_downloaded: Some(Box::new(move |_| {
+            let _ = std::fs::remove_file(&swept);
+        })),
+        ..Sink::default()
+    };
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report, TransferReport::default());
+    assert_eq!(sink.events(), [Event::Downloaded(0)]);
+    assert!(!path.exists());
+}
+
+/// The erasure goes to every holder; those that take it count.
+#[tokio::test]
+async fn erase_counts_holders_that_took_it() {
+    let net = ChunkNet {
+        down: HashSet::from([id_of(3)]),
+        ..ChunkNet::default()
+    };
+    let job = EraseJob {
+        attachment: 1,
+        holders: vec![holder_of(1), holder_of(2), holder_of(3)],
+        delete_public: [3; 32],
+        at: NOW,
+        sig: [0; 64],
+    };
+    let sink = Sink::default();
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Erase(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.erased, 1);
+    assert_eq!(sink.events(), [Event::Erased(2)]);
+    let mut deletes = net.deletes.lock().unwrap().clone();
+    deletes.sort_by_key(|id| id.0);
+    let mut expected = vec![id_of(1), id_of(2)];
+    expected.sort_by_key(|id| id.0);
+    assert_eq!(deletes, expected);
+}
+
+/// The job's holders come first (their recorded address first), then the
+/// capable nodes closest to the placement; a closer node that stores no
+/// chunks is skipped.
+#[test]
+fn choose_holders_keeps_known_then_capable() {
+    let placement = [0x5A; 16];
+    let all = view_of(&[1, 2, 3, 4, 5], &[]);
+    let closest = all.closest(&MailboxId(placement), 5, NOW);
+    // The closest node stores no chunks.
+    let plain = closest[0];
+    let n_of = |id: NodeId| (1..=5).find(|n| id_of(*n) == id).unwrap();
+    let capable: Vec<usize> = closest[1..].iter().map(|id| n_of(*id)).collect();
+    let view = view_of(&capable, &[n_of(plain)]);
+    let known = HolderNode {
+        id: id_of(7).0,
+        addr: "192.0.2.7:4433".parse().unwrap(),
+    };
+    let job = UploadJob {
+        placement,
+        holders: vec![
+            HolderProgress {
+                node: known,
+                done: vec![0],
+            },
+            // Also a capable node of the view: listed once.
+            HolderProgress {
+                node: holder_of(capable[0]),
+                done: Vec::new(),
+            },
+        ],
+        ..upload_job(PathBuf::from("unused"), 3_000, Vec::new())
+    };
+    let chosen = choose_holders(&view, &job, NOW);
+    let ids: Vec<NodeId> = chosen.iter().map(|(id, _)| *id).collect();
+    let mut expected = vec![id_of(7), id_of(capable[0])];
+    expected.extend(capable[1..].iter().map(|n| id_of(*n)));
+    assert_eq!(ids, expected);
+    assert!(!ids.contains(&plain));
+    assert_eq!(chosen[0].1, [known.addr]);
+    assert_eq!(chosen[1].1, [holder_of(capable[0]).addr]);
+}
