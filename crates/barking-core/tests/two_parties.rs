@@ -1626,7 +1626,7 @@ fn retry_without_not_delivered_is_refused() {
     );
     assert_eq!(
         a.core.retry_all(&b.fp(), NOW + 1, NetKind::Wifi, &mut rng),
-        Ok(0)
+        Ok(barking_core::core::RetryAllReport::default())
     );
     assert_eq!(
         a.core.messages_with(&b.fp(), NOW).unwrap()[0].status,
@@ -1646,7 +1646,10 @@ fn retry_all_reseals_every_undelivered_message() {
     assert_eq!(
         a.core
             .retry_all(&b.fp(), after + 1, NetKind::Wifi, &mut rng),
-        Ok(2)
+        Ok(barking_core::core::RetryAllReport {
+            sent: 2,
+            uploading: 0
+        })
     );
     let statuses: Vec<MessageStatus> = a
         .core

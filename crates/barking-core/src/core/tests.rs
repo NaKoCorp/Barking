@@ -6249,7 +6249,10 @@ fn reaction_leaves_target_delivery_alone() {
         p.a.retry_message(row, late, NetKind::Wifi, &mut p.rng),
         Err(CoreError::NothingToRetry)
     );
-    assert_eq!(p.a.retry_all(&b, late, NetKind::Wifi, &mut p.rng), Ok(0));
+    assert_eq!(
+        p.a.retry_all(&b, late, NetKind::Wifi, &mut p.rng),
+        Ok(crate::core::RetryAllReport::default())
+    );
     assert!(
         p.a.store
             .messages_with(b, NOW)
@@ -9065,7 +9068,7 @@ fn expired_ephemeral_is_not_resent() {
     );
     assert_eq!(
         p.a.retry_all(&b, NOW + 60, NetKind::Wifi, &mut p.rng),
-        Ok(0)
+        Ok(crate::core::RetryAllReport::default())
     );
     assert_eq!(p.a.pending_outbox(NOW + 60).unwrap().len(), outbox);
     // Swept: the row is gone.
@@ -21099,7 +21102,7 @@ fn uploading_message_is_never_retried() {
     );
     assert_eq!(
         p.a.retry_all(&bob, expiry + 1, NetKind::Wifi, &mut p.rng),
-        Ok(0)
+        Ok(crate::core::RetryAllReport::default())
     );
     assert_eq!(status_of(&p.a, &bob, "uploading"), MessageStatus::Uploading);
 }

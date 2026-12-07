@@ -2384,6 +2384,95 @@ fn manual_retry_plans_reupload() {
     assert_eq!(stored_ref(&p.a, attachment).expires_at, at + LIFETIME_SECS);
 }
 
+/// `retry_all` counts a message whose attachment uploads again first
+/// apart from one sealed, and seals nothing for it.
+#[test]
+fn retry_all_counts_planned_uploads() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let (row, attachment, at) = not_delivered_photo(&mut p, 3 << 20);
+    let report = p.a.retry_all(&bob, at, NetKind::Wifi, &mut p.rng).unwrap();
+    assert_eq!(
+        report,
+        crate::core::RetryAllReport {
+            sent: 0,
+            uploading: 1
+        }
+    );
+    assert_eq!(sealed_at(&p.a, at), 0);
+    assert_eq!(
+        state_of(&p.a, attachment),
+        AttachmentState::Reuploading as i64
+    );
+    assert_eq!(auto_counter(&p.a, row), (0, None));
+}
+
+/// A message no device of the contact can be reached for (its failed
+/// delivery's device left the card): nothing is planned nor charged,
+/// neither by the pass nor by a manual Retry, which says `NoSession`.
+#[test]
+fn unreachable_contact_plans_no_reupload() {
+    let mut p = settled_pair();
+    let (row, attachment, at) = not_delivered_photo(&mut p, 3 << 20);
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE deliveries SET device = ?1 WHERE own = 0 AND status = ?2",
+            rusqlite::params![[0x99u8; 16].as_slice(), MessageStatus::NotDelivered as i64],
+        )
+        .unwrap();
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (0, 0));
+    assert_eq!(reupload_day(&p.a), None);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    assert_eq!(auto_counter(&p.a, row).0, 0);
+    assert_eq!(
+        p.a.retry_message(row, at, NetKind::Wifi, &mut p.rng),
+        Err(CoreError::NoSession)
+    );
+    let bob = p.b.fingerprint();
+    assert_eq!(
+        p.a.retry_all(&bob, at, NetKind::Wifi, &mut p.rng),
+        Err(CoreError::NoSession)
+    );
+    assert_eq!(reupload_day(&p.a), None);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+}
+
+/// An I/O error other than a file gone or changed is temporary: the
+/// re-upload waits, the reference keeps its holders.
+#[test]
+fn unreadable_file_waits() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut p = settled_pair();
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let (_row, attachment) = send_photo(&dir, &mut p.a, &p.b, 5_000, &mut p.rng);
+    let file: PathBuf =
+        p.a.store
+            .conn()
+            .query_row(
+                "SELECT file FROM attachments WHERE id = ?1",
+                [attachment],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+            .into();
+    let parent = file.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let late = NOW + LIFETIME_SECS + 1;
+    let planned = plan(&mut p.a, attachment, NetKind::Wifi, late);
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(planned, ReuploadPlan::Waiting);
+    assert_eq!(reupload_day(&p.a), None);
+    assert_eq!(
+        plan(&mut p.a, attachment, NetKind::Wifi, late),
+        ReuploadPlan::Planned
+    );
+}
+
 /// Review Focus 4: a re-upload planned on Wi-Fi does not go on over
 /// cellular, goes on once back on Wi-Fi, and is charged once.
 #[test]

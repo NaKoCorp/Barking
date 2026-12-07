@@ -105,6 +105,7 @@ pub use requests::{
 pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
 pub use rotation::{MAX_BUNDLE_UPDATE_DELAY_SECS, MaintainOutcome};
 pub use route::{RouteEntry, RouteStep};
+pub use send::RetryAllReport;
 
 use log_limit::LogLimiter;
 

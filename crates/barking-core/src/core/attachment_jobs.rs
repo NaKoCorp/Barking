@@ -838,6 +838,11 @@ fn give_up_reuploads(q: &impl Queries, now: u64) -> Result<()> {
     Ok(())
 }
 
+/// The `CoreError::File` operations of `AttachmentFiles` that mean the
+/// prepared file is gone or changed for good (`plan_reupload`).
+const FILE_MISSING: &str = "missing file";
+const FILE_CHANGED: &str = "file changed";
+
 /// Meta key of the re-upload budget, all contacts together: `(UTC day of
 /// `mailbox::day_of`, padded bytes charged that day)`.
 const META_REUPLOAD_DAY: &str = "attachment_reupload_day";
@@ -898,6 +903,7 @@ fn reupload_budget_used(q: &impl Queries, now: u64) -> Result<u64> {
 /// - `NoFile` when its prepared file is missing, or no longer the one
 ///   imported (`AttachmentFiles::verify_plain`: the same key and nonces
 ///   over another plaintext would reuse a nonce): no upload starts from it;
+///   any other I/O error reading it is taken as temporary: `Waiting`;
 /// - `Waiting` on `Constrained`, above `WIFI_ONLY_ABOVE` padded bytes off
 ///   Wi-Fi, or when the UTC day's budget (`REUPLOAD_BYTES_PER_DAY`, all
 ///   contacts) lacks its padded size;
@@ -921,14 +927,17 @@ pub(super) fn plan_reupload(
     if row.state == AttachmentState::Reuploading {
         return Ok(ReuploadPlan::Running);
     }
-    let Some(file) = row
-        .file
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|f| f.is_file())
-    else {
+    // Only a file gone (or never kept) or changed is permanent: any other
+    // I/O error waits for a later pass.
+    let Some(file) = row.file.as_deref().map(PathBuf::from) else {
         return Ok(ReuploadPlan::NoFile);
     };
+    match std::fs::metadata(&file) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Ok(ReuploadPlan::NoFile),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ReuploadPlan::NoFile),
+        Err(_) => return Ok(ReuploadPlan::Waiting),
+    }
     let a = attachment_of(&mut row.media)?;
     let padded = a.padded_size;
     if !reupload_allowed(padded, net)
@@ -949,7 +958,8 @@ pub(super) fn plan_reupload(
     };
     match AttachmentFiles::verify_plain(&file, a.size, &hash) {
         Ok(()) => {}
-        Err(CoreError::File(_)) => return Ok(ReuploadPlan::NoFile),
+        Err(CoreError::File(FILE_MISSING | FILE_CHANGED)) => return Ok(ReuploadPlan::NoFile),
+        Err(CoreError::File(_)) => return Ok(ReuploadPlan::Waiting),
         Err(e) => return Err(e),
     }
     let chunks = a.chunks;

@@ -697,8 +697,15 @@ impl Device {
     }
 
     /// Sends a `NotDelivered` message again (same identifier, same row);
-    /// the next sync deposits it. `NothingToRetry` if it is not
-    /// `NotDelivered`. The due packets expire first, as for a read.
+    /// the next sync deposits it. When an attachment of it is no longer on
+    /// the nodes for long enough, nothing is sealed now: its upload again
+    /// is planned (or waits for Wi-Fi, Low Data Mode off or the day's
+    /// budget, on the network `set_network` gave), the next transfer run uploads it
+    /// and the sync after seals the message. Either way the message starts
+    /// a new cycle of automatic resends. `NothingToRetry` if it is not
+    /// `NotDelivered`; `NoSession` (or `StaleCard`) if no device of the
+    /// contact can be reached, nothing planned then. The due packets
+    /// expire first, as for a read.
     pub fn retry_message(&self, message_id: i64) -> Result<(), BarkingError> {
         guard(|| {
             self.with_core(|core| {
@@ -710,15 +717,20 @@ impl Device {
         })
     }
 
-    /// Sends every `NotDelivered` message to `contact` again; returns how
-    /// many. The due packets expire first, as for a read.
+    /// Sends every `NotDelivered` message to `contact` again, as
+    /// `retry_message` does for each; returns how many it took: sealed
+    /// again now, or waiting for their attachments to upload again first
+    /// (sealed by a later sync). `NoSession` (or `StaleCard`) when none
+    /// could be taken because no device of the contact can be reached. The
+    /// due packets expire first, as for a read.
     pub fn retry_all(&self, contact: String) -> Result<u32, BarkingError> {
         guard(|| {
             self.with_core(|core| {
                 let fp = core.resolve(&contact)?;
                 let t = now();
                 core.expire_due(t)?;
-                Ok(core.retry_all(&fp, t, self.network(), &mut rand::rng())?)
+                let report = core.retry_all(&fp, t, self.network(), &mut rand::rng())?;
+                Ok(report.sent.saturating_add(report.uploading))
             })
         })
     }

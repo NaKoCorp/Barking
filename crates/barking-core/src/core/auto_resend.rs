@@ -594,7 +594,9 @@ fn reinvite_one(
 
 /// Steps 3 to 7 of `Core::send_auto_resends` for `candidate`, in the
 /// caller's transaction (`within_budget`), its attachments first (step 3,
-/// `attachments_ready` on `net`: what it plans is kept whatever follows). A
+/// `attachments_ready` on `net`: what it plans is kept whatever follows),
+/// once `send::check_resealable` found a device to seal for (otherwise it
+/// is skipped, nothing planned nor charged). A
 /// resealing that would overrun the hourly budget of the passes or the
 /// contact's daily budget is rolled back to before it.
 fn resend_one(
@@ -606,6 +608,14 @@ fn resend_one(
     rng: &mut impl CryptoRng,
 ) -> Result<Resend<delivery::Change>> {
     let contact = candidate.contact;
+    // Nothing planned nor charged for a message that cannot leave.
+    match send::check_resealable(q, candidate.row_id, true, now) {
+        Ok(()) => {}
+        Err(CoreError::NoSession | CoreError::StaleCard | CoreError::NothingToRetry) => {
+            return Ok(Resend::Skipped);
+        }
+        Err(e) => return Err(e),
+    }
     if let ResendReady::Waiting { planned } = attachments_ready(q, candidate.row_id, net, now)? {
         return Ok(Resend::Uploading { planned });
     }
