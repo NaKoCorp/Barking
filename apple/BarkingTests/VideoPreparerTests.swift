@@ -437,6 +437,13 @@ final class VideoPreparerTests: XCTestCase {
             try await VideoPreparer.prepare(garbage, probe: probe, into: output, progress: { _ in })
         }
 
+        // Over the limit once compressed (an encoder's overshoot): refused
+        // and removed. The limit is lowered for the test (F34).
+        await expect(.tooLarge) {
+            try await VideoPreparer.prepare(source, probe: probe, into: output, freeBytes: { _ in nil },
+                                            fault: nil, maxOutputBytes: 1024, progress: { _ in })
+        }
+
         // Unknown free space: go ahead (F34).
         let prepared = try await VideoPreparer.prepare(source, probe: probe, into: output, freeBytes: { _ in nil },
                                                        progress: { _ in })

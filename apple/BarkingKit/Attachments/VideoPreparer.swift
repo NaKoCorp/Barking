@@ -328,10 +328,12 @@ extension VideoPreparer {
         return .other
     }
 
-    /// `prepare`, with a writer failure injected (tests only, F34).
+    /// `prepare`, with a writer failure injected and the output's limit
+    /// lowered (tests only, F34).
     static func prepare(_ source: URL, probe: VideoProbe, into dir: URL,
                         freeBytes: (URL) -> UInt64? = VideoPreparer.freeBytes,
                         isActive: @Sendable () -> Bool = { true }, fault: Fault?,
+                        maxOutputBytes: UInt64 = VideoPreparer.maxBytes,
                         progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
         guard !probe.tooLarge else { throw VideoPreparationError.tooLarge }
         let (needed, overflow) = probe.estimatedBytes.addingReportingOverflow(spaceMargin)
@@ -376,7 +378,7 @@ extension VideoPreparer {
         let bytes = (try? FileManager.default.attributesOfItem(atPath: written.path)[.size] as? NSNumber)?
             .uint64Value
         guard let bytes else { throw VideoPreparationError.unreadable }
-        guard bytes <= maxBytes else { throw VideoPreparationError.tooLarge }
+        guard bytes <= maxOutputBytes else { throw VideoPreparationError.tooLarge }
         let url = dir.appending(path: "\(name).mp4")
         do {
             try FileManager.default.setAttributes(
