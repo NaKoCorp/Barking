@@ -18,7 +18,7 @@ Quand ils ne peuvent pas démarrer ou qu'une commande échoue, `barking-node` et
 | `error: invalid configuration: node key unreadable`, `node key has the wrong size` | `node.key` est abîmé ou n'est pas une clé de nœud. Restaurez-le depuis votre sauvegarde. |
 | `error: invalid configuration: cannot read <file>: No such file or directory (os error 2)` | Le chemin passé à `--config` est faux. |
 | `` error: invalid configuration: cannot listen on a `listen` address: Address already in use (os error 98) `` | Un autre programme, ou un autre nœud, occupe ce port UDP. Le texte après les deux-points vient du système et change avec lui. |
-| `error: incompatible database (schema_version <n>)` | `status` ou `peers` sur une base du schéma précédent (4) : démarrez le nœud une fois, `run` la migre. Tout autre numéro : la base vient d'une release que celle-ci ne sait pas migrer ; gardez `node.key`, mettez `node.db` de côté et laissez le nœud en créer une nouvelle. |
+| `error: incompatible database (schema_version <n>)` | `status` ou `peers` sur une base du schéma précédent (5) : démarrez le nœud une fois, `run` la migre. Tout autre numéro : la base vient d'une release que celle-ci ne sait pas migrer ; gardez `node.key`, mettez `node.db` de côté et laissez le nœud en créer une nouvelle. |
 | `error: invalid configuration: <dir> is already initialized` | `init` sur un répertoire de données qui contient déjà `node.key` ou `node.db`. Rien n'a été modifié. |
 
 Quand le groupe ou les autres peuvent lire le répertoire de données, le nœud démarre quand même mais affiche `` warning: directory <dir> is accessible to the group or others (mode <mode>); `chmod 700` is recommended. ``

@@ -6,7 +6,9 @@ import Observation
 /// translates, the core's English `describe()` is never shown.
 enum LogText {
     /// Args that are Unix seconds, by key: shown as a date.
-    private static let dateArgs: [String: Int] = ["log.packet_sealed": 2]
+    private static let dateArgs: [String: Int] = ["log.packet_sealed": 2, "log.attachment_stored": 2]
+    /// Args that are sizes in bytes, by key: shown as a file size.
+    private static let byteArgs: [String: Set<Int>] = ["log.attachment_stored": [3, 4]]
     /// Args that are counts, by key: the text has plural forms (stringsdict).
     private static let countArgs: [String: Set<Int>] = ["log.history_imported": [0]]
 
@@ -58,9 +60,15 @@ enum LogText {
     private static func format(_ format: String, _ entry: LogEntry, locale: Locale) -> String {
         let args: [any CVarArg] = entry.args.enumerated().map { i, raw -> any CVarArg in
             if raw.hasPrefix("@") {
-                return NSLocalizedString("log.arg.\(raw.dropFirst())", tableName: "Log", comment: "")
+                // One token, or a list of them ("@a,@b"): each translated, joined.
+                return raw.split(separator: ",")
+                    .map { NSLocalizedString("log.arg.\($0.dropFirst())", tableName: "Log", comment: "") }
+                    .joined(separator: ", ")
             }
             if countArgs[entry.key]?.contains(i) == true, let n = Int(raw) { return n }
+            if byteArgs[entry.key]?.contains(i) == true, let n = Int64(raw) {
+                return n.formatted(.byteCount(style: .file).locale(locale))
+            }
             if dateArgs[entry.key] == i, let secs = TimeInterval(raw) {
                 return Date(timeIntervalSince1970: secs).formatted(.dateTime.day().month().year().hour().minute())
             }
@@ -79,7 +87,8 @@ enum LogGlyph: Equatable {
     static func of(key: String) -> LogGlyph {
         switch key {
         case "log.packet_sealed", "log.ack_emitted", "log.node_deposit", "log.rescue_sent",
-             "log.backup_written", "log.backup_deleted", "log.auto_resent", "log.auto_reinvited": .sent
+             "log.backup_written", "log.backup_deleted", "log.auto_resent", "log.auto_reinvited",
+             "log.attachment_stored", "log.attachment_erased": .sent
         case "log.packet_opened", "log.node_fetch", "log.duplicate_ignored", "log.rescue_received": .received
         case "log.ack_verified": .verified
         case "log.contact_key_changed", "log.decrypt_failed", "log.rescue_key_refused": .warning

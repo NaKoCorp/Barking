@@ -732,6 +732,7 @@ async fn handle<P: Pusher>(req: Request, peer: &Peer, shared: &Arc<Shared<P>>) -
                     max_request_bytes: MAX_REQUEST_BYTES as u32,
                     max_response_bytes: MAX_RESPONSE_BYTES as u32,
                     wake: false,
+                    max_chunk_bytes: 0,
                 },
             }
         }

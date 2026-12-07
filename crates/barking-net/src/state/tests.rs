@@ -158,7 +158,7 @@ fn report(software: &str) -> NodeInfoReport {
 
 /// `golden_state` with every format 2 table filled (two ids where a table
 /// is sorted, so that the order is pinned).
-fn golden_state_v2() -> NetState {
+fn golden_state_v3() -> NetState {
     let (a, b, c) = (id_of(0), id_of(1), id_of(2));
     let mut s = golden_state();
     s.info.insert(
@@ -191,9 +191,9 @@ fn golden_state_v2() -> NetState {
 }
 
 #[test]
-fn format_2_roundtrip() {
+fn format_3_roundtrip() {
     let (_dir, mut core) = subject(NOW);
-    let s = golden_state_v2();
+    let s = golden_state_v3();
     s.save(&mut core).unwrap();
     let back = NetState::load(&mut core, NOW, true).unwrap();
     assert_eq!(back.info, s.info);
@@ -210,8 +210,8 @@ fn format_2_roundtrip() {
 }
 
 #[test]
-fn format_2_load_sanitizes_new_tables() {
-    let mut s = golden_state_v2();
+fn format_3_load_sanitizes_new_tables() {
+    let mut s = golden_state_v3();
     // Info of a node no longer in the view, latency too long, dates ahead.
     s.info.insert(
         id_of(3),
@@ -237,8 +237,8 @@ fn format_2_load_sanitizes_new_tables() {
 /// a hostile origin is dropped (cache and blocked list), a report with a
 /// hostile software is dropped whole.
 #[test]
-fn format_2_load_sanitizes_node_strings() {
-    let mut s = golden_state_v2();
+fn format_3_load_sanitizes_node_strings() {
+    let mut s = golden_state_v3();
     let hostile = NodeOrigin {
         asn: 64_496,
         as_name: format!("EXAMPLE\u{202E}{}\n", "A".repeat(1 << 20)),
@@ -297,7 +297,8 @@ fn latency_median_of_last_eight() {
     assert!(!s.latency.contains_key(&id_of(3)));
 }
 
-/// The bytes of `golden_state_v2` under `FORMAT` 2.
+/// The bytes of `golden_state_v3` under format 2, as earlier versions stored it
+/// (node records without the attachments flag).
 const FORMAT_2: &str = concat!(
     "02a701018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60ab1a5fd7c2069101ecc263",
     "164bd7c90cda670b9e5b2c0c1c56b4c79187158d8a514015787006ba31010a000001a01f0080a4a7",
@@ -327,19 +328,57 @@ const FORMAT_2: &str = concat!(
     "84259c1b",
 );
 
+/// Blank slate: format 2 (node records without the attachments flag) reads as
+/// an unreadable state, never migrated.
 #[test]
-fn format_2_bytes_are_frozen() {
-    let bytes = golden_state_v2().encode().unwrap();
+fn format_2_state_is_absent() {
+    let v2 = data_encoding::HEXLOWER.decode(FORMAT_2.as_bytes()).unwrap();
+    assert!(NetState::decode(&v2, NOW, true).is_none());
+}
+
+/// The bytes of `golden_state_v3` under `FORMAT` 3.
+const FORMAT_3: &str = concat!(
+    "03a801018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60ab1a5fd7c2069101ecc263",
+    "164bd7c90cda670b9e5b2c0c1c56b4c79187158d8a514015787006ba31010a000001a01f0080a4a7",
+    "da0600404034eb19dbb98f0da84090613926367d3aa39407673956566e821b1a4200a86c8e648255",
+    "a5faefc961c44268dfe3874872bb44450503c59f3206550ee9d92a0d00010080a4a7da0680a4a7da",
+    "060000003f0080a4a7da067501090909090909090909090909090909090909090909090909090909",
+    "09090909090180a4a7da06018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60ab1a5f",
+    "d7c2069180a4a7da06018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60ab1a5fd7c2",
+    "069180c7acda060000018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60ab1a5fd7c2",
+    "069105050505050505050505050505050505070001c3fbc0923c6a6a8c64c0c62574ad50b04f05b5",
+    "3bd5804daedd43d2b584259c1b02018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60",
+    "ab1a5fd7c206910505050505050505050505050505050580a4a7da06018d3a191424b7a6b371871d",
+    "4118e5b63e4e0d6d398e90910e60ab1a5fd7c206910505050505050505050505050505050580a4a7",
+    "da0601c3fbc0923c6a6a8c64c0c62574ad50b04f05b53bd5804daedd43d2b584259c1b0505050505",
+    "050505050505050505050580a4a7da0601c3fbc0923c6a6a8c64c0c62574ad50b04f05b53bd5804d",
+    "aedd43d2b584259c1b80a4a7da06018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60",
+    "ab1a5fd7c20691808004018d3a191424b7a6b371871d4118e5b63e4e0d6d398e90910e60ab1a5fd7",
+    "c20691126261726b696e672d6e6f646520302e312e300580a3050101000001f0f7030a4558414d50",
+    "4c452d415346520080a4a7da06010120010db8000000000000000000000007028d3a191424b7a6b3",
+    "71871d4118e5b63e4e0d6d398e90910e60ab1a5fd7c2069102283cc3fbc0923c6a6a8c64c0c62574",
+    "ad50b04f05b53bd5804daedd43d2b584259c1b0178020456825618a8c20bb0ac92826f2e74475b0d",
+    "03edde65f9eb1c319cb08a749b5a80a4a7da0601f0f7030a4558414d504c452d4153465200c3fbc0",
+    "923c6a6a8c64c0c62574ad50b04f05b53bd5804daedd43d2b584259c1b80a4a7da06000204568256",
+    "18a8c20bb0ac92826f2e74475b0d03edde65f9eb1c319cb08a749b5a8d3a191424b7a6b371871d41",
+    "18e5b63e4e0d6d398e90910e60ab1a5fd7c20691020456825618a8c20bb0ac92826f2e74475b0d03",
+    "edde65f9eb1c319cb08a749b5ac3fbc0923c6a6a8c64c0c62574ad50b04f05b53bd5804daedd43d2",
+    "b584259c1b",
+);
+
+#[test]
+fn format_3_bytes_are_frozen() {
+    let bytes = golden_state_v3().encode().unwrap();
     assert_eq!(
         hex(&bytes),
-        FORMAT_2,
+        FORMAT_3,
         "the stored network state changed: bump FORMAT and migrate"
     );
     let back = NetState::decode(
-        &data_encoding::HEXLOWER.decode(FORMAT_2.as_bytes()).unwrap(),
+        &data_encoding::HEXLOWER.decode(FORMAT_3.as_bytes()).unwrap(),
         NOW,
         true,
     )
-    .expect("format 2 still reads");
+    .expect("format 3 still reads");
     assert_eq!(back.encode().unwrap(), bytes);
 }

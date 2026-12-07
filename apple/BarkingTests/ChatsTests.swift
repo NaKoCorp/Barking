@@ -282,6 +282,28 @@ final class ChatsModelTests: XCTestCase {
         XCTAssertEqual(m.rows.map { $0.preview(bundle: .strings(for: fr), locale: fr) }, ["Mème", "Média"])
     }
 
+    /// The last message is an album: the list words its attachments in
+    /// the app's language, never an empty line for a captionless one; a
+    /// caption follows the kind.
+    func testChatRowShowsAttachmentsInTheAppLanguage() async throws {
+        let fr = Locale(identifier: "fr")
+        let d = FakeDevice()
+        d.contactList = [contact("a", "Léa"), contact("b", "Max")]
+        d.messageList = [
+            "a": [Message(id: 1, outgoing: false, body: "", at: 100)],
+            "b": [Message(id: 2, outgoing: false, body: "La plage", at: 50)],
+        ]
+        d.attachmentPreviews = [
+            "a": AttachmentPreview(kind: .photo, count: 3, mixed: true),
+            "b": AttachmentPreview(kind: .video, count: 1, mixed: false),
+        ]
+        let m = ChatsModel(core: CoreService(device: d, runner: DirectRunner()))
+        await m.reload()
+        XCTAssertEqual(m.rows.first?.line, .attachments(AttachmentPreview(kind: .photo, count: 3, mixed: true), caption: ""))
+        XCTAssertEqual(m.rows.map { $0.preview(bundle: .strings(for: fr), locale: fr) }, ["3 éléments", "Vidéo · La plage"])
+        XCTAssertEqual(m.rows.map { $0.preview(locale: Locale(identifier: "en")) }, ["3 items", "Video · La plage"])
+    }
+
     /// The last message is ephemeral: the list never shows its text
     /// (spec §5.5), only that it disappears.
     func testChatRowShowsDisappearingPreview() async {

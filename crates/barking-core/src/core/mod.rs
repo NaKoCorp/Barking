@@ -12,9 +12,13 @@
 //! `history.rs` (history archive transferred at link time), `requests.rs`
 //! (storage of contact requests), `sync.rs`
 //! (synchronization between my devices), `backup.rs` (contacts backup on
-//! the nodes, and its restore).
+//! the nodes, and its restore), `attachments.rs` (sending attachments,
+//! sealed once uploaded), `attachment_jobs.rs` (their transfer jobs and
+//! progress).
 
 mod admin;
+mod attachment_jobs;
+mod attachments;
 mod auto_resend;
 mod backup;
 mod contacts;
@@ -41,11 +45,12 @@ mod sync;
 mod tests;
 
 use core::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rand_core::CryptoRng;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::attachment::files::AttachmentFiles;
 use crate::contact::ContactCard;
 use crate::fragment::Reassembler;
 use crate::handshake::VersionedBundle;
@@ -56,6 +61,7 @@ use crate::identity::{
     RescueKeys, RootIdentity, safety_number,
 };
 use crate::mailbox::{MailboxId, day_of, intro_mailbox, session_mailbox};
+use crate::media::AttachmentPreview;
 use crate::packet::{DEFAULT_TTL_SECS, Kind, Packet, PacketId};
 use crate::ratchet::RatchetState;
 use crate::store::{MessageId, MessageRow, MessageStatus, Queries, Store};
@@ -64,6 +70,11 @@ use crate::{CoreError, Result};
 
 pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_LEN};
 pub use crate::transparency::{AutoResendStop, RequestResolution, SyncKind};
+pub use attachment_jobs::{
+    AskOutcome, AttachmentPhase, AttachmentView, DownloadJob, EraseJob, HolderProgress,
+    TransferJob, UploadJob,
+};
+pub use attachments::AttachmentInput;
 pub use auto_resend::AutoResendReport;
 pub use backup::{
     BACKUP_BUCKETS, BACKUP_MIN_INTERVAL_SECS, BACKUP_NODES, BACKUP_REFRESH_SECS, BackedContact,
@@ -96,6 +107,7 @@ pub use requests::{
 pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutcome};
 pub use rotation::{MAX_BUNDLE_UPDATE_DELAY_SECS, MaintainOutcome};
 pub use route::{RouteEntry, RouteStep};
+pub use send::RetryAllReport;
 
 use log_limit::LogLimiter;
 
@@ -170,13 +182,16 @@ pub enum ReceiveOutcome {
     /// `accept_request` once its sender no longer waits for it: that one is
     /// not queued and must not be sent (spec §7.3).
     /// `ephemeral`: the message carries a delay (its notification must not
-    /// show the text).
+    /// show the text). `attachments`: what the message's attachments are
+    /// (kind, count), for the app to word in its language; `text` is then
+    /// the caption, possibly empty (plan, "previews").
     Message {
         from: Fingerprint,
         alias: Option<String>,
         text: String,
         ack: Packet,
         ephemeral: bool,
+        attachments: Option<AttachmentPreview>,
     },
     /// Verified ack for one of my packets, its delivery now `Received`.
     AckReceived {
@@ -401,6 +416,9 @@ pub struct Core {
     delivery_changes: delivery::ChangeList,
     /// Introduction mailboxes already computed, in memory.
     intro_memo: crate::mailbox::IntroMemo,
+    /// Where the attachment files live (`set_attachments_dir`), given by
+    /// the app at each opening; absent until then.
+    attachment_files: Option<AttachmentFiles>,
 }
 
 impl fmt::Debug for Core {
@@ -524,6 +542,7 @@ impl Core {
             failed_notices: delivery::ChangeList::default(),
             delivery_changes: delivery::ChangeList::default(),
             intro_memo: crate::mailbox::IntroMemo::default(),
+            attachment_files: None,
         })
     }
 
@@ -1263,6 +1282,18 @@ impl Core {
             self.settle(f);
         }
         Ok(dropped)
+    }
+
+    /// Sets the directory of the attachment files (`DeviceConfig.attachments_dir`),
+    /// in memory: the app gives it at each opening. Nothing is created
+    /// before a file is stored there.
+    pub fn set_attachments_dir(&mut self, dir: PathBuf) {
+        self.attachment_files = Some(AttachmentFiles::new(dir));
+    }
+
+    /// The attachment files, once `set_attachments_dir` was called.
+    pub fn attachment_files(&self) -> Option<&AttachmentFiles> {
+        self.attachment_files.as_ref()
     }
 
     /// Opaque state of a transport (for example poll positions and deposits

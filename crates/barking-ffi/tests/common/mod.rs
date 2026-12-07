@@ -12,6 +12,7 @@ pub fn config(dir: &tempfile::TempDir, key_byte: u8) -> DeviceConfig {
         db_key: vec![key_byte; 32],
         lock_timeout_ms: 1_000,
         allow_private: true,
+        attachments_dir: dir.path().join("attachments").display().to_string(),
     }
 }
 

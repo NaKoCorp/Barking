@@ -6,6 +6,7 @@ use std::future::Future;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
+use barking_core::attachment::NetKind;
 use barking_core::core::{BackupError as CoreBackupError, SlotDelete};
 use barking_core::identity::root::Fingerprint;
 use barking_core::{Core, CoreError, ReceiveOutcome, SyncKind};
@@ -13,6 +14,7 @@ use barking_net::push::{PushConfig, PushPrefs};
 use barking_net::slots::{self, SlotLookup, SlotOptions};
 use barking_net::{NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
 
+use crate::attachments::AttachmentPreview;
 use crate::delivery::{DeliveryChange, changes_of};
 use crate::device::{Device, now, shown_text};
 use crate::reactions::{NOTIFICATION_CHARS, NewReaction, excerpt};
@@ -109,6 +111,11 @@ pub struct NewMessage {
     /// whatever the preview setting.
     #[uniffi(default = false)]
     pub ephemeral: bool,
+    /// What the message's attachments are (plan, "previews"): the app
+    /// words it ("Photo", "3 photos") and shows the caption, `text`, after
+    /// it. `None` without attachments.
+    #[uniffi(default = None)]
+    pub attachments: Option<AttachmentPreview>,
 }
 
 /// Where the request to be removed stands (`Device::leave_state`).
@@ -192,7 +199,7 @@ fn backup_time(deadline: Duration) -> Option<Duration> {
 /// so a receipt it brought cancels it, and only after a complete one
 /// (`fetched_all`, Minor 7): a receipt still on a node would be missed. An
 /// error is logged and stops nothing: the sync still reports.
-fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
+fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool, net: NetKind) {
     let rng = &mut rand::rng();
     if let Err(e) = core.announce_rescue_keys(now, rng) {
         tracing::warn!("rescue certificate not announced: {e}");
@@ -200,7 +207,7 @@ fn queue_after_deposits(core: &mut Core, now: u64, fetched_all: bool) {
     if fetched_all && let Err(e) = core.send_rescues(now, rng) {
         tracing::warn!("rescue copies not queued: {e}");
     }
-    if fetched_all && let Err(e) = core.send_auto_resends(now, rng) {
+    if fetched_all && let Err(e) = core.send_auto_resends(now, net, rng) {
         tracing::warn!("automatic resends not queued: {e}");
     }
     if let Err(e) = core.send_restore_invites(now, rng) {
@@ -347,6 +354,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                 alias,
                 text,
                 ephemeral,
+                attachments,
                 ..
             } => new_messages.push(NewMessage {
                 contact: from.to_string(),
@@ -354,6 +362,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                 text: if ephemeral { String::new() } else { text },
                 needs_update: false,
                 ephemeral,
+                attachments: AttachmentPreview::of(attachments),
             }),
             // A placeholder row in the conversation: a line that asks for
             // a newer version, with no text.
@@ -363,6 +372,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                 text: String::new(),
                 needs_update: true,
                 ephemeral: false,
+                attachments: None,
             }),
             // Only what a contact adds is worth a notification; a removal
             // or a superseded set just reloads the conversation.
@@ -407,6 +417,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                         text,
                         needs_update: false,
                         ephemeral: false,
+                        attachments: None,
                     });
                 } else {
                     repeats += 1;
@@ -674,7 +685,7 @@ impl Device {
                     };
                     let report = block_on(barking_net::sync(core, &QuicDialer, opts))?;
                     note_leave_deposits(core, now(), opts_private)?;
-                    queue_after_deposits(core, now(), report.fetched_all);
+                    queue_after_deposits(core, now(), report.fetched_all, self.network());
                     Ok(summary(core, report, expired))
                 })
             })
@@ -1181,12 +1192,12 @@ mod tests {
         let at = T + barking_core::core::RESCUE_AFTER_SECS + 1;
         let dir = tempfile::tempdir().unwrap();
         let mut a = alice_owes_bob_a_rescue(&dir);
-        queue_after_deposits(&mut a, at, false);
+        queue_after_deposits(&mut a, at, false, NetKind::Wifi);
         // Still due: the partial sync queued none.
         assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 1);
         let dir = tempfile::tempdir().unwrap();
         let mut a = alice_owes_bob_a_rescue(&dir);
-        queue_after_deposits(&mut a, at, true);
+        queue_after_deposits(&mut a, at, true, NetKind::Wifi);
         assert_eq!(a.send_rescues(at, &mut rand::rng()).unwrap(), 0);
     }
 
@@ -1218,7 +1229,7 @@ mod tests {
             let at = u64::from(sent[0].expires_at) + 1;
             a.expire_due(at).unwrap();
             let before = a.pending_outbox(at).unwrap().len();
-            queue_after_deposits(&mut a, at, fetched_all);
+            queue_after_deposits(&mut a, at, fetched_all, NetKind::Wifi);
             let queued = a.pending_outbox(at).unwrap().len() - before;
             let resends = a.message_delivery(row, at).unwrap().unwrap().auto_resends;
             (resends, queued)
@@ -1249,7 +1260,7 @@ mod tests {
         let at = T + 31 * 86_400;
         a.expire_due(at).unwrap();
         assert!(a.take_failed_notices().is_empty());
-        queue_after_deposits(&mut a, at, true);
+        queue_after_deposits(&mut a, at, true, NetKind::Wifi);
         let summary = summary(&mut a, clean_report(Vec::new()), Vec::new());
         assert_eq!(
             summary.failed,
@@ -1275,7 +1286,7 @@ mod tests {
         a.announce_rescue_keys(at, &mut rng).unwrap();
         a.send_restore_invites(at, &mut rng).unwrap();
         let before = a.pending_outbox(at).unwrap().len();
-        queue_after_deposits(&mut a, at, false);
+        queue_after_deposits(&mut a, at, false, NetKind::Wifi);
         assert_eq!(a.pending_outbox(at).unwrap().len(), before + 1);
     }
 

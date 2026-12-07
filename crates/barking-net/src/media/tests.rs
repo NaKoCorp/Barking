@@ -444,7 +444,15 @@ fn every_provider_id_has_its_provider() {
         MediaKind::Clip,
         MediaKind::Meme,
     ] {
-        assert_eq!(active_provider(kind), MediaProviderId::Klipy);
+        assert_eq!(active_provider(kind), Some(MediaProviderId::Klipy));
+    }
+    for kind in [
+        MediaKind::Photo,
+        MediaKind::Video,
+        MediaKind::Voice,
+        MediaKind::File,
+    ] {
+        assert_eq!(active_provider(kind), None);
     }
 }
 
@@ -513,9 +521,9 @@ fn table(all_fake: bool) -> Table<'static> {
         provider: &FakeStickers,
     });
     t.active = if all_fake {
-        &|_| 2
+        &|_| Some(2)
     } else {
-        &|kind| if kind == MediaKind::Sticker { 2 } else { 1 }
+        &|kind| Some(if kind == MediaKind::Sticker { 2 } else { 1 })
     };
     t
 }

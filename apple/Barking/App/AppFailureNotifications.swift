@@ -28,7 +28,10 @@ extension CoreService {
         #if BARKING_DEV
         let device = UITestDeliveries.wrap(device)
         #endif
-        let core = CoreService(device: device, runner: runner, onFailed: AppFailureNotifications.handler)
+        // The app's core alone watches the network and runs the attachment
+        // transfers; the extension never builds one.
+        let core = CoreService(device: device, runner: runner, onFailed: AppFailureNotifications.handler,
+                               network: NetworkKindMonitor())
         var info = Bundle.main.infoDictionary ?? [:]
         #if BARKING_DEV
         // A UI test never dials the nodes of a developer's Local.xcconfig: a

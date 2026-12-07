@@ -89,7 +89,7 @@ Ce que les journaux ne contiennent jamais : adresses IP, boîtes aux lettres, id
    - Compose : changez `BARKING_VERSION` dans `deploy/.env`, puis `docker compose -f deploy/compose.yaml up -d --build`. Voir [Docker Compose](compose.md#mettre-à-jour).
 3. **Vérifiez le journal.** `node <identifiant> started` avec le même identifiant, puis les compteurs périodiques.
 
-La clé et la base sont conservées. Une base du schéma précédent est migrée au démarrage du nœud ; d'ici là, `status` et `peers` s'arrêtent avec `incompatible database (schema_version 4)`.
+La clé et la base sont conservées. Une base du schéma précédent (5) est migrée au démarrage du nœud, ce qui vide sa liste de pairs connus (elle se remplit à nouveau depuis le réseau) ; d'ici là, `status` et `peers` s'arrêtent avec `incompatible database (schema_version 5)`. Une base du schéma 4 ou plus ancien n'est plus migrée : le nœud s'arrête avec `incompatible database (schema_version 4)` ; gardez `node.key`, mettez `node.db` de côté et laissez le nœud en créer une nouvelle.
 
 Les versions au transport post-quantique ne se connectent qu'avec le groupe TLS hybride `X25519MLKEM768` : elles ne joignent ni n'acceptent les nœuds, relais et clients des versions précédentes. Quand vous passez à une telle version depuis une version précédente, mettez à jour ensemble vos nœuds et vos relais de push, et attendez-vous à ce que les clients des versions précédentes ne les joignent plus.
 

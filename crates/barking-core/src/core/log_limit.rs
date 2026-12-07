@@ -79,9 +79,10 @@ pub(super) fn log_limited(
 }
 
 /// Events written at most once per contact (`fp`) and hour: those a
-/// contact triggers at will, and the automatic resends to a contact and
-/// their stops (spec pièces jointes, partie A: "par contact et par heure,
-/// comme les autres", spec B5).
+/// contact triggers at will, the automatic resends to a contact and
+/// their stops, and the attachments stored and erased for a contact (spec
+/// pièces jointes, parties A and B: "par contact et par heure, comme les
+/// autres", spec B5).
 fn per_contact(e: &TransparencyEvent) -> bool {
     matches!(
         e,
@@ -91,17 +92,25 @@ fn per_contact(e: &TransparencyEvent) -> bool {
             | TransparencyEvent::AutoResent { .. }
             | TransparencyEvent::AutoReinvited { .. }
             | TransparencyEvent::AutoResendStopped { .. }
+            | TransparencyEvent::AttachmentStored { .. }
+            | TransparencyEvent::AttachmentErased { .. }
     )
 }
 
 /// Whether `new` may be counted on the entry `old` of the same type: a
 /// stop of the automatic resends only on one of the same reason, so that
-/// a contact fallen silent is never hidden behind a cap reached.
+/// a contact fallen silent is never hidden behind a cap reached; an
+/// attachment stored again only on one stored again, so that a re-upload
+/// is never hidden behind a first upload.
 fn groups_with(old: &TransparencyEvent, new: &TransparencyEvent) -> bool {
     match (old, new) {
         (
             TransparencyEvent::AutoResendStopped { reason: a, .. },
             TransparencyEvent::AutoResendStopped { reason: b, .. },
+        ) => a == b,
+        (
+            TransparencyEvent::AttachmentStored { again: a, .. },
+            TransparencyEvent::AttachmentStored { again: b, .. },
         ) => a == b,
         _ => true,
     }
@@ -200,6 +209,30 @@ mod tests {
             post_quantum: true,
         };
         assert_eq!(merge(session(true), &session(false)), session(true));
+    }
+
+    #[test]
+    fn a_reupload_is_never_counted_on_a_first_upload() {
+        let fp = crate::identity::root::Fingerprint([3; 32]);
+        let stored = |again| TransparencyEvent::AttachmentStored {
+            contact: fp,
+            kind: 5,
+            nodes: 2,
+            expires_at: 10,
+            bytes_before: 1,
+            bytes_after: 1,
+            stripped: 0,
+            again,
+        };
+        assert!(per_contact(&stored(false)));
+        assert!(per_contact(&TransparencyEvent::AttachmentErased {
+            contact: fp,
+            nodes: 3
+        }));
+        assert!(groups_with(&stored(false), &stored(false)));
+        assert!(groups_with(&stored(true), &stored(true)));
+        assert!(!groups_with(&stored(false), &stored(true)));
+        assert!(!groups_with(&stored(true), &stored(false)));
     }
 
     #[test]

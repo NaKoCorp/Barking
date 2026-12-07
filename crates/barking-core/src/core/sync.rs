@@ -483,27 +483,44 @@ pub(super) fn apply(
         Body::Text(_) | Body::CardUpdate(_) => Ok(Err(R_SYNC_REFUSED)),
         Body::Ext { kind, data, .. } => {
             let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
-            // Only `SyncReply`, `SyncMessage`, `SyncGif`, `SyncReaction`,
-            // `SyncDelete`, `SyncSeen`, `SyncInvite`, `SyncRefused`,
-            // `SyncGifSettings`, `SyncRescue` and `SyncBackup` are sync
-            // contents; any other kind is refused.
-            let (to, text, reply_to, ttl_secs, media) = match ExtContent::decode(*kind, data) {
+            // Only `SyncReply`, `SyncMessage`, `SyncGif`, `SyncAttachments`,
+            // `SyncReaction`, `SyncDelete`, `SyncSeen`, `SyncInvite`,
+            // `SyncRefused`, `SyncGifSettings`, `SyncRescue` and
+            // `SyncBackup` are sync contents; any other kind is refused.
+            let (to, text, reply_to, ttl_secs, media, items) = match ExtContent::decode(*kind, data)
+            {
                 Ok(Some(ExtContent::SyncReply { to, text, reply_to })) => {
-                    (to, text, Some(reply_to), None, None)
+                    (to, text, Some(reply_to), None, None, Vec::new())
                 }
                 Ok(Some(ExtContent::SyncMessage {
                     to,
                     text,
                     reply_to,
                     ttl_secs,
-                })) => (to, text, reply_to, ttl_secs, None),
+                })) => (to, text, reply_to, ttl_secs, None, Vec::new()),
                 // A GIF: an empty body, the reference in its own column.
                 Ok(Some(ExtContent::SyncMedia {
                     to,
                     media,
                     reply_to,
                     ttl_secs,
-                })) => (to, String::new(), reply_to, ttl_secs, Some(media)),
+                })) => (
+                    to,
+                    String::new(),
+                    reply_to,
+                    ttl_secs,
+                    Some(media),
+                    Vec::new(),
+                ),
+                // Attachments: the caption as body, the references in
+                // their own rows.
+                Ok(Some(ExtContent::SyncAttachments {
+                    to,
+                    items,
+                    caption,
+                    reply_to,
+                    ttl_secs,
+                })) => (to, caption, reply_to, ttl_secs, None, items),
                 Ok(Some(ExtContent::SyncDelete { ids })) => {
                     // As a deletion here, without sending it on: each
                     // identifier is tombstoned even with no row yet.
@@ -603,14 +620,17 @@ pub(super) fn apply(
             // As `SyncSent`, with the quote: `reply_to` is resolved as my
             // own packet's (I am the sealer's account). An ephemeral copy is
             // not seen on this device yet: erased `UNSEEN_CEILING_SECS` after
-            // its arrival here, unless shown first.
-            q.insert_message_row(&MessageInsert {
+            // its arrival here, unless shown first. Its attachments are
+            // received ones here, from me: downloaded like a contact's, the
+            // deletion key staying on the sending device.
+            let message_id = MessageId(env.message_id);
+            let inserted = q.insert_message_row(&MessageInsert {
                 contact_fp: to,
                 direction: Direction::Out,
                 body: text,
                 status: MessageStatus::OnNetwork,
                 at: env.sent_at,
-                message_id: MessageId(env.message_id),
+                message_id,
                 wire_id: None,
                 reply_to: reply_to.map(|r| r.resolve(true, &to)),
                 reply_ref: reply_to,
@@ -620,6 +640,16 @@ pub(super) fn apply(
                 expire_at: ttl_secs.map(|_| now.saturating_add(UNSEEN_CEILING_SECS)),
                 media,
             })?;
+            if inserted && !items.is_empty() {
+                let row = super::attachments::message_row(q, message_id)?;
+                super::attachments::record_received_attachments(
+                    q,
+                    row,
+                    own.list.root.fingerprint(),
+                    &items,
+                    now,
+                )?;
+            }
             Ok(Ok(Some(SyncKind::Sent)))
         }
         Body::AdminTransfer { seed, version } => super::admin::apply(q, seed, *version),
@@ -671,8 +701,8 @@ pub(super) fn apply(
     }
 }
 
-/// The contact a `SyncSent`, `SyncReply`, `SyncMessage`, `SyncGif` or
-/// `SyncReaction` body was sent to.
+/// The contact a `SyncSent`, `SyncReply`, `SyncMessage`, `SyncGif`,
+/// `SyncAttachments` or `SyncReaction` body was sent to.
 /// `None` for a `SyncDelete` or a `SyncSeen`: its messages may be of
 /// several contacts.
 pub(super) fn sent_to(body: &Body) -> Option<Fingerprint> {
@@ -683,6 +713,7 @@ pub(super) fn sent_to(body: &Body) -> Option<Fingerprint> {
                 ExtContent::SyncReply { to, .. }
                 | ExtContent::SyncMessage { to, .. }
                 | ExtContent::SyncMedia { to, .. }
+                | ExtContent::SyncAttachments { to, .. }
                 | ExtContent::SyncReaction { to, .. },
             )) => Some(to),
             Ok(Some(ExtContent::SyncDelete { .. } | ExtContent::SyncSeen { .. })) => None,

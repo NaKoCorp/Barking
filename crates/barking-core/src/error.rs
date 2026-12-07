@@ -96,6 +96,10 @@ pub enum CoreError {
     /// it and starts onboarding again. Added last.
     #[error("database written by an earlier version")]
     IncompatibleStore,
+    /// A local attachment file could not be read, written or moved (the
+    /// text names the operation, never the path). Added last.
+    #[error("attachment file error: {0}")]
+    File(&'static str),
 }
 
 impl From<barking_packet::PacketError> for CoreError {

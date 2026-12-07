@@ -17,6 +17,7 @@ test-harness = ["dep:tempfile"]
 
 [dependencies]
 barking-dht.workspace = true
+blake3.workspace = true
 barking-packet.workspace = true
 barking-proto = { workspace = true, features = ["server"] }
 clap.workspace = true
@@ -31,7 +32,7 @@ ed25519-dalek.workspace = true
 postcard.workspace = true
 quinn.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "signal", "net"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "signal", "net", "fs", "io-util"] }
 tracing.workspace = true
 # Plain SQLite: packets are end-to-end encrypted, the database holds no
 # secret. Specification distinct from the core's (SQLCipher).

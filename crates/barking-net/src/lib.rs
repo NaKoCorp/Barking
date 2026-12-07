@@ -3,6 +3,7 @@
 //! and the deposit plan, the state kept between synchronizations and the
 //! synchronization itself (the only part doing I/O, through traits).
 
+pub mod attachments;
 pub mod census;
 pub mod discover;
 pub mod geo;
@@ -19,6 +20,9 @@ pub mod view;
 #[cfg(test)]
 mod test_support;
 
+pub use attachments::{
+    Chunker, TransferOptions, TransferReport, TransferSink, choose_holders, run_transfers,
+};
 pub use discover::{
     BootstrapReport, BootstrapSource, CandidateBudget, DialError, Dialer, FallbackLog, QuicDialer,
     bootstrap, card_hint_ids, choose_card_nodes, fallback_lookup, random_lookups,
