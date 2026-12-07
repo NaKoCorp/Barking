@@ -43,7 +43,8 @@ pub(super) struct Candidate {
     pub lost_only: bool,
     /// `auto_resends` reached `AUTO_RESEND_MAX`: listed only when a
     /// delivery is lost (whatever `lost_only`), for its lost deliveries to
-    /// be turned `NotDelivered` instead of resent.
+    /// be turned `NotDelivered` instead of resent, or when its stop is not
+    /// logged yet (`auto_stopped_at`), for it to be logged once.
     pub capped: bool,
 }
 
@@ -78,15 +79,17 @@ pub(super) fn lost_delivery_sql(now: &str) -> String {
 /// its wait yet). The failing deliveries are the `NotDelivered` and the
 /// lost ones; a message with one of them and another in flight waits.
 /// A message at the cap (`AUTO_RESEND_MAX`) is listed only when it is
-/// lost (whatever `lost_only`), for its lost deliveries to be failed: one
-/// failed only waits for a manual Retry. The silence guard is not applied here
-/// (`contact_alive`, per contact).
+/// lost (whatever `lost_only`), for its lost deliveries to be failed, or
+/// when its stop is not logged yet (`auto_stopped_at` unset): one failed
+/// and stopped only waits for a manual Retry. The silence guard is not
+/// applied here (`contact_alive`, per contact).
 pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candidate>> {
     let mut stmt = q
         .conn()
         .prepare(&format!(
-            "SELECT id, contact_fp, auto_resends, failed, lost AND NOT in_flight FROM ( \
+            "SELECT id, contact_fp, auto_resends, failed, lost AND NOT in_flight, stopped FROM ( \
              SELECT m.id, m.contact_fp, m.auto_resends, m.at, m.status, \
+             m.auto_stopped_at IS NOT NULL AS stopped, \
              EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.message_id \
              AND d.own = 0 AND d.status = ?2) AS failed, \
              EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.message_id \
@@ -122,6 +125,7 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
                     r.get::<_, i64>(2)?,
                     r.get::<_, bool>(3)?,
                     r.get::<_, bool>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             },
         )
@@ -129,9 +133,9 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map_err)?;
     let mut out = Vec::new();
-    for (row_id, fp, resends, failed, lost) in rows {
+    for (row_id, fp, resends, failed, lost, stopped) in rows {
         let capped = resends >= i64::from(AUTO_RESEND_MAX);
-        if capped && !lost {
+        if capped && !lost && stopped {
             continue;
         }
         out.push(Candidate {
@@ -150,6 +154,13 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
 /// a contact that has not answered yet gets its 30 days too), is less than
 /// `CONTACT_SILENCE_SECS` old. An unknown contact is not.
 pub(super) fn contact_alive(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<bool> {
+    Ok(last_heard(q, fp)?.is_some_and(|h| alive_at(h, now)))
+}
+
+/// When I last heard of the contact `fp`: its last packet received on any
+/// session, or its addition when later (`contact_alive`). `None` for an
+/// unknown contact.
+fn last_heard(q: &impl Queries, fp: Fingerprint) -> Result<Option<u64>> {
     let heard: Option<i64> = q
         .conn()
         .query_row(
@@ -160,7 +171,12 @@ pub(super) fn contact_alive(q: &impl Queries, fp: Fingerprint, now: u64) -> Resu
         )
         .optional()
         .map_err(map_err)?;
-    Ok(heard.is_some_and(|h| to_u64(h).saturating_add(CONTACT_SILENCE_SECS) > now))
+    Ok(heard.map(to_u64))
+}
+
+/// Whether a contact last heard of at `heard` is still alive at `now`.
+fn alive_at(heard: u64, now: u64) -> bool {
+    heard.saturating_add(CONTACT_SILENCE_SECS) > now
 }
 
 /// What one automatic pass did (`Core::send_auto_resends`).
@@ -195,7 +211,8 @@ impl Core {
     ///
     /// 1. At its cap (`AUTO_RESEND_MAX`): its lost deliveries become
     ///    `NotDelivered` (`send::fail_lost`), it waits for a manual Retry;
-    ///    `AutoResendStopped { Cap }` is logged.
+    ///    `AutoResendStopped { Cap }` is logged once per cycle
+    ///    (`auto_stopped_at`, cleared by a manual Retry).
     /// 2. A contact silent for `CONTACT_SILENCE_SECS` (`contact_alive`)
     ///    gets nothing; `AutoResendStopped { Silent }` is logged once per
     ///    silence (`note_silence`), not on every pass.
@@ -226,27 +243,35 @@ impl Core {
         for candidate in message_candidates(&self.store, now)? {
             let contact = candidate.contact;
             if candidate.capped {
-                let change = self.store.transaction(|tx| {
+                let (change, logged) = self.store.transaction(|tx| {
                     let change = send::fail_lost(tx, candidate.row_id, now)?;
-                    if change.is_some() {
+                    let first = tx
+                        .conn()
+                        .execute(
+                            "UPDATE messages SET auto_stopped_at = ?2 \
+                             WHERE id = ?1 AND auto_stopped_at IS NULL",
+                            params![candidate.row_id, to_i64(now)],
+                        )
+                        .map_err(map_err)?
+                        > 0;
+                    if first {
                         log_stop(tx, contact, AutoResendStop::Cap, now)?;
                     }
-                    Ok(change)
+                    Ok((change, first))
                 })?;
-                if let Some(change) = change {
+                if logged {
                     report.stopped += 1;
-                    self.note_changes([change]);
                 }
+                self.note_changes(change);
                 continue;
             }
             let is_alive = match alive.get(&contact) {
                 Some(known) => *known,
                 None => {
-                    let known = contact_alive(&self.store, contact, now)?;
-                    if self
+                    let (known, logged) = self
                         .store
-                        .transaction(|tx| note_silence(tx, contact, known, now))?
-                    {
+                        .transaction(|tx| note_silence(tx, contact, now))?;
+                    if logged {
                         report.stopped += 1;
                     }
                     alive.insert(contact, known);
@@ -335,8 +360,8 @@ fn resend_one(
     Ok(Resend::Sealed(count, change))
 }
 
-/// Prefix of the per-contact mark of a silence already logged
-/// (`note_silence`).
+/// Prefix of the per-contact mark of a silence already logged: when the
+/// contact was last heard of at the time (`note_silence`).
 const META_SILENT: &str = "auto_resend_silent/";
 
 fn silent_key(fp: Fingerprint) -> String {
@@ -344,22 +369,26 @@ fn silent_key(fp: Fingerprint) -> String {
     format!("{META_SILENT}{hex}")
 }
 
-/// Logs `AutoResendStopped { Silent }` for `contact` once per silence: when
-/// it is not `alive` and its mark is not set, logs and sets the mark; when
-/// it is `alive`, clears the mark, so that a later silence is logged again.
-/// Returns whether the event was logged.
-fn note_silence(q: &impl Queries, contact: Fingerprint, alive: bool, now: u64) -> Result<bool> {
+/// Whether `contact` is alive at `now` (`contact_alive`) and, when it is
+/// not, logs `AutoResendStopped { Silent }` once per silence: the mark
+/// keeps when the contact was last heard of (`last_heard`), and a silence
+/// is a new one when that time moved since (a packet came, or the contact
+/// was added again), whatever happened to its messages in between.
+/// Returns `(alive, logged)`.
+fn note_silence(q: &impl Queries, contact: Fingerprint, now: u64) -> Result<(bool, bool)> {
+    let Some(heard) = last_heard(q, contact)? else {
+        return Ok((false, false));
+    };
+    if alive_at(heard, now) {
+        return Ok((true, false));
+    }
     let key = silent_key(contact);
-    if alive {
-        q.delete_meta(&key)?;
-        return Ok(false);
+    if q.get_meta::<u64>(&key)? == Some(heard) {
+        return Ok((false, false));
     }
-    if q.get_meta_raw(&key)?.is_some() {
-        return Ok(false);
-    }
-    q.put_meta(&key, &now)?;
+    q.put_meta(&key, &heard)?;
     log_stop(q, contact, AutoResendStop::Silent, now)?;
-    Ok(true)
+    Ok((false, true))
 }
 
 fn log_stop(

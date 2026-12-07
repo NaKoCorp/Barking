@@ -21161,8 +21161,20 @@ fn auto_candidates_capped() {
             [i64::from(auto_resend::AUTO_RESEND_MAX)],
         )
         .unwrap();
-    // A failed one at the cap waits for a manual Retry; a lost one is listed
-    // to be turned `NotDelivered`.
+    // A failed one at the cap is listed until its stop is logged, then
+    // waits for a manual Retry; a lost one is listed to be turned
+    // `NotDelivered`.
+    assert_eq!(
+        auto_candidates(&p.a, &bob, LOST),
+        vec![
+            ("failed".to_string(), false, true),
+            ("lost".to_string(), true, true)
+        ]
+    );
+    p.a.store
+        .conn()
+        .execute("UPDATE messages SET auto_stopped_at = ?1", [i(NOW)])
+        .unwrap();
     assert_eq!(
         auto_candidates(&p.a, &bob, LOST),
         vec![("lost".to_string(), true, true)]
@@ -21538,6 +21550,7 @@ fn auto_pass_resends_with_same_id_and_counts() {
 
 #[test]
 fn auto_pass_stops_after_three() {
+    use crate::transparency::AutoResendStop;
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
     let sent = p.a.send_text(&bob, "thrice", NOW, &mut p.rng).unwrap();
@@ -21552,13 +21565,37 @@ fn auto_pass_stops_after_three() {
         // The new packet expires undeposited.
         at += DEFAULT_TTL_SECS + 1;
     }
+    // The third expired in the send queue: the stop is logged, once.
     p.a.expire_due(at).unwrap();
     assert_eq!(status_of(&p.a, &bob, "thrice"), MessageStatus::NotDelivered);
     let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
-    assert_eq!(report, AutoResendReport::default());
+    assert_eq!(
+        report,
+        AutoResendReport {
+            messages: 0,
+            invites: 0,
+            stopped: 1
+        }
+    );
     assert_eq!(sealed_at(&p.a, at), 0);
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
+    let report = p.a.send_auto_resends(at + 60, &mut p.rng).unwrap();
+    assert_eq!(report, AutoResendReport::default());
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
     assert_eq!(auto_resent(&p.a), 3);
     assert_eq!(auto_counter(&p.a, row).0, 3);
+    // A manual Retry starts a new cycle: its stop will be logged again.
+    p.a.retry_message(row, at + 60, &mut p.rng).unwrap();
+    let stopped_at: Option<i64> =
+        p.a.store
+            .conn()
+            .query_row(
+                "SELECT auto_stopped_at FROM messages WHERE id = ?1",
+                [row],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(stopped_at, None);
 }
 
 #[test]
@@ -21656,6 +21693,28 @@ fn auto_pass_respects_silence() {
     assert_eq!(report.messages, 0);
     assert_eq!(report.stopped, 1);
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 2);
+    // Bob comes back while no message of his is a candidate (a manual
+    // Retry all took them): his next silence is still a new one.
+    let back = later + 60;
+    p.a.retry_all(&bob, back, &mut p.rng).unwrap();
+    let hello = p.b.send_text(&alice, "back", back, &mut p.rng).unwrap();
+    assert!(matches!(
+        p.a.receive(&hello[0].encode(), "t", back, &mut p.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    assert_eq!(
+        p.a.send_auto_resends(back, &mut p.rng).unwrap(),
+        AutoResendReport::default()
+    );
+    let again = back + 31 * AUTO_DAY;
+    p.a.expire_due(again).unwrap();
+    for text in ["one", "two"] {
+        assert_eq!(status_of(&p.a, &bob, text), MessageStatus::NotDelivered);
+    }
+    let report = p.a.send_auto_resends(again, &mut p.rng).unwrap();
+    assert_eq!(report.stopped, 1);
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 3);
 }
 
 #[test]

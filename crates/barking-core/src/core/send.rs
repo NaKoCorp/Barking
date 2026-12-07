@@ -1101,11 +1101,13 @@ fn reseal(
 }
 
 /// A manual Retry starts a new cycle of automatic resends: the message
-/// has none behind it (`auto_resends`, `auto_resent_at`).
+/// has none behind it (`auto_resends`, `auto_resent_at`) and no stop
+/// logged (`auto_stopped_at`).
 fn reset_auto_resends(q: &impl Queries, row_id: i64) -> Result<()> {
     q.conn()
         .execute(
-            "UPDATE messages SET auto_resends = 0, auto_resent_at = NULL WHERE id = ?1",
+            "UPDATE messages SET auto_resends = 0, auto_resent_at = NULL, auto_stopped_at = NULL \
+             WHERE id = ?1",
             params![row_id],
         )
         .map_err(map_err)?;

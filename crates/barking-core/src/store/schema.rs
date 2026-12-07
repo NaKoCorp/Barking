@@ -38,7 +38,8 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   `added_at` (v13): when the contact was first stored (kept by upserts).
 /// - Automatic resends (v13): `messages.auto_resends` counts the automatic
 ///   resends of an outgoing message, `messages.auto_resent_at` dates the
-///   last one; `invites.message_id` is the identifier kept across the
+///   last one, `messages.auto_stopped_at` dates the stop logged when it
+///   reached the cap (once per cycle); `invites.message_id` is the identifier kept across the
 ///   resends of an invitation, `invites.auto_resends` and
 ///   `invites.auto_resent_at` count and date them likewise.
 /// - `transparency`: the log. `class` (see `LogClass`); `kind`
@@ -121,7 +122,8 @@ CREATE TABLE messages (
     rescue_sent_at INTEGER,
     media BLOB,
     auto_resends INTEGER NOT NULL DEFAULT 0,
-    auto_resent_at INTEGER
+    auto_resent_at INTEGER,
+    auto_stopped_at INTEGER
 );
 CREATE INDEX messages_delivery ON messages(contact_fp, direction, status, at);
 CREATE INDEX messages_expire ON messages(expire_at) WHERE expire_at IS NOT NULL;
