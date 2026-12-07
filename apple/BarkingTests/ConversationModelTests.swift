@@ -1404,6 +1404,8 @@ final class ConversationModelTests: XCTestCase {
         let reloads = d.messagesCalls
         XCTAssertEqual(m.items[0].phase, .uploading(done: 10, total: 100))
         d.attachmentList[5] = [photo(.ready, size: 100, done: 100)]
+        // Sealed: the core recorded its delivery.
+        d.deliveryUpdates[5] = DeliveryUpdate(messageId: 5, delivery: .state(.pending), removed: false)
         await m.handle(.transfers)
         XCTAssertEqual(d.attachmentReads, [5, 5])
         XCTAssertEqual(m.items[0].phase, .ready)
@@ -1411,6 +1413,23 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(d.messagesCalls, reloads, "patched in place")
         await m.handle(.transfers)
         XCTAssertEqual(d.attachmentReads, [5, 5], "nothing moves any more")
+    }
+
+    /// My album sealed by the run stops waiting for its upload: its
+    /// delivery is read at once, not at the next `.delivery`, so that the
+    /// bubble never reads as sent from another device (final review M3).
+    func testSealedAlbumReadsItsDelivery() async {
+        let uploading = [photo(.uploading, size: 100, done: 10)]
+        let (d, m) = await loaded([album(5, outgoing: true, uploading)])
+        d.attachmentList[5] = uploading
+        m.bubbleAppeared(5)
+        await m.appearRefresh?.value
+        XCTAssertTrue(m.items[0].awaitsUpload)
+        d.attachmentList[5] = [photo(.sent, size: 100, done: 100)]
+        d.deliveryUpdates[5] = DeliveryUpdate(messageId: 5, delivery: .state(.pending), removed: false)
+        await m.handle(.transfers)
+        XCTAssertEqual(m.items[0].delivery, .state(.pending), "the sealed album's delivery is read")
+        XCTAssertFalse(m.items[0].awaitsUpload)
     }
 
     /// Albums off screen are not read at each tick: one is read when it

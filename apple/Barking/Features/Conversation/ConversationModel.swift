@@ -778,12 +778,16 @@ final class ConversationModel {
     private func movingAlbum(_ item: Item) -> Bool { item.phase?.moves == true && !item.local }
 
     /// Patches the row only when its attachments changed: an unchanged
-    /// read redraws nothing.
+    /// read redraws nothing. My album that stops waiting for its upload was
+    /// sealed: its delivery, recorded then, is read at once (final review
+    /// M3), not at the next `.delivery`.
     private func refreshAttachments(_ id: Int64) async {
         guard let fresh = try? await core.attachments(of: id),
               let i = items.firstIndex(where: { $0.id == id }),
               items[i].attachments != fresh else { return }
+        let waited = items[i].awaitsUpload
         items[i].attachments = fresh
+        if waited, !items[i].awaitsUpload { await refresh([id]) }
     }
 
     private func attachments(of id: Int64) -> [AttachmentInfo] {
