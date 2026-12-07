@@ -1557,8 +1557,10 @@ fn download_job(
     }))
 }
 
-/// The deletion key of my attachment `id`, if it has one; the stored
-/// secret is wiped after use.
+/// The deletion key of my attachment `id`, if it has one. The copy of the
+/// secret read from the store is wiped once the key is built (the key
+/// wipes its own on drop); the stored secret stays in the encrypted store
+/// until the attachment row goes.
 fn delete_key(q: &impl Queries, id: i64) -> Result<Option<DeleteKey>> {
     let secret: Option<Zeroizing<Vec<u8>>> = q
         .conn()
