@@ -802,16 +802,6 @@ impl Shared {
     pub(crate) fn write_deadline(&self, len: usize) -> Duration {
         write_deadline(self.request_timeout, len, self.min_send_rate)
     }
-
-    /// `ServerConfig::request_timeout`.
-    pub(crate) fn request_timeout(&self) -> Duration {
-        self.request_timeout
-    }
-
-    /// `ServerConfig::min_send_rate`.
-    pub(crate) fn min_send_rate(&self) -> u64 {
-        self.min_send_rate
-    }
 }
 
 /// `request_timeout + len / rate`, at most `MAX_WRITE_DEADLINE`.

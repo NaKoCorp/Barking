@@ -104,17 +104,11 @@ pub fn page_timeout(bytes: u32) -> Duration {
         .min(FETCH_PAGE_TIMEOUT)
 }
 
-/// Lowest throughput a chunk transfer's timeout allows for (`chunk_timeout`).
-pub const CHUNK_TIMEOUT_RATE: u64 = 64 * 1024;
-/// Part of a chunk transfer's timeout that does not depend on its size.
-pub const CHUNK_TIMEOUT_BASE: Duration = Duration::from_secs(20);
-
 /// Timeout of a chunk transfer of `len` bytes, either way (`put_chunk`,
-/// `get_chunk`): `CHUNK_TIMEOUT_BASE` plus the time it takes at
-/// `CHUNK_TIMEOUT_RATE` (4 MiB: about 84 s).
+/// `get_chunk`): `chunk::chunk_deadline`, the rule the node applies too
+/// (4 MiB: about 138 s).
 pub fn chunk_timeout(len: u32) -> Duration {
-    let transfer = Duration::from_secs_f64(f64::from(len) / CHUNK_TIMEOUT_RATE as f64);
-    CHUNK_TIMEOUT_BASE.saturating_add(transfer)
+    chunk::chunk_deadline(len)
 }
 
 /// Smallest item a node can serve: a packet of the smallest tier (`Tier::S`,

@@ -388,11 +388,14 @@ async fn old_protocol_is_refused() {
 }
 
 #[test]
-fn chunk_timeout_grows_with_the_chunk() {
-    assert_eq!(client::chunk_timeout(0), Duration::from_secs(20));
-    assert_eq!(client::chunk_timeout(64 * 1024), Duration::from_secs(21));
+fn client_and_node_share_the_chunk_deadline() {
+    // 10 s + len / 32 KiB/s, the same rule on both sides.
+    assert_eq!(client::chunk_timeout(0), Duration::from_secs(10));
+    assert_eq!(client::chunk_timeout(32 * 1024), Duration::from_secs(11));
     assert_eq!(
         client::chunk_timeout(MAX_CHUNK_BYTES),
-        Duration::from_secs(20) + Duration::from_secs_f64(f64::from(MAX_CHUNK_BYTES) / 65_536.0)
+        barking_proto::chunk::chunk_deadline(MAX_CHUNK_BYTES)
     );
+    // About 138 s for a full chunk: a slow phone is not cut early.
+    assert!(client::chunk_timeout(MAX_CHUNK_BYTES) > Duration::from_secs(138));
 }

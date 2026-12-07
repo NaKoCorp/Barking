@@ -9,6 +9,8 @@
 //! the same bytes without depending on this crate: see the pinned vector in
 //! the tests.
 
+use std::time::Duration;
+
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +29,21 @@ pub const CHUNK_LIFETIME_SECS: u64 = 604_800;
 pub const CHUNK_EXPIRY_SKEW_SECS: u64 = 3_600;
 /// Clock tolerance on a deletion's time: one hour either way.
 pub const CHUNK_DELETE_SKEW_SECS: u64 = 3_600;
+
+/// Part of a chunk transfer's deadline that does not depend on its size.
+pub const CHUNK_DEADLINE_BASE: Duration = Duration::from_secs(10);
+/// Lowest throughput a chunk transfer's deadline allows for: 32 KiB/s, the
+/// nodes' default `min_send_rate`.
+pub const CHUNK_DEADLINE_RATE: u64 = 32 * 1024;
+
+/// Deadline of a chunk transfer of `len` bytes, either way, shared by the
+/// client and the node: `CHUNK_DEADLINE_BASE + len / CHUNK_DEADLINE_RATE`
+/// (4 MiB: about 138 s). A node never cuts a transfer before it: it may
+/// only add a grace on top, so a slow phone is never cut by the node first.
+pub fn chunk_deadline(len: u32) -> Duration {
+    let transfer = Duration::from_secs_f64(f64::from(len) / CHUNK_DEADLINE_RATE as f64);
+    CHUNK_DEADLINE_BASE.saturating_add(transfer)
+}
 
 /// Signature domain of a chunk deletion.
 pub const CHUNK_DELETE: &[u8] = b"barking/v1/chunk-delete";
@@ -257,6 +274,14 @@ mod tests {
             check_delete(&dk, NOW, &sign_delete(&other, NOW), NOW),
             Err(ErrorReason::Malformed)
         );
+    }
+
+    #[test]
+    fn chunk_deadline_grows_with_the_chunk() {
+        assert_eq!(chunk_deadline(0), Duration::from_secs(10));
+        assert_eq!(chunk_deadline(32 * 1024), Duration::from_secs(11));
+        let big = chunk_deadline(MAX_CHUNK_BYTES);
+        assert!(big > Duration::from_secs(138) && big < Duration::from_secs(139));
     }
 
     #[test]

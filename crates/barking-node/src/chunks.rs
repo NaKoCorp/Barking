@@ -23,8 +23,9 @@
 //!   the day (`ChunkLimits::bytes_per_ip_per_day`, taken at once, never
 //!   given back: `RateLimited`). A refusal there is answered without
 //!   reading the body, and the stream is stopped. The body goes to a
-//!   temporary file within `write_deadline(request_timeout, len,
-//!   min_send_rate)` (too slow or cut: stream reset, nothing kept), is
+//!   temporary file within `chunk_deadline(len)` plus `DEADLINE_GRACE` (the
+//!   client's rule, never shorter: too slow or cut, stream reset, nothing
+//!   kept), is
 //!   hashed on the way (`Malformed` if it is not `data_hash`) and synced to
 //!   disk before the row commits. The row's expiry is at most
 //!   `CHUNK_LIFETIME_SECS` from now, and `ChunkStored` says which.
@@ -36,7 +37,7 @@
 //!   orphan file, which `ChunkDir::open` sweeps before the node listens.
 //! - **Read**: no signature, the id is enough; missing, expired or without
 //!   its file: `NotFound`. The bytes follow the `Chunk` frame, within the
-//!   same write deadline as a response of their size.
+//!   same deadline as a deposit's body.
 //! - **Deletion**: proof of work at the base difficulty, then the
 //!   signature and the time (`chunk::check_delete`); `Ok` whether or not
 //!   anything was held. It erases the chunks of the key stored at or before
@@ -50,6 +51,7 @@ use std::time::{Duration, Instant};
 
 use barking_proto::chunk::{
     CHUNK_LIFETIME_SECS, check_delete, check_delete_pow, check_put_pow, check_put_shape,
+    chunk_deadline,
 };
 use barking_proto::{ErrorReason, MAX_CHUNK_BYTES, PutChunk, Request, Response, pow};
 use quinn::{RecvStream, SendStream};
@@ -60,10 +62,13 @@ use tokio::time::timeout;
 use crate::chunk_store::ChunkDir;
 use crate::limits::{ChunkLimits, ChunkStream, ConnectionSlot, GroupTokens};
 use crate::rules::fill_surcharge;
-use crate::server::{STREAM_REFUSED, Shared, Stored, encode, respond, unix_now, write_deadline};
+use crate::server::{STREAM_REFUSED, Shared, Stored, encode, respond, unix_now};
 
 /// Bytes of a chunk read, written or sent at a time.
 const PIECE: usize = 64 * 1024;
+/// Added to `chunk_deadline` on the node's side: the client, which uses
+/// it as is, gives up first.
+const DEADLINE_GRACE: Duration = Duration::from_secs(5);
 /// Chunks purged per database operation.
 const PURGE_BATCH: usize = 256;
 
@@ -285,11 +290,7 @@ async fn put_chunk(
         }
         Err(_) => return End::Reset,
     };
-    let limit = write_deadline(
-        shared.request_timeout(),
-        put.len as usize,
-        shared.min_send_rate(),
-    );
+    let limit = node_deadline(put.len);
     let received = timeout(
         limit,
         receive(recv, tokio::fs::File::from_std(file), put.len, chunks, slot),
@@ -428,7 +429,7 @@ async fn get_chunk(
         _ => return not_found,
     }
     let header = encode(&Response::Chunk { len, expires_at });
-    let limit = shared.write_deadline(header.len() + len as usize);
+    let limit = node_deadline(len);
     let sent = timeout(limit, async {
         send.write_all(&header).await.ok()?;
         let mut buf = vec![0u8; PIECE];
@@ -525,6 +526,12 @@ fn remove_files(dir: &ChunkDir, ids: &[[u8; 32]]) {
             Err(e) => tracing::error!("chunk file not removed: {e}"),
         }
     }
+}
+
+/// How long the node gives a chunk transfer of `len` bytes, either way:
+/// never less than the client (`chunk_deadline`).
+fn node_deadline(len: u32) -> Duration {
+    chunk_deadline(len).saturating_add(DEADLINE_GRACE)
 }
 
 /// Removes a temporary file; it may be gone already.
