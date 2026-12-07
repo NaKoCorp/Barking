@@ -37,8 +37,9 @@ pub(super) struct Candidate {
     pub contact: Fingerprint,
     /// Every failing delivery is lost (none is `NotDelivered`).
     pub lost_only: bool,
-    /// `auto_resends` reached `AUTO_RESEND_MAX`: listed only when
-    /// `lost_only`, to be turned `NotDelivered` instead of resent.
+    /// `auto_resends` reached `AUTO_RESEND_MAX`: listed only when a
+    /// delivery is lost (whatever `lost_only`), for its lost deliveries to
+    /// be turned `NotDelivered` instead of resent.
     pub capped: bool,
 }
 
@@ -72,14 +73,15 @@ pub(super) fn lost_delivery_sql(now: &str) -> String {
 /// (`Pending`, or `OnNetwork` and not lost: in the send queue, or not past
 /// its wait yet). The failing deliveries are the `NotDelivered` and the
 /// lost ones; a message with one of them and another in flight waits.
-/// A message at the cap (`AUTO_RESEND_MAX`) is listed only when every
-/// failing delivery is lost. The silence guard is not applied here
+/// A message at the cap (`AUTO_RESEND_MAX`) is listed only when it is
+/// lost (whatever `lost_only`), for its lost deliveries to be failed: one
+/// failed only waits for a manual Retry. The silence guard is not applied here
 /// (`contact_alive`, per contact).
 pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candidate>> {
     let mut stmt = q
         .conn()
         .prepare(&format!(
-            "SELECT id, contact_fp, auto_resends, failed FROM ( \
+            "SELECT id, contact_fp, auto_resends, failed, lost AND NOT in_flight FROM ( \
              SELECT m.id, m.contact_fp, m.auto_resends, m.at, m.status, \
              EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.message_id \
              AND d.own = 0 AND d.status = ?2) AS failed, \
@@ -115,6 +117,7 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
                     r.get::<_, Vec<u8>>(1)?,
                     r.get::<_, i64>(2)?,
                     r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             },
         )
@@ -122,16 +125,15 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map_err)?;
     let mut out = Vec::new();
-    for (row_id, fp, resends, failed) in rows {
-        let lost_only = !failed;
+    for (row_id, fp, resends, failed, lost) in rows {
         let capped = resends >= i64::from(AUTO_RESEND_MAX);
-        if capped && !lost_only {
+        if capped && !lost {
             continue;
         }
         out.push(Candidate {
             row_id,
             contact: Fingerprint(arr(fp)?),
-            lost_only,
+            lost_only: !failed,
             capped,
         });
     }

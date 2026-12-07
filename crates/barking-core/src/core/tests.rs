@@ -21178,6 +21178,33 @@ fn auto_candidates_capped() {
             ("lost".to_string(), true, false)
         ]
     );
+
+    // A mixed one at the cap (one delivery failed, the other lost) is
+    // listed too, so that it can end `NotDelivered`.
+    let (_dir, a, _tablet, mut rng) = linked();
+    let (_dc, mut c) = party("c", 3);
+    let alice = a.fingerprint();
+    c.add_contact(
+        &a.contact_card("Alice").unwrap(),
+        Some("alice"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    let sent = c.send_text(&alice, "mixed", NOW, &mut rng).unwrap();
+    c.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    c.expire_due(LOST).unwrap();
+    c.store
+        .conn()
+        .execute(
+            "UPDATE messages SET auto_resends = ?1",
+            [i64::from(auto_resend::AUTO_RESEND_MAX)],
+        )
+        .unwrap();
+    assert_eq!(
+        auto_candidates(&c, &alice, LOST),
+        vec![("mixed".to_string(), false, true)]
+    );
 }
 
 #[test]
