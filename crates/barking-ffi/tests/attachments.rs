@@ -292,6 +292,129 @@ async fn progress_counts_bytes() {
     stop_all(nodes).await;
 }
 
+/// Plan, "live byte progress": a photo is one chunk, yet its upload shows
+/// bytes moving within it, not 0 then done.
+#[tokio::test(flavor = "multi_thread")]
+async fn single_chunk_progress_moves() {
+    // 1 MiB/s per chunk stream: a 3 MiB chunk takes about 3 s.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(1 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, _bob, fb, _) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        let len = 3 << 20;
+        let (path, _) = prepared(src.path(), "photo.jpg", len, 5);
+        let row = alice
+            .send_attachments(
+                vec![fb],
+                vec![item(&path, AttachmentKind::Photo, len)],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap()[0];
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let mut between = Vec::new();
+        let mut last = 0;
+        let start = Instant::now();
+        while !run.is_finished() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the upload never ended"
+            );
+            match alice.attachments(row) {
+                Ok(v) => {
+                    let done = v[0].done_bytes;
+                    assert!(done <= v[0].size, "{done} above {}", v[0].size);
+                    assert!(done >= last, "{done} after {last}");
+                    last = done;
+                    if done > 0 && done < v[0].size {
+                        between.push(done);
+                    }
+                }
+                Err(BarkingError::Locked) => {}
+                Err(e) => panic!("{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let up = run.join().unwrap().unwrap();
+        assert_eq!((up.sealed, up.uploaded), (1, 1), "{up:?}");
+        assert!(!between.is_empty(), "no progress within the chunk");
+        assert_eq!(alice.attachments(row).unwrap()[0].done_bytes, len as u64);
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// Review Focus 5: `stop_attachment_transfers` ends a run within a piece:
+/// it returns in under 2 s, nothing failed, the upload still `Uploading`;
+/// the next run resumes it and seals the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_run_quickly_and_resumes() {
+    // 4 MiB/s per chunk stream: the 9 MiB upload takes seconds.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(4 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, _bob, fb, _) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        let len = 9 << 20;
+        let (path, _) = prepared(src.path(), "long.mp4", len, 6);
+        let row = alice
+            .send_attachments(
+                vec![fb],
+                vec![item(&path, AttachmentKind::Video, len)],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap()[0];
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "no progress seen"
+            );
+            assert!(!run.is_finished(), "the run ended before any progress");
+            if alice.attachments(row).is_ok_and(|v| v[0].done_bytes > 0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stopped = Instant::now();
+        alice.stop_attachment_transfers();
+        let up = run.join().unwrap().unwrap();
+        assert!(
+            stopped.elapsed() < Duration::from_secs(2),
+            "stopped in {:?}",
+            stopped.elapsed()
+        );
+        assert_eq!((up.failed, up.sealed, up.uploaded), (0, 0, 0), "{up:?}");
+        let mine = alice.attachments(row).unwrap();
+        assert_eq!(mine[0].phase, AttachmentPhase::Uploading);
+        assert!(mine[0].done_bytes < len as u64);
+
+        let again = alice.run_attachment_transfers(60_000).unwrap();
+        assert_eq!(
+            (again.sealed, again.uploaded, again.failed),
+            (1, 1, 0),
+            "{again:?}"
+        );
+        assert_eq!(
+            alice.attachments(row).unwrap()[0].phase,
+            AttachmentPhase::Sent
+        );
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
 /// The automatic download table of the spec, for the app's own checks.
 #[test]
 fn auto_download_table_exported() {

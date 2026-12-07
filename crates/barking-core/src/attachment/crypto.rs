@@ -91,6 +91,12 @@ pub fn chunk_plain_len(padded: u64, index: u16) -> u64 {
     padded.saturating_sub(start).min(CHUNK_BYTES)
 }
 
+/// Length of sealed chunk `index` of a padded file, as it goes over the
+/// network: its plaintext and the AEAD tag.
+pub fn chunk_sealed_len(padded: u64, index: u16) -> u64 {
+    chunk_plain_len(padded, index) + TAG_LEN
+}
+
 /// Id of chunk `index` on the nodes: `keyed_hash(ATTACHMENT_CHUNK_ID key,
 /// index as u32 LE)`. Derived from the key, not from the content.
 pub fn chunk_id(key: &FileKey, index: u16) -> [u8; 32] {
@@ -157,7 +163,7 @@ pub fn open_chunk(key: &FileKey, index: u16, padded: u64, sealed: &[u8]) -> Resu
     if !is_layout(padded) || index >= chunk_count(padded) {
         return Err(CoreError::Crypto);
     }
-    if sealed.len() as u64 != chunk_plain_len(padded, index) + TAG_LEN {
+    if sealed.len() as u64 != chunk_sealed_len(padded, index) {
         return Err(CoreError::Crypto);
     }
     let enc = key.subkey(labels::ATTACHMENT_ENC);

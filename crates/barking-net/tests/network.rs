@@ -1354,7 +1354,8 @@ impl TransferSink for CoreSink<'_> {
             .unwrap();
     }
 
-    fn bytes_moved(&self, _attachment: i64, _bytes: u64) {}
+    /// The progress within a chunk is the app's to show: nothing to record.
+    fn partial(&self, _attachment: i64, _index: u16, _node: [u8; 32], _bytes: u64) {}
 
     fn cancelled(&self, attachment: i64) -> bool {
         self.cancelled.lock().unwrap().contains(&attachment)

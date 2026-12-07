@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use barking_core::attachment::crypto::{chunk_count, chunk_sealed_len, padded_size};
 use barking_core::attachment::{
     CHUNK_BYTES, DownloadPolicy, MIN_HOLDERS, NetKind, download_policy,
 };
@@ -358,8 +359,9 @@ pub(crate) fn message_attachments(
 }
 
 /// The transfer run of this device, in memory only: at most one at a time,
-/// the progress it made, and the attachments the user cancelled while it
-/// runs (asked between chunks). Ids are attachment rows.
+/// the progress it made, the attachments the user cancelled while it runs
+/// and whether it was stopped (both asked between chunks and after each
+/// piece of one). Ids are attachment rows.
 #[derive(Default)]
 pub(crate) struct Transfers {
     state: Mutex<RunState>,
@@ -368,11 +370,14 @@ pub(crate) struct Transfers {
 #[derive(Default)]
 struct RunState {
     running: bool,
+    /// `stop_attachment_transfers`: every job of the run stops.
+    stopped: bool,
     cancelled: HashSet<i64>,
     progress: HashMap<i64, Progress>,
 }
 
-/// The chunks a run recorded, some perhaps still waiting in memory.
+/// What a run moved of one attachment, some perhaps still waiting in
+/// memory to be recorded.
 #[derive(Default)]
 struct Progress {
     /// Upload: the holders that took each chunk (a holder that failed
@@ -380,6 +385,10 @@ struct Progress {
     stored: HashMap<u16, HashSet<[u8; 32]>>,
     /// Download: chunks written.
     downloaded: BTreeSet<u16>,
+    /// Sealed bytes of a chunk in flight, by chunk and holder (plan, "live
+    /// byte progress"): kept until the chunk is on `MIN_HOLDERS` (upload),
+    /// a holder's dropped when it fails.
+    partial: HashMap<(u16, [u8; 32]), u64>,
 }
 
 /// Plaintext bytes of chunk `index` of a file of `size` bytes.
@@ -388,18 +397,55 @@ fn chunk_len(size: u64, index: u16) -> u64 {
     size.min(start + CHUNK_BYTES).saturating_sub(start)
 }
 
+/// Bytes of chunk `index` of a file of `size` bytes on the wire (sealed,
+/// padding included).
+fn sealed_len(size: u64, index: u16) -> u64 {
+    chunk_sealed_len(padded_size(size), index)
+}
+
 impl Progress {
-    /// Bytes of a file of `size` this run moved: the chunks on
-    /// `MIN_HOLDERS`, or written.
-    fn done_bytes(&self, size: u64) -> u64 {
-        let up: u64 = self
-            .stored
-            .iter()
-            .filter(|(_, holders)| holders.len() >= MIN_HOLDERS)
-            .map(|(i, _)| chunk_len(size, *i))
-            .sum();
-        let down: u64 = self.downloaded.iter().map(|i| chunk_len(size, *i)).sum();
-        up.max(down).min(size)
+    /// Bytes of a file of `size` this run moved. An upload (`upload`)
+    /// counts each chunk on `MIN_HOLDERS` whole, and one not yet there at
+    /// the second-highest count among its holders (sealing needs 2): a
+    /// holder that stored it counts it whole, one sending it its partial
+    /// bytes. A download counts each chunk written whole, and one in
+    /// flight at its highest partial count. Partial bytes are sealed ones,
+    /// scaled to the chunk's plaintext; never above the size.
+    fn done_bytes(&self, size: u64, upload: bool) -> u64 {
+        let mut done: u64 = 0;
+        for index in 0..chunk_count(padded_size(size)) {
+            let len = chunk_len(size, index);
+            let partials = self
+                .partial
+                .iter()
+                .filter(move |((i, _), _)| *i == index)
+                .map(|((_, node), bytes)| (*node, self.scaled(size, index, *bytes)));
+            let moved = if upload {
+                let holders = self.stored.get(&index);
+                let stored = |node: &[u8; 32]| holders.is_some_and(|h| h.contains(node));
+                let mut counts: Vec<u64> = holders.into_iter().flatten().map(|_| len).collect();
+                counts.extend(
+                    partials
+                        .filter(|(node, _)| !stored(node))
+                        .map(|(_, bytes)| bytes),
+                );
+                counts.sort_unstable_by(|a, b| b.cmp(a));
+                counts.get(MIN_HOLDERS - 1).copied().unwrap_or(0)
+            } else if self.downloaded.contains(&index) {
+                len
+            } else {
+                partials.map(|(_, bytes)| bytes).max().unwrap_or(0)
+            };
+            done = done.saturating_add(moved.min(len));
+        }
+        done.min(size)
+    }
+
+    /// `bytes` of sealed chunk `index` as plaintext bytes of the file.
+    fn scaled(&self, size: u64, index: u16, bytes: u64) -> u64 {
+        let sealed = u128::from(sealed_len(size, index));
+        let plain = u128::from(bytes) * u128::from(chunk_len(size, index)) / sealed;
+        u64::try_from(plain).unwrap_or(u64::MAX)
     }
 }
 
@@ -410,6 +456,7 @@ impl Drop for RunGuard<'_> {
     fn drop(&mut self) {
         let mut s = self.0.lock();
         s.running = false;
+        s.stopped = false;
         s.cancelled.clear();
         s.progress.clear();
     }
@@ -427,9 +474,16 @@ impl Transfers {
             return None;
         }
         s.running = true;
+        s.stopped = false;
         s.cancelled.clear();
         s.progress.clear();
         Some(RunGuard(self))
+    }
+
+    /// Stops the run in progress: every job ends at its next piece, as
+    /// cancelled (not failed); the next run resumes them.
+    fn stop(&self) {
+        self.lock().stopped = true;
     }
 
     /// The user cancelled `attachment`: a run in progress stops its job.
@@ -446,44 +500,56 @@ impl Transfers {
     }
 
     fn cancelled(&self, attachment: i64) -> bool {
-        self.lock().cancelled.contains(&attachment)
+        let s = self.lock();
+        s.stopped || s.cancelled.contains(&attachment)
     }
 
     fn note_stored(&self, attachment: i64, node: [u8; 32], index: u16) {
         let mut s = self.lock();
-        s.progress
-            .entry(attachment)
-            .or_default()
-            .stored
-            .entry(index)
-            .or_default()
-            .insert(node);
+        let p = s.progress.entry(attachment).or_default();
+        let holders = p.stored.entry(index).or_default();
+        holders.insert(node);
+        // Counted whole from now on: its bytes in flight no longer matter.
+        if holders.len() >= MIN_HOLDERS {
+            p.partial.retain(|(i, _), _| *i != index);
+        }
     }
 
     /// `node` failed as a holder of `attachment`: the core drops it, its
-    /// chunks no longer count.
+    /// chunks and its bytes in flight no longer count.
     fn note_holder_failed(&self, attachment: i64, node: [u8; 32]) {
         if let Some(p) = self.lock().progress.get_mut(&attachment) {
             for holders in p.stored.values_mut() {
                 holders.remove(&node);
             }
+            p.partial.retain(|(_, n), _| *n != node);
         }
     }
 
     fn note_downloaded(&self, attachment: i64, index: u16) {
         let mut s = self.lock();
+        let p = s.progress.entry(attachment).or_default();
+        p.downloaded.insert(index);
+        p.partial.retain(|(i, _), _| *i != index);
+    }
+
+    /// `bytes` of sealed chunk `index` of `attachment` moved to or from
+    /// `node` so far (0: an attempt starts again, or failed).
+    fn note_partial(&self, attachment: i64, index: u16, node: [u8; 32], bytes: u64) {
+        let mut s = self.lock();
         s.progress
             .entry(attachment)
             .or_default()
-            .downloaded
-            .insert(index);
+            .partial
+            .insert((index, node), bytes);
     }
 
     /// `info` (of attachment row `attachment`) with the progress of the
     /// run in progress, when it moved further than recorded.
     fn add_progress(&self, attachment: i64, info: &mut AttachmentInfo) {
         if let Some(p) = self.lock().progress.get(&attachment) {
-            info.done_bytes = info.done_bytes.max(p.done_bytes(info.size));
+            let upload = info.phase == AttachmentPhase::Uploading;
+            info.done_bytes = info.done_bytes.max(p.done_bytes(info.size, upload));
         }
     }
 }
@@ -667,9 +733,12 @@ impl TransferSink for DeviceSink<'_> {
         });
     }
 
-    /// The progress shown is that of the chunks recorded (`note_stored`,
-    /// `note_downloaded`): the bytes put on each holder are not the file's.
-    fn bytes_moved(&self, _attachment: i64, _bytes: u64) {}
+    /// In memory only (`Progress::partial`), no lock of the database.
+    fn partial(&self, attachment: i64, index: u16, node: [u8; 32], bytes: u64) {
+        self.device
+            .transfers
+            .note_partial(attachment, index, node, bytes);
+    }
 
     fn cancelled(&self, attachment: i64) -> bool {
         self.device.transfers.cancelled(attachment)
@@ -794,6 +863,14 @@ impl Device {
                 failed: report.failed,
             })
         })
+    }
+
+    /// Stops the transfer run going in this process, if any, within one
+    /// piece of a chunk (64 KiB): `run_attachment_transfers` returns soon
+    /// after, its jobs neither failed nor done; the next run resumes them.
+    /// Memory only, no database lock: the app calls it before `close()`.
+    pub fn stop_attachment_transfers(&self) {
+        self.transfers.stop();
     }
 
     /// The attachments of the message `message_id`, in album order, with
@@ -937,14 +1014,14 @@ mod tests {
         let size = CHUNK_BYTES + 10;
         let mut p = Progress::default();
         p.stored.insert(0, HashSet::from([[1; 32]]));
-        assert_eq!(p.done_bytes(size), 0);
+        assert_eq!(p.done_bytes(size, true), 0);
         p.stored.insert(0, HashSet::from([[1; 32], [2; 32]]));
         p.stored
             .insert(1, HashSet::from([[1; 32], [2; 32], [3; 32]]));
-        assert_eq!(p.done_bytes(size), size);
+        assert_eq!(p.done_bytes(size, true), size);
         let mut d = Progress::default();
         d.downloaded.insert(1);
-        assert_eq!(d.done_bytes(size), 10);
+        assert_eq!(d.done_bytes(size, false), 10);
     }
 
     /// A holder that failed no longer counts: the progress shown drops back
@@ -957,6 +1034,7 @@ mod tests {
         t.note_stored(7, [2; 32], 0);
         let shown = |t: &Transfers| {
             let mut info = info(Some(AttachmentKind::Photo));
+            info.phase = AttachmentPhase::Uploading;
             info.size = 100;
             info.done_bytes = 0;
             t.add_progress(7, &mut info);
@@ -967,6 +1045,89 @@ mod tests {
         assert_eq!(shown(&t), 0);
         t.note_stored(7, [3; 32], 0);
         assert_eq!(shown(&t), 100);
+    }
+
+    const MIB: u64 = 1 << 20;
+
+    /// The bytes on the wire (sealed) that carry `plain` bytes of chunk
+    /// `index` of a file of `size`, rounded up: what a holder reports.
+    fn on_wire(size: u64, index: u16, plain: u64) -> u64 {
+        (plain * sealed_len(size, index)).div_ceil(chunk_len(size, index))
+    }
+
+    /// Plan, "live byte progress": an upload counts a chunk in flight at
+    /// the second-highest holder's bytes (sealing needs 2).
+    #[test]
+    fn done_bytes_counts_second_best_partial() {
+        let size = 4 * MIB;
+        let mut p = Progress::default();
+        p.partial.insert((0, [1; 32]), on_wire(size, 0, MIB));
+        p.partial.insert((0, [2; 32]), on_wire(size, 0, 3 * MIB));
+        p.partial.insert((0, [3; 32]), on_wire(size, 0, 2 * MIB));
+        assert_eq!(p.done_bytes(size, true), 2 * MIB);
+        // One holder only: nothing yet.
+        let mut one = Progress::default();
+        one.partial.insert((0, [1; 32]), on_wire(size, 0, 3 * MIB));
+        assert_eq!(one.done_bytes(size, true), 0);
+    }
+
+    /// A download counts the chunks written and, for one in flight, its
+    /// bytes so far.
+    #[test]
+    fn done_bytes_download_partial() {
+        let size = 6 * MIB;
+        let mut p = Progress::default();
+        p.downloaded.insert(0);
+        p.partial.insert((1, [1; 32]), on_wire(size, 1, MIB));
+        assert_eq!(p.done_bytes(size, false), 5 * MIB);
+        // Never above the size, a whole sealed chunk included.
+        p.partial.insert((1, [1; 32]), sealed_len(size, 1) + 1_000);
+        assert_eq!(p.done_bytes(size, false), size);
+    }
+
+    /// A holder that stores the chunk counts it whole while the others
+    /// still go: the upload's figure never drops; once on `MIN_HOLDERS`
+    /// the chunk counts whole and its partial entries go.
+    #[test]
+    fn done_bytes_never_regresses() {
+        let size = 4 * MIB;
+        let t = Transfers::default();
+        let _run = t.begin().unwrap();
+        let shown = |t: &Transfers| {
+            let mut info = info(Some(AttachmentKind::Photo));
+            info.phase = AttachmentPhase::Uploading;
+            info.size = size;
+            info.done_bytes = 0;
+            t.add_progress(7, &mut info);
+            info.done_bytes
+        };
+        t.note_partial(7, 0, [1; 32], sealed_len(size, 0));
+        t.note_partial(7, 0, [2; 32], on_wire(size, 0, 3 * MIB));
+        t.note_partial(7, 0, [3; 32], on_wire(size, 0, 2 * MIB));
+        let before = shown(&t);
+        assert_eq!(before, 3 * MIB);
+        t.note_stored(7, [1; 32], 0);
+        assert!(shown(&t) >= before, "{} < {before}", shown(&t));
+        t.note_partial(7, 0, [2; 32], sealed_len(size, 0));
+        assert_eq!(shown(&t), size);
+        t.note_stored(7, [2; 32], 0);
+        assert_eq!(shown(&t), size);
+        assert!(t.lock().progress[&7].partial.is_empty());
+    }
+
+    /// `stop_attachment_transfers`: every job of the run stops; the next
+    /// run starts clear.
+    #[test]
+    fn stop_cancels_every_attachment_until_the_next_run() {
+        let t = Transfers::default();
+        let run = t.begin().unwrap();
+        assert!(!t.cancelled(1));
+        t.stop();
+        assert!(t.cancelled(1));
+        assert!(t.cancelled(2));
+        drop(run);
+        let _run = t.begin().unwrap();
+        assert!(!t.cancelled(1));
     }
 
     /// Holder rows of my attachment `attachment`, in the order added.
