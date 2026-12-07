@@ -171,7 +171,8 @@ pub struct AutoResendReport {
     /// Invitations sealed again.
     pub invites: u32,
     /// Stops logged (`AutoResendStopped`): a message at its cap whose lost
-    /// deliveries were failed, or a silent contact (once per pass).
+    /// deliveries were failed, or a contact fallen silent (once per
+    /// silence).
     pub stopped: u32,
 }
 
@@ -197,7 +198,7 @@ impl Core {
     ///    `AutoResendStopped { Cap }` is logged.
     /// 2. A contact silent for `CONTACT_SILENCE_SECS` (`contact_alive`)
     ///    gets nothing; `AutoResendStopped { Silent }` is logged once per
-    ///    contact and pass.
+    ///    silence (`note_silence`), not on every pass.
     /// 3. Once this pass sealed `MAX_RESENT` packets, it stops: a resealing
     ///    that would go past them is undone and ends the pass.
     /// 4. The contact's daily budget (`MAX_RESENT` packets, shared with
@@ -242,9 +243,10 @@ impl Core {
                 Some(known) => *known,
                 None => {
                     let known = contact_alive(&self.store, contact, now)?;
-                    if !known {
-                        self.store
-                            .transaction(|tx| log_stop(tx, contact, AutoResendStop::Silent, now))?;
+                    if self
+                        .store
+                        .transaction(|tx| note_silence(tx, contact, known, now))?
+                    {
                         report.stopped += 1;
                     }
                     alive.insert(contact, known);
@@ -331,6 +333,33 @@ fn resend_one(
         },
     )?;
     Ok(Resend::Sealed(count, change))
+}
+
+/// Prefix of the per-contact mark of a silence already logged
+/// (`note_silence`).
+const META_SILENT: &str = "auto_resend_silent/";
+
+fn silent_key(fp: Fingerprint) -> String {
+    let hex: String = fp.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{META_SILENT}{hex}")
+}
+
+/// Logs `AutoResendStopped { Silent }` for `contact` once per silence: when
+/// it is not `alive` and its mark is not set, logs and sets the mark; when
+/// it is `alive`, clears the mark, so that a later silence is logged again.
+/// Returns whether the event was logged.
+fn note_silence(q: &impl Queries, contact: Fingerprint, alive: bool, now: u64) -> Result<bool> {
+    let key = silent_key(contact);
+    if alive {
+        q.delete_meta(&key)?;
+        return Ok(false);
+    }
+    if q.get_meta_raw(&key)?.is_some() {
+        return Ok(false);
+    }
+    q.put_meta(&key, &now)?;
+    log_stop(q, contact, AutoResendStop::Silent, now)?;
+    Ok(true)
 }
 
 fn log_stop(

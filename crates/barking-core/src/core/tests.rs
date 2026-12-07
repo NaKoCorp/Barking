@@ -21609,7 +21609,7 @@ fn auto_pass_capped_lost_becomes_not_delivered() {
 fn auto_pass_respects_silence() {
     use crate::transparency::AutoResendStop;
     let mut p = settled_pair();
-    let bob = p.b.fingerprint();
+    let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
     p.a.send_text(&bob, "one", NOW, &mut p.rng).unwrap();
     p.a.send_text(&bob, "two", NOW + 1, &mut p.rng).unwrap();
     // Nothing from Bob since `NOW`.
@@ -21634,6 +21634,28 @@ fn auto_pass_respects_silence() {
         assert_eq!(auto_counter(&p.a, row_of(&p.a, &bob, text)), (0, None));
         assert_eq!(status_of(&p.a, &bob, text), MessageStatus::NotDelivered);
     }
+    // Logged once per silence, not on every pass.
+    let report = p.a.send_auto_resends(at + 60, &mut p.rng).unwrap();
+    assert_eq!(report, AutoResendReport::default());
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 1);
+    // A packet from Bob: alive again, the pass resends.
+    let heard = at + 120;
+    let hello = p.b.send_text(&alice, "hello", heard, &mut p.rng).unwrap();
+    assert!(matches!(
+        p.a.receive(&hello[0].encode(), "t", heard, &mut p.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    let report = p.a.send_auto_resends(heard, &mut p.rng).unwrap();
+    assert_eq!(report.messages, 2);
+    assert_eq!(report.stopped, 0);
+    // A later silence is logged again.
+    let later = heard + 31 * AUTO_DAY;
+    p.a.expire_due(later).unwrap();
+    let report = p.a.send_auto_resends(later, &mut p.rng).unwrap();
+    assert_eq!(report.messages, 0);
+    assert_eq!(report.stopped, 1);
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 2);
 }
 
 #[test]
