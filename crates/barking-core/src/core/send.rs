@@ -950,6 +950,28 @@ fn resend_budget_key(fp: Fingerprint) -> String {
     format!("{META_RESEND_BUDGET}{hex}")
 }
 
+/// Packets already sealed again for the contact `fp` on the day of `now`
+/// (`resend_unreceived` and the automatic pass together), out of
+/// `MAX_RESENT`.
+pub(super) fn resend_budget_used(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<u32> {
+    Ok(match q.get_meta::<(u32, u32)>(&resend_budget_key(fp))? {
+        Some((day, used)) if day == crate::mailbox::day_of(now) => used,
+        _ => 0,
+    })
+}
+
+/// Counts `packets` more sealed again for the contact `fp` on the day of
+/// `now` (`resend_budget_used`).
+pub(super) fn spend_resend_budget(
+    q: &impl Queries,
+    fp: Fingerprint,
+    now: u64,
+    packets: u32,
+) -> Result<()> {
+    let used = resend_budget_used(q, fp, now)?.saturating_add(packets);
+    q.put_meta(&resend_budget_key(fp), &(crate::mailbox::day_of(now), used))
+}
+
 /// Sends my messages to the contact `fp` that no device of it received
 /// again to its devices `new_devices`, after a card update added them (spec
 /// §9: the contact changed devices, or restored from its phrase). Each one
@@ -1024,15 +1046,11 @@ pub(super) fn resend_unreceived(
         .map_err(map_err)?
     };
     let target = Target::ContactDevices(fp, new_devices.to_vec());
-    let today = crate::mailbox::day_of(now);
-    let budget_key = resend_budget_key(fp);
-    let mut used = match q.get_meta::<(u32, u32)>(&budget_key)? {
-        Some((day, used)) if day == today => used,
-        _ => 0,
-    };
+    let used = resend_budget_used(q, fp, now)?;
+    let mut spent = 0u32;
     let mut resent = 0u32;
     for row_id in rows {
-        if used >= MAX_RESENT {
+        if used.saturating_add(spent) >= MAX_RESENT {
             break;
         }
         let Some(mut row) = q.message_by_row(row_id)? else {
@@ -1060,10 +1078,10 @@ pub(super) fn resend_unreceived(
         delivery::recompute_message_status(q, message_id)?;
         q.note_change(fp, row_id);
         resent += 1;
-        used = used.saturating_add(u32::try_from(sealed.len()).unwrap_or(u32::MAX));
+        spent = spent.saturating_add(u32::try_from(sealed.len()).unwrap_or(u32::MAX));
     }
     if resent > 0 {
-        q.put_meta(&budget_key, &(today, used))?;
+        spend_resend_budget(q, fp, now, spent)?;
     }
     Ok(resent)
 }
@@ -1100,7 +1118,6 @@ fn reset_auto_resends(q: &impl Queries, row_id: i64) -> Result<()> {
 /// the message. Returns its change, or `None` if nothing is lost at `now`. The
 /// automatic pass ends a message that reached its cap this way: it then
 /// waits for a manual Retry (`lost_delivery_sql`).
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the resend pass"))]
 pub(super) fn fail_lost(
     q: &impl Queries,
     row_id: i64,

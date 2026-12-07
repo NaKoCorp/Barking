@@ -21436,4 +21436,414 @@ fn manual_retry_resets_auto_counter() {
     assert_eq!(counter(&p.a), (0, None));
 }
 
+// --- Automatic resends: the message pass.
+
+/// `(auto_resends, auto_resent_at)` of the message `row` of `c`.
+fn auto_counter(c: &Core, row: i64) -> (i64, Option<i64>) {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT auto_resends, auto_resent_at FROM messages WHERE id = ?1",
+            [row],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+/// The packets other than acks that `c` holds in its send queue at `now`.
+fn queued_messages(c: &mut Core, now: u64) -> Vec<Packet> {
+    c.pending_outbox(now)
+        .unwrap()
+        .iter()
+        .map(|b| Packet::decode(b).unwrap())
+        .filter(|p| p.kind != Kind::Ack)
+        .collect()
+}
+
+/// Contact deliveries of `c` sealed at `at`.
+fn sealed_at(c: &Core, at: u64) -> i64 {
+    c.store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM deliveries WHERE own = 0 AND sealed_at = ?1",
+            [i(at)],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn auto_stopped(c: &Core, reason: crate::transparency::AutoResendStop) -> usize {
+    count_events(
+        c,
+        |e| matches!(e, TransparencyEvent::AutoResendStopped { reason: r, .. } if *r == reason),
+    )
+}
+
+fn auto_resent(c: &Core) -> usize {
+    count_events(c, |e| matches!(e, TransparencyEvent::AutoResent { .. }))
+}
+
+const AUTO_DAY: u64 = 86_400;
+
+#[test]
+fn auto_pass_resends_with_same_id_and_counts() {
+    let mut p = settled_pair();
+    let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+    let sent = p.a.send_text(&bob, "again", NOW, &mut p.rng).unwrap();
+    let at = u64::from(sent[0].expires_at) + 1;
+    p.a.expire_due(at).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "again"), MessageStatus::NotDelivered);
+    let row = row_of(&p.a, &bob, "again");
+    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    assert_eq!(
+        report,
+        AutoResendReport {
+            messages: 1,
+            invites: 0,
+            stopped: 0
+        }
+    );
+    assert_eq!(auto_counter(&p.a, row), (1, Some(i(at))));
+    assert_eq!(status_of(&p.a, &bob, "again"), MessageStatus::Pending);
+    assert_eq!(
+        count_events(&p.a, |e| matches!(
+            e,
+            TransparencyEvent::AutoResent { contact, attempt: 1 } if *contact == bob
+        )),
+        1
+    );
+    assert_eq!(auto_resent(&p.a), 1);
+    // A new packet, delivering the same message identifier (the recipient
+    // dedups by it, `recipient_dedups_resent_message`).
+    let queued = queued_messages(&mut p.a, at);
+    assert_eq!(queued.len(), 1);
+    assert_ne!(queued[0].id, sent[0].id);
+    let carried: Vec<u8> =
+        p.a.store
+            .conn()
+            .query_row(
+                "SELECT message_id FROM deliveries WHERE packet_id = ?1",
+                [queued[0].id.0.as_slice()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(carried, message_id_of(&p.a, &bob, "again").0.to_vec());
+    assert!(matches!(
+        p.b.receive(&queued[0].encode(), "t", at, &mut p.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    assert!(has_message(&p.b, &alice, "again"));
+}
+
+#[test]
+fn auto_pass_stops_after_three() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "thrice", NOW, &mut p.rng).unwrap();
+    let row = row_of(&p.a, &bob, "thrice");
+    let mut at = u64::from(sent[0].expires_at) + 1;
+    for attempt in 1..=3 {
+        p.a.expire_due(at).unwrap();
+        assert_eq!(status_of(&p.a, &bob, "thrice"), MessageStatus::NotDelivered);
+        let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+        assert_eq!(report.messages, 1, "attempt {attempt}");
+        assert_eq!(auto_counter(&p.a, row), (attempt, Some(i(at))));
+        // The new packet expires undeposited.
+        at += DEFAULT_TTL_SECS + 1;
+    }
+    p.a.expire_due(at).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "thrice"), MessageStatus::NotDelivered);
+    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    assert_eq!(report, AutoResendReport::default());
+    assert_eq!(sealed_at(&p.a, at), 0);
+    assert_eq!(auto_resent(&p.a), 3);
+    assert_eq!(auto_counter(&p.a, row).0, 3);
+}
+
+#[test]
+fn auto_pass_capped_lost_becomes_not_delivered() {
+    use crate::transparency::AutoResendStop;
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    send_lost(&mut p, "capped");
+    let row = row_of(&p.a, &bob, "capped");
+    p.a.store
+        .conn()
+        .execute("UPDATE messages SET auto_resends = 2 WHERE id = ?1", [row])
+        .unwrap();
+    // The third resend, deposited, then let go without a verdict.
+    assert_eq!(p.a.send_auto_resends(LOST, &mut p.rng).unwrap().messages, 1);
+    assert_eq!(auto_counter(&p.a, row), (3, Some(i(LOST))));
+    let third = queued_messages(&mut p.a, LOST);
+    assert_eq!(third.len(), 1);
+    p.a.record_deposit(third[0].id, NODE, LOST + 1).unwrap();
+    let gone = lost_from(LOST) + 1;
+    p.a.expire_due(gone).unwrap();
+    assert_eq!(outbox_row(&p.a, third[0].id), None);
+    assert_eq!(status_of(&p.a, &bob, "capped"), MessageStatus::OnNetwork);
+    let report = p.a.send_auto_resends(gone, &mut p.rng).unwrap();
+    assert_eq!(
+        report,
+        AutoResendReport {
+            messages: 0,
+            invites: 0,
+            stopped: 1
+        }
+    );
+    assert_eq!(status_of(&p.a, &bob, "capped"), MessageStatus::NotDelivered);
+    assert_eq!(
+        delivery_state(&p.a, third[0].id).0,
+        MessageStatus::NotDelivered as i64
+    );
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
+    assert_eq!(sealed_at(&p.a, gone), 0);
+    // It now waits for a manual Retry.
+    let report = p.a.send_auto_resends(gone + 1, &mut p.rng).unwrap();
+    assert_eq!(report, AutoResendReport::default());
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
+    assert_eq!(auto_counter(&p.a, row).0, 3);
+}
+
+#[test]
+fn auto_pass_respects_silence() {
+    use crate::transparency::AutoResendStop;
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    p.a.send_text(&bob, "one", NOW, &mut p.rng).unwrap();
+    p.a.send_text(&bob, "two", NOW + 1, &mut p.rng).unwrap();
+    // Nothing from Bob since `NOW`.
+    let at = NOW + 31 * AUTO_DAY;
+    p.a.expire_due(at).unwrap();
+    for text in ["one", "two"] {
+        assert_eq!(status_of(&p.a, &bob, text), MessageStatus::NotDelivered);
+    }
+    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    // One stop for the contact, logged once, whatever its messages.
+    assert_eq!(
+        report,
+        AutoResendReport {
+            messages: 0,
+            invites: 0,
+            stopped: 1
+        }
+    );
+    assert_eq!(sealed_at(&p.a, at), 0);
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 1);
+    for text in ["one", "two"] {
+        assert_eq!(auto_counter(&p.a, row_of(&p.a, &bob, text)), (0, None));
+        assert_eq!(status_of(&p.a, &bob, text), MessageStatus::NotDelivered);
+    }
+}
+
+#[test]
+fn auto_pass_budget_after_device_change() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let bob_device = this_device(&p.b);
+    send_lost(&mut p, "lost");
+    let row = row_of(&p.a, &bob, "lost");
+    // A card update the same day resent 50 unreceived messages to Bob
+    // (the lost one is too old for it).
+    let count = u64::from(send::MAX_RESENT);
+    for k in 0..count {
+        p.a.send_text(&bob, &format!("m{k}"), LOST, &mut p.rng)
+            .unwrap();
+    }
+    let Core { store, device, .. } = &mut p.a;
+    let resent = store
+        .transaction(|tx| send::resend_unreceived(tx, device, bob, &[bob_device], LOST, &mut p.rng))
+        .unwrap();
+    assert_eq!(resent, send::MAX_RESENT);
+    let report = p.a.send_auto_resends(LOST, &mut p.rng).unwrap();
+    assert_eq!(report, AutoResendReport::default());
+    assert_eq!(auto_counter(&p.a, row), (0, None));
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::OnNetwork);
+    // The next day, the budget is back.
+    let next = LOST + AUTO_DAY;
+    let report = p.a.send_auto_resends(next, &mut p.rng).unwrap();
+    assert_eq!(report.messages, 1);
+    assert_eq!(auto_counter(&p.a, row), (1, Some(i(next))));
+}
+
+#[test]
+fn auto_pass_never_overruns_contact_budget() {
+    // Carol writes to Alice's two devices: a resend seals two packets.
+    let (_dir, a, _tablet, mut rng) = linked();
+    let (_dc, mut c) = party("c", 3);
+    let alice = a.fingerprint();
+    c.add_contact(
+        &a.contact_card("Alice").unwrap(),
+        Some("alice"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    let sent = c.send_text(&alice, "two", NOW, &mut rng).unwrap();
+    assert_eq!(sent.len(), 2);
+    let at = u64::from(sent[0].expires_at) + 1;
+    c.expire_due(at).unwrap();
+    assert_eq!(status_of(&c, &alice, "two"), MessageStatus::NotDelivered);
+    let row = row_of(&c, &alice, "two");
+    // One packet left in Alice's budget today: the resealing is undone.
+    c.store
+        .transaction(|tx| send::spend_resend_budget(tx, alice, at, send::MAX_RESENT - 1))
+        .unwrap();
+    let report = c.send_auto_resends(at, &mut rng).unwrap();
+    assert_eq!(report, AutoResendReport::default());
+    assert_eq!(sealed_at(&c, at), 0);
+    assert_eq!(auto_counter(&c, row), (0, None));
+    assert_eq!(status_of(&c, &alice, "two"), MessageStatus::NotDelivered);
+    assert_eq!(auto_resent(&c), 0);
+    assert_eq!(
+        c.store
+            .transaction(|tx| send::resend_budget_used(tx, alice, at))
+            .unwrap(),
+        send::MAX_RESENT - 1
+    );
+    // Two packets left: it goes.
+    let next = at + AUTO_DAY;
+    let report = c.send_auto_resends(next, &mut rng).unwrap();
+    assert_eq!(report.messages, 1);
+    assert_eq!(sealed_at(&c, next), 2);
+    assert_eq!(
+        c.store
+            .transaction(|tx| send::resend_budget_used(tx, alice, next))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn auto_pass_caps_total_per_pass() {
+    let (_da, mut a) = party("a", 1);
+    let mut rng = StdRng::seed_from_u64(7);
+    let mut parties = Vec::new();
+    for (name, seed) in [("b", 2), ("c", 3), ("d", 4)] {
+        let (dir, c) = party(name, seed);
+        a.add_contact(&c.contact_card(name).unwrap(), Some(name), NOW, &mut rng)
+            .unwrap();
+        parties.push((dir, c.fingerprint()));
+    }
+    // 120 messages over three contacts, interleaved.
+    for k in 0..40u64 {
+        for (n, (_, fp)) in parties.iter().enumerate() {
+            let at = NOW + k * 3 + n as u64;
+            a.send_text(fp, &format!("m{k}-{n}"), at, &mut rng).unwrap();
+        }
+    }
+    let at = NOW + DEFAULT_TTL_SECS + 1_000;
+    a.expire_due(at).unwrap();
+    let report = a.send_auto_resends(at, &mut rng).unwrap();
+    assert_eq!(report.messages, send::MAX_RESENT);
+    assert_eq!(sealed_at(&a, at), i64::from(send::MAX_RESENT));
+    // The oldest went first.
+    let first = &parties[0].1;
+    assert_eq!(auto_counter(&a, row_of(&a, first, "m0-0")).0, 1);
+    assert_eq!(auto_counter(&a, row_of(&a, first, "m39-0")).0, 0);
+}
+
+#[test]
+fn auto_pass_commits_per_item() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let (_dc, c) = party("c", 3);
+    let carol = c.fingerprint();
+    p.a.add_contact(
+        &c.contact_card("Carol").unwrap(),
+        Some("carol"),
+        NOW,
+        &mut p.rng,
+    )
+    .unwrap();
+    p.a.send_text(&bob, "to bob", NOW, &mut p.rng).unwrap();
+    p.a.send_text(&carol, "to carol", NOW + 1, &mut p.rng)
+        .unwrap();
+    // 38 days on: Carol's card is too old to open a session with, while
+    // the session with Bob holds. Both were heard of lately.
+    let late = NOW + 38 * AUTO_DAY;
+    p.a.expire_due(late).unwrap();
+    p.a.store
+        .conn()
+        .execute(
+            "DELETE FROM sessions WHERE contact_fp = ?1",
+            [carol.0.as_slice()],
+        )
+        .unwrap();
+    p.a.store
+        .conn()
+        .execute("UPDATE contacts SET added_at = ?1", [i(late)])
+        .unwrap();
+    let report = p.a.send_auto_resends(late, &mut p.rng).unwrap();
+    assert_eq!(report.messages, 1);
+    assert_eq!(
+        auto_counter(&p.a, row_of(&p.a, &bob, "to bob")),
+        (1, Some(i(late)))
+    );
+    assert_eq!(status_of(&p.a, &bob, "to bob"), MessageStatus::Pending);
+    assert_eq!(
+        auto_counter(&p.a, row_of(&p.a, &carol, "to carol")),
+        (0, None)
+    );
+    assert_eq!(
+        status_of(&p.a, &carol, "to carol"),
+        MessageStatus::NotDelivered
+    );
+}
+
+#[test]
+fn auto_pass_only_on_sender_device() {
+    let (_d, mut a, mut t, b, _v1, mut rng) = alice_tablet_bob();
+    let bob = b.fingerprint();
+    let sent = a.send_text(&bob, "from a", NOW, &mut rng).unwrap();
+    // Bob's device first, then the copy for my tablet.
+    t.receive(&sent[1].encode(), "t", NOW, &mut rng).unwrap();
+    assert!(has_message(&t, &bob, "from a"));
+    let at = u64::from(sent[0].expires_at) + 1;
+    a.expire_due(at).unwrap();
+    t.expire_due(at).unwrap();
+    assert_eq!(
+        t.send_auto_resends(at, &mut rng).unwrap(),
+        AutoResendReport::default()
+    );
+    assert_eq!(sealed_at(&t, at), 0);
+    assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().messages, 1);
+}
+
+#[test]
+fn recipient_dedups_resent_message() {
+    let mut p = settled_pair();
+    let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+    let sent = p.a.send_text(&bob, "once", NOW, &mut p.rng).unwrap();
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    // Bob gets it; his receipt never reaches Alice.
+    assert!(matches!(
+        p.b.receive(&sent[0].encode(), "t", NOW + 2, &mut p.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    p.a.expire_due(LOST).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "once"), MessageStatus::OnNetwork);
+    assert_eq!(p.a.send_auto_resends(LOST, &mut p.rng).unwrap().messages, 1);
+    let queued = queued_messages(&mut p.a, LOST);
+    assert_eq!(queued.len(), 1);
+    let out =
+        p.b.receive(&queued[0].encode(), "t", LOST, &mut p.rng)
+            .unwrap();
+    assert!(
+        matches!(
+            out,
+            ReceiveOutcome::DuplicateMessage | ReceiveOutcome::Duplicate
+        ),
+        "{out:?}"
+    );
+    let rows: Vec<_> =
+        p.b.messages_with(&alice, NOW)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.body == "once")
+            .collect();
+    assert_eq!(rows.len(), 1);
+}
+
 mod transparency;

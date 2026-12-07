@@ -9,17 +9,21 @@
 //! devices have a synced copy without any, and never resend it.
 //!
 //! The per-message cap is applied here (`Candidate::capped`); the pass
-//! (later) applies the guards per contact: the silence guard
-//! (`contact_alive`) and the daily budget.
+//! (`Core::send_auto_resends`) applies the guards per contact: the silence
+//! guard (`contact_alive`) and the daily budget (`send::MAX_RESENT`).
 
-#![cfg_attr(not(test), expect(dead_code, reason = "used by the resend pass"))]
+use std::collections::HashMap;
 
+use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
-use crate::Result;
-use crate::identity::Fingerprint;
+use super::send::{self, MAX_RESENT};
+use super::{Core, delivery, log};
+use crate::identity::{DeviceKeys, Fingerprint};
 use crate::packet::{ACK_GRACE_SECS, DEFAULT_TTL_SECS};
 use crate::store::{Direction, MessageStatus, Queries, arr, map_err, to_i64, to_u64};
+use crate::transparency::{AutoResendStop, TransparencyEvent};
+use crate::{CoreError, Result};
 
 /// Most automatic resends of one message (and of one invitation): a manual
 /// Retry starts a new cycle.
@@ -157,4 +161,188 @@ pub(super) fn contact_alive(q: &impl Queries, fp: Fingerprint, now: u64) -> Resu
         .optional()
         .map_err(map_err)?;
     Ok(heard.is_some_and(|h| to_u64(h).saturating_add(CONTACT_SILENCE_SECS) > now))
+}
+
+/// What one automatic pass did (`Core::send_auto_resends`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutoResendReport {
+    /// Messages sealed again.
+    pub messages: u32,
+    /// Invitations sealed again.
+    pub invites: u32,
+    /// Stops logged (`AutoResendStopped`): a message at its cap whose lost
+    /// deliveries were failed, or a silent contact (once per pass).
+    pub stopped: u32,
+}
+
+/// The turn of one candidate in the pass (`resend_one`).
+enum Resend {
+    /// Sealed again: its packets, and its change.
+    Sealed(u32, delivery::Change),
+    /// Left as it was: no device to seal for, or the contact's daily
+    /// budget would be overrun.
+    Skipped,
+    /// What one pass may seal would be overrun: the pass ends here.
+    PassFull,
+}
+
+impl Core {
+    /// Sends again, without the user touching Retry, my messages that no
+    /// device of their contact confirmed (`message_candidates`), oldest
+    /// first, each in its own transaction: a crash keeps what was
+    /// committed. For each candidate:
+    ///
+    /// 1. At its cap (`AUTO_RESEND_MAX`): its lost deliveries become
+    ///    `NotDelivered` (`send::fail_lost`), it waits for a manual Retry;
+    ///    `AutoResendStopped { Cap }` is logged.
+    /// 2. A contact silent for `CONTACT_SILENCE_SECS` (`contact_alive`)
+    ///    gets nothing; `AutoResendStopped { Silent }` is logged once per
+    ///    contact and pass.
+    /// 3. Once this pass sealed `MAX_RESENT` packets, it stops: a resealing
+    ///    that would go past them is undone and ends the pass.
+    /// 4. The contact's daily budget (`MAX_RESENT` packets, shared with
+    ///    `send::resend_unreceived`) is never overrun: a message that would
+    ///    is left as it was.
+    /// 5. Its failed and lost deliveries are sealed again
+    ///    (`send::reseal_failed`), same message identifier, envelope dated
+    ///    `now`; with no device to seal for (`NoSession`, `StaleCard`) it
+    ///    is left as it was.
+    /// 6. Its packets are spent from the budget, its counter goes up
+    ///    (`auto_resends`, `auto_resent_at` = `now`) and `AutoResent` is
+    ///    logged.
+    ///
+    /// The counter is untouched by every step but the last. Returns what
+    /// was done. To be called by the synchronisation.
+    pub fn send_auto_resends(
+        &mut self,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<AutoResendReport> {
+        self.ensure_active()?;
+        let mut report = AutoResendReport::default();
+        let mut alive: HashMap<Fingerprint, bool> = HashMap::new();
+        let mut sealed = 0u32;
+        for candidate in message_candidates(&self.store, now)? {
+            let contact = candidate.contact;
+            if candidate.capped {
+                let change = self.store.transaction(|tx| {
+                    let change = send::fail_lost(tx, candidate.row_id, now)?;
+                    if change.is_some() {
+                        log_stop(tx, contact, AutoResendStop::Cap, now)?;
+                    }
+                    Ok(change)
+                })?;
+                if let Some(change) = change {
+                    report.stopped += 1;
+                    self.note_changes([change]);
+                }
+                continue;
+            }
+            let is_alive = match alive.get(&contact) {
+                Some(known) => *known,
+                None => {
+                    let known = contact_alive(&self.store, contact, now)?;
+                    if !known {
+                        self.store
+                            .transaction(|tx| log_stop(tx, contact, AutoResendStop::Silent, now))?;
+                        report.stopped += 1;
+                    }
+                    alive.insert(contact, known);
+                    known
+                }
+            };
+            if !is_alive {
+                continue;
+            }
+            let room = MAX_RESENT.saturating_sub(sealed);
+            if room == 0 {
+                break;
+            }
+            let Core { store, device, .. } = self;
+            match store.transaction(|tx| resend_one(tx, device, &candidate, room, now, rng))? {
+                Resend::Sealed(packets, change) => {
+                    sealed = sealed.saturating_add(packets);
+                    report.messages += 1;
+                    self.note_changes([change]);
+                }
+                Resend::Skipped => {}
+                Resend::PassFull => break,
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// Steps 4 to 6 of `Core::send_auto_resends` for `candidate`, in the
+/// caller's transaction, with at most `room` packets left to this pass. A
+/// resealing that would overrun `room` or the contact's daily budget is
+/// rolled back to before it.
+fn resend_one(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    candidate: &Candidate,
+    room: u32,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Resend> {
+    let contact = candidate.contact;
+    let used = send::resend_budget_used(q, contact, now)?;
+    if used >= MAX_RESENT {
+        return Ok(Resend::Skipped);
+    }
+    q.conn()
+        .execute_batch("SAVEPOINT auto_resend")
+        .map_err(map_err)?;
+    let (packets, change) = match send::reseal_failed(q, device, candidate.row_id, true, now, rng) {
+        Ok(sealed) => sealed,
+        Err(CoreError::NoSession | CoreError::StaleCard | CoreError::NothingToRetry) => {
+            return Ok(Resend::Skipped);
+        }
+        Err(e) => return Err(e),
+    };
+    let count = u32::try_from(packets.len()).unwrap_or(u32::MAX);
+    if count > room || used.saturating_add(count) > MAX_RESENT {
+        q.conn()
+            .execute_batch("ROLLBACK TO auto_resend")
+            .map_err(map_err)?;
+        return Ok(if count > room {
+            Resend::PassFull
+        } else {
+            Resend::Skipped
+        });
+    }
+    send::spend_resend_budget(q, contact, now, count)?;
+    let attempt: i64 = q
+        .conn()
+        .query_row(
+            "UPDATE messages SET auto_resends = auto_resends + 1, auto_resent_at = ?2 \
+             WHERE id = ?1 RETURNING auto_resends",
+            params![candidate.row_id, to_i64(now)],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    log(
+        q,
+        now,
+        None,
+        &TransparencyEvent::AutoResent {
+            contact,
+            attempt: u8::try_from(attempt).unwrap_or(u8::MAX),
+        },
+    )?;
+    Ok(Resend::Sealed(count, change))
+}
+
+fn log_stop(
+    q: &impl Queries,
+    contact: Fingerprint,
+    reason: AutoResendStop,
+    now: u64,
+) -> Result<()> {
+    log(
+        q,
+        now,
+        None,
+        &TransparencyEvent::AutoResendStopped { contact, reason },
+    )
 }
