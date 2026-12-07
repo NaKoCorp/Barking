@@ -168,9 +168,13 @@ final class AttachmentUITests: XCTestCase {
             XCTAssertTrue(saved.waitUntil({ note in
                 if let prompt = prompts.first(where: \.exists) {
                     asked += 1
-                    prompt.tap()
-                    // Counted once: gone before the next poll looks again.
-                    _ = prompt.waitForNonExistence(timeout: 5)
+                    // Counted once: gone before the next poll looks again. A
+                    // tap while the alert still slides in can be lost (iOS 26):
+                    // the same prompt is tapped again, not counted again.
+                    for _ in 1...3 where prompt.exists {
+                        prompt.tap()
+                        if prompt.waitForNonExistence(timeout: 3) { break }
+                    }
                 }
                 return note.exists
             }), "save \(attempt) did not say saved")
