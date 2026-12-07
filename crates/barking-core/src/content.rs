@@ -494,13 +494,13 @@ fn canonical(emojis: &[String]) -> Vec<String> {
     emojis.iter().map(|e| emoji::canonical(e)).collect()
 }
 
-/// A media reference with a kind other than 0, not an attachment (those
-/// travel in `Attachments`), and, for a provider source, a provider number
+/// A media reference with a kind other than 0, neither an attachment kind
+/// nor an attachment source (those travel in `Attachments`), and, for a provider source, a provider number
 /// other than 0 and an identifier of 1 to [`MAX_MEDIA_ID_LEN`] printable
 /// ASCII bytes; Klipy's are `[A-Za-z0-9-]`. An unknown kind or source is
 /// kept.
 pub(crate) fn check_media(media: &MediaRef) -> Result<()> {
-    if media.kind == 0 {
+    if media.kind == 0 || MediaKind::from_u8(media.kind).is_some_and(MediaKind::is_attachment) {
         return Err(CoreError::Malformed("media kind"));
     }
     let (provider, id) = match &media.source {
@@ -528,7 +528,7 @@ pub(crate) fn check_media(media: &MediaRef) -> Result<()> {
 /// An attachment reference (spec partie B, "Référence dans le message"):
 /// an attachment kind and source; a size of at most
 /// [`MAX_ATTACHMENT_BYTES`] with the padded size and chunk count it gives;
-/// at most [`HOLDERS`] holders; a MIME type of at most [`MAX_MIME_LEN`]
+/// valid holders ([`check_holders`]); a MIME type of at most [`MAX_MIME_LEN`]
 /// printable ASCII bytes; a file name (files only) of at most
 /// [`MAX_FILE_NAME_LEN`] bytes without control character; a BlurHash
 /// (photos and videos only) of at most [`MAX_BLURHASH_LEN`] bytes of its
@@ -547,9 +547,7 @@ pub(crate) fn check_attachment(media: &MediaRef) -> Result<()> {
     if a.padded_size != padded_size(a.size) || a.chunks != chunk_count(a.padded_size) {
         return Err(CoreError::Malformed("attachment layout"));
     }
-    if a.holders.len() > HOLDERS {
-        return Err(CoreError::Malformed("number of attachment holders"));
-    }
+    check_holders(&a.holders)?;
     if a.mime.len() > MAX_MIME_LEN || !a.mime.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
         return Err(CoreError::Malformed("attachment MIME type"));
     }
@@ -581,14 +579,53 @@ fn is_blurhash_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"#$%*+,-.:;=?@[]^_{|}~".contains(&b)
 }
 
-/// An album: 1 to [`MAX_ALBUM`] attachments, each valid
-/// ([`check_attachment`]), and a caption of at most `MAX_TEXT_LEN`.
+/// An album: 1 to [`MAX_ALBUM`] items, each valid ([`check_album_item`]),
+/// and a caption of at most `MAX_TEXT_LEN`.
 fn check_album(items: &[MediaRef], caption: &str) -> Result<()> {
     if !(1..=MAX_ALBUM).contains(&items.len()) {
         return Err(CoreError::Malformed("number of attachments"));
     }
-    items.iter().try_for_each(check_attachment)?;
+    items.iter().try_for_each(check_album_item)?;
     check_text(caption)
+}
+
+/// An album item: a known attachment kind with an attachment source is
+/// checked whole ([`check_attachment`]); a kind or a source this client
+/// does not know is kept, shown as unavailable, as for a media. Kind 0, a
+/// provider's kind and a provider source are refused.
+fn check_album_item(media: &MediaRef) -> Result<()> {
+    if media.kind == 0 {
+        return Err(CoreError::Malformed("attachment kind"));
+    }
+    if matches!(media.source, MediaSource::Provider { .. }) {
+        return Err(CoreError::Malformed("attachment source"));
+    }
+    match MediaKind::from_u8(media.kind) {
+        None => Ok(()),
+        Some(kind) if !kind.is_attachment() => Err(CoreError::Malformed("attachment kind")),
+        Some(_) => match media.source {
+            MediaSource::Unknown { .. } => Ok(()),
+            _ => check_attachment(media),
+        },
+    }
+}
+
+/// Holders of an attachment: at most [`HOLDERS`], each with a port other
+/// than 0 and its own node. Whether an address is routable is checked when
+/// it is dialed, by the network layer.
+fn check_holders(holders: &[HolderNode]) -> Result<()> {
+    if holders.len() > HOLDERS {
+        return Err(CoreError::Malformed("number of attachment holders"));
+    }
+    for (i, h) in holders.iter().enumerate() {
+        if h.addr.port() == 0 {
+            return Err(CoreError::Malformed("attachment holder port"));
+        }
+        if holders[..i].iter().any(|o| o.id == h.id) {
+            return Err(CoreError::Malformed("duplicate attachment holder"));
+        }
+    }
+    Ok(())
 }
 
 fn check_text(text: &str) -> Result<()> {
@@ -1069,13 +1106,7 @@ impl ExtContent {
                     Err(CoreError::Malformed("number of received attachments"))
                 }
             }
-            ExtContent::AttachmentRenewed { holders, .. } => {
-                if holders.len() <= HOLDERS {
-                    Ok(())
-                } else {
-                    Err(CoreError::Malformed("number of attachment holders"))
-                }
-            }
+            ExtContent::AttachmentRenewed { holders, .. } => check_holders(holders),
             // Provider 0 is refused everywhere; an unknown one is kept.
             ExtContent::SyncMediaSettings { settings, .. } => {
                 if settings.enabled.contains_key(&0) {
@@ -2171,6 +2202,60 @@ mod tests {
             "a provider source inside Attachments"
         );
         assert!(
+            bad(album(vec![with_source(
+                photo(),
+                MediaSource::Provider {
+                    provider: 1,
+                    id: "a".into()
+                }
+            )])),
+            "a provider source with a photo kind"
+        );
+        assert!(
+            bad(ExtContent::Media {
+                media: with_source(
+                    photo(),
+                    MediaSource::Unknown {
+                        tag: 3,
+                        payload: vec![1]
+                    }
+                ),
+                reply_to: None,
+                ttl_secs: None,
+            }),
+            "an attachment kind inside Media"
+        );
+        let h = |id: u8, addr: &str| HolderNode {
+            id: [id; 32],
+            addr: addr.parse().unwrap(),
+        };
+        assert!(
+            one(with_ref(photo(), |a| a.holders = vec![h(1, "192.0.2.1:0")])),
+            "holder port 0"
+        );
+        assert!(
+            one(with_ref(photo(), |a| {
+                a.holders = vec![h(1, "192.0.2.1:4433"), h(1, "192.0.2.2:4433")];
+            })),
+            "the same holder twice"
+        );
+        assert!(
+            !one(with_ref(photo(), |a| {
+                a.holders = vec![h(1, "192.0.2.1:4433"), h(2, "192.0.2.1:4433")];
+            })),
+            "two holders"
+        );
+        let renewed = |holders| ExtContent::AttachmentRenewed {
+            id: [6; 16],
+            holders,
+            expires_at: 0,
+        };
+        assert!(bad(renewed(vec![h(1, "192.0.2.1:0")])), "renewed port 0");
+        assert!(
+            bad(renewed(vec![h(1, "192.0.2.1:1"), h(1, "192.0.2.2:1")])),
+            "renewed duplicate"
+        );
+        assert!(
             bad(ExtContent::Media {
                 media: photo(),
                 reply_to: None,
@@ -2233,6 +2318,35 @@ mod tests {
             ),
             "long caption"
         );
+    }
+
+    /// `media` with source `source`.
+    fn with_source(mut media: MediaRef, source: MediaSource) -> MediaRef {
+        media.source = source;
+        media
+    }
+
+    #[test]
+    fn album_keeps_unknown_kinds_and_sources() {
+        let unknown = MediaSource::Unknown {
+            tag: 3,
+            payload: vec![1, 2, 3],
+        };
+        let mut future = with_source(attachment(MediaKind::Photo, 10), unknown.clone());
+        future.kind = 9;
+        let c = album(vec![
+            attachment(MediaKind::Photo, 10),
+            future,
+            with_source(attachment(MediaKind::Photo, 10), unknown),
+        ]);
+        let (k, _, data) = body_of(&c);
+        assert_eq!(ExtContent::decode(k, &data).unwrap(), Some(c));
+        // A future kind with an attachment source is kept too.
+        let mut later = attachment(MediaKind::File, 10);
+        later.kind = 9;
+        let c = album(vec![later]);
+        let (k, _, data) = body_of(&c);
+        assert_eq!(ExtContent::decode(k, &data).unwrap(), Some(c));
     }
 
     #[test]

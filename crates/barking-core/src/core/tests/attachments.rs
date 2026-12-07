@@ -16,7 +16,7 @@ fn largest(kind: MediaKind) -> MediaRef {
     let padded = padded_size(size);
     let holders = (0..HOLDERS)
         .map(|i| HolderNode {
-            id: [0xff; 32],
+            id: [0xff - u8::try_from(i).unwrap(); 32],
             addr: format!("[ffff:ffff:ffff:ffff:ffff:ffff:ffff:fff{i}]:65535")
                 .parse()
                 .unwrap(),
