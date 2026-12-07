@@ -318,8 +318,9 @@ final class ConversationModel {
         self.sender = sender
         seen = SeenTracker()
         seen.report = { [weak self] ids in await self?.markSeen(ids) ?? false }
-        observeSender()
-        takeSenderFailure()
+        // The sender is watched from `onAppear`, not here: SwiftUI builds a
+        // model at each `ConversationView.init` and keeps only the first,
+        // and one thrown away must not take a failure (final review M6).
     }
 
     /// The banner above the field while replying: who is quoted and the
@@ -500,6 +501,8 @@ final class ConversationModel {
     func onAppear() async {
         visible = true
         underCover = false
+        observeSender()
+        takeSenderFailure()
         removed = ((try? await core.removed()) ?? nil) != nil
         await loadDraft()
         await reload()
@@ -895,17 +898,25 @@ final class ConversationModel {
     func photosNotLoaded() { notice = .photosNotLoaded }
 
     /// Watches the sender: each change of its state rebuilds the local
-    /// album rows (re-armed after each change, since an observation fires once).
+    /// album rows (re-armed after each change, since an observation fires
+    /// once). Armed once: a second `onAppear` adds no other observer.
     private func observeSender() {
-        guard let sender else { return }
+        guard let sender, !observingSender else { return }
+        observingSender = true
         let contact = contact
         withObservationTracking {
             _ = sender.pending(for: contact)
             _ = sender.failure(for: contact)
         } onChange: { [weak self] in
-            Task { @MainActor [weak self] in await self?.senderChanged() }
+            Task { @MainActor [weak self] in
+                self?.observingSender = false
+                await self?.senderChanged()
+            }
         }
     }
+
+    /// An observation of the sender is armed.
+    @ObservationIgnored private var observingSender = false
 
     private func senderChanged() async {
         observeSender()

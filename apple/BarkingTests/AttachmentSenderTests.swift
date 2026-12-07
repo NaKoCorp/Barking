@@ -187,6 +187,7 @@ final class AttachmentSenderTests: XCTestCase {
         let core = CoreService(device: d, runner: DirectRunner())
         let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: background.begin)
         let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
         let name = "refused-\(UUID().uuidString)"
         let id = UUID()
         sender.enqueue(source(name), id: id, size: .zero)

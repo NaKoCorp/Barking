@@ -135,6 +135,7 @@ final class ConversationModelTests: XCTestCase {
         let core = CoreService(device: d, runner: DirectRunner())
         let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
         let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
         sender.send(PendingAlbum(id: UUID(), contact: "b",
@@ -142,6 +143,31 @@ final class ConversationModelTests: XCTestCase {
                                  caption: "", replyTo: nil, ttlSecs: nil))
         await sender.settle()
         await poll { m.notice != nil }
+        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertNil(sender.failure(for: "b"), "said once")
+    }
+
+    /// A model the view builds and throws away (each `ConversationView.init`)
+    /// takes nothing from the sender: the failure waits for the
+    /// conversation on screen, which says it once (final review M6).
+    func testOnlyTheConversationOnScreenTakesTheFailure() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations()
+        preparations.failing = ["a.jpg"]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let id = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await sender.settle()
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared)
+        let thrownAway = ConversationModel(contact: "b", core: core, sender: sender)
+        XCTAssertNil(thrownAway.notice)
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared, "a model never shown took the failure")
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
         XCTAssertEqual(m.notice, .photoNotPrepared)
         XCTAssertNil(sender.failure(for: "b"), "said once")
     }
