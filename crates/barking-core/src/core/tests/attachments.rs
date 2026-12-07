@@ -928,7 +928,7 @@ fn downloads_follow_policy() {
         .map(|d| d.done.clone());
     assert_eq!(job, Some(vec![1]));
     // Cancelled: back to waiting for a touch, the chunk kept.
-    a.cancel_transfer(row, 0).unwrap();
+    a.cancel_transfer(row, 0, NOW).unwrap();
     assert!(downloads(&a.next_transfers(NOW, NetKind::Cellular).unwrap()).is_empty());
     assert_eq!(state_of(&a, attachment), AttachmentState::Announced as i64);
     a.request_download(row, 0).unwrap();
@@ -1070,15 +1070,20 @@ fn cancel_upload_deletes_the_message() {
         .unwrap();
     assert_eq!(entries(&att), 2);
     // Bob's copy of the shared photo goes; Carol's keeps the attachment.
-    a.cancel_transfer(shared[0], 0).unwrap();
+    a.cancel_transfer(shared[0], 0, NOW + 9).unwrap();
     assert!(a.store.message_by_row(shared[0]).unwrap().is_none());
+    // Tombstoned at the cancel.
+    assert_eq!(
+        count(&a, "SELECT max(at) FROM deleted_messages"),
+        i64::try_from(NOW + 9).unwrap()
+    );
     assert_eq!(count(&a, "SELECT count(*) FROM attachments"), 2);
     assert_eq!(entries(&att), 2);
     // Bob's own photo goes with its file.
     let (_, alone_attachment) = (alone[0], row2_attachment(&a, alone[0]));
     a.record_chunk_stored(alone_attachment, holder(1), 0, NOW + 100, NOW)
         .unwrap();
-    a.cancel_transfer(alone[0], 0).unwrap();
+    a.cancel_transfer(alone[0], 0, NOW + 9).unwrap();
     assert!(a.store.message_by_row(alone[0]).unwrap().is_none());
     assert_eq!(count(&a, "SELECT count(*) FROM attachments"), 1);
     assert_eq!(count(&a, "SELECT count(*) FROM attachment_holders"), 0);
@@ -1087,11 +1092,32 @@ fn cancel_upload_deletes_the_message() {
     assert!(uploads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).len() == 1);
     // A message gone or an index past the album.
     assert!(matches!(
-        a.cancel_transfer(alone[0], 0),
+        a.cancel_transfer(alone[0], 0, NOW + 9),
         Err(CoreError::MessageNotFound)
     ));
     assert!(matches!(
-        a.cancel_transfer(shared[1], 1),
+        a.cancel_transfer(shared[1], 1, NOW + 9),
         Err(CoreError::Malformed(_))
     ));
+}
+
+/// A download the user cancelled never starts again by itself, whatever
+/// the network; a touch on it downloads it.
+#[test]
+fn cancelled_auto_download_sticks() {
+    let (dir, mut a, _t, b, _v1, _rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let (row, attachment) = received_stub(&mut a, b.fingerprint(), MediaKind::Photo, 1_000, 0x43);
+    let listed = |a: &mut Core| {
+        downloads(&a.next_transfers(NOW, NetKind::Wifi).unwrap())
+            .iter()
+            .any(|d| d.attachment == attachment)
+    };
+    assert!(listed(&mut a), "a photo downloads by itself on Wi-Fi");
+    a.cancel_transfer(row, 0, NOW).unwrap();
+    assert!(!listed(&mut a));
+    assert!(!listed(&mut a), "still not on a later call");
+    assert!(!a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0].auto);
+    a.request_download(row, 0).unwrap();
+    assert!(listed(&mut a));
 }

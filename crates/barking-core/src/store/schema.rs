@@ -93,6 +93,8 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   the prepared plaintext (sending device only, recorded at import and
 ///   checked before any re-encryption), `done` the bitmap of the
 ///   chunks downloaded, `requested` a download asked by the user,
+///   `declined` a download the user cancelled (never started again by
+///   itself),
 ///   `original_bytes` and `stripped` (size before compression, metadata
 ///   removed) for the log, `asks`/`asked_at` the "ask again" requests
 ///   sent, `progress_at` the last chunk accepted or received,
@@ -344,6 +346,7 @@ CREATE TABLE attachments (
     plain_hash BLOB,
     done BLOB,
     requested INTEGER NOT NULL DEFAULT 0,
+    declined INTEGER NOT NULL DEFAULT 0,
     original_bytes INTEGER,
     stripped INTEGER NOT NULL DEFAULT 0,
     asks INTEGER NOT NULL DEFAULT 0,

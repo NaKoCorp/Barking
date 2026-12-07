@@ -8,8 +8,9 @@
 //!   third keeps filling after the seal). One with no chunk accepted for
 //!   `UPLOAD_GIVE_UP_SECS` becomes `UploadFailed` until a manual retry.
 //! - Download: received attachments `Announced` or `Downloading` that the
-//!   automatic download table allows on this network, or that the user
-//!   asked for, on a message still stored, with a holder, not expired.
+//!   automatic download table allows on this network (unless the user
+//!   cancelled them), or that the user asked for, on a message still
+//!   stored, with a holder, not expired.
 //! - Erase: my attachments every expected device confirmed, signed here
 //!   (the deletion key never leaves the core).
 //!
@@ -152,7 +153,8 @@ pub struct AttachmentView {
     pub original_bytes: Option<u64>,
     /// Metadata removed (`attachment::STRIPPED_*`, mine).
     pub stripped: u8,
-    /// Downloaded without a touch on this network.
+    /// Downloaded without a touch on this network (never once the user
+    /// cancelled its download).
     pub auto: bool,
     /// "Demander à nouveau" left (received).
     pub asks_left: u8,
@@ -169,6 +171,7 @@ struct Row {
     file: Option<String>,
     done: Vec<u8>,
     requested: bool,
+    declined: bool,
     original_bytes: Option<u64>,
     stripped: u8,
     asks: u8,
@@ -397,7 +400,8 @@ impl Core {
 
     /// The user asks for attachment `index` of the received message
     /// `message_row`: it downloads whatever the network
-    /// (`requested = 1`). `MessageNotFound`, or `Malformed` for no such
+    /// (`requested = 1`), a cancel before forgotten (`declined = 0`).
+    /// `MessageNotFound`, or `Malformed` for no such
     /// attachment or one I send.
     pub fn request_download(&mut self, message_row: i64, index: u8) -> Result<()> {
         self.ensure_active()?;
@@ -409,7 +413,7 @@ impl Core {
             }
             tx.conn()
                 .execute(
-                    "UPDATE attachments SET requested = 1 WHERE id = ?1",
+                    "UPDATE attachments SET requested = 1, declined = 0 WHERE id = ?1",
                     params![id],
                 )
                 .map_err(map_err)?;
@@ -418,13 +422,16 @@ impl Core {
     }
 
     /// Cancels the transfer of attachment `index` of `message_row`. A
-    /// download: no longer requested, back to `Announced` if it was
-    /// `Downloading`, its chunks already written kept. An upload of a
+    /// download: no longer requested and declined (never started again by
+    /// itself, whatever the network, until `request_download`), back to
+    /// `Announced` if it was `Downloading`, its chunks already written
+    /// kept. An upload of a
     /// message still `Uploading`: the message is deleted, with its
     /// attachments no other message links (rows and files; chunks already
-    /// on nodes expire there). Nothing for a message already sealed.
-    /// `MessageNotFound`, or `Malformed` for no such attachment.
-    pub fn cancel_transfer(&mut self, message_row: i64, index: u8) -> Result<()> {
+    /// on nodes expire there), tombstoned at `now`. Nothing for a message
+    /// already sealed. `MessageNotFound`, or `Malformed` for no such
+    /// attachment.
+    pub fn cancel_transfer(&mut self, message_row: i64, index: u8, now: u64) -> Result<()> {
         self.ensure_active()?;
         let (change, removed) = self.store.transaction(|tx| {
             let id = attachment_at(tx, message_row, index)?;
@@ -432,7 +439,7 @@ impl Core {
             if row.direction == Direction::In {
                 tx.conn()
                     .execute(
-                        "UPDATE attachments SET requested = 0, \
+                        "UPDATE attachments SET requested = 0, declined = 1, \
                          state = CASE WHEN state = ?2 THEN ?3 ELSE state END WHERE id = ?1",
                         params![
                             id,
@@ -451,8 +458,7 @@ impl Core {
                 return Ok((None, Vec::new()));
             }
             let links = linked(tx, message_row)?;
-            // The message never left: its tombstone is dated its creation.
-            ephemeral::erase_row(tx, message_row, message.at)?;
+            ephemeral::erase_row(tx, message_row, now)?;
             tx.conn()
                 .execute(
                     "DELETE FROM message_attachments WHERE message_row = ?1",
@@ -516,7 +522,8 @@ impl Core {
                     AttachmentState::DownloadFailed => {
                         tx.conn()
                             .execute(
-                                "UPDATE attachments SET state = ?2, requested = 1 WHERE id = ?1",
+                                "UPDATE attachments SET state = ?2, requested = 1, declined = 0 \
+                                 WHERE id = ?1",
                                 params![id, AttachmentState::Downloading as i64],
                             )
                             .map_err(map_err)?;
@@ -551,7 +558,7 @@ impl Core {
 
 /// Columns `load_row` reads, in `Row` order.
 const ROW_COLUMNS: &str = "id, direction, sender_fp, wire_id, ref, state, file, done, \
-     requested, original_bytes, stripped, asks, erased_at";
+     requested, declined, original_bytes, stripped, asks, erased_at";
 
 fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
     type Raw = (
@@ -563,6 +570,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         i64,
         Option<String>,
         Option<Vec<u8>>,
+        bool,
         bool,
         Option<i64>,
         u8,
@@ -589,6 +597,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
                     r.get(10)?,
                     r.get(11)?,
                     r.get(12)?,
+                    r.get(13)?,
                 ))
             },
         )
@@ -604,6 +613,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         file,
         done,
         requested,
+        declined,
         original_bytes,
         stripped,
         asks,
@@ -626,6 +636,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         file,
         done: done.unwrap_or_default(),
         requested,
+        declined,
         original_bytes: original_bytes.map(to_u64),
         stripped,
         asks: u8::try_from(asks).unwrap_or(u8::MAX),
@@ -827,7 +838,8 @@ fn download_job(
     };
     let kind = row.kind()?;
     let a = attachment_of(&mut row.media)?;
-    let wanted = row.requested || download_policy(kind, a.size, net) == DownloadPolicy::Auto;
+    let wanted = row.requested
+        || (!row.declined && download_policy(kind, a.size, net) == DownloadPolicy::Auto);
     if !wanted || a.holders.is_empty() || now >= a.expires_at {
         return Ok(None);
     }
@@ -989,7 +1001,7 @@ fn view(
         erased_at: row.erased_at,
         original_bytes: row.original_bytes,
         stripped: row.stripped,
-        auto: download_policy(kind, a.size, net) == DownloadPolicy::Auto,
+        auto: !row.declined && download_policy(kind, a.size, net) == DownloadPolicy::Auto,
         asks_left: if row.direction == Direction::In {
             MAX_ASKS.saturating_sub(row.asks)
         } else {
