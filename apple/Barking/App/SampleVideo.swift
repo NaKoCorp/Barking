@@ -4,8 +4,9 @@ import CoreVideo
 import Foundation
 
 /// A generated video for tests and the UI-test seed (plan Task 2, F14): the
-/// one frame writer of the app. Its frames are one colour per second, or
-/// noise that no encoder can shrink; a sine tone goes with them when asked.
+/// one frame writer of the app. Its frames are one colour per second, noise
+/// that no encoder can shrink, or a sliding block texture an encoder can
+/// hold; a sine tone goes with them when asked.
 /// It writes no metadata: `VideoFixture` (tests) adds some through `prepare`.
 enum SampleVideo {
     struct Options {
@@ -20,10 +21,21 @@ enum SampleVideo {
         var channels = 2
         /// Random frames instead of one colour per second.
         var noise = false
+        /// The noise's kind.
+        var pattern = Pattern.pixels
         /// `moov` before `mdat` (`shouldOptimizeForNetworkUse`).
         var faststart = false
         /// `.mov` or `.mp4`.
         var fileType = AVFileType.mov
+    }
+
+    enum Pattern {
+        /// One random value per byte: no encoder can shrink it.
+        case pixels
+        /// A fixed texture of 16 px blocks of random colours sliding 4 px
+        /// a frame: busy, moving content an encoder can still hold at a
+        /// phone's bit rates.
+        case blocks
     }
 
     enum WriteError: Error {
@@ -95,11 +107,15 @@ enum SampleVideo {
             var appended = false
             if frame < frames, video.isReadyForMoreMediaData {
                 guard let pool = pixels.pixelBufferPool else { throw WriteError.failed }
-                let buffer = try pixelBuffer(pool: pool, second: frame / Int(options.fps), noise: options.noise)
+                let buffer = try pixelBuffer(pool: pool, frame: frame, fps: Int(options.fps),
+                                             noise: options.noise ? options.pattern : nil)
                 guard pixels.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame),
                                                                          timescale: options.fps))
                 else { throw WriteError.failed }
                 frame += 1
+                // Finished as soon as it is done: the writer would otherwise
+                // wait on it to interleave the other input, and stall.
+                if frame == frames { video.markAsFinished() }
                 appended = true
             }
             if let audio, sample < samples, audio.input.isReadyForMoreMediaData {
@@ -107,12 +123,13 @@ enum SampleVideo {
                 let buffer = try tone(from: sample, count: count, channels: options.channels, format: audio.format)
                 guard audio.input.append(buffer) else { throw WriteError.failed }
                 sample += count
+                if sample == samples { audio.input.markAsFinished() }
                 appended = true
             }
             if !appended { try await Task.sleep(for: .milliseconds(2)) }
         }
-        video.markAsFinished()
-        audio?.input.markAsFinished()
+        if frames == 0 { video.markAsFinished() }
+        if let audio, samples == 0 { audio.input.markAsFinished() }
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames), timescale: options.fps))
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             writer.finishWriting { done.resume() }
@@ -124,21 +141,53 @@ enum SampleVideo {
     /// The colour of each second, BGRA, in turn.
     private static let colours: [UInt32] = [0xFF20_40C0, 0xFF30_A040, 0xFFC0_5020, 0xFF80_8080, 0xFF20_C0C0]
 
-    private static func pixelBuffer(pool: CVPixelBufferPool, second: Int, noise: Bool) throws -> CVPixelBuffer {
+    private static let block = 16
+
+    private static func pixelBuffer(pool: CVPixelBufferPool, frame: Int, fps: Int,
+                                    noise: Pattern?) throws -> CVPixelBuffer {
         var made: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let buffer = made
         else { throw WriteError.failed }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw WriteError.failed }
-        let bytes = CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer)
-        if noise {
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let bytes = rowBytes * height
+        switch noise {
+        case .pixels:
             arc4random_buf(base, bytes)
-        } else {
-            var pattern = colours[second % colours.count]
+        case .blocks:
+            let width = CVPixelBufferGetWidth(buffer)
+            // One row of blocks drawn, then copied down the block.
+            let shift = frame * 4
+            for top in stride(from: 0, to: height, by: block) {
+                let first = (base + top * rowBytes).assumingMemoryBound(to: UInt32.self)
+                var left = 0
+                while left < width {
+                    let column = (left + shift) / block
+                    let span = min(block - (left + shift) % block, width - left)
+                    var colour = blockColour(column: column, row: top / block)
+                    memset_pattern4(first + left, &colour, span * 4)
+                    left += span
+                }
+                for row in top + 1..<min(top + block, height) {
+                    memcpy(base + row * rowBytes, first, width * 4)
+                }
+            }
+        case nil:
+            var pattern = colours[frame / fps % colours.count]
             memset_pattern4(base, &pattern, bytes)
         }
         return buffer
+    }
+
+    /// The texture's colour at a block: a fixed hash, opaque.
+    private static func blockColour(column: Int, row: Int) -> UInt32 {
+        var hash = UInt32(truncatingIfNeeded: column &* 73_856_093 ^ row &* 19_349_663)
+        hash = (hash ^ hash >> 16) &* 0x45D9_F3B
+        hash = (hash ^ hash >> 16) &* 0x45D9_F3B
+        return hash ^ hash >> 16 | 0xFF00_0000
     }
 
     private static func pcmFormat(channels: Int) throws -> CMAudioFormatDescription {

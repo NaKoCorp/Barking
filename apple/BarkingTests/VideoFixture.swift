@@ -14,6 +14,7 @@ enum VideoFixture {
         var audio = true
         var channels = 2
         var noise = false
+        var pattern = SampleVideo.Pattern.pixels
         var metadata = true
         var timedLocation = true
         var faststart = false
@@ -33,6 +34,7 @@ enum VideoFixture {
         let sample = SampleVideo.Options(size: options.size, seconds: options.seconds, fps: options.fps,
                                          transform: options.transform, audio: options.audio,
                                          channels: options.channels, noise: options.noise,
+                                         pattern: options.pattern,
                                          faststart: options.faststart, fileType: .mov)
         try await SampleVideo.write(sample, to: url) { writer in
             if options.metadata {
