@@ -212,7 +212,8 @@ impl AttachmentFiles {
     }
 
     /// The local ids of the directories under `root` (entries named
-    /// otherwise are not ours: left alone). None without `root`.
+    /// otherwise are not ours: left alone; an entry that cannot be read is
+    /// skipped). None without `root`.
     pub fn stored(&self) -> Result<Vec<LocalId>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
@@ -221,7 +222,9 @@ impl AttachmentFiles {
         };
         let mut ids = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(|_| CoreError::File("list"))?;
+            let Ok(entry) = entry else {
+                continue;
+            };
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 continue;

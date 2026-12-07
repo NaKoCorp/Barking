@@ -83,7 +83,9 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   (a `BundleUpdate` waiting for its recipient's random delay, spec §5.6;
 ///   `contact_fp` is my own fingerprint for one of my devices).
 /// - Attachments (v13, spec partie B): `attachments`, one per attachment
-///   sent or received (`direction`; `sender_fp` NULL for mine, the
+///   sent or received (`id` never reused, `AUTOINCREMENT`: a transfer
+///   job recorded late for a row dropped meanwhile never lands on a newer
+///   one; `direction`; `sender_fp` NULL for mine, the
 ///   contact's fingerprint for a received one; `wire_id` unique per
 ///   sender, though SQLite lets NULLs repeat: mine rely on their random
 ///   key), `ref` the postcard of its current `MediaRef`, `delete_key`
@@ -336,7 +338,7 @@ CREATE TABLE bundle_sends (
     PRIMARY KEY (contact_fp, device_id)
 );
 CREATE TABLE attachments (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     wire_id BLOB NOT NULL,
     direction INTEGER NOT NULL,
     sender_fp BLOB,

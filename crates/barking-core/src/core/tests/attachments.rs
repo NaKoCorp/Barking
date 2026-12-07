@@ -3526,3 +3526,57 @@ fn sweep_removes_leftover_directories() {
     assert_eq!(entries(&att_a), 1);
     assert_eq!(a.sweep_attachment_files(NOW).unwrap(), 0);
 }
+
+/// A chunk recorded late for a received row dropped meanwhile (its message
+/// deleted) never lands on the row inserted after it: ids are not reused.
+#[test]
+fn stale_record_for_dropped_row_is_a_no_op() {
+    let (_dir, a, _t, mut b, mut rng) = album_parties();
+    let alice = a.fingerprint();
+    let (row, old) = received_stub(&mut b, alice, MediaKind::Photo, 9 << 20, 0x31);
+    b.delete_messages(&[row], NOW, &mut rng).unwrap();
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
+    let (_, new) = received_stub(&mut b, alice, MediaKind::Photo, 9 << 20, 0x32);
+    assert_ne!(new, old, "the dropped row's id is not given again");
+    b.record_chunk_downloaded(old, 0, NOW + 1, &mut rng)
+        .unwrap();
+    assert_eq!(state_of(&b, new), AttachmentState::Announced as i64);
+    assert_eq!(
+        count(
+            &b,
+            &format!("SELECT count(*) FROM attachments WHERE id = {new} AND done IS NULL")
+        ),
+        1,
+        "no chunk marked on the newer row"
+    );
+    // My own: a late record on a dropped id is refused, never applied.
+    assert!(matches!(
+        b.record_chunk_stored(old, holder(1), 0, NOW + LIFETIME_SECS, NOW),
+        Err(CoreError::Malformed(_))
+    ));
+}
+
+/// A sweep that fails (its directory unreadable) never holds the transfers
+/// back.
+#[test]
+fn failed_sweep_keeps_transfers_going() {
+    let (dir, mut a, _t, b, mut rng) = album_parties();
+    let rows = send_album(dir.path(), &mut a, &[b.fingerprint()], 1, &mut rng);
+    let attachment = linked_attachments(&a, rows[0])[0];
+    a.store
+        .conn()
+        .execute(
+            &format!("UPDATE attachment_expected SET confirmed_at = {NOW}"),
+            [],
+        )
+        .unwrap();
+    // Its attachment directory is now a plain file: listing it fails.
+    let not_a_dir = dir.path().join("not-a-dir");
+    std::fs::write(&not_a_dir, b"x").unwrap();
+    a.set_attachments_dir(not_a_dir);
+    assert!(a.sweep_attachment_files(LATER).is_err());
+    let jobs = a.next_transfers(LATER, NetKind::Wifi).unwrap();
+    let erase = erasures(&jobs);
+    assert_eq!(erase.len(), 1);
+    assert_eq!(erase[0].attachment, attachment);
+}

@@ -238,10 +238,11 @@ impl Core {
     /// directory nothing is downloaded. The local lifecycle runs first
     /// (`sweep_attachment_files`): an attachment no message links any more
     /// is neither downloaded nor uploaded, and an `Uploading` one only for
-    /// a message still `Uploading`.
+    /// a message still `Uploading`. Best effort: a sweep that fails never
+    /// holds the transfers back (it is done again at the next call).
     pub fn next_transfers(&mut self, now: u64, net: NetKind) -> Result<Vec<TransferJob>> {
         self.ensure_active()?;
-        self.sweep_attachment_files(now)?;
+        let _ = self.sweep_attachment_files(now);
         let files = self.attachment_files.clone();
         self.store.transaction(|tx| {
             give_up_uploads(tx, now)?;
