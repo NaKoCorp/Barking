@@ -64,11 +64,16 @@ public enum DeviceFactory {
     }
 
     /// The existing identity; `nil` without a key or a database. Creates nothing.
-    public static func openExisting(lockTimeoutMs: UInt64) throws -> Device? {
+    /// `attachments: false` for a second device of the app (the developer
+    /// screen) next to the router's: it must never sweep the attachment
+    /// files, nor run their transfers (one `Device` does, the app's).
+    public static func openExisting(lockTimeoutMs: UInt64, attachments: Bool = true) throws -> Device? {
         guard !Wipe.isPending() else { throw Wipe.Incomplete(failures: []) }
         guard var key = try keyStore.read() else { return nil }
         guard try databaseExists() else { key.wipe(); return nil }
-        let device = withIpdb(try handing(&key, lockTimeoutMs: lockTimeoutMs) { try Device.open(config: $0) })
+        let device = withIpdb(try handing(&key, lockTimeoutMs: lockTimeoutMs, attachments: attachments) {
+            try Device.open(config: $0)
+        })
         try? SharedPaths.excludeFromBackup()
         return device
     }

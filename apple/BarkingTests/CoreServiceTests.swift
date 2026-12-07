@@ -33,16 +33,16 @@ final class CoreServiceTests: XCTestCase {
 
     /// The app's core: the device has the network before the first sync,
     /// and a transfer run follows the sync within the time left.
-    func testNetworkBeforeFirstSyncThenTransfers() async {
+    func testNetworkBeforeFirstSyncThenTransfers() async throws {
         let d = FakeDevice()
         let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
         _ = await core.sync(reason: .pull)
         await eventually { d.events.contains("transfers") }
         XCTAssertEqual(d.events, ["network", "sync", "transfers"])
         XCTAssertEqual(d.networkCalls, [.wifi])
-        let deadline = try? XCTUnwrap(d.transferDeadlines.first)
-        XCTAssertLessThanOrEqual(deadline ?? .max, Budget.appWorkMs)
-        XCTAssertGreaterThanOrEqual(deadline ?? 0, Budget.minTransferMs)
+        let deadline = try XCTUnwrap(d.transferDeadlines.first)
+        XCTAssertLessThanOrEqual(deadline, Budget.appWorkMs)
+        XCTAssertGreaterThanOrEqual(deadline, Budget.minTransferMs)
         _ = await core.sync(reason: .pull)
         await eventually { d.transferDeadlines.count == 2 }
         XCTAssertEqual(d.networkCalls, [.wifi], "the monitor starts once")

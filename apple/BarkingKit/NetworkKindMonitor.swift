@@ -3,6 +3,8 @@ import Network
 
 /// What the network kind is read from: an `NWPath` (tests give their own).
 public protocol NetworkPathTraits {
+    /// `.satisfied`: the phone is online.
+    var status: NWPath.Status { get }
     /// Low Data Mode.
     var isConstrained: Bool { get }
     func usesInterfaceType(_ type: NWInterface.InterfaceType) -> Bool
@@ -20,22 +22,36 @@ public protocol NetworkWatching: AnyObject, Sendable {
     func cancel()
 }
 
-/// The app's `NetworkWatching`, over `NWPathMonitor`. Until the first path
-/// the device stays on `Constrained` (the core's default): nothing but voice
-/// messages download by themselves, nothing uploads again.
+/// The app's `NetworkWatching`, over `NWPathMonitor`. Until the first
+/// online path the device stays on `Constrained` (the core's default):
+/// nothing but voice messages download by themselves, nothing uploads again.
 public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
+    /// Starts an `NWPathMonitor`; tests feed `receive` themselves.
+    private let live: Bool
     /// The longest `start` waits for the first path (the monitor gives it
     /// at once): past it the first sync goes on, on `Constrained`.
-    static let firstPathTimeout: DispatchTimeInterval = .seconds(1)
+    private let firstPathTimeout: DispatchTimeInterval
 
     private let lock = NSLock()
     private var monitor: NWPathMonitor?
     private var device: (any DeviceHandle)?
     private var changed: (@Sendable () -> Void)?
-    private var current: NetworkKind?
+    /// The kind last given to the device (only an online path gives one).
+    private var given: NetworkKind?
+    /// Whether the last path was online; nil before the first.
+    private var online: Bool?
     private var firstGiven: CheckedContinuation<Void, Never>?
+    /// `start` returned: what follows is a change.
+    private var started = false
+    /// `cancel` ran: nothing starts nor reaches the device any more.
+    private var cancelled = false
 
-    public init() {}
+    public convenience init() { self.init(live: true, firstPathTimeout: .seconds(1)) }
+
+    init(live: Bool, firstPathTimeout: DispatchTimeInterval) {
+        self.live = live
+        self.firstPathTimeout = firstPathTimeout
+    }
 
     /// Low Data Mode is `Constrained` whatever the interface; Wi-Fi and
     /// wired Ethernet are `Wifi`; anything else is `Cellular`.
@@ -46,54 +62,71 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
     }
 
     public func start(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) async {
-        attach(device: device, changed: changed)
-        let monitor = NWPathMonitor()
+        let attached = lock.withLock {
+            guard !cancelled else { return false }
+            self.device = device
+            self.changed = changed
+            return true
+        }
+        guard attached else { return }
         let queue = DispatchQueue(label: "barking.network-kind")
-        monitor.pathUpdateHandler = { [weak self] path in self?.receive(Self.kind(of: path)) }
         await withCheckedContinuation { (first: CheckedContinuation<Void, Never>) in
-            lock.withLock {
-                self.monitor = monitor
+            let (go, monitor): (Bool, NWPathMonitor?) = lock.withLock {
+                guard !cancelled else { return (false, nil) }
                 firstGiven = first
+                guard live else { return (true, nil) }
+                let monitor = NWPathMonitor()
+                monitor.pathUpdateHandler = { [weak self] path in self?.receive(path) }
+                self.monitor = monitor
+                return (true, monitor)
             }
-            monitor.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + Self.firstPathTimeout) { [weak self] in self?.releaseStart() }
+            // Cancelled before it began: no monitor, `start` returns at once.
+            guard go else { first.resume(); return }
+            monitor?.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + firstPathTimeout) { [weak self] in self?.releaseStart() }
         }
     }
 
     public func cancel() {
         let monitor = lock.withLock {
-            defer { self.monitor = nil; device = nil; changed = nil }
+            defer { cancelled = true; self.monitor = nil; device = nil; changed = nil }
             return self.monitor
         }
         monitor?.cancel()
         releaseStart()
     }
 
-    func attach(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) {
-        lock.withLock {
-            self.device = device
-            self.changed = changed
+    /// A path. An online one gives the device its kind when it is new;
+    /// while offline the device keeps the last. Once `start` returned, a
+    /// new kind, or coming back online (even on the same kind), runs
+    /// `changed`: a transfer run on the network now there.
+    func receive(_ path: some NetworkPathTraits) {
+        let kind = Self.kind(of: path)
+        let isOnline = path.status == .satisfied
+        let (device, give, change): ((any DeviceHandle)?, NetworkKind?, (@Sendable () -> Void)?) = lock.withLock {
+            guard !cancelled, device != nil else { return (nil, nil, nil) }
+            let cameOnline = isOnline && online == false
+            online = isOnline
+            var give: NetworkKind?
+            if isOnline, kind != given {
+                given = kind
+                give = kind
+            }
+            let change = started && (give != nil || cameOnline) ? changed : nil
+            return (device, give, change)
         }
+        if let give { device?.setNetwork(kind: give) }
+        if let change { change() } else { releaseStart() }
     }
 
-    /// A path: the device gets its kind when it is new; a change after the
-    /// first runs `changed`.
-    func receive(_ kind: NetworkKind) {
-        let (device, changed, first): ((any DeviceHandle)?, (@Sendable () -> Void)?, Bool) = lock.withLock {
-            guard kind != current else { return (nil, nil, false) }
-            let first = current == nil
-            current = kind
-            return (device, changed, first)
-        }
-        guard let device else { return }
-        device.setNetwork(kind: kind)
-        if first { releaseStart() } else { changed?() }
-    }
+    /// `start` waits for the first path.
+    var awaitingFirstPath: Bool { lock.withLock { firstGiven != nil } }
 
     /// `start` returns, once.
     private func releaseStart() {
         let first = lock.withLock {
             defer { firstGiven = nil }
+            if firstGiven != nil, !cancelled { started = true }
             return firstGiven
         }
         first?.resume()
