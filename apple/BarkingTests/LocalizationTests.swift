@@ -222,6 +222,37 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Videos (spec partie D, plan Task 5): their states, refusals and
+    /// controls. Their kind words are the kit's (F21).
+    func testVideoStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "This video is over 200 MB, even compressed": "Cette vidéo dépasse 200 Mo, même compressée",
+            "Not enough space to prepare this video": "Pas assez d’espace pour préparer cette vidéo",
+            "Couldn’t prepare this video": "Impossible de préparer cette vidéo",
+            "%@ · about %@ once compressed": "%1$@ · environ %2$@ une fois compressée",
+            "Add photos or videos": "Ajouter des photos ou des vidéos",
+            "Play": "Lire",
+            "Double-tap to play the video": "Touche deux fois pour lire la vidéo",
+            "Video %lld of %lld": "Vidéo %1$lld sur %2$lld",
+            "Couldn’t save the video": "Impossible d’enregistrer la vidéo",
+            "Preparing a video": "Préparation d’une vidéo",
+            "Preparing · %@": "Préparation · %@",
+            "preparing, %@": "préparation, %@",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+        let en = table("en")
+        for key in expected.keys { XCTAssertNil(en?[key], "English override for \(key)") }
+        let plurals = try XCTUnwrap(table("fr", "Localizable", "stringsdict"))
+        for (key, other) in ["downloaded items (%lld)": "téléchargés", "sent items (%lld)": "envoyés",
+                             "expired items (%lld)": "expirés"] {
+            let rule = (plurals[key] as? NSDictionary)?["n"] as? NSDictionary
+            XCTAssertEqual(rule?["other"] as? String, other, key)
+        }
+    }
+
     /// Transparency › Wake-ups (spec iOS push §5.7) has French and a plural.
     func testWakeUpsStringsInFrench() throws {
         let fr = try XCTUnwrap(table("fr"))
@@ -243,7 +274,8 @@ final class LocalizationTests: XCTestCase {
         for lang in ["en", "fr"] {
             let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
             for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
-                        "downloaded (%lld)", "sent (%lld)"] {
+                        "downloaded (%lld)", "sent (%lld)", "downloaded items (%lld)", "sent items (%lld)",
+                        "expired items (%lld)"] {
                 let rule = (d[key] as? NSDictionary)?["n"] as? NSDictionary
                 XCTAssertNotNil(rule?["one"], "\(lang) \(key)")
                 XCTAssertNotNil(rule?["other"], "\(lang) \(key)")

@@ -10,14 +10,17 @@ enum TransferLine {
     private static let dot = " · "
     private static let comma = ", "
 
-    /// The section's title in the details: "Photo", "3 photos".
+    /// The section's title in the details: "Photo", "3 photos", "Video",
+    /// "2 items" for photos and videos, in the kit's words (pre-flight F21);
+    /// "Attachments" for any other kind.
     static func title(_ items: [AttachmentInfo], bundle: Bundle = .main, locale: Locale = .current) -> String {
-        guard items.allSatisfy({ $0.kind == .photo }) else {
+        let kinds = items.compactMap(\.kind)
+        guard let first = kinds.first, kinds.count == items.count,
+              kinds.allSatisfy({ $0 == .photo || $0 == .video }) else {
             return String(localized: "Attachments", bundle: bundle, locale: locale)
         }
-        return items.count == 1
-            ? String(localized: "Photo", bundle: bundle, locale: locale)
-            : String(localized: "\(items.count) photos", bundle: bundle, locale: locale)
+        let preview = AttachmentPreview(kind: first, count: UInt8(clamping: kinds.count), mixed: Set(kinds).count > 1)
+        return NotificationContent.attachmentText(preview, caption: "", bundle: NotificationContent.strings(for: locale))
     }
 
     /// Size, nodes, expiry; or what became of it. Sizes add up; the nodes

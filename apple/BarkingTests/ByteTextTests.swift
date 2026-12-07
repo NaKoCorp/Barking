@@ -36,6 +36,25 @@ final class ByteTextTests: XCTestCase {
         XCTAssertEqual(try size(10_443_000, "en"), "10 MB", "9.96 MiB reads 10, not 10.0")
     }
 
+    /// Above 1023 KiB a size reads in MB (F4): rounded up, it would read
+    /// "1024 KB". Every reading switches at the same byte. Whole KiB group
+    /// their thousands as the locale does.
+    func testKilobytesEndAt1023() throws {
+        let en = try bundle("en"), loc = Locale(identifier: "en")
+        XCTAssertEqual(try size(1_047_552, "en"), "1,023 KB")
+        XCTAssertEqual(try size(1_048_000, "en"), "1.0 MB", "1023.44 KiB, never 1024 KB")
+        XCTAssertEqual(try size(1_048_000, "fr"), "1,0 Mo")
+        XCTAssertEqual(ByteText.spoken(1_047_552, bundle: en, locale: loc), "1,023 kilobytes")
+        XCTAssertEqual(ByteText.spoken(1_048_000, bundle: en, locale: loc), "1.0 megabytes")
+        XCTAssertEqual(try progress(1_047_552, 1_047_552, "en"), "1,023 / 1,023 KB")
+        XCTAssertEqual(try progress(1_048_000, 1_048_000, "en"), "1.0 / 1.0 MB")
+        XCTAssertEqual(try progress(0, 1_048_000, "en"), "0.0 / 1.0 MB")
+        XCTAssertEqual(ByteText.spokenProgress(done: 1_047_552, total: 1_047_552, bundle: en, locale: loc),
+                       "1,023 of 1,023 KB")
+        XCTAssertEqual(ByteText.spokenProgress(done: 1_048_000, total: 1_048_000, bundle: en, locale: loc),
+                       "1.0 of 1.0 MB")
+    }
+
     func testProgressUsesTheTotalsUnit() throws {
         XCTAssertEqual(try progress(12 << 20, 48 << 20, "fr"), "12 / 48 Mo")
         XCTAssertEqual(try progress(400 << 10, 2_411_725, "fr"), "0,3 / 2,3 Mo", "0.39 MiB done, rounded down")

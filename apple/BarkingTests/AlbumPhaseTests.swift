@@ -5,9 +5,10 @@ import BarkingKit
 /// The album's one state, its labels and what VoiceOver says (Review Focus 4).
 final class AlbumPhaseTests: XCTestCase {
     private func item(_ phase: AttachmentPhase, size: UInt64 = 1 << 20, done: UInt64 = 0,
-                      kind: AttachmentKind? = .photo, asksLeft: UInt8 = 3) -> AttachmentInfo {
-        AttachmentInfo(index: 0, kind: kind, rawKind: 1, phase: phase, size: size, doneBytes: done,
-                       mime: "image/jpeg", width: 100, height: 100, durationMs: nil, waveform: nil,
+                      kind: AttachmentKind? = .photo, asksLeft: UInt8 = 3, durationMs: UInt32? = nil) -> AttachmentInfo {
+        AttachmentInfo(index: 0, kind: kind, rawKind: kind == .video ? 2 : 1, phase: phase, size: size, doneBytes: done,
+                       mime: kind == .video ? "video/mp4" : "image/jpeg", width: 100, height: 100,
+                       durationMs: durationMs, waveform: nil,
                        fileName: nil, blurhash: nil, path: nil, holders: 3, expiresAt: 0, erasedAt: nil,
                        originalBytes: nil, stripped: 0, auto: false, asksLeft: asksLeft)
     }
@@ -41,8 +42,8 @@ final class AlbumPhaseTests: XCTestCase {
     }
 
     func testPreparingWinsOverAnything() {
-        XCTAssertEqual(AlbumPhase.of([item(.failed), item(.uploading)], preparing: true), .preparing)
-        XCTAssertEqual(AlbumPhase.of([], preparing: true), .preparing)
+        XCTAssertEqual(AlbumPhase.of([item(.failed), item(.uploading)], preparing: true), .preparing(progress: nil))
+        XCTAssertEqual(AlbumPhase.of([], preparing: true), .preparing(progress: nil))
     }
 
     func testSentCountsAsReady() {
@@ -65,7 +66,7 @@ final class AlbumPhaseTests: XCTestCase {
     }
 
     func testMovesExactlyForTheFourCases() {
-        XCTAssertTrue(AlbumPhase.preparing.moves)
+        XCTAssertTrue(AlbumPhase.preparing(progress: nil).moves)
         XCTAssertTrue(AlbumPhase.uploading(done: 0, total: 1).moves)
         XCTAssertTrue(AlbumPhase.downloading(done: 0, total: 1).moves)
         XCTAssertTrue(AlbumPhase.toDownload(total: 1).moves)
@@ -77,7 +78,7 @@ final class AlbumPhaseTests: XCTestCase {
 
     func testLabels() throws {
         let fr = try bundle("fr"), loc = Locale(identifier: "fr")
-        XCTAssertEqual(AlbumPhase.preparing.label(bundle: fr, locale: loc), "Préparation")
+        XCTAssertEqual(AlbumPhase.preparing(progress: nil).label(bundle: fr, locale: loc), "Préparation")
         XCTAssertEqual(AlbumPhase.uploading(done: 12 << 20, total: 48 << 20).label(bundle: fr, locale: loc), "12 / 48 Mo")
         XCTAssertEqual(AlbumPhase.toDownload(total: 2_411_725).label(bundle: fr, locale: loc),
                        "Toucher pour télécharger · 2,3 Mo")
@@ -87,7 +88,7 @@ final class AlbumPhaseTests: XCTestCase {
         XCTAssertNil(AlbumPhase.ready.label(bundle: fr, locale: loc))
         let en = try bundle("en"), eloc = Locale(identifier: "en")
         XCTAssertEqual(AlbumPhase.toDownload(total: 2_411_725).label(bundle: en, locale: eloc), "Tap to download · 2.3 MB")
-        XCTAssertEqual(AlbumPhase.preparing.label(bundle: en, locale: eloc), "Preparing")
+        XCTAssertEqual(AlbumPhase.preparing(progress: nil).label(bundle: en, locale: eloc), "Preparing")
     }
 
     func testSpokenAlbum() throws {
@@ -118,5 +119,76 @@ final class AlbumPhaseTests: XCTestCase {
         XCTAssertEqual(try mine([item(.sent), item(.sent)], "fr"), "2 photos, envoyées")
         XCTAssertEqual(try mine([item(.sent, size: 2_411_725)], "fr"), "Photo, 2,3 Mo, envoyée")
         XCTAssertEqual(try mine([item(.sent), item(.ready)], "en"), "2 photos, sent")
+    }
+
+    // MARK: Videos (plan, Task 5)
+
+    private func local(_ kind: AttachmentKind, durationMs: UInt32? = nil, progress: Double? = nil) -> LocalItem {
+        LocalItem(id: UUID(), kind: kind, width: 16, height: 9, blurhash: nil, durationMs: durationMs, progress: progress)
+    }
+
+    private func progress(_ phase: AlbumPhase) -> Double? {
+        guard case .preparing(let progress) = phase else { return nil }
+        return progress
+    }
+
+    /// Review Focus 5: weighted by duration over the videos; photos never weigh.
+    func testPreparingWeighsVideosByDuration() throws {
+        let items = [local(.video, durationMs: 10_000, progress: 0.5), local(.video, durationMs: 30_000, progress: 0.1),
+                     local(.photo)]
+        XCTAssertEqual(try XCTUnwrap(progress(AlbumPhase.preparing(items))), 0.2, accuracy: 1e-9)
+        XCTAssertEqual(AlbumPhase.preparing([local(.photo), local(.photo)]), .preparing(progress: nil))
+        XCTAssertEqual(AlbumPhase.preparing([]), .preparing(progress: nil))
+    }
+
+    /// F11: a video without a progress failed; it is left out.
+    func testAFailedVideoIsLeftOut() throws {
+        let items = [local(.video, durationMs: 10_000, progress: 0.5), local(.video, durationMs: 30_000, progress: 0.1),
+                     local(.photo), local(.video, durationMs: 60_000)]
+        XCTAssertEqual(try XCTUnwrap(progress(AlbumPhase.preparing(items))), 0.2, accuracy: 1e-9)
+        XCTAssertEqual(AlbumPhase.preparing([local(.video, durationMs: 60_000), local(.photo)]), .preparing(progress: nil))
+    }
+
+    func testPreparingMovesAndSaysItsPercent() throws {
+        XCTAssertTrue(AlbumPhase.preparing(progress: 0.42).moves)
+        let fr = try bundle("fr"), loc = Locale(identifier: "fr")
+        let en = try bundle("en"), eloc = Locale(identifier: "en")
+        XCTAssertEqual(AlbumPhase.preparing(progress: 0.42).label(bundle: en, locale: eloc), "Preparing · 42%")
+        XCTAssertEqual(AlbumPhase.preparing(progress: 0.42).label(bundle: fr, locale: loc),
+                       "Préparation · \(DurationText.percent(0.42, locale: loc))")
+        XCTAssertEqual(AlbumPhase.spoken([item(.ready)], phase: .preparing(progress: 0.42), caption: "",
+                                         bundle: en, locale: eloc), "Photo, 1.0 MB, preparing, 42%")
+        XCTAssertEqual(AlbumPhase.spoken([item(.ready)], phase: .preparing(progress: 0.42), caption: "",
+                                         bundle: fr, locale: loc),
+                       "Photo, 1,0 Mo, préparation, \(DurationText.percent(0.42, locale: loc))")
+        XCTAssertEqual(AlbumPhase.spoken([item(.ready)], phase: .preparing(progress: nil), caption: "",
+                                       bundle: en, locale: eloc), "Photo, 1.0 MB, preparing")
+    }
+
+    func testSpokenVideoSaysItsDuration() throws {
+        let video = [item(.ready, size: 10_276_045, kind: .video, durationMs: 62_000)]
+        XCTAssertEqual(try spoken(video, "en"), "Video, 1 minute, 2 seconds, 9.8 MB, downloaded")
+        let duration = DurationText.spoken(ms: 62_000, locale: Locale(identifier: "fr"))
+        XCTAssertEqual(try spoken(video, "fr"), "Vidéo, \(duration), 9,8 Mo, téléchargée")
+        XCTAssertEqual(try spoken([item(.ready, size: 10_276_045, kind: .video)], "en"), "Video, 9.8 MB, downloaded",
+                       "no duration, no badge and nothing said")
+        let two = [item(.ready, kind: .video, durationMs: 1_000), item(.ready, kind: .video, durationMs: 2_000)]
+        XCTAssertEqual(try spoken(two, "fr"), "2 vidéos, téléchargées")
+    }
+
+    func testSpokenMixedAlbumSaysItems() throws {
+        let mixed = [item(.ready), item(.ready, kind: .video, durationMs: 5_000), item(.ready)]
+        XCTAssertEqual(try spoken(mixed, "fr"), "3 éléments, téléchargés")
+        XCTAssertEqual(try spoken(mixed, "en"), "3 items, downloaded")
+        let sent = [item(.sent), item(.sent, kind: .video), item(.sent)]
+        func mine(_ lang: String) throws -> String {
+            AlbumPhase.spoken(sent, phase: .of(sent, preparing: false), caption: "", outgoing: true,
+                              bundle: try bundle(lang), locale: Locale(identifier: lang))
+        }
+        XCTAssertEqual(try mine("fr"), "3 éléments, envoyés")
+        XCTAssertEqual(try mine("en"), "3 items, sent")
+        let expired = [item(.expired), item(.expired, kind: .video)]
+        XCTAssertEqual(try spoken(expired, "fr"), "2 éléments, expirés")
+        XCTAssertEqual(try spoken(expired, "en"), "2 items, expired")
     }
 }

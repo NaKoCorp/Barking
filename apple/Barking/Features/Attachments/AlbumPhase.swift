@@ -4,7 +4,9 @@ import Foundation
 /// The one state an album's bubble shows (plan, Decisions "one transfer
 /// overlay per album"), whatever its items' own phases are.
 enum AlbumPhase: Equatable {
-    case preparing
+    /// My album before the core has it; `progress` is its videos'
+    /// compression (nil when no video weighs).
+    case preparing(progress: Double?)
     case uploading(done: UInt64, total: UInt64)
     case downloading(done: UInt64, total: UInt64)
     case failed
@@ -19,7 +21,7 @@ enum AlbumPhase: Equatable {
     /// expired, ready, unavailable (all items). `Sent` counts as ready; the
     /// totals sum the items in the winning phase.
     static func of(_ items: [AttachmentInfo], preparing: Bool) -> AlbumPhase {
-        if preparing { return .preparing }
+        if preparing { return .preparing(progress: nil) }
         func with(_ phases: AttachmentPhase...) -> [AttachmentInfo] { items.filter { phases.contains($0.phase) } }
         let uploading = with(.uploading)
         if !uploading.isEmpty { return .uploading(done: sum(uploading, \.doneBytes), total: sum(uploading, \.size)) }
@@ -32,6 +34,22 @@ enum AlbumPhase: Equatable {
         if !expired.isEmpty { return .expired(asksLeft: expired.map(\.asksLeft).min() ?? 0) }
         if items.isEmpty || !with(.ready, .sent).isEmpty { return .ready }
         return .unavailable
+    }
+
+    /// My album while its items are prepared (plan, Decisions "compression
+    /// progress and cancel"): the progress weighted by duration over its
+    /// videos. A video without a progress failed and is left out; photos
+    /// never weigh. No video weighs: no progress.
+    static func preparing(_ items: [LocalItem]) -> AlbumPhase {
+        let weighing = items.compactMap { item -> (weight: Double, progress: Double)? in
+            guard item.kind == .video, let progress = item.progress else { return nil }
+            // A video of no length still counts, as the least.
+            return (Double(max(item.durationMs ?? 0, 1)), progress)
+        }
+        guard !weighing.isEmpty else { return .preparing(progress: nil) }
+        let total = weighing.reduce(0) { $0 + $1.weight }
+        let done = weighing.reduce(0) { $0 + $1.weight * min(max($1.progress, 0), 1) }
+        return .preparing(progress: done / total)
     }
 
     private static func sum(_ items: [AttachmentInfo], _ value: KeyPath<AttachmentInfo, UInt64>) -> UInt64 {
@@ -50,7 +68,9 @@ enum AlbumPhase: Equatable {
     /// The overlay's text; nil when the photos show (`ready`).
     func label(bundle: Bundle = .main, locale: Locale = .current) -> String? {
         switch self {
-        case .preparing: String(localized: "Preparing", bundle: bundle, locale: locale)
+        case .preparing(nil): String(localized: "Preparing", bundle: bundle, locale: locale)
+        case .preparing(let progress?):
+            String(localized: "Preparing · \(DurationText.percent(progress, locale: locale))", bundle: bundle, locale: locale)
         case .uploading(let done, let total), .downloading(let done, let total):
             ByteText.progress(done: done, total: total, bundle: bundle, locale: locale)
         case .toDownload(let total):
@@ -76,14 +96,20 @@ enum AlbumPhase: Equatable {
         info.phase == .unavailable && phase != .unavailable
     }
 
-    /// What VoiceOver says of the bubble: the kind (and the size, for one
-    /// item), then the state always, then the dimmed cells, then the caption.
-    /// My own album, its photos here, reads "sent", not "downloaded".
+    /// What VoiceOver says of the bubble: the kind (and, for one item, a
+    /// video's duration and the size), then the state always, then the
+    /// dimmed cells, then the caption. My own album, its photos here, reads
+    /// "sent", not "downloaded".
     static func spoken(_ items: [AttachmentInfo], phase: AlbumPhase, caption: String, outgoing: Bool = false,
                        bundle: Bundle = .main, locale: Locale = .current) -> String {
         var parts = [kinds(items, caption: "", locale: locale)]
-        if items.count == 1, let only = items.first { parts.append(ByteText.size(only.size, bundle: bundle, locale: locale)) }
-        parts.append(state(phase, count: items.count, outgoing: outgoing, bundle: bundle, locale: locale))
+        if items.count == 1, let only = items.first {
+            if only.kind == .video, let ms = only.durationMs { parts.append(DurationText.spoken(ms: ms, locale: locale)) }
+            parts.append(ByteText.size(only.size, bundle: bundle, locale: locale))
+        }
+        // Photos and videos together are "items": French agrees with them.
+        let mixed = Set(items.map { $0.kind ?? .file }).count > 1
+        parts.append(state(phase, count: items.count, mixed: mixed, outgoing: outgoing, bundle: bundle, locale: locale))
         let dimmed = items.filter { cellDimmed($0, in: phase) }.count
         if dimmed > 0 { parts.append(String(localized: "\(dimmed) no longer available", bundle: bundle, locale: locale)) }
         if !caption.isEmpty { parts.append(caption) }
@@ -98,9 +124,12 @@ enum AlbumPhase: Equatable {
         return NotificationContent.attachmentText(preview, caption: caption, bundle: NotificationContent.strings(for: locale))
     }
 
-    private static func state(_ phase: AlbumPhase, count: Int, outgoing: Bool, bundle: Bundle, locale: Locale) -> String {
+    private static func state(_ phase: AlbumPhase, count: Int, mixed: Bool, outgoing: Bool, bundle: Bundle,
+                              locale: Locale) -> String {
         switch phase {
-        case .preparing: String(localized: "preparing", bundle: bundle, locale: locale)
+        case .preparing(nil): String(localized: "preparing", bundle: bundle, locale: locale)
+        case .preparing(let progress?):
+            String(localized: "preparing, \(DurationText.percent(progress, locale: locale))", bundle: bundle, locale: locale)
         case .uploading(let done, let total):
             String(localized: "uploading, \(ByteText.spokenProgress(done: done, total: total, bundle: bundle, locale: locale))",
                    bundle: bundle, locale: locale)
@@ -109,8 +138,11 @@ enum AlbumPhase: Equatable {
                    bundle: bundle, locale: locale)
         case .failed: String(localized: "failed", bundle: bundle, locale: locale)
         case .toDownload: String(localized: "to download", bundle: bundle, locale: locale)
+        case .expired where mixed: String(localized: "expired items (\(count))", bundle: bundle, locale: locale)
         case .expired: String(localized: "expired (\(count))", bundle: bundle, locale: locale)
+        case .ready where outgoing && mixed: String(localized: "sent items (\(count))", bundle: bundle, locale: locale)
         case .ready where outgoing: String(localized: "sent (\(count))", bundle: bundle, locale: locale)
+        case .ready where mixed: String(localized: "downloaded items (\(count))", bundle: bundle, locale: locale)
         case .ready: String(localized: "downloaded (\(count))", bundle: bundle, locale: locale)
         case .unavailable: String(localized: "no longer available", bundle: bundle, locale: locale)
         }

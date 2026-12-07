@@ -17,7 +17,7 @@ enum AlbumAction: Equatable {
 struct AlbumBubble: View {
     let items: [AttachmentInfo]
     /// My album while its photos are prepared: their sizes and BlurHash.
-    let preparing: [LocalPhoto]?
+    let preparing: [LocalItem]?
     let caption: String
     let outgoing: Bool
     let phase: AlbumPhase
@@ -120,10 +120,10 @@ extension AlbumBubble {
     }
 
     /// The cells of an album: the photos being prepared, or the items.
-    static func cells(items: [AttachmentInfo], preparing: [LocalPhoto]?, phase: AlbumPhase) -> [CellContent] {
+    static func cells(items: [AttachmentInfo], preparing: [LocalItem]?, phase: AlbumPhase) -> [CellContent] {
         if let preparing {
             return preparing.map {
-                CellContent(kind: .photo, width: $0.width, height: $0.height, blurhash: $0.blurhash, path: nil,
+                CellContent(kind: $0.kind, width: $0.width, height: $0.height, blurhash: $0.blurhash, path: nil,
                             animated: false, dimmed: false)
             }
         }
@@ -179,7 +179,7 @@ extension AlbumBubble {
         }
     }
 
-    static func doubleTap(items: [AttachmentInfo], preparing: [LocalPhoto]?, phase: AlbumPhase,
+    static func doubleTap(items: [AttachmentInfo], preparing: [LocalItem]?, phase: AlbumPhase,
                           askOutcome: AskOutcome?) -> DoubleTap? {
         if phase == .ready {
             return cells(items: items, preparing: preparing, phase: phase).firstIndex(where: \.opens).map(DoubleTap.open)
@@ -500,6 +500,10 @@ private struct AlbumOverlay: View {
         }
     }
 
+    private var preparing: Bool {
+        if case .preparing = phase { true } else { false }
+    }
+
     var body: some View {
         ZStack {
             content
@@ -507,9 +511,9 @@ private struct AlbumOverlay: View {
                 .transition(.opacity)
         }
         .barkingAnimation(Motion.feedback, value: step)
-        .task(id: phase == .preparing) {
+        .task(id: preparing) {
             spinner = false
-            guard phase == .preparing else { return }
+            guard preparing else { return }
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { spinner = true }
         }
@@ -730,8 +734,9 @@ private struct AlbumPreviewRow: View {
 
 #Preview("Album states") {
     PreviewMatrix {
-        AlbumBubble(items: [], preparing: [LocalPhoto(id: UUID(), width: 1600, height: 1200, blurhash: nil)],
-                    caption: "", outgoing: true, phase: .preparing, onOpen: { _ in }, onAction: { _ in })
+        AlbumBubble(items: [], preparing: [LocalItem(id: UUID(), kind: .photo, width: 1600, height: 1200, blurhash: nil,
+                                                     durationMs: nil, progress: nil)],
+                    caption: "", outgoing: true, phase: .preparing(progress: nil), onOpen: { _ in }, onAction: { _ in })
             .bubbleRow(outgoing: true)
         AlbumPreviewRow(items: AlbumPreviewPhotos.items(3, phase: .uploading, size: 48 << 20, done: 12 << 20),
                         outgoing: true)

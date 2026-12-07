@@ -996,6 +996,19 @@
 "Double-tap to retry" = "Touche deux fois pour réessayer";
 "Double-tap to ask again" = "Touche deux fois pour demander à nouveau";
 
+/* Videos (partie D): the compression's progress, refusals, playing, the viewer. Video kind words are BarkingKit's. */
+"Preparing · %@" = "Préparation · %@";
+"preparing, %@" = "préparation, %@";
+"This video is over 200 MB, even compressed" = "Cette vidéo dépasse 200 Mo, même compressée";
+"Not enough space to prepare this video" = "Pas assez d’espace pour préparer cette vidéo";
+"Couldn’t prepare this video" = "Impossible de préparer cette vidéo";
+"%@ · about %@ once compressed" = "%1$@ · environ %2$@ une fois compressée";
+"Add photos or videos" = "Ajouter des photos ou des vidéos";
+"Double-tap to play the video" = "Touche deux fois pour lire la vidéo";
+"Video %lld of %lld" = "Vidéo %1$lld sur %2$lld";
+"Couldn’t save the video" = "Impossible d’enregistrer la vidéo";
+"Preparing a video" = "Préparation d’une vidéo";
+
 /* The composer's "+" menu and its sources (partie C). */
 "Attach" = "Joindre";
 "Photos" = "Photos";

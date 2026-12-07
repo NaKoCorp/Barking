@@ -13,9 +13,13 @@ final class AlbumBubbleTests: XCTestCase {
                        originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
     }
 
-    private let every: [AlbumPhase] = [.preparing, .uploading(done: 1, total: 2), .downloading(done: 1, total: 2),
-                                       .failed, .toDownload(total: 2), .expired(asksLeft: 2), .expired(asksLeft: 0),
-                                       .ready, .unavailable]
+    private func localPhoto(_ width: UInt16, _ height: UInt16) -> LocalItem {
+        LocalItem(id: UUID(), kind: .photo, width: width, height: height, blurhash: nil, durationMs: nil, progress: nil)
+    }
+
+    private let every: [AlbumPhase] = [.preparing(progress: nil), .uploading(done: 1, total: 2),
+                                       .downloading(done: 1, total: 2), .failed, .toDownload(total: 2),
+                                       .expired(asksLeft: 2), .expired(asksLeft: 0), .ready, .unavailable]
 
     func testTapAction() {
         let expected: [AlbumAction?] = [nil, nil, nil, .retry, .download, .askAgain, nil, nil, nil]
@@ -63,11 +67,10 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertEqual(ConversationView.spokenAlbum(mine, bundle: strings, locale: en), "2 photos, sent, Plage")
         let preparing = ConversationModel.Item(
             id: -1, outgoing: true, text: "Plage", at: .now,
-            preparing: [LocalPhoto(id: UUID(), width: 4, height: 3, blurhash: nil),
-                        LocalPhoto(id: UUID(), width: 3, height: 4, blurhash: nil)])
+            preparing: [localPhoto(4, 3), localPhoto(3, 4)])
         XCTAssertEqual(ConversationView.spokenAlbum(preparing, bundle: strings, locale: en), "2 photos, preparing, Plage")
         let one = ConversationModel.Item(id: -2, outgoing: true, text: "", at: .now,
-                                         preparing: [LocalPhoto(id: UUID(), width: 4, height: 3, blurhash: nil)])
+                                         preparing: [localPhoto(4, 3)])
         XCTAssertEqual(ConversationView.spokenAlbum(one, bundle: strings, locale: en), "Photo, preparing")
         XCTAssertNil(ConversationView.spokenAlbum(ConversationModel.Item(id: 3, outgoing: false, text: "hi", at: .now)))
     }
@@ -93,7 +96,7 @@ final class AlbumBubbleTests: XCTestCase {
                                                   attachments: [item(.failed, path: "/p/a.jpg")])
         XCTAssertEqual(spoken(failedUpload), time)
         let preparing = ConversationModel.Item(id: -1, outgoing: true, text: "", at: at,
-                                               preparing: [LocalPhoto(id: UUID(), width: 4, height: 3, blurhash: nil)])
+                                               preparing: [localPhoto(4, 3)])
         XCTAssertEqual(spoken(preparing), time)
         let synced = ConversationModel.Item(id: 3, outgoing: true, text: "", at: at, attachments: [item(.toDownload)])
         XCTAssertEqual(spoken(synced), elsewhere)
@@ -115,7 +118,7 @@ final class AlbumBubbleTests: XCTestCase {
                                                   attachments: [item(.failed, path: "/p/a.jpg")])
         XCTAssertEqual(DeleteConfirmation(failedUpload), .pending)
         let preparing = ConversationModel.Item(id: -1, outgoing: true, text: "", at: at,
-                                               preparing: [LocalPhoto(id: UUID(), width: 4, height: 3, blurhash: nil)])
+                                               preparing: [localPhoto(4, 3)])
         XCTAssertEqual(DeleteConfirmation(preparing), .pending)
         let synced = ConversationModel.Item(id: 3, outgoing: true, text: "", at: at, attachments: [item(.toDownload)])
         XCTAssertEqual(DeleteConfirmation(synced), .sentElsewhere)

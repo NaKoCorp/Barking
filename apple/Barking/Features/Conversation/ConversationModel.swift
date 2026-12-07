@@ -43,7 +43,7 @@ final class ConversationModel {
         var attachments: [AttachmentInfo] = []
         /// My album while its photos are prepared, before the core has them:
         /// their sizes reserve the bubble at its final shape at once.
-        var preparing: [LocalPhoto]?
+        var preparing: [LocalItem]?
         /// The local row this core row took over (my album, once the core
         /// had it): its bubble keeps that place and identity on screen.
         var shownAs: Int64?
@@ -54,7 +54,7 @@ final class ConversationModel {
 
         /// The album's one state; nil for a message without attachments.
         var phase: AlbumPhase? {
-            if preparing != nil { return .preparing }
+            if let preparing { return AlbumPhase.preparing(preparing) }
             return attachments.isEmpty ? nil : AlbumPhase.of(attachments, preparing: false)
         }
 
@@ -62,7 +62,7 @@ final class ConversationModel {
         /// Plage" (`caption`: its own by default); nil for a message without
         /// attachments.
         func attachmentText(caption: String? = nil, bundle: Bundle = .main, locale: Locale = .current) -> String? {
-            let kinds: [AttachmentKind] = preparing.map { $0.map { _ in .photo } }
+            let kinds: [AttachmentKind] = preparing?.map(\.kind)
                 // A kind this version does not know reads as a file, as the chats list does.
                 ?? attachments.map { $0.kind ?? .file }
             guard let first = kinds.first else { return nil }
@@ -1009,7 +1009,8 @@ final class ConversationModel {
                 let (width, height) = Self.pixels(photo.size)
                 var blurhash: String?
                 if case .ready(let prepared) = photo.state { blurhash = prepared.blurhash }
-                return LocalPhoto(id: photo.id, width: width, height: height, blurhash: blurhash)
+                return LocalItem(id: photo.id, kind: .photo, width: width, height: height, blurhash: blurhash,
+                                 durationMs: nil, progress: nil)
             }
             return Item(id: local.id, outgoing: true, text: album.caption, at: local.at,
                         delivery: Delivery(state: .pending, sealedAt: UInt64(local.at.timeIntervalSince1970),
@@ -1313,14 +1314,19 @@ final class ConversationModel {
     }
 }
 
-/// A photo of my album while it is prepared (plan, Decisions "preparation
+/// An item of my album while it is prepared (plan, Decisions "preparation
 /// runs in the app"): its pixel size, so the bubble takes its final shape
-/// at once, and its BlurHash once known.
-struct LocalPhoto: Equatable, Identifiable {
+/// at once, and its BlurHash once known. A video also has its duration and
+/// its compression's progress: 1 once ready, nil if it failed; a photo's
+/// progress is nil.
+struct LocalItem: Equatable, Identifiable {
     let id: UUID
+    let kind: AttachmentKind
     let width: UInt16
     let height: UInt16
     let blurhash: String?
+    let durationMs: UInt32?
+    let progress: Double?
 }
 
 /// One refresh at a time for the `.transfers` ticks (every 250 ms while a

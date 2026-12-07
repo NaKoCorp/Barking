@@ -83,7 +83,7 @@ final class ConversationModelTests: XCTestCase {
         let row = m.items.first { $0.preparing != nil }
         XCTAssertEqual(row?.preparing?.map(\.width), [4000])
         XCTAssertEqual(row?.preparing?.map(\.height), [3000])
-        XCTAssertEqual(row?.phase, .preparing)
+        XCTAssertEqual(row?.phase, .preparing(progress: nil))
         XCTAssertEqual(row?.text, "Plage")
         XCTAssertEqual(row?.local, true)
         d.messageList = ["b": [Message(id: 9, outgoing: true, body: "Plage", at: 1, delivery: .state(.pending))]]
