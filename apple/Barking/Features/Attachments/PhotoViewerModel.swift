@@ -79,6 +79,23 @@ final class PhotoViewerModel: Identifiable {
         !zoomed && (translation > Self.dismissDistance || velocity > Self.dismissVelocity)
     }
 
+    /// What one drag on the pages is, decided at its first move and kept
+    /// to its end: a pull down (the swipe to close), or anything else
+    /// (paging, a pinch, a pan of a zoomed photo).
+    enum Drag: Equatable {
+        case undecided, pull, other
+    }
+
+    /// The drag's kind after a move to `translation`. Mostly vertical and
+    /// downward at its first move: a pull; else never one. `blocked` (the
+    /// photo zoomed or being pinched) ends a pull for good.
+    nonisolated static func drag(_ kind: Drag, translation: CGSize, blocked: Bool) -> Drag {
+        if blocked { return .other }
+        guard kind == .undecided else { return kind }
+        let down = translation.height
+        return down > 0 && abs(down) > abs(translation.width) ? .pull : .other
+    }
+
     /// Plan Decisions: an ephemeral's copy would outlive its erasure.
     var canSave: Bool { !ephemeral }
     var canShare: Bool { !ephemeral }

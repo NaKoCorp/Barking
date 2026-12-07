@@ -67,6 +67,23 @@ final class PhotoViewerModelTests: XCTestCase {
         XCTAssertEqual(model.dismissOpacity(translation: -80), 1, "a drag upward does not fade")
     }
 
+    /// Decided at the first move and kept: a sideways drag never becomes a
+    /// pull, and a pinch or a zoom ends a pull for good.
+    func testDragKindIsLockedAtItsFirstMove() {
+        typealias M = PhotoViewerModel
+        XCTAssertEqual(M.drag(.undecided, translation: CGSize(width: 3, height: 20), blocked: false), .pull)
+        XCTAssertEqual(M.drag(.undecided, translation: CGSize(width: 20, height: 5), blocked: false), .other)
+        XCTAssertEqual(M.drag(.undecided, translation: CGSize(width: 0, height: -20), blocked: false), .other,
+                       "upward")
+        XCTAssertEqual(M.drag(.other, translation: CGSize(width: 0, height: 200), blocked: false), .other,
+                       "started sideways: never a pull")
+        XCTAssertEqual(M.drag(.pull, translation: CGSize(width: 80, height: 40), blocked: false), .pull,
+                       "a pull stays one when it drifts sideways")
+        XCTAssertEqual(M.drag(.pull, translation: CGSize(width: 0, height: 60), blocked: true), .other,
+                       "a pinch began: the pull ends")
+        XCTAssertEqual(M.drag(.undecided, translation: CGSize(width: 0, height: 60), blocked: true), .other)
+    }
+
     /// Plan Decisions: the copy would outlive the erasure.
     func testEphemeralCannotSaveOrShare() {
         let ephemeral = PhotoViewerModel(item: album(2, ttl: 3600), start: 0, senderName: "Ana")

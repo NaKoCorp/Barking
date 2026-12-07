@@ -27,9 +27,20 @@ struct PhotoViewer<Details: View>: View {
     @Environment(\.locale) private var locale
     /// The current page is zoomed in: no paging, no swipe down.
     @State private var zoomed = false
-    /// How far the photo is pulled down.
-    @State private var pull: CGFloat = 0
-    @State private var pulling = false
+    /// The photo is being pinched: a drag then is never a pull.
+    @State private var pinching = false
+    /// The drag in progress, for the screen: its kind and how far the
+    /// photo is pulled down. Reset however the drag goes, cancelled too
+    /// (a pinch, a zoom), springing back.
+    @GestureState(resetTransaction: Transaction(animation: Motion.gated(Motion.feedback, reduceMotion: false)))
+    private var pull = Pull()
+    /// The same drag's kind, for its release, keyed by where it started:
+    /// a cancelled drag never gets an end, and its kind must not carry
+    /// over to the next one.
+    @State private var decided: (start: CGPoint, kind: PhotoViewerModel.Drag)?
+    /// A pull released past the threshold: the photo stays there while
+    /// the cover goes.
+    @State private var released: CGFloat = 0
     @State private var shown: Bool
     @State private var showsDetails = false
 
@@ -48,7 +59,7 @@ struct PhotoViewer<Details: View>: View {
 
     var body: some View {
         // Under Reduce Motion the photo stays put; the pull still counts.
-        let follow = reduceMotion ? 0 : pull
+        let follow = reduceMotion ? 0 : max(pull.offset, released)
         ZStack {
             Color.black.opacity(model.dismissOpacity(translation: follow))
                 .ignoresSafeArea()
@@ -92,7 +103,8 @@ struct PhotoViewer<Details: View>: View {
             ForEach(Array(model.pages.enumerated()), id: \.element.id) { index, page in
                 let current = index == model.current
                 ViewerPage(page: page, near: model.isNear(index), current: current,
-                           zoomed: current ? $zoomed : .constant(false)) {
+                           zoomed: current ? $zoomed : .constant(false),
+                           onPinch: { if current { pinching = $0 } }) {
                     model.toggleBars(voiceOver: voiceOver)
                 }
                 .accessibilityElement(children: .ignore)
@@ -114,11 +126,16 @@ struct PhotoViewer<Details: View>: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .scrollDisabled(zoomed)
+        // Zoomed, or pulled down: this drag does not page.
+        .scrollDisabled(zoomed || pull.kind == .pull)
         .ignoresSafeArea()
         .simultaneousGesture(pullDown, isEnabled: !zoomed)
-        // A page left zoomed in cannot be: paging is off while zoomed.
-        .onChange(of: model.current) { zoomed = false }
+        // A page that stops being shown goes back to 1x (`ZoomableImage.current`).
+        .onChange(of: model.current) {
+            zoomed = false
+            pinching = false
+        }
+        .onChange(of: zoomed) { _, now in if now { decided = nil } }
     }
 
     /// VoiceOver's pages: one sideways (sliding, or at once under Reduce
@@ -132,24 +149,37 @@ struct PhotoViewer<Details: View>: View {
         AccessibilityNotification.PageScrolled(AttributedString(model.spokenLabel(page: model.current))).post()
     }
 
-    /// A swipe down: mostly vertical and downward, else the pager's.
+    /// A drag's kind and how far it pulls the photo down.
+    private struct Pull: Equatable {
+        var kind: PhotoViewerModel.Drag = .undecided
+        var offset: CGFloat = 0
+    }
+
+    /// A swipe down: mostly vertical and downward at its first move, and
+    /// not while the photo is zoomed or pinched (`PhotoViewerModel.drag`);
+    /// anything else is the pager's or the photo's. Released short of the
+    /// threshold, the photo springs back as the gesture state resets.
     private var pullDown: some Gesture {
-        DragGesture(minimumDistance: 12)
+        let blocked = zoomed || pinching
+        return DragGesture(minimumDistance: 12)
+            .updating($pull) { value, state, _ in
+                let kind = PhotoViewerModel.drag(state.kind, translation: value.translation, blocked: blocked)
+                state = Pull(kind: kind, offset: kind == .pull ? max(0, value.translation.height) : 0)
+            }
             .onChanged { value in
-                let down = value.translation.height
-                guard pulling || (down > 0 && abs(down) > abs(value.translation.width)) else { return }
-                pulling = true
-                pull = max(0, down)
+                let before = decided.flatMap { $0.start == value.startLocation ? $0.kind : nil } ?? .undecided
+                decided = (value.startLocation,
+                           PhotoViewerModel.drag(before, translation: value.translation, blocked: blocked))
             }
             .onEnded { value in
-                guard pulling else { return }
-                pulling = false
-                if model.shouldDismiss(translation: value.translation.height, velocity: value.velocity.height,
-                                       zoomed: zoomed) {
-                    close()
-                } else {
-                    withAnimation(Motion.gated(Motion.feedback, reduceMotion: reduceMotion)) { pull = 0 }
-                }
+                let kind = decided.flatMap { $0.start == value.startLocation ? $0.kind : nil }
+                decided = nil
+                guard kind == .pull,
+                      model.shouldDismiss(translation: value.translation.height, velocity: value.velocity.height,
+                                          zoomed: zoomed)
+                else { return }
+                released = max(0, value.translation.height)
+                close()
             }
     }
 
@@ -181,7 +211,7 @@ struct PhotoViewer<Details: View>: View {
                                                             locale: model.language.locale))
                     .font(.bMeta).foregroundStyle(Color.white.opacity(0.85))
             }
-            .lineLimit(1)
+            .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
             if !model.title.isEmpty {
@@ -241,6 +271,7 @@ private struct ViewerPage: View {
     let near: Bool
     let current: Bool
     @Binding var zoomed: Bool
+    let onPinch: (Bool) -> Void
     let onTap: () -> Void
 
     @Environment(\.displayScale) private var displayScale
@@ -267,7 +298,7 @@ private struct ViewerPage: View {
                         .contentShape(.rect)
                         .onTapGesture(perform: onTap)
                 } else if let image {
-                    ZoomableImage(image: image, zoomed: $zoomed, onTap: onTap)
+                    ZoomableImage(image: image, zoomed: $zoomed, current: current, onPinch: onPinch, onTap: onTap)
                 } else {
                     placeholder
                 }
