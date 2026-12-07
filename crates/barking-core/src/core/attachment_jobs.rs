@@ -585,11 +585,17 @@ impl Core {
         Ok(())
     }
 
-    /// "Réessayer" on `message_row`: each attachment `UploadFailed` uploads
+    /// "Réessayer" on `message_row`: each attachment `UploadFailed` whose
+    /// prepared file is still the one imported (`check_prepared`) uploads
     /// again (`Uploading`, its reference expiring at `now + LIFETIME_SECS`,
-    /// its holders kept but their chunks and expiries cleared: the nodes
-    /// take each chunk again under the new expiry), each `DownloadFailed`
-    /// downloads again (`Downloading`, requested). `MessageNotFound`.
+    /// the holders that took every chunk kept but their chunks and expiries
+    /// cleared, the nodes taking each chunk again under the new expiry, the
+    /// others dropped so that new nodes are tried: `reset_holders`); one
+    /// whose file is gone or changed leaves with no holder (`Uploaded`, no
+    /// holder row, no file: the recipient shows it "plus disponible");
+    /// one whose file cannot be read now stays `UploadFailed`. Each
+    /// `DownloadFailed` downloads again (`Downloading`, requested).
+    /// `MessageNotFound`.
     pub fn retry_transfer(&mut self, message_row: i64, now: u64) -> Result<()> {
         self.ensure_active()?;
         self.store.transaction(|tx| {
@@ -602,17 +608,19 @@ impl Core {
                 };
                 match row.state {
                     AttachmentState::UploadFailed => {
+                        match check_prepared(tx, &row, true)? {
+                            Prepared::Unchanged => {}
+                            Prepared::Unreadable => continue,
+                            Prepared::Gone => {
+                                leave_without_holders(tx, id, row.media)?;
+                                continue;
+                            }
+                        }
                         let chunks = chunks_of(&row)?;
                         attachment_of(&mut row.media)?.expires_at =
                             now.saturating_add(LIFETIME_SECS);
                         store_ref(tx, id, &row.media)?;
-                        tx.conn()
-                            .execute(
-                                "UPDATE attachment_holders SET done = ?2, expires_at = NULL \
-                                 WHERE attachment = ?1",
-                                params![id, vec![0u8; bitmap_len(chunks)]],
-                            )
-                            .map_err(map_err)?;
+                        reset_holders(tx, id, chunks)?;
                         tx.conn()
                             .execute(
                                 "UPDATE attachments SET state = ?2, progress_at = ?3 \
@@ -1074,9 +1082,11 @@ fn reupload_budget_used(q: &impl Queries, now: u64) -> Result<u64> {
 ///   contacts) lacks its padded size;
 /// - otherwise `Planned`: its padded size charged to the day, never
 ///   refunded; `Reuploading`, `reupload_at` and `progress_at` = `now`; its
-///   reference expiring at `now + LIFETIME_SECS`; its holders kept, their
-///   chunks and expiries cleared (the nodes take each chunk again under the
-///   new expiry, a failing one is replaced by the runner).
+///   reference expiring at `now + LIFETIME_SECS`; the holders that took
+///   every chunk kept, their chunks and expiries cleared (the nodes take
+///   each chunk again under the new expiry, a failing one is replaced by
+///   the runner), the others dropped (`reset_holders`): a holder gone for
+///   good is not dialed again.
 ///
 /// `Malformed` for an attachment that is not one I send.
 pub(super) fn plan_reupload(
@@ -1092,41 +1102,24 @@ pub(super) fn plan_reupload(
     if row.state == AttachmentState::Reuploading {
         return Ok(ReuploadPlan::Running);
     }
-    // Only a file gone (or never kept) or changed is permanent: any other
-    // I/O error waits for a later pass.
-    let Some(file) = row.file.as_deref().map(PathBuf::from) else {
-        return Ok(ReuploadPlan::NoFile);
-    };
-    match std::fs::metadata(&file) {
-        Ok(m) if m.is_file() => {}
-        Ok(_) => return Ok(ReuploadPlan::NoFile),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ReuploadPlan::NoFile),
-        Err(_) => return Ok(ReuploadPlan::Waiting),
+    // The cheap check first: the guards, then the whole file read.
+    match check_prepared(q, &row, false)? {
+        Prepared::Unchanged => {}
+        Prepared::Gone => return Ok(ReuploadPlan::NoFile),
+        Prepared::Unreadable => return Ok(ReuploadPlan::Waiting),
     }
-    let a = attachment_of(&mut row.media)?;
-    let padded = a.padded_size;
+    let padded = attachment_of(&mut row.media)?.padded_size;
     if !reupload_allowed(padded, net)
         || reupload_budget_used(q, now)?.saturating_add(padded) > REUPLOAD_BYTES_PER_DAY
     {
         return Ok(ReuploadPlan::Waiting);
     }
-    let hash: Option<Vec<u8>> = q
-        .conn()
-        .query_row(
-            "SELECT plain_hash FROM attachments WHERE id = ?1",
-            params![attachment],
-            |r| r.get(0),
-        )
-        .map_err(map_err)?;
-    let Some(hash) = hash.map(arr::<32>).transpose()? else {
-        return Ok(ReuploadPlan::NoFile);
-    };
-    match AttachmentFiles::verify_plain(&file, a.size, &hash) {
-        Ok(()) => {}
-        Err(CoreError::File(FILE_MISSING | FILE_CHANGED)) => return Ok(ReuploadPlan::NoFile),
-        Err(CoreError::File(_)) => return Ok(ReuploadPlan::Waiting),
-        Err(e) => return Err(e),
+    match check_prepared(q, &row, true)? {
+        Prepared::Unchanged => {}
+        Prepared::Gone => return Ok(ReuploadPlan::NoFile),
+        Prepared::Unreadable => return Ok(ReuploadPlan::Waiting),
     }
+    let a = attachment_of(&mut row.media)?;
     let chunks = a.chunks;
     a.expires_at = now.saturating_add(LIFETIME_SECS);
     store_ref(q, attachment, &row.media)?;
@@ -1135,12 +1128,7 @@ pub(super) fn plan_reupload(
         META_REUPLOAD_DAY,
         &(crate::mailbox::day_of(now), used.saturating_add(padded)),
     )?;
-    q.conn()
-        .execute(
-            "UPDATE attachment_holders SET done = ?2, expires_at = NULL WHERE attachment = ?1",
-            params![attachment, vec![0u8; bitmap_len(chunks)]],
-        )
-        .map_err(map_err)?;
+    reset_holders(q, attachment, chunks)?;
     q.conn()
         .execute(
             "UPDATE attachments SET state = ?2, reupload_at = ?3, progress_at = ?3 WHERE id = ?1",
@@ -1148,6 +1136,104 @@ pub(super) fn plan_reupload(
         )
         .map_err(map_err)?;
     Ok(ReuploadPlan::Planned)
+}
+
+/// What the prepared file of my attachment allows (`check_prepared`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prepared {
+    /// There (and, when verified, still the one imported).
+    Unchanged,
+    /// Gone, never kept, or no longer the one imported: nothing may be
+    /// uploaded from it (the same key and nonces over another plaintext
+    /// would reuse a nonce).
+    Gone,
+    /// Another I/O error: taken as temporary.
+    Unreadable,
+}
+
+/// The prepared file of my attachment `row`: whether it is there, and with
+/// `verify` whether it is still the one imported (`verify_plain` against
+/// its `plain_hash`, a read of the whole file).
+fn check_prepared(q: &impl Queries, row: &Row, verify: bool) -> Result<Prepared> {
+    let Some(file) = row.file.as_deref().map(PathBuf::from) else {
+        return Ok(Prepared::Gone);
+    };
+    match std::fs::metadata(&file) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Ok(Prepared::Gone),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Prepared::Gone),
+        Err(_) => return Ok(Prepared::Unreadable),
+    }
+    if !verify {
+        return Ok(Prepared::Unchanged);
+    }
+    let hash: Option<Vec<u8>> = q
+        .conn()
+        .query_row(
+            "SELECT plain_hash FROM attachments WHERE id = ?1",
+            params![row.id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    let Some(hash) = hash.map(arr::<32>).transpose()? else {
+        return Ok(Prepared::Gone);
+    };
+    let size = match &row.media.source {
+        MediaSource::Attachment(a) => a.size,
+        _ => return Err(CoreError::Store("not an attachment".into())),
+    };
+    match AttachmentFiles::verify_plain(&file, size, &hash) {
+        Ok(()) => Ok(Prepared::Unchanged),
+        Err(CoreError::File(FILE_MISSING | FILE_CHANGED)) => Ok(Prepared::Gone),
+        Err(CoreError::File(_)) => Ok(Prepared::Unreadable),
+        Err(e) => Err(e),
+    }
+}
+
+/// Before my attachment `id` of `chunks` chunks uploads again: the holders
+/// that took every chunk are kept, their chunks and expiries cleared (each
+/// chunk is put again under the new expiry); the others are dropped, so
+/// that a holder gone for good gives its place to a new node.
+fn reset_holders(q: &impl Queries, id: i64, chunks: u16) -> Result<()> {
+    for (node, done) in holder_rows(q, id)? {
+        if !(0..chunks).all(|i| has_bit(&done, i)) {
+            q.conn()
+                .execute(
+                    "DELETE FROM attachment_holders WHERE attachment = ?1 AND node = ?2",
+                    params![id, node.id.as_slice()],
+                )
+                .map_err(map_err)?;
+        }
+    }
+    q.conn()
+        .execute(
+            "UPDATE attachment_holders SET done = ?2, expires_at = NULL WHERE attachment = ?1",
+            params![id, vec![0u8; bitmap_len(chunks)]],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// My attachment `id`, whose prepared file is gone or changed, leaves with
+/// no holder: `Uploaded`, its holder rows and its reference's holders
+/// gone, its file forgotten (nothing uploads from it again); the recipient
+/// shows it "plus disponible".
+fn leave_without_holders(q: &impl Queries, id: i64, mut media: MediaRef) -> Result<()> {
+    attachment_of(&mut media)?.holders.clear();
+    store_ref(q, id, &media)?;
+    q.conn()
+        .execute(
+            "DELETE FROM attachment_holders WHERE attachment = ?1",
+            params![id],
+        )
+        .map_err(map_err)?;
+    q.conn()
+        .execute(
+            "UPDATE attachments SET state = ?2, file = NULL WHERE id = ?1",
+            params![id, AttachmentState::Uploaded as i64],
+        )
+        .map_err(map_err)?;
+    Ok(())
 }
 
 /// Whether my attachment `row` may go out again as it is at `now`: every

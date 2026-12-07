@@ -871,17 +871,89 @@ fn upload_gives_up_after_a_day() {
     let ups = uploads(&jobs);
     assert_eq!(ups.len(), 1);
     assert_eq!(ups[0].expires_at, now + 604_800);
-    // The holder is kept, its chunks to be put again under the new expiry.
-    assert_eq!(ups[0].holders.len(), 1);
-    assert!(ups[0].holders[0].done.is_empty());
-    let expiry: Option<i64> = a
-        .store
+    // The holder that took part of it is dropped: new nodes are tried.
+    assert!(ups[0].holders.is_empty());
+    assert_eq!(count(&a, "SELECT count(*) FROM attachment_holders"), 0);
+}
+
+/// The path of the prepared file of my attachment `attachment`.
+fn file_of(c: &Core, attachment: i64) -> PathBuf {
+    c.store
         .conn()
-        .query_row("SELECT expires_at FROM attachment_holders", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT file FROM attachments WHERE id = ?1",
+            [attachment],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+        .into()
+}
+
+/// Changes the first byte of the read-only file `file`, its length kept.
+fn alter(file: &Path) {
+    let mut perms = std::fs::metadata(file).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(file, perms).unwrap();
+    let mut bytes = std::fs::read(file).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// "Réessayer" after an upload gave up keeps a holder that took every
+/// chunk (its chunks put again under the new expiry) and drops those that
+/// took part of it (gone for good, they would end every run again).
+#[test]
+fn retry_drops_partial_holders() {
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let (row, attachment) = send_photo(dir.path(), &mut a, &b, 5 << 20, &mut rng);
+    for h in [holder(1), holder(2)] {
+        a.record_chunk_stored(attachment, h, 0, NOW + LIFETIME_SECS, NOW)
+            .unwrap();
+    }
+    for i in 0..2 {
+        a.record_chunk_stored(attachment, holder(3), i, NOW + LIFETIME_SECS, NOW)
+            .unwrap();
+    }
+    let later = NOW + UPLOAD_GIVE_UP_SECS + 1;
+    assert!(uploads(&a.next_transfers(later, NetKind::Wifi).unwrap()).is_empty());
+    assert_eq!(
+        state_of(&a, attachment),
+        AttachmentState::UploadFailed as i64
+    );
+    a.retry_transfer(row, later).unwrap();
+    let jobs = a.next_transfers(later, NetKind::Wifi).unwrap();
+    let ups = uploads(&jobs);
+    assert_eq!(ups.len(), 1);
+    let progress: Vec<_> = ups[0]
+        .holders
+        .iter()
+        .map(|h| (h.node, h.done.clone()))
+        .collect();
+    assert_eq!(progress, vec![(holder(3), vec![])]);
+}
+
+/// "Réessayer" never encrypts a prepared file changed since its import
+/// under the same key and nonces: the attachment leaves with no holder
+/// (the recipient shows it "plus disponible"), nothing uploads.
+#[test]
+fn retry_with_changed_file_leaves_without_holder() {
+    let (dir, mut a, _t, mut b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    bob_answers(&mut a, &mut b, &mut rng);
+    let (row, attachment) = send_photo(dir.path(), &mut a, &b, 5 << 20, &mut rng);
+    a.record_chunk_stored(attachment, holder(1), 0, NOW + LIFETIME_SECS, NOW)
         .unwrap();
-    assert_eq!(expiry, None);
+    let later = NOW + UPLOAD_GIVE_UP_SECS + 1;
+    assert!(uploads(&a.next_transfers(later, NetKind::Wifi).unwrap()).is_empty());
+    alter(&file_of(&a, attachment));
+    a.retry_transfer(row, later).unwrap();
+    assert!(uploads(&a.next_transfers(later, NetKind::Wifi).unwrap()).is_empty());
+    assert_eq!(count(&a, "SELECT count(*) FROM attachment_holders"), 0);
+    assert_eq!(a.seal_ready_attachments(later, &mut rng).unwrap(), 1);
+    assert!(stored_ref(&a, attachment).holders.is_empty());
+    assert!(uploads(&a.next_transfers(later + 1, NetKind::Wifi).unwrap()).is_empty());
 }
 
 #[test]
@@ -2144,6 +2216,29 @@ fn resend_keeps_downloaded_copy() {
         "no second confirmation"
     );
     assert_eq!(rowless_to(&p.b, alice_phone, LATER).len(), 1);
+}
+
+/// An upload again keeps the holders that took every chunk and drops one
+/// that took part of it: it is not dialed again.
+#[test]
+fn reupload_drops_partial_holders() {
+    let mut p = settled_pair();
+    let (_row, attachment, at) = not_delivered_photo(&mut p, 5 << 20);
+    p.a.record_chunk_stored(attachment, holder(3), 0, NOW + LIFETIME_SECS, NOW)
+        .unwrap();
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!(report.reuploads, 1);
+    let jobs = p.a.next_transfers(at, NetKind::Wifi).unwrap();
+    let ups = uploads(&jobs);
+    assert_eq!(ups.len(), 1);
+    let progress: Vec<_> = ups[0]
+        .holders
+        .iter()
+        .map(|h| (h.node, h.done.clone()))
+        .collect();
+    assert_eq!(progress, vec![(holder(1), vec![]), (holder(2), vec![])]);
 }
 
 #[test]
