@@ -953,7 +953,7 @@ struct ConversationView: View {
 
     /// The bubble's VoiceOver value (§7.1): the state sentence of a sent
     /// message, "Sent from another of your devices" without a record, the
-    /// time of a received one. An ephemeral adds how long it has left.
+    /// time of a received one or of my album not uploaded yet. An ephemeral adds how long it has left.
     /// `awaitingAcceptance`: On the network says "Awaiting acceptance", as
     /// the bubble's Large Content Viewer (invitations/rescue §10), then the
     /// bubble's time, which VoiceOver reads nowhere else.
@@ -969,6 +969,10 @@ struct ConversationView: View {
             } else if let d = item.delivery {
                 let rescueSentAt = d.rescueSentAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 base = d.state.spoken(d, rescueSentAt: rescueSentAt, bundle: bundle, locale: locale)
+            } else if item.awaitsUpload {
+                // The album's own state says where it is: the time, as under the bubble.
+                base = item.at.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale,
+                                                          timeZone: timeZone))
             } else {
                 base = BubbleMeta.sentElsewhere(bundle: bundle, locale: locale)
             }

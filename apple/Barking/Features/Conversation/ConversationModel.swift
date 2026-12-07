@@ -91,6 +91,16 @@ final class ConversationModel {
 
         /// The state under the bubble; nil shows the time only.
         var state: DeliveryState? { outgoing ? delivery?.state : nil }
+
+        /// My album not sent yet: its photos preparing, uploading, or an
+        /// upload that failed (my file still here). The core records its
+        /// delivery when it seals it, so no record here does not mean it
+        /// was sent from another of my devices.
+        var awaitsUpload: Bool {
+            guard outgoing, delivery == nil else { return false }
+            return preparing != nil
+                || attachments.contains { $0.phase == .uploading || ($0.phase == .failed && $0.path != nil) }
+        }
     }
 
     /// What the banner above the messages says.

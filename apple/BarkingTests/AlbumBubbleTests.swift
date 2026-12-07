@@ -71,4 +71,33 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertEqual(ConversationView.spokenAlbum(one, bundle: strings, locale: en), "Photo, preparing")
         XCTAssertNil(ConversationView.spokenAlbum(ConversationModel.Item(id: 3, outgoing: false, text: "hi", at: .now)))
     }
+
+    /// My album still uploading has no delivery record yet: it is not said
+    /// "Sent from another of your devices", only its time; one synced from
+    /// another device (to download) still is.
+    @MainActor
+    func testSpokenAlbumNotUploadedIsNotSentElsewhere() {
+        let en = Locale(identifier: "en")
+        let strings = Bundle.strings(for: en)
+        let utc = TimeZone(identifier: "UTC")!
+        let at = Date(timeIntervalSince1970: 1_700_000_000)
+        let time = at.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: en, timeZone: utc))
+        let elsewhere = BubbleMeta.sentElsewhere(bundle: strings, locale: en)
+        func spoken(_ item: ConversationModel.Item) -> String {
+            ConversationView.spoken(item, now: at, bundle: strings, locale: en, timeZone: utc)
+        }
+        let uploading = ConversationModel.Item(id: 1, outgoing: true, text: "Plage", at: at,
+                                               attachments: [item(.uploading, path: "/p/a.jpg")])
+        XCTAssertEqual(spoken(uploading), time)
+        let failedUpload = ConversationModel.Item(id: 2, outgoing: true, text: "", at: at,
+                                                  attachments: [item(.failed, path: "/p/a.jpg")])
+        XCTAssertEqual(spoken(failedUpload), time)
+        let preparing = ConversationModel.Item(id: -1, outgoing: true, text: "", at: at,
+                                               preparing: [LocalPhoto(id: UUID(), width: 4, height: 3, blurhash: nil)])
+        XCTAssertEqual(spoken(preparing), time)
+        let synced = ConversationModel.Item(id: 3, outgoing: true, text: "", at: at, attachments: [item(.toDownload)])
+        XCTAssertEqual(spoken(synced), elsewhere)
+        let failedDownload = ConversationModel.Item(id: 4, outgoing: true, text: "", at: at, attachments: [item(.failed)])
+        XCTAssertEqual(spoken(failedDownload), elsewhere)
+    }
 }
