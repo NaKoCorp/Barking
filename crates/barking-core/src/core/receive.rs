@@ -199,6 +199,18 @@ impl Core {
                     }
                     self.reload_root()?;
                 }
+                // Messages deleted on another of my devices (`SyncDelete`),
+                // committed: the files of their attachments go now. A sweep
+                // that fails is done again at the next `next_transfers`.
+                if matches!(
+                    outcome,
+                    ReceiveOutcome::Synced {
+                        kind: SyncKind::Delete,
+                        ..
+                    }
+                ) {
+                    let _ = self.sweep_attachment_files(now);
+                }
                 // A contact added by another of my devices (`SyncContact`), or
                 // a known contact's card updated by its invite (spec §7.7):
                 // what was held for it is replayed, each packet in its own

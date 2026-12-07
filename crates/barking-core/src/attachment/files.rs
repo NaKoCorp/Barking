@@ -210,6 +210,30 @@ impl AttachmentFiles {
             _ => Ok(()),
         }
     }
+
+    /// The local ids of the directories under `root` (entries named
+    /// otherwise are not ours: left alone). None without `root`.
+    pub fn stored(&self) -> Result<Vec<LocalId>> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(CoreError::File("list")),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|_| CoreError::File("list"))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Ok(bytes) = data_encoding::HEXLOWER.decode(name.as_bytes())
+                && let Ok(id) = <[u8; 32]>::try_from(bytes)
+            {
+                ids.push(LocalId(id));
+            }
+        }
+        Ok(ids)
+    }
 }
 
 /// `import` without its cleanup: `src` renamed to `path`, or copied to
@@ -397,6 +421,24 @@ mod tests {
         );
         assert!(!path.exists());
         assert!(!path.parent().unwrap().exists());
+    }
+
+    /// The directories listed are those named by a local id; anything else
+    /// under the root is not ours.
+    #[test]
+    fn stored_lists_local_ids_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = AttachmentFiles::new(dir.path().join("attachments"));
+        assert_eq!(files.stored().unwrap(), Vec::new(), "no root yet");
+        files.create(&mine(1)).unwrap();
+        files.create(&mine(2)).unwrap();
+        std::fs::write(dir.path().join("attachments").join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("attachments").join("ab")).unwrap();
+        let mut found = files.stored().unwrap();
+        found.sort_by_key(|id| id.0);
+        let mut want = vec![mine(1), mine(2)];
+        want.sort_by_key(|id| id.0);
+        assert_eq!(found, want);
     }
 
     /// One wire id, three rows (mine, and two senders of the same

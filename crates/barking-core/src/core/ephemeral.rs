@@ -73,7 +73,9 @@ impl Core {
     /// its row and its reactions, leaving a tombstone (a copy arriving
     /// later is refused). Packets, deliveries and the send queue are left
     /// alone. Also drops the `pending_seen` rows older than
-    /// `PENDING_SEEN_RETENTION_SECS`. Returns the erased row ids. Sends
+    /// `PENDING_SEEN_RETENTION_SECS`. Then, once committed, the files of
+    /// their attachments go (`sweep_attachment_files`): a download still
+    /// running writes nothing more. Returns the erased row ids. Sends
     /// nothing. Does nothing on a core opened for reading (the reads hide
     /// due rows anyway).
     pub fn expire_ephemeral(&mut self, now: u64) -> Result<Vec<i64>> {
@@ -83,6 +85,11 @@ impl Core {
         let erased = self.store.transaction(|tx| sweep(tx, now))?;
         // A failure notice for a message that no longer exists is moot.
         self.failed_notices.retain(|(_, row)| !erased.contains(row));
+        if !erased.is_empty() {
+            // The rows are erased and committed: a sweep that fails here
+            // is done again at the next `next_transfers`.
+            let _ = self.sweep_attachment_files(now);
+        }
         Ok(erased)
     }
 
@@ -287,7 +294,9 @@ pub(super) fn erase_if_due(q: &impl Queries, message_id: MessageId, now: u64) ->
 }
 
 /// Erases the message of row `row_id`: the row (its freed cells zeroed by
-/// `secure_delete`), its reactions, and a tombstone dated `now` so that no
+/// `secure_delete`), its reactions, its links to its attachments
+/// (`attachments::unlink_message`: their files go in the next sweep,
+/// `Core::sweep_attachment_files`), and a tombstone dated `now` so that no
 /// copy of it comes back. Never touches its deliveries, packets or send
 /// queue, nor the reaction packets about it. Returns its identifier, or
 /// `None` for an unknown row.
@@ -305,6 +314,7 @@ pub(super) fn erase_row(q: &impl Queries, row_id: i64, now: u64) -> Result<Optio
         return Ok(None);
     };
     let message = MessageId(arr(id)?);
+    super::attachments::unlink_message(q, row_id)?;
     q.add_tombstone(message, now)?;
     q.conn()
         .execute(

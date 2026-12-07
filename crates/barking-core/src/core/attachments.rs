@@ -9,6 +9,7 @@
 //! each linked to the attachments (`message_attachments`).
 
 use core::fmt;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use rand_core::CryptoRng;
@@ -257,6 +258,197 @@ impl Core {
         self.note_changes(changes);
         Ok(sealed)
     }
+
+    /// The local lifecycle (spec partie B, "Cycle de vie"): what goes with
+    /// the messages erased (`ephemeral::erase_row` unlinks them,
+    /// `unlink_message`). Run after each path that erases messages commits
+    /// (deletion here or from my other devices, ephemeral expiry, a
+    /// cancelled upload) and at each `next_transfers`. In one transaction:
+    ///
+    /// - a received attachment no message links any more: its row goes
+    ///   (a download still running records nothing more);
+    /// - one of mine no message links: its local file goes at once
+    ///   (`file` cleared: nothing uploads from it again), its row stays
+    ///   for its deletion bookkeeping (deletion key, expected devices:
+    ///   the nodes are erased once every expected device confirmed) until
+    ///   the nodes are erased (`erased_at`) or it is past its expiry;
+    /// - my messages still `Uploading` to a contact removed or blocked
+    ///   meanwhile (never sealed, nothing goes to them) become
+    ///   `NotDelivered`, so that they wait for nothing; their attachments
+    ///   no longer upload for them.
+    ///
+    /// Then, once committed, every directory under the attachment
+    /// directory that no attachment linked to a message owns is removed:
+    /// those above, and any left behind by an interrupted run. An
+    /// attachment linked by several messages (a shared upload, the same
+    /// reference twice) keeps its file while one of them is stored.
+    /// Returns the directories removed. Nothing on a core opened for
+    /// reading.
+    pub fn sweep_attachment_files(&mut self, now: u64) -> Result<u32> {
+        if self.store.is_read_only() {
+            return Ok(0);
+        }
+        let (kept, changes) = self.store.transaction(|tx| {
+            let changes = strand_uploading(tx)?;
+            drop_unlinked(tx, now)?;
+            Ok((linked_local_ids(tx)?, changes))
+        })?;
+        self.note_changes(changes);
+        let Some(files) = &self.attachment_files else {
+            return Ok(0);
+        };
+        let mut removed = 0u32;
+        for id in files.stored()? {
+            // A directory that cannot be removed now is tried again by the
+            // next sweep.
+            if !kept.contains(&id) && files.remove(&id).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+/// Unlinks the attachments of the message row `message_row`, as it is
+/// erased (`ephemeral::erase_row`, in its transaction: every path that
+/// deletes a message row). The attachments themselves, and their files, go
+/// in the next sweep (`Core::sweep_attachment_files`) unless another
+/// message still links them.
+pub(super) fn unlink_message(q: &impl Queries, message_row: i64) -> Result<()> {
+    q.conn()
+        .execute(
+            "DELETE FROM message_attachments WHERE message_row = ?1",
+            params![message_row],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Deletes the attachment row `id`, with its holders, expected devices and
+/// asks. Its files are left to the caller.
+pub(super) fn drop_row(q: &impl Queries, id: i64) -> Result<()> {
+    for table in [
+        "attachment_holders",
+        "attachment_expected",
+        "attachment_asks",
+    ] {
+        q.conn()
+            .execute(
+                &format!("DELETE FROM {table} WHERE attachment = ?1"),
+                params![id],
+            )
+            .map_err(map_err)?;
+    }
+    q.conn()
+        .execute("DELETE FROM attachments WHERE id = ?1", params![id])
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// My messages `Uploading` to a contact no longer known or blocked
+/// (`sweep_attachment_files`) become `NotDelivered`; returns their changes.
+fn strand_uploading(q: &impl Queries) -> Result<Vec<delivery::Change>> {
+    let rows: Vec<(i64, Vec<u8>)> = {
+        let mut stmt = q
+            .conn()
+            .prepare("SELECT id, contact_fp FROM messages WHERE direction = ?1 AND status = ?2")
+            .map_err(map_err)?;
+        stmt.query_map(
+            params![Direction::Out as i64, MessageStatus::Uploading as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)?
+    };
+    let mut changes = Vec::new();
+    for (row, contact) in rows {
+        let contact = Fingerprint(crate::store::arr(contact)?);
+        if q.get_contact(contact)?.is_some() && !q.block_state(contact)?.blocked {
+            continue;
+        }
+        q.conn()
+            .execute(
+                "UPDATE messages SET status = ?2 WHERE id = ?1",
+                params![row, MessageStatus::NotDelivered as i64],
+            )
+            .map_err(map_err)?;
+        changes.push((contact, row));
+    }
+    Ok(changes)
+}
+
+/// The attachment rows no message links (`sweep_attachment_files`): a
+/// received one goes; one of mine has its file cleared, and goes once its
+/// nodes are erased or it is past its expiry at `now`.
+fn drop_unlinked(q: &impl Queries, now: u64) -> Result<()> {
+    let rows: Vec<(i64, i64, Option<i64>)> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT id, direction, erased_at FROM attachments a WHERE NOT EXISTS \
+                 (SELECT 1 FROM message_attachments ma WHERE ma.attachment = a.id)",
+            )
+            .map_err(map_err)?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    for (id, direction, erased_at) in rows {
+        let done = direction != Direction::Out as i64 || erased_at.is_some() || {
+            let (mut media, _) =
+                load_ref(q, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
+            attachment_of(&mut media)?.expires_at < now
+        };
+        if done {
+            drop_row(q, id)?;
+        } else {
+            q.conn()
+                .execute(
+                    "UPDATE attachments SET file = NULL WHERE id = ?1 AND file IS NOT NULL",
+                    params![id],
+                )
+                .map_err(map_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// The local ids of the attachments a stored message links: the
+/// directories a sweep keeps.
+fn linked_local_ids(q: &impl Queries) -> Result<HashSet<LocalId>> {
+    let rows: Vec<(i64, Option<Vec<u8>>, Vec<u8>)> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT direction, sender_fp, wire_id FROM attachments a WHERE EXISTS \
+                 (SELECT 1 FROM message_attachments ma WHERE ma.attachment = a.id)",
+            )
+            .map_err(map_err)?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    rows.into_iter()
+        .map(|(direction, sender_fp, wire_id)| {
+            let direction = if direction == Direction::Out as i64 {
+                Direction::Out
+            } else {
+                Direction::In
+            };
+            let sender = sender_fp
+                .map(crate::store::arr)
+                .transpose()?
+                .map(Fingerprint);
+            Ok(LocalId::of(
+                direction,
+                sender.as_ref(),
+                &crate::store::arr(wire_id)?,
+            ))
+        })
+        .collect()
 }
 
 /// Records the attachments of the received message row `message_row` from

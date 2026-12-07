@@ -970,7 +970,10 @@ impl Core {
     ///
     /// Each deleted message leaves a tombstone (`insert_message` refuses
     /// its identifier for good) and the batch one `MessagesDeleted`
-    /// log entry, without content nor contact.
+    /// log entry, without content nor contact. Once committed, the local
+    /// files of their attachments no other message links go
+    /// (`sweep_attachment_files`); the row of one I sent stays until its
+    /// nodes are erased or it expires.
     ///
     /// The identifiers of the deleted messages go to my other devices, in
     /// the same transaction (`SyncDelete`, at most `MAX_SYNC_DELETE_IDS`
@@ -997,6 +1000,9 @@ impl Core {
         self.failed_notices
             .retain(|(_, row)| !row_ids.contains(row));
         self.note_changes(changes);
+        // Committed: the files of their attachments go now. A sweep that
+        // fails is done again at the next `next_transfers`.
+        let _ = self.sweep_attachment_files(now);
         Ok((outcome, packets))
     }
 
@@ -1063,6 +1069,8 @@ impl Core {
         let (outcome, changes, packets) = outcome;
         self.failed_notices.retain(|(_, row)| !rows.contains(row));
         self.note_changes(changes);
+        // As `delete_messages`.
+        let _ = self.sweep_attachment_files(now);
         Ok((outcome, packets))
     }
 }

@@ -3241,3 +3241,288 @@ fn ask_and_renewal_from_my_devices_unexpected() {
         assert_eq!(reason(r), "unexpected content for this mailbox");
     }
 }
+
+// --- Task 13: local lifecycle.
+
+use crate::attachment::CHUNK_BYTES;
+use crate::attachment::files::{AttachmentFiles, LocalId};
+
+/// The `AttachmentErased` entries of `c`'s log.
+fn erased_events(c: &Core) -> Vec<TransparencyEvent> {
+    c.transparency_log(100_000)
+        .unwrap()
+        .into_iter()
+        .map(|(_, e)| e)
+        .filter(|e| matches!(e, TransparencyEvent::AttachmentErased { .. }))
+        .collect()
+}
+
+/// The rows of `c`'s conversation with `contact`, whatever they hold.
+fn conversation(c: &Core, contact: &Fingerprint) -> Vec<i64> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT id FROM messages WHERE contact_fp = ?1 ORDER BY id")
+        .unwrap();
+    stmt.query_map([contact.0.as_slice()], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[test]
+fn deleting_message_erases_files() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let (att_a, att_b) = (dir.path().join("att-a"), dir.path().join("att-b"));
+    let rows = send_album(dir.path(), &mut a, &[bob], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    deliver(&mut t, &queued(&a, rows[0], true)[0], &mut rng);
+    assert_eq!(download_all(&mut b, &mut rng), 1);
+    assert_eq!(download_all(&mut t, &mut rng), 1);
+    assert_eq!(entries(&att_b), 1);
+    // Bob deletes the photo he received: its file and its row go.
+    let theirs = album_rows(&b, &alice)[0].id;
+    b.delete_messages(&[theirs], LATER, &mut rng).unwrap();
+    assert_eq!(entries(&att_b), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
+    // Alice deletes the message she sent: her file goes at once, the row
+    // stays with its deletion key and expected devices.
+    assert_eq!(entries(&att_a), 1);
+    a.delete_messages(&[rows[0]], LATER, &mut rng).unwrap();
+    assert_eq!(entries(&att_a), 0);
+    assert_eq!(
+        count(
+            &a,
+            "SELECT count(*) FROM attachments WHERE delete_key IS NOT NULL AND file IS NULL"
+        ),
+        1
+    );
+    assert_eq!(count(&a, "SELECT count(*) FROM message_attachments"), 0);
+    assert_eq!(expected(&a).len(), 2);
+    // The confirmations sealed by the downloads still count: an erasure.
+    let a_id = a.device.public().id();
+    for from in [&b, &t] {
+        for p in rowless_to(from, a_id, LATER) {
+            a.receive(&p.encode(), "t", LATER, &mut rng).unwrap();
+        }
+    }
+    assert_eq!(confirmed(&a).len(), 2);
+    let jobs = a.next_transfers(LATER, NetKind::Wifi).unwrap();
+    assert!(uploads(&jobs).is_empty());
+    let erase = erasures(&jobs);
+    assert_eq!(erase.len(), 1);
+    let attachment = erase[0].attachment;
+    // Logged for Bob, though the message is gone here.
+    a.record_erased(attachment, 2, LATER + 1).unwrap();
+    assert_eq!(
+        erased_events(&a),
+        vec![TransparencyEvent::AttachmentErased {
+            contact: bob,
+            nodes: 2
+        }]
+    );
+    // Erased: the next sweep drops the row.
+    assert!(
+        a.next_transfers(LATER + 2, NetKind::Wifi)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(count(&a, "SELECT count(*) FROM attachments"), 0);
+    assert_eq!(count(&a, "SELECT count(*) FROM attachment_expected"), 0);
+    assert_eq!(count(&a, "SELECT count(*) FROM attachment_holders"), 0);
+}
+
+/// Review Focus 5: an ephemeral attachment due while it downloads.
+#[test]
+fn ephemeral_due_mid_download() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let alice = a.fingerprint();
+    let att_b = dir.path().join("att-b");
+    let src = prepared(dir.path(), "big.jpg", 9 << 20);
+    let rows = a
+        .send_attachments(
+            &[b.fingerprint()],
+            vec![photo(src)],
+            CAPTION,
+            None,
+            Some(60),
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+    let mine = linked_attachments(&a, rows[0])[0];
+    for h in [holder(1), holder(2)] {
+        for i in 0..3 {
+            a.record_chunk_stored(mine, h, i, NOW + LIFETIME_SECS, NOW)
+                .unwrap();
+        }
+    }
+    assert_eq!(a.seal_ready_attachments(NOW, &mut rng).unwrap(), 1);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    let row = album_rows(&b, &alice)[0].id;
+    b.mark_seen(&[row], NOW, &mut rng).unwrap();
+    let jobs = b.next_transfers(NOW, NetKind::Wifi).unwrap();
+    let d = downloads(&jobs)[0];
+    let (attachment, file, size) = (d.attachment, d.file.clone(), d.size);
+    assert_eq!(chunk_count(d.padded), 3);
+    // Two chunks of three written and recorded.
+    let plain = vec![7u8; usize::try_from(CHUNK_BYTES).unwrap()];
+    for i in 0..2 {
+        AttachmentFiles::write_plain(&file, size, i, &plain).unwrap();
+        b.record_chunk_downloaded(attachment, i, NOW + 1, &mut rng)
+            .unwrap();
+    }
+    assert_eq!(entries(&att_b), 1);
+    // The delay passes: the message and every local file of it go.
+    assert_eq!(b.expire_ephemeral(NOW + 61).unwrap(), vec![row]);
+    assert_eq!(entries(&att_b), 0);
+    assert!(!file.exists());
+    assert!(downloads(&b.next_transfers(NOW + 62, NetKind::Wifi).unwrap()).is_empty());
+    // The runner, still going, cannot write the file back.
+    assert_eq!(
+        AttachmentFiles::write_plain(&file, size, 2, &plain),
+        Err(CoreError::File("missing file"))
+    );
+    assert!(!file.exists());
+    assert_eq!(entries(&att_b), 0);
+    // Nor record its chunk.
+    b.record_chunk_downloaded(attachment, 2, NOW + 63, &mut rng)
+        .unwrap();
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
+}
+
+/// "Avec la conversation": deleting every message of a conversation erases
+/// its files; removing the contact keeps the history, and so the files.
+#[test]
+fn deleting_conversation_messages_erases_files() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let att_b = dir.path().join("att-b");
+    for n in [2, 1] {
+        let rows = send_album(dir.path(), &mut a, &[bob], n, &mut rng);
+        deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    }
+    assert_eq!(download_all(&mut b, &mut rng), 3);
+    assert_eq!(entries(&att_b), 3);
+    b.remove_contact(&alice, LATER, &mut rng).unwrap();
+    let rows = conversation(&b, &alice);
+    assert_eq!(rows.len(), 2, "history kept");
+    b.next_transfers(LATER, NetKind::Wifi).unwrap();
+    assert_eq!(entries(&att_b), 3, "files kept with it");
+    b.delete_messages(&rows, LATER, &mut rng).unwrap();
+    assert_eq!(entries(&att_b), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
+}
+
+#[test]
+fn synced_deletion_erases_files() {
+    let (dir, mut a, mut t, b, mut rng) = album_parties();
+    let att_t = dir.path().join("att-t");
+    let rows = send_album(dir.path(), &mut a, &[b.fingerprint()], 1, &mut rng);
+    deliver(&mut t, &queued(&a, rows[0], true)[0], &mut rng);
+    assert_eq!(download_all(&mut t, &mut rng), 1);
+    assert_eq!(entries(&att_t), 1);
+    let (_, packets) = a.delete_messages(&rows, LATER, &mut rng).unwrap();
+    let deletes = packets
+        .iter()
+        .filter(|p| {
+            matches!(
+                t.receive(&p.encode(), "t", LATER, &mut rng).unwrap(),
+                ReceiveOutcome::Synced {
+                    kind: SyncKind::Delete,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(deletes, 1);
+    assert_eq!(entries(&att_t), 0);
+    assert_eq!(count(&t, "SELECT count(*) FROM attachments"), 0);
+}
+
+/// One upload for two recipients: the file stays while a message links it,
+/// on the sending device and on my other device (where the two copies link
+/// the same received row).
+#[test]
+fn shared_attachment_kept_while_linked() {
+    let (dir, mut a, mut t, b, mut rng) = album_parties();
+    let (_dc, c) = befriend(&mut a, "carol", 9);
+    let (att_a, att_t) = (dir.path().join("att-a"), dir.path().join("att-t"));
+    let to = [b.fingerprint(), c.fingerprint()];
+    let rows = send_album(dir.path(), &mut a, &to, 1, &mut rng);
+    for row in &rows {
+        deliver(&mut t, &queued(&a, *row, true)[0], &mut rng);
+    }
+    assert_eq!(download_all(&mut t, &mut rng), 1);
+    assert_eq!(entries(&att_t), 1);
+    // The sending device.
+    a.delete_messages(&rows[..1], LATER, &mut rng).unwrap();
+    assert_eq!(entries(&att_a), 1);
+    a.next_transfers(LATER, NetKind::Wifi).unwrap();
+    assert_eq!(entries(&att_a), 1, "Carol's message still links it");
+    a.delete_messages(&rows[1..], LATER, &mut rng).unwrap();
+    assert_eq!(entries(&att_a), 0);
+    assert_eq!(
+        count(&a, "SELECT count(*) FROM attachments"),
+        1,
+        "kept until erased"
+    );
+    // My other device.
+    let copies: Vec<i64> = to.iter().flat_map(|fp| conversation(&t, fp)).collect();
+    assert_eq!(copies.len(), 2);
+    t.delete_messages(&copies[..1], LATER, &mut rng).unwrap();
+    assert_eq!(entries(&att_t), 1);
+    assert_eq!(count(&t, "SELECT count(*) FROM attachments"), 1);
+    t.delete_messages(&copies[1..], LATER, &mut rng).unwrap();
+    assert_eq!(entries(&att_t), 0);
+    assert_eq!(count(&t, "SELECT count(*) FROM attachments"), 0);
+}
+
+/// A message still uploading when its contact is removed or blocked never
+/// leaves: it stops waiting (`NotDelivered`) and its upload stops, its
+/// file kept with the message.
+#[test]
+fn uploading_to_removed_or_blocked_contact_stops() {
+    let (dir, mut a, _t, b, mut rng) = album_parties();
+    let (_dc, c) = befriend(&mut a, "carol", 9);
+    let att_a = dir.path().join("att-a");
+    let (bob_row, _) = send_photo(dir.path(), &mut a, &b, 1_000, &mut rng);
+    let (carol_row, _) = send_photo(dir.path(), &mut a, &c, 1_000, &mut rng);
+    assert_eq!(
+        uploads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).len(),
+        2
+    );
+    a.remove_contact(&b.fingerprint(), NOW, &mut rng).unwrap();
+    a.block_contact(&c.fingerprint(), NOW, &mut rng).unwrap();
+    a.take_delivery_changes();
+    assert!(uploads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).is_empty());
+    for row in [bob_row, carol_row] {
+        assert_eq!(message_status(&a, row), MessageStatus::NotDelivered);
+    }
+    let mut changed: Vec<i64> = a
+        .take_delivery_changes()
+        .into_iter()
+        .map(|(_, r)| r)
+        .collect();
+    changed.sort_unstable();
+    assert_eq!(changed, vec![bob_row, carol_row]);
+    assert_eq!(entries(&att_a), 2);
+    // Nothing sealed for them later either.
+    assert_eq!(a.seal_ready_attachments(NOW, &mut rng).unwrap(), 0);
+}
+
+/// A directory left behind (a run interrupted between the commit and the
+/// removal) goes at the next sweep; one still linked stays.
+#[test]
+fn sweep_removes_leftover_directories() {
+    let (dir, mut a, _t, b, mut rng) = album_parties();
+    let att_a = dir.path().join("att-a");
+    send_photo(dir.path(), &mut a, &b, 1_000, &mut rng);
+    let stray = LocalId::of(Direction::In, Some(&b.fingerprint()), &[0x5A; 16]);
+    a.attachment_files().unwrap().create(&stray).unwrap();
+    assert_eq!(entries(&att_a), 2);
+    assert_eq!(a.sweep_attachment_files(NOW).unwrap(), 1);
+    assert_eq!(entries(&att_a), 1);
+    assert_eq!(a.sweep_attachment_files(NOW).unwrap(), 0);
+}

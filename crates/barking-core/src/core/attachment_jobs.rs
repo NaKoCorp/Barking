@@ -41,7 +41,7 @@ use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::attachments::{
-    attachment_of, bitmap_len, has_bit, known, linked, log_stored, rebuild_ref, store_ref,
+    attachment_of, bitmap_len, drop_row, has_bit, known, linked, log_stored, rebuild_ref, store_ref,
 };
 use super::log_limit::log_per_contact;
 use super::send::{Target, nothing_sealed};
@@ -235,9 +235,13 @@ impl Core {
     /// network the re-upload guards allow (`reupload_allowed`), its budget
     /// already charged by `plan_reupload`. A download's local file is
     /// created (empty) here when it has none; without an attachment
-    /// directory nothing is downloaded.
+    /// directory nothing is downloaded. The local lifecycle runs first
+    /// (`sweep_attachment_files`): an attachment no message links any more
+    /// is neither downloaded nor uploaded, and an `Uploading` one only for
+    /// a message still `Uploading`.
     pub fn next_transfers(&mut self, now: u64, net: NetKind) -> Result<Vec<TransferJob>> {
         self.ensure_active()?;
+        self.sweep_attachment_files(now)?;
         let files = self.attachment_files.clone();
         self.store.transaction(|tx| {
             give_up_uploads(tx, now)?;
@@ -247,16 +251,22 @@ impl Core {
                 tx,
                 // Not once every expected device confirmed: the erasure
                 // takes it, a holder filled later would keep its chunks.
+                // An `Uploading` one only for a message still waiting for
+                // it (not one stranded, `sweep_attachment_files`).
                 "direction = ?1 AND state IN (?2, ?3, ?4) AND erased_at IS NULL \
                  AND NOT (EXISTS (SELECT 1 FROM attachment_expected e \
                          WHERE e.attachment = attachments.id) \
                      AND NOT EXISTS (SELECT 1 FROM attachment_expected e \
-                         WHERE e.attachment = attachments.id AND e.confirmed_at IS NULL))",
+                         WHERE e.attachment = attachments.id AND e.confirmed_at IS NULL)) \
+                 AND (state <> ?2 OR EXISTS (SELECT 1 FROM message_attachments ma \
+                     JOIN messages m ON m.id = ma.message_row \
+                     WHERE ma.attachment = attachments.id AND m.status = ?5))",
                 params![
                     Direction::Out as i64,
                     AttachmentState::Uploading as i64,
                     AttachmentState::Uploaded as i64,
-                    AttachmentState::Reuploading as i64
+                    AttachmentState::Reuploading as i64,
+                    MessageStatus::Uploading as i64
                 ],
             )? {
                 if let Some(job) = upload_job(tx, id, now, net)? {
@@ -336,7 +346,8 @@ impl Core {
     /// `Downloaded` once every chunk is, which seals its confirmation for
     /// its sender (`seal_confirmation`); one the user cancelled (declined,
     /// not asked again) keeps the chunk but stays `Announced`. Nothing for
-    /// a row gone or not downloading (`Announced`, `Downloading`);
+    /// a row gone, no longer linked to a message (its message erased: the
+    /// sweep drops it) or not downloading (`Announced`, `Downloading`);
     /// `Malformed` for an attachment I send or a chunk past its last.
     pub fn record_chunk_downloaded(
         &mut self,
@@ -358,7 +369,8 @@ impl Core {
             if !matches!(
                 row.state,
                 AttachmentState::Announced | AttachmentState::Downloading
-            ) {
+            ) || linked_to_none(tx, attachment)?
+            {
                 return Ok(());
             }
             let chunks = chunks_of(&row)?;
@@ -425,11 +437,13 @@ impl Core {
 
     /// Records that the chunks of my attachment `attachment` were erased
     /// from `nodes` holders: `erased_at = now`, and `AttachmentErased`
-    /// logged for each contact a message linking it went to. Once only:
-    /// nothing for an attachment already erased. `Malformed` for an
-    /// attachment that is not one I send.
+    /// logged for each contact it went to (a message linking it, or a
+    /// contact expected to confirm it: the message may be deleted here
+    /// already). Once only: nothing for an attachment already erased.
+    /// `Malformed` for an attachment that is not one I send.
     pub fn record_erased(&mut self, attachment: i64, nodes: u8, now: u64) -> Result<()> {
         self.ensure_active()?;
+        let me = self.fingerprint();
         self.store.transaction(|tx| {
             let row = mine(tx, attachment)?;
             if row.erased_at.is_some() {
@@ -445,12 +459,13 @@ impl Core {
                 let mut stmt = tx
                     .conn()
                     .prepare(
-                        "SELECT DISTINCT m.contact_fp FROM message_attachments ma \
-                         JOIN messages m ON m.id = ma.message_row \
-                         WHERE ma.attachment = ?1 ORDER BY m.contact_fp",
+                        "SELECT m.contact_fp FROM message_attachments ma \
+                         JOIN messages m ON m.id = ma.message_row WHERE ma.attachment = ?1 \
+                         UNION SELECT account FROM attachment_expected \
+                         WHERE attachment = ?1 AND account <> ?2 ORDER BY 1",
                     )
                     .map_err(map_err)?;
-                stmt.query_map(params![attachment], |r| r.get(0))
+                stmt.query_map(params![attachment, me.0.as_slice()], |r| r.get(0))
                     .map_err(map_err)?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(map_err)?
@@ -520,14 +535,16 @@ impl Core {
     /// itself, whatever the network, until `request_download`), back to
     /// `Announced` if it was `Downloading`, its chunks already written
     /// kept. An upload of a
-    /// message still `Uploading`: the message is deleted, with its
-    /// attachments no other message links (rows and files; chunks already
-    /// on nodes expire there), tombstoned at `now`. Nothing for a message
+    /// message still `Uploading`: the message is erased
+    /// (`ephemeral::erase_row`), tombstoned at `now`, with the rows of its
+    /// attachments no other message links (never sealed: no one holds
+    /// their reference; chunks already on nodes expire there); their files
+    /// go once committed (`sweep_attachment_files`). Nothing for a message
     /// already sealed. `MessageNotFound`, or `Malformed` for no such
     /// attachment.
     pub fn cancel_transfer(&mut self, message_row: i64, index: u8, now: u64) -> Result<()> {
         self.ensure_active()?;
-        let (change, removed) = self.store.transaction(|tx| {
+        let change = self.store.transaction(|tx| {
             let id = attachment_at(tx, message_row, index)?;
             let row = load_row(tx, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
             if row.direction == Direction::In {
@@ -542,38 +559,28 @@ impl Core {
                         ],
                     )
                     .map_err(map_err)?;
-                return Ok((None, Vec::new()));
+                return Ok(None);
             }
             let Some(mut message) = tx.message_by_row(message_row)? else {
                 return Err(CoreError::MessageNotFound);
             };
             message.body.zeroize();
             if message.status != MessageStatus::Uploading {
-                return Ok((None, Vec::new()));
+                return Ok(None);
             }
             let links = linked(tx, message_row)?;
             ephemeral::erase_row(tx, message_row, now)?;
-            tx.conn()
-                .execute(
-                    "DELETE FROM message_attachments WHERE message_row = ?1",
-                    params![message_row],
-                )
-                .map_err(map_err)?;
-            let mut removed = Vec::new();
             for attachment in links {
-                if let Some(local) = delete_unlinked(tx, attachment)? {
-                    removed.push(local);
+                if linked_to_none(tx, attachment)? {
+                    drop_row(tx, attachment)?;
                 }
             }
-            Ok((Some((message.contact_fp, message_row)), removed))
+            Ok(Some((message.contact_fp, message_row)))
         })?;
-        if let Some(files) = &self.attachment_files {
-            for local in &removed {
-                // A file left behind is swept later.
-                let _ = files.remove(local);
-            }
-        }
         self.note_changes(change);
+        // Committed: the files go. A sweep that fails is done again at the
+        // next `next_transfers`.
+        let _ = self.sweep_attachment_files(now);
         Ok(())
     }
 
@@ -1675,10 +1682,8 @@ pub(super) fn apply_renewal(
     set_state(q, row.id, state)
 }
 
-/// Deletes my attachment `id` when no message links it any more: its row,
-/// holders, expected devices and asks. Returns the local id of its files,
-/// for the caller to remove after the commit.
-fn delete_unlinked(q: &impl Queries, id: i64) -> Result<Option<LocalId>> {
+/// Whether no message links the attachment `id` (its messages erased).
+fn linked_to_none(q: &impl Queries, id: i64) -> Result<bool> {
     let linked: bool = q
         .conn()
         .query_row(
@@ -1687,32 +1692,7 @@ fn delete_unlinked(q: &impl Queries, id: i64) -> Result<Option<LocalId>> {
             |r| r.get(0),
         )
         .map_err(map_err)?;
-    if linked {
-        return Ok(None);
-    }
-    let Some(row) = load_row(q, id)? else {
-        return Ok(None);
-    };
-    for table in [
-        "attachment_holders",
-        "attachment_expected",
-        "attachment_asks",
-    ] {
-        q.conn()
-            .execute(
-                &format!("DELETE FROM {table} WHERE attachment = ?1"),
-                params![id],
-            )
-            .map_err(map_err)?;
-    }
-    q.conn()
-        .execute("DELETE FROM attachments WHERE id = ?1", params![id])
-        .map_err(map_err)?;
-    Ok(Some(LocalId::of(
-        row.direction,
-        row.sender_fp.as_ref(),
-        &row.wire_id,
-    )))
+    Ok(!linked)
 }
 
 /// The view of an album item of a kind or source this client does not
