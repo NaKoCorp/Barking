@@ -305,6 +305,8 @@ final class ConversationModel {
         set { seen.sleep = newValue }
     }
     /// How the expiry timer waits (tests end the wait by hand).
+    /// Drops the pictures decoded from files whose message is gone.
+    var evictImages: @Sendable ([String]) async -> Void = { await AttachmentImages.shared.evict(paths: $0) }
     var expirySleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Sleeps until the next ephemeral is due, then erases it; one at a time.
     private(set) var expiryTimer: Task<Void, Never>?
@@ -702,6 +704,8 @@ final class ConversationModel {
         reads += 1
         let started = reads
         let messages = try? await core.messages(with: contact)
+        // Erased, expired or deleted rows take their pictures out of the cache.
+        if let messages { await evictImages(goneFiles(after: messages)) }
         // A failed read says nothing of what the core holds.
         show(messages ?? [], read: messages == nil ? nil : started)
         await refreshAwaiting()
@@ -711,6 +715,15 @@ final class ConversationModel {
         }
         reportSeen()
         await armExpiry()
+    }
+
+    /// The files of the rows that `messages` no longer holds, and that no
+    /// row still shown points to.
+    private func goneFiles(after messages: [Message]) -> [String] {
+        let kept = Set(messages.map(\.id))
+        let still = Set(messages.flatMap { $0.attachments.compactMap(\.path) })
+        let before = items.filter { !kept.contains($0.id) }
+        return Set(before.flatMap { $0.attachments.compactMap(\.path) }).subtracting(still).sorted()
     }
 
     /// What a row's media bubble shows: the message's media, or for a media

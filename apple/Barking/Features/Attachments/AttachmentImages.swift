@@ -30,6 +30,23 @@ actor AttachmentImages {
         return cache
     }()
 
+    /// The keys cached from each file path, so that a file that goes away
+    /// takes its pictures with it.
+    private var keysByPath: [String: Set<NSString>] = [:]
+
+    private func store(_ entry: Entry, key: NSString, path: String, cost: Int) {
+        cache.setObject(entry, forKey: key, cost: cost)
+        keysByPath[path, default: []].insert(key)
+    }
+
+    /// Drops everything decoded from the files at `paths` (photos, GIF
+    /// frames, posters): their message was erased, nothing may outlive it.
+    func evict(paths: [String]) {
+        for path in paths {
+            for key in keysByPath.removeValue(forKey: path) ?? [] { cache.removeObject(forKey: key) }
+        }
+    }
+
     /// The photo at `path`, its long side at most `maxPixel` pixels,
     /// orientation applied; nil when ImageIO cannot read it.
     func image(path: String, maxPixel: Int) async -> CGImage? {
@@ -45,7 +62,7 @@ actor AttachmentImages {
                                                       [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
-        cache.setObject(Entry(image: image), forKey: key, cost: image.bytesPerRow * image.height)
+        store(Entry(image: image), key: key, path: path, cost: image.bytesPerRow * image.height)
         return image
     }
 
@@ -60,7 +77,7 @@ actor AttachmentImages {
                                                maxBytes: maxBytes)
         else { return nil }
         let cost = image.frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }
-        cache.setObject(Entry(animated: image), forKey: key, cost: cost)
+        store(Entry(animated: image), key: key, path: path, cost: cost)
         return image
     }
 
@@ -74,7 +91,7 @@ actor AttachmentImages {
         guard let image = try? await VideoPoster.image(url: URL(fileURLWithPath: path), mime: mime,
                                                        maxPixel: maxPixel)
         else { return nil }
-        cache.setObject(Entry(image: image), forKey: key, cost: image.bytesPerRow * image.height)
+        store(Entry(image: image), key: key, path: path, cost: image.bytesPerRow * image.height)
         return image
     }
 

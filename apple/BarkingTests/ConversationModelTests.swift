@@ -1601,6 +1601,22 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items[0].phase, .uploading(done: 0, total: 1_000))
     }
 
+    /// An erased row takes the pictures decoded from its file out of the
+    /// cache; a row that stays keeps them.
+    func testExpiredEvictsTheRowsFiles() async {
+        var gone = photo(.ready, index: 0)
+        gone.path = "/files/gone"
+        var kept = photo(.ready, index: 0)
+        kept.path = "/files/kept"
+        let (d, m) = await loaded([album(5, [gone]), album(6, [kept])])
+        let evicted = Evicted()
+        m.evictImages = { await evicted.add($0) }
+        d.messageList = ["b": [album(6, [kept])]]
+        await m.handle(.expired(ids: [5]))
+        let paths = await evicted.paths
+        XCTAssertEqual(paths, ["/files/gone"])
+    }
+
     /// "Ask again" on each expired item; "too soon" is kept for the bubble.
     func testAskAgainTooSoonSurfaces() async {
         let (d, m) = await loaded([album(5, [photo(.expired, index: 0), photo(.ready, index: 1),
@@ -1650,4 +1666,9 @@ private final class LockedFlag: @unchecked Sendable {
     private var on = false
     func set() { lock.withLock { on = true } }
     var value: Bool { lock.withLock { on } }
+}
+
+private actor Evicted {
+    private(set) var paths: [String] = []
+    func add(_ more: [String]) { paths += more }
 }
