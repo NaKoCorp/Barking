@@ -108,7 +108,7 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
         let kind = Self.kind(of: path)
         let isOnline = path.status == .satisfied
         let (device, give, change): ((any DeviceHandle)?, NetworkKind?, (@Sendable () -> Void)?) = lock.withLock {
-            guard !cancelled, device != nil else { return (nil, nil, nil) }
+            guard !cancelled, self.device != nil else { return (nil, nil, nil) }
             let cameOnline = isOnline && online == false
             online = isOnline
             var give: NetworkKind?
@@ -117,7 +117,7 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
                 give = kind
             }
             let change = started && (give != nil || cameOnline) ? changed : nil
-            return (device, give, change)
+            return (self.device, give, change)
         }
         if let give { device?.setNetwork(kind: give) }
         if let change { change() } else { releaseStart() }
