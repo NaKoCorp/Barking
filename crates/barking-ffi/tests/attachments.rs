@@ -415,6 +415,87 @@ async fn stop_ends_run_quickly_and_resumes() {
     stop_all(nodes).await;
 }
 
+/// A run that resumes an upload starts its progress from what the earlier
+/// run recorded: chunk 0 already on its holders counts whole, and chunk 1
+/// in flight shows on top of it. Without that, nothing between 5 and 8 MiB
+/// could show (the run would count only its own chunks, under the
+/// recorded figure).
+#[tokio::test(flavor = "multi_thread")]
+async fn resumed_upload_progress_starts_from_recorded() {
+    // 4 MiB/s per chunk stream: each 4 MiB chunk takes about a second.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(4 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, _bob, fb, _) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        const MIB: u64 = 1 << 20;
+        let len = 9 << 20;
+        let (path, _) = prepared(src.path(), "long.mp4", len, 7);
+        let row = alice
+            .send_attachments(
+                vec![fb],
+                vec![item(&path, AttachmentKind::Video, len)],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap()[0];
+        // First run, stopped once chunk 1 moves: its holders got their
+        // answers for chunk 0, recorded before they send the next one.
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let start = Instant::now();
+        while !alice
+            .attachments(row)
+            .is_ok_and(|v| v[0].done_bytes > 4 * MIB + (512 << 10))
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "chunk 0 never up"
+            );
+            assert!(!run.is_finished(), "the run ended early");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        alice.stop_attachment_transfers();
+        let up = run.join().unwrap().unwrap();
+        assert_eq!((up.failed, up.sealed), (0, 0), "{up:?}");
+        let recorded = alice.attachments(row).unwrap()[0].done_bytes;
+        assert!((4 * MIB..len as u64).contains(&recorded), "{recorded}");
+
+        // Second run: never under the recorded figure, growing, and chunk
+        // 1's bytes show on top of chunk 0.
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let mut last = recorded;
+        let mut over_chunk_0 = Vec::new();
+        while !run.is_finished() {
+            match alice.attachments(row) {
+                Ok(v) => {
+                    let done = v[0].done_bytes;
+                    assert!(done >= last, "{done} after {last}");
+                    last = done;
+                    if done > 5 * MIB && done < 8 * MIB {
+                        over_chunk_0.push(done);
+                    }
+                }
+                Err(BarkingError::Locked) => {}
+                Err(e) => panic!("{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let again = run.join().unwrap().unwrap();
+        assert_eq!((again.sealed, again.failed), (1, 0), "{again:?}");
+        assert!(
+            !over_chunk_0.is_empty(),
+            "chunk 1's bytes never showed on top of chunk 0"
+        );
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
 /// The automatic download table of the spec, for the app's own checks.
 #[test]
 fn auto_download_table_exported() {

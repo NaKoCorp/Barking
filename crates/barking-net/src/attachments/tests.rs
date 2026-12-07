@@ -99,6 +99,10 @@ struct ChunkNet {
     /// Nodes whose every chunk transfer ends stopped by its hook
     /// (`Cancelled`), whatever the sink says.
     stopping: HashSet<NodeId>,
+    /// Every dial waits this long before it connects.
+    stall_dial: Option<Duration>,
+    /// Every chunk answer waits this long after the bytes moved.
+    stall_answer: Option<Duration>,
     held: Mutex<Held>,
     connects: Mutex<Vec<NodeId>>,
     puts: Mutex<Vec<(NodeId, u16)>>,
@@ -139,6 +143,9 @@ impl Connector for ChunkNet {
 
     async fn connect(&self, id: NodeId, _addrs: &[SocketAddr]) -> Result<NodeId, DialError> {
         self.connects.lock().unwrap().push(id);
+        if let Some(stall) = self.stall_dial {
+            tokio::time::sleep(stall).await;
+        }
         if self.down.contains(&id) {
             Err(DialError::Unreachable)
         } else {
@@ -173,6 +180,9 @@ impl Chunker for ChunkNet {
             return Err(DialError::Cancelled);
         }
         pieces(data.len(), progress)?;
+        if let Some(stall) = self.stall_answer {
+            tokio::time::sleep(stall).await;
+        }
         let index = (0..50)
             .find(|i| chunk_id(&file_key(), *i) == chunk)
             .expect("a chunk of the test attachment");
@@ -200,6 +210,9 @@ impl Chunker for ChunkNet {
         Ok(match held {
             Some(bytes) => {
                 pieces(bytes.len(), progress)?;
+                if let Some(stall) = self.stall_answer {
+                    tokio::time::sleep(stall).await;
+                }
                 ChunkRead::Data {
                     bytes,
                     expires_at: EXPIRES,
@@ -1001,7 +1014,7 @@ async fn dial_cancelled_ends_stopped() {
         !events
             .iter()
             .any(|e| matches!(e, Event::DownloadFailed(_) | Event::Downloaded(0))),
-        "chunk 0 never moved to holder 2: {events:?}"
+        "no download failed and chunk 0 not fetched elsewhere: {events:?}"
     );
 }
 
@@ -1068,4 +1081,54 @@ async fn cancel_mid_chunk_stops_without_failing() {
         "{:?}",
         sink.events()
     );
+}
+
+/// Plan, "`close()` during a run": a job cancelled while a dial or a
+/// node's answer waits (a stalled node) stops within the poll, not at the
+/// stall's end: nothing reported failed, nothing counted.
+#[tokio::test]
+async fn stop_cuts_a_stalled_dial_or_answer() {
+    const STALL: Duration = Duration::from_secs(30);
+    // One small chunk: sealing it costs nothing next to the poll.
+    const SIZE: u64 = 3_000;
+    let good = sealed_chunks(&file_key(), SIZE);
+    for (dial, answer) in [(true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let view = view_of(&[1, 2, 3], &[]);
+        let up = upload_job(prepared(dir.path(), SIZE), SIZE, Vec::new());
+        let down = download_job(dir.path(), SIZE, vec![holder_of(1)]);
+        for job in [TransferJob::Upload(up), TransferJob::Download(down)] {
+            let net = ChunkNet {
+                stall_dial: dial.then_some(STALL),
+                stall_answer: answer.then_some(STALL),
+                ..ChunkNet::default()
+            };
+            for (i, bytes) in good.iter().enumerate() {
+                net.serve(id_of(1), u16::try_from(i).unwrap(), bytes.clone());
+            }
+            let sink = Sink::default();
+            let started = Instant::now();
+            let (report, ()) = tokio::join!(
+                run_transfers(&view, vec![job], &net, &sink, opts(true)),
+                async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    sink.cancelled.store(true, Ordering::Relaxed);
+                }
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "dial {dial}, answer {answer}: {:?}",
+                started.elapsed()
+            );
+            assert_eq!(report, TransferReport::default());
+            assert!(
+                !sink
+                    .events()
+                    .iter()
+                    .any(|e| matches!(e, Event::HolderFailed(_) | Event::DownloadFailed(_))),
+                "{:?}",
+                sink.events()
+            );
+        }
+    }
 }

@@ -45,6 +45,17 @@ const DOWN_ENDS_WITHIN: Duration = Duration::from_secs(55);
 /// The timing-sensitive tests run one at a time.
 static TIMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// The nodes' clock offset is process-wide (`set_clock_offset`): a test
+/// that moves it holds this for writing (`ClockMove`), every other test
+/// holds it for reading, so none runs its nodes on a moved clock (deposits
+/// refused as expired). Taken after `TIMING` by the tests that take both.
+static CLOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// The nodes' clock left alone while this test runs.
+async fn clock_kept() -> tokio::sync::RwLockReadGuard<'static, ()> {
+    CLOCK.read().await
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -386,6 +397,7 @@ async fn exchange_from_single_seeds(nodes: &[TestNode], a: usize, b: usize) -> (
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_clients_discover_from_different_single_seeds() {
+    let _clock = clock_kept().await;
     capture_logs();
     let nodes = network(0..NODES, |_| {
         barking_node::config::DEFAULT_REPLICATION_BYTES_PER_HOUR
@@ -402,6 +414,7 @@ async fn two_clients_discover_from_different_single_seeds() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn swallowing_node_is_avoided_and_message_still_arrives() {
+    let _clock = clock_kept().await;
     capture_logs();
     let (mut alice, mut bob, fb, _) = acquainted();
     let rng = &mut rand::rng();
@@ -555,6 +568,7 @@ fn batch(tag: &str) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cut_mid_sync_resumes() {
     let _timing = TIMING.lock().await;
+    let _clock = clock_kept().await;
     capture_logs();
     let (mut alice, mut bob, fb, fa) = acquainted();
     let rng = &mut rand::rng();
@@ -667,6 +681,7 @@ async fn cut_mid_sync_resumes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_network_puts_first_copy_before_maintenance() {
     let _timing = TIMING.lock().await;
+    let _clock = clock_kept().await;
     capture_logs();
     let (mut alice, _bob, fb, _) = acquainted();
     let rng = &mut rand::rng();
@@ -746,6 +761,7 @@ fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_ip_or_mailbox_in_logs_or_plaintext_state() {
+    let _clock = clock_kept().await;
     let logs = capture_logs();
     tracing::info!(target: "barking_net", "log capture probe");
     let nodes = network(0..NODES, |_| {
@@ -811,6 +827,7 @@ const SLOW_SYNC: Duration = Duration::from_secs(5);
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_link_backlog_and_intro_progress() {
     let _timing = TIMING.lock().await;
+    let _clock = clock_kept().await;
     capture_logs();
     let (mut alice, mut bob, fb, fa) = acquainted();
     // Carol writes to Bob for the first time: his introduction mailbox.
@@ -890,6 +907,7 @@ async fn slow_link_backlog_and_intro_progress() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn subscribed_device_gets_a_wake_for_a_new_message() {
     let _timing = TIMING.lock().await;
+    let _clock = clock_kept().await;
     capture_logs();
     const SEAL_KEY_ID: u8 = 1;
     const APNS_TOKEN: [u8; 32] = [0xB0; 32];
@@ -969,6 +987,7 @@ async fn subscribed_device_gets_a_wake_for_a_new_message() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deposit_and_fetch_record_route() {
+    let _clock = clock_kept().await;
     capture_logs();
     let nodes = network(0..1, |_| {
         barking_node::config::DEFAULT_REPLICATION_BYTES_PER_HOUR
@@ -1015,10 +1034,17 @@ async fn deposit_and_fetch_record_route() {
 
 // --- Delivery verdict (spec §15.5) ---
 
-/// Puts the nodes' clock back on the system clock when dropped.
-struct ClockReset;
+/// The right to move the nodes' clock, no other test running nodes
+/// meanwhile (`CLOCK`); puts it back on the system clock when dropped.
+struct ClockMove(#[allow(dead_code)] tokio::sync::RwLockWriteGuard<'static, ()>);
 
-impl Drop for ClockReset {
+impl ClockMove {
+    async fn take() -> ClockMove {
+        ClockMove(CLOCK.write().await)
+    }
+}
+
+impl Drop for ClockMove {
     fn drop(&mut self) {
         set_clock_offset(0);
     }
@@ -1077,7 +1103,7 @@ async fn deposit_one(
 async fn sender_sees_not_delivered_after_relay_purge() {
     let _timing = TIMING.lock().await;
     capture_logs();
-    let _reset = ClockReset;
+    let _clock = ClockMove::take().await;
     let nodes = network_with(0..NODES, |spec| spec.purge_interval = Some(TICK)).await;
     let boot = seed(&nodes[0]);
     let (mut alice, _bob, fb, _) = acquainted();
@@ -1099,7 +1125,7 @@ async fn sender_sees_not_delivered_after_relay_purge() {
 async fn ack_just_before_expiry_is_received() {
     let _timing = TIMING.lock().await;
     capture_logs();
-    let _reset = ClockReset;
+    let _clock = ClockMove::take().await;
     let nodes = network_with(0..NODES, |spec| spec.purge_interval = Some(TICK)).await;
     let boot = seed(&nodes[0]);
     let (mut alice, mut bob, fb, fa) = acquainted();
@@ -1129,7 +1155,7 @@ async fn ack_just_before_expiry_is_received() {
 async fn ack_on_a_holder_other_than_the_senders_best_is_never_not_delivered() {
     let _timing = TIMING.lock().await;
     capture_logs();
-    let _reset = ClockReset;
+    let _clock = ClockMove::take().await;
     // No replication: a receipt stays on the one node it was deposited on,
     // as in production until the hourly pass copies it.
     let nodes = network_with(0..NODES, |spec| {
@@ -1191,7 +1217,7 @@ async fn end_to_end_rotation() {
 
     let _timing = TIMING.lock().await;
     capture_logs();
-    let _reset = ClockReset;
+    let _clock = ClockMove::take().await;
     let nodes = network_with(0..NODES, |spec| spec.purge_interval = Some(TICK)).await;
     let boot = seed(&nodes[0]);
     let (mut alice, mut bob, _fb, fa) = acquainted();
@@ -1518,6 +1544,7 @@ fn holders(nodes: &[TestNode]) -> Vec<&TestNode> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachment_photo_round_trip() {
+    let _clock = clock_kept().await;
     let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
     let src = tempfile::tempdir().unwrap();
     let (path, bytes) = prepared(src.path(), "photo.jpg", 300_000, 1);
@@ -1556,6 +1583,7 @@ async fn attachment_photo_round_trip() {
 /// bytes and metadata come through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachment_album_of_ten() {
+    let _clock = clock_kept().await;
     let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
     let src = tempfile::tempdir().unwrap();
     let kinds = [
@@ -1618,6 +1646,7 @@ async fn attachment_album_of_ten() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachment_resume_after_cut() {
     let _timing = TIMING.lock().await;
+    let _clock = clock_kept().await;
     capture_logs();
     // 1 MiB/s per node: a full chunk takes about four seconds.
     let nodes = network_with(0..ATTACHMENT_NODES, |spec| spec.chunk_rate = Some(1 << 20)).await;
@@ -1679,6 +1708,7 @@ async fn attachment_resume_after_cut() {
 /// Bob downloads and confirms; Alice's erasure then empties every holder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachment_erased_after_confirmations() {
+    let _clock = clock_kept().await;
     let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
     let src = tempfile::tempdir().unwrap();
     let (path, bytes) = prepared(src.path(), "voice.m4a", 50_000, 4);
@@ -1715,6 +1745,7 @@ async fn attachment_erased_after_confirmations() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachment_200_mib() {
     let _timing = TIMING.lock().await;
+    let _clock = clock_kept().await;
     let (mut alice, mut bob, fb, fa, nodes, view) = attachment_parties().await;
     let src = tempfile::tempdir().unwrap();
     let size = barking_core::attachment::MAX_ATTACHMENT_BYTES as usize;

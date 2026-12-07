@@ -376,14 +376,16 @@ struct RunState {
     progress: HashMap<i64, Progress>,
 }
 
-/// What a run moved of one attachment, some perhaps still waiting in
-/// memory to be recorded.
+/// Where one attachment stands in this run: what earlier runs recorded
+/// (seeded from its job, `Transfers::seed`) and what this run moved,
+/// some perhaps still waiting in memory to be recorded.
 #[derive(Default)]
 struct Progress {
-    /// Upload: the holders that took each chunk (a holder that failed
-    /// since left out: its replacement takes them again).
+    /// Upload: the holders that took each chunk, in an earlier run or
+    /// this one (a holder that failed since left out: its replacement
+    /// takes them again).
     stored: HashMap<u16, HashSet<[u8; 32]>>,
-    /// Download: chunks written.
+    /// Download: chunks written, in an earlier run or this one.
     downloaded: BTreeSet<u16>,
     /// Sealed bytes of a chunk in flight, by chunk and holder (plan, "live
     /// byte progress"): kept until the chunk is on `MIN_HOLDERS` (upload),
@@ -478,6 +480,32 @@ impl Transfers {
         s.cancelled.clear();
         s.progress.clear();
         Some(RunGuard(self))
+    }
+
+    /// Seeds the progress of the run's `jobs` with what earlier runs
+    /// recorded: an upload's holders and the chunks each has, a download's
+    /// chunks written. A resumed job then shows its bytes in flight on top
+    /// of them (a holder that took the chunk before counts it whole), not
+    /// from zero under the recorded figure.
+    fn seed(&self, jobs: &[TransferJob]) {
+        let mut s = self.lock();
+        for job in jobs {
+            match job {
+                TransferJob::Upload(u) => {
+                    let p = s.progress.entry(u.attachment).or_default();
+                    for h in &u.holders {
+                        for &index in &h.done {
+                            p.stored.entry(index).or_default().insert(h.node.id);
+                        }
+                    }
+                }
+                TransferJob::Download(d) => {
+                    let p = s.progress.entry(d.attachment).or_default();
+                    p.downloaded.extend(d.done.iter().copied());
+                }
+                TransferJob::Erase(_) => {}
+            }
+        }
     }
 
     /// Stops the run in progress: every job ends at its next piece, as
@@ -835,6 +863,7 @@ impl Device {
                     NetState::load(core, t, allow_private).map_err(BarkingError::storage)?;
                 Ok((jobs, state.view))
             })?;
+            self.transfers.seed(&jobs);
             let sink = DeviceSink::new(self);
             let report = if jobs.is_empty() {
                 barking_net::TransferReport::default()
@@ -1113,6 +1142,62 @@ mod tests {
         t.note_stored(7, [2; 32], 0);
         assert_eq!(shown(&t), size);
         assert!(t.lock().progress[&7].partial.is_empty());
+    }
+
+    /// A job resumed in a new run starts from what earlier runs recorded:
+    /// an upload whose holder A took the chunk before shows B's bytes in
+    /// flight at once (A counts it whole), a download its chunks written
+    /// plus the one in flight.
+    #[test]
+    fn seeded_jobs_show_progress_on_resume() {
+        use barking_core::attachment::crypto::FileKey;
+        use barking_core::core::{DownloadJob, HolderProgress, UploadJob};
+
+        let addr: std::net::SocketAddr = "192.0.2.1:4433".parse().unwrap();
+        let up_size = 3 * MIB;
+        let up = UploadJob {
+            attachment: 7,
+            key: FileKey([9; 32]),
+            file: PathBuf::from("up"),
+            size: up_size,
+            padded: padded_size(up_size),
+            placement: [0; 16],
+            delete_public: [3; 32],
+            expires_at: 0,
+            holders: vec![HolderProgress {
+                node: HolderNode { id: [1; 32], addr },
+                done: vec![0],
+            }],
+            again: false,
+        };
+        let down_size = 6 * MIB;
+        let down = DownloadJob {
+            attachment: 8,
+            key: FileKey([9; 32]),
+            file: PathBuf::from("down"),
+            size: down_size,
+            padded: padded_size(down_size),
+            holders: vec![HolderNode { id: [1; 32], addr }],
+            done: vec![0],
+            expires_at: 0,
+        };
+        let t = Transfers::default();
+        let _run = t.begin().unwrap();
+        t.seed(&[TransferJob::Upload(up), TransferJob::Download(down)]);
+        let shown = |row: i64, phase: AttachmentPhase, size: u64| {
+            let mut info = info(Some(AttachmentKind::Photo));
+            info.phase = phase;
+            info.size = size;
+            info.done_bytes = 0;
+            t.add_progress(row, &mut info);
+            info.done_bytes
+        };
+        assert_eq!(shown(7, AttachmentPhase::Uploading, up_size), 0);
+        t.note_partial(7, 0, [2; 32], on_wire(up_size, 0, MIB));
+        assert_eq!(shown(7, AttachmentPhase::Uploading, up_size), MIB);
+        assert_eq!(shown(8, AttachmentPhase::Downloading, down_size), 4 * MIB);
+        t.note_partial(8, 1, [1; 32], on_wire(down_size, 1, MIB));
+        assert_eq!(shown(8, AttachmentPhase::Downloading, down_size), 5 * MIB);
     }
 
     /// `stop_attachment_transfers`: every job of the run stops; the next
