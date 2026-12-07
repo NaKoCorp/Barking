@@ -375,8 +375,9 @@ struct RunState {
 /// The chunks a run recorded, some perhaps still waiting in memory.
 #[derive(Default)]
 struct Progress {
-    /// Upload: holders that took each chunk.
-    stored: HashMap<u16, usize>,
+    /// Upload: the holders that took each chunk (a holder that failed
+    /// since left out: its replacement takes them again).
+    stored: HashMap<u16, HashSet<[u8; 32]>>,
     /// Download: chunks written.
     downloaded: BTreeSet<u16>,
 }
@@ -394,7 +395,7 @@ impl Progress {
         let up: u64 = self
             .stored
             .iter()
-            .filter(|(_, holders)| **holders >= MIN_HOLDERS)
+            .filter(|(_, holders)| holders.len() >= MIN_HOLDERS)
             .map(|(i, _)| chunk_len(size, *i))
             .sum();
         let down: u64 = self.downloaded.iter().map(|i| chunk_len(size, *i)).sum();
@@ -448,14 +449,25 @@ impl Transfers {
         self.lock().cancelled.contains(&attachment)
     }
 
-    fn note_stored(&self, attachment: i64, index: u16) {
+    fn note_stored(&self, attachment: i64, node: [u8; 32], index: u16) {
         let mut s = self.lock();
-        *s.progress
+        s.progress
             .entry(attachment)
             .or_default()
             .stored
             .entry(index)
-            .or_default() += 1;
+            .or_default()
+            .insert(node);
+    }
+
+    /// `node` failed as a holder of `attachment`: the core drops it, its
+    /// chunks no longer count.
+    fn note_holder_failed(&self, attachment: i64, node: [u8; 32]) {
+        if let Some(p) = self.lock().progress.get_mut(&attachment) {
+            for holders in p.stored.values_mut() {
+                holders.remove(&node);
+            }
+        }
     }
 
     fn note_downloaded(&self, attachment: i64, index: u16) {
@@ -567,10 +579,19 @@ impl<'a> DeviceSink<'a> {
         }
     }
 
+    /// Records `record` behind those waiting. With none waiting, the lock
+    /// is waited for up to `RECORD_LOCK_WAIT`; behind waiting ones it is
+    /// only tried (the order is kept by the queue, and a run whose lock
+    /// is busy does not stall `RECORD_LOCK_WAIT` per chunk).
     fn record(&self, record: Record) {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let wait = if queue.is_empty() {
+            RECORD_LOCK_WAIT
+        } else {
+            Duration::ZERO
+        };
         queue.push(record);
-        let written = self.device.with_core_within(RECORD_LOCK_WAIT, |core| {
+        let written = self.device.with_core_within(wait, |core| {
             self.apply_all(core, &mut queue);
             Ok(())
         });
@@ -604,7 +625,9 @@ impl<'a> DeviceSink<'a> {
 
 impl TransferSink for DeviceSink<'_> {
     fn chunk_stored(&self, attachment: i64, node: HolderNode, index: u16, expires_at: u64) {
-        self.device.transfers.note_stored(attachment, index);
+        self.device
+            .transfers
+            .note_stored(attachment, node.id, index);
         self.record(Record::Stored {
             attachment,
             node,
@@ -615,6 +638,7 @@ impl TransferSink for DeviceSink<'_> {
     }
 
     fn holder_failed(&self, attachment: i64, node: [u8; 32]) {
+        self.device.transfers.note_holder_failed(attachment, node);
         self.record(Record::HolderFailed { attachment, node });
     }
 
@@ -870,6 +894,34 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DeviceConfig;
+    use crate::lock::DbLock;
+
+    fn info(kind: Option<AttachmentKind>) -> AttachmentInfo {
+        AttachmentInfo {
+            index: 0,
+            kind,
+            raw_kind: 0,
+            phase: AttachmentPhase::Ready,
+            size: 1,
+            done_bytes: 1,
+            mime: String::new(),
+            width: 0,
+            height: 0,
+            duration_ms: None,
+            waveform: None,
+            file_name: None,
+            blurhash: None,
+            path: None,
+            holders: 0,
+            expires_at: 0,
+            erased_at: None,
+            original_bytes: None,
+            stripped: 0,
+            auto: false,
+            asks_left: 0,
+        }
+    }
 
     #[test]
     fn chunk_bytes_of_the_last_chunk() {
@@ -884,14 +936,150 @@ mod tests {
     fn run_progress_counts_chunks_on_enough_holders() {
         let size = CHUNK_BYTES + 10;
         let mut p = Progress::default();
-        p.stored.insert(0, 1);
+        p.stored.insert(0, HashSet::from([[1; 32]]));
         assert_eq!(p.done_bytes(size), 0);
-        p.stored.insert(0, MIN_HOLDERS);
-        p.stored.insert(1, 3);
+        p.stored.insert(0, HashSet::from([[1; 32], [2; 32]]));
+        p.stored
+            .insert(1, HashSet::from([[1; 32], [2; 32], [3; 32]]));
         assert_eq!(p.done_bytes(size), size);
         let mut d = Progress::default();
         d.downloaded.insert(1);
         assert_eq!(d.done_bytes(size), 10);
+    }
+
+    /// A holder that failed no longer counts: the progress shown drops back
+    /// until its replacement takes the chunks.
+    #[test]
+    fn failed_holder_leaves_the_progress() {
+        let t = Transfers::default();
+        let _run = t.begin().unwrap();
+        t.note_stored(7, [1; 32], 0);
+        t.note_stored(7, [2; 32], 0);
+        let shown = |t: &Transfers| {
+            let mut info = info(Some(AttachmentKind::Photo));
+            info.size = 100;
+            info.done_bytes = 0;
+            t.add_progress(7, &mut info);
+            info.done_bytes
+        };
+        assert_eq!(shown(&t), 100);
+        t.note_holder_failed(7, [2; 32]);
+        assert_eq!(shown(&t), 0);
+        t.note_stored(7, [3; 32], 0);
+        assert_eq!(shown(&t), 100);
+    }
+
+    /// Holder rows of my attachment `attachment`, in the order added.
+    fn holder_ids(device: &Device, attachment: i64) -> Vec<[u8; 32]> {
+        device
+            .with_core(|core| {
+                Ok(core
+                    .next_transfers(now(), NetKind::Wifi)?
+                    .into_iter()
+                    .find_map(|job| match job {
+                        TransferJob::Upload(u) if u.attachment == attachment => {
+                            Some(u.holders.iter().map(|h| h.node.id).collect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default())
+            })
+            .unwrap()
+    }
+
+    /// The lock busy (plan, "no lock during transfers"): the records wait
+    /// in memory, a later one waits behind them without waiting for the
+    /// lock, and once the lock is free they are all written in their
+    /// order: the failed holder is dropped before its replacement (a
+    /// fourth holder) is recorded.
+    #[test]
+    fn busy_lock_keeps_records_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = |key: u8, name: &str| DeviceConfig {
+            db_path: dir.path().join(format!("{name}.db")).display().to_string(),
+            lock_path: dir
+                .path()
+                .join(format!("{name}.lock"))
+                .display()
+                .to_string(),
+            db_key: vec![key; 32],
+            lock_timeout_ms: 300,
+            allow_private: true,
+            attachments_dir: dir
+                .path()
+                .join(format!("{name}-files"))
+                .display()
+                .to_string(),
+        };
+        let alice = Device::create(config(1, "alice"), "a".into())
+            .unwrap()
+            .device;
+        let bob = Device::create(config(2, "bob"), "b".into()).unwrap().device;
+        let fb = alice
+            .add_contact_bytes(bob.contact_card_bytes().unwrap(), None)
+            .unwrap();
+        // Two chunks: a holder with one of them is not complete.
+        let path = dir.path().join("video.mp4");
+        std::fs::write(&path, vec![5u8; (CHUNK_BYTES + 10) as usize]).unwrap();
+        let item = AttachmentInput {
+            path: path.display().to_string(),
+            kind: AttachmentKind::Video,
+            mime: "video/mp4".into(),
+            width: 1,
+            height: 1,
+            duration_ms: Some(1_000),
+            waveform: None,
+            file_name: None,
+            blurhash: None,
+            original_bytes: 1,
+            stripped: 0,
+        };
+        let row = alice
+            .send_attachments(vec![fb], vec![item], String::new(), None, None)
+            .unwrap()[0];
+        let attachment = alice
+            .with_core(|core| Ok(core.attachment_rows(row)?[0]))
+            .unwrap();
+        let node = |n: u8| HolderNode {
+            id: [n; 32],
+            addr: "192.0.2.1:4433".parse().unwrap(),
+        };
+        let expires_at = now() + 3_600;
+        // Three holders, each with chunk 0.
+        alice
+            .with_core(|core| {
+                for n in 1..=3 {
+                    core.record_chunk_stored(attachment, node(n), 0, expires_at, now())?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            holder_ids(&alice, attachment),
+            vec![[1; 32], [2; 32], [3; 32]]
+        );
+
+        let sink = DeviceSink::new(&alice);
+        let held = DbLock::acquire(&dir.path().join("alice.lock"), Duration::ZERO).unwrap();
+        sink.holder_failed(attachment, [1; 32]);
+        let started = std::time::Instant::now();
+        sink.chunk_stored(attachment, node(4), 0, expires_at);
+        // Behind a waiting record: tried, not waited for.
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert_eq!(sink.queue.lock().unwrap().len(), 2);
+        drop(held);
+        assert_eq!(
+            holder_ids(&alice, attachment),
+            vec![[1; 32], [2; 32], [3; 32]]
+        );
+
+        sink.chunk_stored(attachment, node(4), 1, expires_at);
+        assert!(sink.queue.lock().unwrap().is_empty());
+        assert!(!sink.cancelled(attachment), "every record taken");
+        assert_eq!(
+            holder_ids(&alice, attachment),
+            vec![[2; 32], [3; 32], [4; 32]]
+        );
     }
 
     /// One run at a time; a cancel counts only while one goes.
@@ -914,29 +1102,6 @@ mod tests {
 
     #[test]
     fn preview_of_items_counts_known_kinds() {
-        let info = |kind| AttachmentInfo {
-            index: 0,
-            kind,
-            raw_kind: 0,
-            phase: AttachmentPhase::Ready,
-            size: 1,
-            done_bytes: 1,
-            mime: String::new(),
-            width: 0,
-            height: 0,
-            duration_ms: None,
-            waveform: None,
-            file_name: None,
-            blurhash: None,
-            path: None,
-            holders: 0,
-            expires_at: 0,
-            erased_at: None,
-            original_bytes: None,
-            stripped: 0,
-            auto: false,
-            asks_left: 0,
-        };
         assert_eq!(AttachmentPreview::of_items(&[]), None);
         assert_eq!(AttachmentPreview::of_items(&[info(None)]), None);
         assert_eq!(
