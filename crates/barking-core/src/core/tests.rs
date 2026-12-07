@@ -20976,4 +20976,262 @@ mod blocked_and_full {
     }
 }
 
+// --- Automatic resends: message candidates and guards.
+
+/// Candidates of `c` at `now`, as `(body, lost_only, capped)`.
+fn auto_candidates(c: &Core, contact: &Fingerprint, now: u64) -> Vec<(String, bool, bool)> {
+    let rows = c.messages_with(contact, NOW).unwrap();
+    auto_resend::message_candidates(&c.store, now)
+        .unwrap()
+        .into_iter()
+        .map(|k| {
+            assert_eq!(k.contact, *contact);
+            let body = rows.iter().find(|m| m.id == k.row_id).unwrap().body.clone();
+            (body, k.lost_only, k.capped)
+        })
+        .collect()
+}
+
+/// End of the wait for a delivery sealed at `sealed_at`: its packet expired
+/// and no node can hold its ack any more.
+fn lost_from(sealed_at: u64) -> u64 {
+    sealed_at + DEFAULT_TTL_SECS + ACK_GRACE_SECS
+}
+
+/// A time when a delivery sealed at `NOW` is lost: out of the send queue
+/// (past its expiry plus the ack grace) and past `lost_from(NOW)`.
+const LOST: u64 = NOW + DEFAULT_TTL_SECS + ACK_GRACE_SECS + 1;
+
+/// `text` sent by Alice at `NOW` and deposited, then let go from her send
+/// queue without a verdict (still `OnNetwork`) at `LOST`.
+fn send_lost(p: &mut Pair, text: &str) -> Packet {
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, text, NOW, &mut p.rng).unwrap();
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    p.a.expire_due(LOST).unwrap();
+    assert_eq!(outbox_row(&p.a, sent[0].id), None);
+    assert_eq!(status_of(&p.a, &bob, text), MessageStatus::OnNetwork);
+    sent[0].clone()
+}
+
+#[test]
+fn auto_candidates_include_not_delivered() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "never left", NOW, &mut p.rng).unwrap();
+    let expiry = u64::from(sent[0].expires_at);
+    assert!(auto_candidates(&p.a, &bob, expiry + 1).is_empty());
+    p.a.expire_due(expiry + 1).unwrap();
+    assert_eq!(
+        status_of(&p.a, &bob, "never left"),
+        MessageStatus::NotDelivered
+    );
+    assert_eq!(
+        auto_candidates(&p.a, &bob, expiry + 1),
+        vec![("never left".to_string(), false, false)]
+    );
+}
+
+#[test]
+fn auto_candidates_include_lost_without_verdict() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    // Sealed between two expiry steps: its packet expires before the wait
+    // counted from its sealing is over.
+    let sealed = NOW + 300;
+    let sent = p.a.send_text(&bob, "lost", sealed, &mut p.rng).unwrap();
+    p.a.record_deposit(sent[0].id, NODE, sealed + 1).unwrap();
+    let gone = u64::from(sent[0].expires_at) + ACK_GRACE_SECS + 1;
+    assert!(gone < lost_from(sealed));
+    p.a.expire_due(gone).unwrap();
+    assert_eq!(outbox_row(&p.a, sent[0].id), None);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::OnNetwork);
+    // Out of the queue, but not lost before that wait is over.
+    assert!(auto_candidates(&p.a, &bob, lost_from(sealed) - 1).is_empty());
+    assert_eq!(
+        auto_candidates(&p.a, &bob, lost_from(sealed)),
+        vec![("lost".to_string(), true, false)]
+    );
+}
+
+#[test]
+fn auto_candidates_lost_waits_for_the_queue() {
+    // Still in the send queue (the verdict may come): not lost, whatever
+    // the time.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "awaiting", NOW, &mut p.rng).unwrap();
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    assert!(outbox_row(&p.a, sent[0].id).is_some());
+    assert!(auto_candidates(&p.a, &bob, LOST).is_empty());
+}
+
+#[test]
+fn auto_candidates_skip_received_blocked_removed_ephemeral_rescued() {
+    // Received: its ack came, then its packet left the queue.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "received", NOW, &mut p.rng).unwrap();
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    let ack = ack_from(&mut p.b, &sent[0], &mut p.rng).unwrap();
+    p.a.receive(&ack.encode(), "t", NOW + 2, &mut p.rng)
+        .unwrap();
+    p.a.expire_due(LOST).unwrap();
+    assert_eq!(status_of(&p.a, &bob, "received"), MessageStatus::Received);
+    assert!(auto_candidates(&p.a, &bob, LOST).is_empty());
+
+    // Blocked contact: a lost message and a failed one.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    send_lost(&mut p, "to blocked");
+    let failed = p.a.send_text(&bob, "failed", NOW, &mut p.rng).unwrap();
+    p.a.expire_due(u64::from(failed[0].expires_at) + 1).unwrap();
+    assert_eq!(auto_candidates(&p.a, &bob, LOST).len(), 2);
+    p.a.block_contact(&bob, NOW, &mut p.rng).unwrap();
+    assert!(auto_candidates(&p.a, &bob, LOST).is_empty());
+
+    // Removed contact: its history is kept, nothing goes.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    send_lost(&mut p, "to removed");
+    assert_eq!(auto_candidates(&p.a, &bob, LOST).len(), 1);
+    p.a.remove_contact(&bob, NOW, &mut p.rng).unwrap();
+    assert!(has_message(&p.a, &bob, "to removed"));
+    assert!(auto_candidates(&p.a, &bob, LOST).is_empty());
+
+    // Ephemeral past its `expire_at`: its longest delay ends with its
+    // packet, so it is due once it failed.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent =
+        p.a.send_message(
+            &bob,
+            "ephemeral",
+            None,
+            Some(crate::content::MAX_TTL_SECS),
+            NOW,
+            &mut p.rng,
+        )
+        .unwrap();
+    let expiry = u64::from(sent[0].expires_at);
+    p.a.expire_due(expiry + 1).unwrap();
+    assert_eq!(
+        status_of(&p.a, &bob, "ephemeral"),
+        MessageStatus::NotDelivered
+    );
+    assert!(auto_candidates(&p.a, &bob, expiry + 1).is_empty());
+    // The same row without a due date is listed.
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET expire_at = NULL WHERE ttl_secs IS NOT NULL",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        auto_candidates(&p.a, &bob, expiry + 1),
+        vec![("ephemeral".to_string(), false, false)]
+    );
+
+    // Rescued: its delivery failed, a rescue packet carries it.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "rescued", NOW, &mut p.rng).unwrap();
+    let mid = message_id_of(&p.a, &bob, "rescued");
+    let expiry = u64::from(sent[0].expires_at);
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    put_rescue(&mut p.a, bob, 0x51, &[mid], expiry + 86_400, &sent[0]);
+    assert!(p.a.confirm_expired(sent[0].id, expiry + 1).unwrap());
+    assert_eq!(delivery_state(&p.a, sent[0].id).0, 5);
+    assert_eq!(status_of(&p.a, &bob, "rescued"), MessageStatus::Rescued);
+    assert!(auto_candidates(&p.a, &bob, expiry + 1).is_empty());
+}
+
+#[test]
+fn auto_candidates_capped() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let failed = p.a.send_text(&bob, "failed", NOW, &mut p.rng).unwrap();
+    p.a.expire_due(u64::from(failed[0].expires_at) + 1).unwrap();
+    send_lost(&mut p, "lost");
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET auto_resends = ?1",
+            [i64::from(auto_resend::AUTO_RESEND_MAX)],
+        )
+        .unwrap();
+    // A failed one at the cap waits for a manual Retry; a lost one is listed
+    // to be turned `NotDelivered`.
+    assert_eq!(
+        auto_candidates(&p.a, &bob, LOST),
+        vec![("lost".to_string(), true, true)]
+    );
+    p.a.store
+        .conn()
+        .execute("UPDATE messages SET auto_resends = 2", [])
+        .unwrap();
+    assert_eq!(
+        auto_candidates(&p.a, &bob, LOST),
+        vec![
+            ("failed".to_string(), false, false),
+            ("lost".to_string(), true, false)
+        ]
+    );
+}
+
+#[test]
+fn auto_candidates_skip_other_devices() {
+    let (_d, mut a, mut t, b, _v1, mut rng) = alice_tablet_bob();
+    let bob = b.fingerprint();
+    let sent = a.send_text(&bob, "from a", NOW, &mut rng).unwrap();
+    // Bob's device first, then the copy for my tablet.
+    t.receive(&sent[1].encode(), "t", NOW, &mut rng).unwrap();
+    assert!(t.store.get_contact(bob).unwrap().is_some());
+    assert!(has_message(&t, &bob, "from a"));
+    let expiry = u64::from(sent[0].expires_at);
+    a.expire_due(expiry + 1).unwrap();
+    t.expire_due(expiry + 1).unwrap();
+    assert_eq!(auto_candidates(&a, &bob, expiry + 1).len(), 1);
+    assert!(auto_candidates(&t, &bob, expiry + 1).is_empty());
+    assert!(auto_candidates(&t, &bob, LOST).is_empty());
+}
+
+#[test]
+fn contact_alive_counts_from_added_at() {
+    let (_da, mut a) = party("a", 1);
+    let (_db, mut b) = party("b", 2);
+    let mut rng = StdRng::seed_from_u64(5);
+    let t0 = NOW;
+    let day = 86_400;
+    a.add_contact(&b.contact_card("Bob").unwrap(), Some("bob"), t0, &mut rng)
+        .unwrap();
+    let bob = b.fingerprint();
+    // Never heard of: alive for 30 days from its addition.
+    assert!(auto_resend::contact_alive(&a.store, bob, t0 + 29 * day).unwrap());
+    assert!(!auto_resend::contact_alive(&a.store, bob, t0 + 30 * day).unwrap());
+    assert!(!auto_resend::contact_alive(&a.store, bob, t0 + 31 * day).unwrap());
+    // A packet from it 30 days on: alive again, for 30 days from then.
+    let heard = t0 + 30 * day;
+    b.add_contact(
+        &a.contact_card("Alice").unwrap(),
+        Some("alice"),
+        heard,
+        &mut rng,
+    )
+    .unwrap();
+    let pkt = b
+        .send_text(&a.fingerprint(), "hello", heard, &mut rng)
+        .unwrap();
+    assert!(matches!(
+        a.receive(&pkt[0].encode(), "t", heard, &mut rng).unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    assert!(auto_resend::contact_alive(&a.store, bob, t0 + 31 * day).unwrap());
+    assert!(auto_resend::contact_alive(&a.store, bob, heard + 30 * day - 1).unwrap());
+    assert!(!auto_resend::contact_alive(&a.store, bob, heard + 30 * day).unwrap());
+    // An unknown contact is never alive.
+    assert!(!auto_resend::contact_alive(&a.store, Fingerprint([9; 32]), t0).unwrap());
+}
+
 mod transparency;

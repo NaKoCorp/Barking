@@ -15,6 +15,7 @@
 //! the nodes, and its restore).
 
 mod admin;
+mod auto_resend;
 mod backup;
 mod contacts;
 pub(crate) mod delivery;
