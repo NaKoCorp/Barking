@@ -197,6 +197,88 @@ async fn photo_end_to_end() {
     stop_all(nodes).await;
 }
 
+/// Spec partie C: an album of ten photos with a 4000-byte caption goes end
+/// to end: one message, the ten references in album order with their
+/// dimensions and BlurHash, ten byte-identical downloads, ten erasures.
+#[tokio::test(flavor = "multi_thread")]
+async fn album_of_ten_photos_with_caption() {
+    // A 28-character BlurHash.
+    const BLURHASH: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    let nodes = nodes_with(|_| {}).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        // Incompressible, distinct per photo (xorshift64, one seed each).
+        let mut files: Vec<Vec<u8>> = Vec::new();
+        let mut items = Vec::new();
+        for n in 0..10usize {
+            let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ ((n as u64 + 1) << 32);
+            let bytes: Vec<u8> = (0..300_000)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 24) as u8
+                })
+                .collect();
+            let path = src.path().join(format!("photo{n}.jpg"));
+            std::fs::write(&path, &bytes).unwrap();
+            let mut it = item(&path, AttachmentKind::Photo, bytes.len());
+            it.width = 2048;
+            it.height = 1536;
+            it.blurhash = Some(BLURHASH.into());
+            items.push(it);
+            files.push(bytes);
+        }
+        let caption = "é".repeat(2000);
+        assert_eq!(caption.len(), 4000);
+
+        let (row, _) = send_and_deliver(&alice, &bob, &fb, items, &caption);
+        assert_eq!(alice.attachments(row).unwrap().len(), 10);
+
+        let got = last_received(&bob, &fa);
+        assert_eq!(
+            bob.messages_with(fa.clone())
+                .unwrap()
+                .iter()
+                .filter(|m| !m.outgoing)
+                .count(),
+            1,
+            "one message for the whole album"
+        );
+        assert_eq!(got.body, caption);
+        assert_eq!(got.attachments.len(), 10);
+        for (n, a) in got.attachments.iter().enumerate() {
+            assert_eq!(usize::from(a.index), n, "album order");
+            assert_eq!(a.phase, AttachmentPhase::ToDownload);
+            assert_eq!(a.kind, Some(AttachmentKind::Photo));
+            assert_eq!((a.width, a.height), (2048, 1536));
+            assert_eq!(a.blurhash.as_deref(), Some(BLURHASH));
+            assert_eq!(a.size, 300_000);
+        }
+
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((down.downloaded, down.failed), (10, 0), "{down:?}");
+        let ready = bob.attachments(got.id).unwrap();
+        assert_eq!(ready.len(), 10);
+        for (n, a) in ready.iter().enumerate() {
+            assert_eq!(a.phase, AttachmentPhase::Ready, "photo {n}");
+            let file = a.path.clone().expect("the downloaded file");
+            assert!(std::fs::read(file).unwrap() == files[n], "photo {n}");
+        }
+
+        bob.sync(DEADLINE_MS).unwrap();
+        alice.sync(DEADLINE_MS).unwrap();
+        let erase = alice.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(erase.erased, 10, "{erase:?}");
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
 /// Spec, automatic download: a video on cellular waits for a touch.
 #[tokio::test(flavor = "multi_thread")]
 async fn video_on_cellular_waits_for_tap() {
