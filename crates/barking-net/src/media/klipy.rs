@@ -151,19 +151,22 @@ struct Shape {
     ext: &'static str,
 }
 
-fn shape(kind: MediaKind) -> Shape {
+/// How Klipy serves `kind`; `None` for a kind it does not serve (an
+/// attachment), which the provider table refuses before any request.
+fn shape(kind: MediaKind) -> Option<Shape> {
     let (segment, entry_type, format, ext) = match kind {
         MediaKind::Gif => ("gifs", "gif", MediaFormat::Mp4, "mp4"),
         MediaKind::Sticker => ("stickers", "sticker", MediaFormat::Webp, "webp"),
         MediaKind::Clip => ("clips", "clip", MediaFormat::Mp4, "mp4"),
         MediaKind::Meme => ("static-memes", "static_meme", MediaFormat::Webp, "webp"),
+        MediaKind::Photo | MediaKind::Video | MediaKind::Voice | MediaKind::File => return None,
     };
-    Shape {
+    Some(Shape {
         segment,
         entry_type,
         format,
         ext,
-    }
+    })
 }
 
 impl Klipy {
@@ -173,7 +176,8 @@ impl Klipy {
             .expect("https URL has a path")
             .pop_if_empty()
             .push(key)
-            .push(shape(kind).segment)
+            // Never built for an unserved kind: the table refuses it first.
+            .push(shape(kind).map_or("", |s| s.segment))
             .push(endpoint);
         url
     }
@@ -225,7 +229,7 @@ impl Klipy {
     fn head_ok(&self, kind: MediaKind, head: &Head) -> bool {
         head.kind
             .as_deref()
-            .is_none_or(|t| t == shape(kind).entry_type)
+            .is_none_or(|t| shape(kind).is_some_and(|s| t == s.entry_type))
             && self.validate_id(kind, &head.slug)
     }
 
@@ -233,7 +237,10 @@ impl Klipy {
         let Ok(entry) = serde_json::from_value::<SizedEntry>(value) else {
             return Ok(Read::Unusable(None));
         };
-        let ext = shape(kind).ext;
+        let Some(shape) = shape(kind) else {
+            return Ok(Read::Unusable(None));
+        };
+        let ext = shape.ext;
         let own_size = MAIN_SIZES
             .iter()
             .filter_map(|size| entry.file.get(*size))
@@ -258,7 +265,7 @@ impl Klipy {
         let (Some(width), Some(height)) = (dimension(main.width), dimension(main.height)) else {
             return Ok(Read::Unusable(own_size));
         };
-        let format = shape(kind).format;
+        let format = shape.format;
         Ok(Read::Usable(Box::new(Parsed {
             id: entry.head.slug,
             title: entry.head.title.unwrap_or_default(),
@@ -507,6 +514,9 @@ mod tests {
             MediaKind::Sticker => (STICKERS, STICKERS_ITEMS),
             MediaKind::Clip => (CLIPS, CLIPS_ITEMS),
             MediaKind::Meme => (MEMES, MEMES_ITEMS),
+            MediaKind::Photo | MediaKind::Video | MediaKind::Voice | MediaKind::File => {
+                panic!("Klipy serves no {kind:?}")
+            }
         }
     }
 

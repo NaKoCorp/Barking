@@ -24,6 +24,66 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertEqual(d, 1)
     }
 
+    // MARK: Attachment transfers (plan, "network kind")
+
+    /// Waits until `condition` holds, for 2 s at most.
+    private func eventually(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// The app's core: the device has the network before the first sync,
+    /// and a transfer run follows the sync within the time left.
+    func testNetworkBeforeFirstSyncThenTransfers() async throws {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
+        _ = await core.sync(reason: .pull)
+        await eventually { d.events.contains("transfers") }
+        XCTAssertEqual(d.events, ["network", "sync", "transfers"])
+        XCTAssertEqual(d.networkCalls, [.wifi])
+        let deadline = try XCTUnwrap(d.transferDeadlines.first)
+        XCTAssertLessThanOrEqual(deadline, Budget.appWorkMs)
+        XCTAssertGreaterThanOrEqual(deadline, Budget.minTransferMs)
+        _ = await core.sync(reason: .pull)
+        await eventually { d.transferDeadlines.count == 2 }
+        XCTAssertEqual(d.networkCalls, [.wifi], "the monitor starts once")
+    }
+
+    /// A core without a network monitor (tests, never the extension's,
+    /// which has none) runs no transfer.
+    func testNoTransfersWithoutNetwork() async {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner())
+        _ = await core.sync(reason: .pull)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(d.events, ["sync"])
+    }
+
+    /// A network change starts a run; one during a run starts another once
+    /// it ends (a run reads the network as it starts).
+    func testNetworkChangeRunsTransfers() async {
+        let d = FakeDevice()
+        d.transferDelay = 0.2
+        let network = FakeNetwork(.cellular)
+        let core = CoreService(device: d, runner: DirectRunner(), network: network)
+        _ = await core.sync(reason: .pull)
+        await eventually { d.transferDeadlines.count == 1 }
+        network.change()
+        network.change()
+        await eventually { d.transferDeadlines.count == 2 }
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(d.transferDeadlines.count, 2, "changes during a run give one more run")
+    }
+
+    /// Messages sealed by a run leave with a sync at once.
+    func testSealedMessagesSyncAtOnce() async {
+        let d = FakeDevice()
+        d.transferSummary = TransferSummary(sealed: 1, uploaded: 1, downloaded: 0, erased: 0, failed: 0)
+        let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
+        _ = await core.sync(reason: .pull)
+        await eventually { d.syncCalls >= 2 }
+        XCTAssertGreaterThanOrEqual(d.syncCalls, 2)
+    }
+
     /// Reset of a removed device: `close` waits for the sync in flight, then
     /// no call reaches the device any more.
     func testCloseWaitsForSyncThenRefusesCalls() async {
@@ -276,4 +336,18 @@ final class RecordingRunner: CallRunner, @unchecked Sendable {
         lock.withLock { _names.append(name) }
         return try body()
     }
+}
+
+/// Gives its kind at start; `change` plays a path change.
+final class FakeNetwork: NetworkWatching, @unchecked Sendable {
+    private let lock = NSLock()
+    private let kind: NetworkKind
+    private var changed: (@Sendable () -> Void)?
+    init(_ kind: NetworkKind) { self.kind = kind }
+    func start(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) async {
+        device.setNetwork(kind: kind)
+        lock.withLock { self.changed = changed }
+    }
+    func cancel() {}
+    func change() { lock.withLock { changed }?() }
 }

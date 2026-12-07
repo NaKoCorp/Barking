@@ -160,6 +160,84 @@ final class NotificationContentTests: XCTestCase {
         XCTAssertEqual(n.body, "New message")
     }
 
+    // MARK: Attachments (spec partie B, "previews")
+
+    func album(_ kind: AttachmentKind, _ count: UInt8, mixed: Bool = false, caption: String = "") -> NewMessage {
+        NewMessage(contact: "FP1", name: "Alice", text: caption,
+                   attachments: AttachmentPreview(kind: kind, count: count, mixed: mixed))
+    }
+
+    /// One photo: its kind, never an empty body (a captionless album's
+    /// text is empty), in either language.
+    func testPreviewSinglePhoto() throws {
+        let c = original()
+        XCTAssertEqual(NotificationContent.apply(summary([album(.photo, 1)]), to: c, preview: .nameAndText, locked: false), "shown")
+        XCTAssertEqual([c.title, c.body, c.threadIdentifier], ["Alice", "Photo", "FP1"])
+        let fr = original()
+        _ = NotificationContent.apply(summary([album(.photo, 1)]), to: fr, preview: .nameAndText, locked: false, bundle: try french())
+        XCTAssertEqual(fr.body, "Photo")
+    }
+
+    func testPreviewSingleOfEachKind() throws {
+        let fr = try french()
+        for (kind, en, frText) in [(AttachmentKind.video, "Video", "Vidéo"), (.voice, "Voice message", "Message vocal"),
+                                   (.file, "File", "Fichier")] {
+            XCTAssertEqual(NotificationContent.attachmentText(AttachmentPreview(kind: kind, count: 1, mixed: false), caption: ""), en)
+            XCTAssertEqual(NotificationContent.attachmentText(AttachmentPreview(kind: kind, count: 1, mixed: false), caption: "",
+                                                              bundle: fr), frText)
+        }
+    }
+
+    func testPreviewThreePhotos() throws {
+        let c = original()
+        _ = NotificationContent.apply(summary([album(.photo, 3)]), to: c, preview: .nameAndText, locked: false)
+        XCTAssertEqual(c.body, "3 photos")
+        let fr = original()
+        _ = NotificationContent.apply(summary([album(.photo, 3)]), to: fr, preview: .nameAndText, locked: false, bundle: try french())
+        XCTAssertEqual(fr.body, "3 photos")
+        let videos = AttachmentPreview(kind: .video, count: 2, mixed: false)
+        XCTAssertEqual(NotificationContent.attachmentText(videos, caption: ""), "2 videos")
+        XCTAssertEqual(NotificationContent.attachmentText(videos, caption: "", bundle: try french()), "2 vidéos")
+    }
+
+    /// Kinds mixed, or several of a kind without a plural of its own: items.
+    func testPreviewMixedAlbum() throws {
+        let c = original()
+        _ = NotificationContent.apply(summary([album(.photo, 3, mixed: true)]), to: c, preview: .nameAndText, locked: false)
+        XCTAssertEqual(c.body, "3 items")
+        let fr = original()
+        _ = NotificationContent.apply(summary([album(.photo, 3, mixed: true)]), to: fr, preview: .nameAndText, locked: false,
+                                      bundle: try french())
+        XCTAssertEqual(fr.body, "3 éléments")
+        XCTAssertEqual(NotificationContent.attachmentText(AttachmentPreview(kind: .file, count: 2, mixed: false), caption: ""), "2 items")
+    }
+
+    /// The caption follows the kind, as a message's text would show.
+    func testPreviewWithCaption() throws {
+        let c = original()
+        _ = NotificationContent.apply(summary([album(.photo, 3, caption: "La plage")]), to: c, preview: .nameAndText, locked: false)
+        XCTAssertEqual(c.body, "3 photos · La plage")
+    }
+
+    /// Hidden previews keep today's rule: no kind, no caption.
+    func testPreviewHiddenKeepsRule() {
+        let m = album(.photo, 1, caption: "secret")
+        let name = original()
+        _ = NotificationContent.apply(summary([m]), to: name, preview: .nameOnly, locked: false)
+        XCTAssertEqual([name.title, name.body, name.threadIdentifier], ["Alice", "New message", "FP1"])
+        let generic = original()
+        _ = NotificationContent.apply(summary([m]), to: generic, preview: .generic, locked: false)
+        XCTAssertEqual([generic.title, generic.body, generic.threadIdentifier], ["", "New message", ""])
+        let locked = original()
+        _ = NotificationContent.apply(summary([m]), to: locked, preview: .nameAndText, locked: true)
+        XCTAssertEqual([locked.title, locked.body, locked.threadIdentifier], ["", "New message", ""])
+        let ephemeral = original()
+        let e = NewMessage(contact: "FP1", name: "Alice", text: "", ephemeral: true,
+                           attachments: AttachmentPreview(kind: .photo, count: 1, mixed: false))
+        _ = NotificationContent.apply(summary([e]), to: ephemeral, preview: .nameAndText, locked: false)
+        XCTAssertEqual(ephemeral.body, "Disappearing message")
+    }
+
     // MARK: Invitations
 
     func invitations(_ r: [NewRequest], messages: [NewMessage] = [], nothingToShow: Bool = false,

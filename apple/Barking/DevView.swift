@@ -18,7 +18,8 @@ final class DevModel {
 
     func load() async {
         await attempt("open") {
-            guard let d = try DeviceFactory.openExisting(lockTimeoutMs: Budget.appLockMs) else { return }
+            // A second device next to the router's: no attachment directory.
+            guard let d = try DeviceFactory.openExisting(lockTimeoutMs: Budget.appLockMs, attachments: false) else { return }
             self.device = d
             try await self.scriptedSetup(d)
             try await self.refresh()

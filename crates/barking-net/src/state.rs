@@ -28,8 +28,8 @@ pub const LATENCY_SAMPLES: usize = 8;
 /// Version of the encoding. Only this format reads: any other value (format
 /// 1 of earlier versions included) reads as an unreadable state. The layout
 /// is frozen, as are the nested view and ledger encodings: any change to them
-/// must bump `FORMAT` (`format_2_bytes_are_frozen` holds its bytes).
-const FORMAT: u8 = 2;
+/// must bump `FORMAT` (`format_3_bytes_are_frozen` holds its bytes).
+const FORMAT: u8 = 3;
 
 /// Everything the network client keeps between synchronizations.
 #[derive(Clone, Debug)]

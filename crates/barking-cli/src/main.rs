@@ -972,6 +972,7 @@ fn render_row(at: u64, direction: Direction, status: MessageStatus, body: &str) 
     let status = match (direction, status) {
         (Direction::In, _) => "received",
         (_, MessageStatus::Pending) => "pending",
+        (_, MessageStatus::Uploading) => "uploading",
         (_, MessageStatus::OnNetwork) => "sent",
         (_, MessageStatus::Rescued) => "rescued",
         (_, MessageStatus::Received) => "delivered",
@@ -1109,9 +1110,15 @@ fn show_outcome(
             alias,
             text,
             ack,
+            attachments,
             ..
         } => {
             let who = alias.unwrap_or_else(|| from.to_string());
+            // Attachments without a caption: their kind, as a line.
+            let text = match attachments {
+                Some(p) if text.is_empty() => p.kind.preview().to_owned(),
+                _ => text,
+            };
             print!("{}", render_message(&who, &text));
             match ack_sink {
                 AckSink::Dir(dir) => {

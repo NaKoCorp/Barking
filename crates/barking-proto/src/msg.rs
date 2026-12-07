@@ -136,6 +136,32 @@ pub enum Request {
         sig: [u8; 64],
         pow: u64,
     },
+    /// Stores an attachment chunk (protocol 7): exactly `len` raw bytes,
+    /// hashing to `data_hash`, follow this frame on the same stream.
+    /// `delete_key` is the attachment's deletion public key. See
+    /// `chunk::PutChunk`.
+    PutChunk {
+        chunk: [u8; 32],
+        len: u32,
+        data_hash: [u8; 32],
+        delete_key: [u8; 32],
+        expires_at: u64,
+        pow: u64,
+    },
+    /// Reads a chunk (protocol 7): answered by `Response::Chunk`, then its
+    /// bytes, or `Error(NotFound)`.
+    GetChunk {
+        chunk: [u8; 32],
+    },
+    /// Erases the chunks of `delete_key` stored at or before `at` (protocol
+    /// 7): `sig` is its signature of `chunk::delete_signed_bytes`.
+    DeleteChunks {
+        delete_key: [u8; 32],
+        at: u64,
+        #[serde(with = "crate::push::signature_bytes")]
+        sig: [u8; 64],
+        pow: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +171,8 @@ pub struct Limits {
     pub max_response_bytes: u32,
     /// True if the node accepts wake subscriptions.
     pub wake: bool,
+    /// Largest chunk the node stores (protocol 7); 0: it stores none.
+    pub max_chunk_bytes: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +224,17 @@ pub enum Response {
         seq: u64,
         #[serde(with = "crate::push::signature_bytes")]
         sig: [u8; 64],
+    },
+    /// Answer to `Request::PutChunk` (protocol 7): the expiry the node
+    /// stored, at most 7 days out.
+    ChunkStored {
+        expires_at: u64,
+    },
+    /// Answer to `Request::GetChunk` (protocol 7): exactly `len` raw bytes
+    /// follow this frame on the same stream.
+    Chunk {
+        len: u32,
+        expires_at: u64,
     },
 }
 
@@ -449,6 +488,21 @@ mod tests {
         rt(Request::Wake {
             items: vec![vec![1, 2], vec![]],
         });
+        rt(Request::PutChunk {
+            chunk: [1; 32],
+            len: 4_194_320,
+            data_hash: [2; 32],
+            delete_key: [3; 32],
+            expires_at: 1_900_000_000,
+            pow: 5,
+        });
+        rt(Request::GetChunk { chunk: [4; 32] });
+        rt(Request::DeleteChunks {
+            delete_key: [5; 32],
+            at: 1_900_000_000,
+            sig: [6; 64],
+            pow: 7,
+        });
     }
 
     #[test]
@@ -463,6 +517,7 @@ mod tests {
                 max_request_bytes: 65536,
                 max_response_bytes: 1 << 20,
                 wake: true,
+                max_chunk_bytes: (4 << 20) + 16,
             },
         });
         rt(Response::Ok);
@@ -505,6 +560,57 @@ mod tests {
             hashes: vec![],
             next: None,
         });
+        rt(Response::ChunkStored {
+            expires_at: 1_900_000_000,
+        });
+        rt(Response::Chunk {
+            len: 1040,
+            expires_at: 1_900_000_000,
+        });
+    }
+
+    #[test]
+    fn chunk_variants_are_last() {
+        let req = |r: &Request| postcard::to_allocvec(r).unwrap()[0];
+        let resp = |r: &Response| postcard::to_allocvec(r).unwrap()[0];
+        let delete_slot = req(&Request::DeleteSlot {
+            slot: [0; 32],
+            owner: [0; 32],
+            seq: 0,
+            sig: [0; 64],
+            pow: 0,
+        });
+        assert_eq!(delete_slot, 14);
+        let put = Request::PutChunk {
+            chunk: [0; 32],
+            len: 0,
+            data_hash: [0; 32],
+            delete_key: [0; 32],
+            expires_at: 0,
+            pow: 0,
+        };
+        assert_eq!(req(&put), 15);
+        assert_eq!(req(&Request::GetChunk { chunk: [0; 32] }), 16);
+        let delete = Request::DeleteChunks {
+            delete_key: [0; 32],
+            at: 0,
+            sig: [0; 64],
+            pow: 0,
+        };
+        assert_eq!(req(&delete), 17);
+        let deleted = Response::SlotDeleted {
+            seq: 0,
+            sig: [0; 64],
+        };
+        assert_eq!(resp(&deleted), 9);
+        assert_eq!(resp(&Response::ChunkStored { expires_at: 0 }), 10);
+        assert_eq!(
+            resp(&Response::Chunk {
+                len: 0,
+                expires_at: 0
+            }),
+            11
+        );
     }
 
     #[test]

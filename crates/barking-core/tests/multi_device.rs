@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use barking_core::attachment::NetKind;
 use barking_core::core::{HistoryArchive, LinkBundle, LinkOffer, ReactionChip};
 use barking_core::identity::Fingerprint;
 use barking_core::identity::device_list::MAX_DEVICES;
@@ -2446,7 +2447,7 @@ fn retried_copy_comes_back(wait: u64, seed: u64) -> bool {
     }
     let resent = a
         .core
-        .retry_message(row(&a.core).unwrap(), after, &mut rng)
+        .retry_message(row(&a.core).unwrap(), after, NetKind::Wifi, &mut rng)
         .unwrap();
     assert_eq!(resent.len(), 2);
     for p in &resent {

@@ -1,16 +1,18 @@
 //! `Device` against a local test network: sync, quick sync, nodes added by hand.
 
+mod common;
+
 use std::sync::Arc;
 
 use barking_core::store::{Queries, Store};
 use barking_ffi::{
-    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, DeviceConfig,
-    EraseSummary, Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary,
-    recover_device,
+    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, EraseSummary,
+    Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary, recover_device,
 };
 use barking_node::testing::{
     FakeRelay, TICK, id_of, key, network, network_with, set_clock_offset, stop_all,
 };
+use common::config;
 
 /// The nodes' clock offset (`set_clock_offset`) is process-wide, and
 /// `cargo test` runs the tests of this file in parallel in one process: a
@@ -19,16 +21,6 @@ use barking_node::testing::{
 /// made while the clock is days ahead is refused `Expired` and never retried
 /// (`sync_reports_delivery_changes` left its ack undeposited this way).
 static NODE_CLOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
-
-fn config(dir: &tempfile::TempDir, key_byte: u8) -> DeviceConfig {
-    DeviceConfig {
-        db_path: dir.path().join("barking.db").display().to_string(),
-        lock_path: dir.path().join("barking.lock").display().to_string(),
-        db_key: vec![key_byte; 32],
-        lock_timeout_ms: 1_000,
-        allow_private: true,
-    }
-}
 
 /// Alice and Bob, each holding the other's card under an alias.
 fn paired_devices(da: &tempfile::TempDir, db: &tempfile::TempDir) -> (Arc<Device>, Arc<Device>) {
@@ -589,17 +581,17 @@ async fn refresh_node_info_against_test_node() {
         ));
         d.add_node(id.clone(), addr).unwrap();
         let detail = d.refresh_node_info(id.clone()).unwrap();
-        let report = detail.report.clone().expect("a protocol 6 node reports");
-        assert_eq!(report.protocol, 6);
+        let report = detail.report.clone().expect("a protocol 7 node reports");
+        assert_eq!(report.protocol, 7);
         assert!(!report.software.is_empty());
-        assert_eq!(detail.peer_version, Some(6));
+        assert_eq!(detail.peer_version, Some(7));
         assert!(detail.fetched_at.is_some());
         assert!(detail.node.latency_ms.is_some());
         assert_eq!(detail.node.id, id);
         // Cached: the detail reads it back without a dial.
         let cached = d.node_detail(id.clone()).unwrap();
         assert_eq!(cached.report, Some(report));
-        assert_eq!(cached.peer_version, Some(6));
+        assert_eq!(cached.peer_version, Some(7));
         // The node answered as itself.
         assert_ne!(cached.node.reliability, Reliability::New);
         // The address it answered on is kept beside its report: its

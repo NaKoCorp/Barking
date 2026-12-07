@@ -47,6 +47,22 @@ public enum SharedPaths {
         }
     }
 
+    /// The attachment files (spec partie B), the app's only: created on
+    /// demand, readable once the device has been unlocked after a reboot
+    /// (a transfer may run in the background while the iPhone is locked),
+    /// and kept out of backups like the rest of the container.
+    public static var attachments: URL {
+        get throws {
+            var url = try container.appending(path: "attachments", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try protect(url)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+            return url
+        }
+    }
+
     /// Readable once the device has been unlocked after a reboot, so that
     /// the extension can open the database while the iPhone is locked.
     public static func protect(_ url: URL) throws {

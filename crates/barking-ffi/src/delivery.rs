@@ -298,7 +298,8 @@ pub struct DeliveryChange {
 
 pub(crate) fn state_of(s: MessageStatus) -> DeliveryState {
     match s {
-        MessageStatus::Pending => DeliveryState::Pending,
+        // The attachment phase says "uploading" (no FFI state of its own).
+        MessageStatus::Pending | MessageStatus::Uploading => DeliveryState::Pending,
         MessageStatus::OnNetwork => DeliveryState::OnNetwork,
         MessageStatus::Rescued => DeliveryState::Rescued,
         MessageStatus::Received => DeliveryState::Received,
@@ -696,28 +697,40 @@ impl Device {
     }
 
     /// Sends a `NotDelivered` message again (same identifier, same row);
-    /// the next sync deposits it. `NothingToRetry` if it is not
-    /// `NotDelivered`. The due packets expire first, as for a read.
+    /// the next sync deposits it. When an attachment of it is no longer on
+    /// the nodes for long enough, nothing is sealed now: its upload again
+    /// is planned (or waits for Wi-Fi, Low Data Mode off or the day's
+    /// budget, on the network `set_network` gave), the next transfer run uploads it
+    /// and the sync after seals the message. Either way the message starts
+    /// a new cycle of automatic resends. `NothingToRetry` if it is not
+    /// `NotDelivered`; `NoSession` (or `StaleCard`) if no device of the
+    /// contact can be reached, nothing planned then. The due packets
+    /// expire first, as for a read.
     pub fn retry_message(&self, message_id: i64) -> Result<(), BarkingError> {
         guard(|| {
             self.with_core(|core| {
                 let t = now();
                 core.expire_due(t)?;
-                core.retry_message(message_id, t, &mut rand::rng())?;
+                core.retry_message(message_id, t, self.network(), &mut rand::rng())?;
                 Ok(())
             })
         })
     }
 
-    /// Sends every `NotDelivered` message to `contact` again; returns how
-    /// many. The due packets expire first, as for a read.
+    /// Sends every `NotDelivered` message to `contact` again, as
+    /// `retry_message` does for each; returns how many it took: sealed
+    /// again now, or waiting for their attachments to upload again first
+    /// (sealed by a later sync). `NoSession` (or `StaleCard`) when none
+    /// could be taken because no device of the contact can be reached. The
+    /// due packets expire first, as for a read.
     pub fn retry_all(&self, contact: String) -> Result<u32, BarkingError> {
         guard(|| {
             self.with_core(|core| {
                 let fp = core.resolve(&contact)?;
                 let t = now();
                 core.expire_due(t)?;
-                Ok(core.retry_all(&fp, t, &mut rand::rng())?)
+                let report = core.retry_all(&fp, t, self.network(), &mut rand::rng())?;
+                Ok(report.sent.saturating_add(report.uploading))
             })
         })
     }
@@ -819,7 +832,12 @@ mod tests {
         // It expires unanswered, then the automatic pass resends it.
         let at = t + barking_core::packet::DEFAULT_TTL_SECS + 1;
         a.expire_due(at).unwrap();
-        assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().messages, 1);
+        assert_eq!(
+            a.send_auto_resends(at, barking_core::attachment::NetKind::Wifi, &mut rng)
+                .unwrap()
+                .messages,
+            1
+        );
         let detail = a.message_delivery(row, at).unwrap().unwrap();
         let d = detail_of(&a, detail, at).unwrap();
         assert_eq!((d.auto_resends, d.auto_resent_at), (1, Some(at)));

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+use barking_core::attachment::NetKind;
 use barking_core::contact::ContactCard;
 use barking_core::envelope::{Wire, parse_wire};
 use barking_core::identity::{DeviceCertificate, DeviceList, Fingerprint, RootIdentity};
@@ -1539,7 +1540,10 @@ fn retry_reseals_same_message_id_with_new_date() {
     let (old, after) = undelivered(&mut a, &b, "again", &mut rng);
     let before = a.core.messages_with(&b.fp(), NOW).unwrap().remove(0);
     let now = after + 60;
-    let new = one(a.core.retry_message(before.id, now, &mut rng).unwrap());
+    let new = one(a
+        .core
+        .retry_message(before.id, now, NetKind::Wifi, &mut rng)
+        .unwrap());
     assert_ne!(new.id, old[0].id);
     assert!(u64::from(new.expires_at) > u64::from(old[0].expires_at));
     // Same message, same place and time in the conversation, pending again.
@@ -1577,7 +1581,10 @@ fn retry_dedups_when_the_old_one_arrived() {
     // The old packet did reach Bob (its ack never came back).
     expect_msg(b.recv(&old[0], NOW + 10, &mut rng));
     let row = row_of(&a.core, &b.fp(), "twice");
-    let new = one(a.core.retry_message(row, after, &mut rng).unwrap());
+    let new = one(a
+        .core
+        .retry_message(row, after, NetKind::Wifi, &mut rng)
+        .unwrap());
     // Same message identifier: shown once, acked again.
     assert!(matches!(
         b.recv(&new, after, &mut rng),
@@ -1601,21 +1608,26 @@ fn retry_without_not_delivered_is_refused() {
     let fresh = one(a.send(&b.fp(), "fresh", NOW, &mut rng));
     let row = row_of(&a.core, &b.fp(), "fresh");
     assert_eq!(
-        a.core.retry_message(row, NOW + 1, &mut rng),
+        a.core.retry_message(row, NOW + 1, NetKind::Wifi, &mut rng),
         Err(CoreError::NothingToRetry)
     );
     // Nothing either for an unknown row or a received message.
     assert_eq!(
-        a.core.retry_message(row + 100, NOW + 1, &mut rng),
+        a.core
+            .retry_message(row + 100, NOW + 1, NetKind::Wifi, &mut rng),
         Err(CoreError::NothingToRetry)
     );
     expect_msg(b.recv(&fresh, NOW, &mut rng));
     let received = row_of(&b.core, &a.fp(), "fresh");
     assert_eq!(
-        b.core.retry_message(received, NOW + 1, &mut rng),
+        b.core
+            .retry_message(received, NOW + 1, NetKind::Wifi, &mut rng),
         Err(CoreError::NothingToRetry)
     );
-    assert_eq!(a.core.retry_all(&b.fp(), NOW + 1, &mut rng), Ok(0));
+    assert_eq!(
+        a.core.retry_all(&b.fp(), NOW + 1, NetKind::Wifi, &mut rng),
+        Ok(barking_core::core::RetryAllReport::default())
+    );
     assert_eq!(
         a.core.messages_with(&b.fp(), NOW).unwrap()[0].status,
         MessageStatus::Pending
@@ -1631,7 +1643,14 @@ fn retry_all_reseals_every_undelivered_message() {
     a.core.expire_due(after).unwrap();
     // A later message, still pending, is left alone.
     a.send(&b.fp(), "three", after, &mut rng);
-    assert_eq!(a.core.retry_all(&b.fp(), after + 1, &mut rng), Ok(2));
+    assert_eq!(
+        a.core
+            .retry_all(&b.fp(), after + 1, NetKind::Wifi, &mut rng),
+        Ok(barking_core::core::RetryAllReport {
+            sent: 2,
+            uploading: 0
+        })
+    );
     let statuses: Vec<MessageStatus> = a
         .core
         .messages_with(&b.fp(), NOW)
@@ -1702,7 +1721,10 @@ fn retry_skips_a_device_removed_from_the_card() {
         .unwrap();
     // "second": only Bob1 is left to try.
     let row = row_of(&alice.core, &bob, "second");
-    let resent = one(alice.core.retry_message(row, after, &mut rng).unwrap());
+    let resent = one(alice
+        .core
+        .retry_message(row, after, NetKind::Wifi, &mut rng)
+        .unwrap());
     assert_eq!(
         expect_msg(bob1.receive(&resent.encode(), T, after, &mut rng).unwrap()).2,
         "second"
@@ -1710,7 +1732,9 @@ fn retry_skips_a_device_removed_from_the_card() {
     // "first" reached Bob1 and failed only on Bob2: nobody left to try.
     let row = row_of(&alice.core, &bob, "first");
     assert_eq!(
-        alice.core.retry_message(row, after, &mut rng),
+        alice
+            .core
+            .retry_message(row, after, NetKind::Wifi, &mut rng),
         Err(CoreError::NoSession)
     );
     assert_eq!(
@@ -1741,7 +1765,10 @@ fn retry_days_after_delete_stays_deleted_on_the_contact() {
     // Alice retries three days after the delete.
     let later = NOW + 3 * DAY + 60;
     let row = row_of(&a.core, &b.fp(), "unwanted");
-    let new = one(a.core.retry_message(row, later, &mut rng).unwrap());
+    let new = one(a
+        .core
+        .retry_message(row, later, NetKind::Wifi, &mut rng)
+        .unwrap());
     assert!(matches!(
         b.recv(&new, later, &mut rng),
         ReceiveOutcome::Duplicate

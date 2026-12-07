@@ -25,9 +25,11 @@ use std::collections::HashMap;
 use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
+use super::attachment_jobs::{ResendReady, attachments_ready};
 use super::log_limit::log_per_contact;
 use super::send::{self, MAX_RESENT};
 use super::{Core, delivery, requests};
+use crate::attachment::NetKind;
 use crate::identity::{DeviceKeys, Fingerprint};
 use crate::packet::{ACK_GRACE_SECS, DEFAULT_TTL_SECS};
 use crate::store::{Direction, MessageId, MessageStatus, Queries, arr, map_err, to_i64, to_u64};
@@ -97,7 +99,8 @@ fn open_message_sql(now: &str) -> String {
 /// (`messages.at`, then `messages.id`): direction `Out`, to a contact still
 /// known and not blocked, sent since its addition and its last unblock
 /// (`open_message_sql`), not an ephemeral due at `now`, neither `Rescued`
-/// (a rescue packet is a try in flight) nor `Received`, and either failed
+/// (a rescue packet is a try in flight) nor `Received` nor `Uploading`
+/// (never sealed yet), and either failed
 /// (state `NotDelivered`, as for `retry_all`, with a `NotDelivered`
 /// delivery to the contact) or lost: a delivery to the contact lost
 /// (`lost_delivery_sql`, none `Received`) and none still in flight
@@ -124,7 +127,7 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
              AND d.own = 0 AND (d.status = ?6 OR (d.status = ?7 AND NOT {lost}))) \
              AS in_flight \
              FROM messages m JOIN contacts c ON c.fp = m.contact_fp \
-             WHERE m.direction = ?3 AND m.status NOT IN (?4, ?5) AND {open}) \
+             WHERE m.direction = ?3 AND m.status NOT IN (?4, ?5, ?8) AND {open}) \
              WHERE (status = ?2 AND failed) OR (lost AND NOT in_flight) \
              ORDER BY at, id",
             lost = lost_delivery_sql("?1"),
@@ -141,6 +144,7 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
                 MessageStatus::Received as i64,
                 MessageStatus::Pending as i64,
                 MessageStatus::OnNetwork as i64,
+                MessageStatus::Uploading as i64,
             ],
             |r| {
                 Ok((
@@ -295,6 +299,9 @@ pub struct AutoResendReport {
     /// (once per silence). Each counts here even when the log groups it
     /// with others of the hour (`log_auto`).
     pub stopped: u32,
+    /// Attachments planned to upload again before their message goes
+    /// again, or to answer an ask (`attachment_jobs::plan_reupload`).
+    pub reuploads: u32,
 }
 
 /// The turn of one candidate in the pass (`within_budget`).
@@ -304,14 +311,25 @@ enum Resend<T> {
     /// Left as it was: no device to seal for, or the contact's daily
     /// budget would be overrun.
     Skipped,
+    /// Left as it was, its counter untouched: an attachment of it uploads
+    /// again, or waits to (`attachments_ready`). `planned` re-uploads were
+    /// planned for it.
+    Uploading { planned: u32 },
     /// The hourly budget of the passes (`hourly_budget_used`) would be
     /// overrun: the pass ends here.
     PassFull,
 }
 
 impl Core {
-    /// Sends again, without the user touching Retry, my messages that no
-    /// device of their contact confirmed (`message_candidates`), oldest
+    /// First, each in its own transaction, the "Demander à nouveau" asks
+    /// owed get their answer, or an upload again planned on `net` under the
+    /// same guards and budget as a resend's (`Core::answer_asks`, an ask
+    /// that fails left owed;
+    /// `reuploads` counts those plans too): an ask is not a resend, no
+    /// message goes again for it.
+    ///
+    /// Then sends again, without the user touching Retry, my messages that
+    /// no device of their contact confirmed (`message_candidates`), oldest
     /// first, each in its own transaction: a crash keeps what was
     /// committed. For each candidate:
     ///
@@ -322,18 +340,28 @@ impl Core {
     /// 2. A contact silent for `CONTACT_SILENCE_SECS` (`contact_alive`)
     ///    gets nothing; `AutoResendStopped { Silent }` is logged once per
     ///    silence (`note_silence`), not on every pass.
-    /// 3. Once the passes sealed `MAX_RESENT` packets within the hour, all
+    /// 3. A message with attachments (spec partie B, "Renvoi des médias";
+    ///    `attachment_jobs::attachments_ready`): each attachment not fresh
+    ///    (`Uploaded`, every chunk on 2 holders keeping it more than a day)
+    ///    is planned to upload again on `net`, under the media guards (Low
+    ///    Data Mode, Wi-Fi above 20 MiB, 500 MiB a day); while one uploads
+    ///    again or waits to, the message is left as it was, its counter
+    ///    untouched (`reuploads` counts the plans), and the pass after the
+    ///    upload seals it: each re-upload precedes one counted resend. One
+    ///    whose prepared file is gone loses its holders and the message
+    ///    goes at once ("plus disponible" for the recipient).
+    /// 4. Once the passes sealed `MAX_RESENT` packets within the hour, all
     ///    contacts together (`hourly_budget_used`, stored: back-to-back
     ///    syncs share it), the pass stops: a resealing that would go past
     ///    them is undone and ends the pass.
-    /// 4. The contact's daily budget (`MAX_RESENT` packets, shared with
+    /// 5. The contact's daily budget (`MAX_RESENT` packets, shared with
     ///    `send::resend_unreceived`) is never overrun: a message that would
     ///    is left as it was.
-    /// 5. Its failed and lost deliveries are sealed again
+    /// 6. Its failed and lost deliveries are sealed again
     ///    (`send::reseal_failed`), same message identifier, envelope dated
     ///    `now`; with no device to seal for (`NoSession`, `StaleCard`) it
     ///    is left as it was.
-    /// 6. Its packets are spent from both budgets, its counter goes up
+    /// 7. Its packets are spent from both budgets, its counter goes up
     ///    (`auto_resends`, `auto_resent_at` = `now`) and `AutoResent` is
     ///    logged. Every event of the pass is logged per contact and hour
     ///    (`log_auto`, spec B5).
@@ -342,7 +370,7 @@ impl Core {
     ///
     /// Then, unless the pass is full, my invitations not accepted
     /// (`invite_candidates`), oldest first, each in its own transaction,
-    /// under the same hourly and daily budgets (steps 3 and 4): sealed again
+    /// under the same hourly and daily budgets (steps 4 and 5): sealed again
     /// under their message identifier (`requests::reinvite`, my card
     /// refreshed once before), their counter up (`invites.auto_resends`,
     /// `auto_resent_at`) and `AutoReinvited` logged with their attempt. A
@@ -353,10 +381,12 @@ impl Core {
     pub fn send_auto_resends(
         &mut self,
         now: u64,
+        net: NetKind,
         rng: &mut impl CryptoRng,
     ) -> Result<AutoResendReport> {
         self.ensure_active()?;
         let mut report = AutoResendReport::default();
+        report.reuploads += self.answer_asks(Some(net), now, rng);
         let mut alive: HashMap<Fingerprint, bool> = HashMap::new();
         let mut full = false;
         for candidate in message_candidates(&self.store, now)? {
@@ -406,12 +436,13 @@ impl Core {
                 continue;
             }
             let Core { store, device, .. } = self;
-            match store.transaction(|tx| resend_one(tx, device, &candidate, now, rng))? {
+            match store.transaction(|tx| resend_one(tx, device, &candidate, net, now, rng))? {
                 Resend::Sealed(change) => {
                     report.messages += 1;
                     self.note_changes([change]);
                 }
                 Resend::Skipped => {}
+                Resend::Uploading { planned } => report.reuploads += planned,
                 Resend::PassFull => {
                     full = true;
                     break;
@@ -437,7 +468,7 @@ impl Core {
                 Resend::Sealed(..) => {
                     report.invites += 1;
                 }
-                Resend::Skipped => {}
+                Resend::Skipped | Resend::Uploading { .. } => {}
                 Resend::PassFull => break,
             }
         }
@@ -525,7 +556,7 @@ fn packet_count<T>(packets: &[T]) -> u32 {
     u32::try_from(packets.len()).unwrap_or(u32::MAX)
 }
 
-/// Steps 3 and 4 of `Core::send_auto_resends` for the invitation
+/// Steps 4 and 5 of `Core::send_auto_resends` for the invitation
 /// `candidate` (`within_budget`), then its counter and `AutoReinvited`, in
 /// the caller's transaction. With nothing to seal (`requests::reinvite`
 /// empty, `StaleCard`, `TooLarge`) it is left as it was.
@@ -569,18 +600,33 @@ fn reinvite_one(
     Ok(resent)
 }
 
-/// Steps 3 to 6 of `Core::send_auto_resends` for `candidate`, in the
-/// caller's transaction (`within_budget`). A resealing that would overrun
-/// the hourly budget of the passes or the contact's daily budget is rolled
-/// back to before it.
+/// Steps 3 to 7 of `Core::send_auto_resends` for `candidate`, in the
+/// caller's transaction (`within_budget`), its attachments first (step 3,
+/// `attachments_ready` on `net`: what it plans is kept whatever follows),
+/// once `send::check_resealable` found a device to seal for (otherwise it
+/// is skipped, nothing planned nor charged). A
+/// resealing that would overrun the hourly budget of the passes or the
+/// contact's daily budget is rolled back to before it.
 fn resend_one(
     q: &impl Queries,
     device: &DeviceKeys,
     candidate: &Candidate,
+    net: NetKind,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Resend<delivery::Change>> {
     let contact = candidate.contact;
+    // Nothing planned nor charged for a message that cannot leave.
+    match send::check_resealable(q, candidate.row_id, true, now) {
+        Ok(()) => {}
+        Err(CoreError::NoSession | CoreError::StaleCard | CoreError::NothingToRetry) => {
+            return Ok(Resend::Skipped);
+        }
+        Err(e) => return Err(e),
+    }
+    if let ResendReady::Waiting { planned } = attachments_ready(q, candidate.row_id, net, now)? {
+        return Ok(Resend::Uploading { planned });
+    }
     let resent = within_budget(q, contact, now, || {
         match send::reseal_failed(q, device, candidate.row_id, true, now, rng) {
             Ok((packets, change)) => Ok(Some((packet_count(&packets), change))),

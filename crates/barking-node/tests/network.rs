@@ -300,11 +300,11 @@ async fn old_version_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hello_v5_is_refused() {
-    // Protocol 6 is the oldest a node serves: an older peer is told so.
+async fn hello_v6_is_refused() {
+    // Protocol 7 is the oldest a node serves: an older peer is told so.
     let (_d, path) = db();
     let node = start(&path);
-    for (version, min_version) in [(2, 2), (5, 2), (5, 5)] {
+    for (version, min_version) in [(2, 2), (6, 2), (6, 6)] {
         let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
         let resp = client::request(
             &conn,
@@ -318,12 +318,12 @@ async fn hello_v5_is_refused() {
         assert_eq!(resp, Response::Error(ErrorReason::VersionTooOld));
         conn.close(0u32.into(), b"");
     }
-    // A peer that reaches 6 is served: the node announces 6 and its minimum, 6.
+    // A peer that reaches 7 is served: the node announces 7 and its minimum, 7.
     let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
     let resp = client::request(
         &conn,
         &Request::Hello {
-            version: 6,
+            version: 7,
             min_version: 2,
         },
     )
@@ -337,7 +337,7 @@ async fn hello_v5_is_refused() {
             ..
         } => {
             assert_eq!(version, PROTOCOL_VERSION);
-            assert_eq!(min_version, 6);
+            assert_eq!(min_version, 7);
             assert_eq!(node_id, node.id);
         }
         other => panic!("expected Hello, got {other:?}"),
@@ -347,7 +347,7 @@ async fn hello_v5_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn client_refuses_node_below_v6() {
+async fn client_refuses_node_below_v7() {
     // A node that only speaks protocol 2 is refused by the client.
     let (_d, path) = db();
     let node = start_with(&path, key(0), policy(), |c| {
@@ -361,7 +361,7 @@ async fn client_refuses_node_below_v6() {
         .expect("refused");
     assert!(matches!(err, ClientError::Version), "{err:?}");
     node.stop().await;
-    // The default node speaks 6 and understands `SubscribeOwned`.
+    // The default node speaks 7 and understands `SubscribeOwned`.
     let (_d, path) = db();
     let node = start(&path);
     let s = timeout(LONG, Client::connect(node.addr, node.id))
@@ -729,6 +729,7 @@ fn hello(k: &SigningKey, pow_bits: u8) -> Response {
             max_request_bytes: MAX_REQUEST_BYTES as u32,
             max_response_bytes: frame::MAX_RESPONSE_BYTES as u32,
             wake: false,
+            max_chunk_bytes: 0,
         },
     }
 }
@@ -2020,7 +2021,7 @@ async fn info_request_answers_over_quic() {
         .unwrap()
         .expect("the node answers Info");
     assert_eq!(report.software, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.protocol, 6);
+    assert_eq!(report.protocol, 7);
     assert_eq!(report.protocol, PROTOCOL_VERSION);
     assert_eq!(report.uptime_secs % 3600, 0);
     assert_eq!(report.push_link, None);

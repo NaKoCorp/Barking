@@ -5,6 +5,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroize;
 
+use super::attachment_jobs::{ResendReady, attachments_ready};
 use super::auto_resend;
 use super::log_limit::log_per_contact;
 use super::media::MediaUse;
@@ -12,6 +13,7 @@ use super::{
     Core, MAX_AGE_SECS, OwnDevices, contacts, de_init, de_state, delivery, ephemeral, load_card,
     log, route, ser_init, ser_state, session_ad, session_id, sync,
 };
+use crate::attachment::NetKind;
 use crate::content::{self, ExtContent, MessageRef, SeenEntry};
 use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
 use crate::handshake::{PrekeyBundle, VersionedBundle, pqxdh};
@@ -22,7 +24,7 @@ use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId, Tier, ack};
 use crate::ratchet::RatchetState;
 use crate::store::{
     Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, SessionRow, arr,
-    map_err, to_i64,
+    map_err, to_i64, to_u64,
 };
 use crate::transparency::{SyncKind, TransparencyEvent};
 use crate::{CoreError, Result};
@@ -72,7 +74,7 @@ impl SealTime {
     }
 }
 
-fn new_message_id(rng: &mut impl CryptoRng) -> MessageId {
+pub(super) fn new_message_id(rng: &mut impl CryptoRng) -> MessageId {
     let mut id = [0u8; 16];
     rng.fill_bytes(&mut id);
     MessageId(id)
@@ -788,6 +790,33 @@ fn bodies_media(
     )
 }
 
+/// The contact's body and my devices' copy for the attachments `items`
+/// with `caption`: `Attachments` and `SyncAttachments`, with or without a
+/// quote or a delay.
+fn bodies_attachments(
+    to: Fingerprint,
+    items: Vec<MediaRef>,
+    caption: &str,
+    reply_to: Option<MessageRef>,
+    ttl_secs: Option<u32>,
+) -> (Body, Body) {
+    ext_bodies(
+        ExtContent::Attachments {
+            items: items.clone(),
+            caption: caption.to_owned(),
+            reply_to,
+            ttl_secs,
+        },
+        ExtContent::SyncAttachments {
+            to,
+            items,
+            caption: caption.to_owned(),
+            reply_to,
+            ttl_secs,
+        },
+    )
+}
+
 /// The `Body::Ext` of `ext` and of `copy`, their texts wiped: the
 /// encoded bodies are the only copies left.
 fn ext_bodies(mut ext: ExtContent, mut copy: ExtContent) -> (Body, Body) {
@@ -796,7 +825,9 @@ fn ext_bodies(mut ext: ExtContent, mut copy: ExtContent) -> (Body, Body) {
         if let ExtContent::Reply { text, .. }
         | ExtContent::SyncReply { text, .. }
         | ExtContent::Message { text, .. }
-        | ExtContent::SyncMessage { text, .. } = c
+        | ExtContent::SyncMessage { text, .. }
+        | ExtContent::Attachments { caption: text, .. }
+        | ExtContent::SyncAttachments { caption: text, .. } = c
         {
             text.zeroize();
         }
@@ -814,7 +845,7 @@ fn wipe_body(body: &mut Body) {
 }
 
 /// A body built from stored plaintext, wiped when dropped (`reseal`).
-struct Plain(Body);
+pub(super) struct Plain(pub(super) Body);
 
 impl Drop for Plain {
     fn drop(&mut self) {
@@ -833,6 +864,13 @@ impl Core {
     /// devices had left this device, they are sealed again too. The
     /// message keeps its row and its time (`messages.at`). One transaction.
     ///
+    /// A message with an attachment that is not fresh (spec partie B,
+    /// "Renvoi des médias"; `attachment_jobs::attachments_ready` on `net`)
+    /// is not sealed: its re-upload is planned (or waits for its guards)
+    /// and the next automatic pass seals it once uploaded; nothing is
+    /// returned. Either way the retry starts a new cycle of automatic
+    /// resends (`auto_resends` back to 0).
+    ///
     /// `NothingToRetry` if no delivery to the contact is `NotDelivered`
     /// (or no such sent message, or an ephemeral due at `now`: its text is
     /// gone, nothing is left to send); `NoSession` if no device is left to
@@ -841,32 +879,40 @@ impl Core {
         &mut self,
         row_id: i64,
         now: u64,
+        net: NetKind,
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<Packet>> {
         self.ensure_active()?;
         let Core { store, device, .. } = self;
-        let (packets, change) = store.transaction(|tx| {
-            let sealed = reseal(tx, device, row_id, now, rng)?;
+        let sealed = store.transaction(|tx| {
+            let sealed = reseal(tx, device, row_id, net, now, rng)?;
             reset_auto_resends(tx, row_id)?;
             Ok(sealed)
         })?;
+        let Some((packets, change)) = sealed else {
+            return Ok(Vec::new());
+        };
         self.note_changes([change]);
         Ok(packets)
     }
 
     /// `retry_message` for each `NotDelivered` message to `contact`, oldest
-    /// first, in one transaction; returns how many were sent again. An
-    /// ephemeral due at `now` is left out. A message with no device left to
-    /// try is skipped; `NoSession` if that is the case of every one.
+    /// first, in one transaction: how many were sealed again (`sent`) and
+    /// how many wait for their attachments to upload again first
+    /// (`uploading`, sealed by the automatic pass once uploaded), both
+    /// starting a new cycle of automatic resends. An ephemeral due at `now`
+    /// is left out. A message with no device left to try is skipped;
+    /// `NoSession` (or `StaleCard`) if that is the case of every one.
     pub fn retry_all(
         &mut self,
         contact: &Fingerprint,
         now: u64,
+        net: NetKind,
         rng: &mut impl CryptoRng,
-    ) -> Result<u32> {
+    ) -> Result<RetryAllReport> {
         self.ensure_active()?;
         let Core { store, device, .. } = self;
-        let (sent, changes) = store.transaction(|tx| {
+        let (report, changes) = store.transaction(|tx| {
             tx.get_contact(*contact)?.ok_or(CoreError::UnknownContact)?;
             let rows: Vec<i64> = {
                 let mut stmt = tx
@@ -893,15 +939,19 @@ impl Core {
                 .collect::<rusqlite::Result<_>>()
                 .map_err(map_err)?
             };
-            let mut sent = 0u32;
+            let mut report = RetryAllReport::default();
             let mut changes = Vec::new();
             let mut unreachable = None;
             for row in rows {
-                match reseal(tx, device, row, now, rng) {
-                    Ok((_, change)) => {
+                match reseal(tx, device, row, net, now, rng) {
+                    Ok(Some((_, change))) => {
                         reset_auto_resends(tx, row)?;
-                        sent += 1;
+                        report.sent += 1;
                         changes.push(change);
+                    }
+                    Ok(None) => {
+                        reset_auto_resends(tx, row)?;
+                        report.uploading += 1;
                     }
                     // `StaleCard` wins over `NoSession`, whatever the order.
                     Err(CoreError::StaleCard) => unreachable = Some(CoreError::StaleCard),
@@ -911,31 +961,53 @@ impl Core {
                     Err(e) => return Err(e),
                 }
             }
-            if sent == 0
+            if report == RetryAllReport::default()
                 && let Some(e) = unreachable
             {
                 return Err(e);
             }
-            Ok((sent, changes))
+            Ok((report, changes))
         })?;
         self.note_changes(changes);
-        Ok(sent)
+        Ok(report)
     }
+}
+
+/// What `Core::retry_all` did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetryAllReport {
+    /// Messages sealed again.
+    pub sent: u32,
+    /// Messages whose attachments upload again (or wait to) before the
+    /// automatic pass seals them.
+    pub uploading: u32,
 }
 
 /// The contact's body and my devices' copy of my sent message `row`, built
 /// again from what is stored: a reply keeps its reference (the original may
-/// be deleted since), an ephemeral its delay, a media its reference. The
+/// be deleted since), an ephemeral its delay, a media its reference, a
+/// message with attachments (`message_attachments`) their current
+/// references (`Attachments`, `SyncAttachments`, the text as caption). The
 /// stored text is wiped from `row` and ends up in the two bodies only, both
 /// wiped when dropped.
-fn stored_bodies(row: &mut MessageRow) -> (Plain, Plain) {
+pub(super) fn stored_bodies(q: &impl Queries, row: &mut MessageRow) -> Result<(Plain, Plain)> {
     let contact = row.contact_fp;
+    let items = match super::attachments::linked_refs(q, row.id) {
+        Ok(items) => items,
+        Err(e) => {
+            row.body.zeroize();
+            return Err(e);
+        }
+    };
     let (body, copy) = match &row.media {
+        _ if !items.is_empty() => {
+            bodies_attachments(contact, items, &row.body, row.reply_ref, row.ttl_secs)
+        }
         Some(media) => bodies_media(contact, media, row.reply_ref, row.ttl_secs),
         None => bodies(contact, &row.body, row.reply_ref, row.ttl_secs),
     };
     row.body.zeroize();
-    (Plain(body), Plain(copy))
+    Ok((Plain(body), Plain(copy)))
 }
 
 /// Most messages `resend_unreceived` sends again in one go, and most
@@ -1057,7 +1129,7 @@ pub(super) fn resend_unreceived(
             continue;
         };
         let message_id = row.message_id;
-        let (body, _copy) = stored_bodies(&mut row);
+        let (body, _copy) = stored_bodies(q, &mut row)?;
         let sealed = seal_for(
             q,
             device,
@@ -1090,14 +1162,23 @@ pub(super) fn resend_unreceived(
 /// with the message's change. Seals before writing anything else: a
 /// `NoSession` leaves the message as it was. The failed deliveries are
 /// replaced with their route steps: only the latest attempt is known.
+/// `None` when an attachment of it uploads again first, or waits to
+/// (`attachments_ready` on `net`): nothing sealed, the automatic pass seals
+/// it once uploaded. Nothing is planned for a message `reseal_failed` could
+/// not seal (`check_resealable`).
 fn reseal(
     q: &impl Queries,
     device: &DeviceKeys,
     row_id: i64,
+    net: NetKind,
     now: u64,
     rng: &mut impl CryptoRng,
-) -> Result<(Vec<Packet>, delivery::Change)> {
-    reseal_failed(q, device, row_id, false, now, rng)
+) -> Result<Option<(Vec<Packet>, delivery::Change)>> {
+    check_resealable(q, row_id, false, now)?;
+    if let ResendReady::Waiting { .. } = attachments_ready(q, row_id, net, now)? {
+        return Ok(None);
+    }
+    reseal_failed(q, device, row_id, false, now, rng).map(Some)
 }
 
 /// A manual Retry starts a new cycle of automatic resends: the message
@@ -1157,11 +1238,118 @@ pub(super) fn fail_lost(q: &impl Queries, row_id: i64, now: u64) -> Result<deliv
     delivery::recompute_failed(q, MessageId(arr(message_id)?), now)
 }
 
+/// The failed (and, with `include_lost`, lost at `now`) contact
+/// deliveries of the message `message_id`, as (packet, device): those
+/// `reseal_failed` replaces.
+fn failed_deliveries(
+    q: &impl Queries,
+    message_id: MessageId,
+    include_lost: bool,
+    now: u64,
+) -> Result<Vec<(PacketId, DeviceId)>> {
+    let mut stmt = q
+        .conn()
+        .prepare(&format!(
+            "SELECT d.packet_id, d.device FROM deliveries d \
+             WHERE d.message_id = ?1 AND d.own = 0 \
+             AND (d.status = ?2 OR (?4 AND {lost}))",
+            lost = auto_resend::lost_delivery_sql("?3"),
+        ))
+        .map_err(map_err)?;
+    let rows: Vec<(Vec<u8>, Vec<u8>)> = stmt
+        .query_map(
+            params![
+                message_id.0.as_slice(),
+                MessageStatus::NotDelivered as i64,
+                to_i64(now),
+                include_lost
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)?;
+    rows.into_iter()
+        .map(|(p, d)| Ok((PacketId(arr(p)?), DeviceId(arr(d)?))))
+        .collect()
+}
+
+/// Whether `seal_for` could seal for the device `peer` of the contact `fp`
+/// at `now`: in the contact's card, and either its chosen session (most
+/// recently received, else most recently created) answered already, or a
+/// bundle of it fresh enough for an Initial (`bundle_stale`). A device
+/// whose keys make the handshake fail is not foreseen here.
+fn reachable(q: &impl Queries, fp: Fingerprint, peer: DeviceId, now: u64) -> Result<bool> {
+    let Some(contact) = q.get_contact(fp)? else {
+        return Ok(false);
+    };
+    let card = load_card(&contact.card)?;
+    let Some(cert) = card.devices.certs.iter().find(|c| c.device.id() == peer) else {
+        return Ok(false);
+    };
+    let chosen = q
+        .sessions_for(fp, peer)?
+        .into_iter()
+        .max_by_key(|s| (s.last_rx, s.created_at));
+    if chosen.is_some_and(|s| s.pending_initial.is_none()) {
+        return Ok(true);
+    }
+    Ok(contacts::effective_bundle(q, fp, peer)?
+        .is_some_and(|vb| vb.bundle.device == cert.device && !bundle_stale(vb.issued_at, now)))
+}
+
+/// Checks, before anything is planned or sealed, that `reseal_failed`
+/// would seal my message `row_id` at `now` (`include_lost` as there): a
+/// sent message, sealed (not `Uploading`), not an ephemeral due, with a
+/// failed (or lost) contact delivery (`NothingToRetry` otherwise), one of
+/// whose devices `seal_for` can still reach (`reachable`; otherwise
+/// `NoSession` or `StaleCard`, as `nothing_sealed` tells). The automatic
+/// pass and a manual Retry call it before planning any re-upload: a
+/// message that cannot leave never charges the re-upload budget.
+pub(super) fn check_resealable(
+    q: &impl Queries,
+    row_id: i64,
+    include_lost: bool,
+    now: u64,
+) -> Result<()> {
+    let found: Option<(Vec<u8>, Vec<u8>)> = q
+        .conn()
+        .query_row(
+            "SELECT contact_fp, message_id FROM messages WHERE id = ?1 AND direction = ?2 \
+             AND status <> ?3 AND (expire_at IS NULL OR expire_at > ?4)",
+            params![
+                row_id,
+                Direction::Out as i64,
+                MessageStatus::Uploading as i64,
+                to_i64(now)
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(map_err)?;
+    let Some((contact, message_id)) = found else {
+        return Err(CoreError::NothingToRetry);
+    };
+    let contact = Fingerprint(arr(contact)?);
+    let failed = failed_deliveries(q, MessageId(arr(message_id)?), include_lost, now)?;
+    if failed.is_empty() {
+        return Err(CoreError::NothingToRetry);
+    }
+    for (_, peer) in failed {
+        if reachable(q, contact, peer, now)? {
+            return Ok(());
+        }
+    }
+    Err(nothing_sealed(q, contact, now)?)
+}
+
 /// `reseal` that may also take the deliveries lost at `now`
 /// (`include_lost`, the automatic pass; `lost_delivery_sql`) for failed
 /// ones: a message may mix both, and each gives way to a new `Pending`
 /// delivery. Without it, only the `NotDelivered` ones go again (manual
-/// Retry). The message keeps its identifier.
+/// Retry). The message keeps its identifier. Its attachments uploaded
+/// again since it was last sealed are logged (`AttachmentStored { again:
+/// true }`, `attachments::log_uploaded_again`), once.
 pub(super) fn reseal_failed(
     q: &impl Queries,
     device: &DeviceKeys,
@@ -1177,45 +1365,27 @@ pub(super) fn reseal_failed(
         return Err(CoreError::NothingToRetry);
     };
     // An ephemeral due here is never sent again: its text is to be erased.
-    if !ephemeral::is_live(row.expire_at, now) {
+    // A message whose attachments are still uploading was never sealed.
+    if !ephemeral::is_live(row.expire_at, now) || row.status == MessageStatus::Uploading {
         row.body.zeroize();
         return Err(CoreError::NothingToRetry);
     }
     let contact = row.contact_fp;
     let message_id = row.message_id;
-    let (body, copy) = stored_bodies(&mut row);
+    let (body, copy) = stored_bodies(q, &mut row)?;
     let (body, copy) = (&body.0, &copy.0);
-    // Failed (and, if asked, lost) contact deliveries, as (packet, device).
-    let failed: Vec<(PacketId, DeviceId)> = {
-        let mut stmt = q
-            .conn()
-            .prepare(&format!(
-                "SELECT d.packet_id, d.device FROM deliveries d \
-                 WHERE d.message_id = ?1 AND d.own = 0 \
-                 AND (d.status = ?2 OR (?4 AND {lost}))",
-                lost = auto_resend::lost_delivery_sql("?3"),
-            ))
-            .map_err(map_err)?;
-        let rows: Vec<(Vec<u8>, Vec<u8>)> = stmt
-            .query_map(
-                params![
-                    message_id.0.as_slice(),
-                    MessageStatus::NotDelivered as i64,
-                    to_i64(now),
-                    include_lost
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(map_err)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(map_err)?;
-        rows.into_iter()
-            .map(|(p, d)| Ok((PacketId(arr(p)?), DeviceId(arr(d)?))))
-            .collect::<Result<_>>()?
-    };
+    let failed = failed_deliveries(q, message_id, include_lost, now)?;
     if failed.is_empty() {
         return Err(CoreError::NothingToRetry);
     }
+    let last_sealed: Option<i64> = q
+        .conn()
+        .query_row(
+            "SELECT max(sealed_at) FROM deliveries WHERE message_id = ?1 AND own = 0",
+            params![message_id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
     let devices: Vec<DeviceId> = failed.iter().map(|(_, d)| *d).collect();
     // Devices out of the contact's card are left out by `ContactDevices`.
     let sealed = seal_for(
@@ -1273,6 +1443,7 @@ pub(super) fn reseal_failed(
             rng,
         )?);
     }
+    super::attachments::log_uploaded_again(q, row_id, contact, last_sealed.map(to_u64), now)?;
     delivery::recompute_message_status(q, message_id)?;
     Ok((out, (contact, row_id)))
 }

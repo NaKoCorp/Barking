@@ -67,6 +67,7 @@ fn spawn_server(
                                 max_request_bytes: MAX_REQUEST_BYTES as u32,
                                 max_response_bytes: MAX_RESPONSE_BYTES as u32,
                                 wake: false,
+                                max_chunk_bytes: 0,
                             },
                         },
                         Request::Info { .. } => {
@@ -96,24 +97,24 @@ fn id_of(k: &SigningKey) -> NodeId {
     NodeId::from_public_key(&k.verifying_key())
 }
 
-/// Protocol 6 is the oldest the client speaks: a node that stops at 5 (the
-/// versions 2..=5 it announces share nothing with 6..=6) is refused, with
+/// Protocol 7 is the oldest the client speaks: a node that stops at 6 (the
+/// versions 2..=6 it announces share nothing with 7..=7) is refused, with
 /// nothing sent after `Hello`.
 #[tokio::test]
-async fn client_refuses_v5_peer() {
+async fn client_refuses_v6_peer() {
     let key = SigningKey::from_bytes(&SEED);
-    let (addr, requests, _ep) = spawn_server(&key, 5, Some(report()));
+    let (addr, requests, _ep) = spawn_server(&key, 6, Some(report()));
     let err = Client::connect(addr, id_of(&key)).await.err().unwrap();
     assert!(matches!(err, ClientError::Version), "{err:?}");
     assert_eq!(requests.load(Ordering::SeqCst), 0, "nothing was sent");
 }
 
 #[tokio::test]
-async fn info_returns_the_report_from_v5() {
+async fn info_returns_the_report_from_v7() {
     let key = SigningKey::from_bytes(&SEED);
-    let (addr, requests, _ep) = spawn_server(&key, 6, Some(report()));
+    let (addr, requests, _ep) = spawn_server(&key, 7, Some(report()));
     let session = Client::connect(addr, id_of(&key)).await.unwrap();
-    assert_eq!(session.peer_version(), 6);
+    assert_eq!(session.peer_version(), 7);
     assert!(session.info_supported());
     assert_eq!(session.info(None).await.unwrap(), Some(report()));
     assert_eq!(requests.load(Ordering::SeqCst), 1);
@@ -122,7 +123,7 @@ async fn info_returns_the_report_from_v5() {
 #[tokio::test]
 async fn info_error_response_is_none() {
     let key = SigningKey::from_bytes(&SEED);
-    let (addr, _requests, _ep) = spawn_server(&key, 6, None);
+    let (addr, _requests, _ep) = spawn_server(&key, 7, None);
     let session = Client::connect(addr, id_of(&key)).await.unwrap();
     assert_eq!(session.info(None).await.unwrap(), None);
 }
@@ -130,7 +131,7 @@ async fn info_error_response_is_none() {
 #[tokio::test]
 async fn rtt_samples_keep_last_eight() {
     let key = SigningKey::from_bytes(&SEED);
-    let (addr, _requests, _ep) = spawn_server(&key, 6, Some(report()));
+    let (addr, _requests, _ep) = spawn_server(&key, 7, Some(report()));
     let session = Client::connect(addr, id_of(&key)).await.unwrap();
     // `Hello` already gave one sample.
     assert_eq!(session.rtt_samples().len(), 1);
@@ -155,7 +156,7 @@ async fn info_sanitizes_what_the_node_sends() {
         country: *b"FR",
         for_v6: false,
     });
-    let (addr, _requests, _ep) = spawn_server(&key, 6, Some(hostile));
+    let (addr, _requests, _ep) = spawn_server(&key, 7, Some(hostile));
     let session = Client::connect(addr, id_of(&key)).await.unwrap();
     assert_eq!(
         session.info(None).await.unwrap(),
@@ -165,7 +166,7 @@ async fn info_sanitizes_what_the_node_sends() {
 
     let mut hostile = report();
     hostile.software = "v".repeat(40);
-    let (addr, _requests, _ep) = spawn_server(&key, 6, Some(hostile));
+    let (addr, _requests, _ep) = spawn_server(&key, 7, Some(hostile));
     let session = Client::connect(addr, id_of(&key)).await.unwrap();
     assert_eq!(session.info(None).await.unwrap(), None, "report dropped");
 }

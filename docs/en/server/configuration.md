@@ -24,7 +24,7 @@ On Linux, `[::]` also accepts IPv4 when `net.ipv6.bindv6only=0`, the usual setti
 
 ### `data_dir`
 
-Directory of `node.key` (mode `0600`) and `node.db`, created by `barking-node init`. Default: `/var/lib/barking-node`.
+Directory of `node.key` (mode `0600`) and `node.db`, created by `barking-node init`, and of `chunks/`, the attachment chunks, created at startup. Default: `/var/lib/barking-node`.
 
 `run` and `init --config` read it from here. `status` and `peers` do not read the configuration: give them `--data-dir` if you changed it.
 
@@ -33,6 +33,18 @@ Directory of `node.key` (mode `0600`) and `node.db`, created by `barking-node in
 Cap on stored bytes, packets and acknowledgements together. Default: `1073741824` (1 GiB). Small device: `268435456` (256 MiB).
 
 When the node is full, it refuses new packets with `NodeFull`. As it fills up, the proof of work it asks of clients grows too. Must be at least 1.
+
+### `attachments_max_bytes`
+
+Cap on the bytes of attachment chunks held, apart from `storage_max_bytes`. Default: `21474836480` (20 GiB). Small device: `0`, or a few GiB on a disk rather than an SD card.
+
+Chunks are encrypted pieces of 4 MiB at most of the files people send; the node keeps each one 7 days at most, in files under `chunks/` in `data_dir`. When the cap is reached, new chunks are refused with `NodeFull`, and the proof of work asked for a chunk grows as it fills up. `0` disables attachments: the node refuses chunks with `Unsupported` and its record does not announce them, so clients do not pick it.
+
+### `attachments_bytes_per_ip_per_day`
+
+Bytes of attachment chunks an IPv4 address, or an IPv6 /64 prefix, may deposit per day. Default: `2147483648` (2 GiB). Must be at least one chunk, `4194320`.
+
+Beyond it, chunks from that address are refused with `RateLimited` until the allowance refills over the day. Each address may also have 4 chunk transfers at once and move 8 MiB/s of chunks; the node, 64 transfers at once in all.
 
 ### `pow_bits`
 

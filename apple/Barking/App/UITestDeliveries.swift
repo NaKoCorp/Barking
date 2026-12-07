@@ -920,6 +920,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     // MARK: Media (the real core)
 
     func configureMedia(klipyKey: String?) { device.configureMedia(klipyKey: klipyKey) }
+    func setNetwork(kind: NetworkKind) { device.setNetwork(kind: kind) }
+    func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary {
+        try device.runAttachmentTransfers(deadlineMs: deadlineMs)
+    }
     func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { device.mediaProviderFor(kind: kind) }
     func mediaProviders() -> [MediaProviderInfo] { device.mediaProviders() }
     func mediaSettings() throws -> MediaSettingsInfo { try device.mediaSettings() }

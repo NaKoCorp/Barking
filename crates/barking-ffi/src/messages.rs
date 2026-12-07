@@ -8,6 +8,7 @@ use barking_core::transparency::{
     KIND_CONTACT_CARD_UPDATED, KIND_CONTACT_KEY_CHANGED, TransparencyEvent,
 };
 
+use crate::attachments::AttachmentPreview;
 use crate::device::{Contact, Device, Message, contact_of, message_of, now};
 use crate::{BarkingError, guard};
 
@@ -31,6 +32,10 @@ pub struct ChatSummary {
     /// Route badge of the last message (`Message::route`).
     #[uniffi(default = None)]
     pub route: Option<String>,
+    /// What the attachments of the last message are, for the app to word
+    /// ("Photo", "3 photos"); its caption stays `last.body`.
+    #[uniffi(default = None)]
+    pub attachments: Option<AttachmentPreview>,
 }
 
 #[derive(Debug, uniffi::Record)]
@@ -139,6 +144,7 @@ impl Device {
     /// Every contact with its last message and unread count.
     pub fn chat_summaries(&self) -> Result<Vec<ChatSummary>, BarkingError> {
         guard(|| {
+            let net = self.network();
             self.with_core_read(|core| {
                 let marks = load_marks(core)?;
                 let t = now();
@@ -153,10 +159,13 @@ impl Device {
                     let last = messages
                         .into_iter()
                         .last()
-                        .map(|(m, d)| message_of(core, m, d))
+                        .map(|(m, d)| message_of(core, m, d, net))
                         .transpose()?;
                     out.push(ChatSummary {
                         route: last.as_ref().and_then(|m| m.route.clone()),
+                        attachments: last
+                            .as_ref()
+                            .and_then(|m| AttachmentPreview::of_items(&m.attachments)),
                         contact: contact_of(core, c, t)?,
                         last,
                         unread: u32::try_from(unread).unwrap_or(u32::MAX),

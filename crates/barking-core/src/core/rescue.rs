@@ -322,7 +322,8 @@ pub(super) fn rescue_due(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<
 /// The messages a rescue copy to `fp` may carry, oldest first, at most
 /// `MAX_RESCUED`, with their row ids: my texts and replies to `fp` without
 /// a receipt, never an ephemeral message nor a GIF (reactions are no
-/// messages), sent within `RESCUE_MAX_AGE_SECS` of `now` (R58). Each has a
+/// messages), nor one with attachments (a rescue copy carries texts only),
+/// sent within `RESCUE_MAX_AGE_SECS` of `now` (R58). Each has a
 /// delivery to the contact on this device, so that its state follows the
 /// rescue packet (`recompute_message_status`).
 fn rescuable(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Vec<(i64, RescuedMessage)>> {
@@ -333,6 +334,8 @@ fn rescuable(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<Vec<(i64, Re
                 "SELECT m.id FROM messages m \
                  WHERE m.contact_fp = ?1 AND m.direction = ?2 AND m.status <> ?3 \
                  AND m.placeholder = 0 AND m.ttl_secs IS NULL AND m.media IS NULL \
+                 AND NOT EXISTS (SELECT 1 FROM message_attachments ma \
+                     WHERE ma.message_row = m.id) \
                  AND EXISTS (SELECT 1 FROM deliveries d \
                      WHERE d.message_id = m.message_id AND d.own = 0) \
                  AND NOT EXISTS (SELECT 1 FROM deliveries d \

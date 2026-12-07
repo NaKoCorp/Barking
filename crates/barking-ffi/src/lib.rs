@@ -3,6 +3,7 @@
 //! is blocking, takes the database lock for the duration of the call and
 //! never lets a panic cross into Swift or Kotlin.
 
+mod attachments;
 mod contacts;
 mod delivery;
 mod device;
@@ -22,6 +23,10 @@ mod route;
 
 use std::panic::{UnwindSafe, catch_unwind};
 
+pub use attachments::{
+    AskOutcome, AttachmentInfo, AttachmentInput, AttachmentKind, AttachmentPhase,
+    AttachmentPreview, TransferSummary, attachment_auto_download,
+};
 pub use contacts::{
     CardPreview, ContactAvatar, ContactAvatarEntry, avatar_photo_max_bytes, inspect_card,
     inspect_card_text,
@@ -32,7 +37,8 @@ pub use delivery::{
     PendingPackets, PendingSync, ReactionDelivery, RelayHop,
 };
 pub use device::{
-    Contact, CreatedDevice, Device, DeviceConfig, Message, RootState, create_device, device_exists,
+    Contact, CreatedDevice, Device, DeviceConfig, Message, NetworkKind, RootState, create_device,
+    device_exists,
 };
 pub use error::{BarkingError, LinkReason, MediaErrorKind};
 pub use identity::{

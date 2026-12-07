@@ -1,0 +1,408 @@
+//! Attachments through the bindings (spec partie B): sending from a local
+//! file, transfer runs with their progress, downloads and the previews,
+//! over a local test network.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use barking_ffi::{
+    AttachmentInput, AttachmentKind, AttachmentPhase, AttachmentPreview, BarkingError, Device,
+    NetworkKind, attachment_auto_download,
+};
+use barking_node::testing::{TestNode, network_with, stop_all};
+use common::{config, device};
+
+/// Test nodes: enough capable ones around any placement.
+const NODES: usize = 5;
+/// Deadline of a sync or a transfer run in these tests.
+const DEADLINE_MS: u64 = 30_000;
+
+/// The test network, each node adjusted by `configure`.
+async fn nodes_with(configure: impl Fn(&mut barking_node::testing::NodeSpec)) -> Vec<TestNode> {
+    network_with(0..NODES, configure).await
+}
+
+/// Alice and Bob, each the other's contact, both knowing the network
+/// (synced once) and on Wi-Fi. Returns them with each one's fingerprint as
+/// the other knows it: (alice, bob, bob's, alice's).
+fn parties(
+    da: &tempfile::TempDir,
+    db: &tempfile::TempDir,
+    node: &(String, String),
+) -> (Arc<Device>, Arc<Device>, String, String) {
+    let alice = device(da, 1, "Alice");
+    let bob = device(db, 2, "Bob");
+    let fb = alice
+        .add_contact_bytes(bob.contact_card_bytes().unwrap(), None)
+        .unwrap();
+    let fa = bob
+        .add_contact_bytes(alice.contact_card_bytes().unwrap(), None)
+        .unwrap();
+    for d in [&alice, &bob] {
+        d.add_node(node.0.clone(), node.1.clone()).unwrap();
+        d.set_network(NetworkKind::Wifi);
+        assert!(d.sync(DEADLINE_MS).unwrap().network_up);
+    }
+    (alice, bob, fb, fa)
+}
+
+fn first_node(nodes: &[TestNode]) -> (String, String) {
+    (nodes[0].id.to_string(), nodes[0].addr.to_string())
+}
+
+/// A prepared file of `len` bytes drawn from `seed`, in `dir`.
+fn prepared(dir: &Path, name: &str, len: usize, seed: u8) -> (PathBuf, Vec<u8>) {
+    let bytes: Vec<u8> = (0..len)
+        .map(|i| (i as u64 * 31 + u64::from(seed)) as u8 ^ (i >> 12) as u8)
+        .collect();
+    let path = dir.join(name);
+    std::fs::write(&path, &bytes).unwrap();
+    (path, bytes)
+}
+
+fn item(path: &Path, kind: AttachmentKind, len: usize) -> AttachmentInput {
+    AttachmentInput {
+        path: path.display().to_string(),
+        kind,
+        mime: match kind {
+            AttachmentKind::Photo => "image/jpeg",
+            AttachmentKind::Video => "video/mp4",
+            AttachmentKind::Voice => "audio/mp4",
+            AttachmentKind::File => "application/pdf",
+        }
+        .into(),
+        width: 640,
+        height: 480,
+        duration_ms: matches!(kind, AttachmentKind::Video | AttachmentKind::Voice).then_some(4_000),
+        waveform: (kind == AttachmentKind::Voice).then(|| vec![7; 32]),
+        file_name: (kind == AttachmentKind::File).then(|| "notes.pdf".into()),
+        blurhash: matches!(kind, AttachmentKind::Photo | AttachmentKind::Video)
+            .then(|| "LEHV6nWB2yk8".into()),
+        original_bytes: len as u64 * 2,
+        stripped: 1,
+    }
+}
+
+/// The last message `contact` sent `d`.
+fn last_received(d: &Device, contact: &str) -> barking_ffi::Message {
+    d.messages_with(contact.to_owned())
+        .unwrap()
+        .into_iter()
+        .rfind(|m| !m.outgoing)
+        .expect("a received message")
+}
+
+/// Alice sends `items` to Bob with `caption`, uploads them (sealed: the
+/// run reports it) and both sync: Bob holds the message. Returns Alice's
+/// message row.
+fn send_and_deliver(
+    alice: &Device,
+    bob: &Device,
+    fb: &str,
+    items: Vec<AttachmentInput>,
+    caption: &str,
+) -> (i64, barking_ffi::SyncSummary) {
+    let rows = alice
+        .send_attachments(vec![fb.to_owned()], items, caption.into(), None, None)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let up = alice.run_attachment_transfers(DEADLINE_MS).unwrap();
+    assert_eq!((up.sealed, up.failed), (1, 0), "{up:?}");
+    assert!(alice.sync(DEADLINE_MS).unwrap().network_up);
+    let s = bob.sync(DEADLINE_MS).unwrap();
+    (rows[0], s)
+}
+
+/// Spec: a photo goes end to end, the nodes erase it once the recipient
+/// confirmed it, and the log tells both.
+#[tokio::test(flavor = "multi_thread")]
+async fn photo_end_to_end() {
+    let nodes = nodes_with(|_| {}).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        let (path, bytes) = prepared(src.path(), "photo.jpg", 300_000, 1);
+        let rows = alice
+            .send_attachments(
+                vec![fb.clone()],
+                vec![item(&path, AttachmentKind::Photo, bytes.len())],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap();
+        let row = rows[0];
+        // Moved into the attachment directory.
+        assert!(!path.exists());
+        let mine = alice.attachments(row).unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].phase, AttachmentPhase::Uploading);
+        assert_eq!(mine[0].size, bytes.len() as u64);
+
+        let up = alice.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((up.sealed, up.uploaded, up.failed), (1, 1, 0), "{up:?}");
+        assert_eq!(
+            alice.attachments(row).unwrap()[0].phase,
+            AttachmentPhase::Sent
+        );
+        assert!(alice.sync(DEADLINE_MS).unwrap().network_up);
+        bob.sync(DEADLINE_MS).unwrap();
+
+        let got = last_received(&bob, &fa);
+        assert_eq!(got.attachments.len(), 1);
+        assert_eq!(got.attachments[0].phase, AttachmentPhase::ToDownload);
+        assert_eq!(got.attachments[0].kind, Some(AttachmentKind::Photo));
+        assert!(
+            got.attachments[0].auto,
+            "a photo downloads by itself on Wi-Fi"
+        );
+        assert_eq!(got.attachments[0].path, None);
+
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((down.downloaded, down.failed), (1, 0), "{down:?}");
+        let ready = bob.attachments(got.id).unwrap();
+        assert_eq!(ready[0].phase, AttachmentPhase::Ready);
+        assert_eq!(ready[0].done_bytes, bytes.len() as u64);
+        let file = ready[0].path.clone().expect("the downloaded file");
+        assert!(std::fs::read(file).unwrap() == bytes);
+
+        // Bob's confirmation leaves, Alice takes it and erases the chunks.
+        bob.sync(DEADLINE_MS).unwrap();
+        alice.sync(DEADLINE_MS).unwrap();
+        let erase = alice.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(erase.erased, 1, "{erase:?}");
+        assert!(alice.attachments(row).unwrap()[0].erased_at.is_some());
+        let keys: Vec<String> = alice
+            .transparency_log(100, None, false)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.key)
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "log.attachment_stored"),
+            "{keys:?}"
+        );
+        assert!(
+            keys.iter().any(|k| k == "log.attachment_erased"),
+            "{keys:?}"
+        );
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// Spec, automatic download: a video on cellular waits for a touch.
+#[tokio::test(flavor = "multi_thread")]
+async fn video_on_cellular_waits_for_tap() {
+    let nodes = nodes_with(|_| {}).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        bob.set_network(NetworkKind::Cellular);
+        let src = tempfile::tempdir().unwrap();
+        let (path, bytes) = prepared(src.path(), "clip.mp4", 200_000, 2);
+        send_and_deliver(
+            &alice,
+            &bob,
+            &fb,
+            vec![item(&path, AttachmentKind::Video, bytes.len())],
+            "",
+        );
+        let got = last_received(&bob, &fa);
+        assert_eq!(got.attachments[0].phase, AttachmentPhase::ToDownload);
+        assert!(!got.attachments[0].auto);
+        let idle = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(idle.downloaded, 0, "{idle:?}");
+        assert_eq!(
+            bob.attachments(got.id).unwrap()[0].phase,
+            AttachmentPhase::ToDownload
+        );
+
+        bob.download_attachment(got.id, 0).unwrap();
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(down.downloaded, 1, "{down:?}");
+        let ready = bob.attachments(got.id).unwrap();
+        assert_eq!(ready[0].phase, AttachmentPhase::Ready);
+        assert!(std::fs::read(ready[0].path.clone().unwrap()).unwrap() == bytes);
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// The progress of an upload running in the background shows in
+/// `attachments`: growing, never above the size.
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_counts_bytes() {
+    // 4 MiB/s per chunk stream: a 4 MiB chunk takes a second.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(4 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, _bob, fb, _) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        let len = 9 << 20;
+        let (path, _) = prepared(src.path(), "long.mp4", len, 3);
+        let row = alice
+            .send_attachments(
+                vec![fb],
+                vec![item(&path, AttachmentKind::Video, len)],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap()[0];
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let mut seen: Vec<u64> = vec![0];
+        let start = Instant::now();
+        while !run.is_finished() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the upload never ended"
+            );
+            match alice.attachments(row) {
+                Ok(v) => {
+                    let done = v[0].done_bytes;
+                    assert!(done <= v[0].size, "{done} above {}", v[0].size);
+                    if done > *seen.last().unwrap() {
+                        seen.push(done);
+                    }
+                }
+                // The run records a chunk at that moment.
+                Err(BarkingError::Locked) => {}
+                Err(e) => panic!("{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let up = run.join().unwrap().unwrap();
+        assert_eq!((up.sealed, up.uploaded), (1, 1), "{up:?}");
+        assert!(seen.len() >= 3, "progress seen: {seen:?}");
+        assert_eq!(alice.attachments(row).unwrap()[0].done_bytes, len as u64);
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// The automatic download table of the spec, for the app's own checks.
+#[test]
+fn auto_download_table_exported() {
+    assert!(!attachment_auto_download(
+        AttachmentKind::Video,
+        1,
+        NetworkKind::Cellular
+    ));
+    assert!(attachment_auto_download(
+        AttachmentKind::Voice,
+        1,
+        NetworkKind::Constrained
+    ));
+    assert!(attachment_auto_download(
+        AttachmentKind::Photo,
+        1,
+        NetworkKind::Cellular
+    ));
+    assert!(!attachment_auto_download(
+        AttachmentKind::File,
+        (10 << 20) + 1,
+        NetworkKind::Wifi
+    ));
+}
+
+/// A waveform is 32 bytes (64 values of 4 bits): anything else is the
+/// app's mistake, nothing sent and the file left where it is.
+#[test]
+fn waveform_must_be_32_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = device(&dir, 1, "Alice");
+    let other = tempfile::tempdir().unwrap();
+    let bob = Device::create(config(&other, 2), "bob-phone".into())
+        .unwrap()
+        .device;
+    let fb = alice
+        .add_contact_bytes(bob.contact_card_bytes().unwrap(), None)
+        .unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let (path, _) = prepared(src.path(), "voice.m4a", 1_000, 4);
+    let mut voice = item(&path, AttachmentKind::Voice, 1_000);
+    voice.waveform = Some(vec![1; 31]);
+    assert!(matches!(
+        alice.send_attachments(vec![fb], vec![voice], String::new(), None, None),
+        Err(BarkingError::InvalidInput { .. })
+    ));
+    assert!(path.exists());
+}
+
+/// Previews (plan, "previews"): a received album gives its kind and count
+/// for the app to word, the caption as its text; the chats list says the
+/// same of a last message.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_in_new_message_and_chats() {
+    let nodes = nodes_with(|_| {}).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        let items = (0..3)
+            .map(|i| {
+                let (path, bytes) = prepared(src.path(), &format!("p{i}.jpg"), 20_000, i);
+                item(&path, AttachmentKind::Photo, bytes.len())
+            })
+            .collect();
+        let (_, s) = send_and_deliver(&alice, &bob, &fb, items, "trois photos");
+        let three = Some(AttachmentPreview {
+            kind: AttachmentKind::Photo,
+            count: 3,
+            mixed: false,
+        });
+        assert_eq!(s.new_messages.len(), 1, "{s:?}");
+        assert_eq!(s.new_messages[0].text, "trois photos");
+        assert_eq!(s.new_messages[0].attachments, three);
+        let chats = bob.chat_summaries().unwrap();
+        let chat = chats.iter().find(|c| c.contact.fingerprint == fa).unwrap();
+        assert_eq!(chat.attachments, three);
+        assert_eq!(chat.last.as_ref().unwrap().body, "trois photos");
+
+        // Without a caption: no English word in the text, the app words it.
+        let (path, bytes) = prepared(src.path(), "v.mp4", 20_000, 9);
+        let (_, s) = send_and_deliver(
+            &alice,
+            &bob,
+            &fb,
+            vec![item(&path, AttachmentKind::Video, bytes.len())],
+            "",
+        );
+        assert_eq!(s.new_messages.len(), 1, "{s:?}");
+        assert_eq!(s.new_messages[0].text, "");
+        assert_eq!(
+            s.new_messages[0].attachments,
+            Some(AttachmentPreview {
+                kind: AttachmentKind::Video,
+                count: 1,
+                mixed: false,
+            })
+        );
+        // A text has none.
+        alice
+            .send_text(fb.clone(), "salut".into(), None, None)
+            .unwrap();
+        alice.sync(DEADLINE_MS).unwrap();
+        let s = bob.sync(DEADLINE_MS).unwrap();
+        assert_eq!(s.new_messages[0].attachments, None);
+        let chats = bob.chat_summaries().unwrap();
+        let chat = chats.iter().find(|c| c.contact.fingerprint == fa).unwrap();
+        assert_eq!(chat.attachments, None);
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}

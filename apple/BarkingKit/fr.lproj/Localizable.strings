@@ -11,3 +11,10 @@
 "INVITE_NEW" = "Nouvelle invitation de %@";
 "INVITE_RESENT" = "%@ a renvoyé son invitation";
 "INVITE_GENERIC" = "Nouvelle invitation";
+/* A message's attachments (spec partie B, previews); several: Localizable.stringsdict. */
+"ATTACHMENT_PHOTO" = "Photo";
+"ATTACHMENT_VIDEO" = "Vidéo";
+"ATTACHMENT_VOICE" = "Message vocal";
+"ATTACHMENT_FILE" = "Fichier";
+/* The attachments, then the message's caption. */
+"ATTACHMENT_CAPTION" = "%1$@ · %2$@";

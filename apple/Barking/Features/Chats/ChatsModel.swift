@@ -18,14 +18,20 @@ struct ChatRow: Identifiable, Equatable {
     /// The last message is a media of this kind number: the list shows the
     /// kind's name in the app's language, not the core's English text.
     var lastMediaKind: UInt8?
+    /// What the last message's attachments are (spec partie B): the list
+    /// words them, then the caption (`lastText`, empty for a captionless album).
+    var lastAttachments: AttachmentPreview?
 
     /// The row's second line (U-22): the last message ("Disappearing
-    /// message" for an ephemeral, the kind of a media), or, with none, the
-    /// contact's trust (U-20).
-    enum Line: Equatable { case preview(String), media(UInt8), disappearing, trust(Trust) }
+    /// message" for an ephemeral, its attachments, the kind of a media),
+    /// or, with none, the contact's trust (U-20).
+    enum Line: Equatable {
+        case preview(String), media(UInt8), attachments(AttachmentPreview, caption: String), disappearing, trust(Trust)
+    }
 
     var line: Line {
         if lastEphemeral { return .disappearing }
+        if let lastAttachments { return .attachments(lastAttachments, caption: lastText ?? "") }
         if let lastMediaKind { return .media(lastMediaKind) }
         if let lastText, !lastText.isEmpty { return .preview(lastText) }
         return .trust(Trust(verified: verified))
@@ -37,8 +43,15 @@ struct ChatRow: Identifiable, Equatable {
         switch line {
         case .preview(let text): text
         case .media(let kind): MediaKind.previewName(kind, bundle: bundle, locale: locale)
+        case .attachments(let p, let caption): Self.attachmentText(p, caption: caption, locale: locale)
         case .disappearing, .trust: nil
         }
+    }
+
+    /// The attachments' words in `locale`'s language (BarkingKit's strings,
+    /// shared with the notification).
+    static func attachmentText(_ p: AttachmentPreview, caption: String, locale: Locale) -> String {
+        NotificationContent.attachmentText(p, caption: caption, bundle: NotificationContent.strings(for: locale))
     }
 }
 
@@ -158,7 +171,8 @@ final class ChatsModel {
                 lastStatus: last?.shownState,
                 unread: Int(s.unread),
                 lastEphemeral: last?.ttlSecs != nil,
-                lastMediaKind: last.flatMap { $0.media?.kind ?? $0.mediaUnavailable?.kind }))
+                lastMediaKind: last.flatMap { $0.media?.kind ?? $0.mediaUnavailable?.kind },
+                lastAttachments: s.attachments))
         }
         rows = out.sorted { ($0.lastAt ?? .distantPast) > ($1.lastAt ?? .distantPast) }
     }
