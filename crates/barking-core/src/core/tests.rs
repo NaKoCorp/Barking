@@ -21229,6 +21229,34 @@ fn auto_candidates_wait_for_in_flight_delivery() {
 }
 
 #[test]
+fn auto_candidates_mixed_not_delivered_and_lost() {
+    // One delivery failed, the other lost without a verdict: the message
+    // stays `OnNetwork` (decision I) but is listed, not `lost_only`.
+    let (_dir, a, _tablet, mut rng) = linked();
+    let (_dc, mut c) = party("c", 3);
+    let alice = a.fingerprint();
+    c.add_contact(
+        &a.contact_card("Alice").unwrap(),
+        Some("alice"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    let sent = c.send_text(&alice, "mixed", NOW, &mut rng).unwrap();
+    assert_eq!(sent.len(), 2);
+    c.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    c.expire_due(LOST).unwrap();
+    assert_eq!(delivery_state(&c, sent[1].id).0, 5);
+    assert_eq!(delivery_state(&c, sent[0].id).0, 1);
+    assert_eq!(outbox_row(&c, sent[0].id), None);
+    assert_eq!(status_of(&c, &alice, "mixed"), MessageStatus::OnNetwork);
+    assert_eq!(
+        auto_candidates(&c, &alice, LOST),
+        vec![("mixed".to_string(), false, false)]
+    );
+}
+
+#[test]
 fn contact_alive_counts_from_added_at() {
     let (_da, mut a) = party("a", 1);
     let (_db, mut b) = party("b", 2);

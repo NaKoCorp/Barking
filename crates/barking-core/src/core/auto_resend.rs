@@ -68,8 +68,10 @@ pub(super) fn lost_delivery_sql(now: &str) -> String {
 /// (a rescue packet is a try in flight) nor `Received`, and either failed
 /// (state `NotDelivered`, as for `retry_all`, with a `NotDelivered`
 /// delivery to the contact) or lost: a delivery to the contact lost
-/// (`lost_delivery_sql`) and none `NotDelivered`. A message with a failed
-/// delivery and another still in flight waits for its state to settle.
+/// (`lost_delivery_sql`, none `Received`) and none still in flight
+/// (`Pending`, or `OnNetwork` and not lost: in the send queue, or not past
+/// its wait yet). The failing deliveries are the `NotDelivered` and the
+/// lost ones; a message with one of them and another in flight waits.
 /// A message at the cap (`AUTO_RESEND_MAX`) is listed only when every
 /// failing delivery is lost. The silence guard is not applied here
 /// (`contact_alive`, per contact).
@@ -82,13 +84,16 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
              EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.message_id \
              AND d.own = 0 AND d.status = ?2) AS failed, \
              EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.message_id \
-             AND {lost}) AS lost \
+             AND {lost}) AS lost, \
+             EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.message_id \
+             AND d.own = 0 AND (d.status = ?6 OR (d.status = ?7 AND NOT {lost}))) \
+             AS in_flight \
              FROM messages m JOIN contacts c ON c.fp = m.contact_fp \
              WHERE m.direction = ?3 AND m.status NOT IN (?4, ?5) \
              AND (m.expire_at IS NULL OR m.expire_at > ?1) \
              AND NOT EXISTS (SELECT 1 FROM contact_blocks b \
              WHERE b.fp = m.contact_fp AND b.blocked <> 0)) \
-             WHERE (status = ?2 AND failed) OR (lost AND NOT failed) \
+             WHERE (status = ?2 AND failed) OR (lost AND NOT in_flight) \
              ORDER BY at, id",
             lost = lost_delivery_sql("?1"),
         ))
@@ -101,6 +106,8 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
                 Direction::Out as i64,
                 MessageStatus::Rescued as i64,
                 MessageStatus::Received as i64,
+                MessageStatus::Pending as i64,
+                MessageStatus::OnNetwork as i64,
             ],
             |r| {
                 Ok((
