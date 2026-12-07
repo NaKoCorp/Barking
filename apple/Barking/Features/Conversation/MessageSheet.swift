@@ -149,6 +149,7 @@ struct MessageSheetBody: View {
                     sent
                 case .sentElsewhere:
                     QuoteCard(text: quoteText)
+                    transfer
                     ephemeral
                     gifSection
                     Text("Sent from another of your devices. Its delivery is tracked there.")
@@ -159,6 +160,7 @@ struct MessageSheetBody: View {
                     danger
                 case .received:
                     QuoteCard(text: quoteText)
+                    transfer
                     ephemeral
                     gifSection
                     section("Delivery")
@@ -181,6 +183,7 @@ struct MessageSheetBody: View {
 
     @ViewBuilder private var sent: some View {
         QuoteCard(text: quoteText)
+        transfer
         ephemeral
         gifSection
         if let state = model.delivery?.state {
@@ -226,6 +229,28 @@ struct MessageSheetBody: View {
         }
         PrivacyBlock(contactName: model.contactName).padding(.top, Space.section)
         danger
+    }
+
+    /// The transfer signature of a photo or album, under the quote: Fira
+    /// Code, one line each, one VoiceOver element per line, in words.
+    @ViewBuilder private var transfer: some View {
+        // Asked again each minute: the expiry may pass while the sheet is open.
+        TimelineView(.everyMinute) { context in
+            if let section = model.transferSection(now: context.date, bundle: .strings(for: locale), locale: locale) {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionLabel(verbatim: section.title).padding(.top, Space.section).padding(.bottom, Space.s2)
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        ForEach(Array(section.lines.enumerated()), id: \.offset) { _, row in
+                            Text(verbatim: row.text).font(.bMeta).foregroundStyle(Color.fgMuted)
+                                .textSelection(.disabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(Text(verbatim: row.spoken))
+                        }
+                    }
+                    .accessibilityIdentifier("sheet.transfer")
+                }
+            }
+        }
     }
 
     /// A media's title, author and tags, under the quote: what its bubble

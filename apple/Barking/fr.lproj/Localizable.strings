@@ -1025,3 +1025,14 @@
 "Saved to Photos" = "Enregistrée dans Photos";
 "Barking can’t add to Photos. Allow it in Settings." = "Barking ne peut pas ajouter à Photos. Autorise-le dans Réglages.";
 "Couldn’t save the photo" = "Impossible d’enregistrer la photo";
+
+/* Transfer signature in the message details (partie C). */
+"received · removed from the nodes" = "reçu · supprimé des nœuds";
+"Removed: %@" = "Retiré : %@";
+"GPS" = "GPS";
+"device model" = "modèle de l’appareil";
+"date (removed metadata)" = "date";
+"%@ before compression, %@ sent" = "%1$@ avant compression, %2$@ envoyés";
+"Photo" = "Photo";
+"Attachments" = "Pièces jointes";
+"%@ megabytes" = "%@ mégaoctets";

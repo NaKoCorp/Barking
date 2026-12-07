@@ -18,6 +18,16 @@ enum ByteText {
         }
     }
 
+    /// "2.3 megabytes", "1 kilobyte": the units spelled out, for VoiceOver.
+    static func spoken(_ bytes: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        switch scale(of: bytes) {
+        case .kilo:
+            return String(localized: "\(Int64(kilobytes(bytes))) kilobytes", bundle: bundle, locale: locale)
+        case .mega(let decimals):
+            return String(localized: "\(megabytes(bytes, decimals, locale)) megabytes", bundle: bundle, locale: locale)
+        }
+    }
+
     /// "12 / 48 MB": both sides in the total's unit and precision.
     static func progress(done: UInt64, total: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch scale(of: total) {

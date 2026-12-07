@@ -80,6 +80,43 @@ final class MessageSheetModel {
         quoteMediaKind.map { MediaKind.previewName($0, bundle: bundle, locale: locale) } ?? quote
     }
     private(set) var outgoing = true
+    /// The message's attachments, in album order (empty for a plain message).
+    private(set) var attachments: [AttachmentInfo] = []
+
+    /// One line of the transfer section: its text, and the same in words for
+    /// VoiceOver.
+    struct TransferRow: Equatable {
+        let text: String
+        let spoken: String
+    }
+
+    /// The details' section for the message's attachments: the signature,
+    /// then (mine) what was removed and the compression. nil without any.
+    struct TransferSection: Equatable {
+        let title: String
+        let lines: [TransferRow]
+    }
+
+    func transferSection(now: Date = .now, bundle: Bundle = .main, locale: Locale = .current,
+                         timeZone: TimeZone = .current) -> TransferSection? {
+        guard !attachments.isEmpty else { return nil }
+        var lines = [TransferRow(
+            text: TransferLine.signature(attachments, outgoing: outgoing, now: now, bundle: bundle, locale: locale, timeZone: timeZone),
+            spoken: TransferLine.spokenSignature(attachments, outgoing: outgoing, now: now, bundle: bundle, locale: locale, timeZone: timeZone))]
+        if outgoing {
+            // The union of what each file lost.
+            if let removed = TransferLine.metadata(attachments.reduce(0) { $0 | $1.stripped }, bundle: bundle, locale: locale) {
+                lines.append(TransferRow(text: removed, spoken: removed))
+            }
+            let originals = attachments.compactMap(\.originalBytes)
+            if originals.count == attachments.count {
+                let (before, sent) = (originals.reduce(0, +), attachments.reduce(0) { $0 + $1.size })
+                lines.append(TransferRow(text: TransferLine.sizes(original: before, sent: sent, bundle: bundle, locale: locale),
+                                         spoken: TransferLine.spokenSizes(original: before, sent: sent, bundle: bundle, locale: locale)))
+            }
+        }
+        return TransferSection(title: TransferLine.title(attachments, bundle: bundle, locale: locale), lines: lines)
+    }
     /// An ephemeral's delay (seconds), first sighting and planned erasure
     /// (Unix seconds); nil for a plain message.
     private(set) var ttl: UInt32?
@@ -218,6 +255,7 @@ final class MessageSheetModel {
             quote = message.body
             quoteMediaKind = message.media?.kind ?? message.mediaUnavailable?.kind
             outgoing = message.outgoing
+            attachments = message.attachments
             ttl = message.ttlSecs
             seenAt = message.seenAt
             expireAt = message.expireAt
