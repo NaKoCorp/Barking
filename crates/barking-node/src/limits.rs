@@ -20,7 +20,8 @@
 //!   there, under a hash of its key salted per process, until its bucket
 //!   is full again (a day at most).
 //! - Per address group (/32 or /64), attachment chunks (`ChunkLimits`):
-//!   chunk bytes deposited per day (`GroupTokens::bytes_per_day`), chunk
+//!   chunk bytes deposited per day (`GroupTokens::bytes_per_day`, with
+//!   budgets of 4 and 8 groups' for each IPv6 /56 and /48), chunk
 //!   streams open at once (`ConnectionSlot::try_chunk_stream`) and a chunk
 //!   byte rate both ways, in a bucket of its own apart from the message one
 //!   (`ConnectionSlot::chunk_pace`).
@@ -164,7 +165,8 @@ pub struct ChunkLimits {
     /// attachments.
     pub max_bytes: u64,
     /// Chunk bytes an address group (IPv4 /32, IPv6 /64) may deposit per
-    /// day (`attachments_bytes_per_ip_per_day`).
+    /// day (`attachments_bytes_per_ip_per_day`); an IPv6 /56 may deposit
+    /// `PREFIX_56_SHARES` times that, a /48 `PREFIX_48_SHARES` times.
     pub bytes_per_ip_per_day: u64,
     /// Chunk streams open at once, all peers combined.
     pub streams: usize,
@@ -201,8 +203,23 @@ const CREATIONS_SWEEP_AT: usize = 1024;
 pub struct GroupTokens {
     per_period: f64,
     period_secs: f64,
+    /// IPv6 /56 and /48 prefixes have buckets too, of `per_period` times
+    /// `PREFIX_56_SHARES` and `PREFIX_48_SHARES` (chunk bytes).
+    prefixes: bool,
     salt: RandomState,
     buckets: Mutex<HashMap<u64, TokenBucket>>,
+}
+
+/// Per-address budgets an IPv6 /56 has for chunk bytes per day.
+pub const PREFIX_56_SHARES: u32 = 4;
+/// Per-address budgets an IPv6 /48 has for chunk bytes per day.
+pub const PREFIX_48_SHARES: u32 = 8;
+
+/// What a `GroupTokens` bucket counts for: an address group or a prefix.
+#[derive(Hash)]
+enum BucketKey {
+    Group(IpKey),
+    Prefix(PrefixKey),
 }
 
 impl GroupTokens {
@@ -216,15 +233,22 @@ impl GroupTokens {
         GroupTokens::new(f64::from(per_hour), 3_600.0)
     }
 
-    /// `per_day` bytes a day, taken `n` at a time (`try_take_n`).
+    /// `per_day` bytes a day per address group, taken `n` at a time
+    /// (`try_take_n`); an IPv6 /56 has `PREFIX_56_SHARES` times that and a
+    /// /48 `PREFIX_48_SHARES` times, so that spreading over the /64s of a
+    /// prefix does not multiply the budget. A take must fit every bucket.
     pub fn bytes_per_day(per_day: u64) -> GroupTokens {
-        GroupTokens::new(per_day as f64, 86_400.0)
+        GroupTokens {
+            prefixes: true,
+            ..GroupTokens::new(per_day as f64, 86_400.0)
+        }
     }
 
     fn new(per_period: f64, period_secs: f64) -> GroupTokens {
         GroupTokens {
             per_period,
             period_secs,
+            prefixes: false,
             salt: RandomState::new(),
             buckets: Mutex::new(HashMap::new()),
         }
@@ -244,11 +268,13 @@ impl GroupTokens {
     /// has fewer left.
     pub fn try_take_n(&self, ip: IpAddr, n: u64, now: Instant) -> bool {
         let n = n as f64;
-        self.with_bucket(ip, now, |b| {
-            if !b.available(n, now) {
+        self.with_buckets(ip, now, |buckets| {
+            if !buckets.iter_mut().all(|b| b.available(n, now)) {
                 return false;
             }
-            b.charge(n, now);
+            for b in buckets {
+                b.charge(n, now);
+            }
             true
         })
     }
@@ -259,16 +285,48 @@ impl GroupTokens {
         now: Instant,
         f: impl FnOnce(&mut TokenBucket) -> bool,
     ) -> bool {
-        let cap = self.per_period;
-        let key = self.salt.hash_one(keys(ip).0);
+        self.with_buckets(ip, now, |buckets| f(&mut *buckets[0]))
+    }
+
+    /// Runs `f` on the buckets of `ip`: its group's first, then those of
+    /// its prefixes when they count (`prefixes`).
+    fn with_buckets(
+        &self,
+        ip: IpAddr,
+        now: Instant,
+        f: impl FnOnce(&mut [&mut TokenBucket]) -> bool,
+    ) -> bool {
+        let (group, prefixes) = keys(ip);
+        let mut wanted = vec![(BucketKey::Group(group), self.per_period)];
+        if self.prefixes {
+            for p in prefixes {
+                let shares = match p {
+                    PrefixKey::V6_56(_) => PREFIX_56_SHARES,
+                    PrefixKey::V6_48(_) => PREFIX_48_SHARES,
+                    PrefixKey::V4_24(_) => continue,
+                };
+                wanted.push((BucketKey::Prefix(p), self.per_period * f64::from(shares)));
+            }
+        }
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if buckets.len() >= CREATIONS_SWEEP_AT {
-            buckets.retain(|_, b| b.level(now) < cap);
+            buckets.retain(|_, b| b.level(now) < b.capacity);
         }
-        let rate = cap / self.period_secs;
-        f(buckets
-            .entry(key)
-            .or_insert_with(|| TokenBucket::new(rate, cap, cap, now)))
+        // Taken out of the table for `f`, in `wanted` order, then put back.
+        let mut taken: Vec<(u64, TokenBucket)> = wanted
+            .iter()
+            .map(|(key, cap)| {
+                let key = self.salt.hash_one(key);
+                let bucket = buckets
+                    .remove(&key)
+                    .unwrap_or_else(|| TokenBucket::new(cap / self.period_secs, *cap, *cap, now));
+                (key, bucket)
+            })
+            .collect();
+        let mut refs: Vec<&mut TokenBucket> = taken.iter_mut().map(|(_, b)| b).collect();
+        let result = f(&mut refs);
+        buckets.extend(taken);
+        result
     }
 
     /// Groups tracked.
@@ -998,6 +1056,34 @@ mod tests {
         // 6,000 bytes back after 0.6 day.
         let later = t0 + Duration::from_secs(51_841);
         assert!(c.try_take_n(ip("10.0.0.1"), 6_000, later));
+    }
+
+    /// Chunk bytes per day, IPv6: each /64 has the per-address budget, a
+    /// /56 four times it and a /48 eight times it, so that a /48 cannot
+    /// deposit 65,536 budgets by spreading over its /64s.
+    #[test]
+    fn chunk_bytes_are_limited_per_ipv6_prefix() {
+        let c = GroupTokens::bytes_per_day(1_000);
+        let t0 = Instant::now();
+        // Four /64s of one /56 take its four budgets; a fifth /64 of it
+        // finds the /56 spent.
+        for i in 0..4 {
+            assert!(c.try_take_n(ip(&format!("2001:db8:0:{i}::1")), 1_000, t0));
+        }
+        assert!(!c.try_take_n(ip("2001:db8:0:4::1"), 1, t0));
+        // Another /56 of the same /48 has its own, until the /48's eight.
+        for i in 0..4 {
+            assert!(c.try_take_n(ip(&format!("2001:db8:0:1{i:02x}::1")), 1_000, t0));
+        }
+        assert!(!c.try_take_n(ip("2001:db8:0:200::1"), 1, t0));
+        // A refusal takes nothing: another /48 is untouched, and an
+        // address over its /64 budget leaves the prefixes as they were.
+        assert!(c.try_take_n(ip("2001:db8:1::1"), 1_000, t0));
+        assert!(!c.try_take_n(ip("2001:db8:2::1"), 1_001, t0));
+        assert!(c.try_take_n(ip("2001:db8:2::1"), 1_000, t0));
+        // IPv4 keeps its per-address budget only.
+        assert!(c.try_take_n(ip("10.0.0.1"), 1_000, t0));
+        assert!(c.try_take_n(ip("10.0.0.2"), 1_000, t0));
     }
 
     #[test]

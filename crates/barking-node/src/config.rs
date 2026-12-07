@@ -234,7 +234,8 @@ pub struct Config {
     /// 0 disables attachments.
     pub attachments_max_bytes: u64,
     /// Attachment chunk bytes an IPv4 address (/32) or IPv6 /64 prefix may
-    /// deposit per day, at least one chunk (`MAX_CHUNK_BYTES`).
+    /// deposit per day, at least one chunk (`MAX_CHUNK_BYTES`); an IPv6
+    /// /56 four times that, a /48 eight times (`limits::GroupTokens`).
     pub attachments_bytes_per_ip_per_day: u64,
     /// Base proof-of-work difficulty, 1 to 24 bits.
     pub pow_bits: u8,
