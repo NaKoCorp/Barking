@@ -304,9 +304,9 @@ final class ConversationModel {
         get { seen.sleep }
         set { seen.sleep = newValue }
     }
-    /// How the expiry timer waits (tests end the wait by hand).
     /// Drops the pictures decoded from files whose message is gone.
     var evictImages: @Sendable ([String]) async -> Void = { await AttachmentImages.shared.evict(paths: $0) }
+    /// How the expiry timer waits (tests end the wait by hand).
     var expirySleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Sleeps until the next ephemeral is due, then erases it; one at a time.
     private(set) var expiryTimer: Task<Void, Never>?
@@ -705,7 +705,10 @@ final class ConversationModel {
         let started = reads
         let messages = try? await core.messages(with: contact)
         // Erased, expired or deleted rows take their pictures out of the cache.
-        if let messages { await evictImages(goneFiles(after: messages)) }
+        if let messages {
+            let gone = goneFiles(after: messages)
+            if !gone.isEmpty { await evictImages(gone) }
+        }
         // A failed read says nothing of what the core holds.
         show(messages ?? [], read: messages == nil ? nil : started)
         await refreshAwaiting()
