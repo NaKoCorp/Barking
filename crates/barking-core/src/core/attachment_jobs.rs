@@ -7,6 +7,10 @@
 //!   nor expired, while a chunk sits on fewer than `HOLDERS` holders (the
 //!   third keeps filling after the seal). One with no chunk accepted for
 //!   `UPLOAD_GIVE_UP_SECS` becomes `UploadFailed` until a manual retry.
+//!   My `Reuploading` ones (`plan_reupload`), and any once uploaded again,
+//!   only on a network the re-upload guards allow (`reupload_allowed`);
+//!   a re-upload not finished `UPLOAD_GIVE_UP_SECS` after it started is
+//!   dropped (`give_up_reuploads`).
 //! - Download: received attachments `Announced` or `Downloading` that the
 //!   automatic download table allows on this network (unless the user
 //!   cancelled them), or that the user asked for, on a message still
@@ -27,7 +31,9 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::attachments::{attachment_of, bitmap_len, has_bit, known, linked, store_ref};
+use super::attachments::{
+    attachment_of, bitmap_len, has_bit, known, linked, rebuild_ref, store_ref,
+};
 use super::log_limit::log_per_contact;
 use super::send::Target;
 use super::{Core, ephemeral, sync};
@@ -35,7 +41,7 @@ use crate::attachment::crypto::{DeleteKey, FileKey, placement};
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{
     CHUNK_BYTES, DownloadPolicy, HOLDERS, LIFETIME_SECS, MAX_ASKS, MIN_HOLDERS, NetKind,
-    UPLOAD_GIVE_UP_SECS, download_policy,
+    REUPLOAD_BYTES_PER_DAY, UPLOAD_GIVE_UP_SECS, WIFI_ONLY_ABOVE, download_policy,
 };
 use crate::content::ExtContent;
 use crate::identity::{DeviceId, DeviceKeys, Fingerprint};
@@ -187,6 +193,8 @@ struct Row {
     stripped: u8,
     asks: u8,
     erased_at: Option<u64>,
+    /// When its last re-upload started (`plan_reupload`).
+    reupload_at: Option<u64>,
 }
 
 impl Row {
@@ -200,19 +208,25 @@ impl Core {
     /// downloads, then erasures, each by attachment row. An `Uploading`
     /// attachment with no chunk accepted for `UPLOAD_GIVE_UP_SECS` (since
     /// its last chunk, else its creation) becomes `UploadFailed` here and is
-    /// not listed. A download's local file is created (empty) here when it
-    /// has none; without an attachment directory nothing is downloaded.
+    /// not listed; a `Reuploading` one started `UPLOAD_GIVE_UP_SECS` ago is
+    /// dropped (`give_up_reuploads`). An upload again (`Reuploading`, or
+    /// filling its third holder once uploaded again) is listed only on a
+    /// network the re-upload guards allow (`reupload_allowed`), its budget
+    /// already charged by `plan_reupload`. A download's local file is
+    /// created (empty) here when it has none; without an attachment
+    /// directory nothing is downloaded.
     pub fn next_transfers(&mut self, now: u64, net: NetKind) -> Result<Vec<TransferJob>> {
         self.ensure_active()?;
         let files = self.attachment_files.clone();
         self.store.transaction(|tx| {
             give_up_uploads(tx, now)?;
+            give_up_reuploads(tx, now)?;
             let mut jobs = Vec::new();
             for id in ids(
                 tx,
                 // Not once every expected device confirmed: the erasure
                 // takes it, a holder filled later would keep its chunks.
-                "direction = ?1 AND state IN (?2, ?3) AND erased_at IS NULL \
+                "direction = ?1 AND state IN (?2, ?3, ?4) AND erased_at IS NULL \
                  AND NOT (EXISTS (SELECT 1 FROM attachment_expected e \
                          WHERE e.attachment = attachments.id) \
                      AND NOT EXISTS (SELECT 1 FROM attachment_expected e \
@@ -220,10 +234,11 @@ impl Core {
                 params![
                     Direction::Out as i64,
                     AttachmentState::Uploading as i64,
-                    AttachmentState::Uploaded as i64
+                    AttachmentState::Uploaded as i64,
+                    AttachmentState::Reuploading as i64
                 ],
             )? {
-                if let Some(job) = upload_job(tx, id, now)? {
+                if let Some(job) = upload_job(tx, id, now, net)? {
                     jobs.push(TransferJob::Upload(job));
                 }
             }
@@ -616,7 +631,7 @@ impl Core {
 
 /// Columns `load_row` reads, in `Row` order.
 const ROW_COLUMNS: &str = "id, direction, sender_fp, wire_id, ref, state, file, done, \
-     requested, declined, original_bytes, stripped, asks, erased_at";
+     requested, declined, original_bytes, stripped, asks, erased_at, reupload_at";
 
 fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
     type Raw = (
@@ -633,6 +648,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         Option<i64>,
         u8,
         i64,
+        Option<i64>,
         Option<i64>,
     );
     let raw: Option<Raw> = q
@@ -656,6 +672,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
                     r.get(11)?,
                     r.get(12)?,
                     r.get(13)?,
+                    r.get(14)?,
                 ))
             },
         )
@@ -676,6 +693,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         stripped,
         asks,
         erased_at,
+        reupload_at,
     )) = raw
     else {
         return Ok(None);
@@ -699,6 +717,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         stripped,
         asks: u8::try_from(asks).unwrap_or(u8::MAX),
         erased_at: erased_at.map(to_u64),
+        reupload_at: reupload_at.map(to_u64),
     }))
 }
 
@@ -785,6 +804,275 @@ fn give_up_uploads(q: &impl Queries, now: u64) -> Result<()> {
     Ok(())
 }
 
+/// My `Reuploading` attachments started `UPLOAD_GIVE_UP_SECS` ago or more
+/// (`reupload_at`) are dropped: back to `Uploaded`, their holders and their
+/// reference expired at `now`, so that no third-holder upload takes them up
+/// outside the guards; the next pass may plan them again, and charge them
+/// again (`plan_reupload`).
+fn give_up_reuploads(q: &impl Queries, now: u64) -> Result<()> {
+    let late = ids(
+        q,
+        "direction = ?1 AND state = ?2 AND coalesce(reupload_at, created_at) <= ?3",
+        params![
+            Direction::Out as i64,
+            AttachmentState::Reuploading as i64,
+            to_i64(now.saturating_sub(UPLOAD_GIVE_UP_SECS)),
+        ],
+    )?;
+    for id in late {
+        let Some(mut row) = load_row(q, id)? else {
+            continue;
+        };
+        let a = attachment_of(&mut row.media)?;
+        a.expires_at = a.expires_at.min(now);
+        store_ref(q, id, &row.media)?;
+        q.conn()
+            .execute(
+                "UPDATE attachment_holders SET expires_at = min(coalesce(expires_at, ?2), ?2) \
+                 WHERE attachment = ?1",
+                params![id, to_i64(now)],
+            )
+            .map_err(map_err)?;
+        set_state(q, id, AttachmentState::Uploaded)?;
+    }
+    Ok(())
+}
+
+/// Meta key of the re-upload budget, all contacts together: `(UTC day of
+/// `mailbox::day_of`, padded bytes charged that day)`.
+const META_REUPLOAD_DAY: &str = "attachment_reupload_day";
+
+/// A sent attachment is fresh enough to go out again as it is when every
+/// chunk stays on its holders this much longer.
+const FRESH_FOR_SECS: u64 = 86_400;
+
+/// Why my attachment uploads again (`plan_reupload`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReuploadCause {
+    /// Before an automatic resend of a message linking it, or a manual
+    /// Retry of one.
+    Resend,
+    /// To answer a contact's "Demander à nouveau" (Task 12).
+    #[allow(dead_code)]
+    Ask(Fingerprint),
+}
+
+/// What `plan_reupload` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReuploadPlan {
+    /// The re-upload is planned and charged: `Reuploading`.
+    Planned,
+    /// Already uploading again: nothing changed, nothing charged.
+    Running,
+    /// Not on this network, or not within today's budget: nothing changed.
+    Waiting,
+    /// The prepared file is gone or changed (`verify_plain`): nothing can
+    /// be uploaded from it.
+    NoFile,
+}
+
+/// Whether an upload again of `padded` bytes may go on `net` (spec partie
+/// B, "Garde-fous propres aux médias"): never in Low Data Mode
+/// (`Constrained`), above `WIFI_ONLY_ABOVE` on Wi-Fi only.
+fn reupload_allowed(padded: u64, net: NetKind) -> bool {
+    match net {
+        NetKind::Wifi => true,
+        NetKind::Cellular => padded <= WIFI_ONLY_ABOVE,
+        NetKind::Constrained => false,
+    }
+}
+
+/// Padded bytes of re-upload charged on the UTC day of `now`, out of
+/// `REUPLOAD_BYTES_PER_DAY`.
+fn reupload_budget_used(q: &impl Queries, now: u64) -> Result<u64> {
+    Ok(match q.get_meta::<(u32, u64)>(META_REUPLOAD_DAY)? {
+        Some((day, used)) if day == crate::mailbox::day_of(now) => used,
+        _ => 0,
+    })
+}
+
+/// Plans my attachment `attachment` to upload again (`cause`) at `now` on
+/// `net` (plan, "re-upload guards"), in the caller's transaction:
+///
+/// - `Running` when it is `Reuploading` already;
+/// - `NoFile` when its prepared file is missing, or no longer the one
+///   imported (`AttachmentFiles::verify_plain`: the same key and nonces
+///   over another plaintext would reuse a nonce): no upload starts from it;
+/// - `Waiting` on `Constrained`, above `WIFI_ONLY_ABOVE` padded bytes off
+///   Wi-Fi, or when the UTC day's budget (`REUPLOAD_BYTES_PER_DAY`, all
+///   contacts) lacks its padded size;
+/// - otherwise `Planned`: its padded size charged to the day, never
+///   refunded; `Reuploading`, `reupload_at` and `progress_at` = `now`; its
+///   reference expiring at `now + LIFETIME_SECS`; its holders kept, their
+///   chunks and expiries cleared (the nodes take each chunk again under the
+///   new expiry, a failing one is replaced by the runner).
+///
+/// `Malformed` for an attachment that is not one I send.
+pub(super) fn plan_reupload(
+    q: &impl Queries,
+    attachment: i64,
+    cause: ReuploadCause,
+    net: NetKind,
+    now: u64,
+) -> Result<ReuploadPlan> {
+    // Both causes go through the same guards and budget.
+    let _ = cause;
+    let mut row = mine(q, attachment)?;
+    if row.state == AttachmentState::Reuploading {
+        return Ok(ReuploadPlan::Running);
+    }
+    let Some(file) = row
+        .file
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|f| f.is_file())
+    else {
+        return Ok(ReuploadPlan::NoFile);
+    };
+    let a = attachment_of(&mut row.media)?;
+    let padded = a.padded_size;
+    if !reupload_allowed(padded, net)
+        || reupload_budget_used(q, now)?.saturating_add(padded) > REUPLOAD_BYTES_PER_DAY
+    {
+        return Ok(ReuploadPlan::Waiting);
+    }
+    let hash: Option<Vec<u8>> = q
+        .conn()
+        .query_row(
+            "SELECT plain_hash FROM attachments WHERE id = ?1",
+            params![attachment],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    let Some(hash) = hash.map(arr::<32>).transpose()? else {
+        return Ok(ReuploadPlan::NoFile);
+    };
+    match AttachmentFiles::verify_plain(&file, a.size, &hash) {
+        Ok(()) => {}
+        Err(CoreError::File(_)) => return Ok(ReuploadPlan::NoFile),
+        Err(e) => return Err(e),
+    }
+    let chunks = a.chunks;
+    a.expires_at = now.saturating_add(LIFETIME_SECS);
+    store_ref(q, attachment, &row.media)?;
+    let used = reupload_budget_used(q, now)?;
+    q.put_meta(
+        META_REUPLOAD_DAY,
+        &(crate::mailbox::day_of(now), used.saturating_add(padded)),
+    )?;
+    q.conn()
+        .execute(
+            "UPDATE attachment_holders SET done = ?2, expires_at = NULL WHERE attachment = ?1",
+            params![attachment, vec![0u8; bitmap_len(chunks)]],
+        )
+        .map_err(map_err)?;
+    q.conn()
+        .execute(
+            "UPDATE attachments SET state = ?2, reupload_at = ?3, progress_at = ?3 WHERE id = ?1",
+            params![attachment, AttachmentState::Reuploading as i64, to_i64(now)],
+        )
+        .map_err(map_err)?;
+    Ok(ReuploadPlan::Planned)
+}
+
+/// Whether my attachment `row` may go out again as it is at `now`: every
+/// expected device confirmed it (nothing left to fetch: its chunks may be
+/// erased already), or it is `Uploaded` with every chunk on `MIN_HOLDERS`
+/// holders that keep it more than `FRESH_FOR_SECS` longer.
+fn fresh(q: &impl Queries, row: &Row, now: u64) -> Result<bool> {
+    let confirmed: bool = q
+        .conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM attachment_expected WHERE attachment = ?1) \
+             AND NOT EXISTS (SELECT 1 FROM attachment_expected \
+                 WHERE attachment = ?1 AND confirmed_at IS NULL)",
+            params![row.id],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if confirmed {
+        return Ok(true);
+    }
+    if row.state != AttachmentState::Uploaded {
+        return Ok(false);
+    }
+    let chunks = chunks_of(row)?;
+    let maps: Vec<Vec<u8>> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT done FROM attachment_holders \
+                 WHERE attachment = ?1 AND expires_at > ?2",
+            )
+            .map_err(map_err)?;
+        stmt.query_map(
+            params![row.id, to_i64(now.saturating_add(FRESH_FOR_SECS))],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(map_err)?
+    };
+    Ok((0..chunks).all(|i| maps.iter().filter(|m| has_bit(m, i)).count() >= MIN_HOLDERS))
+}
+
+/// Whether my sent message `message_row` may be sealed again now
+/// (`attachments_ready`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResendReady {
+    /// No attachment, or each fresh (its reference rebuilt from its
+    /// holders) or with no file left (its reference without holders).
+    Ready,
+    /// An attachment uploads again or waits to: not now. `planned` of them
+    /// were planned by this call.
+    Waiting { planned: u32 },
+}
+
+/// Gets the attachments of my sent message `message_row` ready for it to
+/// be sealed again at `now` on `net` (spec partie B, "Renvoi des médias"),
+/// in the caller's transaction. Each attachment not fresh (`fresh`) is
+/// planned to upload again (`plan_reupload`, `ReuploadCause::Resend`); one
+/// with no prepared file left loses the holders of its reference at once
+/// (the recipient shows it "plus disponible"). Once none uploads again or
+/// waits to, the fresh ones get their reference rebuilt from their holders
+/// (`rebuild_ref`: new holders, new expiry) and the message is `Ready`.
+pub(super) fn attachments_ready(
+    q: &impl Queries,
+    message_row: i64,
+    net: NetKind,
+    now: u64,
+) -> Result<ResendReady> {
+    let mut fresh_ids = Vec::new();
+    let mut planned = 0u32;
+    let mut waiting = false;
+    for id in linked(q, message_row)? {
+        let row = mine(q, id)?;
+        if fresh(q, &row, now)? {
+            fresh_ids.push(id);
+            continue;
+        }
+        match plan_reupload(q, id, ReuploadCause::Resend, net, now)? {
+            ReuploadPlan::Planned => {
+                planned += 1;
+                waiting = true;
+            }
+            ReuploadPlan::Running | ReuploadPlan::Waiting => waiting = true,
+            ReuploadPlan::NoFile => {
+                let mut media = row.media;
+                attachment_of(&mut media)?.holders.clear();
+                store_ref(q, id, &media)?;
+            }
+        }
+    }
+    if waiting {
+        return Ok(ResendReady::Waiting { planned });
+    }
+    for id in fresh_ids {
+        rebuild_ref(q, id)?;
+    }
+    Ok(ResendReady::Ready)
+}
+
 /// The holder rows of my attachment `id`, in the order they were added,
 /// with their chunk bitmaps.
 fn holder_rows(q: &impl Queries, id: i64) -> Result<Vec<(HolderNode, Vec<u8>)>> {
@@ -828,14 +1116,20 @@ fn bytes_of(size: u64, done: impl IntoIterator<Item = u16>) -> u64 {
         .sum()
 }
 
-/// The upload job of my attachment `id` (`Uploading`, or `Uploaded` with
-/// a chunk on fewer than `HOLDERS` holders and not expired), `None` when
-/// there is nothing to send or nothing to send from (no prepared file).
-fn upload_job(q: &impl Queries, id: i64, now: u64) -> Result<Option<UploadJob>> {
+/// The upload job of my attachment `id` (`Uploading`, `Reuploading`, or
+/// `Uploaded` with a chunk on fewer than `HOLDERS` holders and not
+/// expired), `None` when there is nothing to send, nothing to send from (no
+/// prepared file), or an upload again on a network its guards rule out
+/// (`reupload_allowed`).
+fn upload_job(q: &impl Queries, id: i64, now: u64, net: NetKind) -> Result<Option<UploadJob>> {
     let Some(mut row) = load_row(q, id)? else {
         return Ok(None);
     };
+    let again = row.state == AttachmentState::Reuploading || row.reupload_at.is_some();
     let a = attachment_of(&mut row.media)?;
+    if again && !reupload_allowed(a.padded_size, net) {
+        return Ok(None);
+    }
     let holders = holder_rows(q, id)?;
     if row.state == AttachmentState::Uploaded {
         let short =

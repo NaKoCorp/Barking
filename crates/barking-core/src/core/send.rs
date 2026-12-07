@@ -5,6 +5,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroize;
 
+use super::attachment_jobs::{ResendReady, attachments_ready};
 use super::auto_resend;
 use super::log_limit::log_per_contact;
 use super::media::MediaUse;
@@ -12,6 +13,7 @@ use super::{
     Core, MAX_AGE_SECS, OwnDevices, contacts, de_init, de_state, delivery, ephemeral, load_card,
     log, route, ser_init, ser_state, session_ad, session_id, sync,
 };
+use crate::attachment::NetKind;
 use crate::content::{self, ExtContent, MessageRef, SeenEntry};
 use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
 use crate::handshake::{PrekeyBundle, VersionedBundle, pqxdh};
@@ -862,6 +864,13 @@ impl Core {
     /// devices had left this device, they are sealed again too. The
     /// message keeps its row and its time (`messages.at`). One transaction.
     ///
+    /// A message with an attachment that is not fresh (spec partie B,
+    /// "Renvoi des médias"; `attachment_jobs::attachments_ready` on `net`)
+    /// is not sealed: its re-upload is planned (or waits for its guards)
+    /// and the next automatic pass seals it once uploaded; nothing is
+    /// returned. Either way the retry starts a new cycle of automatic
+    /// resends (`auto_resends` back to 0).
+    ///
     /// `NothingToRetry` if no delivery to the contact is `NotDelivered`
     /// (or no such sent message, or an ephemeral due at `now`: its text is
     /// gone, nothing is left to send); `NoSession` if no device is left to
@@ -870,27 +879,33 @@ impl Core {
         &mut self,
         row_id: i64,
         now: u64,
+        net: NetKind,
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<Packet>> {
         self.ensure_active()?;
         let Core { store, device, .. } = self;
-        let (packets, change) = store.transaction(|tx| {
-            let sealed = reseal(tx, device, row_id, now, rng)?;
+        let sealed = store.transaction(|tx| {
+            let sealed = reseal(tx, device, row_id, net, now, rng)?;
             reset_auto_resends(tx, row_id)?;
             Ok(sealed)
         })?;
+        let Some((packets, change)) = sealed else {
+            return Ok(Vec::new());
+        };
         self.note_changes([change]);
         Ok(packets)
     }
 
     /// `retry_message` for each `NotDelivered` message to `contact`, oldest
-    /// first, in one transaction; returns how many were sent again. An
+    /// first, in one transaction; returns how many were sent again (one
+    /// whose attachments upload again first is not counted). An
     /// ephemeral due at `now` is left out. A message with no device left to
     /// try is skipped; `NoSession` if that is the case of every one.
     pub fn retry_all(
         &mut self,
         contact: &Fingerprint,
         now: u64,
+        net: NetKind,
         rng: &mut impl CryptoRng,
     ) -> Result<u32> {
         self.ensure_active()?;
@@ -926,12 +941,13 @@ impl Core {
             let mut changes = Vec::new();
             let mut unreachable = None;
             for row in rows {
-                match reseal(tx, device, row, now, rng) {
-                    Ok((_, change)) => {
+                match reseal(tx, device, row, net, now, rng) {
+                    Ok(Some((_, change))) => {
                         reset_auto_resends(tx, row)?;
                         sent += 1;
                         changes.push(change);
                     }
+                    Ok(None) => reset_auto_resends(tx, row)?,
                     // `StaleCard` wins over `NoSession`, whatever the order.
                     Err(CoreError::StaleCard) => unreachable = Some(CoreError::StaleCard),
                     Err(CoreError::NoSession) => {
@@ -1131,14 +1147,47 @@ pub(super) fn resend_unreceived(
 /// with the message's change. Seals before writing anything else: a
 /// `NoSession` leaves the message as it was. The failed deliveries are
 /// replaced with their route steps: only the latest attempt is known.
+/// `None` when an attachment of it uploads again first, or waits to
+/// (`attachments_ready` on `net`): nothing sealed, the automatic pass seals
+/// it once uploaded.
 fn reseal(
     q: &impl Queries,
     device: &DeviceKeys,
     row_id: i64,
+    net: NetKind,
     now: u64,
     rng: &mut impl CryptoRng,
-) -> Result<(Vec<Packet>, delivery::Change)> {
-    reseal_failed(q, device, row_id, false, now, rng)
+) -> Result<Option<(Vec<Packet>, delivery::Change)>> {
+    if !retryable(q, row_id, now)? {
+        return Err(CoreError::NothingToRetry);
+    }
+    if let ResendReady::Waiting { .. } = attachments_ready(q, row_id, net, now)? {
+        return Ok(None);
+    }
+    reseal_failed(q, device, row_id, false, now, rng).map(Some)
+}
+
+/// Whether my message `row_id` is one a manual Retry may send again at
+/// `now` (the checks of `reseal_failed`, before any re-upload is planned):
+/// sent, sealed (not `Uploading`), not an ephemeral due, with a contact
+/// delivery `NotDelivered`.
+fn retryable(q: &impl Queries, row_id: i64, now: u64) -> Result<bool> {
+    q.conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.id = ?1 AND m.direction = ?2 \
+             AND m.status <> ?3 AND (m.expire_at IS NULL OR m.expire_at > ?4) \
+             AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.message_id \
+             AND d.own = 0 AND d.status = ?5))",
+            params![
+                row_id,
+                Direction::Out as i64,
+                MessageStatus::Uploading as i64,
+                to_i64(now),
+                MessageStatus::NotDelivered as i64
+            ],
+            |r| r.get(0),
+        )
+        .map_err(map_err)
 }
 
 /// A manual Retry starts a new cycle of automatic resends: the message

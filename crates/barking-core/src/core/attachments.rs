@@ -750,7 +750,7 @@ pub(super) fn linked_refs(q: &impl Queries, row: i64) -> Result<Vec<MediaRef>> {
 /// Rewrites the reference of attachment `id` from its holder rows, in the
 /// order they were added, complete or not: they all go in, and its expiry
 /// becomes the smallest of its own and theirs.
-fn rebuild_ref(q: &impl Queries, id: i64) -> Result<()> {
+pub(super) fn rebuild_ref(q: &impl Queries, id: i64) -> Result<()> {
     let (mut media, _) = load_ref(q, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
     let rows: Vec<(Vec<u8>, Vec<u8>, Option<i64>)> = {
         let mut stmt = q

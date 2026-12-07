@@ -1916,3 +1916,610 @@ fn record_erased_logs_once() {
 fn count_bytes(c: &Core, sql: &str) -> Vec<u8> {
     c.store.conn().query_row(sql, [], |r| r.get(0)).unwrap()
 }
+
+// --- Task 11: re-upload on automatic resend.
+
+use crate::attachment::{REUPLOAD_BYTES_PER_DAY, WIFI_ONLY_ABOVE};
+use crate::core::attachment_jobs::{ReuploadCause, ReuploadPlan, plan_reupload};
+
+/// A prepared file of `len` zero bytes, sparse: large files cost nothing
+/// to write.
+fn sparse(dir: &Path, name: &str, len: u64) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+    path
+}
+
+fn video(path: PathBuf) -> AttachmentInput {
+    AttachmentInput {
+        kind: MediaKind::Video,
+        mime: "video/mp4".into(),
+        duration_ms: Some(10_000),
+        ..photo(path)
+    }
+}
+
+/// Records every chunk of my attachment `attachment` on holders 1 and 2,
+/// kept until `at + LIFETIME_SECS`.
+fn store_on_two(c: &mut Core, attachment: i64, at: u64) {
+    let chunks = {
+        let mut media: MediaRef = postcard::from_bytes(&count_bytes(
+            c,
+            &format!("SELECT ref FROM attachments WHERE id = {attachment}"),
+        ))
+        .unwrap();
+        crate::core::attachments::attachment_of(&mut media)
+            .unwrap()
+            .chunks
+    };
+    for h in [holder(1), holder(2)] {
+        for i in 0..chunks {
+            c.record_chunk_stored(attachment, h, i, at + LIFETIME_SECS, at)
+                .unwrap();
+        }
+    }
+}
+
+/// The re-upload budget spent: `(UTC day, bytes)`.
+fn reupload_day(c: &Core) -> Option<(u32, u64)> {
+    c.store.get_meta("attachment_reupload_day").unwrap()
+}
+
+fn plan(c: &mut Core, attachment: i64, net: NetKind, now: u64) -> ReuploadPlan {
+    c.store
+        .transaction(|tx| plan_reupload(tx, attachment, ReuploadCause::Resend, net, now))
+        .unwrap()
+}
+
+fn message_status(c: &Core, row: i64) -> MessageStatus {
+    c.store.message_by_row(row).unwrap().unwrap().status
+}
+
+/// The reference of `c`'s attachment `attachment`.
+fn stored_ref(c: &Core, attachment: i64) -> AttachmentRef {
+    let mut media: MediaRef = postcard::from_bytes(&count_bytes(
+        c,
+        &format!("SELECT ref FROM attachments WHERE id = {attachment}"),
+    ))
+    .unwrap();
+    crate::core::attachments::attachment_of(&mut media)
+        .unwrap()
+        .clone()
+}
+
+/// The received attachment rows of `c`.
+fn received_ids(c: &Core) -> Vec<i64> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT id FROM attachments WHERE direction = 1 ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// Alice (settled with Bob, her attachment directory set) sent Bob a
+/// photo of `len` bytes, held on two holders until `NOW + LIFETIME_SECS`;
+/// its packet expired in the send queue: `NotDelivered`. Returns its
+/// message row, its attachment and the time just past the expiry.
+fn not_delivered_photo(p: &mut Pair, len: usize) -> (i64, i64, u64) {
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let (row, attachment) = send_photo(&dir, &mut p.a, &p.b, len, &mut p.rng);
+    store_on_two(&mut p.a, attachment, NOW);
+    assert_eq!(p.a.seal_ready_attachments(NOW, &mut p.rng).unwrap(), 1);
+    let at = NOW + DEFAULT_TTL_SECS + 1;
+    p.a.expire_due(at).unwrap();
+    assert_eq!(message_status(&p.a, row), MessageStatus::NotDelivered);
+    (row, attachment, at)
+}
+
+#[test]
+fn not_delivered_attachment_reuploads_then_resends() {
+    let mut p = settled_pair();
+    let (row, attachment, at) = not_delivered_photo(&mut p, 3 << 20);
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (1, 0));
+    assert_eq!(auto_counter(&p.a, row).0, 0);
+    assert_eq!(
+        state_of(&p.a, attachment),
+        AttachmentState::Reuploading as i64
+    );
+    assert_eq!(sealed_at(&p.a, at), 0);
+    let jobs = p.a.next_transfers(at, NetKind::Wifi).unwrap();
+    let ups = uploads(&jobs);
+    assert_eq!(ups.len(), 1);
+    assert_eq!(ups[0].attachment, attachment);
+    assert_eq!(ups[0].expires_at, at + 604_800);
+    assert!(ups[0].again);
+    // The same holders, their chunks to be put again.
+    let progress: Vec<_> = ups[0]
+        .holders
+        .iter()
+        .map(|h| (h.node, h.done.clone()))
+        .collect();
+    assert_eq!(progress, vec![(holder(1), vec![]), (holder(2), vec![])]);
+    // While it runs, the pass neither plans it again nor sends it.
+    let report =
+        p.a.send_auto_resends(at + 10, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (0, 0));
+    assert_eq!(reupload_day(&p.a), Some((day_of(at), 3 << 20)));
+    store_on_two(&mut p.a, attachment, at + 20);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    let report =
+        p.a.send_auto_resends(at + 30, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (0, 1));
+    assert_eq!(auto_counter(&p.a, row), (1, Some(i(at + 30))));
+    // Same message identifier, the reference with its new expiry.
+    let queued = queued_messages(&mut p.a, at + 30);
+    assert_eq!(queued.len(), 1);
+    let carried: Vec<u8> =
+        p.a.store
+            .conn()
+            .query_row(
+                "SELECT message_id FROM deliveries WHERE packet_id = ?1",
+                [queued[0].id.0.as_slice()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let message_id = p.a.store.message_by_row(row).unwrap().unwrap().message_id;
+    assert_eq!(carried, message_id.0.to_vec());
+    assert!(matches!(
+        p.b.receive(&queued[0].encode(), "t", at + 30, &mut p.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    let theirs = received_ids(&p.b);
+    assert_eq!(theirs.len(), 1);
+    let received = stored_ref(&p.b, theirs[0]);
+    // The expiry asked of the nodes when the re-upload was planned.
+    assert_eq!(received.expires_at, at + 604_800);
+    assert_eq!(received.holders, vec![holder(1), holder(2)]);
+    assert_eq!(state_of(&p.b, theirs[0]), AttachmentState::Announced as i64);
+}
+
+/// A resend never brings a recipient's downloaded copy back: the repeat
+/// is a duplicate, the attachment stays `Downloaded` and no second
+/// confirmation is sealed.
+#[test]
+fn resend_keeps_downloaded_copy() {
+    let mut p = settled_pair();
+    p.b.set_attachments_dir(p._d.1.path().join("att"));
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let (row, attachment) = send_photo(&dir, &mut p.a, &p.b, 3 << 20, &mut p.rng);
+    store_on_two(&mut p.a, attachment, NOW);
+    assert_eq!(p.a.seal_ready_attachments(NOW, &mut p.rng).unwrap(), 1);
+    // Bob gets it and downloads it; Alice never hears of it.
+    let first = queued(&p.a, row, false);
+    assert_eq!(first.len(), 1);
+    deliver(&mut p.b, &first[0], &mut p.rng);
+    assert_eq!(download_all(&mut p.b, &mut p.rng), 1);
+    let theirs = received_ids(&p.b);
+    assert_eq!(
+        state_of(&p.b, theirs[0]),
+        AttachmentState::Downloaded as i64
+    );
+    let rowless = "SELECT count(*) FROM deliveries \
+         WHERE message_id NOT IN (SELECT message_id FROM messages)";
+    let confirmations = count(&p.b, rowless);
+    let alice_phone = p.a.device.public().id();
+    assert_eq!(rowless_to(&p.b, alice_phone, LATER).len(), 1);
+    let at = NOW + DEFAULT_TTL_SECS + 1;
+    p.a.expire_due(at).unwrap();
+    assert_eq!(message_status(&p.a, row), MessageStatus::NotDelivered);
+    assert_eq!(
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .reuploads,
+        1
+    );
+    store_on_two(&mut p.a, attachment, at);
+    assert_eq!(
+        p.a.send_auto_resends(at + 1, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .messages,
+        1
+    );
+    let again = queued_messages(&mut p.a, at + 1);
+    assert_eq!(again.len(), 1);
+    let out =
+        p.b.receive(&again[0].encode(), "t", at + 1, &mut p.rng)
+            .unwrap();
+    assert!(!matches!(out, ReceiveOutcome::Message { .. }), "{out:?}");
+    assert_eq!(received_ids(&p.b), theirs);
+    assert_eq!(
+        state_of(&p.b, theirs[0]),
+        AttachmentState::Downloaded as i64
+    );
+    assert_eq!(
+        count(&p.b, rowless),
+        confirmations,
+        "no second confirmation"
+    );
+    assert_eq!(rowless_to(&p.b, alice_phone, LATER).len(), 1);
+}
+
+#[test]
+fn reupload_counts_in_the_cap() {
+    use crate::transparency::AutoResendStop;
+    let mut p = settled_pair();
+    let (row, attachment, mut at) = not_delivered_photo(&mut p, 3 << 20);
+    for cycle in 1..=3 {
+        let report =
+            p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+                .unwrap();
+        assert_eq!((report.reuploads, report.messages), (1, 0), "cycle {cycle}");
+        assert_eq!(auto_counter(&p.a, row).0, cycle - 1);
+        store_on_two(&mut p.a, attachment, at);
+        let report =
+            p.a.send_auto_resends(at + 1, NetKind::Wifi, &mut p.rng)
+                .unwrap();
+        assert_eq!((report.reuploads, report.messages), (0, 1), "cycle {cycle}");
+        assert_eq!(auto_counter(&p.a, row).0, cycle);
+        // The new packet expires undeposited, the chunks with it.
+        at += 1 + DEFAULT_TTL_SECS + 1;
+        p.a.expire_due(at).unwrap();
+        assert_eq!(message_status(&p.a, row), MessageStatus::NotDelivered);
+    }
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!(
+        report,
+        AutoResendReport {
+            messages: 0,
+            invites: 0,
+            stopped: 1,
+            reuploads: 0,
+        }
+    );
+    assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    assert_eq!(message_status(&p.a, row), MessageStatus::NotDelivered);
+}
+
+#[test]
+fn reupload_guards() {
+    let mut p = settled_pair();
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let bob = p.b.fingerprint();
+    let rows =
+        p.a.send_attachments(
+            &[bob],
+            vec![
+                video(sparse(&dir, "big.mp4", 30 << 20)),
+                photo(prepared(&dir, "small.jpg", 1 << 20)),
+            ],
+            "",
+            None,
+            None,
+            NOW,
+            &mut p.rng,
+        )
+        .unwrap();
+    let [big, small] = linked_attachments(&p.a, rows[0])[..] else {
+        panic!("two attachments")
+    };
+    // Sealed long ago.
+    p.a.store
+        .conn()
+        .execute("UPDATE attachments SET state = 1", [])
+        .unwrap();
+    assert!(padded_size(30 << 20) > WIFI_ONLY_ABOVE);
+    let late = NOW + LIFETIME_SECS + 1;
+    assert_eq!(
+        plan(&mut p.a, big, NetKind::Cellular, late),
+        ReuploadPlan::Waiting
+    );
+    assert_eq!(
+        plan(&mut p.a, big, NetKind::Constrained, late),
+        ReuploadPlan::Waiting
+    );
+    assert_eq!(
+        plan(&mut p.a, small, NetKind::Constrained, late),
+        ReuploadPlan::Waiting
+    );
+    // Nothing charged while waiting.
+    assert_eq!(reupload_day(&p.a), None);
+    assert_eq!(state_of(&p.a, big), AttachmentState::Uploaded as i64);
+    assert_eq!(
+        plan(&mut p.a, big, NetKind::Wifi, late),
+        ReuploadPlan::Planned
+    );
+    assert_eq!(
+        plan(&mut p.a, small, NetKind::Cellular, late),
+        ReuploadPlan::Planned
+    );
+    assert_eq!(state_of(&p.a, big), AttachmentState::Reuploading as i64);
+    assert_eq!(
+        plan(&mut p.a, big, NetKind::Wifi, late),
+        ReuploadPlan::Running
+    );
+    assert_eq!(
+        reupload_day(&p.a),
+        Some((day_of(late), padded_size(30 << 20) + padded_size(1 << 20)))
+    );
+    let (reupload_at, expiry): (Option<i64>, i64) = (
+        Some(count(
+            &p.a,
+            &format!("SELECT reupload_at FROM attachments WHERE id = {big}"),
+        )),
+        i64::try_from(stored_ref(&p.a, big).expires_at).unwrap(),
+    );
+    assert_eq!(reupload_at, Some(i(late)));
+    assert_eq!(expiry, i(late + LIFETIME_SECS));
+}
+
+/// Review Focus 3, at planning: a prepared file gone or changed is no
+/// file, and nothing is charged for it.
+#[test]
+fn missing_or_changed_file_is_no_file() {
+    let mut p = settled_pair();
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let bob = p.b.fingerprint();
+    let rows =
+        p.a.send_attachments(
+            &[bob],
+            vec![
+                photo(prepared(&dir, "one.jpg", 5_000)),
+                photo(prepared(&dir, "two.jpg", 5_000)),
+            ],
+            "",
+            None,
+            None,
+            NOW,
+            &mut p.rng,
+        )
+        .unwrap();
+    let [gone, changed] = linked_attachments(&p.a, rows[0])[..] else {
+        panic!("two attachments")
+    };
+    let path = |id: i64| -> PathBuf {
+        p.a.store
+            .conn()
+            .query_row("SELECT file FROM attachments WHERE id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+            .into()
+    };
+    std::fs::remove_file(path(gone)).unwrap();
+    let file = path(changed);
+    let mut perms = std::fs::metadata(&file).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&file, perms).unwrap();
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    let late = NOW + LIFETIME_SECS + 1;
+    assert_eq!(
+        plan(&mut p.a, gone, NetKind::Wifi, late),
+        ReuploadPlan::NoFile
+    );
+    assert_eq!(
+        plan(&mut p.a, changed, NetKind::Wifi, late),
+        ReuploadPlan::NoFile
+    );
+    assert_eq!(reupload_day(&p.a), None);
+}
+
+#[test]
+fn reupload_daily_budget() {
+    let mut p = settled_pair();
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let bob = p.b.fingerprint();
+    let size = 200 << 20;
+    let items = (0..3)
+        .map(|i| {
+            let mut input = photo(sparse(&dir, &format!("{i}.jpg"), size));
+            input.kind = MediaKind::File;
+            input.mime = "application/octet-stream".into();
+            input.blurhash = None;
+            input.file_name = Some(format!("{i}.bin"));
+            input
+        })
+        .collect();
+    let rows =
+        p.a.send_attachments(&[bob], items, "", None, None, NOW, &mut p.rng)
+            .unwrap();
+    let ids = linked_attachments(&p.a, rows[0]);
+    let day = (u64::from(day_of(NOW)) + 10) * 86_400;
+    let late = day + 86_400 - 1;
+    assert_eq!(
+        plan(&mut p.a, ids[0], NetKind::Wifi, day),
+        ReuploadPlan::Planned
+    );
+    assert_eq!(
+        plan(&mut p.a, ids[1], NetKind::Wifi, day + 60),
+        ReuploadPlan::Planned
+    );
+    assert_eq!(
+        plan(&mut p.a, ids[2], NetKind::Wifi, late),
+        ReuploadPlan::Waiting
+    );
+    assert_eq!(reupload_day(&p.a), Some((day_of(day), 2 * size)));
+    assert!(3 * size > REUPLOAD_BYTES_PER_DAY);
+    // The next UTC day has its own budget.
+    let next = late + 1;
+    assert_eq!(
+        plan(&mut p.a, ids[2], NetKind::Wifi, next),
+        ReuploadPlan::Planned
+    );
+    assert_eq!(reupload_day(&p.a), Some((day_of(next), size)));
+}
+
+#[test]
+fn manual_retry_plans_reupload() {
+    let mut p = settled_pair();
+    let (row, attachment, at) = not_delivered_photo(&mut p, 3 << 20);
+    cap_auto_resends(&p.a);
+    let packets =
+        p.a.retry_message(row, at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert!(packets.is_empty(), "nothing sealed");
+    assert_eq!(sealed_at(&p.a, at), 0);
+    assert_eq!(auto_counter(&p.a, row), (0, None));
+    assert_eq!(
+        state_of(&p.a, attachment),
+        AttachmentState::Reuploading as i64
+    );
+    assert_eq!(message_status(&p.a, row), MessageStatus::NotDelivered);
+    store_on_two(&mut p.a, attachment, at + 10);
+    let report =
+        p.a.send_auto_resends(at + 20, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (0, 1));
+    assert_eq!(auto_counter(&p.a, row).0, 1);
+    assert_eq!(stored_ref(&p.a, attachment).expires_at, at + LIFETIME_SECS);
+}
+
+/// Review Focus 4: a re-upload planned on Wi-Fi does not go on over
+/// cellular, goes on once back on Wi-Fi, and is charged once.
+#[test]
+fn network_switch_keeps_charge() {
+    let mut p = settled_pair();
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let bob = p.b.fingerprint();
+    let rows =
+        p.a.send_attachments(
+            &[bob],
+            vec![video(sparse(&dir, "clip.mp4", 30 << 20))],
+            "",
+            None,
+            None,
+            NOW,
+            &mut p.rng,
+        )
+        .unwrap();
+    let attachment = linked_attachments(&p.a, rows[0])[0];
+    // Sealed long ago, its chunks expired.
+    p.a.store
+        .conn()
+        .execute("UPDATE attachments SET state = 1", [])
+        .unwrap();
+    let late = NOW + LIFETIME_SECS + 1;
+    assert!(uploads(&p.a.next_transfers(late, NetKind::Wifi).unwrap()).is_empty());
+    assert_eq!(
+        plan(&mut p.a, attachment, NetKind::Wifi, late),
+        ReuploadPlan::Planned
+    );
+    let charged = Some((day_of(late), padded_size(30 << 20)));
+    assert_eq!(reupload_day(&p.a), charged);
+    assert!(uploads(&p.a.next_transfers(late + 10, NetKind::Cellular).unwrap()).is_empty());
+    assert!(uploads(&p.a.next_transfers(late + 10, NetKind::Constrained).unwrap()).is_empty());
+    let jobs = p.a.next_transfers(late + 20, NetKind::Wifi).unwrap();
+    let ups = uploads(&jobs);
+    assert_eq!(ups.len(), 1);
+    assert_eq!(ups[0].attachment, attachment);
+    assert!(ups[0].again);
+    // A pass on cellular meanwhile: still running, nothing charged again.
+    assert_eq!(
+        plan(&mut p.a, attachment, NetKind::Cellular, late + 30),
+        ReuploadPlan::Running
+    );
+    assert_eq!(reupload_day(&p.a), charged);
+    // Two holders done after the switch back: uploaded, the third one
+    // still under the Wi-Fi rule.
+    store_on_two(&mut p.a, attachment, late + 40);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    assert!(uploads(&p.a.next_transfers(late + 50, NetKind::Cellular).unwrap()).is_empty());
+    assert_eq!(
+        uploads(&p.a.next_transfers(late + 50, NetKind::Wifi).unwrap()).len(),
+        1
+    );
+    assert_eq!(reupload_day(&p.a), charged);
+}
+
+/// A re-upload not finished within `UPLOAD_GIVE_UP_SECS` is dropped: back
+/// to `Uploaded` with expired holders, not listed; the next plan charges
+/// again.
+#[test]
+fn reupload_gives_up_after_a_day() {
+    let mut p = settled_pair();
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let (_row, attachment) = send_photo(&dir, &mut p.a, &p.b, 3 << 20, &mut p.rng);
+    store_on_two(&mut p.a, attachment, NOW);
+    let late = NOW + LIFETIME_SECS + 1;
+    assert_eq!(
+        plan(&mut p.a, attachment, NetKind::Wifi, late),
+        ReuploadPlan::Planned
+    );
+    p.a.record_chunk_stored(attachment, holder(1), 0, late + LIFETIME_SECS, late + 5)
+        .unwrap();
+    let before = late + UPLOAD_GIVE_UP_SECS - 1;
+    assert_eq!(
+        uploads(&p.a.next_transfers(before, NetKind::Wifi).unwrap()).len(),
+        1
+    );
+    let after = late + UPLOAD_GIVE_UP_SECS;
+    assert!(uploads(&p.a.next_transfers(after, NetKind::Wifi).unwrap()).is_empty());
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    assert!(stored_ref(&p.a, attachment).expires_at <= after);
+    let day = day_of(late);
+    assert_eq!(reupload_day(&p.a), Some((day, 3 << 20)));
+    assert_eq!(
+        plan(&mut p.a, attachment, NetKind::Wifi, after + 1),
+        ReuploadPlan::Planned
+    );
+    let spent = if day_of(after + 1) == day {
+        2 * (3 << 20)
+    } else {
+        3 << 20
+    };
+    assert_eq!(reupload_day(&p.a), Some((day_of(after + 1), spent)));
+}
+
+/// Review Focus 3: the prepared file gone, the pass sends the message at
+/// once with no holder, counted; Bob shows it unavailable.
+#[test]
+fn missing_file_resends_unavailable() {
+    let mut p = settled_pair();
+    let (row, attachment, at) = not_delivered_photo(&mut p, 3 << 20);
+    let file: String =
+        p.a.store
+            .conn()
+            .query_row(
+                "SELECT file FROM attachments WHERE id = ?1",
+                [attachment],
+                |r| r.get(0),
+            )
+            .unwrap();
+    std::fs::remove_file(file).unwrap();
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (0, 1));
+    assert_eq!(auto_counter(&p.a, row).0, 1);
+    assert_eq!(reupload_day(&p.a), None);
+    assert!(stored_ref(&p.a, attachment).holders.is_empty());
+    assert!(uploads(&p.a.next_transfers(at, NetKind::Wifi).unwrap()).is_empty());
+    let queued = queued_messages(&mut p.a, at);
+    assert_eq!(queued.len(), 1);
+    assert!(matches!(
+        p.b.receive(&queued[0].encode(), "t", at, &mut p.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    let alice = p.a.fingerprint();
+    let theirs = p.b.messages_with(&alice, at).unwrap();
+    let mine = theirs
+        .iter()
+        .find(|m| !linked_attachments(&p.b, m.id).is_empty())
+        .unwrap();
+    let views = p.b.attachment_views(mine.id, at, NetKind::Wifi).unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].phase, AttachmentPhase::Unavailable);
+}

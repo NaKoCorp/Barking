@@ -704,7 +704,7 @@ impl Device {
             self.with_core(|core| {
                 let t = now();
                 core.expire_due(t)?;
-                core.retry_message(message_id, t, &mut rand::rng())?;
+                core.retry_message(message_id, t, self.network(), &mut rand::rng())?;
                 Ok(())
             })
         })
@@ -718,7 +718,7 @@ impl Device {
                 let fp = core.resolve(&contact)?;
                 let t = now();
                 core.expire_due(t)?;
-                Ok(core.retry_all(&fp, t, &mut rand::rng())?)
+                Ok(core.retry_all(&fp, t, self.network(), &mut rand::rng())?)
             })
         })
     }
@@ -820,7 +820,12 @@ mod tests {
         // It expires unanswered, then the automatic pass resends it.
         let at = t + barking_core::packet::DEFAULT_TTL_SECS + 1;
         a.expire_due(at).unwrap();
-        assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().messages, 1);
+        assert_eq!(
+            a.send_auto_resends(at, barking_core::attachment::NetKind::Wifi, &mut rng)
+                .unwrap()
+                .messages,
+            1
+        );
         let detail = a.message_delivery(row, at).unwrap().unwrap();
         let d = detail_of(&a, detail, at).unwrap();
         assert_eq!((d.auto_resends, d.auto_resent_at), (1, Some(at)));

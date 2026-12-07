@@ -2,6 +2,7 @@
 //! with the real state of a session (impossible from the public API).
 
 use super::*;
+use crate::attachment::NetKind;
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UnknownPolicy};
 use crate::envelope::{Body, Envelope, SyncOp, Wire, parse_wire};
@@ -4947,7 +4948,8 @@ fn every_state_change_is_noted_once() {
     let e2 = u64::from(s2[0].expires_at) + 1;
     p.a.expire_due(e2).unwrap();
     assert_eq!(p.a.take_delivery_changes(), vec![(bob, r2)]);
-    p.a.retry_message(r2, e2, &mut p.rng).unwrap();
+    p.a.retry_message(r2, e2, NetKind::Wifi, &mut p.rng)
+        .unwrap();
     assert_eq!(p.a.take_delivery_changes(), vec![(bob, r2)]);
     // Confirmed failure after a deposit.
     let s3 = p.a.send_text(&bob, "s3", e2, &mut p.rng).unwrap();
@@ -5810,7 +5812,9 @@ fn retried_reply_keeps_its_ref() {
     assert_eq!(before.status, MessageStatus::Pending);
     assert_eq!(full_row(&p.a, &b, "re").status, MessageStatus::NotDelivered);
     p.a.delete_message(orig.id, late, &mut p.rng).unwrap();
-    let again = p.a.retry_message(before.id, late, &mut p.rng).unwrap();
+    let again =
+        p.a.retry_message(before.id, late, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     let after = full_row(&p.a, &b, "re");
     assert_eq!(
         (after.reply_to, after.reply_ref),
@@ -6242,10 +6246,10 @@ fn reaction_leaves_target_delivery_alone() {
     assert_eq!(deliveries_of(&p.a, x), deliveries);
     assert!(p.a.take_failed_notices().is_empty());
     assert_eq!(
-        p.a.retry_message(row, late, &mut p.rng),
+        p.a.retry_message(row, late, NetKind::Wifi, &mut p.rng),
         Err(CoreError::NothingToRetry)
     );
-    assert_eq!(p.a.retry_all(&b, late, &mut p.rng), Ok(0));
+    assert_eq!(p.a.retry_all(&b, late, NetKind::Wifi, &mut p.rng), Ok(0));
     assert!(
         p.a.store
             .messages_with(b, NOW)
@@ -8299,7 +8303,9 @@ fn resend_of_not_delivered_ephemeral_keeps_ttl() {
         full_row(&p.a, &b, "again").status,
         MessageStatus::NotDelivered
     );
-    let again = p.a.retry_message(before.id, late, &mut p.rng).unwrap();
+    let again =
+        p.a.retry_message(before.id, late, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     let after = full_row(&p.a, &b, "again");
     assert_eq!(
         (after.ttl_secs, after.seen_at, after.expire_at),
@@ -9054,15 +9060,18 @@ fn expired_ephemeral_is_not_resent() {
     let outbox = p.a.pending_outbox(NOW + 60).unwrap().len();
     // Due, not swept yet: nothing is sealed again.
     assert_eq!(
-        p.a.retry_message(row, NOW + 60, &mut p.rng),
+        p.a.retry_message(row, NOW + 60, NetKind::Wifi, &mut p.rng),
         Err(CoreError::NothingToRetry)
     );
-    assert_eq!(p.a.retry_all(&b, NOW + 60, &mut p.rng), Ok(0));
+    assert_eq!(
+        p.a.retry_all(&b, NOW + 60, NetKind::Wifi, &mut p.rng),
+        Ok(0)
+    );
     assert_eq!(p.a.pending_outbox(NOW + 60).unwrap().len(), outbox);
     // Swept: the row is gone.
     p.a.expire_ephemeral(NOW + 60).unwrap();
     assert_eq!(
-        p.a.retry_message(row, NOW + 60, &mut p.rng),
+        p.a.retry_message(row, NOW + 60, NetKind::Wifi, &mut p.rng),
         Err(CoreError::NothingToRetry)
     );
     // Before it is due, the resend works.
@@ -9074,8 +9083,13 @@ fn expired_ephemeral_is_not_resent() {
             .unwrap()
     );
     let again =
-        p.a.retry_message(row_of(&p.a, &b, "other"), NOW + 102, &mut p.rng)
-            .unwrap();
+        p.a.retry_message(
+            row_of(&p.a, &b, "other"),
+            NOW + 102,
+            NetKind::Wifi,
+            &mut p.rng,
+        )
+        .unwrap();
     assert!(!again.is_empty());
 }
 
@@ -12936,7 +12950,9 @@ fn gif_retry_sends_the_gif_again() {
     let late = NOW + 4;
     assert!(p.a.drop_outbox_packet(&sent[0].encode(), late).unwrap());
     assert_eq!(last_row(&p.a, &b).status, MessageStatus::NotDelivered);
-    let again = p.a.retry_message(row.id, late, &mut p.rng).unwrap();
+    let again =
+        p.a.retry_message(row.id, late, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert!(matches!(
         peek_envelope(&p.b, &again[0]).body,
         Body::Ext {
@@ -18924,10 +18940,13 @@ mod hybrid_seal {
                 .unwrap();
         }
         assert_eq!(
-            a.retry_message(row, late, &mut rng),
+            a.retry_message(row, late, NetKind::Wifi, &mut rng),
             Err(CoreError::StaleCard)
         );
-        assert_eq!(a.retry_all(&bob, late, &mut rng), Err(CoreError::StaleCard));
+        assert_eq!(
+            a.retry_all(&bob, late, NetKind::Wifi, &mut rng),
+            Err(CoreError::StaleCard)
+        );
         // An established session does not depend on the bundle any more.
         let mut p = pair();
         let bob2 = p.b.fingerprint();
@@ -21074,10 +21093,14 @@ fn uploading_message_is_never_retried() {
         .unwrap();
     assert!(auto_candidates(&p.a, &bob, expiry + 1).is_empty());
     assert_eq!(
-        p.a.retry_message(row, expiry + 1, &mut p.rng).err(),
+        p.a.retry_message(row, expiry + 1, NetKind::Wifi, &mut p.rng)
+            .err(),
         Some(CoreError::NothingToRetry)
     );
-    assert_eq!(p.a.retry_all(&bob, expiry + 1, &mut p.rng), Ok(0));
+    assert_eq!(
+        p.a.retry_all(&bob, expiry + 1, NetKind::Wifi, &mut p.rng),
+        Ok(0)
+    );
     assert_eq!(status_of(&p.a, &bob, "uploading"), MessageStatus::Uploading);
 }
 
@@ -21250,7 +21273,7 @@ fn auto_pass_skips_invites_from_before_a_readd_or_an_unblock() {
     )
     .unwrap();
     assert_eq!(
-        a.send_auto_resends(due, &mut rng).unwrap(),
+        a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap(),
         AutoResendReport::default()
     );
     // Blocked, then unblocked.
@@ -21260,7 +21283,7 @@ fn auto_pass_skips_invites_from_before_a_readd_or_an_unblock() {
     a.block_contact(&bob, NOW + 1, &mut rng).unwrap();
     a.unblock_contact(&bob, NOW + 2, &mut rng).unwrap();
     assert_eq!(
-        a.send_auto_resends(due, &mut rng).unwrap(),
+        a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap(),
         AutoResendReport::default()
     );
 }
@@ -21576,7 +21599,9 @@ fn fail_lost_marks_not_delivered() {
             .transaction(|tx| send::fail_lost(tx, row, LOST))
             .unwrap();
     assert_eq!((again.change, again.notice), (None, None));
-    let packets = p.a.retry_message(row, LOST, &mut p.rng).unwrap();
+    let packets =
+        p.a.retry_message(row, LOST, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(packets.len(), 1);
 }
 
@@ -21608,13 +21633,14 @@ fn manual_retry_resets_auto_counter() {
     };
     set(&p.a);
     let at = u64::from(sent[0].expires_at) + 2;
-    p.a.retry_message(row, at, &mut p.rng).unwrap();
+    p.a.retry_message(row, at, NetKind::Wifi, &mut p.rng)
+        .unwrap();
     assert_eq!(counter(&p.a), (0, None));
     // `retry_all` too.
     p.a.expire_due(at + DEFAULT_TTL_SECS + 1).unwrap();
     assert_eq!(status_of(&p.a, &bob, "failed"), MessageStatus::NotDelivered);
     set(&p.a);
-    p.a.retry_all(&bob, at + DEFAULT_TTL_SECS + 2, &mut p.rng)
+    p.a.retry_all(&bob, at + DEFAULT_TTL_SECS + 2, NetKind::Wifi, &mut p.rng)
         .unwrap();
     assert_eq!(counter(&p.a), (0, None));
 }
@@ -21677,13 +21703,16 @@ fn auto_pass_resends_with_same_id_and_counts() {
     p.a.expire_due(at).unwrap();
     assert_eq!(status_of(&p.a, &bob, "again"), MessageStatus::NotDelivered);
     let row = row_of(&p.a, &bob, "again");
-    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(
         report,
         AutoResendReport {
             messages: 1,
             invites: 0,
-            stopped: 0
+            stopped: 0,
+            reuploads: 0
         }
     );
     assert_eq!(auto_counter(&p.a, row), (1, Some(i(at))));
@@ -21730,7 +21759,9 @@ fn auto_pass_stops_after_three() {
     for attempt in 1..=3 {
         p.a.expire_due(at).unwrap();
         assert_eq!(status_of(&p.a, &bob, "thrice"), MessageStatus::NotDelivered);
-        let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+        let report =
+            p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+                .unwrap();
         assert_eq!(report.messages, 1, "attempt {attempt}");
         assert_eq!(auto_counter(&p.a, row), (attempt, Some(i(at))));
         // The new packet expires undeposited.
@@ -21739,24 +21770,30 @@ fn auto_pass_stops_after_three() {
     // The third expired in the send queue: the stop is logged, once.
     p.a.expire_due(at).unwrap();
     assert_eq!(status_of(&p.a, &bob, "thrice"), MessageStatus::NotDelivered);
-    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(
         report,
         AutoResendReport {
             messages: 0,
             invites: 0,
-            stopped: 1
+            stopped: 1,
+            reuploads: 0
         }
     );
     assert_eq!(sealed_at(&p.a, at), 0);
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
-    let report = p.a.send_auto_resends(at + 60, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(at + 60, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report, AutoResendReport::default());
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
     assert_eq!(auto_resent(&p.a), 3);
     assert_eq!(auto_counter(&p.a, row).0, 3);
     // A manual Retry starts a new cycle: its stop will be logged again.
-    p.a.retry_message(row, at + 60, &mut p.rng).unwrap();
+    p.a.retry_message(row, at + 60, NetKind::Wifi, &mut p.rng)
+        .unwrap();
     let stopped_at: Option<i64> =
         p.a.store
             .conn()
@@ -21781,7 +21818,12 @@ fn auto_pass_capped_lost_becomes_not_delivered() {
         .execute("UPDATE messages SET auto_resends = 2 WHERE id = ?1", [row])
         .unwrap();
     // The third resend, deposited, then let go without a verdict.
-    assert_eq!(p.a.send_auto_resends(LOST, &mut p.rng).unwrap().messages, 1);
+    assert_eq!(
+        p.a.send_auto_resends(LOST, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .messages,
+        1
+    );
     assert_eq!(auto_counter(&p.a, row), (3, Some(i(LOST))));
     let third = queued_messages(&mut p.a, LOST);
     assert_eq!(third.len(), 1);
@@ -21790,13 +21832,16 @@ fn auto_pass_capped_lost_becomes_not_delivered() {
     p.a.expire_due(gone).unwrap();
     assert_eq!(outbox_row(&p.a, third[0].id), None);
     assert_eq!(status_of(&p.a, &bob, "capped"), MessageStatus::OnNetwork);
-    let report = p.a.send_auto_resends(gone, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(gone, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(
         report,
         AutoResendReport {
             messages: 0,
             invites: 0,
-            stopped: 1
+            stopped: 1,
+            reuploads: 0
         }
     );
     assert_eq!(status_of(&p.a, &bob, "capped"), MessageStatus::NotDelivered);
@@ -21807,7 +21852,9 @@ fn auto_pass_capped_lost_becomes_not_delivered() {
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
     assert_eq!(sealed_at(&p.a, gone), 0);
     // It now waits for a manual Retry.
-    let report = p.a.send_auto_resends(gone + 1, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(gone + 1, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report, AutoResendReport::default());
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Cap), 1);
     assert_eq!(auto_counter(&p.a, row).0, 3);
@@ -21847,7 +21894,12 @@ fn auto_pass_logs_per_contact_and_hour() {
     }
     let at = NOW + DEFAULT_TTL_SECS + 10;
     p.a.expire_due(at).unwrap();
-    assert_eq!(p.a.send_auto_resends(at, &mut p.rng).unwrap().messages, 3);
+    assert_eq!(
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .messages,
+        3
+    );
     // Three resends to Bob within the hour: one entry, counting three.
     assert_eq!(log_rows_of_kind(&p.a, resent), (1, 3));
     // Three stops at the cap within the hour: one entry too.
@@ -21860,7 +21912,12 @@ fn auto_pass_logs_per_contact_and_hour() {
         .unwrap();
     let late = at + DEFAULT_TTL_SECS + 1;
     p.a.expire_due(late).unwrap();
-    assert_eq!(p.a.send_auto_resends(late, &mut p.rng).unwrap().stopped, 3);
+    assert_eq!(
+        p.a.send_auto_resends(late, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .stopped,
+        3
+    );
     assert_eq!(log_rows_of_kind(&p.a, stopped), (1, 3));
     // A stop for another reason within the hour keeps its own entry.
     p.a.store
@@ -21883,14 +21940,17 @@ fn auto_pass_respects_silence() {
     for text in ["one", "two"] {
         assert_eq!(status_of(&p.a, &bob, text), MessageStatus::NotDelivered);
     }
-    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     // One stop for the contact, logged once, whatever its messages.
     assert_eq!(
         report,
         AutoResendReport {
             messages: 0,
             invites: 0,
-            stopped: 1
+            stopped: 1,
+            reuploads: 0
         }
     );
     assert_eq!(sealed_at(&p.a, at), 0);
@@ -21900,7 +21960,9 @@ fn auto_pass_respects_silence() {
         assert_eq!(status_of(&p.a, &bob, text), MessageStatus::NotDelivered);
     }
     // Logged once per silence, not on every pass.
-    let report = p.a.send_auto_resends(at + 60, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(at + 60, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report, AutoResendReport::default());
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 1);
     // A packet from Bob: alive again, the pass resends.
@@ -21911,20 +21973,25 @@ fn auto_pass_respects_silence() {
             .unwrap(),
         ReceiveOutcome::Message { .. }
     ));
-    let report = p.a.send_auto_resends(heard, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(heard, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.messages, 2);
     assert_eq!(report.stopped, 0);
     // A later silence is logged again.
     let later = heard + 31 * AUTO_DAY;
     p.a.expire_due(later).unwrap();
-    let report = p.a.send_auto_resends(later, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(later, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.messages, 0);
     assert_eq!(report.stopped, 1);
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 2);
     // Bob comes back while no message of his is a candidate (a manual
     // Retry all took them): his next silence is still a new one.
     let back = later + 60;
-    p.a.retry_all(&bob, back, &mut p.rng).unwrap();
+    p.a.retry_all(&bob, back, NetKind::Wifi, &mut p.rng)
+        .unwrap();
     let hello = p.b.send_text(&alice, "back", back, &mut p.rng).unwrap();
     assert!(matches!(
         p.a.receive(&hello[0].encode(), "t", back, &mut p.rng)
@@ -21932,7 +21999,8 @@ fn auto_pass_respects_silence() {
         ReceiveOutcome::Message { .. }
     ));
     assert_eq!(
-        p.a.send_auto_resends(back, &mut p.rng).unwrap(),
+        p.a.send_auto_resends(back, NetKind::Wifi, &mut p.rng)
+            .unwrap(),
         AutoResendReport::default()
     );
     let again = back + 31 * AUTO_DAY;
@@ -21940,7 +22008,9 @@ fn auto_pass_respects_silence() {
     for text in ["one", "two"] {
         assert_eq!(status_of(&p.a, &bob, text), MessageStatus::NotDelivered);
     }
-    let report = p.a.send_auto_resends(again, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(again, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.stopped, 1);
     assert_eq!(auto_stopped(&p.a, AutoResendStop::Silent), 3);
 }
@@ -21964,13 +22034,17 @@ fn auto_pass_budget_after_device_change() {
         .transaction(|tx| send::resend_unreceived(tx, device, bob, &[bob_device], LOST, &mut p.rng))
         .unwrap();
     assert_eq!(resent, send::MAX_RESENT);
-    let report = p.a.send_auto_resends(LOST, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(LOST, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report, AutoResendReport::default());
     assert_eq!(auto_counter(&p.a, row), (0, None));
     assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::OnNetwork);
     // The next day, the budget is back.
     let next = LOST + AUTO_DAY;
-    let report = p.a.send_auto_resends(next, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(next, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.messages, 1);
     assert_eq!(auto_counter(&p.a, row), (1, Some(i(next))));
 }
@@ -21998,7 +22072,7 @@ fn auto_pass_never_overruns_contact_budget() {
     c.store
         .transaction(|tx| send::spend_resend_budget(tx, alice, at, send::MAX_RESENT - 1))
         .unwrap();
-    let report = c.send_auto_resends(at, &mut rng).unwrap();
+    let report = c.send_auto_resends(at, NetKind::Wifi, &mut rng).unwrap();
     assert_eq!(report, AutoResendReport::default());
     assert_eq!(sealed_at(&c, at), 0);
     assert_eq!(auto_counter(&c, row), (0, None));
@@ -22012,7 +22086,7 @@ fn auto_pass_never_overruns_contact_budget() {
     );
     // Two packets left: it goes.
     let next = at + AUTO_DAY;
-    let report = c.send_auto_resends(next, &mut rng).unwrap();
+    let report = c.send_auto_resends(next, NetKind::Wifi, &mut rng).unwrap();
     assert_eq!(report.messages, 1);
     assert_eq!(sealed_at(&c, next), 2);
     assert_eq!(
@@ -22043,7 +22117,7 @@ fn auto_pass_caps_total_per_pass() {
     }
     let at = NOW + DEFAULT_TTL_SECS + 1_000;
     a.expire_due(at).unwrap();
-    let report = a.send_auto_resends(at, &mut rng).unwrap();
+    let report = a.send_auto_resends(at, NetKind::Wifi, &mut rng).unwrap();
     assert_eq!(report.messages, send::MAX_RESENT);
     assert_eq!(sealed_at(&a, at), i64::from(send::MAX_RESENT));
     // The oldest went first.
@@ -22072,13 +22146,15 @@ fn auto_passes_share_an_hourly_budget() {
     let at = NOW + DEFAULT_TTL_SECS + 1_000;
     a.expire_due(at).unwrap();
     assert_eq!(
-        a.send_auto_resends(at, &mut rng).unwrap().messages,
+        a.send_auto_resends(at, NetKind::Wifi, &mut rng)
+            .unwrap()
+            .messages,
         send::MAX_RESENT
     );
     // Back-to-back syncs within the hour: nothing more.
     for later in [at + 1, at + 600, at + 3_599] {
         assert_eq!(
-            a.send_auto_resends(later, &mut rng).unwrap(),
+            a.send_auto_resends(later, NetKind::Wifi, &mut rng).unwrap(),
             AutoResendReport::default()
         );
         assert_eq!(sealed_at(&a, later), 0);
@@ -22086,7 +22162,9 @@ fn auto_passes_share_an_hourly_budget() {
     // The next hour, the next ones.
     let next = at + 3_600;
     assert_eq!(
-        a.send_auto_resends(next, &mut rng).unwrap().messages,
+        a.send_auto_resends(next, NetKind::Wifi, &mut rng)
+            .unwrap()
+            .messages,
         send::MAX_RESENT
     );
     assert_eq!(sealed_at(&a, next), i64::from(send::MAX_RESENT));
@@ -22112,12 +22190,14 @@ fn auto_pass_full_skips_invites() {
     }
     let due = invite_due(NOW + 100);
     a.expire_due(due).unwrap();
-    let report = a.send_auto_resends(due, &mut rng).unwrap();
+    let report = a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap();
     assert_eq!(report.messages, send::MAX_RESENT);
     assert_eq!(report.invites, 0);
     assert_eq!(invite_resends(&a, bob).1, 0);
     // The next hour, the invitation goes.
-    let report = a.send_auto_resends(due + 3_600, &mut rng).unwrap();
+    let report = a
+        .send_auto_resends(due + 3_600, NetKind::Wifi, &mut rng)
+        .unwrap();
     assert_eq!(report.invites, 1);
 }
 
@@ -22133,13 +22213,18 @@ fn auto_pass_contact_budget_blocks_reinvite() {
         .transaction(|tx| send::spend_resend_budget(tx, bob, due, send::MAX_RESENT - 2))
         .unwrap();
     assert_eq!(
-        a.send_auto_resends(due, &mut rng).unwrap(),
+        a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap(),
         AutoResendReport::default()
     );
     assert_eq!(invite_resends(&a, bob).1, 0);
     assert!(invite_ids_sealed_at(&a, due).is_empty());
     let next = due + AUTO_DAY;
-    assert_eq!(a.send_auto_resends(next, &mut rng).unwrap().invites, 1);
+    assert_eq!(
+        a.send_auto_resends(next, NetKind::Wifi, &mut rng)
+            .unwrap()
+            .invites,
+        1
+    );
 }
 
 #[test]
@@ -22173,7 +22258,9 @@ fn auto_pass_commits_per_item() {
         .conn()
         .execute("UPDATE contacts SET last_heard = ?1", [i(late)])
         .unwrap();
-    let report = p.a.send_auto_resends(late, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(late, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.messages, 1);
     assert_eq!(
         auto_counter(&p.a, row_of(&p.a, &bob, "to bob")),
@@ -22202,11 +22289,16 @@ fn auto_pass_only_on_sender_device() {
     a.expire_due(at).unwrap();
     t.expire_due(at).unwrap();
     assert_eq!(
-        t.send_auto_resends(at, &mut rng).unwrap(),
+        t.send_auto_resends(at, NetKind::Wifi, &mut rng).unwrap(),
         AutoResendReport::default()
     );
     assert_eq!(sealed_at(&t, at), 0);
-    assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().messages, 1);
+    assert_eq!(
+        a.send_auto_resends(at, NetKind::Wifi, &mut rng)
+            .unwrap()
+            .messages,
+        1
+    );
 }
 
 // --- Automatic resends: the failure notice, given once the app stops
@@ -22224,13 +22316,20 @@ fn failure_notice_waits_for_the_last_automatic_resend() {
         p.a.expire_due(at).unwrap();
         assert_eq!(status_of(&p.a, &bob, "thrice"), MessageStatus::NotDelivered);
         assert!(p.a.take_failed_notices().is_empty());
-        assert_eq!(p.a.send_auto_resends(at, &mut p.rng).unwrap().messages, 1);
+        assert_eq!(
+            p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+                .unwrap()
+                .messages,
+            1
+        );
         at += DEFAULT_TTL_SECS + 1;
     }
     // The last one fails: the app stops trying, the user is told, once.
     p.a.expire_due(at).unwrap();
     assert_eq!(p.a.take_failed_notices(), vec![(bob, row)]);
-    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(at, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.stopped, 1);
     assert!(p.a.take_failed_notices().is_empty());
     // A verdict on a deposited packet counts the same way.
@@ -22257,11 +22356,14 @@ fn failure_notice_when_the_pass_gives_up_a_lost_message() {
         )
         .unwrap();
     assert!(p.a.take_failed_notices().is_empty());
-    let report = p.a.send_auto_resends(LOST, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(LOST, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.stopped, 1);
     assert_eq!(status_of(&p.a, &bob, "capped"), MessageStatus::NotDelivered);
     assert_eq!(p.a.take_failed_notices(), vec![(bob, row)]);
-    p.a.send_auto_resends(LOST + 60, &mut p.rng).unwrap();
+    p.a.send_auto_resends(LOST + 60, NetKind::Wifi, &mut p.rng)
+        .unwrap();
     assert!(p.a.take_failed_notices().is_empty());
 }
 
@@ -22275,13 +22377,16 @@ fn silent_contact_lost_message_becomes_not_delivered() {
     // it gets its Retry and its notice.
     let late = NOW + 31 * AUTO_DAY;
     assert!(late > LOST);
-    let report = p.a.send_auto_resends(late, &mut p.rng).unwrap();
+    let report =
+        p.a.send_auto_resends(late, NetKind::Wifi, &mut p.rng)
+            .unwrap();
     assert_eq!(report.messages, 0);
     assert_eq!(report.stopped, 1);
     assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
     assert_eq!(auto_counter(&p.a, row), (0, None));
     assert_eq!(p.a.take_failed_notices(), vec![(bob, row)]);
-    p.a.send_auto_resends(late + 60, &mut p.rng).unwrap();
+    p.a.send_auto_resends(late + 60, NetKind::Wifi, &mut p.rng)
+        .unwrap();
     assert!(p.a.take_failed_notices().is_empty());
     // A failure to a contact already silent is told at once.
     let sent = p.a.send_text(&bob, "late", late, &mut p.rng).unwrap();
@@ -22306,7 +22411,12 @@ fn recipient_dedups_resent_message() {
     ));
     p.a.expire_due(LOST).unwrap();
     assert_eq!(status_of(&p.a, &bob, "once"), MessageStatus::OnNetwork);
-    assert_eq!(p.a.send_auto_resends(LOST, &mut p.rng).unwrap().messages, 1);
+    assert_eq!(
+        p.a.send_auto_resends(LOST, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .messages,
+        1
+    );
     let queued = queued_messages(&mut p.a, LOST);
     assert_eq!(queued.len(), 1);
     let out =
@@ -22379,16 +22489,18 @@ fn auto_pass_reinvites_with_same_id() {
     // Not before its packets expired and their ack grace passed.
     let due = invite_due(NOW);
     assert_eq!(
-        a.send_auto_resends(due - 1, &mut rng).unwrap(),
+        a.send_auto_resends(due - 1, NetKind::Wifi, &mut rng)
+            .unwrap(),
         AutoResendReport::default()
     );
-    let report = a.send_auto_resends(due, &mut rng).unwrap();
+    let report = a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap();
     assert_eq!(
         report,
         AutoResendReport {
             messages: 0,
             invites: 1,
-            stopped: 0
+            stopped: 0,
+            reuploads: 0
         }
     );
     // Same message identifier, dated now: the next expiry counts from it.
@@ -22413,7 +22525,8 @@ fn auto_pass_reinvites_with_same_id() {
     assert_eq!(send::resend_budget_used(&a.store, bob, due).unwrap(), 3);
     // Not again before the new attempt expires.
     assert_eq!(
-        a.send_auto_resends(due + 60, &mut rng).unwrap(),
+        a.send_auto_resends(due + 60, NetKind::Wifi, &mut rng)
+            .unwrap(),
         AutoResendReport::default()
     );
 }
@@ -22426,12 +22539,17 @@ fn auto_pass_reinvites_three_times_at_most() {
     let mut at = NOW;
     for attempt in 1..=auto_resend::AUTO_RESEND_MAX {
         at = invite_due(at);
-        assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().invites, 1);
+        assert_eq!(
+            a.send_auto_resends(at, NetKind::Wifi, &mut rng)
+                .unwrap()
+                .invites,
+            1
+        );
         assert_eq!(invite_resends(&a, bob).1, i64::from(attempt));
     }
     let late = invite_due(at);
     assert_eq!(
-        a.send_auto_resends(late, &mut rng).unwrap(),
+        a.send_auto_resends(late, NetKind::Wifi, &mut rng).unwrap(),
         AutoResendReport::default()
     );
     assert_eq!(invite_ids_sealed_at(&a, late), Vec::<Vec<u8>>::new());
@@ -22464,20 +22582,29 @@ fn auto_pass_skips_accepted_blocked_removed_invites() {
     let bob = b.fingerprint();
     invite_one(&mut a, bob, NOW, &mut rng);
     assert!(requests::set_invite_accepted(&a.store, bob, NOW + 1).unwrap());
-    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap(), none);
+    assert_eq!(
+        a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap(),
+        none
+    );
     // Blocked.
     let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
     let bob = b.fingerprint();
     invite_one(&mut a, bob, NOW, &mut rng);
     a.block_contact(&bob, NOW + 1, &mut rng).unwrap();
-    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap(), none);
+    assert_eq!(
+        a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap(),
+        none
+    );
     // Removed: the invite row outlives the contact.
     let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
     let bob = b.fingerprint();
     invite_one(&mut a, bob, NOW, &mut rng);
     a.remove_contact(&bob, NOW + 1, &mut rng).unwrap();
     assert!(requests::get_invite(&a.store, bob).unwrap().is_some());
-    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap(), none);
+    assert_eq!(
+        a.send_auto_resends(due, NetKind::Wifi, &mut rng).unwrap(),
+        none
+    );
     // Invited last by another of my devices: that device resends it.
     let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
     let bob = b.fingerprint();
@@ -22485,7 +22612,8 @@ fn auto_pass_skips_accepted_blocked_removed_invites() {
     assert!(requests::apply_sync_invite(&a.store, bob, NOW + 10).unwrap());
     assert_eq!(invite_resends(&a, bob).0, None);
     assert_eq!(
-        a.send_auto_resends(invite_due(NOW + 10), &mut rng).unwrap(),
+        a.send_auto_resends(invite_due(NOW + 10), NetKind::Wifi, &mut rng)
+            .unwrap(),
         none
     );
 }
@@ -22498,8 +22626,18 @@ fn manual_invite_resets_auto_counter_and_id() {
     let old = invite_resends(&a, bob).0.unwrap();
     let first = invite_due(NOW);
     let second = invite_due(first);
-    assert_eq!(a.send_auto_resends(first, &mut rng).unwrap().invites, 1);
-    assert_eq!(a.send_auto_resends(second, &mut rng).unwrap().invites, 1);
+    assert_eq!(
+        a.send_auto_resends(first, NetKind::Wifi, &mut rng)
+            .unwrap()
+            .invites,
+        1
+    );
+    assert_eq!(
+        a.send_auto_resends(second, NetKind::Wifi, &mut rng)
+            .unwrap()
+            .invites,
+        1
+    );
     assert_eq!(
         invite_resends(&a, bob),
         (Some(old.clone()), 2, Some(i(second)), i(second))
@@ -22530,7 +22668,12 @@ fn recipient_ignores_repeated_invite() {
         matches!(e, TransparencyEvent::ContactRequestReceived { .. })
     });
     let due = invite_due(NOW);
-    assert_eq!(a.send_auto_resends(due, &mut rng).unwrap().invites, 1);
+    assert_eq!(
+        a.send_auto_resends(due, NetKind::Wifi, &mut rng)
+            .unwrap()
+            .invites,
+        1
+    );
     let again = queued_messages(&mut a, due);
     assert_eq!(again.len(), 3);
     // Bob holds that invitation already: he sees nothing new.
@@ -22579,7 +22722,12 @@ fn refused_invite_resent_stays_refused() {
     let mut at = NOW;
     for _ in 0..auto_resend::AUTO_RESEND_MAX {
         at = invite_due(at);
-        assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().invites, 1);
+        assert_eq!(
+            a.send_auto_resends(at, NetKind::Wifi, &mut rng)
+                .unwrap()
+                .invites,
+            1
+        );
         for p in queued_messages(&mut a, at) {
             let got = b.receive(&p.encode(), "t", at, &mut rng).unwrap();
             assert!(

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use barking_core::attachment::NetKind;
 use barking_core::contact::ContactCard;
 use barking_core::core::{InviteOutcome, MediaUse};
 use barking_core::identity::Fingerprint;
@@ -173,6 +174,29 @@ pub struct Device {
     /// while the app is in the foreground: each opening of the core unlocks
     /// the root with it. Never set in the notification extension.
     root_key: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    /// The network the app last reported (`set_network`), in memory only:
+    /// `Constrained` until it does. Read at the start of each automatic
+    /// resend pass (and each manual Retry) for the re-upload guards.
+    network: Mutex<NetworkKind>,
+}
+
+/// The network the phone uses, as the app sees it (plan, "network kind"):
+/// Low Data Mode is `Constrained` whatever the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum NetworkKind {
+    Wifi,
+    Cellular,
+    Constrained,
+}
+
+impl From<NetworkKind> for NetKind {
+    fn from(k: NetworkKind) -> Self {
+        match k {
+            NetworkKind::Wifi => NetKind::Wifi,
+            NetworkKind::Cellular => NetKind::Cellular,
+            NetworkKind::Constrained => NetKind::Constrained,
+        }
+    }
 }
 
 /// Where the root of this device stands (security review M4).
@@ -263,6 +287,7 @@ impl Device {
             media_transport: Mutex::default(),
             media_uncounted: Mutex::default(),
             root_key: Mutex::default(),
+            network: Mutex::new(NetworkKind::Constrained),
         })
     }
 
@@ -320,6 +345,12 @@ impl Device {
 
     pub(crate) fn allow_private(&self) -> bool {
         self.config.allow_private
+    }
+
+    /// The network last reported by the app (`set_network`),
+    /// `Constrained` until then.
+    pub(crate) fn network(&self) -> NetKind {
+        (*self.network.lock().unwrap_or_else(PoisonError::into_inner)).into()
     }
 
     /// The IP base given to `set_ipdb_path`, opened at the first call that
@@ -493,6 +524,14 @@ impl Device {
     /// root is locked again at the next opening of the core.
     pub fn lock_root(&self) {
         *self.root_key.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The network the phone now uses (`NWPath`, Low Data Mode as
+    /// `Constrained`), given at start and on each change; kept in memory.
+    /// Until the first call the device behaves as on `Constrained`: no
+    /// attachment uploads again.
+    pub fn set_network(&self, kind: NetworkKind) {
+        *self.network.lock().unwrap_or_else(PoisonError::into_inner) = kind;
     }
 
     /// Where the root of this device stands.
@@ -741,6 +780,18 @@ mod tests {
         let device = Device::new(config(vec![7; 32])).unwrap();
         assert!(device.config.db_key.iter().all(|b| *b == 0));
         assert_eq!(device.key, [7; 32]);
+    }
+
+    /// The network kind is `Constrained` until the app reports one (no
+    /// re-upload before), then the last one reported.
+    #[test]
+    fn network_constrained_until_set() {
+        let device = Device::new(config(vec![7; 32])).unwrap();
+        assert_eq!(device.network(), NetKind::Constrained);
+        device.set_network(NetworkKind::Cellular);
+        assert_eq!(device.network(), NetKind::Cellular);
+        device.set_network(NetworkKind::Wifi);
+        assert_eq!(device.network(), NetKind::Wifi);
     }
 
     /// Logs and panics never carry the key.
