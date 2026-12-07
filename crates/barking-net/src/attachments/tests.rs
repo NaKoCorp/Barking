@@ -78,6 +78,8 @@ type Held = HashMap<(NodeId, [u8; 32]), Vec<u8>>;
 struct ChunkNet {
     down: HashSet<NodeId>,
     full: HashSet<NodeId>,
+    /// Nodes that refuse every chunk request in passing (`RateLimited`).
+    limited: HashSet<NodeId>,
     held: Mutex<Held>,
     connects: Mutex<Vec<NodeId>>,
     puts: Mutex<Vec<(NodeId, u16)>>,
@@ -144,6 +146,9 @@ impl Chunker for ChunkNet {
         if self.full.contains(conn) {
             return Ok(Err(ErrorReason::NodeFull));
         }
+        if self.limited.contains(conn) {
+            return Ok(Err(ErrorReason::RateLimited));
+        }
         let index = (0..50)
             .find(|i| chunk_id(&file_key(), *i) == chunk)
             .expect("a chunk of the test attachment");
@@ -156,6 +161,9 @@ impl Chunker for ChunkNet {
     }
 
     async fn get_chunk(&self, conn: &mut NodeId, chunk: [u8; 32]) -> Result<ChunkRead, DialError> {
+        if self.limited.contains(conn) {
+            return Err(DialError::Refused(ErrorReason::RateLimited));
+        }
         Ok(match self.held.lock().unwrap().get(&(*conn, chunk)) {
             Some(bytes) => ChunkRead::Data {
                 bytes: bytes.clone(),
@@ -193,13 +201,13 @@ enum Event {
 
 type Hook = Box<dyn Fn(u16) + Send + Sync>;
 
-/// A sink keeping the events; it cancels the job at the first chunk
-/// stored if asked, and runs `on_downloaded` at each chunk downloaded.
+/// A sink keeping the events; it cancels the job once `cancel_at` chunks
+/// are stored if asked, and runs `on_downloaded` at each chunk downloaded.
 #[derive(Default)]
 struct Sink {
     events: Mutex<Vec<Event>>,
     bytes: AtomicU64,
-    cancel_on_stored: bool,
+    cancel_at: Option<usize>,
     cancelled: AtomicBool,
     on_downloaded: Option<Hook>,
 }
@@ -218,7 +226,12 @@ impl TransferSink for Sink {
     fn chunk_stored(&self, attachment: i64, node: HolderNode, index: u16, expires_at: u64) {
         assert_eq!((attachment, expires_at), (1, EXPIRES));
         self.push(Event::Stored(NodeId(node.id), index));
-        if self.cancel_on_stored {
+        let stored = self
+            .events()
+            .iter()
+            .filter(|e| matches!(e, Event::Stored(..)))
+            .count();
+        if self.cancel_at.is_some_and(|at| stored >= at) {
             self.cancelled.store(true, Ordering::Relaxed);
         }
     }
@@ -336,12 +349,27 @@ async fn bad_bytes_fall_back_to_next_holder() {
     let expected = content(TWO_CHUNKS);
     let checked = std::sync::Arc::new(AtomicU64::new(0));
     let seen = std::sync::Arc::clone(&checked);
+    let recorded = Mutex::new(HashSet::new());
     let sink = Sink {
         on_downloaded: Some(Box::new(move |index| {
+            // The chunks recorded hold the original bytes; the others
+            // nothing yet (absent, or the zeros of a sparse file).
+            let mut recorded = recorded.lock().unwrap();
+            recorded.insert(index);
             let file = std::fs::read(&path).unwrap();
-            let start = usize::from(index) * (4 << 20);
-            let end = (start + (4 << 20)).min(expected.len());
-            assert_eq!(&file[start..end], &expected[start..end], "chunk {index}");
+            for chunk in 0..2u16 {
+                let start = usize::from(chunk) * (4 << 20);
+                let end = (start + (4 << 20)).min(expected.len());
+                if recorded.contains(&chunk) {
+                    assert_eq!(&file[start..end], &expected[start..end], "chunk {chunk}");
+                } else {
+                    let there = &file[start.min(file.len())..end.min(file.len())];
+                    assert!(
+                        there.iter().all(|b| *b == 0),
+                        "chunk {chunk} not recorded yet"
+                    );
+                }
+            }
             seen.fetch_add(1, Ordering::Relaxed);
         })),
         ..Sink::default()
@@ -541,7 +569,7 @@ async fn cancel_stops_between_chunks() {
     let job = upload_job(prepared(dir.path(), THREE_CHUNKS), THREE_CHUNKS, Vec::new());
     let net = ChunkNet::default();
     let sink = Sink {
-        cancel_on_stored: true,
+        cancel_at: Some(1),
         ..Sink::default()
     };
     let report = run_transfers(
@@ -661,4 +689,124 @@ fn choose_holders_keeps_known_then_capable() {
     assert!(!ids.contains(&plain));
     assert_eq!(chosen[0].1, [known.addr]);
     assert_eq!(chosen[1].1, [holder_of(capable[0]).addr]);
+}
+
+/// A holder of the job that holds some chunks goes unreachable, and the
+/// closest new candidate too: nothing is reported (its holder row stays,
+/// the next run resumes on it); the new candidate gives way to the next
+/// one, and the holder's place waits for the next run.
+#[tokio::test]
+async fn interrupted_holder_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[2, 3, 4], &[]);
+    let holders = vec![HolderProgress {
+        node: holder_of(1),
+        done: vec![0],
+    }];
+    let job = upload_job(prepared(dir.path(), TWO_CHUNKS), TWO_CHUNKS, holders);
+    let order = view.closest_capable(&MailboxId(job.placement), HOLDER_CANDIDATES, NOW);
+    let net = ChunkNet {
+        down: HashSet::from([id_of(1), order[0]]),
+        ..ChunkNet::default()
+    };
+    let sink = Sink::default();
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.uploaded, 1, "{report:?}");
+    let events = sink.events();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::HolderFailed(_))),
+        "{events:?}"
+    );
+    let mut puts = net.puts();
+    puts.sort_by_key(|(id, i)| (id.0, *i));
+    let mut expected = vec![(order[1], 0), (order[1], 1), (order[2], 0), (order[2], 1)];
+    expected.sort_by_key(|(id, i)| (id.0, *i));
+    assert_eq!(puts, expected);
+}
+
+/// A holder refusing in passing (`RateLimited`) on upload is not reported
+/// either.
+#[tokio::test]
+async fn rate_limited_holder_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[2, 3], &[]);
+    let holders = vec![HolderProgress {
+        node: holder_of(1),
+        done: vec![0],
+    }];
+    let job = upload_job(prepared(dir.path(), TWO_CHUNKS), TWO_CHUNKS, holders);
+    let net = ChunkNet {
+        limited: HashSet::from([id_of(1)]),
+        ..ChunkNet::default()
+    };
+    let sink = Sink::default();
+    run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::HolderFailed(_)))
+    );
+}
+
+/// Every holder fails a chunk only in passing (one rate limited, one
+/// unreachable): the download fails nothing, the next run asks again.
+#[tokio::test]
+async fn passing_failures_fail_no_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = ChunkNet {
+        limited: HashSet::from([id_of(1)]),
+        down: HashSet::from([id_of(2)]),
+        ..ChunkNet::default()
+    };
+    let job = download_job(dir.path(), TWO_CHUNKS, vec![holder_of(1), holder_of(2)]);
+    let sink = Sink::default();
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report, TransferReport::default());
+    assert!(sink.events().is_empty(), "{:?}", sink.events());
+}
+
+/// An upload cancelled at its last record (the sink could not record it)
+/// does not count as uploaded.
+#[tokio::test]
+async fn cancel_at_last_record_counts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[1, 2], &[]);
+    let job = upload_job(prepared(dir.path(), 3_000), 3_000, Vec::new());
+    let net = ChunkNet::default();
+    let sink = Sink {
+        cancel_at: Some(2),
+        ..Sink::default()
+    };
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(net.puts().len(), 2);
+    assert_eq!(report, TransferReport::default());
 }

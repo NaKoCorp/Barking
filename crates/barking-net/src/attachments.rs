@@ -8,10 +8,14 @@
 //! to its placement (`choose_holders`). Up to `HOLDERS` of them are filled
 //! at once, one stream each: a holder gets the chunks not in its `done`,
 //! in order, each read from the prepared file and sealed just before it is
-//! sent. A holder that refuses (`NodeFull`, `Unsupported`, any refusal) or
-//! cannot be reached is reported (`holder_failed`) and the next candidate
-//! takes its place. A holder that already accepted every chunk keeps its
-//! place and is not dialed.
+//! sent. A holder that refuses for good (`NodeFull`, `Unsupported`:
+//! `permanent`) is reported (`holder_failed`) and the next candidate takes
+//! its place. One that cannot be reached, loses the connection or refuses
+//! in passing (`RateLimited`) is not reported: a holder ends its place for
+//! this run and the next run resumes on it (a phone losing the network
+//! never sends its chunks again elsewhere: Review Focus 1, the data plan);
+//! a candidate holding nothing yet gives way to the next one. A holder that
+//! already accepted every chunk keeps its place and is not dialed.
 //!
 //! **Download.** The chunks are spread round-robin over the reference's
 //! holders, one stream each. A chunk whose bytes do not open under the
@@ -21,8 +25,10 @@
 //! (`AttachmentFiles::write_plain`): the file never holds unauthenticated
 //! bytes. A write that fails (the file swept while the download ran: plan,
 //! "local files") stops the job as cancelled. A chunk every holder failed
+//! for good (bytes that do not open, `NotFound`, a permanent refusal)
 //! fails the download (`download_failed`), as expired when every answer
-//! for it was `NotFound`.
+//! for it was `NotFound`. One a holder failed only in passing (unreachable,
+//! connection lost, `RateLimited`) fails nothing: the next run asks again.
 //!
 //! **Erase.** The signed deletion goes to every holder; each one that takes
 //! it counts. None taking it leaves the erasure for the next run.
@@ -274,16 +280,26 @@ struct Run<'a, D, S> {
     deadline: Instant,
 }
 
-/// A holder an upload may fill: its id, its addresses and the chunks it
-/// still needs.
-type Candidate = (NodeId, Vec<SocketAddr>, Vec<u16>);
+/// A holder an upload may fill.
+struct Candidate {
+    id: NodeId,
+    addrs: Vec<SocketAddr>,
+    /// The chunks it still needs.
+    pending: Vec<u16>,
+    /// A holder of the job (it holds chunks already).
+    known: bool,
+}
 
 /// How one holder's part of an upload ended.
 enum HolderEnd {
     /// Every chunk it was given is on it.
     Done,
-    /// It refused or failed: the next candidate takes its place.
-    Failed,
+    /// It refused for good (`permanent`), or has no address this run may
+    /// dial: reported, the next candidate takes its place.
+    Refused,
+    /// A failed connection or exchange, or a passing refusal: nothing is
+    /// reported. `held`: it accepted a chunk of this run.
+    Interrupted { held: bool },
     /// The job stops.
     Stopped,
 }
@@ -293,8 +309,24 @@ enum HolderEnd {
 enum Fetched {
     Written,
     NotFound,
-    /// Bytes that do not open, or a failed exchange.
+    /// Bytes that do not open, or a refusal for good.
     Bad,
+    /// A failed connection or exchange, or a passing refusal: the holder
+    /// may hold it all the same.
+    Transient,
+}
+
+/// A refusal that holds for good, unlike a passing one (`RateLimited`,
+/// clocks apart): the node is full, or does not store chunks (or not for
+/// this client), or asks a proof of work beyond the most a client solves.
+fn permanent(reason: ErrorReason) -> bool {
+    matches!(
+        reason,
+        ErrorReason::NodeFull
+            | ErrorReason::Unsupported
+            | ErrorReason::VersionTooOld
+            | ErrorReason::PowTooWeak
+    )
 }
 
 impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
@@ -323,24 +355,26 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
         let mut complete = 0;
         let mut queue = VecDeque::new();
         for (id, addrs) in candidates {
-            let done = job
-                .holders
-                .iter()
-                .find(|h| h.node.id == id.0)
-                .map(|h| h.done.as_slice())
-                .unwrap_or_default();
+            let known = job.holders.iter().find(|h| h.node.id == id.0);
+            let done = known.map(|h| h.done.as_slice()).unwrap_or_default();
             let pending: Vec<u16> = (0..chunks).filter(|i| !done.contains(i)).collect();
             if pending.is_empty() {
                 complete += 1;
             } else {
-                queue.push_back((id, addrs, pending));
+                queue.push_back(Candidate {
+                    id,
+                    addrs,
+                    pending,
+                    known: known.is_some(),
+                });
             }
         }
         let places = HOLDERS.saturating_sub(complete);
         let queue = Mutex::new(queue);
         let stop = AtomicBool::new(false);
         let filled = join_all((0..places).map(|_| self.fill_place(job, &queue, &stop))).await;
-        if stop.load(Ordering::Relaxed) {
+        // A job cancelled at its last record counts as nothing either.
+        if stop.load(Ordering::Relaxed) || self.sink.cancelled(job.attachment) {
             return JobEnd::Stopped;
         }
         let holders = complete + filled.into_iter().filter(|done| *done).count();
@@ -353,7 +387,12 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
 
     /// Fills one holder place of `job` from `queue`: candidates in turn
     /// until one takes every chunk it is given (true), none is left or the
-    /// job stops (false).
+    /// job stops (false). A holder that refused for good is reported and
+    /// replaced. One interrupted (network lost, a passing refusal) is not
+    /// reported: a holder of the job, or one that took a chunk of this run,
+    /// ends the place for this run, so that the next run resumes on it
+    /// rather than sending its chunks again elsewhere (Review Focus 1); a
+    /// candidate holding nothing yet gives way to the next one.
     async fn fill_place(
         &self,
         job: &UploadJob,
@@ -365,14 +404,22 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                 return false;
             }
             let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-            let Some((id, addrs, pending)) = next else {
+            let Some(c) = next else {
                 return false;
             };
-            match self.fill_holder(job, id, &addrs, &pending, stop).await {
+            match self
+                .fill_holder(job, c.id, &c.addrs, &c.pending, stop)
+                .await
+            {
                 HolderEnd::Done => return true,
-                HolderEnd::Failed => {
-                    tracing::debug!("attachment upload: a holder failed, trying the next");
-                    self.sink.holder_failed(job.attachment, id.0);
+                HolderEnd::Refused => {
+                    tracing::debug!("attachment upload: a holder refused, trying the next");
+                    self.sink.holder_failed(job.attachment, c.id.0);
+                }
+                HolderEnd::Interrupted { held } => {
+                    if c.known || held {
+                        return false;
+                    }
                 }
                 HolderEnd::Stopped => {
                     stop.store(true, Ordering::Relaxed);
@@ -392,18 +439,16 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
         pending: &[u16],
         stop: &AtomicBool,
     ) -> HolderEnd {
-        let Some(mut conn) = self.open(id, addrs).await else {
-            return HolderEnd::Failed;
+        let dialable = self.dialable(addrs);
+        let Some(&first) = dialable.first() else {
+            return HolderEnd::Refused;
         };
-        let addr = self
-            .dialer
-            .remote_addr(&conn)
-            .or_else(|| self.dialable(addrs).first().copied());
-        let Some(addr) = addr else {
-            close(self.dialer, conn).await;
-            return HolderEnd::Failed;
+        let Some(mut conn) = connect(self.dialer, id, &dialable, self.deadline).await else {
+            return HolderEnd::Interrupted { held: false };
         };
+        let addr = self.dialer.remote_addr(&conn).unwrap_or(first);
         let node = HolderNode { id: id.0, addr };
+        let mut held = false;
         for &index in pending {
             if stop.load(Ordering::Relaxed) || self.sink.cancelled(job.attachment) {
                 close(self.dialer, conn).await;
@@ -431,16 +476,21 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                     self.sink
                         .chunk_stored(job.attachment, node, index, expires_at);
                     self.sink.bytes_moved(job.attachment, len_u64(&sealed));
+                    held = true;
                 }
                 Ok(Err(reason)) => {
                     tracing::debug!("attachment chunk refused: {}", reason.describe());
                     close(self.dialer, conn).await;
-                    return HolderEnd::Failed;
+                    return if permanent(reason) {
+                        HolderEnd::Refused
+                    } else {
+                        HolderEnd::Interrupted { held }
+                    };
                 }
                 Err(e) => {
                     tracing::debug!("attachment chunk not sent: {e}");
                     close(self.dialer, conn).await;
-                    return HolderEnd::Failed;
+                    return HolderEnd::Interrupted { held };
                 }
             }
         }
@@ -464,20 +514,22 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
             return JobEnd::Failed;
         }
         let n = holders.len();
-        // Per chunk: the holder it goes to next, holders tried, and
-        // whether every answer so far was "not found".
-        let mut tries: Vec<(u16, usize, usize, bool)> = pending
+        // Per chunk: the holder it goes to next, holders tried, whether
+        // every answer so far was "not found", and whether a holder failed
+        // it only in passing.
+        let mut tries: Vec<(u16, usize, usize, bool, bool)> = pending
             .iter()
             .enumerate()
-            .map(|(p, &index)| (index, p % n, 0, true))
+            .map(|(p, &index)| (index, p % n, 0, true, false))
             .collect();
         let mut conns: Vec<Option<D::Conn>> = (0..n).map(|_| None).collect();
         let mut dead = vec![false; n];
         let stop = AtomicBool::new(false);
         let mut failed: Vec<bool> = Vec::new();
+        let mut unsettled = false;
         while !tries.is_empty() {
             let mut queues: Vec<Vec<u16>> = vec![Vec::new(); n];
-            for (index, holder, _, _) in &tries {
+            for (index, holder, ..) in &tries {
                 queues[*holder].push(*index);
             }
             let rounds = holders
@@ -502,19 +554,24 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                 return JobEnd::Stopped;
             }
             let mut next = Vec::new();
-            for (index, holder, tried, not_found) in tries {
+            for (index, holder, tried, not_found, transient) in tries {
                 let outcome = outcomes
                     .iter()
                     .find(|(i, _)| *i == index)
-                    .map_or(Fetched::Bad, |(_, f)| *f);
+                    .map_or(Fetched::Transient, |(_, f)| *f);
                 if outcome == Fetched::Written {
                     continue;
                 }
                 let not_found = not_found && outcome == Fetched::NotFound;
-                if tried + 1 >= n {
-                    failed.push(not_found);
+                let transient = transient || outcome == Fetched::Transient;
+                if tried + 1 < n {
+                    next.push((index, (holder + 1) % n, tried + 1, not_found, transient));
+                } else if transient {
+                    // A holder may hold it all the same: the next run
+                    // asks again, nothing failed.
+                    unsettled = true;
                 } else {
-                    next.push((index, (holder + 1) % n, tried + 1, not_found));
+                    failed.push(not_found);
                 }
             }
             tries = next;
@@ -522,12 +579,14 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
         for conn in conns.into_iter().flatten() {
             close(self.dialer, conn).await;
         }
-        if failed.is_empty() {
-            JobEnd::Done
-        } else {
+        if !failed.is_empty() {
             let expired = failed.iter().all(|not_found| *not_found);
             self.sink.download_failed(job.attachment, expired);
             JobEnd::Failed
+        } else if unsettled {
+            JobEnd::Stopped
+        } else {
+            JobEnd::Done
         }
     }
 
@@ -550,13 +609,18 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
         if queue.is_empty() {
             return (conn, !dead, out);
         }
+        if addrs.is_empty() {
+            // No address this run may dial: it never will.
+            out.extend(queue.into_iter().map(|i| (i, Fetched::Bad)));
+            return (None, false, out);
+        }
         let conn = match conn {
             Some(conn) => Some(conn),
             None if dead => None,
-            None => self.open(id, addrs).await,
+            None => connect(self.dialer, id, addrs, self.deadline).await,
         };
         let Some(mut conn) = conn else {
-            out.extend(queue.into_iter().map(|i| (i, Fetched::Bad)));
+            out.extend(queue.into_iter().map(|i| (i, Fetched::Transient)));
             return (None, false, out);
         };
         for (at, &index) in queue.iter().enumerate() {
@@ -589,12 +653,17 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                 Ok(ChunkRead::NotFound) => out.push((index, Fetched::NotFound)),
                 Err(DialError::Refused(reason)) => {
                     tracing::debug!("attachment chunk refused: {}", reason.describe());
-                    out.push((index, Fetched::Bad));
+                    let outcome = if permanent(reason) {
+                        Fetched::Bad
+                    } else {
+                        Fetched::Transient
+                    };
+                    out.push((index, outcome));
                 }
                 Err(e) => {
                     // The connection is lost: the rest goes elsewhere.
                     tracing::debug!("attachment chunk not received: {e}");
-                    out.extend(queue[at..].iter().map(|&i| (i, Fetched::Bad)));
+                    out.extend(queue[at..].iter().map(|&i| (i, Fetched::Transient)));
                     close(self.dialer, conn).await;
                     return (None, false, out);
                 }
