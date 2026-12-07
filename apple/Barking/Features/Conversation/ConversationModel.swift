@@ -721,9 +721,10 @@ final class ConversationModel {
     /// row still shown points to.
     private func goneFiles(after messages: [Message]) -> [String] {
         let kept = Set(messages.map(\.id))
-        let still = Set(messages.flatMap { $0.attachments.compactMap(\.path) })
+        let files: (AttachmentInfo) -> [String] = { [$0.path, $0.headPath].compactMap { $0 } }
+        let still = Set(messages.flatMap { $0.attachments.flatMap(files) })
         let before = items.filter { !kept.contains($0.id) }
-        return Set(before.flatMap { $0.attachments.compactMap(\.path) }).subtracting(still).sorted()
+        return Set(before.flatMap { $0.attachments.flatMap(files) }).subtracting(still).sorted()
     }
 
     /// What a row's media bubble shows: the message's media, or for a media

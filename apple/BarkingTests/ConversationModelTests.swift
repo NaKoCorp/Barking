@@ -1606,15 +1606,17 @@ final class ConversationModelTests: XCTestCase {
     func testExpiredEvictsTheRowsFiles() async {
         var gone = photo(.ready, index: 0)
         gone.path = "/files/gone"
+        var head = photo(.downloading, index: 1)
+        head.headPath = "/files/head"
         var kept = photo(.ready, index: 0)
         kept.path = "/files/kept"
-        let (d, m) = await loaded([album(5, [gone]), album(6, [kept])])
+        let (d, m) = await loaded([album(5, [gone, head]), album(6, [kept])])
         let evicted = Evicted()
         m.evictImages = { await evicted.add($0) }
         d.messageList = ["b": [album(6, [kept])]]
         await m.handle(.expired(ids: [5]))
         let paths = await evicted.paths
-        XCTAssertEqual(paths, ["/files/gone"])
+        XCTAssertEqual(paths, ["/files/gone", "/files/head"])
     }
 
     /// "Ask again" on each expired item; "too soon" is kept for the bubble.
