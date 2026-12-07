@@ -46,6 +46,7 @@ use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::attachment::MAX_ALBUM;
 use crate::content::MessageRef;
 use crate::crypto::aead::{XNONCE_LEN, xopen, xseal};
 use crate::crypto::labels;
@@ -147,6 +148,9 @@ pub(super) struct HistoryEntry {
     placeholder: bool,
     /// The media the message is (its body is then empty).
     media: Option<MediaRef>,
+    /// The attachments of the message, in album order: their key zeroed
+    /// and no holder (a history import never downloads them).
+    attachments: Vec<MediaRef>,
 }
 
 /// A reaction of the archive, as stored: its target may not be received yet
@@ -196,12 +200,14 @@ impl core::fmt::Debug for HistoryEntry {
             .field("at", &self.at)
             .field("placeholder", &self.placeholder)
             .field("media", &self.media.is_some())
+            .field("attachments", &self.attachments.len())
             .finish()
     }
 }
 
 impl HistoryEntry {
-    fn from_row(row: MessageRow) -> HistoryEntry {
+    /// The entry of `row`, carrying `attachments` (already stripped).
+    fn from_row(row: MessageRow, attachments: Vec<MediaRef>) -> HistoryEntry {
         let MessageRow {
             contact_fp,
             direction,
@@ -241,6 +247,7 @@ impl HistoryEntry {
             reply_ref,
             placeholder,
             media,
+            attachments,
         }
     }
 
@@ -289,7 +296,8 @@ pub(super) fn export(q: &impl Queries, contacts: &HashSet<Fingerprint>) -> Resul
             ephemerals.insert(row.message_id);
             row.body.zeroize();
         } else if contacts.contains(&row.contact_fp) {
-            out.entries.push(HistoryEntry::from_row(row));
+            let attachments = exported_attachments(q, row.id)?;
+            out.entries.push(HistoryEntry::from_row(row, attachments));
         } else {
             row.body.zeroize();
         }
@@ -314,6 +322,18 @@ pub(super) fn export(q: &impl Queries, contacts: &HashSet<Fingerprint>) -> Resul
         }
     }
     Ok(out)
+}
+
+/// The attachments linked to the message row `row`, as an archive carries
+/// them: key zeroed, no holder.
+fn exported_attachments(q: &impl Queries, row: i64) -> Result<Vec<MediaRef>> {
+    let mut refs = super::attachments::linked_refs(q, row)?;
+    for media in &mut refs {
+        let a = super::attachments::attachment_of(media)?;
+        a.key = [0; 32];
+        a.holders.clear();
+    }
+    Ok(refs)
 }
 
 /// Encrypts the archive with the key derived from the link secret, signed by
@@ -406,7 +426,9 @@ pub(super) fn open_archive(
 
 /// Each entry and each reaction concerns a contact of `contacts` (those of
 /// the link packet), message identifiers are unique and every emoji set is
-/// valid, as is every media reference; otherwise the whole archive is refused.
+/// valid, as is every media reference and every attachment (at most
+/// `MAX_ALBUM`, each passing `check_attachment`); otherwise the whole
+/// archive is refused.
 pub(super) fn check_entries(history: &History, contacts: &HashSet<Fingerprint>) -> Result<()> {
     let mut ids = HashSet::with_capacity(history.entries.len());
     for e in &history.entries {
@@ -416,6 +438,13 @@ pub(super) fn check_entries(history: &History, contacts: &HashSet<Fingerprint>) 
         if e.media
             .as_ref()
             .is_some_and(|g| crate::content::check_media(g).is_err())
+        {
+            return Err(BAD_HISTORY);
+        }
+        if e.attachments.len() > MAX_ALBUM
+            || e.attachments
+                .iter()
+                .any(|m| crate::content::check_attachment(m).is_err())
         {
             return Err(BAD_HISTORY);
         }
@@ -429,18 +458,26 @@ pub(super) fn check_entries(history: &History, contacts: &HashSet<Fingerprint>) 
 }
 
 /// Inserts the absent entries (an already present identifier is ignored),
-/// then the reactions, each kept only if newer than the stored one.
-/// Returns the number of messages inserted.
-pub(super) fn import(q: &impl Queries, history: &History) -> Result<u32> {
+/// each with its attachments `Unavailable`
+/// (`attachments::record_imported_attachments`; `me`, my fingerprint, is
+/// the sender of my own), then the reactions, each kept only if newer than
+/// the stored one. Returns the number of messages inserted.
+pub(super) fn import(
+    q: &impl Queries,
+    history: &History,
+    me: Fingerprint,
+    now: u64,
+) -> Result<u32> {
     let mut inserted = 0u32;
     for e in &history.entries {
+        let message_id = MessageId(e.message_id);
         if q.insert_message_row(&MessageInsert {
             contact_fp: e.contact,
             direction: e.direction(),
             body: e.body.clone(),
             status: e.status(),
             at: e.at,
-            message_id: MessageId(e.message_id),
+            message_id,
             wire_id: e.wire_id,
             reply_to: e.reply_to.map(MessageId),
             reply_ref: e.reply_ref,
@@ -451,6 +488,21 @@ pub(super) fn import(q: &impl Queries, history: &History) -> Result<u32> {
             media: e.media.clone(),
         })? {
             inserted = inserted.saturating_add(1);
+            if !e.attachments.is_empty() {
+                let sender = match e.direction() {
+                    Direction::Out => me,
+                    Direction::In => e.contact,
+                };
+                let row = super::attachments::message_row(q, message_id)?;
+                super::attachments::record_imported_attachments(
+                    q,
+                    row,
+                    message_id,
+                    sender,
+                    &e.attachments,
+                    now,
+                )?;
+            }
         }
     }
     for r in &history.reactions {
@@ -498,6 +550,7 @@ mod tests {
             reply_ref: None,
             placeholder: false,
             media: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -737,7 +790,9 @@ mod tests {
         ph.placeholder = true;
         let archive = seal_archive(&secret, &root(1), &of(vec![e, ph]), &mut rng).unwrap();
         let opened = open_archive(&secret, &root(1).public(), &archive).unwrap();
-        store.transaction(|tx| import(tx, &opened)).unwrap();
+        store
+            .transaction(|tx| import(tx, &opened, fp(0xee), 0))
+            .unwrap();
         let rows = store.messages_with(fp(1), 0).unwrap();
         assert_eq!(rows[0].wire_id, Some([4; 16]));
         assert_eq!(rows[0].reply_to, Some(MessageId([5; 16])));
@@ -755,10 +810,14 @@ mod tests {
         let entries = of(vec![entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 2, "c")]);
         let archive = seal_archive(&secret, &root(1), &entries, &mut rng).unwrap();
         let opened = open_archive(&secret, &root(1).public(), &archive).unwrap();
-        let n = store.transaction(|tx| import(tx, &opened)).unwrap();
+        let n = store
+            .transaction(|tx| import(tx, &opened, fp(0xee), 0))
+            .unwrap();
         assert_eq!(n, 3);
         let again = open_archive(&secret, &root(1).public(), &archive).unwrap();
-        let n = store.transaction(|tx| import(tx, &again)).unwrap();
+        let n = store
+            .transaction(|tx| import(tx, &again, fp(0xee), 0))
+            .unwrap();
         assert_eq!(n, 0);
         assert_eq!(store.messages_with(fp(1), 0).unwrap().len(), 2);
         assert_eq!(store.messages_with(fp(2), 0).unwrap().len(), 1);
@@ -810,7 +869,8 @@ mod tests {
         let opened = open_archive(&secret, &root(1).public(), &archive).unwrap();
         assert_eq!(check_entries(&opened, &known(&[1])), Ok(()));
         assert_eq!(check_entries(&opened, &known(&[2])), Err(BAD_HISTORY));
-        t.transaction(|tx| import(tx, &opened)).unwrap();
+        t.transaction(|tx| import(tx, &opened, fp(0xee), 0))
+            .unwrap();
         assert_eq!(
             t.reaction(MessageId([9; 16]), fp(1).0).unwrap(),
             Some(pending)

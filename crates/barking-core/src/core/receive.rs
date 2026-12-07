@@ -11,8 +11,8 @@ use super::route::{self, RouteStep};
 use super::send::SealTime;
 use super::{
     Core, MAX_AGE_SECS, MAX_FUTURE_SECS, OwnDevices, ReceiveOutcome, SEEN_RETENTION_SECS, admin,
-    contacts, de_state, ephemeral, load_card, log, reactions, remove, removed, requests, rescue,
-    ser_state, session_ad, session_id, sync,
+    attachments, contacts, de_state, ephemeral, load_card, log, reactions, remove, removed,
+    requests, rescue, ser_state, session_ad, session_id, sync,
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
@@ -973,16 +973,31 @@ fn accept(
         }
     };
     record_message(
-        q, limiter, packet, o, &env, text, None, None, None, transport, now, rng,
+        q,
+        limiter,
+        packet,
+        o,
+        &env,
+        text,
+        None,
+        None,
+        None,
+        &[],
+        transport,
+        now,
+        rng,
     )
 }
 
 /// A text (or a reply, `reply_ref`, or an ephemeral, `ttl_secs`, or a GIF,
-/// `gif` with an empty `text`) from a contact, once accepted: session
-/// written, message recorded, ack emitted. An ephemeral is not seen yet: it
-/// is erased `UNSEEN_CEILING_SECS` after `now` unless one of my devices
-/// shows it first. A GIF's outcome text is [`MediaRef::preview`], what its
-/// notification shows.
+/// `gif` with an empty `text`, or attachments with their caption as
+/// `text`) from a contact, once accepted: session written, message
+/// recorded with its attachment rows
+/// (`attachments::record_received_attachments`), ack emitted. An ephemeral
+/// is not seen yet: it is erased `UNSEEN_CEILING_SECS` after `now` unless
+/// one of my devices shows it first. A GIF's outcome text is
+/// [`MediaRef::preview`], what its notification shows, as is the first
+/// attachment's for attachments without a caption.
 #[allow(clippy::too_many_arguments)]
 fn record_message(
     q: &impl Queries,
@@ -994,6 +1009,7 @@ fn record_message(
     reply_ref: Option<MessageRef>,
     ttl_secs: Option<u32>,
     media: Option<MediaRef>,
+    attachments: &[MediaRef],
     transport: &str,
     now: u64,
     rng: &mut impl CryptoRng,
@@ -1007,7 +1023,10 @@ fn record_message(
     // A message already received once (`inbound`, never purged) stays as
     // it is: a resend or a retry of it, even one I deleted since, is a
     // duplicate.
-    let preview = media.as_ref().map(MediaRef::preview);
+    let preview = media
+        .as_ref()
+        .or(attachments.first().filter(|_| text.is_empty()))
+        .map(MediaRef::preview);
     let inserted = !q.inbound_has_message(message_id)?
         && q.insert_message_row(&MessageInsert {
             contact_fp: row.contact_fp,
@@ -1025,6 +1044,10 @@ fn record_message(
             expire_at: ttl_secs.map(|_| now.saturating_add(UNSEEN_CEILING_SECS)),
             media,
         })?;
+    if inserted && !attachments.is_empty() {
+        let message_row = attachments::message_row(q, message_id)?;
+        attachments::record_received_attachments(q, message_row, row.contact_fp, attachments, now)?;
+    }
     // Packet → message: found again through the emitted ack (`delete_contact`).
     q.record_inbound(packet.id, message_id, row.contact_fp)?;
     route::record(q, packet.id, RouteStep::Opened, now, None)?;
@@ -1080,16 +1103,17 @@ struct Ext<'a> {
 
 /// `Body::Ext` authenticated by a session. Sender x kind:
 ///
-/// | Sender | `Reply` / `Message` / `Reaction` / `Gif` | `SyncReply` / `SyncMessage` / `SyncReaction` / `SyncDelete` / `SyncSeen` / `SyncInvite` / `SyncRefused` / `SyncGif` / `SyncGifSettings` | Unknown |
+/// | Sender | `Reply` / `Message` / `Reaction` / `Gif` / `Attachments` | `SyncReply` / `SyncMessage` / `SyncReaction` / `SyncDelete` / `SyncSeen` / `SyncInvite` / `SyncRefused` / `SyncGif` / `SyncGifSettings` / `SyncAttachments` | Unknown |
 /// |---|---|---|---|
 /// | A contact | accepted | `R_NOT_MINE` | `unknown` policy |
 /// | One of my devices | `R_UNEXPECTED` | the sync path | `unknown` policy |
 ///
 /// Every `Ext` from my own fingerprint first requires the sending device to
-/// be in my current list. A `Reply`, a `Message` or a `Gif` is recorded like
-/// a text, a `Reaction` applied as the contact's (`accept_reaction`);
-/// `SyncReply`, `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`,
-/// `SyncInvite`, `SyncRefused`, `SyncGif`, `SyncGifSettings`,
+/// be in my current list. A `Reply`, a `Message`, a `Gif` or `Attachments`
+/// is recorded like a text (dropped likewise from a blocked contact), a
+/// `Reaction` applied as the contact's (`accept_reaction`); `SyncReply`,
+/// `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`, `SyncInvite`,
+/// `SyncRefused`, `SyncGif`, `SyncGifSettings`, `SyncAttachments`,
 /// `SyncRescue` and `SyncBackup` go through the sync path (`accept_sync`).
 /// A contact's `RescueKey` is stored if its root attests it
 /// (`rescue::on_rescue_key`) and acked; from one of my devices it is
@@ -1143,6 +1167,7 @@ fn accept_ext(
                 Some(reply_to),
                 None,
                 None,
+                &[],
                 transport,
                 now,
                 rng,
@@ -1161,7 +1186,19 @@ fn accept_ext(
                 return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
             }
             return record_message(
-                q, limiter, packet, o, env, text, reply_to, ttl_secs, None, transport, now, rng,
+                q,
+                limiter,
+                packet,
+                o,
+                env,
+                text,
+                reply_to,
+                ttl_secs,
+                None,
+                &[],
+                transport,
+                now,
+                rng,
             );
         }
         (
@@ -1186,9 +1223,28 @@ fn accept_ext(
                 reply_to,
                 ttl_secs,
                 Some(media),
+                &[],
                 transport,
                 now,
                 rng,
+            );
+        }
+        (
+            ExtContent::Attachments {
+                items,
+                caption,
+                reply_to,
+                ttl_secs,
+            },
+            false,
+        ) => {
+            // Blocked: dropped like a text (ratchet kept, no ack).
+            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
+                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            }
+            return record_message(
+                q, limiter, packet, o, env, caption, reply_to, ttl_secs, None, &items, transport,
+                now, rng,
             );
         }
         (ExtContent::Reaction { target, emojis }, false) => {
@@ -1242,6 +1298,7 @@ fn accept_ext(
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncMedia { .. }
             | ExtContent::SyncMediaSettings { .. }
+            | ExtContent::SyncAttachments { .. }
             | ExtContent::SyncRescue { .. }
             | ExtContent::SyncBackup(_)
             | ExtContent::BundleUpdate { .. },
@@ -1259,6 +1316,7 @@ fn accept_ext(
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncMedia { .. }
             | ExtContent::SyncMediaSettings { .. }
+            | ExtContent::SyncAttachments { .. }
             | ExtContent::SyncRescue { .. }
             | ExtContent::SyncBackup(_),
             false,

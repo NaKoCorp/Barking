@@ -1170,3 +1170,380 @@ fn no_third_holder_once_all_confirmed() {
     assert!(uploads(&jobs).is_empty());
     assert_eq!(erasures(&jobs).len(), 1);
 }
+
+// --- Task 9: receiving attachments, the sync copy, history.
+
+const CAPTION: &str = "holiday";
+
+/// Alice sends `to` an album of `n` photos (one chunk each) with
+/// [`CAPTION`], every chunk on two holders, and seals it; returns her
+/// message rows, in the order of `to`.
+fn send_album(
+    dir: &Path,
+    a: &mut Core,
+    to: &[Fingerprint],
+    n: usize,
+    rng: &mut StdRng,
+) -> Vec<i64> {
+    let items = (0..n)
+        .map(|i| photo(prepared(dir, &format!("album{i}.jpg"), 5_000 + i)))
+        .collect();
+    let rows = a
+        .send_attachments(to, items, CAPTION, None, None, NOW, rng)
+        .unwrap();
+    for attachment in linked_attachments(a, rows[0]) {
+        for h in [holder(1), holder(2)] {
+            a.record_chunk_stored(attachment, h, 0, NOW + LIFETIME_SECS, NOW)
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        a.seal_ready_attachments(NOW, rng).unwrap(),
+        u32::try_from(to.len()).unwrap()
+    );
+    rows
+}
+
+/// The attachment rows linked to the message row `row`, in album order.
+fn linked_attachments(c: &Core, row: i64) -> Vec<i64> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT attachment FROM message_attachments WHERE message_row = ?1 ORDER BY idx")
+        .unwrap();
+    stmt.query_map([row], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// The rows of the conversation with `contact` whose body is [`CAPTION`].
+fn album_rows(c: &Core, contact: &Fingerprint) -> Vec<crate::store::MessageRow> {
+    c.messages_with(contact, NOW)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.body == CAPTION)
+        .collect()
+}
+
+/// An attachment row's `(sender_fp, delete_key)`.
+type SenderKey = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// The `(sender_fp, delete_key)` of each attachment row of `c`.
+fn senders(c: &Core) -> Vec<SenderKey> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT sender_fp, delete_key FROM attachments ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// Alice and Bob with sessions answered both ways (and Alice's with her
+/// tablet), an attachment directory each.
+fn album_parties() -> (TempDir, Core, Core, Core, StdRng) {
+    let (dir, mut a, mut t, mut b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att-a"));
+    t.set_attachments_dir(dir.path().join("att-t"));
+    b.set_attachments_dir(dir.path().join("att-b"));
+    answer_own_session(&mut a, &mut t, &mut rng);
+    bob_answers(&mut a, &mut b, &mut rng);
+    (dir, a, t, b, rng)
+}
+
+#[test]
+fn received_album_shows_at_once() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let rows = send_album(dir.path(), &mut a, &[bob], 3, &mut rng);
+    let packets = queued(&a, rows[0], false);
+    assert_eq!(packets.len(), 1);
+    let out = deliver(&mut b, &packets[0], &mut rng);
+    assert!(
+        matches!(&out, ReceiveOutcome::Message { from, text, .. } if *from == alice && text == CAPTION),
+        "{out:?}"
+    );
+    let shown = album_rows(&b, &alice);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].direction, Direction::In);
+    let views = b
+        .attachment_views(shown[0].id, NOW, NetKind::Cellular)
+        .unwrap();
+    assert_eq!(views.len(), 3);
+    for (i, v) in views.iter().enumerate() {
+        assert_eq!(usize::from(v.index), i);
+        assert_eq!(v.kind, MediaKind::Photo);
+        assert_eq!(v.phase, AttachmentPhase::ToDownload);
+        assert_eq!((v.width, v.height), (640, 480));
+        assert_eq!(v.blurhash.as_deref(), Some("LEHV6nWB2yk8"));
+        assert_eq!(v.size, 5_000 + u64::try_from(i).unwrap());
+        assert_eq!(v.done_bytes, 0);
+        assert_eq!(v.holders, 2);
+        assert!(v.path.is_none());
+    }
+    // Rows from Alice, no file before the download starts.
+    assert_eq!(senders(&b), vec![(Some(alice.0.to_vec()), None); 3]);
+    assert_eq!(
+        count(
+            &b,
+            "SELECT count(*) FROM attachments WHERE file IS NOT NULL"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &b,
+            &format!(
+                "SELECT count(*) FROM attachments WHERE state = {}",
+                AttachmentState::Announced as i64
+            )
+        ),
+        3
+    );
+}
+
+/// A received attachment of `size` bytes, its key from `seed`, on
+/// `holders` until `expires_at`.
+fn received_photo(seed: u8, holders: Vec<HolderNode>, expires_at: u64) -> MediaRef {
+    let size = 2_000;
+    let padded = padded_size(size);
+    MediaRef {
+        kind: MediaKind::Photo.as_u8(),
+        source: MediaSource::Attachment(Box::new(AttachmentRef {
+            key: [seed; 32],
+            chunks: chunk_count(padded),
+            padded_size: padded,
+            size,
+            mime: "image/jpeg".into(),
+            duration_ms: None,
+            waveform: None,
+            file_name: None,
+            blurhash: None,
+            holders,
+            expires_at,
+        })),
+        width: 10,
+        height: 10,
+    }
+}
+
+#[test]
+fn received_without_holders_is_unavailable() {
+    let (_dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let body = ExtContent::Attachments {
+        items: vec![
+            // No holder: no longer available.
+            received_photo(1, Vec::new(), NOW + LIFETIME_SECS),
+            // Already expired when it arrives.
+            received_photo(2, vec![holder(1)], NOW),
+            received_photo(3, vec![holder(1)], NOW + LIFETIME_SECS),
+        ],
+        caption: CAPTION.into(),
+        reply_to: None,
+        ttl_secs: None,
+    }
+    .to_body();
+    let out = seal_body(
+        &mut a,
+        &send::Target::Contact(bob),
+        &body,
+        MessageId([0x91; 16]),
+        &mut rng,
+    );
+    deliver(&mut b, &out[0].0, &mut rng);
+    let row = album_rows(&b, &alice)[0].id;
+    let phases: Vec<AttachmentPhase> = b
+        .attachment_views(row, NOW, NetKind::Wifi)
+        .unwrap()
+        .iter()
+        .map(|v| v.phase)
+        .collect();
+    assert_eq!(
+        phases,
+        vec![
+            AttachmentPhase::Unavailable,
+            AttachmentPhase::Unavailable,
+            AttachmentPhase::ToDownload
+        ]
+    );
+    // Only the available one downloads.
+    let jobs = b.next_transfers(NOW, NetKind::Wifi).unwrap();
+    assert_eq!(downloads(&jobs).len(), 1);
+}
+
+#[test]
+fn blocked_sender_attachments_dropped() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let bob = b.fingerprint();
+    let rows = send_album(dir.path(), &mut a, &[bob], 3, &mut rng);
+    let packets = queued(&a, rows[0], false);
+    let alice = b.resolve("alice").unwrap();
+    b.block_contact(&alice, NOW, &mut rng).unwrap();
+    let r = b.receive(&packets[0].encode(), "t", NOW, &mut rng).unwrap();
+    assert_eq!(reason(r), "blocked contact");
+    assert_eq!(acks_for(&mut b, &packets[0]), 0);
+    assert!(album_rows(&b, &alice).is_empty());
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM message_attachments"), 0);
+}
+
+#[test]
+fn sync_copy_on_my_other_device() {
+    let (dir, mut a, mut t, b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let rows = send_album(dir.path(), &mut a, &[bob], 3, &mut rng);
+    let copies = queued(&a, rows[0], true);
+    assert_eq!(copies.len(), 1);
+    deliver(&mut t, &copies[0], &mut rng);
+    let shown = album_rows(&t, &bob);
+    assert_eq!(shown.len(), 1);
+    // Shown as sent, from another device: nothing for this one to deliver.
+    assert_eq!(shown[0].direction, Direction::Out);
+    assert_eq!(shown[0].status, MessageStatus::OnNetwork);
+    assert_eq!(count(&t, "SELECT count(*) FROM deliveries"), 0);
+    let views = t.attachment_views(shown[0].id, NOW, NetKind::Wifi).unwrap();
+    assert_eq!(views.len(), 3);
+    assert!(views.iter().all(|v| v.phase == AttachmentPhase::ToDownload));
+    // Received rows from me, without the deletion key (it stays on the
+    // sending device).
+    assert_eq!(senders(&t), vec![(Some(alice.0.to_vec()), None); 3]);
+    assert_eq!(
+        downloads(&t.next_transfers(NOW, NetKind::Wifi).unwrap()).len(),
+        3
+    );
+}
+
+/// One upload shared by two recipients reaches my other device as two
+/// copies of the same references: one row each, linked to both messages.
+#[test]
+fn shared_upload_copies_share_rows_on_my_other_device() {
+    let (dir, mut a, mut t, b, mut rng) = album_parties();
+    let (_dc, c) = befriend(&mut a, "carol", 9);
+    let to = [b.fingerprint(), c.fingerprint()];
+    let rows = send_album(dir.path(), &mut a, &to, 2, &mut rng);
+    for row in &rows {
+        for copy in queued(&a, *row, true) {
+            deliver(&mut t, &copy, &mut rng);
+        }
+    }
+    assert_eq!(album_rows(&t, &to[0]).len(), 1);
+    assert_eq!(album_rows(&t, &to[1]).len(), 1);
+    assert_eq!(count(&t, "SELECT count(*) FROM attachments"), 2);
+    assert_eq!(count(&t, "SELECT count(*) FROM message_attachments"), 4);
+}
+
+#[test]
+fn history_import_marks_unavailable() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let rows = send_album(dir.path(), &mut a, &[bob], 3, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    // Alice's album (sent) on her new device, Bob's (received) on his.
+    for (from, seed, contact, sender) in [(&mut a, 5, bob, alice), (&mut b, 6, alice, alice)] {
+        let offer = from.link_offer(NOW, &mut rng).unwrap();
+        let (mut n, req) = Core::begin_link(
+            &dir.path().join(format!("new{seed}")),
+            &[seed; 32],
+            &offer,
+            "new",
+            NOW,
+            &mut rng,
+        )
+        .unwrap();
+        let out = from.link_device(&req, true, NOW, &mut rng).unwrap();
+        n.finish_link(&out.bundle, out.history.as_ref(), NOW + 1)
+            .unwrap();
+        n.set_attachments_dir(dir.path().join(format!("att-new{seed}")));
+        let shown = album_rows(&n, &contact);
+        assert_eq!(shown.len(), 1);
+        let views = n.attachment_views(shown[0].id, NOW, NetKind::Wifi).unwrap();
+        assert_eq!(views.len(), 3);
+        for v in &views {
+            assert_eq!(v.phase, AttachmentPhase::Unavailable);
+            assert_eq!(v.kind, MediaKind::Photo);
+            assert_eq!((v.width, v.height), (640, 480));
+            assert_eq!(v.blurhash.as_deref(), Some("LEHV6nWB2yk8"));
+            assert_eq!(v.holders, 0);
+        }
+        // No key stored, no holder, nothing to download.
+        let refs: Vec<MediaRef> = {
+            let mut stmt = n
+                .store
+                .conn()
+                .prepare("SELECT ref FROM attachments")
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))
+                .unwrap()
+                .map(|b| postcard::from_bytes(&b.unwrap()).unwrap())
+                .collect()
+        };
+        assert_eq!(refs.len(), 3);
+        for r in refs {
+            let MediaSource::Attachment(a) = r.source else {
+                panic!("attachment source expected")
+            };
+            assert_eq!(a.key, [0; 32]);
+            assert!(a.holders.is_empty());
+        }
+        assert_eq!(senders(&n), vec![(Some(sender.0.to_vec()), None); 3]);
+        assert!(n.next_transfers(NOW + 1, NetKind::Wifi).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn resend_after_receipt_adds_nothing() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let rows = send_album(dir.path(), &mut a, &[bob], 3, &mut rng);
+    let packet = queued(&a, rows[0], false).remove(0);
+    let env = peek_envelope(&b, &packet);
+    deliver(&mut b, &packet, &mut rng);
+    // The same message again, in a new packet.
+    let again = seal_body(
+        &mut a,
+        &send::Target::Contact(bob),
+        &env.body,
+        MessageId(env.message_id),
+        &mut rng,
+    );
+    assert_ne!(again[0].0.id, packet.id);
+    deliver(&mut b, &again[0].0, &mut rng);
+    assert_eq!(album_rows(&b, &alice).len(), 1);
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 3);
+    assert_eq!(count(&b, "SELECT count(*) FROM message_attachments"), 3);
+}
+
+/// Anyone holding a reference can send it again: the same attachments from
+/// another sender get rows (and local directories) of their own.
+#[test]
+fn same_reference_from_another_sender_gets_its_own_rows() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let bob = b.fingerprint();
+    let (_dc, mut c) = befriend(&mut b, "carol", 9);
+    let rows = send_album(dir.path(), &mut a, &[bob], 3, &mut rng);
+    let packet = queued(&a, rows[0], false).remove(0);
+    let env = peek_envelope(&b, &packet);
+    deliver(&mut b, &packet, &mut rng);
+    let forwarded = seal_body(
+        &mut c,
+        &send::Target::Contact(bob),
+        &env.body,
+        MessageId([0x92; 16]),
+        &mut rng,
+    );
+    deliver(&mut b, &forwarded[0].0, &mut rng);
+    assert_eq!(album_rows(&b, &c.fingerprint()).len(), 1);
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 6);
+    assert_eq!(
+        count(&b, "SELECT count(DISTINCT wire_id) FROM attachments"),
+        3
+    );
+    let jobs = b.next_transfers(NOW, NetKind::Wifi).unwrap();
+    let files: std::collections::HashSet<_> =
+        downloads(&jobs).iter().map(|d| d.file.clone()).collect();
+    assert_eq!(files.len(), 6, "one file per row");
+}

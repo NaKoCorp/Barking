@@ -12967,7 +12967,7 @@ fn gif_survives_history_export() {
     let bytes = postcard::to_allocvec(&history).unwrap();
     let history: history::History = postcard::from_bytes(&bytes).unwrap();
     let (_dt, t) = party("t", 9);
-    assert_eq!(history::import(&t.store, &history).unwrap(), 4);
+    assert_eq!(history::import(&t.store, &history, a, NOW).unwrap(), 4);
     let gifs: Vec<_> = t
         .store
         .all_messages()

@@ -175,14 +175,7 @@ impl Core {
                     if !inserted {
                         return Err(CoreError::Store("duplicate message identifier".into()));
                     }
-                    let row: i64 = tx
-                        .conn()
-                        .query_row(
-                            "SELECT id FROM messages WHERE message_id = ?1",
-                            params![message_id.0.as_slice()],
-                            |r| r.get(0),
-                        )
-                        .map_err(map_err)?;
+                    let row = message_row(tx, message_id)?;
                     for (idx, attachment) in ids.iter().enumerate() {
                         tx.conn()
                             .execute(
@@ -260,6 +253,146 @@ impl Core {
         self.note_changes(changes);
         Ok(sealed)
     }
+}
+
+/// Records the attachments of the received message row `message_row` from
+/// `sender` (a contact, or my own fingerprint for a copy of a message I
+/// sent from another device): one `In` attachment row per item, in album
+/// order, `Announced`, or `Unavailable` when it has no holder or is
+/// expired at `now`. Nothing is downloaded nor any file created here (the
+/// download creates it). An item of a kind or a source this client does
+/// not know gets no row: a bubble could not show it.
+///
+/// Rows are per `(sender, wire id)`: the same reference from another
+/// sender gets its own row (and directory, `LocalId`); from the same
+/// sender again (a shared upload copied to me once per recipient) it links
+/// the row already there. The caller records the message once only (the
+/// message dedup), so a repeat of the same message adds nothing.
+pub(super) fn record_received_attachments(
+    q: &impl Queries,
+    message_row: i64,
+    sender: Fingerprint,
+    items: &[MediaRef],
+    now: u64,
+) -> Result<()> {
+    let known = items.iter().filter_map(|media| match &media.source {
+        MediaSource::Attachment(a)
+            if MediaKind::from_u8(media.kind).is_some_and(MediaKind::is_attachment) =>
+        {
+            Some((media, a))
+        }
+        _ => None,
+    });
+    for (idx, (media, a)) in known.enumerate() {
+        let state = if a.holders.is_empty() || a.expires_at <= now {
+            AttachmentState::Unavailable
+        } else {
+            AttachmentState::Announced
+        };
+        let wire = wire_id(&FileKey(a.key));
+        link_received(q, message_row, idx, sender, &wire, media, state, now)?;
+    }
+    Ok(())
+}
+
+/// Records the attachments of the message row `message_row`
+/// (`message_id`) imported from a history archive (`history::import`):
+/// `Unavailable` rows, never downloaded nor confirmed, their key zeroed
+/// and no holder whatever the archive says. Their wire id is unknown (the
+/// key is not exported): each gets one derived from `message_id` and its
+/// position (`ATTACHMENT_HISTORY_ID`), unique per message.
+pub(super) fn record_imported_attachments(
+    q: &impl Queries,
+    message_row: i64,
+    message_id: crate::store::MessageId,
+    sender: Fingerprint,
+    items: &[MediaRef],
+    now: u64,
+) -> Result<()> {
+    for (idx, item) in items.iter().enumerate() {
+        let mut media = item.clone();
+        let a = attachment_of(&mut media)?;
+        a.key = [0; 32];
+        a.holders.clear();
+        let mut input = [0u8; 17];
+        input[..16].copy_from_slice(&message_id.0);
+        input[16] = u8::try_from(idx).unwrap_or(u8::MAX);
+        let derived = blake3::derive_key(crate::crypto::labels::ATTACHMENT_HISTORY_ID, &input);
+        let mut wire = [0u8; 16];
+        wire.copy_from_slice(&derived[..16]);
+        link_received(
+            q,
+            message_row,
+            idx,
+            sender,
+            &wire,
+            &media,
+            AttachmentState::Unavailable,
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// Inserts the received attachment row `(sender, wire)` unless there is
+/// one, and links it at `idx` of `message_row`.
+#[allow(clippy::too_many_arguments)]
+fn link_received(
+    q: &impl Queries,
+    message_row: i64,
+    idx: usize,
+    sender: Fingerprint,
+    wire: &[u8; 16],
+    media: &MediaRef,
+    state: AttachmentState,
+    now: u64,
+) -> Result<()> {
+    let bytes = postcard::to_allocvec(media).map_err(|_| CoreError::Store("reference".into()))?;
+    q.conn()
+        .execute(
+            "INSERT INTO attachments(wire_id, direction, sender_fp, ref, state, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(direction, sender_fp, wire_id) DO NOTHING",
+            params![
+                wire.as_slice(),
+                Direction::In as i64,
+                sender.0.as_slice(),
+                bytes,
+                state as i64,
+                to_i64(now),
+            ],
+        )
+        .map_err(map_err)?;
+    let attachment: i64 = q
+        .conn()
+        .query_row(
+            "SELECT id FROM attachments WHERE direction = ?1 AND sender_fp = ?2 AND wire_id = ?3",
+            params![Direction::In as i64, sender.0.as_slice(), wire.as_slice()],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    q.conn()
+        .execute(
+            "INSERT INTO message_attachments(message_row, idx, attachment) VALUES (?1, ?2, ?3)",
+            params![
+                message_row,
+                i64::try_from(idx).unwrap_or(i64::MAX),
+                attachment
+            ],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// The row of the stored message `message_id`.
+pub(super) fn message_row(q: &impl Queries, message_id: crate::store::MessageId) -> Result<i64> {
+    q.conn()
+        .query_row(
+            "SELECT id FROM messages WHERE message_id = ?1",
+            params![message_id.0.as_slice()],
+            |r| r.get(0),
+        )
+        .map_err(map_err)
 }
 
 /// Checks `input` and draws its keys: a regular file of at most
