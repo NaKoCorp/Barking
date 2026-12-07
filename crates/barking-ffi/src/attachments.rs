@@ -238,6 +238,11 @@ pub struct AttachmentInfo {
     pub auto: bool,
     /// "Demander à nouveau" left.
     pub asks_left: u8,
+    /// A received video's file while it downloads, once its first chunk
+    /// is written: enough for a poster frame, never for playback, saving
+    /// or sharing.
+    #[uniffi(default = None)]
+    pub head_path: Option<String>,
 }
 
 /// No path, no file name.
@@ -277,6 +282,7 @@ impl From<AttachmentView> for AttachmentInfo {
             stripped: v.stripped,
             auto: v.auto,
             asks_left: v.asks_left,
+            head_path: v.head_path.map(|p| p.to_string_lossy().into_owned()),
         }
     }
 }
@@ -1026,6 +1032,7 @@ mod tests {
             stripped: 0,
             auto: false,
             asks_left: 0,
+            head_path: None,
         }
     }
 

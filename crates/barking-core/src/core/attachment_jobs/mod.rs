@@ -185,6 +185,10 @@ pub struct AttachmentView {
     pub blurhash: Option<String>,
     /// The local file: set only once `Ready`, or for my own sent file.
     pub path: Option<PathBuf>,
+    /// A received video's file while the video is not `Ready`, once its
+    /// first chunk is written: enough for a poster frame, never for
+    /// playback, saving or sharing.
+    pub head_path: Option<PathBuf>,
     /// Nodes holding it: my holder rows, or the reference's holders.
     pub holders: u8,
     pub expires_at: u64,
