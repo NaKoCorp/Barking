@@ -730,10 +730,10 @@ public actor CoreService {
     /// run `run` goes.
     private func startTicker(run: Int) {
         transferTicker?.cancel()
-        let sleep = self.sleep, tick = Self.transferTick
+        let sleep = self.sleep, interval = Self.transferTick
         transferTicker = Task { [weak self] in
             while true {
-                await sleep(tick)
+                await sleep(interval)
                 guard !Task.isCancelled, let self, await self.tick(run: run) else { return }
             }
         }
@@ -777,10 +777,12 @@ public actor CoreService {
     }
     /// Cancels a transfer of the conversation with `contact`: a download
     /// stops; an upload not sealed yet erases its message (nothing was
-    /// sent), so the conversation reloads whole.
+    /// sent), so the conversation and the chat list reload.
     public func cancelAttachment(_ messageId: Int64, index: UInt8, contact: String) async throws {
         try await call("attachment-cancel") { try $0.cancelAttachment(messageId: messageId, index: index) }
         publish(.messages(contact: contact))
+        // The erased message may have been the chat list's last one.
+        publish(.contacts)
     }
     /// "Réessayer": the failed transfers of the message, in a run started now.
     public func retryAttachment(_ messageId: Int64) async throws {

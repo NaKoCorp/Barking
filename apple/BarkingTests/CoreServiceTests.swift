@@ -388,7 +388,8 @@ final class CoreServiceTests: XCTestCase {
     }
 
     /// A download or a retry starts a run at once; a cancel reloads the
-    /// conversation (an unsealed upload's message is gone); the attachments
+    /// conversation and the chat list (an unsealed upload's message is
+    /// gone); the attachments
     /// are read as the core gives them.
     func testDownloadStartsRun() async throws {
         let d = FakeDevice()
@@ -412,7 +413,7 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertEqual(d.transferDeadlines.count, 2)
         try await core.cancelAttachment(7, index: 0, contact: "FP1")
         XCTAssertEqual(d.attachmentCalls, ["download:7:0", "retry:7", "cancel:7:0"])
-        let ok = await seen.eventually { $0.contains(.messages(contact: "FP1")) }
+        let ok = await seen.eventually { $0.contains(.messages(contact: "FP1")) && $0.contains(.contacts) }
         XCTAssertTrue(ok, "\(seen.all)")
     }
 
