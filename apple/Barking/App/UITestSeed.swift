@@ -80,7 +80,8 @@ enum UITestSeed {
 
     /// The colours of the album's photos, one per photo: the first is
     /// landscape, the others square.
-    static let albumColors: [UIColor] = [.systemTeal, .systemOrange, .systemYellow, .systemBlue, .systemGreen]
+    static let albumColors: [UIColor] = [(0.0, 0.76, 0.82), (1.0, 0.55, 0.16), (1.0, 0.8, 0.0), (0.0, 0.3, 0.55),
+                                         (0.2, 0.7, 0.35)].map { UIColor(red: $0.0, green: $0.1, blue: $0.2, alpha: 1) }
 
     /// `ready`, then an album of five small generated photos with the
     /// caption "Plage" to Sam, prepared as the app prepares a camera photo.
