@@ -15,8 +15,10 @@
 //!   automatic download table allows on this network (unless the user
 //!   cancelled them), or that the user asked for, on a message still
 //!   stored, with a holder, not expired.
-//! - Erase: my attachments every expected device confirmed, signed here
-//!   (the deletion key never leaves the core).
+//! - Erase: my attachments every expected device confirmed, no message
+//!   linking them still waiting to be sealed (a shared upload's later
+//!   recipients become expected only then) and not uploading again,
+//!   signed here (the deletion key never leaves the core).
 //!
 //! Confirmations: a received attachment that becomes `Downloaded` seals
 //! `AttachmentReceived` for its sender (`seal_confirmation`); the device
@@ -293,14 +295,25 @@ impl Core {
             }
             for id in ids(
                 tx,
+                // Not while a message linking it waits to be sealed (a
+                // shared upload: its recipients become expected only
+                // then), nor while it uploads again.
                 "direction = ?1 AND delete_key IS NOT NULL AND erased_at IS NULL \
+                 AND state <> ?2 \
                  AND EXISTS (SELECT 1 FROM attachment_expected e \
                      WHERE e.attachment = attachments.id) \
                  AND NOT EXISTS (SELECT 1 FROM attachment_expected e \
                      WHERE e.attachment = attachments.id AND e.confirmed_at IS NULL) \
+                 AND NOT EXISTS (SELECT 1 FROM message_attachments ma \
+                     JOIN messages m ON m.id = ma.message_row \
+                     WHERE ma.attachment = attachments.id AND m.status = ?3) \
                  AND EXISTS (SELECT 1 FROM attachment_holders h \
                      WHERE h.attachment = attachments.id)",
-                params![Direction::Out as i64],
+                params![
+                    Direction::Out as i64,
+                    AttachmentState::Reuploading as i64,
+                    MessageStatus::Uploading as i64
+                ],
             )? {
                 jobs.push(TransferJob::Erase(erase_job(tx, id, now)?));
             }
@@ -743,12 +756,12 @@ impl Core {
     ///   devices only (none reachable: still owed);
     ///   `AttachmentStored { again: true }` logged when it was uploaded
     ///   again since the ask;
-    /// - its chunks erased from the nodes (every device expected confirmed
-    ///   it), or its prepared file gone (`ReuploadPlan::NoFile`):
+    /// - its prepared file gone (`ReuploadPlan::NoFile`):
     ///   `AttachmentRenewed { id, holders: [], expires_at: 0 }`, "plus
     ///   disponible";
-    /// - otherwise, on `net` (`None`: a pass that plans nothing), an upload
-    ///   again (`plan_reupload`, `ReuploadCause::Ask`) through the guards and
+    /// - otherwise (its chunks erased from the nodes too: a new cycle), on
+    ///   `net` (`None`: a pass that plans nothing), an upload again
+    ///   (`plan_reupload`, `ReuploadCause::Ask`) through the guards and
     ///   budget of a resend's: the answer waits for it, or for a pass where
     ///   it may run.
     pub(super) fn answer_asks(
@@ -1073,6 +1086,9 @@ fn reupload_budget_used(q: &impl Queries, now: u64) -> Result<u64> {
 /// `net` (plan, "re-upload guards"), in the caller's transaction:
 ///
 /// - `Running` when it is `Reuploading` already;
+/// - a new cycle for one erased from the nodes (`erased_at`): its holder
+///   rows go, its expected devices are to confirm again (the erasure then
+///   waits for them, or the expiry), it is no longer erased;
 /// - `NoFile` when its prepared file is missing, or no longer the one
 ///   imported (`AttachmentFiles::verify_plain`: the same key and nonces
 ///   over another plaintext would reuse a nonce): no upload starts from it;
@@ -1128,10 +1144,26 @@ pub(super) fn plan_reupload(
         META_REUPLOAD_DAY,
         &(crate::mailbox::day_of(now), used.saturating_add(padded)),
     )?;
+    if row.erased_at.is_some() {
+        // A new cycle: the nodes dropped it, none of them holds it.
+        q.conn()
+            .execute(
+                "DELETE FROM attachment_holders WHERE attachment = ?1",
+                params![attachment],
+            )
+            .map_err(map_err)?;
+        q.conn()
+            .execute(
+                "UPDATE attachment_expected SET confirmed_at = NULL WHERE attachment = ?1",
+                params![attachment],
+            )
+            .map_err(map_err)?;
+    }
     reset_holders(q, attachment, chunks)?;
     q.conn()
         .execute(
-            "UPDATE attachments SET state = ?2, reupload_at = ?3, progress_at = ?3 WHERE id = ?1",
+            "UPDATE attachments SET state = ?2, reupload_at = ?3, progress_at = ?3, \
+             erased_at = NULL WHERE id = ?1",
             params![attachment, AttachmentState::Reuploading as i64, to_i64(now)],
         )
         .map_err(map_err)?;
@@ -1236,11 +1268,15 @@ fn leave_without_holders(q: &impl Queries, id: i64, mut media: MediaRef) -> Resu
     Ok(())
 }
 
-/// Whether my attachment `row` may go out again as it is at `now`: every
-/// expected device confirmed it (nothing left to fetch: its chunks may be
-/// erased already), or it is `Uploaded` with every chunk on `MIN_HOLDERS`
-/// holders that keep it more than `FRESH_FOR_SECS` longer.
+/// Whether my attachment `row` may go out again as it is at `now`: not
+/// erased from the nodes, and every expected device confirmed it (nothing
+/// left to fetch: an erasure may be under way), or it is `Uploaded` with
+/// every chunk on `MIN_HOLDERS` holders that keep it more than
+/// `FRESH_FOR_SECS` longer.
 fn fresh(q: &impl Queries, row: &Row, now: u64) -> Result<bool> {
+    if row.erased_at.is_some() {
+        return Ok(false);
+    }
     let confirmed: bool = q
         .conn()
         .query_row(
@@ -1257,11 +1293,11 @@ fn fresh(q: &impl Queries, row: &Row, now: u64) -> Result<bool> {
     held_fresh(q, row, now)
 }
 
-/// Whether my attachment `row` is `Uploaded` with every chunk on
-/// `MIN_HOLDERS` holders that keep it more than `FRESH_FOR_SECS` after
-/// `now`.
+/// Whether my attachment `row` is `Uploaded`, not erased from the nodes,
+/// with every chunk on `MIN_HOLDERS` holders that keep it more than
+/// `FRESH_FOR_SECS` after `now`.
 fn held_fresh(q: &impl Queries, row: &Row, now: u64) -> Result<bool> {
-    if row.state != AttachmentState::Uploaded {
+    if row.state != AttachmentState::Uploaded || row.erased_at.is_some() {
         return Ok(false);
     }
     let chunks = chunks_of(row)?;
@@ -1683,9 +1719,7 @@ fn answer_ask(
             return Ok(false);
         }
     };
-    let held = if row.erased_at.is_some() {
-        false
-    } else if held_fresh(q, &row, now)? {
+    let held = if held_fresh(q, &row, now)? {
         true
     } else {
         let Some(net) = net else {

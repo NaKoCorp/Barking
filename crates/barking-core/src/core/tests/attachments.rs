@@ -3675,3 +3675,127 @@ fn failed_sweep_keeps_transfers_going() {
     assert_eq!(erase.len(), 1);
     assert_eq!(erase[0].attachment, attachment);
 }
+
+// --- Final review: erasure and new cycles.
+
+use crate::core::attachment_jobs::{ResendReady, attachments_ready, record_ask};
+
+/// Alice sent Bob one photo (holders 1 and 2), Bob and her tablet
+/// downloaded and confirmed it, and its chunks were erased from both
+/// holders at `LATER`. Returns her message row and the attachment.
+fn erased_photo(
+    dir: &Path,
+    a: &mut Core,
+    t: &mut Core,
+    b: &mut Core,
+    rng: &mut StdRng,
+) -> (i64, i64) {
+    let rows = send_album(dir, a, &[b.fingerprint()], 1, rng);
+    deliver(b, &queued(a, rows[0], false)[0], rng);
+    deliver(t, &queued(a, rows[0], true)[0], rng);
+    assert_eq!(download_and_confirm(b, a, rng), 1);
+    assert_eq!(download_and_confirm(t, a, rng), 1);
+    let jobs = a.next_transfers(LATER, NetKind::Wifi).unwrap();
+    let attachment = erasures(&jobs)[0].attachment;
+    a.record_erased(attachment, 2, LATER).unwrap();
+    assert!(
+        count(
+            a,
+            &format!("SELECT erased_at FROM attachments WHERE id = {attachment}")
+        ) > 0
+    );
+    (rows[0], attachment)
+}
+
+/// A shared upload is not erased while a message linking it waits to be
+/// sealed: the recipients sealed so far confirming is not enough, the
+/// later one gets live holders and is waited for.
+#[test]
+fn shared_upload_not_erased_before_every_message_sealed() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let (_dc, mut c) = befriend(&mut a, "carol", 9);
+    c.set_attachments_dir(dir.path().join("att-c"));
+    let carol = c.fingerprint();
+    let to = [b.fingerprint(), carol];
+    let items = vec![photo(prepared(dir.path(), "shared.jpg", 5_000))];
+    let rows = a
+        .send_attachments(&to, items, CAPTION, None, None, NOW, &mut rng)
+        .unwrap();
+    let attachment = linked_attachments(&a, rows[0])[0];
+    for h in [holder(1), holder(2)] {
+        a.record_chunk_stored(attachment, h, 0, NOW + LIFETIME_SECS, NOW)
+            .unwrap();
+    }
+    // Carol's message cannot leave yet: Bob's goes alone.
+    a.block_contact(&carol, NOW, &mut rng).unwrap();
+    assert_eq!(a.seal_ready_attachments(NOW, &mut rng).unwrap(), 1);
+    a.unblock_contact(&carol, NOW, &mut rng).unwrap();
+    assert_eq!(message_status(&a, rows[1]), MessageStatus::Uploading);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    deliver(&mut t, &queued(&a, rows[0], true)[0], &mut rng);
+    assert_eq!(download_and_confirm(&mut b, &mut a, &mut rng), 1);
+    assert_eq!(download_and_confirm(&mut t, &mut a, &mut rng), 1);
+    assert_eq!(confirmed(&a).len(), expected(&a).len());
+    // Every device expected so far confirmed; Carol's message is not
+    // sealed yet: nothing is erased.
+    assert!(erasures(&a.next_transfers(LATER, NetKind::Wifi).unwrap()).is_empty());
+    assert_eq!(a.seal_ready_attachments(LATER, &mut rng).unwrap(), 1);
+    assert_eq!(
+        stored_ref(&a, attachment).holders,
+        vec![holder(1), holder(2)]
+    );
+    assert!(erasures(&a.next_transfers(LATER, NetKind::Wifi).unwrap()).is_empty());
+    deliver(&mut c, &queued(&a, rows[1], false)[0], &mut rng);
+    assert_eq!(download_and_confirm(&mut c, &mut a, &mut rng), 1);
+    let jobs = a.next_transfers(LATER, NetKind::Wifi).unwrap();
+    assert_eq!(erasures(&jobs).len(), 1);
+}
+
+/// Erased from the nodes, an attachment is not fresh any more: a resend
+/// uploads it again first rather than naming holders that dropped it.
+#[test]
+fn erased_attachment_is_not_fresh() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let (row, attachment) = erased_photo(dir.path(), &mut a, &mut t, &mut b, &mut rng);
+    let ready = a
+        .store
+        .transaction(|tx| attachments_ready(tx, row, NetKind::Wifi, LATER + 1))
+        .unwrap();
+    assert_eq!(ready, ResendReady::Waiting { planned: 1 });
+    assert_eq!(
+        state_of(&a, attachment),
+        AttachmentState::Reuploading as i64
+    );
+}
+
+/// An ask for an attachment erased from the nodes whose prepared file is
+/// still here starts a new cycle: an upload again, to new holders, rather
+/// than "plus disponible"; it is not erased again before its devices
+/// confirm again.
+#[test]
+fn erased_attachment_uploads_again_for_an_ask() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let bob = b.fingerprint();
+    let (_row, attachment) = erased_photo(dir.path(), &mut a, &mut t, &mut b, &mut rng);
+    let wire = wire_of(&a, attachment);
+    let at = LATER + 1;
+    a.store
+        .transaction(|tx| record_ask(tx, bob, &wire, at))
+        .unwrap();
+    assert_eq!(a.answer_asks(Some(NetKind::Wifi), at, &mut rng), 1);
+    assert_eq!(
+        state_of(&a, attachment),
+        AttachmentState::Reuploading as i64
+    );
+    let jobs = a.next_transfers(at, NetKind::Wifi).unwrap();
+    let ups = uploads(&jobs);
+    assert_eq!(ups.len(), 1);
+    assert!(ups[0].holders.is_empty(), "the erased holders are gone");
+    assert!(erasures(&jobs).is_empty());
+    for h in [holder(4), holder(5)] {
+        a.record_chunk_stored(attachment, h, 0, at + LIFETIME_SECS, at)
+            .unwrap();
+    }
+    assert_eq!(state_of(&a, attachment), AttachmentState::Uploaded as i64);
+    assert!(erasures(&a.next_transfers(at, NetKind::Wifi).unwrap()).is_empty());
+}
