@@ -21198,6 +21198,37 @@ fn auto_candidates_skip_other_devices() {
 }
 
 #[test]
+fn auto_candidates_wait_for_in_flight_delivery() {
+    // Carol writes to Alice's two devices: one delivery fails while the
+    // other is on the network, so the message is `OnNetwork`.
+    let (_dir, a, _tablet, mut rng) = linked();
+    let (_dc, mut c) = party("c", 3);
+    let alice = a.fingerprint();
+    c.add_contact(
+        &a.contact_card("Alice").unwrap(),
+        Some("alice"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    let sent = c.send_text(&alice, "split", NOW, &mut rng).unwrap();
+    assert_eq!(sent.len(), 2);
+    let expiry = u64::from(sent[0].expires_at);
+    c.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    c.expire_due(expiry + 1).unwrap();
+    assert_eq!(delivery_state(&c, sent[1].id).0, 5);
+    assert_eq!(status_of(&c, &alice, "split"), MessageStatus::OnNetwork);
+    assert!(auto_candidates(&c, &alice, expiry + 1).is_empty());
+    // Its state settles: failed everywhere, it is listed.
+    assert!(c.confirm_expired(sent[0].id, expiry + 1).unwrap());
+    assert_eq!(status_of(&c, &alice, "split"), MessageStatus::NotDelivered);
+    assert_eq!(
+        auto_candidates(&c, &alice, expiry + 1),
+        vec![("split".to_string(), false, false)]
+    );
+}
+
+#[test]
 fn contact_alive_counts_from_added_at() {
     let (_da, mut a) = party("a", 1);
     let (_db, mut b) = party("b", 2);
