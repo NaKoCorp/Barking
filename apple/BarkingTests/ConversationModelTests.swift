@@ -63,6 +63,76 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.map(\.id), [3, 5])
     }
 
+    /// An album handed to the sender shows at once as a local row at its
+    /// final size, in "Preparing"; once the core has it, the row leaves and
+    /// the messages are read again (Review Focus 3).
+    func testSenderAlbumShowsThenReloads() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let id = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: CGSize(width: 4000, height: 3000))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: id, size: CGSize(width: 4000, height: 3000), state: .preparing)],
+                                 caption: "Plage", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.contains { $0.preparing != nil } }
+        let row = m.items.first { $0.preparing != nil }
+        XCTAssertEqual(row?.preparing?.map(\.width), [4000])
+        XCTAssertEqual(row?.preparing?.map(\.height), [3000])
+        XCTAssertEqual(row?.phase, .preparing)
+        XCTAssertEqual(row?.text, "Plage")
+        XCTAssertEqual(row?.local, true)
+        d.messageList = ["b": [Message(id: 9, outgoing: true, body: "Plage", at: 1, delivery: .state(.pending))]]
+        preparations.releaseAll()
+        await sender.settle()
+        await poll { m.items.map(\.id) == [9] }
+        XCTAssertEqual(m.items.map(\.id), [9], "the core's row, read again, replaces the local one")
+    }
+
+    /// An album none of whose photos could be prepared is said in the banner.
+    func testSenderFailureIsSaid() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations()
+        preparations.failing = ["a.jpg"]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        let id = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await sender.settle()
+        await poll { m.notice != nil }
+        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertNil(sender.failure(for: "b"), "said once")
+    }
+
+    /// The reply and the delay set apply to the album, then are dropped.
+    func testSendAlbumTakesReplyAndDelay() async {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        m.startReply(4)
+        m.ttl = 300
+        let preview = SendPreviewModel(sender: sender)
+        preview.add([URL(fileURLWithPath: "/tmp/b.jpg")])
+        XCTAssertTrue(m.sendAlbum(preview))
+        XCTAssertNil(m.replyingTo)
+        XCTAssertNil(m.ttl)
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.first?.replyTo, 4)
+        XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 300)
+    }
+
     func testFailedSendTakesItsBubbleBack() async {
         let d = FakeDevice()
         d.sendError = BarkingError.Locked

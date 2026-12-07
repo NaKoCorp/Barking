@@ -62,8 +62,10 @@ struct ConversationView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var capturing = false
     @State private var cameraDenied = false
-    /// Photos in one send (`MAX_ALBUM`).
-    private static let albumMax = 10
+    /// Prepares and sends the albums, app-wide.
+    private let sender: AttachmentSender
+    /// The preview sheet open, with its photos.
+    @State private var preview: SendPreviewModel?
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: MediaSettingsModel
@@ -87,10 +89,14 @@ struct ConversationView: View {
         var id: Self { self }
     }
 
-    init(core: CoreService, contact: String, focus: Int64? = nil) {
+    /// `sender` is the app's; without one (previews), a sender of this
+    /// screen only, whose sends stop when it goes.
+    init(core: CoreService, contact: String, focus: Int64? = nil, sender: AttachmentSender? = nil) {
         self.core = core
         self.focus = focus
-        _model = State(initialValue: ConversationModel(contact: contact, core: core))
+        let sender = sender ?? AttachmentSender(core: core)
+        self.sender = sender
+        _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender))
         _gifs = State(initialValue: MediaSettingsModel(core: core))
         _gifLoads = State(initialValue: MediaLoads(core: core))
     }
@@ -284,8 +290,16 @@ struct ConversationView: View {
     /// The sheets, the delete confirmation and the toolbar.
     private func presentations(_ view: some View) -> some View {
         view
-            .photoSources(picking: $pickingPhotos, selection: $pickedPhotos, remaining: Self.albumMax,
+            .photoSources(picking: $pickingPhotos, selection: $pickedPhotos,
+                          remaining: preview?.remaining ?? SendPreviewModel.maxItems,
                           capturing: $capturing, cameraDenied: $cameraDenied) { captured($0) }
+            .fullScreenCover(isPresented: previewShown) {
+                if let preview {
+                    SendPreviewSheet(preview: preview, model: model, onClose: closePreview) {
+                        if model.sendAlbum(preview) { self.preview = nil }
+                    }
+                }
+            }
             .onChange(of: pickedPhotos) { _, items in
                 guard !items.isEmpty else { return }
                 pickedPhotos = []
@@ -411,23 +425,43 @@ struct ConversationView: View {
     }
 
     /// The photos picked, copied into the preparation folder in the order
-    /// tapped; one the system could not hand over is left out.
+    /// tapped. One the system could not hand over is left out and said:
+    /// in the sheet when others came, in the banner when none did.
     private func picked(_ items: [PhotosPickerItem]) async {
-        var files: [URL] = []
-        for item in items {
-            if let image = try? await item.loadTransferable(type: PickedImage.self) { files.append(image.url) }
+        let (files, failed) = await PickedImage.load(items)
+        guard !files.isEmpty else {
+            if failed > 0 { model.photosNotLoaded() }
+            return
         }
         preview(files)
+        if failed > 0 { preview?.someNotLoaded = true }
     }
 
-    /// Where the picked photos and the camera's go next: the preview sheet
-    /// and `AttachmentSender` (Task 12). Until then the copies are removed
-    /// and a shot is dropped.
+    /// The picked photos go to the preview sheet, which starts preparing
+    /// them at once.
     private func preview(_ files: [URL]) {
-        for file in files { try? FileManager.default.removeItem(at: file) }
+        let preview = self.preview ?? SendPreviewModel(sender: sender)
+        preview.add(files)
+        self.preview = preview
     }
 
-    private func captured(_ result: CameraResult) {}
+    /// The camera's photo goes to the preview sheet as a picked one does.
+    private func captured(_ result: CameraResult) {
+        guard case .photo(let image, let metadata) = result else { return }
+        let preview = self.preview ?? SendPreviewModel(sender: sender)
+        preview.add(camera: image, metadata: metadata)
+        self.preview = preview
+    }
+
+    private var previewShown: Binding<Bool> {
+        Binding(get: { preview != nil }, set: { if !$0 { closePreview() } })
+    }
+
+    /// Closed without sending: its photos are given up.
+    private func closePreview() {
+        preview?.discardAll()
+        preview = nil
+    }
 
     /// The GIF messages, in the conversation's order.
     private var gifItems: [(id: Int64, media: MediaInfo)] {
@@ -580,7 +614,7 @@ struct ConversationView: View {
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                 .accessibilityIdentifier("conversation.inviteTooLarge")
         case .deleteFailed, .noReachableDevice, .staleCard, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved, .inviteFailed:
+             .contactRemoved, .inviteFailed, .photoNotPrepared, .photosNotLoaded:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }
@@ -1009,12 +1043,7 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            if let banner = model.replyBanner(bundle: .strings(for: locale), locale: locale) {
-                replyBanner(banner)
-            }
-            if let warning = model.ephemeralBanner(bundle: .strings(for: locale), locale: locale) {
-                ephemeralBanner(warning)
-            }
+            ComposerBanners(model: model)
             if model.showsCounter {
                 Text(verbatim: "\(model.byteCount) / \(ConversationModel.maxBytes)")
                     .font(BarkingFont.mono(.caption2, size: 11))
@@ -1086,10 +1115,25 @@ struct ComposerView: View {
     }
 }
 
-extension ComposerView {
+/// What sits above the field while it applies to the next send: the
+/// message answered, then the disappearing delay. The preview sheet shows
+/// them too, above its caption.
+struct ComposerBanners: View {
+    @Bindable var model: ConversationModel
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        if let banner = model.replyBanner(bundle: .strings(for: locale), locale: locale) {
+            replyBanner(banner)
+        }
+        if let warning = model.ephemeralBanner(bundle: .strings(for: locale), locale: locale) {
+            ephemeralBanner(warning)
+        }
+    }
+
     /// When a delay is set: when the message erases for you and for the
     /// contact, and that a screenshot stays possible (§5.5).
-    fileprivate func ephemeralBanner(_ text: String) -> some View {
+    private func ephemeralBanner(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "hourglass").font(.bSymbol(13, weight: .semibold, maximum: 20))
                 .foregroundStyle(Color.accent)
@@ -1104,7 +1148,7 @@ extension ComposerView {
 
     /// "Replying to Sam", the start of the original, and an ✕ (§5.6). Not
     /// part of the draft.
-    fileprivate func replyBanner(_ banner: (name: String, excerpt: String)) -> some View {
+    private func replyBanner(_ banner: (name: String, excerpt: String)) -> some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 1.5).fill(Color.accentFill).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {

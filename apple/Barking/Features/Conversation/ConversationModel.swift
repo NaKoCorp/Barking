@@ -114,6 +114,10 @@ final class ConversationModel {
         case contactRemoved
         /// "Resend" of the pending invitation failed (not "too soon").
         case inviteFailed
+        /// No photo of an album sent could be prepared: nothing went.
+        case photoNotPrepared
+        /// None of the photos picked could be handed over by the system.
+        case photosNotLoaded
         /// My card no longer fits in an invitation: a resend cannot help.
         case inviteTooLarge
 
@@ -143,6 +147,10 @@ final class ConversationModel {
                 String(localized: "Not sent. Try again in a moment.", bundle: bundle, locale: locale)
             case .inviteTooLarge:
                 String(localized: "Your card is too large for an invitation", bundle: bundle, locale: locale)
+            case .photoNotPrepared:
+                String(localized: "Couldn’t prepare this photo", bundle: bundle, locale: locale)
+            case .photosNotLoaded:
+                String(localized: "Couldn’t load the photos", bundle: bundle, locale: locale)
             }
         }
     }
@@ -158,6 +166,12 @@ final class ConversationModel {
 
     let contact: String
     private let core: CoreService
+    /// Prepares and sends albums for the whole app; nil where none is
+    /// wired (most tests).
+    private let sender: AttachmentSender?
+    /// The local row of each album of mine the sender holds: its id here
+    /// (negative) and when it was sent.
+    @ObservationIgnored private var localAlbums: [UUID: (id: Int64, at: Date)] = [:]
     private(set) var items: [Item] = []
     /// The history was read once: no message then means an empty
     /// conversation, not one still loading.
@@ -264,11 +278,14 @@ final class ConversationModel {
     /// wait this long rather than spin.
     static let pastDueWait: Duration = .seconds(1)
 
-    init(contact: String, core: CoreService) {
+    init(contact: String, core: CoreService, sender: AttachmentSender? = nil) {
         self.contact = contact
         self.core = core
+        self.sender = sender
         seen = SeenTracker()
         seen.report = { [weak self] ids in await self?.markSeen(ids) ?? false }
+        observeSender()
+        takeSenderFailure()
     }
 
     /// The banner above the field while replying: who is quoted and the
@@ -652,7 +669,7 @@ final class ConversationModel {
                  quote: $0.replyTo, reactions: $0.reactions, needsUpdate: $0.needsUpdate,
                  myReactionState: $0.myReactionState, ttl: $0.ttlSecs, seenAt: $0.seenAt, expireAt: $0.expireAt,
                  gif: Self.bubbleMedia($0), attachments: $0.attachments)
-        } + [shownAtSend].compactMap { $0 }
+        } + [shownAtSend].compactMap { $0 } + localAlbumRows()
         // The row being answered left (deleted): nothing to answer any more.
         if let target = replyingTo, !items.contains(where: { $0.id == target.id }) { replyingTo = nil }
     }
@@ -767,6 +784,90 @@ final class ConversationModel {
         let outcome = outcomes.first { $0 != .sent } ?? .sent
         askOutcomes[id] = outcome
         return outcome
+    }
+
+    // MARK: Albums being sent (plan, Decisions "preparation runs in the app")
+
+    /// Hands the preview's album to the sender, to the message being
+    /// answered and with the delay set, both then dropped as after a text.
+    /// Its bubble shows at once, in "Preparing". False when nothing went.
+    @discardableResult
+    func sendAlbum(_ preview: SendPreviewModel) -> Bool {
+        guard let sender, !removed, preview.canSend else { return false }
+        sender.send(preview.album(contact: contact, replyTo: replyingTo?.id, ttlSecs: ttl))
+        replyingTo = nil
+        ttl = nil
+        return true
+    }
+
+    /// None of the photos picked could be loaded: said in the banner.
+    func photosNotLoaded() { notice = .photosNotLoaded }
+
+    /// Watches the sender: each change of its state rebuilds the local
+    /// album rows (re-armed after each change, since an observation fires once).
+    private func observeSender() {
+        guard let sender else { return }
+        let contact = contact
+        withObservationTracking {
+            _ = sender.pending(for: contact)
+            _ = sender.failure(for: contact)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in await self?.senderChanged() }
+        }
+    }
+
+    private func senderChanged() async {
+        observeSender()
+        takeSenderFailure()
+        let before = Set(items.filter { $0.preparing != nil }.map(\.id))
+        items = items.filter { $0.preparing == nil } + localAlbumRows()
+        let after = Set(items.filter { $0.preparing != nil }.map(\.id))
+        // An album left the sender: the core's row (or nothing) replaces it.
+        if !before.isSubset(of: after) { await reload() }
+    }
+
+    /// A dropped album of this conversation is said here once.
+    private func takeSenderFailure() {
+        guard let sender, let failure = sender.failure(for: contact) else { return }
+        sender.clearFailure(for: contact)
+        switch failure {
+        case .notPrepared: notice = .photoNotPrepared
+        case .notSent: sendError = "Not sent. Try again in a moment."
+        }
+    }
+
+    /// My albums the sender holds, as rows at their final size.
+    private func localAlbumRows() -> [Item] {
+        guard let sender else { return [] }
+        let pending = sender.pending(for: contact)
+        localAlbums = localAlbums.filter { entry in pending.contains { $0.id == entry.key } }
+        return pending.map { album in
+            let local = localAlbums[album.id] ?? {
+                let entry = (id: nextLocalId, at: now())
+                nextLocalId -= 1
+                localAlbums[album.id] = entry
+                return entry
+            }()
+            let photos = album.photos.map { photo in
+                let (width, height) = Self.pixels(photo.size)
+                var blurhash: String?
+                if case .ready(let prepared) = photo.state { blurhash = prepared.blurhash }
+                return LocalPhoto(id: photo.id, width: width, height: height, blurhash: blurhash)
+            }
+            return Item(id: local.id, outgoing: true, text: album.caption, at: local.at,
+                        delivery: Delivery(state: .pending, sealedAt: UInt64(local.at.timeIntervalSince1970),
+                                           depositedAt: nil, receivedAt: nil, expiredAt: nil, devices: 0,
+                                           devicesReceived: 0, devicesLeft: 0, devicesPending: 0),
+                        local: true, ttl: album.ttlSecs, preparing: photos)
+        }
+    }
+
+    /// A source size as a reference's width and height: within 16 bits,
+    /// its ratio kept.
+    static func pixels(_ size: CGSize) -> (UInt16, UInt16) {
+        guard size.width >= 1, size.height >= 1 else { return (0, 0) }
+        let scale = min(1, Double(UInt16.max) / max(size.width, size.height))
+        return (UInt16(max(1, (size.width * scale).rounded())), UInt16(max(1, (size.height * scale).rounded())))
     }
 
     /// Reads of an album that came on screen (tests wait for them).

@@ -11,6 +11,7 @@ struct AttachMenu: View {
     /// nil without a camera: the row is hidden, never dead.
     let onCamera: (() -> Void)?
     @State private var customizing = false
+    @Environment(\.locale) private var locale
 
     var body: some View {
         Menu {
@@ -31,10 +32,21 @@ struct AttachMenu: View {
                 .contentShape(.rect)
         }
         .accessibilityLabel(Text("Attach"))
+        // The menu took the hourglass's place: the delay on is said here.
+        .accessibilityValue(Text(verbatim: Self.delayValue(model.ttl, bundle: .strings(for: locale), locale: locale)))
         .accessibilityIdentifier("composer.attach")
         .sheet(isPresented: $customizing) {
             CustomDelaySheet(initial: model.ttl) { model.ttl = $0.seconds }
         }
+    }
+}
+
+extension AttachMenu {
+    /// "Disappearing messages, 1 hour" while a delay is set; empty without.
+    static func delayValue(_ ttl: UInt32?, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        guard let ttl else { return "" }
+        let delay = EphemeralDelay(seconds: ttl).longLabel(bundle: bundle, locale: locale)
+        return String(localized: "Disappearing messages, \(delay)", bundle: bundle, locale: locale)
     }
 }
 

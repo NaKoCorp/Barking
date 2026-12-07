@@ -66,6 +66,32 @@ final class LocalizationTests: XCTestCase {
         for key in expected.keys { XCTAssertNil(en?[key], "English override for \(key)") }
     }
 
+    /// The preview sheet before an album is sent and its sender (spec
+    /// partie H "Écran d'aperçu avant envoi").
+    func testSendPreviewStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "Couldn’t prepare this photo": "Impossible de préparer cette photo",
+            "Couldn’t load the photos": "Impossible de charger les photos",
+            "Some photos couldn’t be loaded": "Certaines photos n’ont pas pu être chargées",
+            "Add a caption": "Ajouter une légende",
+            "Add photos": "Ajouter des photos",
+            "Photo %lld of %lld": "Photo %1$lld sur %2$lld",
+            "Photo, selected": "Photo sélectionnée",
+            "Disappearing messages, %@": "Messages éphémères, %@",
+            "Close": "Fermer",
+            "Remove": "Retirer",
+            "Send": "Envoyer",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+        let strings = Bundle.strings(for: Locale(identifier: "fr"))
+        XCTAssertEqual(AttachMenu.delayValue(3600, bundle: strings, locale: Locale(identifier: "fr")),
+                       "Messages éphémères, 1 heure")
+        XCTAssertEqual(AttachMenu.delayValue(nil), "")
+    }
+
     /// The camera takes photos and scans codes; the library is only
     /// written to (add-only), in both languages (plan Decisions).
     func testInfoPlistStrings() throws {

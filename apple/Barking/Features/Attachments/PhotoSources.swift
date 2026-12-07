@@ -31,6 +31,29 @@ struct PickedImage: Transferable {
         try FileManager.default.copyItem(at: file, to: target)
         return target
     }
+
+    /// A copy `copy` made in `SharedPaths.preparing`: only those are removed
+    /// once prepared.
+    static func isCopy(_ url: URL) -> Bool {
+        guard url.isFileURL, url.lastPathComponent.hasPrefix("picked-"),
+              let dir = try? SharedPaths.preparing else { return false }
+        return url.deletingLastPathComponent().standardizedFileURL.path == dir.standardizedFileURL.path
+    }
+
+    /// Hands over the picked items as files of ours, in the order given;
+    /// `failed` counts those the system could not hand over.
+    static func load(_ items: [PhotosPickerItem]) async -> (files: [URL], failed: Int) {
+        var files: [URL] = []
+        var failed = 0
+        for item in items {
+            if let image = try? await item.loadTransferable(type: PickedImage.self) {
+                files.append(image.url)
+            } else {
+                failed += 1
+            }
+        }
+        return (files, failed)
+    }
 }
 
 /// What the system camera handed back.
@@ -121,15 +144,21 @@ private struct PhotoSourcesModifier: ViewModifier {
     @Binding var cameraDenied: Bool
     let onCapture: (CameraResult) -> Void
     @Environment(\.openURL) private var openURL
+    /// The shot, handed on once the camera has gone: what it opens (the
+    /// preview sheet) cannot be presented while the camera still is.
+    @State private var shot: CameraResult?
 
     func body(content: Content) -> some View {
         content
             .photosPicker(isPresented: $picking, selection: $selection, maxSelectionCount: max(remaining, 1),
                           selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
-            .fullScreenCover(isPresented: $capturing) {
+            .fullScreenCover(isPresented: $capturing, onDismiss: {
+                if let shot { onCapture(shot) }
+                shot = nil
+            }) {
                 CameraCapture { result in
+                    shot = result
                     capturing = false
-                    if let result { onCapture(result) }
                 }
                 .ignoresSafeArea()
             }

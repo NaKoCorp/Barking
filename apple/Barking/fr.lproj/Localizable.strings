@@ -1004,3 +1004,13 @@
 "Voice message" = "Message vocal";
 "Barking can’t use the camera. Allow it in Settings." = "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.";
 "Open Settings" = "Ouvrir Réglages";
+
+/* The preview before an album is sent, and its sender (partie C). */
+"Couldn’t prepare this photo" = "Impossible de préparer cette photo";
+"Couldn’t load the photos" = "Impossible de charger les photos";
+"Some photos couldn’t be loaded" = "Certaines photos n’ont pas pu être chargées";
+"Add a caption" = "Ajouter une légende";
+"Add photos" = "Ajouter des photos";
+"Photo %lld of %lld" = "Photo %1$lld sur %2$lld";
+"Photo, selected" = "Photo sélectionnée";
+"Disappearing messages, %@" = "Messages éphémères, %@";
