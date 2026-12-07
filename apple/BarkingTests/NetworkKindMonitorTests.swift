@@ -6,6 +6,7 @@ final class NetworkKindMonitorTests: XCTestCase {
     struct Path: NetworkPathTraits {
         var status: NWPath.Status = .satisfied
         var isConstrained = false
+        var isExpensive = false
         var interfaces: [NWInterface.InterfaceType]
         func usesInterfaceType(_ type: NWInterface.InterfaceType) -> Bool { interfaces.contains(type) }
     }
@@ -22,6 +23,16 @@ final class NetworkKindMonitorTests: XCTestCase {
         XCTAssertEqual(NetworkKindMonitor.kind(of: wifi), .wifi)
         XCTAssertEqual(NetworkKindMonitor.kind(of: Path(interfaces: [.wiredEthernet])), .wifi)
         XCTAssertEqual(NetworkKindMonitor.kind(of: Path(interfaces: [.other])), .cellular)
+    }
+
+    /// Wi-Fi to a Personal Hotspot is expensive: it spends a data plan, so
+    /// it is cellular; Low Data Mode still wins.
+    func testExpensiveWifiIsCellular() {
+        XCTAssertEqual(NetworkKindMonitor.kind(of: Path(isExpensive: true, interfaces: [.wifi])), .cellular)
+        XCTAssertEqual(NetworkKindMonitor.kind(of: Path(isExpensive: true, interfaces: [.wiredEthernet])), .cellular)
+        XCTAssertEqual(
+            NetworkKindMonitor.kind(of: Path(isConstrained: true, isExpensive: true, interfaces: [.wifi])),
+            .constrained)
     }
 
     /// A monitor fed by hand, started on `d`; `changes` counts `changed`.

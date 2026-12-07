@@ -7,6 +7,8 @@ public protocol NetworkPathTraits {
     var status: NWPath.Status { get }
     /// Low Data Mode.
     var isConstrained: Bool { get }
+    /// A metered path: cellular, or Wi-Fi to a Personal Hotspot.
+    var isExpensive: Bool { get }
     func usesInterfaceType(_ type: NWInterface.InterfaceType) -> Bool
 }
 
@@ -53,10 +55,12 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
         self.firstPathTimeout = firstPathTimeout
     }
 
-    /// Low Data Mode is `Constrained` whatever the interface; Wi-Fi and
-    /// wired Ethernet are `Wifi`; anything else is `Cellular`.
+    /// Low Data Mode is `Constrained` whatever the interface; an expensive
+    /// path (Wi-Fi to a Personal Hotspot spends a data plan) is `Cellular`;
+    /// Wi-Fi and wired Ethernet are `Wifi`; anything else is `Cellular`.
     public static func kind(of path: some NetworkPathTraits) -> NetworkKind {
         if path.isConstrained { return .constrained }
+        if path.isExpensive { return .cellular }
         if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) { return .wifi }
         return .cellular
     }
