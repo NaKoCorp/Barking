@@ -18,10 +18,11 @@ final class TransferLineTests: XCTestCase {
     }
 
     private func photo(size: UInt64 = 2_411_725, holders: UInt8 = 3, expiresAt: UInt64? = nil,
-                       erasedAt: UInt64? = nil, original: UInt64? = nil, stripped: UInt8 = 0) -> AttachmentInfo {
+                       erasedAt: UInt64? = nil, original: UInt64? = nil, stripped: UInt8 = 0,
+                       path: String? = nil) -> AttachmentInfo {
         AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: .sent, size: size, doneBytes: size,
                        mime: "image/jpeg", width: 400, height: 300, durationMs: nil, waveform: nil,
-                       fileName: nil, blurhash: nil, path: nil, holders: holders, expiresAt: expiresAt ?? expires,
+                       fileName: nil, blurhash: nil, path: path, holders: holders, expiresAt: expiresAt ?? expires,
                        erasedAt: erasedAt, originalBytes: original, stripped: stripped, auto: false, asksLeft: 3)
     }
 
@@ -50,11 +51,28 @@ final class TransferLineTests: XCTestCase {
         XCTAssertEqual(try signature([done], "en", outgoing: true), "received · removed from the nodes")
     }
 
-    func testNoHolderIsNoLongerAvailable() throws {
+    func testNoHolderAndNoLocalCopyIsNoLongerAvailable() throws {
         XCTAssertEqual(try signature([photo(holders: 0)], "fr"), "Plus disponible")
         XCTAssertEqual(try signature([photo(holders: 0)], "en", outgoing: true), "No longer available")
         let past = photo(expiresAt: UInt64(now.timeIntervalSince1970) - 60)
         XCTAssertEqual(try signature([past], "en"), "No longer available", "the nodes dropped it")
+    }
+
+    /// A file kept on this device is never "no longer available": the nodes
+    /// not holding it says nothing about the copy here.
+    func testALocalCopyIsStillThereWhenTheNodesLetGo() throws {
+        let local = "/x/photo.jpg"
+        XCTAssertEqual(try signature([photo(holders: 0, path: local)], "fr"), "2,3 Mo")
+        let past = photo(expiresAt: UInt64(now.timeIntervalSince1970) - 60, path: local)
+        XCTAssertEqual(try signature([past], "en"), "2.3 MB")
+        XCTAssertEqual(try signature([photo(holders: 0, path: local)], "en", outgoing: true), "2.3 MB",
+                       "my sent copy, nodes gone")
+        let partlyErased = [photo(holders: 0, erasedAt: 1, path: local), photo(holders: 0, path: local)]
+        XCTAssertEqual(try signature(partlyErased, "fr", outgoing: true), "4,6 Mo · supprimé des nœuds")
+        XCTAssertEqual(try signature(partlyErased, "fr", outgoing: true, spoken: true),
+                       "4,6 mégaoctets, supprimé des nœuds")
+        // Still held: the full line, local or not.
+        XCTAssertEqual(try signature([photo(path: local)], "en"), "2.3 MB · 3 nodes · expires 12/14")
     }
 
     func testPartialErasureShowsWhatTheCoreGives() throws {

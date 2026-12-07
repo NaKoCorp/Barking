@@ -21,8 +21,10 @@ enum TransferLine {
     }
 
     /// Size, nodes, expiry; or what became of it. Sizes add up; the nodes
-    /// are the most any item has; the expiry is the first of the items still
-    /// held (an album is gone, in part, from then on).
+    /// are the most any item still held has; the expiry is the first of
+    /// them. Once the nodes hold nothing, a file kept on this device (`path`)
+    /// reads as its size alone (plus "removed from the nodes" if erased);
+    /// "No longer available" only when no copy is left anywhere.
     static func signature(_ items: [AttachmentInfo], outgoing: Bool, now: Date, bundle: Bundle = .main,
                           locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         line(items, outgoing: outgoing, now: now, spoken: false, bundle: bundle, locale: locale, timeZone: timeZone)
@@ -67,22 +69,27 @@ enum TransferLine {
                              locale: Locale, timeZone: TimeZone) -> String {
         let separator = spoken ? comma : dot
         if outgoing, !items.isEmpty, items.allSatisfy({ $0.erasedAt != nil }) {
-            let received = String(localized: "received · removed from the nodes", bundle: bundle, locale: locale)
-            return spoken ? received.replacingOccurrences(of: dot, with: comma) : received
-        }
-        let nodes = items.map(\.holders).max() ?? 0
-        let expiry = items.filter { $0.holders > 0 }.map(\.expiresAt).min()
-            .map { Date(timeIntervalSince1970: TimeInterval($0)) }
-        guard nodes > 0, let expiry, expiry > now else {
-            return String(localized: "No longer available", bundle: bundle, locale: locale)
+            return spoken
+                ? String(localized: "received, removed from the nodes", bundle: bundle, locale: locale)
+                : String(localized: "received · removed from the nodes", bundle: bundle, locale: locale)
         }
         let bytes = items.reduce(0) { $0 + $1.size }
         let size = spoken ? ByteText.spoken(bytes, bundle: bundle, locale: locale)
                           : ByteText.size(bytes, bundle: bundle, locale: locale)
-        let held = String(localized: "\(Int(nodes)) nodes", bundle: bundle, locale: locale)
-        let day = day(expiry, spoken: spoken, locale: locale, timeZone: timeZone)
-        let expires = String(localized: "expires \(day)", bundle: bundle, locale: locale)
-        return [size, held, expires].joined(separator: separator)
+        // Still on the nodes: the items they hold and have not dropped.
+        let held = items.filter { $0.holders > 0 && Date(timeIntervalSince1970: TimeInterval($0.expiresAt)) > now }
+        if let first = held.map(\.expiresAt).min() {
+            let nodes = String(localized: "\(Int(held.map(\.holders).max() ?? 0)) nodes", bundle: bundle, locale: locale)
+            let day = day(Date(timeIntervalSince1970: TimeInterval(first)), spoken: spoken, locale: locale, timeZone: timeZone)
+            let expires = String(localized: "expires \(day)", bundle: bundle, locale: locale)
+            return [size, nodes, expires].joined(separator: separator)
+        }
+        // Not on the nodes any more: a copy on this device is still there.
+        guard items.contains(where: { $0.path != nil }) else {
+            return String(localized: "No longer available", bundle: bundle, locale: locale)
+        }
+        guard items.contains(where: { $0.erasedAt != nil }) else { return size }
+        return [size, String(localized: "removed from the nodes", bundle: bundle, locale: locale)].joined(separator: separator)
     }
 
     /// The locale's short numeric day and month, no year ("14/12", "12/14");

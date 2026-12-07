@@ -1036,3 +1036,5 @@
 "Photo" = "Photo";
 "Attachments" = "Pièces jointes";
 "%@ megabytes" = "%@ mégaoctets";
+"received, removed from the nodes" = "reçu, supprimé des nœuds";
+"removed from the nodes" = "supprimé des nœuds";
