@@ -45,4 +45,40 @@ final class PhotoSaverTests: XCTestCase {
         XCTAssertEqual(PhotoSaver.libraryName(mime: "image/jpeg"), "Photo.jpg")
         XCTAssertEqual(PhotoSaver.libraryName(mime: "image/gif"), "Photo.gif")
     }
+
+    /// The copy Photos takes: writable by the app only, named with the
+    /// type's extension, the file's bytes; its folder goes after the
+    /// library's step, whether that step succeeded or threw.
+    func testLibraryCopyIsWritableAndItsFolderGoes() async throws {
+        let parent = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        // The core keeps its files read-only and without extension.
+        let stored = parent.appending(path: "stored")
+        try Data("GIF89a".utf8).write(to: stored)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: stored.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stored.path) }
+
+        var folders: [URL] = []
+        try await PhotoSaver.withLibraryCopy(of: stored, mime: "image/gif", in: parent) { copy in
+            folders.append(copy.deletingLastPathComponent())
+            XCTAssertEqual(copy.lastPathComponent, "Photo.gif")
+            let permissions = try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? Int
+            XCTAssertEqual(permissions, 0o600)
+            XCTAssertEqual(try Data(contentsOf: copy), Data("GIF89a".utf8))
+        }
+        do {
+            try await PhotoSaver.withLibraryCopy(of: stored, mime: "image/jpeg", in: parent) { copy in
+                folders.append(copy.deletingLastPathComponent())
+                XCTAssertEqual(copy.lastPathComponent, "Photo.jpg")
+                throw Boom()
+            }
+            XCTFail("the step's error was not passed on")
+        } catch is Boom {}
+        XCTAssertEqual(folders.count, 2)
+        for folder in folders {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "\(folder.lastPathComponent) left behind")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path), "the stored file stays")
+    }
 }
