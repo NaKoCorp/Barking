@@ -53,6 +53,10 @@ pub enum MessageStatus {
     /// Delivery: expired without a deposit, or deposited then expired
     /// without an acknowledgement (confirmed). Message: all deliveries so.
     NotDelivered = 5,
+    /// Message: its attachments are uploading (spec partie B), nothing
+    /// sealed yet; sealed once every chunk sits on `MIN_HOLDERS` nodes.
+    /// Never the state of a delivery. Not retried (`NothingToRetry`).
+    Uploading = 6,
 }
 
 impl MessageStatus {
@@ -63,7 +67,54 @@ impl MessageStatus {
             3 => Ok(Self::Received),
             4 => Ok(Self::Rescued),
             5 => Ok(Self::NotDelivered),
+            6 => Ok(Self::Uploading),
             _ => Err(CoreError::Store("unknown status".into())),
+        }
+    }
+}
+
+/// State of an attachment (`attachments.state`, spec partie B). The
+/// sending device's states are below 10, a receiving device's from 10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentState {
+    /// Chunks going to the holders; the message waits (`Uploading`).
+    Uploading = 0,
+    /// Every chunk on `MIN_HOLDERS` holders: the message is sealed (the
+    /// third holder may still be filling).
+    Uploaded = 1,
+    /// Uploading again before an automatic resend or an answered ask.
+    Reuploading = 2,
+    /// No chunk accepted for `UPLOAD_GIVE_UP_SECS`: waits for a manual
+    /// retry.
+    UploadFailed = 3,
+    /// Reference received, nothing downloaded.
+    Announced = 10,
+    Downloading = 11,
+    /// Whole file downloaded and authenticated.
+    Downloaded = 12,
+    /// Every holder failed for a chunk: "Réessayer".
+    DownloadFailed = 13,
+    /// Every holder answered `NotFound` past the reference's expiry.
+    Expired = 14,
+    /// No holder in the reference, or a device linked after the send or a
+    /// history import: never downloaded.
+    Unavailable = 15,
+}
+
+impl AttachmentState {
+    pub fn from_i64(v: i64) -> Result<Self> {
+        match v {
+            0 => Ok(Self::Uploading),
+            1 => Ok(Self::Uploaded),
+            2 => Ok(Self::Reuploading),
+            3 => Ok(Self::UploadFailed),
+            10 => Ok(Self::Announced),
+            11 => Ok(Self::Downloading),
+            12 => Ok(Self::Downloaded),
+            13 => Ok(Self::DownloadFailed),
+            14 => Ok(Self::Expired),
+            15 => Ok(Self::Unavailable),
+            _ => Err(CoreError::Store("unknown attachment state".into())),
         }
     }
 }
@@ -2908,7 +2959,8 @@ pub trait Queries {
         let mut counts = [0u32; 5];
         for (status, n) in rows {
             let slot = match MessageStatus::from_i64(status)? {
-                MessageStatus::Pending => 0,
+                // An uploading message has no delivery yet: never listed.
+                MessageStatus::Pending | MessageStatus::Uploading => 0,
                 MessageStatus::OnNetwork => 1,
                 MessageStatus::Received => 2,
                 MessageStatus::NotDelivered => 3,
@@ -3364,7 +3416,8 @@ fn deliveries_and_relays(
         if own {
             own_copies.total += 1;
             match state {
-                MessageStatus::Pending => own_copies.waiting += 1,
+                // Never the state of a delivery.
+                MessageStatus::Pending | MessageStatus::Uploading => own_copies.waiting += 1,
                 MessageStatus::OnNetwork | MessageStatus::Rescued | MessageStatus::Received => {
                     own_copies.left += 1;
                 }

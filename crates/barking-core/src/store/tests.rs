@@ -1309,6 +1309,113 @@ fn fresh_database_is_v13() {
     assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(13));
 }
 
+/// Partie B adds its tables to v13 (no version bump): each takes a row.
+#[test]
+fn attachment_tables_exist_in_v13() {
+    let (_d, _p, store) = open_tmp();
+    assert_eq!(schema::SCHEMA_VERSION, 13);
+    let conn = store.conn();
+    conn.execute(
+        "INSERT INTO attachments(wire_id, direction, sender_fp, ref, delete_key, \
+         state, file, done, original_bytes, stripped, created_at) \
+         VALUES (?1, 0, NULL, ?2, ?3, ?4, 'ab/file', NULL, 9000, 3, 10)",
+        params![
+            [1u8; 16].as_slice(),
+            b"ref".as_slice(),
+            [2u8; 32].as_slice(),
+            AttachmentState::Uploading as i64
+        ],
+    )
+    .unwrap();
+    let attachment = conn.last_insert_rowid();
+    // Defaults of the counters.
+    let (requested, asks, state): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT requested, asks, state FROM attachments WHERE id = ?1",
+            [attachment],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((requested, asks), (0, 0));
+    assert_eq!(
+        AttachmentState::from_i64(state).unwrap(),
+        AttachmentState::Uploading
+    );
+    // The same wire id from another direction or sender is another row;
+    // twice from the same sender is refused.
+    let received = "INSERT INTO attachments(wire_id, direction, sender_fp, ref, state, \
+                    created_at) VALUES (?1, 1, ?2, x'00', ?3, 11)";
+    let announced = AttachmentState::Announced as i64;
+    conn.execute(
+        received,
+        params![[1u8; 16].as_slice(), [5u8; 32].as_slice(), announced],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            received,
+            params![[1u8; 16].as_slice(), [5u8; 32].as_slice(), announced],
+        )
+        .is_err()
+    );
+    conn.execute(
+        "INSERT INTO message_attachments(message_row, idx, attachment) VALUES (1, 0, ?1)",
+        [attachment],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachment_holders(attachment, node, addr, done, expires_at) \
+         VALUES (?1, ?2, x'01', x'00', NULL)",
+        params![attachment, [3u8; 32].as_slice()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachment_expected(attachment, account, device, confirmed_at) \
+         VALUES (?1, ?2, ?3, NULL)",
+        params![attachment, [5u8; 32].as_slice(), [6u8; 16].as_slice()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachment_asks(attachment, contact, count, last_at) \
+         VALUES (?1, ?2, 1, 20)",
+        params![attachment, [5u8; 32].as_slice()],
+    )
+    .unwrap();
+    for (table, rows) in [
+        ("attachments", 2),
+        ("message_attachments", 1),
+        ("attachment_holders", 1),
+        ("attachment_expected", 1),
+        ("attachment_asks", 1),
+    ] {
+        let n: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, rows, "{table}");
+    }
+    for v in [0, 1, 2, 3, 10, 11, 12, 13, 14, 15] {
+        assert_eq!(AttachmentState::from_i64(v).unwrap() as i64, v);
+    }
+    assert!(AttachmentState::from_i64(4).is_err());
+}
+
+/// A message waiting for its attachments to upload keeps that state.
+#[test]
+fn uploading_status_round_trips() {
+    let (_d, _p, store) = open_tmp();
+    let fp = Fingerprint([5; 32]);
+    let mid = MessageId([6; 16]);
+    assert!(
+        store
+            .insert_message(fp, Direction::Out, "", MessageStatus::Uploading, 5, mid)
+            .unwrap()
+    );
+    let m = store.messages_with(fp, 0).unwrap();
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].status, MessageStatus::Uploading);
+    assert_eq!(MessageStatus::Uploading as i64, 6);
+}
+
 #[test]
 fn held_messages_round_trip() {
     let (_d, _p, store) = open_tmp();

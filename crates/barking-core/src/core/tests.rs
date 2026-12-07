@@ -21055,6 +21055,32 @@ fn auto_candidates_include_not_delivered() {
     );
 }
 
+/// A message still uploading its attachments was never sealed: neither the
+/// automatic pass nor a manual Retry sends it (whatever its deliveries).
+#[test]
+fn uploading_message_is_never_retried() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "uploading", NOW, &mut p.rng).unwrap();
+    let expiry = u64::from(sent[0].expires_at);
+    p.a.expire_due(expiry + 1).unwrap();
+    let row = row_of(&p.a, &bob, "uploading");
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET status = ?1 WHERE id = ?2",
+            rusqlite::params![MessageStatus::Uploading as i64, row],
+        )
+        .unwrap();
+    assert!(auto_candidates(&p.a, &bob, expiry + 1).is_empty());
+    assert_eq!(
+        p.a.retry_message(row, expiry + 1, &mut p.rng).err(),
+        Some(CoreError::NothingToRetry)
+    );
+    assert_eq!(p.a.retry_all(&bob, expiry + 1, &mut p.rng), Ok(0));
+    assert_eq!(status_of(&p.a, &bob, "uploading"), MessageStatus::Uploading);
+}
+
 #[test]
 fn auto_candidates_include_lost_without_verdict() {
     let mut p = settled_pair();

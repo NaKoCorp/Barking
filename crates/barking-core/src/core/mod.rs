@@ -41,11 +41,12 @@ mod sync;
 mod tests;
 
 use core::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rand_core::CryptoRng;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::attachment::files::AttachmentFiles;
 use crate::contact::ContactCard;
 use crate::fragment::Reassembler;
 use crate::handshake::VersionedBundle;
@@ -401,6 +402,9 @@ pub struct Core {
     delivery_changes: delivery::ChangeList,
     /// Introduction mailboxes already computed, in memory.
     intro_memo: crate::mailbox::IntroMemo,
+    /// Where the attachment files live (`set_attachments_dir`), given by
+    /// the app at each opening; absent until then.
+    attachment_files: Option<AttachmentFiles>,
 }
 
 impl fmt::Debug for Core {
@@ -524,6 +528,7 @@ impl Core {
             failed_notices: delivery::ChangeList::default(),
             delivery_changes: delivery::ChangeList::default(),
             intro_memo: crate::mailbox::IntroMemo::default(),
+            attachment_files: None,
         })
     }
 
@@ -1263,6 +1268,18 @@ impl Core {
             self.settle(f);
         }
         Ok(dropped)
+    }
+
+    /// Sets the directory of the attachment files (`DeviceConfig.attachments_dir`),
+    /// in memory: the app gives it at each opening. Nothing is created
+    /// before a file is stored there.
+    pub fn set_attachments_dir(&mut self, dir: PathBuf) {
+        self.attachment_files = Some(AttachmentFiles::new(dir));
+    }
+
+    /// The attachment files, once `set_attachments_dir` was called.
+    pub fn attachment_files(&self) -> Option<&AttachmentFiles> {
+        self.attachment_files.as_ref()
     }
 
     /// Opaque state of a transport (for example poll positions and deposits

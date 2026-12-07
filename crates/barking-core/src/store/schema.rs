@@ -82,6 +82,28 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   (one set aside because dated too far in the future), `bundle_sends`
 ///   (a `BundleUpdate` waiting for its recipient's random delay, spec §5.6;
 ///   `contact_fp` is my own fingerprint for one of my devices).
+/// - Attachments (v13, spec partie B): `attachments`, one per attachment
+///   sent or received (`direction`; `sender_fp` NULL for mine, the
+///   contact's fingerprint for a received one; `wire_id` unique per
+///   sender, though SQLite lets NULLs repeat: mine rely on their random
+///   key), `ref` the postcard of its current `MediaRef`, `delete_key`
+///   the deletion key (on the sending device only), `state`
+///   (`AttachmentState`), `file` the local plaintext path (under
+///   `attachments_dir`, named by the wire id), `done` the bitmap of the
+///   chunks downloaded, `requested` a download asked by the user,
+///   `original_bytes` and `stripped` (size before compression, metadata
+///   removed) for the log, `asks`/`asked_at` the "ask again" requests
+///   sent, `progress_at` the last chunk accepted or received,
+///   `reupload_at` the start of a re-upload, `erased_at` the nodes
+///   erased; `message_attachments` links a message row to its attachments
+///   in album order (`idx`); `attachment_holders` the nodes holding one
+///   (full node id, a socket address, `done` the bitmap of the chunks they
+///   accepted, `expires_at` the smallest expiry they returned);
+///   `attachment_expected` the devices `(account, device)` expected to
+///   confirm a download, `confirmed_at` once they did;
+///   `attachment_asks` the asks honoured by the sender, per contact.
+///   `meta('attachment_reupload_day')` holds `(day, bytes)`, the re-upload
+///   budget spent on a UTC day.
 const SCHEMA: &str = "
 CREATE TABLE meta (
     k TEXT PRIMARY KEY NOT NULL,
@@ -307,6 +329,56 @@ CREATE TABLE bundle_sends (
     gen INTEGER NOT NULL,
     not_before INTEGER NOT NULL,
     PRIMARY KEY (contact_fp, device_id)
+);
+CREATE TABLE attachments (
+    id INTEGER PRIMARY KEY,
+    wire_id BLOB NOT NULL,
+    direction INTEGER NOT NULL,
+    sender_fp BLOB,
+    ref BLOB NOT NULL /* MediaRef */,
+    delete_key BLOB,
+    state INTEGER NOT NULL,
+    file TEXT,
+    done BLOB,
+    requested INTEGER NOT NULL DEFAULT 0,
+    original_bytes INTEGER,
+    stripped INTEGER NOT NULL DEFAULT 0,
+    asks INTEGER NOT NULL DEFAULT 0,
+    asked_at INTEGER,
+    progress_at INTEGER,
+    reupload_at INTEGER,
+    erased_at INTEGER,
+    created_at INTEGER NOT NULL,
+    UNIQUE (direction, sender_fp, wire_id)
+);
+CREATE TABLE message_attachments (
+    message_row INTEGER NOT NULL,
+    idx INTEGER NOT NULL,
+    attachment INTEGER NOT NULL,
+    PRIMARY KEY (message_row, idx)
+);
+CREATE INDEX message_attachments_attachment ON message_attachments(attachment);
+CREATE TABLE attachment_holders (
+    attachment INTEGER NOT NULL,
+    node BLOB NOT NULL,
+    addr BLOB NOT NULL,
+    done BLOB NOT NULL,
+    expires_at INTEGER,
+    PRIMARY KEY (attachment, node)
+);
+CREATE TABLE attachment_expected (
+    attachment INTEGER NOT NULL,
+    account BLOB NOT NULL,
+    device BLOB NOT NULL,
+    confirmed_at INTEGER,
+    PRIMARY KEY (attachment, device)
+);
+CREATE TABLE attachment_asks (
+    attachment INTEGER NOT NULL,
+    contact BLOB NOT NULL,
+    count INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    PRIMARY KEY (attachment, contact)
 );
 ";
 

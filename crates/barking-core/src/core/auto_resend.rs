@@ -97,7 +97,8 @@ fn open_message_sql(now: &str) -> String {
 /// (`messages.at`, then `messages.id`): direction `Out`, to a contact still
 /// known and not blocked, sent since its addition and its last unblock
 /// (`open_message_sql`), not an ephemeral due at `now`, neither `Rescued`
-/// (a rescue packet is a try in flight) nor `Received`, and either failed
+/// (a rescue packet is a try in flight) nor `Received` nor `Uploading`
+/// (never sealed yet), and either failed
 /// (state `NotDelivered`, as for `retry_all`, with a `NotDelivered`
 /// delivery to the contact) or lost: a delivery to the contact lost
 /// (`lost_delivery_sql`, none `Received`) and none still in flight
@@ -124,7 +125,7 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
              AND d.own = 0 AND (d.status = ?6 OR (d.status = ?7 AND NOT {lost}))) \
              AS in_flight \
              FROM messages m JOIN contacts c ON c.fp = m.contact_fp \
-             WHERE m.direction = ?3 AND m.status NOT IN (?4, ?5) AND {open}) \
+             WHERE m.direction = ?3 AND m.status NOT IN (?4, ?5, ?8) AND {open}) \
              WHERE (status = ?2 AND failed) OR (lost AND NOT in_flight) \
              ORDER BY at, id",
             lost = lost_delivery_sql("?1"),
@@ -141,6 +142,7 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
                 MessageStatus::Received as i64,
                 MessageStatus::Pending as i64,
                 MessageStatus::OnNetwork as i64,
+                MessageStatus::Uploading as i64,
             ],
             |r| {
                 Ok((

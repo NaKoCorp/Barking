@@ -1177,7 +1177,8 @@ pub(super) fn reseal_failed(
         return Err(CoreError::NothingToRetry);
     };
     // An ephemeral due here is never sent again: its text is to be erased.
-    if !ephemeral::is_live(row.expire_at, now) {
+    // A message whose attachments are still uploading was never sealed.
+    if !ephemeral::is_live(row.expire_at, now) || row.status == MessageStatus::Uploading {
         row.body.zeroize();
         return Err(CoreError::NothingToRetry);
     }

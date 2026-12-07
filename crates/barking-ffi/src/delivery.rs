@@ -298,7 +298,8 @@ pub struct DeliveryChange {
 
 pub(crate) fn state_of(s: MessageStatus) -> DeliveryState {
     match s {
-        MessageStatus::Pending => DeliveryState::Pending,
+        // The attachment phase says "uploading" (no FFI state of its own).
+        MessageStatus::Pending | MessageStatus::Uploading => DeliveryState::Pending,
         MessageStatus::OnNetwork => DeliveryState::OnNetwork,
         MessageStatus::Rescued => DeliveryState::Rescued,
         MessageStatus::Received => DeliveryState::Received,

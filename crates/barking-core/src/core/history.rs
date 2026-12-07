@@ -225,7 +225,8 @@ impl HistoryEntry {
             },
             body,
             status: match status {
-                MessageStatus::Pending => WireStatus::Queued,
+                // Not sealed yet: it travels as queued.
+                MessageStatus::Pending | MessageStatus::Uploading => WireStatus::Queued,
                 // The rescue packets stay on this device (another device
                 // has no rescue state to show): a rescued message travels
                 // as sent, which is what it is to the device that gets it.

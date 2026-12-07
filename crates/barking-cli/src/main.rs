@@ -972,6 +972,7 @@ fn render_row(at: u64, direction: Direction, status: MessageStatus, body: &str) 
     let status = match (direction, status) {
         (Direction::In, _) => "received",
         (_, MessageStatus::Pending) => "pending",
+        (_, MessageStatus::Uploading) => "uploading",
         (_, MessageStatus::OnNetwork) => "sent",
         (_, MessageStatus::Rescued) => "rescued",
         (_, MessageStatus::Received) => "delivered",

@@ -1,8 +1,10 @@
 //! Attachments (spec partie B): files of up to 200 MiB, encrypted end to
 //! end in 4 MiB chunks stored on 3 nodes; the message carries only a
-//! reference. This module holds the limits and the chunk crypto.
+//! reference. This module holds the limits, the chunk crypto and the local
+//! files.
 
 pub mod crypto;
+pub mod files;
 
 /// Largest file an attachment carries: 200 MiB.
 pub const MAX_ATTACHMENT_BYTES: u64 = 200 << 20;
