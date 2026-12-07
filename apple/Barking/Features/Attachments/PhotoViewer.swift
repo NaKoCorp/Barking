@@ -16,8 +16,10 @@ struct PhotoViewer<Details: View>: View {
     let onClose: (_ animated: Bool) -> Void
     /// Hooks of the bottom bar (Task 14): each button shows once its hook
     /// is given, Share and Save only when the model allows them.
-    let onShare: ((PhotoViewerModel.Page) -> Void)?
-    let onSave: ((PhotoViewerModel.Page) -> Void)?
+    /// Share hands the system share sheet a temporary copy of the photo;
+    /// Save answers how the library took it.
+    let share: ((PhotoViewerModel.Page) -> ExportedPhoto)?
+    let onSave: ((PhotoViewerModel.Page) async -> PhotoSaver.Outcome)?
     let onReply: (() -> Void)?
     /// The message sheet, from "Details".
     let details: () -> Details
@@ -25,6 +27,7 @@ struct PhotoViewer<Details: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
     /// The current page is zoomed in: no paging, no swipe down.
     @State private var zoomed = false
     /// The photo is being pinched: a drag then is never a pull.
@@ -43,14 +46,21 @@ struct PhotoViewer<Details: View>: View {
     @State private var released: CGFloat = 0
     @State private var shown: Bool
     @State private var showsDetails = false
+    /// "Saved to Photos" shows for 2 s; the counter restarts it.
+    @State private var savedLine = 0
+    @State private var savedShown = false
+    @State private var saving = false
+    @State private var saveDenied = false
+    @State private var saveFailed = false
 
     init(model: PhotoViewerModel, fades: Bool, onClose: @escaping (_ animated: Bool) -> Void,
-         onShare: ((PhotoViewerModel.Page) -> Void)? = nil, onSave: ((PhotoViewerModel.Page) -> Void)? = nil,
+         share: ((PhotoViewerModel.Page) -> ExportedPhoto)? = nil,
+         onSave: ((PhotoViewerModel.Page) async -> PhotoSaver.Outcome)? = nil,
          onReply: (() -> Void)? = nil, @ViewBuilder details: @escaping () -> Details) {
         self.model = model
         self.fades = fades
         self.onClose = onClose
-        self.onShare = onShare
+        self.share = share
         self.onSave = onSave
         self.onReply = onReply
         self.details = details
@@ -72,6 +82,17 @@ struct PhotoViewer<Details: View>: View {
         .statusBarHidden(!barsShown)
         .accessibilityAction(.escape) { close() }
         .sheet(isPresented: $showsDetails) { details() }
+        .alert(Text("Barking can’t add to Photos. Allow it in Settings."), isPresented: $saveDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert(Text("Couldn’t save the photo"), isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        }
+        // The share sheet is over: its temporary copies go.
+        .onDisappear { ExportedPhoto.removeCopies() }
         .onChange(of: locale, initial: true) { _, new in model.language = (Bundle.strings(for: new), new) }
         .onAppear {
             guard !shown else { return }
@@ -190,6 +211,7 @@ struct PhotoViewer<Details: View>: View {
         return VStack(spacing: 0) {
             topBar
             Spacer(minLength: 0)
+            if savedShown { savedNote }
             if let page { bottomBar(page) }
         }
         .foregroundStyle(Color.white)
@@ -224,18 +246,50 @@ struct PhotoViewer<Details: View>: View {
         .background(Color.black.opacity(0.45).ignoresSafeArea(edges: .top))
     }
 
+    /// The line above the bar after a save: it fades in, stays 2 s and goes.
+    private var savedNote: some View {
+        Text("Saved to Photos")
+            .font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
+            .lineLimit(2)
+            .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
+            .background(Color.black.opacity(0.45), in: .rect(cornerRadius: Radius.tag))
+            .padding(.bottom, Space.s1)
+            .transition(.opacity)
+            .accessibilityIdentifier("viewer.saved")
+    }
+
+    /// Saves the page, asking for add-only access at the first save.
+    private func save(_ page: PhotoViewerModel.Page, _ onSave: (PhotoViewerModel.Page) async -> PhotoSaver.Outcome) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        switch await onSave(page) {
+        case .saved:
+            savedLine += 1
+            withAnimation(Motion.gated(Motion.feedback, reduceMotion: reduceMotion)) { savedShown = true }
+            AccessibilityNotification.Announcement(
+                String(localized: "Saved to Photos", bundle: model.language.bundle, locale: model.language.locale)).post()
+            let line = savedLine
+            try? await Task.sleep(for: .seconds(2))
+            guard savedLine == line else { return }
+            withAnimation(Motion.gated(Motion.feedback, reduceMotion: reduceMotion)) { savedShown = false }
+        case .denied: saveDenied = true
+        case .failed: saveFailed = true
+        }
+    }
+
     @ViewBuilder private func bottomBar(_ page: PhotoViewerModel.Page) -> some View {
-        let share = model.canShare ? onShare : nil
+        let share = model.canShare ? share : nil
         let save = model.canSave ? onSave : nil
         if share != nil || save != nil || onReply != nil {
             HStack(spacing: 0) {
                 if let share {
-                    barButton("square.and.arrow.up", label: "Share", identifier: "viewer.share") { share(page) }
+                    ShareButton(item: share(page), path: page.path)
                         .frame(maxWidth: .infinity)
                 }
                 if let save {
                     barButton("square.and.arrow.down", label: "Save to Photos", identifier: "viewer.save") {
-                        save(page)
+                        Task { await self.save(page, save) }
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -359,6 +413,29 @@ private struct ViewerPage: View {
             image = still
         } else if image == nil {
             failed = true
+        }
+    }
+}
+
+/// The bar's Share: the system share sheet with a copy of the photo,
+/// previewed by a small thumbnail.
+private struct ShareButton: View {
+    let item: ExportedPhoto
+    let path: String
+    @State private var thumbnail: Image?
+
+    var body: some View {
+        ShareLink(item: item, preview: SharePreview("Photo", image: thumbnail ?? Image(systemName: "photo"))) {
+            Image(systemName: "square.and.arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Share"))
+        .accessibilityIdentifier("viewer.share")
+        .task(id: path) {
+            guard let cg = await AttachmentImages.shared.image(path: path, maxPixel: 256) else { return }
+            thumbnail = Image(decorative: cg, scale: 1)
         }
     }
 }

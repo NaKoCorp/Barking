@@ -102,6 +102,10 @@ final class LocalizationTests: XCTestCase {
             "Previous photo": "Photo précédente",
             "Share": "Partager",
             "Save to Photos": "Enregistrer dans Photos",
+            "Saved to Photos": "Enregistrée dans Photos",
+            "Barking can’t add to Photos. Allow it in Settings.":
+                "Barking ne peut pas ajouter à Photos. Autorise-le dans Réglages.",
+            "Couldn’t save the photo": "Impossible d’enregistrer la photo",
             "Details": "Détails",
             "Reply": "Répondre",
             "You": "Toi",

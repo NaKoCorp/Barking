@@ -304,7 +304,13 @@ struct ConversationView: View {
                 }
             }
             .fullScreenCover(item: $viewing) { viewer in
-                PhotoViewer(model: viewer, fades: reduceMotion, onClose: closeViewer) {
+                PhotoViewer(model: viewer, fades: reduceMotion, onClose: closeViewer,
+                            share: { ExportedPhoto(source: URL(fileURLWithPath: $0.path), mime: $0.mime, date: viewer.date) },
+                            onSave: { await PhotoSaver.save(fileAt: URL(fileURLWithPath: $0.path), mime: $0.mime) },
+                            onReply: {
+                                closeViewer(animated: !reduceMotion)
+                                model.startReply(viewer.messageId)
+                            }) {
                     viewerDetails(viewer)
                 }
             }

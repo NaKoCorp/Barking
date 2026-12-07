@@ -122,4 +122,13 @@ final class PhotoViewerModelTests: XCTestCase {
         one.language = (Bundle.strings(for: Locale(identifier: "fr")), Locale(identifier: "fr"))
         XCTAssertEqual(one.spokenLabel(page: 0), "Photo")
     }
+
+    /// The shared copy's name (plan Decisions "share"): POSIX digits, no colon.
+    func testExportName() {
+        let date = Date(timeIntervalSince1970: 1_796_652_189)
+        XCTAssertEqual(ExportedPhoto.fileName(mime: "image/jpeg", date: date, timeZone: TimeZone(identifier: "UTC")!),
+                       "Barking 2026-12-07 14.03.09.jpg")
+        XCTAssertEqual(ExportedPhoto.fileName(mime: "image/gif", date: date, timeZone: TimeZone(identifier: "UTC")!),
+                       "Barking 2026-12-07 14.03.09.gif")
+    }
 }
