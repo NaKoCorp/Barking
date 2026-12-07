@@ -290,9 +290,10 @@ pub struct AutoResendReport {
     pub messages: u32,
     /// Invitations sealed again.
     pub invites: u32,
-    /// Stops logged (`AutoResendStopped`): a message at its cap whose lost
-    /// deliveries were failed, or a contact fallen silent (once per
-    /// silence).
+    /// Stops noted (`AutoResendStopped`): a message at its cap, failed or
+    /// lost (once per cycle, `auto_stopped_at`), or a contact fallen silent
+    /// (once per silence). Each counts here even when the log groups it
+    /// with others of the hour (`log_auto`).
     pub stopped: u32,
 }
 
@@ -536,6 +537,9 @@ fn reinvite_one(
     rng: &mut impl CryptoRng,
 ) -> Result<Resend<()>> {
     let contact = candidate.contact;
+    // Every packet counts against the contact's budget and the pass's,
+    // the copy for my other devices (`SyncInvite`) included: it is sealed
+    // and deposited like the others.
     let resent = within_budget(q, contact, now, || {
         match requests::reinvite(q, device, contact, candidate.message_id, now, rng) {
             Ok(packets) if packets.is_empty() => Ok(None),

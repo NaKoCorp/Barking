@@ -2397,7 +2397,9 @@ fn seal_invite_copy(
 /// dated `now` (the next expiry counts from it) and the date shared with my
 /// other devices (`SyncInvite`). No `INVITE_INTERVAL_SECS` check, an
 /// acceptance is never cleared, and the counter of automatic resends is
-/// the caller's.
+/// the caller's. Since the invite is dated `now`, a manual `Core::invite`
+/// waits `INVITE_INTERVAL_SECS` from this resend, as from a manual one:
+/// the person is never invited twice within 24 hours.
 ///
 /// Nothing sealed, an empty list: no stored card, no device waiting (every
 /// device answered: new sessions are the user's call, `Core::invite`), or
