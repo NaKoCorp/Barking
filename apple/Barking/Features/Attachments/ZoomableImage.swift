@@ -6,7 +6,8 @@ import UIKit
 /// fitted to the screen, centred, so the letterbox is never panned. Pinch
 /// or double tap (2.5x at the touch point, then back to 1x). `zoomed`
 /// follows the scale, so the viewer stops paging and swiping down while
-/// zoomed; `onPinch` tells when a pinch starts and ends. A page that is
+/// zoomed; `onPinch` tells when a pinch starts and ends (at the latest
+/// once the scale is back to fitted). A page that is
 /// no longer `current` goes back to 1x. A single tap, once it is not a
 /// double tap, calls `onTap`.
 struct ZoomableImage: UIViewRepresentable {
@@ -75,6 +76,8 @@ struct ZoomableImage: UIViewRepresentable {
         var onPinch: (Bool) -> Void
         var onTap: () -> Void
         weak var imageView: UIImageView?
+        /// A pinch was told begun and not yet ended.
+        private var pinching = false
 
         init(zoomed: Binding<Bool>, onPinch: @escaping (Bool) -> Void, onTap: @escaping () -> Void) {
             self.zoomed = zoomed
@@ -84,10 +87,13 @@ struct ZoomableImage: UIViewRepresentable {
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
-        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { onPinch(true) }
+        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+            pinching = true
+            onPinch(true)
+        }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-            onPinch(false)
+            endPinch()
         }
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -95,6 +101,15 @@ struct ZoomableImage: UIViewRepresentable {
             let now = scrollView.zoomScale > 1.01
             scrollView.bounces = now
             if zoomed.wrappedValue != now { zoomed.wrappedValue = now }
+            // Back at the fitted size with no finger zooming: the pinch is
+            // over even if UIKit never says so (a page reset to 1x).
+            if !now, !scrollView.isZooming { endPinch() }
+        }
+
+        private func endPinch() {
+            guard pinching else { return }
+            pinching = false
+            onPinch(false)
         }
 
         @objc func tapped() { onTap() }
