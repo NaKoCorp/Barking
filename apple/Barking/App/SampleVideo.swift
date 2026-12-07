@@ -43,6 +43,14 @@ enum SampleVideo {
         let width = Int(options.size.width), height = Int(options.size.height)
         let writer = try AVAssetWriter(outputURL: url, fileType: options.fileType)
         writer.shouldOptimizeForNetworkUse = options.faststart
+        // Any throw or cancellation leaves no partial file behind.
+        var completed = false
+        defer {
+            if !completed {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
 
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -83,7 +91,7 @@ enum SampleVideo {
         let samplesPerBuffer = 1024
         var frame = 0, sample = 0
         while frame < frames || (audio != nil && sample < samples) {
-            if writer.status == .failed { throw WriteError.failed }
+            guard writer.status == .writing else { throw WriteError.failed }
             var appended = false
             if frame < frames, video.isReadyForMoreMediaData {
                 guard let pool = pixels.pixelBufferPool else { throw WriteError.failed }
@@ -110,6 +118,7 @@ enum SampleVideo {
             writer.finishWriting { done.resume() }
         }
         guard writer.status == .completed else { throw WriteError.failed }
+        completed = true
     }
 
     /// The colour of each second, BGRA, in turn.
