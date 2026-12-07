@@ -23,6 +23,15 @@
 //! holding the deletion key records those of expected devices
 //! (`record_confirmations`, from `receive.rs`).
 //!
+//! "Demander à nouveau" (spec partie B, "Renvoi des médias"; plan,
+//! Decisions): the recipient of an attachment expired undownloaded asks
+//! its sender (`ask_again`, `AttachmentAsk`); the sender records the ask
+//! within its own limits (`record_ask`) and answers it in a later pass
+//! (`answer_asks`): with the holders of an upload again planned through
+//! the same guards and budget as a resend's, or with none when the file is
+//! gone (`AttachmentRenewed`), to the asker only. The recipient applies the
+//! answer to the reference it has (`apply_renewal`).
+//!
 //! `attachment_views` gives what a bubble shows (spec partie H, "Bulles").
 
 use std::path::PathBuf;
@@ -32,7 +41,7 @@ use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::attachments::{
-    attachment_of, bitmap_len, has_bit, known, linked, rebuild_ref, store_ref,
+    attachment_of, bitmap_len, has_bit, known, linked, log_stored, rebuild_ref, store_ref,
 };
 use super::log_limit::log_per_contact;
 use super::send::Target;
@@ -40,8 +49,8 @@ use super::{Core, ephemeral, sync};
 use crate::attachment::crypto::{DeleteKey, FileKey, placement};
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{
-    CHUNK_BYTES, DownloadPolicy, HOLDERS, LIFETIME_SECS, MAX_ASKS, MIN_HOLDERS, NetKind,
-    REUPLOAD_BYTES_PER_DAY, UPLOAD_GIVE_UP_SECS, WIFI_ONLY_ABOVE, download_policy,
+    ASK_INTERVAL_SECS, CHUNK_BYTES, DownloadPolicy, HOLDERS, LIFETIME_SECS, MAX_ASKS, MIN_HOLDERS,
+    NetKind, REUPLOAD_BYTES_PER_DAY, UPLOAD_GIVE_UP_SECS, WIFI_ONLY_ABOVE, download_policy,
 };
 use crate::content::ExtContent;
 use crate::identity::{DeviceId, DeviceKeys, Fingerprint};
@@ -173,8 +182,20 @@ pub struct AttachmentView {
     /// Downloaded without a touch on this network (never once the user
     /// cancelled its download).
     pub auto: bool,
-    /// "Demander à nouveau" left (received).
+    /// "Demander à nouveau" left (received from a contact, not
+    /// unavailable).
     pub asks_left: u8,
+}
+
+/// What `Core::ask_again` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskOutcome {
+    /// The ask is sealed for the sender.
+    Sent,
+    /// Asked less than `ASK_INTERVAL_SECS` ago.
+    TooSoon,
+    /// Asked `MAX_ASKS` times already.
+    NoAsksLeft,
 }
 
 /// An attachment row.
@@ -608,6 +629,82 @@ impl Core {
         })
     }
 
+    /// "Demander à nouveau" on attachment `index` of the received message
+    /// `message_row`, expired before it was downloaded (`Expired`, or still
+    /// `Announced` or `Downloading` past its expiry: its view shows
+    /// `Expired`): `NoAsksLeft` once asked `MAX_ASKS` times, `TooSoon`
+    /// within `ASK_INTERVAL_SECS` of the last ask; otherwise
+    /// `AttachmentAsk { id }` is sealed for its sender's devices (queued
+    /// without a message row) and counted (`asks`, `asked_at = now`): `Sent`.
+    /// `MessageNotFound`; `Malformed` for no such attachment, one I send, a
+    /// copy of mine from another device of mine, one of a kind this client
+    /// does not know, or one not expired; `UnknownContact` or
+    /// `ContactBlocked` for its sender.
+    pub fn ask_again(
+        &mut self,
+        message_row: i64,
+        index: u8,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<AskOutcome> {
+        self.ensure_active()?;
+        let me = self.fingerprint();
+        let Core { store, device, .. } = self;
+        store.transaction(|tx| {
+            let id = attachment_at(tx, message_row, index)?;
+            let mut row = load_row(tx, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
+            let sender = match row.sender_fp {
+                Some(sender)
+                    if row.direction == Direction::In
+                        && sender != me
+                        && known(&row.media).is_some() =>
+                {
+                    sender
+                }
+                _ => return Err(CoreError::Malformed("attachment")),
+            };
+            let expired = match row.state {
+                AttachmentState::Expired => true,
+                AttachmentState::Announced | AttachmentState::Downloading => {
+                    now >= attachment_of(&mut row.media)?.expires_at
+                }
+                _ => false,
+            };
+            if !expired {
+                return Err(CoreError::Malformed("attachment not expired"));
+            }
+            if row.asks >= MAX_ASKS {
+                return Ok(AskOutcome::NoAsksLeft);
+            }
+            let asked_at: Option<i64> = tx
+                .conn()
+                .query_row(
+                    "SELECT asked_at FROM attachments WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .map_err(map_err)?;
+            if asked_at.is_some_and(|at| to_u64(at).saturating_add(ASK_INTERVAL_SECS) > now) {
+                return Ok(AskOutcome::TooSoon);
+            }
+            if tx.get_contact(sender)?.is_none() {
+                return Err(CoreError::UnknownContact);
+            }
+            if tx.block_state(sender)?.blocked {
+                return Err(CoreError::ContactBlocked);
+            }
+            let body = ExtContent::AttachmentAsk { id: row.wire_id }.to_body();
+            sync::seal_rowless(tx, device, &Target::Contact(sender), &body, now, rng)?;
+            tx.conn()
+                .execute(
+                    "UPDATE attachments SET asks = asks + 1, asked_at = ?2 WHERE id = ?1",
+                    params![id, to_i64(now)],
+                )
+                .map_err(map_err)?;
+            Ok(AskOutcome::Sent)
+        })
+    }
+
     /// The attachments of `message_row` in album order, as its bubble
     /// shows them at `now` on `net` (empty for a message without any). A
     /// received attachment not downloaded past its expiry shows `Expired`.
@@ -618,12 +715,13 @@ impl Core {
         net: NetKind,
     ) -> Result<Vec<AttachmentView>> {
         let q = &self.store;
+        let me = self.fingerprint();
         linked(q, message_row)?
             .into_iter()
             .enumerate()
             .map(|(index, id)| {
                 let row = load_row(q, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
-                view(q, row, u8::try_from(index).unwrap_or(u8::MAX), now, net)
+                view(q, row, u8::try_from(index).unwrap_or(u8::MAX), me, now, net)
             })
             .collect()
     }
@@ -857,8 +955,7 @@ pub(super) enum ReuploadCause {
     /// Before an automatic resend of a message linking it, or a manual
     /// Retry of one.
     Resend,
-    /// To answer a contact's "Demander à nouveau" (Task 12).
-    #[allow(dead_code)]
+    /// To answer a contact's "Demander à nouveau" (`answer_asks`).
     Ask(Fingerprint),
 }
 
@@ -1003,6 +1100,13 @@ fn fresh(q: &impl Queries, row: &Row, now: u64) -> Result<bool> {
     if confirmed {
         return Ok(true);
     }
+    held_fresh(q, row, now)
+}
+
+/// Whether my attachment `row` is `Uploaded` with every chunk on
+/// `MIN_HOLDERS` holders that keep it more than `FRESH_FOR_SECS` after
+/// `now`.
+fn held_fresh(q: &impl Queries, row: &Row, now: u64) -> Result<bool> {
     if row.state != AttachmentState::Uploaded {
         return Ok(false);
     }
@@ -1327,6 +1431,201 @@ pub(super) fn record_confirmations(
     Ok(())
 }
 
+/// Records the `AttachmentAsk { id }` of the contact `from` at `now`, on
+/// the device that sent attachment `id` (plan, Decisions): only from a
+/// recipient of a message of mine linking it, and within the limits kept
+/// per attachment and contact (`attachment_asks`): `MAX_ASKS` asks, one per
+/// `ASK_INTERVAL_SECS`. An ask honoured is counted and owed an answer
+/// (`answer_asks`); anything else is ignored.
+pub(super) fn record_ask(
+    q: &impl Queries,
+    from: Fingerprint,
+    id: &[u8; 16],
+    now: u64,
+) -> Result<()> {
+    let attachment: Option<i64> = q
+        .conn()
+        .query_row(
+            "SELECT a.id FROM attachments a WHERE a.direction = ?1 AND a.wire_id = ?2 \
+             AND EXISTS (SELECT 1 FROM message_attachments ma \
+                 JOIN messages m ON m.id = ma.message_row \
+                 WHERE ma.attachment = a.id AND m.direction = ?1 AND m.contact_fp = ?3) \
+             ORDER BY a.id LIMIT 1",
+            params![Direction::Out as i64, id.as_slice(), from.0.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    let Some(attachment) = attachment else {
+        return Ok(());
+    };
+    let before: Option<(i64, i64)> = q
+        .conn()
+        .query_row(
+            "SELECT count, last_at FROM attachment_asks WHERE attachment = ?1 AND contact = ?2",
+            params![attachment, from.0.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(map_err)?;
+    if let Some((count, last_at)) = before
+        && (count >= i64::from(MAX_ASKS) || to_u64(last_at).saturating_add(ASK_INTERVAL_SECS) > now)
+    {
+        return Ok(());
+    }
+    q.conn()
+        .execute(
+            "INSERT INTO attachment_asks(attachment, contact, count, last_at, owed) \
+             VALUES (?1, ?2, 1, ?3, 1) \
+             ON CONFLICT (attachment, contact) DO UPDATE \
+             SET count = count + 1, last_at = ?3, owed = 1",
+            params![attachment, from.0.as_slice(), to_i64(now)],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Answers the asks owed (`record_ask`), oldest first, at `now`, in the
+/// caller's transaction; returns the uploads again it planned. For each:
+///
+/// - its contact gone or blocked: no answer (nothing goes to a blocked
+///   contact), the ask no longer owed;
+/// - its attachment `Uploaded` and held for a while yet (`held_fresh`):
+///   its reference rebuilt from its holders (`rebuild_ref`) and sent as
+///   `AttachmentRenewed { id, holders, expires_at }`, to the asker's
+///   devices only; `AttachmentStored { again: true }` logged when it was
+///   uploaded again since the ask;
+/// - its chunks erased from the nodes (every device expected confirmed
+///   it), or its prepared file gone (`ReuploadPlan::NoFile`):
+///   `AttachmentRenewed { id, holders: [], expires_at: 0 }`, "plus
+///   disponible";
+/// - otherwise, on `net` (`None`: a pass that plans nothing), an upload
+///   again (`plan_reupload`, `ReuploadCause::Ask`) through the guards and
+///   budget of a resend's: the answer waits for it, or for a pass where
+///   it may run.
+pub(super) fn answer_asks(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    net: Option<NetKind>,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<u32> {
+    let owed: Vec<(i64, Vec<u8>, i64)> = {
+        let mut stmt = q
+            .conn()
+            .prepare(
+                "SELECT attachment, contact, last_at FROM attachment_asks \
+                 WHERE owed = 1 ORDER BY last_at, attachment, contact",
+            )
+            .map_err(map_err)?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(map_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_err)?
+    };
+    let mut planned = 0u32;
+    for (id, contact, asked_at) in owed {
+        let contact = Fingerprint(arr(contact)?);
+        let reachable = q.get_contact(contact)?.is_some() && !q.block_state(contact)?.blocked;
+        let row = match load_row(q, id)? {
+            Some(row) if reachable && row.direction == Direction::Out => row,
+            _ => {
+                settle_ask(q, id, contact)?;
+                continue;
+            }
+        };
+        let held = if row.erased_at.is_some() {
+            false
+        } else if held_fresh(q, &row, now)? {
+            true
+        } else {
+            let Some(net) = net else {
+                continue;
+            };
+            match plan_reupload(q, id, ReuploadCause::Ask(contact), net, now)? {
+                ReuploadPlan::Planned => {
+                    planned += 1;
+                    continue;
+                }
+                ReuploadPlan::Running | ReuploadPlan::Waiting => continue,
+                ReuploadPlan::NoFile => false,
+            }
+        };
+        let (holders, expires_at) = if held {
+            rebuild_ref(q, id)?;
+            let mut row = mine(q, id)?;
+            let a = attachment_of(&mut row.media)?;
+            (std::mem::take(&mut a.holders), a.expires_at)
+        } else {
+            (Vec::new(), 0)
+        };
+        let body = ExtContent::AttachmentRenewed {
+            id: row.wire_id,
+            holders,
+            expires_at,
+        }
+        .to_body();
+        sync::seal_rowless(q, device, &Target::Contact(contact), &body, now, rng)?;
+        if held && row.reupload_at.is_some_and(|at| at >= to_u64(asked_at)) {
+            log_stored(q, &[id], contact, true, now)?;
+        }
+        settle_ask(q, id, contact)?;
+    }
+    Ok(planned)
+}
+
+/// The ask of `contact` for attachment `id` is no longer owed an answer.
+fn settle_ask(q: &impl Queries, id: i64, contact: Fingerprint) -> Result<()> {
+    q.conn()
+        .execute(
+            "UPDATE attachment_asks SET owed = 0 WHERE attachment = ?1 AND contact = ?2",
+            params![id, contact.0.as_slice()],
+        )
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// Applies the `AttachmentRenewed` of `from` to the attachment `id` it sent
+/// me (`direction = In`, `sender_fp = from`; anything else is ignored): its
+/// reference gets `holders` and `expires_at`, and it becomes `Announced`
+/// to download again, or `Unavailable` with no holder or already expired
+/// at `now`. A `Downloaded` one, or one of a kind this client does not
+/// know, is left as it is.
+pub(super) fn apply_renewal(
+    q: &impl Queries,
+    from: Fingerprint,
+    id: &[u8; 16],
+    holders: Vec<HolderNode>,
+    expires_at: u64,
+    now: u64,
+) -> Result<()> {
+    let row: Option<i64> = q
+        .conn()
+        .query_row(
+            "SELECT id FROM attachments WHERE direction = ?1 AND sender_fp = ?2 AND wire_id = ?3",
+            params![Direction::In as i64, from.0.as_slice(), id.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    let Some(mut row) = row.map(|row| load_row(q, row)).transpose()?.flatten() else {
+        return Ok(());
+    };
+    if row.state == AttachmentState::Downloaded || known(&row.media).is_none() {
+        return Ok(());
+    }
+    let state = if holders.is_empty() || expires_at <= now {
+        AttachmentState::Unavailable
+    } else {
+        AttachmentState::Announced
+    };
+    let a = attachment_of(&mut row.media)?;
+    a.holders = holders;
+    a.expires_at = expires_at;
+    store_ref(q, row.id, &row.media)?;
+    set_state(q, row.id, state)
+}
+
 /// Deletes my attachment `id` when no message links it any more: its row,
 /// holders, expected devices and asks. Returns the local id of its files,
 /// for the caller to remove after the commit.
@@ -1397,10 +1696,13 @@ fn unknown_view(row: &Row, index: u8) -> AttachmentView {
 }
 
 /// The view of the attachment `row` at position `index`.
+/// `me` tells my own copies (received from another device of mine) from a
+/// contact's: only a contact's may be asked again.
 fn view(
     q: &impl Queries,
     mut row: Row,
     index: u8,
+    me: Fingerprint,
     now: u64,
     net: NetKind,
 ) -> Result<AttachmentView> {
@@ -1471,8 +1773,14 @@ fn view(
         erased_at: row.erased_at,
         original_bytes: row.original_bytes,
         stripped: row.stripped,
-        auto: !row.declined && download_policy(kind, a.size, net) == DownloadPolicy::Auto,
-        asks_left: if row.direction == Direction::In {
+        // Nothing to download nor to ask for once unavailable.
+        auto: phase != AttachmentPhase::Unavailable
+            && !row.declined
+            && download_policy(kind, a.size, net) == DownloadPolicy::Auto,
+        asks_left: if row.direction == Direction::In
+            && phase != AttachmentPhase::Unavailable
+            && row.sender_fp != Some(me)
+        {
             MAX_ASKS.saturating_sub(row.asks)
         } else {
             0

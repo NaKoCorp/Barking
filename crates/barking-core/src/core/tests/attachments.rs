@@ -2612,3 +2612,447 @@ fn missing_file_resends_unavailable() {
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].phase, AttachmentPhase::Unavailable);
 }
+
+// --- Task 12: "Demander à nouveau".
+
+use crate::attachment::{ASK_INTERVAL_SECS, MAX_ASKS};
+use crate::core::AskOutcome;
+
+/// Just past the expiry of what was uploaded at `NOW`.
+const EXPIRED: u64 = NOW + LIFETIME_SECS + 1;
+
+/// Seals `content` at `at` from `from` to `to`'s devices, under the
+/// message identifier `[mid; 16]`.
+fn ext_to(
+    from: &mut Core,
+    to: Fingerprint,
+    content: &ExtContent,
+    mid: u8,
+    at: u64,
+    rng: &mut StdRng,
+) -> Vec<Packet> {
+    let Core { store, device, .. } = from;
+    store
+        .transaction(|tx| {
+            send::seal_for(
+                tx,
+                device,
+                &send::Target::Contact(to),
+                &content.to_body(),
+                MessageId([mid; 16]),
+                send::SealTime::at(at),
+                rng,
+            )
+        })
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// `to` receives each packet at `at`: taken in without being shown, acked.
+fn take_in(to: &mut Core, packets: &[Packet], at: u64, rng: &mut StdRng) {
+    assert!(!packets.is_empty());
+    for p in packets {
+        let out = to.receive(&p.encode(), "t", at, rng).unwrap();
+        assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+        assert_eq!(acks_for(to, p), 1, "acked");
+    }
+}
+
+/// The wire id of `c`'s attachment `attachment`.
+fn wire_of(c: &Core, attachment: i64) -> [u8; 16] {
+    count_bytes(
+        c,
+        &format!("SELECT wire_id FROM attachments WHERE id = {attachment}"),
+    )
+    .try_into()
+    .unwrap()
+}
+
+/// `(count, last_at)` of each ask `c` honoured, by attachment and contact.
+fn honoured(c: &Core) -> Vec<(i64, Vec<u8>, i64, i64)> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT attachment, contact, count, last_at FROM attachment_asks ORDER BY rowid")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// Alice's message rows.
+fn message_rows(c: &Core) -> i64 {
+    count(c, "SELECT count(*) FROM messages")
+}
+
+/// Alice (settled with Bob, an attachment directory each) sent Bob a photo
+/// of 3 MiB held on two holders until `NOW + LIFETIME_SECS`; Bob received
+/// it and acked it, never downloaded it. Returns Alice's message row and
+/// attachment, then Bob's.
+fn received_not_downloaded(p: &mut Pair) -> (i64, i64, i64, i64) {
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    p.b.set_attachments_dir(p._d.1.path().join("att"));
+    let (row, attachment) = send_photo(&dir, &mut p.a, &p.b, 3 << 20, &mut p.rng);
+    store_on_two(&mut p.a, attachment, NOW);
+    assert_eq!(p.a.seal_ready_attachments(NOW, &mut p.rng).unwrap(), 1);
+    let sent = queued(&p.a, row, false);
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(
+        deliver(&mut p.b, &sent[0], &mut p.rng),
+        ReceiveOutcome::Message { .. }
+    ));
+    for bytes in p.b.pending_outbox(NOW).unwrap() {
+        if Packet::decode(&bytes).unwrap().kind == Kind::Ack {
+            p.a.receive(&bytes, "t", NOW, &mut p.rng).unwrap();
+        }
+    }
+    assert_eq!(message_status(&p.a, row), MessageStatus::Received);
+    let alice = p.a.fingerprint();
+    let theirs =
+        p.b.messages_with(&alice, NOW)
+            .unwrap()
+            .into_iter()
+            .find(|m| !linked_attachments(&p.b, m.id).is_empty())
+            .unwrap()
+            .id;
+    let their_attachment = linked_attachments(&p.b, theirs)[0];
+    (row, attachment, theirs, their_attachment)
+}
+
+/// Bob asks Alice again at `at` for attachment 0 of `theirs`; Alice takes
+/// the ask in.
+fn bob_asks(p: &mut Pair, theirs: i64, at: u64) {
+    assert_eq!(
+        p.b.ask_again(theirs, 0, at, &mut p.rng).unwrap(),
+        AskOutcome::Sent
+    );
+    let alice_phone = p.a.device.public().id();
+    let asks = rowless_to(&p.b, alice_phone, at);
+    assert_eq!(asks.len(), 1);
+    take_in(&mut p.a, &asks, at, &mut p.rng);
+}
+
+#[test]
+fn ask_again_limits() {
+    let mut p = settled_pair();
+    let alice = p.a.fingerprint();
+    let (row, _) = received_stub(&mut p.b, alice, MediaKind::Photo, 1_000, 0x51);
+    let asks_left = |c: &Core, at| c.attachment_views(row, at, NetKind::Wifi).unwrap()[0].asks_left;
+    assert_eq!(asks_left(&p.b, NOW), MAX_ASKS);
+    // Not expired: nothing to ask.
+    assert!(matches!(
+        p.b.ask_again(row, 0, NOW, &mut p.rng),
+        Err(CoreError::Malformed(_))
+    ));
+    assert!(matches!(
+        p.b.ask_again(row, 1, EXPIRED, &mut p.rng),
+        Err(CoreError::Malformed(_))
+    ));
+    // Still `Announced`, its view `Expired`: it may be asked for.
+    assert_eq!(
+        p.b.attachment_views(row, EXPIRED, NetKind::Wifi).unwrap()[0].phase,
+        AttachmentPhase::Expired
+    );
+    let alice_phone = p.a.device.public().id();
+    let mut at = EXPIRED;
+    assert_eq!(
+        p.b.ask_again(row, 0, at, &mut p.rng).unwrap(),
+        AskOutcome::Sent
+    );
+    assert_eq!(rowless_to(&p.b, alice_phone, at).len(), 1);
+    assert_eq!(asks_left(&p.b, at), MAX_ASKS - 1);
+    // Once a day.
+    assert_eq!(
+        p.b.ask_again(row, 0, at + ASK_INTERVAL_SECS - 1, &mut p.rng)
+            .unwrap(),
+        AskOutcome::TooSoon
+    );
+    assert!(rowless_to(&p.b, alice_phone, at + ASK_INTERVAL_SECS - 1).is_empty());
+    for _ in 1..MAX_ASKS {
+        at += ASK_INTERVAL_SECS;
+        assert_eq!(
+            p.b.ask_again(row, 0, at, &mut p.rng).unwrap(),
+            AskOutcome::Sent
+        );
+    }
+    assert_eq!(asks_left(&p.b, at), 0);
+    at += ASK_INTERVAL_SECS;
+    assert_eq!(
+        p.b.ask_again(row, 0, at, &mut p.rng).unwrap(),
+        AskOutcome::NoAsksLeft
+    );
+    assert!(rowless_to(&p.b, alice_phone, at).is_empty());
+}
+
+/// Bob asks for the photo he let expire: Alice uploads it again within
+/// the guards and answers him alone with its new holders and expiry; the
+/// message is not sent again.
+#[test]
+fn ask_answered_with_new_holders() {
+    let mut p = settled_pair();
+    let (row, attachment, theirs, their_attachment) = received_not_downloaded(&mut p);
+    let views = |c: &Core, at| c.attachment_views(theirs, at, NetKind::Wifi).unwrap();
+    assert_eq!(views(&p.b, EXPIRED)[0].phase, AttachmentPhase::Expired);
+    let (a_rows, b_rows) = (message_rows(&p.a), message_rows(&p.b));
+    bob_asks(&mut p, theirs, EXPIRED);
+    let bob = p.b.fingerprint();
+    assert_eq!(
+        honoured(&p.a),
+        vec![(attachment, bob.0.to_vec(), 1, i(EXPIRED))]
+    );
+    // Off the guards (Low Data Mode), nothing is planned.
+    let report =
+        p.a.send_auto_resends(EXPIRED, NetKind::Constrained, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (0, 0));
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    // On Wi-Fi it is, charged to the day's budget.
+    let report =
+        p.a.send_auto_resends(EXPIRED + 1, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (1, 0));
+    assert_eq!(
+        state_of(&p.a, attachment),
+        AttachmentState::Reuploading as i64
+    );
+    assert_eq!(reupload_day(&p.a), Some((day_of(EXPIRED + 1), 3 << 20)));
+    let ups = uploads(&p.a.next_transfers(EXPIRED + 1, NetKind::Wifi).unwrap())
+        .iter()
+        .map(|u| (u.attachment, u.again))
+        .collect::<Vec<_>>();
+    assert_eq!(ups, vec![(attachment, true)]);
+    // Holder 2 fails, holder 3 takes its place.
+    p.a.drop_holder(attachment, holder(2).id).unwrap();
+    let renewed_at = EXPIRED + 20;
+    for h in [holder(1), holder(3)] {
+        p.a.record_chunk_stored(attachment, h, 0, renewed_at + LIFETIME_SECS, renewed_at)
+            .unwrap();
+    }
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    let stored = |c: &Core| {
+        count_events(c, |e| {
+            matches!(e, TransparencyEvent::AttachmentStored { again: true, .. })
+        })
+    };
+    assert_eq!(stored(&p.a), 0);
+    // The upload run seals the answer, to Bob only.
+    assert_eq!(
+        p.a.seal_ready_attachments(renewed_at, &mut p.rng).unwrap(),
+        0
+    );
+    assert_eq!(stored(&p.a), 1);
+    let bob_phone = p.b.device.public().id();
+    let answers = rowless_to(&p.a, bob_phone, renewed_at);
+    assert_eq!(answers.len(), 1);
+    // Answered once.
+    p.a.seal_ready_attachments(renewed_at + 1, &mut p.rng)
+        .unwrap();
+    p.a.send_auto_resends(renewed_at + 1, NetKind::Wifi, &mut p.rng)
+        .unwrap();
+    assert!(rowless_to(&p.a, bob_phone, renewed_at + 1).is_empty());
+    assert_eq!(stored(&p.a), 1);
+    take_in(&mut p.b, &answers, renewed_at, &mut p.rng);
+    let view = &views(&p.b, renewed_at)[0];
+    assert_eq!(view.phase, AttachmentPhase::ToDownload);
+    let expires_at = EXPIRED + 1 + LIFETIME_SECS;
+    assert_eq!((view.expires_at, view.holders), (expires_at, 2));
+    let received = stored_ref(&p.b, their_attachment);
+    assert_eq!(received.holders, vec![holder(1), holder(3)]);
+    assert_eq!(
+        state_of(&p.b, their_attachment),
+        AttachmentState::Announced as i64
+    );
+    // Bob downloads it now.
+    let jobs = p.b.next_transfers(renewed_at, NetKind::Wifi).unwrap();
+    let downs = downloads(&jobs);
+    assert_eq!(downs.len(), 1);
+    assert_eq!(downs[0].holders, vec![holder(1), holder(3)]);
+    // Not a resend: no new message, Alice's counter unchanged.
+    assert_eq!((message_rows(&p.a), message_rows(&p.b)), (a_rows, b_rows));
+    assert_eq!(auto_counter(&p.a, row), (0, None));
+}
+
+/// Review Focus 3: the prepared file gone when the ask comes, Alice
+/// answers with no holder and starts no upload; Bob shows "plus
+/// disponible".
+#[test]
+fn ask_without_file_gives_unavailable() {
+    let mut p = settled_pair();
+    let (_, attachment, theirs, their_attachment) = received_not_downloaded(&mut p);
+    let file: String =
+        p.a.store
+            .conn()
+            .query_row(
+                "SELECT file FROM attachments WHERE id = ?1",
+                [attachment],
+                |r| r.get(0),
+            )
+            .unwrap();
+    std::fs::remove_file(file).unwrap();
+    bob_asks(&mut p, theirs, EXPIRED);
+    // Alice may have refreshed her keys for Bob on taking the ask in.
+    let bob_phone = p.b.device.public().id();
+    let before = rowless_to(&p.a, bob_phone, EXPIRED);
+    let report =
+        p.a.send_auto_resends(EXPIRED, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!(report.reuploads, 0);
+    assert_eq!(reupload_day(&p.a), None);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    assert!(uploads(&p.a.next_transfers(EXPIRED, NetKind::Wifi).unwrap()).is_empty());
+    let mut answers = rowless_to(&p.a, bob_phone, EXPIRED);
+    answers.retain(|a| !before.iter().any(|b| b.id == a.id));
+    assert_eq!(answers.len(), 1);
+    take_in(&mut p.b, &answers, EXPIRED, &mut p.rng);
+    let view =
+        &p.b.attachment_views(theirs, EXPIRED, NetKind::Wifi)
+            .unwrap()[0];
+    assert_eq!(view.phase, AttachmentPhase::Unavailable);
+    assert_eq!((view.auto, view.asks_left, view.holders), (false, 0, 0));
+    assert!(stored_ref(&p.b, their_attachment).holders.is_empty());
+    assert!(downloads(&p.b.next_transfers(EXPIRED, NetKind::Wifi).unwrap()).is_empty());
+    assert!(matches!(
+        p.b.ask_again(theirs, 0, EXPIRED + ASK_INTERVAL_SECS, &mut p.rng),
+        Err(CoreError::Malformed(_))
+    ));
+}
+
+/// The sender honours an ask only within its own limits: once a day and
+/// three times per attachment and contact.
+#[test]
+fn sender_honours_ask_limits() {
+    let mut p = settled_pair();
+    let (_, attachment, _, _) = received_not_downloaded(&mut p);
+    let alice = p.a.fingerprint();
+    let ask = ExtContent::AttachmentAsk {
+        id: wire_of(&p.a, attachment),
+    };
+    let mut at = EXPIRED;
+    let mut mid = 0x60;
+    let mut ask_at = |p: &mut Pair, at: u64| {
+        mid += 1;
+        let packets = ext_to(&mut p.b, alice, &ask, mid, at, &mut p.rng);
+        take_in(&mut p.a, &packets, at, &mut p.rng);
+        honoured(&p.a)[0].2
+    };
+    assert_eq!(ask_at(&mut p, at), 1);
+    assert_eq!(ask_at(&mut p, at + ASK_INTERVAL_SECS - 1), 1, "too soon");
+    for n in 2..=i64::from(MAX_ASKS) {
+        at += ASK_INTERVAL_SECS;
+        assert_eq!(ask_at(&mut p, at), n);
+    }
+    at += ASK_INTERVAL_SECS;
+    assert_eq!(ask_at(&mut p, at), i64::from(MAX_ASKS), "none left");
+}
+
+/// Settles `p` (Alice's first message acked by Bob).
+fn settle(p: &mut Pair) {
+    for bytes in p.b.pending_outbox(NOW).unwrap() {
+        if Packet::decode(&bytes).unwrap().kind == Kind::Ack {
+            p.a.receive(&bytes, "t", NOW, &mut p.rng).unwrap();
+        }
+    }
+}
+
+/// Carol, a contact of Alice to whom the photo never went, cannot make
+/// Alice upload it again.
+#[test]
+fn ask_from_non_recipient_ignored() {
+    let (mut p, _dc, mut c) = with_carol();
+    settle(&mut p);
+    let (_, attachment, _, _) = received_not_downloaded(&mut p);
+    let ask = ExtContent::AttachmentAsk {
+        id: wire_of(&p.a, attachment),
+    };
+    let packets = ext_to(&mut c, p.a.fingerprint(), &ask, 0x61, EXPIRED, &mut p.rng);
+    take_in(&mut p.a, &packets, EXPIRED, &mut p.rng);
+    assert!(honoured(&p.a).is_empty());
+    let rowless = "SELECT count(*) FROM deliveries \
+         WHERE message_id NOT IN (SELECT message_id FROM messages)";
+    let before = count(&p.a, rowless);
+    let report =
+        p.a.send_auto_resends(EXPIRED, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!(report.reuploads, 0);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    assert_eq!(count(&p.a, rowless), before, "no answer");
+}
+
+/// Only the account that sent an attachment renews it; a renewal never
+/// brings a downloaded copy back, and gives an expired one a new life.
+#[test]
+fn renewal_from_other_contact_ignored() {
+    let (mut p, _dc, mut c) = with_carol();
+    settle(&mut p);
+    p.a.set_attachments_dir(p._d.0.path().join("att"));
+    let bob = p.b.fingerprint();
+    let (row, attachment) = received_stub(&mut p.a, bob, MediaKind::Photo, 1_000, 0x52);
+    let before = stored_ref(&p.a, attachment);
+    let renewed = ExtContent::AttachmentRenewed {
+        id: wire_of(&p.a, attachment),
+        holders: vec![holder(7), holder(8)],
+        expires_at: EXPIRED + LIFETIME_SECS,
+    };
+    let alice = p.a.fingerprint();
+    let packets = ext_to(&mut c, alice, &renewed, 0x62, EXPIRED, &mut p.rng);
+    take_in(&mut p.a, &packets, EXPIRED, &mut p.rng);
+    assert_eq!(stored_ref(&p.a, attachment), before);
+    assert_eq!(
+        p.a.attachment_views(row, EXPIRED, NetKind::Wifi).unwrap()[0].phase,
+        AttachmentPhase::Expired
+    );
+    // From Bob, who sent it: a new life.
+    let packets = ext_to(&mut p.b, alice, &renewed, 0x63, EXPIRED, &mut p.rng);
+    take_in(&mut p.a, &packets, EXPIRED, &mut p.rng);
+    let after = stored_ref(&p.a, attachment);
+    assert_eq!(after.holders, vec![holder(7), holder(8)]);
+    assert_eq!(after.expires_at, EXPIRED + LIFETIME_SECS);
+    assert_eq!(
+        p.a.attachment_views(row, EXPIRED, NetKind::Wifi).unwrap()[0].phase,
+        AttachmentPhase::ToDownload
+    );
+    assert_eq!(
+        downloads(&p.a.next_transfers(EXPIRED, NetKind::Wifi).unwrap()).len(),
+        1
+    );
+    // Downloaded: a later renewal changes nothing.
+    p.a.record_chunk_downloaded(attachment, 0, EXPIRED, &mut p.rng)
+        .unwrap();
+    assert_eq!(
+        state_of(&p.a, attachment),
+        AttachmentState::Downloaded as i64
+    );
+    let again = ExtContent::AttachmentRenewed {
+        id: wire_of(&p.a, attachment),
+        holders: vec![],
+        expires_at: 0,
+    };
+    let packets = ext_to(&mut p.b, alice, &again, 0x64, EXPIRED + 1, &mut p.rng);
+    take_in(&mut p.a, &packets, EXPIRED + 1, &mut p.rng);
+    assert_eq!(
+        state_of(&p.a, attachment),
+        AttachmentState::Downloaded as i64
+    );
+    assert_eq!(stored_ref(&p.a, attachment), after);
+}
+
+/// Spec "Renvoi": a photo received (acked) but never downloaded is not
+/// sent again automatically once expired.
+#[test]
+fn received_not_downloaded_is_not_resent_automatically() {
+    let mut p = settled_pair();
+    let (row, attachment, _, _) = received_not_downloaded(&mut p);
+    let report =
+        p.a.send_auto_resends(EXPIRED, NetKind::Wifi, &mut p.rng)
+            .unwrap();
+    assert_eq!((report.reuploads, report.messages), (0, 0));
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    assert_eq!(reupload_day(&p.a), None);
+    assert_eq!(sealed_at(&p.a, EXPIRED), 0);
+    assert!(queued_messages(&mut p.a, EXPIRED).is_empty());
+    assert_eq!(auto_counter(&p.a, row), (0, None));
+}

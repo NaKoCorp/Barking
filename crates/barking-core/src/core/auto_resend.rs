@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
-use super::attachment_jobs::{ResendReady, attachments_ready};
+use super::attachment_jobs::{ResendReady, answer_asks, attachments_ready};
 use super::log_limit::log_per_contact;
 use super::send::{self, MAX_RESENT};
 use super::{Core, delivery, requests};
@@ -300,7 +300,7 @@ pub struct AutoResendReport {
     /// with others of the hour (`log_auto`).
     pub stopped: u32,
     /// Attachments planned to upload again before their message goes
-    /// again (`attachment_jobs::plan_reupload`).
+    /// again, or to answer an ask (`attachment_jobs::plan_reupload`).
     pub reuploads: u32,
 }
 
@@ -321,8 +321,14 @@ enum Resend<T> {
 }
 
 impl Core {
-    /// Sends again, without the user touching Retry, my messages that no
-    /// device of their contact confirmed (`message_candidates`), oldest
+    /// First, in one transaction, the "Demander à nouveau" asks owed get
+    /// their answer, or an upload again planned on `net` under the same
+    /// guards and budget as a resend's (`attachment_jobs::answer_asks`;
+    /// `reuploads` counts those plans too): an ask is not a resend, no
+    /// message goes again for it.
+    ///
+    /// Then sends again, without the user touching Retry, my messages that
+    /// no device of their contact confirmed (`message_candidates`), oldest
     /// first, each in its own transaction: a crash keeps what was
     /// committed. For each candidate:
     ///
@@ -379,6 +385,8 @@ impl Core {
     ) -> Result<AutoResendReport> {
         self.ensure_active()?;
         let mut report = AutoResendReport::default();
+        let Core { store, device, .. } = self;
+        report.reuploads += store.transaction(|tx| answer_asks(tx, device, Some(net), now, rng))?;
         let mut alive: HashMap<Fingerprint, bool> = HashMap::new();
         let mut full = false;
         for candidate in message_candidates(&self.store, now)? {

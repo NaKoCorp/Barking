@@ -105,7 +105,8 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   accepted, `expires_at` the smallest expiry they returned);
 ///   `attachment_expected` the devices `(account, device)` expected to
 ///   confirm a download, `confirmed_at` once they did;
-///   `attachment_asks` the asks honoured by the sender, per contact.
+///   `attachment_asks` the asks honoured by the sender, per contact
+///   (`count`, the last at `last_at`, `owed` while not answered yet).
 ///   `meta('attachment_reupload_day')` holds `(day, bytes)`, the re-upload
 ///   budget spent on a UTC day.
 const SCHEMA: &str = "
@@ -384,6 +385,7 @@ CREATE TABLE attachment_asks (
     contact BLOB NOT NULL,
     count INTEGER NOT NULL,
     last_at INTEGER NOT NULL,
+    owed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (attachment, contact)
 );
 ";

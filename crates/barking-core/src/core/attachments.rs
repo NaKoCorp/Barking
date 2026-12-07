@@ -17,7 +17,7 @@ use zeroize::Zeroize;
 
 use super::log_limit::log_per_contact;
 use super::send::{SealTime, Target, new_message_id, quote_ref, seal_for, stored_bodies};
-use super::{Core, delivery, ephemeral, route, sync};
+use super::{Core, attachment_jobs, delivery, ephemeral, route, sync};
 use crate::attachment::crypto::{DeleteKey, FileKey, chunk_count, padded_size, wire_id};
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{
@@ -234,8 +234,10 @@ impl Core {
     /// for (the contact's and mine) are recorded as expected to confirm
     /// each attachment, and `AttachmentStored` is logged once per message.
     /// A message whose contact is gone or blocked, or for whom no device
-    /// could be sealed, waits. One transaction; the packets wait in the
-    /// send queue. Returns the messages sealed.
+    /// could be sealed, waits. Then the asks owed whose attachment is
+    /// uploaded again get their answer (`attachment_jobs::answer_asks`,
+    /// planning nothing). One transaction; the packets wait in the send
+    /// queue. Returns the messages sealed.
     pub fn seal_ready_attachments(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<u32> {
         self.ensure_active()?;
         let me = self.fingerprint();
@@ -247,6 +249,7 @@ impl Core {
                     changes.push(change);
                 }
             }
+            attachment_jobs::answer_asks(tx, device, None, now, rng)?;
             Ok(changes)
         })?;
         let sealed = u32::try_from(changes.len()).unwrap_or(u32::MAX);
@@ -856,7 +859,7 @@ fn seal_ready(
         ephemeral::seal_seen(q, device, &[seen], now, rng)?;
     }
     record_expected(q, &links, message_id, contact, me)?;
-    log_stored(q, &links, contact, now)?;
+    log_stored(q, &links, contact, false, now)?;
     Ok(Some((contact, row_id)))
 }
 
@@ -897,11 +900,18 @@ fn record_expected(
     Ok(())
 }
 
-/// Logs `AttachmentStored` (first upload) for a message to `contact`
-/// carrying the attachments `links`: the kind of the first, the fewest
-/// holders and the smallest expiry among them, their sizes before
-/// compression and sent summed, the metadata removed from any.
-fn log_stored(q: &impl Queries, links: &[i64], contact: Fingerprint, now: u64) -> Result<()> {
+/// Logs `AttachmentStored` for the attachments `links` sent to `contact`
+/// (a message's, or one uploaded again to answer its ask: `again`): the
+/// kind of the first, the fewest holders and the smallest expiry among
+/// them, their sizes before compression and sent summed, the metadata
+/// removed from any.
+pub(super) fn log_stored(
+    q: &impl Queries,
+    links: &[i64],
+    contact: Fingerprint,
+    again: bool,
+    now: u64,
+) -> Result<()> {
     let mut kind = 0;
     let mut nodes = u8::MAX;
     let mut expires_at = u64::MAX;
@@ -938,7 +948,7 @@ fn log_stored(q: &impl Queries, links: &[i64], contact: Fingerprint, now: u64) -
             bytes_before,
             bytes_after,
             stripped,
-            again: false,
+            again,
         },
         now,
     )

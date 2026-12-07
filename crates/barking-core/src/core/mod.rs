@@ -70,7 +70,8 @@ use crate::{CoreError, Result};
 pub use crate::contact::{ContactAvatar, MAX_AVATAR_EMOJI_LEN, MAX_AVATAR_PHOTO_LEN};
 pub use crate::transparency::{AutoResendStop, RequestResolution, SyncKind};
 pub use attachment_jobs::{
-    AttachmentPhase, AttachmentView, DownloadJob, EraseJob, HolderProgress, TransferJob, UploadJob,
+    AskOutcome, AttachmentPhase, AttachmentView, DownloadJob, EraseJob, HolderProgress,
+    TransferJob, UploadJob,
 };
 pub use attachments::AttachmentInput;
 pub use auto_resend::AutoResendReport;

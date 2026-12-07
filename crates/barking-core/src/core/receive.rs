@@ -24,7 +24,7 @@ use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
 use crate::mailbox::{day_of, session_mailbox};
-use crate::media::MediaRef;
+use crate::media::{HolderNode, MediaRef};
 use crate::packet::{ACK_GRACE_SECS, Kind, Packet, PacketId, ack};
 use crate::ratchet::{RatchetMessage, RatchetState};
 use crate::store::{Direction, MessageId, MessageInsert, MessageStatus, Queries, SessionRow};
@@ -1118,7 +1118,9 @@ struct Ext<'a> {
 /// A contact's `RescueKey` is stored if its root attests it
 /// (`rescue::on_rescue_key`) and acked; from one of my devices it is
 /// `R_UNEXPECTED`. An `AttachmentReceived`, from a contact or one of my
-/// devices, is applied (`accept_confirmation`) and acked.
+/// devices, is applied (`accept_attachment_note`) and acked; so are a
+/// contact's `AttachmentAsk` and `AttachmentRenewed` (from one of my
+/// devices they are `R_UNEXPECTED`).
 /// An unknown kind is acknowledged like a message (the sender stops
 /// resending it) and, per its `unknown` policy, ignored or shown as a
 /// placeholder asking for an update (never for my own devices: they would
@@ -1288,7 +1290,29 @@ fn accept_ext(
         // A device downloaded one of my attachments (a contact's, or one
         // of mine for the synced copy).
         (ExtContent::AttachmentReceived { ids }, from_me) => {
-            return accept_confirmation(q, limiter, packet, o, env, &ids, from_me, now, rng);
+            let note = AttachmentNote::Received(ids);
+            return accept_attachment_note(q, limiter, packet, o, env, note, from_me, now, rng);
+        }
+        // A contact asks again for an attachment I sent it.
+        (ExtContent::AttachmentAsk { id }, false) => {
+            let note = AttachmentNote::Ask(id);
+            return accept_attachment_note(q, limiter, packet, o, env, note, false, now, rng);
+        }
+        // A contact uploaded again an attachment it sent me.
+        (
+            ExtContent::AttachmentRenewed {
+                id,
+                holders,
+                expires_at,
+            },
+            false,
+        ) => {
+            let note = AttachmentNote::Renewed {
+                id,
+                holders,
+                expires_at,
+            };
+            return accept_attachment_note(q, limiter, packet, o, env, note, false, now, rng);
         }
         // A contact device's new key bundle (spec §5.6).
         (ExtContent::BundleUpdate { bundle }, false) => {
@@ -1455,21 +1479,39 @@ fn accept_answer(
     Ok(outcome)
 }
 
-/// An `AttachmentReceived` from a contact's device or one of mine: session
+/// An attachment content without a bubble (`accept_attachment_note`).
+enum AttachmentNote {
+    /// `AttachmentReceived`: a contact's device, or one of mine.
+    Received(Vec<[u8; 16]>),
+    /// `AttachmentAsk`: a contact's.
+    Ask([u8; 16]),
+    /// `AttachmentRenewed`: a contact's.
+    Renewed {
+        id: [u8; 16],
+        holders: Vec<HolderNode>,
+        expires_at: u64,
+    },
+}
+
+/// An attachment content without a bubble (`AttachmentNote`): session
 /// written, packet marked seen, deduplicated by envelope identifier
-/// (`inbound`), the confirmations recorded
-/// (`attachment_jobs::record_confirmations`: only pairs of wire id and
-/// sending device expected here count), acked, `Ignored`. Nothing is
-/// logged for it beyond its ack, whether it counted or not (a duplicate
-/// is logged like any). A blocked contact's is dropped like its texts.
+/// (`inbound`), applied, acked, `Ignored`: an `AttachmentReceived` records
+/// its confirmations (`attachment_jobs::record_confirmations`: only pairs
+/// of wire id and sending device expected here count), an
+/// `AttachmentAsk` its ask (`attachment_jobs::record_ask`: only from a
+/// recipient, within the limits), an `AttachmentRenewed` the new holders
+/// and expiry of the attachment that contact sent me
+/// (`attachment_jobs::apply_renewal`). Nothing is logged for it beyond its
+/// ack, whether it counted or not (a duplicate is logged like any). A
+/// blocked contact's is dropped like its texts.
 #[allow(clippy::too_many_arguments)]
-fn accept_confirmation(
+fn accept_attachment_note(
     q: &impl Queries,
     limiter: &mut LogLimiter,
     packet: &Packet,
     o: Opened,
     env: &Envelope,
-    ids: &[[u8; 16]],
+    note: AttachmentNote,
     from_me: bool,
     now: u64,
     rng: &mut impl CryptoRng,
@@ -1500,7 +1542,17 @@ fn accept_confirmation(
         emit_ack(q, packet, env, now, rng)?;
         return Ok(ReceiveOutcome::Duplicate);
     }
-    attachment_jobs::record_confirmations(q, from, device, ids, now)?;
+    match note {
+        AttachmentNote::Received(ids) => {
+            attachment_jobs::record_confirmations(q, from, device, &ids, now)?;
+        }
+        AttachmentNote::Ask(id) => attachment_jobs::record_ask(q, from, &id, now)?,
+        AttachmentNote::Renewed {
+            id,
+            holders,
+            expires_at,
+        } => attachment_jobs::apply_renewal(q, from, &id, holders, expires_at, now)?,
+    }
     emit_ack(q, packet, env, now, rng)?;
     Ok(ReceiveOutcome::Ignored)
 }
