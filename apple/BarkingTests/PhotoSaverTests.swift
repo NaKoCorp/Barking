@@ -39,4 +39,10 @@ final class PhotoSaverTests: XCTestCase {
                                             perform: { _, _ in throw Boom() })
         XCTAssertEqual(outcome, .failed)
     }
+
+    /// Photos checks the resource's extension: the stored file has none.
+    func testLibraryCopyHasTheTypesExtension() {
+        XCTAssertEqual(PhotoSaver.libraryName(mime: "image/jpeg"), "Photo.jpg")
+        XCTAssertEqual(PhotoSaver.libraryName(mime: "image/gif"), "Photo.gif")
+    }
 }

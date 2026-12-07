@@ -89,12 +89,27 @@ enum PhotoSaver {
         }
     }
 
-    /// The stored file has no extension: the type is given explicitly.
+    /// Photos refuses the stored file (PHPhotosErrorDomain 3302): it has
+    /// no extension, whatever type it is given. A copy named `.jpg` or
+    /// `.gif` in the app's temporary directory goes in, made writable (the
+    /// core keeps its files read-only, and the library moves the copy
+    /// rather than copying it again), in a folder of its own removed after.
     static func addToLibrary(fileAt url: URL, mime: String) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString,
+                                                                     directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = folder.appending(path: libraryName(mime: mime))
+        try FileManager.default.copyItem(at: url, to: copy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
         let options = PHAssetResourceCreationOptions()
         options.uniformTypeIdentifier = (mime == "image/gif" ? UTType.gif : UTType.jpeg).identifier
+        options.shouldMoveFile = true
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: options)
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: copy, options: options)
         }
     }
+
+    /// The copy's name: its extension is what Photos checks.
+    static func libraryName(mime: String) -> String { mime == "image/gif" ? "Photo.gif" : "Photo.jpg" }
 }
