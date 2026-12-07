@@ -34,7 +34,7 @@ const TAG_LEN: u64 = 16;
 
 /// The random key of one attachment: every subkey, id and nonce derives
 /// from it. Never logged; zeroized on drop.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct FileKey(pub [u8; 32]);
 
 impl fmt::Debug for FileKey {
@@ -348,6 +348,26 @@ mod tests {
             open_chunk(&key, index + 1, padded, &sealed[last]),
             Err(CoreError::Crypto)
         ));
+    }
+
+    /// Chunk 0 of a 9 MiB and of a 10 MiB layout has the same length and
+    /// nonce: only the associated data tells the layouts apart.
+    #[test]
+    fn chunk_is_bound_to_its_layout() {
+        let key = FileKey::generate(&mut rng());
+        let (_, sealed) = sealed(&key, 9 * MIB);
+        assert_eq!(chunk_plain_len(9 * MIB, 0), chunk_plain_len(10 * MIB, 0));
+        assert!(open_chunk(&key, 0, 9 * MIB, &sealed[0]).is_ok());
+        assert!(matches!(
+            open_chunk(&key, 0, 10 * MIB, &sealed[0]),
+            Err(CoreError::Crypto)
+        ));
+        // Same chunk count, other padded size; other chunk count.
+        assert_eq!(chunk_count(9 * MIB), chunk_count(10 * MIB));
+        assert_ne!(aad(9 * MIB), aad(10 * MIB));
+        assert_ne!(chunk_count(4 * MIB), chunk_count(8 * MIB));
+        assert_ne!(aad(4 * MIB), aad(8 * MIB));
+        assert!(aad(9 * MIB).starts_with(labels::ATTACHMENT_AAD));
     }
 
     #[test]
