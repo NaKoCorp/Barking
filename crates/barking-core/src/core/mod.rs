@@ -1244,11 +1244,18 @@ impl Core {
             if delivery::on_network(tx, packet.id)? {
                 return Ok((false, Vec::new()));
             }
-            let mut failed = vec![delivery::fail(tx, packet.id, MessageStatus::Pending, now)?];
+            let mut failed = vec![delivery::fail(
+                tx,
+                packet.id,
+                MessageStatus::Pending,
+                now,
+                now,
+            )?];
             failed.extend(delivery::fail_rescue(
                 tx,
                 packet.id,
                 MessageStatus::Pending,
+                now,
             )?);
             Ok((tx.outbox_remove(packet.id)?, failed))
         })?;

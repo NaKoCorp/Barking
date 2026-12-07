@@ -1117,25 +1117,23 @@ fn reset_auto_resends(q: &impl Queries, row_id: i64) -> Result<()> {
 /// Turns every lost contact delivery of the message `row_id` into
 /// `NotDelivered` (`expired_at` = its sealing plus the packet lifetime,
 /// when it expired), leaving the ones already failed alone, and recomputes
-/// the message. Returns its change, or `None` if nothing is lost at `now`. The
-/// automatic pass ends a message that reached its cap this way: it then
-/// waits for a manual Retry (`lost_delivery_sql`).
-pub(super) fn fail_lost(
-    q: &impl Queries,
-    row_id: i64,
-    now: u64,
-) -> Result<Option<delivery::Change>> {
-    let Some((contact, message_id)) = q
+/// the message (`delivery::recompute_failed`). Returns its change and its
+/// failure notice, both empty if nothing is lost at `now`. The automatic
+/// pass ends this way a message it will not send again (at its cap, or to
+/// a silent contact): it then waits for a manual Retry
+/// (`lost_delivery_sql`), and the user is told.
+pub(super) fn fail_lost(q: &impl Queries, row_id: i64, now: u64) -> Result<delivery::Failed> {
+    let Some(message_id) = q
         .conn()
         .query_row(
-            "SELECT contact_fp, message_id FROM messages WHERE id = ?1 AND direction = ?2",
+            "SELECT message_id FROM messages WHERE id = ?1 AND direction = ?2",
             params![row_id, Direction::Out as i64],
-            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            |r| r.get::<_, Vec<u8>>(0),
         )
         .optional()
         .map_err(map_err)?
     else {
-        return Ok(None);
+        return Ok(delivery::Failed::default());
     };
     let failed = q
         .conn()
@@ -1154,10 +1152,9 @@ pub(super) fn fail_lost(
         )
         .map_err(map_err)?;
     if failed == 0 {
-        return Ok(None);
+        return Ok(delivery::Failed::default());
     }
-    delivery::recompute_message_status(q, MessageId(arr(message_id)?))?;
-    Ok(Some((Fingerprint(arr(contact)?), row_id)))
+    delivery::recompute_failed(q, MessageId(arr(message_id)?), now)
 }
 
 /// `reseal` that may also take the deliveries lost at `now`

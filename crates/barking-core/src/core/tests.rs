@@ -3496,6 +3496,19 @@ fn i(v: u64) -> i64 {
     i64::try_from(v).unwrap()
 }
 
+/// Puts every message of `c` at its cap of automatic resends: once it
+/// fails, the pass will not send it again, so the failure notice is given
+/// at once (`delivery::recompute_failed`).
+fn cap_auto_resends(c: &Core) {
+    c.store
+        .conn()
+        .execute(
+            "UPDATE messages SET auto_resends = ?1",
+            [i64::from(auto_resend::AUTO_RESEND_MAX)],
+        )
+        .unwrap();
+}
+
 /// `pair`, with Alice's first message acknowledged: nothing of hers awaits.
 fn settled_pair() -> Pair {
     let mut p = pair();
@@ -3574,6 +3587,7 @@ fn expiry_without_deposit_is_not_delivered() {
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
     let sent = p.a.send_text(&bob, "lost", NOW, &mut p.rng).unwrap();
+    cap_auto_resends(&p.a);
     let id = sent[0].id;
     let expiry = u64::from(sent[0].expires_at);
     p.a.expire_due(expiry).unwrap();
@@ -3694,6 +3708,7 @@ fn confirm_expired_marks_not_delivered_and_keeps_deposited_at() {
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
     let sent = p.a.send_text(&bob, "gone", NOW, &mut p.rng).unwrap();
+    cap_auto_resends(&p.a);
     let id = sent[0].id;
     let expiry = u64::from(sent[0].expires_at);
     p.a.record_deposit(id, NODE, NOW + 1).unwrap();
@@ -3745,6 +3760,7 @@ fn not_delivered_on_one_device_keeps_the_message_on_the_network() {
     let (_d, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
     let bob = b.fingerprint();
     let sent = a.send_text(&bob, "split", NOW, &mut rng).unwrap();
+    cap_auto_resends(&a);
     // Bob's device first, then the copy for my tablet.
     let expiry = u64::from(sent[0].expires_at);
     a.record_deposit(sent[1].id, NODE, NOW).unwrap();
@@ -3797,6 +3813,7 @@ fn dropped_packet_is_not_delivered() {
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
     let sent = p.a.send_text(&bob, "refused", NOW, &mut p.rng).unwrap();
+    cap_auto_resends(&p.a);
     let id = sent[0].id;
     assert!(p.a.drop_outbox_packet(&sent[0].encode(), NOW + 4).unwrap());
     assert_eq!(delivery_state(&p.a, id), (5, None, None, Some(i(NOW + 4))));
@@ -13992,6 +14009,7 @@ fn expired_rescue_packet_makes_message_not_delivered() {
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
     let sent = p.a.send_text(&bob, "gone", NOW, &mut p.rng).unwrap();
+    cap_auto_resends(&p.a);
     let mid = message_id_of(&p.a, &bob, "gone");
     let expires = u64::from(sent[0].expires_at);
     p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
@@ -21512,11 +21530,13 @@ fn fail_lost_marks_not_delivered() {
     let bob = p.b.fingerprint();
     let old = send_lost(&mut p, "lost");
     let row = row_of(&p.a, &bob, "lost");
-    let change =
+    let failed =
         p.a.store
             .transaction(|tx| send::fail_lost(tx, row, LOST))
             .unwrap();
-    assert_eq!(change, Some((bob, row)));
+    assert_eq!(failed.change, Some((bob, row)));
+    // The pass would send it again: no notice from here.
+    assert_eq!(failed.notice, None);
     assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
     let (status, _, _, expired_at) = delivery_state(&p.a, old.id);
     assert_eq!(status, MessageStatus::NotDelivered as i64);
@@ -21529,7 +21549,7 @@ fn fail_lost_marks_not_delivered() {
         p.a.store
             .transaction(|tx| send::fail_lost(tx, row, LOST))
             .unwrap();
-    assert_eq!(again, None);
+    assert_eq!((again.change, again.notice), (None, None));
     let packets = p.a.retry_message(row, LOST, &mut p.rng).unwrap();
     assert_eq!(packets.len(), 1);
 }
@@ -22014,6 +22034,89 @@ fn auto_pass_only_on_sender_device() {
     );
     assert_eq!(sealed_at(&t, at), 0);
     assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().messages, 1);
+}
+
+// --- Automatic resends: the failure notice, given once the app stops
+// trying.
+
+#[test]
+fn failure_notice_waits_for_the_last_automatic_resend() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "thrice", NOW, &mut p.rng).unwrap();
+    let row = row_of(&p.a, &bob, "thrice");
+    let mut at = u64::from(sent[0].expires_at) + 1;
+    // Each failure the pass will send again: no notice.
+    for _ in 1..=auto_resend::AUTO_RESEND_MAX {
+        p.a.expire_due(at).unwrap();
+        assert_eq!(status_of(&p.a, &bob, "thrice"), MessageStatus::NotDelivered);
+        assert!(p.a.take_failed_notices().is_empty());
+        assert_eq!(p.a.send_auto_resends(at, &mut p.rng).unwrap().messages, 1);
+        at += DEFAULT_TTL_SECS + 1;
+    }
+    // The last one fails: the app stops trying, the user is told, once.
+    p.a.expire_due(at).unwrap();
+    assert_eq!(p.a.take_failed_notices(), vec![(bob, row)]);
+    let report = p.a.send_auto_resends(at, &mut p.rng).unwrap();
+    assert_eq!(report.stopped, 1);
+    assert!(p.a.take_failed_notices().is_empty());
+    // A verdict on a deposited packet counts the same way.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let sent = p.a.send_text(&bob, "gone", NOW, &mut p.rng).unwrap();
+    let expiry = u64::from(sent[0].expires_at);
+    p.a.record_deposit(sent[0].id, NODE, NOW + 1).unwrap();
+    assert!(p.a.confirm_expired(sent[0].id, expiry + 1).unwrap());
+    assert!(p.a.take_failed_notices().is_empty());
+}
+
+#[test]
+fn failure_notice_when_the_pass_gives_up_a_lost_message() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    send_lost(&mut p, "capped");
+    let row = row_of(&p.a, &bob, "capped");
+    p.a.store
+        .conn()
+        .execute(
+            "UPDATE messages SET auto_resends = ?2 WHERE id = ?1",
+            [row, i64::from(auto_resend::AUTO_RESEND_MAX)],
+        )
+        .unwrap();
+    assert!(p.a.take_failed_notices().is_empty());
+    let report = p.a.send_auto_resends(LOST, &mut p.rng).unwrap();
+    assert_eq!(report.stopped, 1);
+    assert_eq!(status_of(&p.a, &bob, "capped"), MessageStatus::NotDelivered);
+    assert_eq!(p.a.take_failed_notices(), vec![(bob, row)]);
+    p.a.send_auto_resends(LOST + 60, &mut p.rng).unwrap();
+    assert!(p.a.take_failed_notices().is_empty());
+}
+
+#[test]
+fn silent_contact_lost_message_becomes_not_delivered() {
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    send_lost(&mut p, "lost");
+    let row = row_of(&p.a, &bob, "lost");
+    // Nothing from Bob for 30 days: the pass will not send it again, so
+    // it gets its Retry and its notice.
+    let late = NOW + 31 * AUTO_DAY;
+    assert!(late > LOST);
+    let report = p.a.send_auto_resends(late, &mut p.rng).unwrap();
+    assert_eq!(report.messages, 0);
+    assert_eq!(report.stopped, 1);
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
+    assert_eq!(auto_counter(&p.a, row), (0, None));
+    assert_eq!(p.a.take_failed_notices(), vec![(bob, row)]);
+    p.a.send_auto_resends(late + 60, &mut p.rng).unwrap();
+    assert!(p.a.take_failed_notices().is_empty());
+    // A failure to a contact already silent is told at once.
+    let sent = p.a.send_text(&bob, "late", late, &mut p.rng).unwrap();
+    p.a.expire_due(u64::from(sent[0].expires_at) + 1).unwrap();
+    assert_eq!(
+        p.a.take_failed_notices(),
+        vec![(bob, row_of(&p.a, &bob, "late"))]
+    );
 }
 
 #[test]

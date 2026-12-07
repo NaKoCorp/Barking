@@ -169,6 +169,39 @@ pub(super) fn message_candidates(q: &impl Queries, now: u64) -> Result<Vec<Candi
     Ok(out)
 }
 
+/// Whether the automatic pass may still send my message `message` again
+/// once it failed at `now`: below its cap (`AUTO_RESEND_MAX`), nothing
+/// about it or its contact rules it out (`open_message_sql`), and the
+/// contact alive (`contact_alive`). While it may, no failure notice is
+/// given (`delivery::recompute_failed`): the user is told once, when the
+/// app stops trying. Its deliveries are not looked at (only the sending
+/// device holds contact deliveries, and only those fail a message).
+pub(super) fn will_resend(q: &impl Queries, message: MessageId, now: u64) -> Result<bool> {
+    let contact: Option<Vec<u8>> = q
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT m.contact_fp FROM messages m JOIN contacts c ON c.fp = m.contact_fp \
+                 WHERE m.message_id = ?2 AND m.direction = ?3 AND m.auto_resends < ?4 \
+                 AND {open}",
+                open = open_message_sql("?1"),
+            ),
+            params![
+                to_i64(now),
+                message.0.as_slice(),
+                Direction::Out as i64,
+                i64::from(AUTO_RESEND_MAX),
+            ],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_err)?;
+    match contact {
+        Some(fp) => contact_alive(q, Fingerprint(arr(fp)?), now),
+        None => Ok(false),
+    }
+}
+
 /// An invitation that may go again (`invite_candidates`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct InviteCandidate {
@@ -322,8 +355,8 @@ impl Core {
         for candidate in message_candidates(&self.store, now)? {
             let contact = candidate.contact;
             if candidate.capped {
-                let (change, logged) = self.store.transaction(|tx| {
-                    let change = send::fail_lost(tx, candidate.row_id, now)?;
+                let (failed, logged) = self.store.transaction(|tx| {
+                    let failed = send::fail_lost(tx, candidate.row_id, now)?;
                     let first = tx
                         .conn()
                         .execute(
@@ -336,12 +369,12 @@ impl Core {
                     if first {
                         log_stop(tx, contact, AutoResendStop::Cap, now)?;
                     }
-                    Ok((change, first))
+                    Ok((failed, first))
                 })?;
                 if logged {
                     report.stopped += 1;
                 }
-                self.note_changes(change);
+                self.settle(failed);
                 continue;
             }
             let is_alive = match alive.get(&contact) {
@@ -358,6 +391,11 @@ impl Core {
                 }
             };
             if !is_alive {
+                // Not sent again: a lost one gets its Retry and its notice.
+                let failed = self
+                    .store
+                    .transaction(|tx| send::fail_lost(tx, candidate.row_id, now))?;
+                self.settle(failed);
                 continue;
             }
             let room = MAX_RESENT.saturating_sub(sealed);

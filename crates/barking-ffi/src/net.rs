@@ -36,7 +36,9 @@ pub struct SyncSummary {
     #[uniffi(default = [])]
     pub delivery_changes: Vec<DeliveryChange>,
     /// Sent messages that became `NotDelivered` during the sync (expired
-    /// before any deposit, verdict): the failure notification.
+    /// before any deposit, verdict, or given up by the automatic resends)
+    /// and that the automatic resends will not send again: the failure
+    /// notification, once per message, when the app stops trying.
     #[uniffi(default = [])]
     pub failed: Vec<DeliveryChange>,
     /// Contacts a copy of a message I sent from another of my devices
@@ -297,6 +299,19 @@ pub(crate) fn block_on<F: Future>(f: F) -> Result<F::Output, BarkingError> {
     Ok(out)
 }
 
+/// The failure notices of a sync: those its report took (`failed`), then
+/// those `core` noted after it, each once: the automatic pass runs after
+/// the sync proper (`queue_after_deposits`) and gives a notice for a
+/// message it stops sending again (spec pièces jointes, partie A).
+fn failed_notices(core: &mut Core, mut failed: Vec<(Fingerprint, i64)>) -> Vec<(Fingerprint, i64)> {
+    for notice in core.take_failed_notices() {
+        if !failed.contains(&notice) {
+            failed.push(notice);
+        }
+    }
+    failed
+}
+
 /// What the apps show of `report`, with the delivery changes noted by
 /// `core` during the sync (the same core: they live in memory only) and the
 /// rows the sync's expiry erased first (`expired`).
@@ -433,7 +448,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
         network_up: report.network_up,
         error: report.error,
         delivery_changes: changes_of(core.take_delivery_changes()),
-        failed: changes_of(report.failed),
+        failed: changes_of(failed_notices(core, report.failed)),
         synced_contacts,
         subscribed: u32::try_from(report.subscribed).unwrap_or(u32::MAX),
         unsubscribed: u32::try_from(report.unsubscribed).unwrap_or(u32::MAX),
@@ -1212,6 +1227,37 @@ mod tests {
         let (resends, queued) = run(true);
         assert_eq!(resends, 1);
         assert!(queued >= 1);
+    }
+
+    /// A message the automatic pass gives up after the sync proper (here a
+    /// lost one to a contact silent for 30 days) is in the summary's
+    /// failure notices: the pass runs after the report took its own.
+    #[test]
+    fn summary_lists_failures_the_pass_gave_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = rand::rng();
+        let (mut a, _) =
+            Core::create(&dir.path().join("a.db"), &[1; 32], "a-phone", T, &mut rng).unwrap();
+        let (b, _) =
+            Core::create(&dir.path().join("b.db"), &[2; 32], "b-phone", T, &mut rng).unwrap();
+        let bob = b.fingerprint();
+        a.add_contact(&b.contact_card("Bob").unwrap(), None, T, &mut rng)
+            .unwrap();
+        let sent = a.send_text(&bob, "lost", T, &mut rng).unwrap();
+        a.record_deposit(sent[0].id, "K7QX2M4A", T).unwrap();
+        let row = a.messages_with(&bob, T).unwrap()[0].id;
+        let at = T + 31 * 86_400;
+        a.expire_due(at).unwrap();
+        assert!(a.take_failed_notices().is_empty());
+        queue_after_deposits(&mut a, at, true);
+        let summary = summary(&mut a, clean_report(Vec::new()), Vec::new());
+        assert_eq!(
+            summary.failed,
+            vec![DeliveryChange {
+                contact: bob.to_string(),
+                message_id: row,
+            }]
+        );
     }
 
     /// The key bundle updates whose delay is over leave with the sync's
