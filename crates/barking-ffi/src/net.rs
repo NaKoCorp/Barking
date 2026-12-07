@@ -14,6 +14,7 @@ use barking_net::push::{PushConfig, PushPrefs};
 use barking_net::slots::{self, SlotLookup, SlotOptions};
 use barking_net::{NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
 
+use crate::attachments::AttachmentPreview;
 use crate::delivery::{DeliveryChange, changes_of};
 use crate::device::{Device, now, shown_text};
 use crate::reactions::{NOTIFICATION_CHARS, NewReaction, excerpt};
@@ -110,6 +111,11 @@ pub struct NewMessage {
     /// whatever the preview setting.
     #[uniffi(default = false)]
     pub ephemeral: bool,
+    /// What the message's attachments are (plan, "previews"): the app
+    /// words it ("Photo", "3 photos") and shows the caption, `text`, after
+    /// it. `None` without attachments.
+    #[uniffi(default = None)]
+    pub attachments: Option<AttachmentPreview>,
 }
 
 /// Where the request to be removed stands (`Device::leave_state`).
@@ -348,6 +354,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                 alias,
                 text,
                 ephemeral,
+                attachments,
                 ..
             } => new_messages.push(NewMessage {
                 contact: from.to_string(),
@@ -355,6 +362,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                 text: if ephemeral { String::new() } else { text },
                 needs_update: false,
                 ephemeral,
+                attachments: AttachmentPreview::of(attachments),
             }),
             // A placeholder row in the conversation: a line that asks for
             // a newer version, with no text.
@@ -364,6 +372,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                 text: String::new(),
                 needs_update: true,
                 ephemeral: false,
+                attachments: None,
             }),
             // Only what a contact adds is worth a notification; a removal
             // or a superseded set just reloads the conversation.
@@ -408,6 +417,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
                         text,
                         needs_update: false,
                         ephemeral: false,
+                        attachments: None,
                     });
                 } else {
                     repeats += 1;

@@ -24,7 +24,7 @@ use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
 use crate::mailbox::{day_of, session_mailbox};
-use crate::media::{HolderNode, MediaRef};
+use crate::media::{HolderNode, MediaRef, attachment_preview};
 use crate::packet::{ACK_GRACE_SECS, Kind, Packet, PacketId, ack};
 use crate::ratchet::{RatchetMessage, RatchetState};
 use crate::store::{Direction, MessageId, MessageInsert, MessageStatus, Queries, SessionRow};
@@ -1008,8 +1008,9 @@ fn accept(
 /// (`attachments::record_received_attachments`), ack emitted. An ephemeral
 /// is not seen yet: it is erased `UNSEEN_CEILING_SECS` after `now` unless
 /// one of my devices shows it first. A GIF's outcome text is
-/// [`MediaRef::preview`], what its notification shows, as is the first
-/// attachment's for attachments without a caption.
+/// [`MediaRef::preview`], what its notification shows; attachments keep
+/// their caption as text (possibly empty) and give their kind and count
+/// (`attachment_preview`), which the app words in its language.
 #[allow(clippy::too_many_arguments)]
 fn record_message(
     q: &impl Queries,
@@ -1035,10 +1036,7 @@ fn record_message(
     // A message already received once (`inbound`, never purged) stays as
     // it is: a resend or a retry of it, even one I deleted since, is a
     // duplicate.
-    let preview = media
-        .as_ref()
-        .or(attachments.first().filter(|_| text.is_empty()))
-        .map(MediaRef::preview);
+    let preview = media.as_ref().map(MediaRef::preview);
     let inserted = !q.inbound_has_message(message_id)?
         && q.insert_message_row(&MessageInsert {
             contact_fp: row.contact_fp,
@@ -1103,6 +1101,7 @@ fn record_message(
         text: preview.map_or(text, str::to_owned),
         ack,
         ephemeral: ttl_secs.is_some(),
+        attachments: attachment_preview(attachments),
     })
 }
 

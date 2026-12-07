@@ -61,6 +61,7 @@ use crate::identity::{
     RescueKeys, RootIdentity, safety_number,
 };
 use crate::mailbox::{MailboxId, day_of, intro_mailbox, session_mailbox};
+use crate::media::AttachmentPreview;
 use crate::packet::{DEFAULT_TTL_SECS, Kind, Packet, PacketId};
 use crate::ratchet::RatchetState;
 use crate::store::{MessageId, MessageRow, MessageStatus, Queries, Store};
@@ -181,13 +182,16 @@ pub enum ReceiveOutcome {
     /// `accept_request` once its sender no longer waits for it: that one is
     /// not queued and must not be sent (spec §7.3).
     /// `ephemeral`: the message carries a delay (its notification must not
-    /// show the text).
+    /// show the text). `attachments`: what the message's attachments are
+    /// (kind, count), for the app to word in its language; `text` is then
+    /// the caption, possibly empty (plan, "previews").
     Message {
         from: Fingerprint,
         alias: Option<String>,
         text: String,
         ack: Packet,
         ephemeral: bool,
+        attachments: Option<AttachmentPreview>,
     },
     /// Verified ack for one of my packets, its delivery now `Received`.
     AckReceived {

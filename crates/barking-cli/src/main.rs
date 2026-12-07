@@ -1110,9 +1110,15 @@ fn show_outcome(
             alias,
             text,
             ack,
+            attachments,
             ..
         } => {
             let who = alias.unwrap_or_else(|| from.to_string());
+            // Attachments without a caption: their kind, as a line.
+            let text = match attachments {
+                Some(p) if text.is_empty() => p.kind.preview().to_owned(),
+                _ => text,
+            };
             print!("{}", render_message(&who, &text));
             match ack_sink {
                 AckSink::Dir(dir) => {

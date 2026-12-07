@@ -1,16 +1,18 @@
 //! `Device` against a local test network: sync, quick sync, nodes added by hand.
 
+mod common;
+
 use std::sync::Arc;
 
 use barking_core::store::{Queries, Store};
 use barking_ffi::{
-    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, DeviceConfig,
-    EraseSummary, Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary,
-    recover_device,
+    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, EraseSummary,
+    Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary, recover_device,
 };
 use barking_node::testing::{
     FakeRelay, TICK, id_of, key, network, network_with, set_clock_offset, stop_all,
 };
+use common::config;
 
 /// The nodes' clock offset (`set_clock_offset`) is process-wide, and
 /// `cargo test` runs the tests of this file in parallel in one process: a
@@ -19,16 +21,6 @@ use barking_node::testing::{
 /// made while the clock is days ahead is refused `Expired` and never retried
 /// (`sync_reports_delivery_changes` left its ack undeposited this way).
 static NODE_CLOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
-
-fn config(dir: &tempfile::TempDir, key_byte: u8) -> DeviceConfig {
-    DeviceConfig {
-        db_path: dir.path().join("barking.db").display().to_string(),
-        lock_path: dir.path().join("barking.lock").display().to_string(),
-        db_key: vec![key_byte; 32],
-        lock_timeout_ms: 1_000,
-        allow_private: true,
-    }
-}
 
 /// Alice and Bob, each holding the other's card under an alias.
 fn paired_devices(da: &tempfile::TempDir, db: &tempfile::TempDir) -> (Arc<Device>, Arc<Device>) {

@@ -765,6 +765,14 @@ impl Core {
         planned
     }
 
+    /// The attachment rows of `message_row` in album order (the ids the
+    /// transfer jobs and their records carry), empty for a message without
+    /// any: what lets a runner match its in-flight progress and the user's
+    /// cancels to the views of `attachment_views`.
+    pub fn attachment_rows(&self, message_row: i64) -> Result<Vec<i64>> {
+        linked(&self.store, message_row)
+    }
+
     /// The attachments of `message_row` in album order, as its bubble
     /// shows them at `now` on `net` (empty for a message without any). A
     /// received attachment not downloaded past its expiry shows `Expired`.

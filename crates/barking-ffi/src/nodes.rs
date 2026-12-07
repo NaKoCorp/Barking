@@ -984,6 +984,7 @@ mod tests {
             db_key: vec![1; 32],
             lock_timeout_ms: 0,
             allow_private: true,
+            attachments_dir: dir.path().join("attachments").display().to_string(),
         };
         let d = Device::create(config, "a".into()).unwrap().device;
         let key = barking_node::testing::key(n);
