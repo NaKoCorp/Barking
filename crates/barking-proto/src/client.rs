@@ -1,4 +1,5 @@
-//! QUIC client (spec §7.1): pinned connection, `Hello`, deposit and pickup.
+//! QUIC client (spec §7.1): pinned connection, `Hello`, deposit and pickup,
+//! and attachment chunks (protocol 7).
 //!
 //! The client distrusts the node as much as the node distrusts it:
 //! - a difficulty announced beyond `MAX_POW_BITS` is a protocol
@@ -49,6 +50,7 @@ use ed25519_dalek::SigningKey;
 use quinn::{Connection, Endpoint};
 use tokio::time::timeout;
 
+use crate::chunk::{self, ChunkRead, MAX_CHUNK_BYTES, PutChunk};
 use crate::frame::{self, FrameError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
 use crate::msg::{
     ACK_CURSOR_BASE, ErrorReason, Limits, MAX_PAGE_ITEMS, NodeInfoReport, Request, Response,
@@ -100,6 +102,19 @@ pub fn page_timeout(bytes: u32) -> Duration {
     PAGE_TIMEOUT_BASE
         .saturating_add(transfer)
         .min(FETCH_PAGE_TIMEOUT)
+}
+
+/// Lowest throughput a chunk transfer's timeout allows for (`chunk_timeout`).
+pub const CHUNK_TIMEOUT_RATE: u64 = 64 * 1024;
+/// Part of a chunk transfer's timeout that does not depend on its size.
+pub const CHUNK_TIMEOUT_BASE: Duration = Duration::from_secs(20);
+
+/// Timeout of a chunk transfer of `len` bytes, either way (`put_chunk`,
+/// `get_chunk`): `CHUNK_TIMEOUT_BASE` plus the time it takes at
+/// `CHUNK_TIMEOUT_RATE` (4 MiB: about 84 s).
+pub fn chunk_timeout(len: u32) -> Duration {
+    let transfer = Duration::from_secs_f64(f64::from(len) / CHUNK_TIMEOUT_RATE as f64);
+    CHUNK_TIMEOUT_BASE.saturating_add(transfer)
 }
 
 /// Smallest item a node can serve: a packet of the smallest tier (`Tier::S`,
@@ -1031,6 +1046,152 @@ impl Session {
     /// True if the node announced that it accepts wake subscriptions.
     pub fn wake_supported(&self) -> bool {
         self.limits.wake
+    }
+
+    /// True if the node announced that it stores attachment chunks
+    /// (`Limits::max_chunk_bytes` above 0, protocol 7).
+    pub fn attachments_supported(&self) -> bool {
+        self.limits.max_chunk_bytes > 0
+    }
+
+    /// Stores an attachment chunk of `data` under `delete_key` (the
+    /// attachment's deletion public key) until `expires_at`. Computes the
+    /// proof of work (`chunk::solve_put_pow`) at the session's base
+    /// difficulty and, on `PowTooWeak` (the node adds a surcharge as its
+    /// chunks fill up), retries with 2 more bits up to `MAX_POW_BITS`, as
+    /// `deposit` does. Each attempt sends the bytes again, within
+    /// `chunk_timeout`. `Ok(Ok(expires_at))`: the expiry the node stored (at
+    /// most 7 days out); `Ok(Err(reason))`: refusal by the node.
+    pub async fn put_chunk(
+        &mut self,
+        chunk: [u8; 32],
+        delete_key: [u8; 32],
+        expires_at: u64,
+        data: &[u8],
+    ) -> Result<core::result::Result<u64, ErrorReason>> {
+        let len = u32::try_from(data.len())
+            .ok()
+            .filter(|l| *l <= MAX_CHUNK_BYTES)
+            .ok_or(ClientError::Protocol("chunk too large"))?;
+        let mut put = PutChunk {
+            chunk,
+            len,
+            data_hash: *blake3::hash(data).as_bytes(),
+            delete_key,
+            expires_at,
+            pow: 0,
+        };
+        let content = chunk::put_pow_content(&put);
+        let mailbox = chunk::put_pow_mailbox(&chunk);
+        let mut bits = self.pow_bits;
+        loop {
+            put.pow = self.prove(content, mailbox, bits).await?;
+            match self.put_chunk_once(&put, data).await? {
+                Err(ErrorReason::PowTooWeak) if bits < pow::MAX_POW_BITS => {
+                    bits = retry_bits(bits);
+                }
+                other => return Ok(other),
+            }
+        }
+    }
+
+    /// One `PutChunk`: the request frame, then the bytes, then the answer.
+    /// A node that refuses before reading the bytes stops the stream: the
+    /// write fails and its answer is read all the same.
+    async fn put_chunk_once(
+        &self,
+        put: &PutChunk,
+        data: &[u8],
+    ) -> Result<core::result::Result<u64, ErrorReason>> {
+        let req = Request::from(put.clone());
+        let resp = timeout(chunk_timeout(put.len), async {
+            let (mut send, mut recv) = self.conn.open_bi().await?;
+            frame::write(&mut send, &req, MAX_REQUEST_BYTES).await?;
+            if send.write_all(data).await.is_ok() {
+                let _ = send.finish();
+            }
+            Ok::<_, ClientError>(frame::read::<Response>(&mut recv, MAX_RESPONSE_BYTES).await?)
+        })
+        .await
+        .map_err(|_| ClientError::Timeout)??;
+        match resp {
+            Response::ChunkStored { expires_at } => Ok(Ok(expires_at)),
+            Response::Error(r) => Ok(Err(r)),
+            _ => Err(ClientError::Protocol("unexpected response to PutChunk")),
+        }
+    }
+
+    /// Reads a chunk, no signature needed: its bytes and the expiry the node
+    /// stored, or `NotFound`. The answer comes within `REQUEST_TIMEOUT`, the
+    /// bytes within `chunk_timeout` of their length; a length above
+    /// `MAX_CHUNK_BYTES`, or bytes beyond it, is a protocol error. The bytes
+    /// are not checked here: the caller authenticates them.
+    pub async fn get_chunk(&self, chunk: [u8; 32]) -> Result<ChunkRead> {
+        let (mut recv, resp) = timeout(REQUEST_TIMEOUT, async {
+            let (mut send, mut recv) = self.conn.open_bi().await?;
+            frame::write(&mut send, &Request::GetChunk { chunk }, MAX_REQUEST_BYTES).await?;
+            let _ = send.finish();
+            let resp = frame::read::<Response>(&mut recv, MAX_RESPONSE_BYTES).await?;
+            Ok::<_, ClientError>((recv, resp))
+        })
+        .await
+        .map_err(|_| ClientError::Timeout)??;
+        let (len, expires_at) = match resp {
+            Response::Chunk { len, expires_at } => (len, expires_at),
+            Response::Error(ErrorReason::NotFound) => return Ok(ChunkRead::NotFound),
+            Response::Error(r) => return Err(ClientError::Refused(r)),
+            _ => return Err(ClientError::Protocol("unexpected response to GetChunk")),
+        };
+        if len > MAX_CHUNK_BYTES {
+            return Err(ClientError::Protocol("chunk too large"));
+        }
+        let bytes = timeout(chunk_timeout(len), async {
+            let mut bytes = vec![0; len as usize];
+            recv.read_exact(&mut bytes)
+                .await
+                .map_err(|_| ClientError::Protocol("chunk cut short"))?;
+            // Exactly `len` bytes: the stream ends there.
+            recv.read_to_end(0)
+                .await
+                .map_err(|_| ClientError::Protocol("bytes beyond the chunk"))?;
+            Ok::<_, ClientError>(bytes)
+        })
+        .await
+        .map_err(|_| ClientError::Timeout)??;
+        Ok(ChunkRead::Data { bytes, expires_at })
+    }
+
+    /// Erases the chunks held under `delete_key` stored at or before `at`.
+    /// `sig` signs `chunk::delete_signed_bytes(&delete_key, at)`; the proof
+    /// of work over those bytes is computed at the session's base
+    /// difficulty, 2 bits more on `PowTooWeak`. `Ok(Ok(()))` whether or not
+    /// the node held any; `Ok(Err(reason))`: refusal by the node.
+    pub async fn delete_chunks_proved(
+        &mut self,
+        delete_key: [u8; 32],
+        at: u64,
+        sig: [u8; 64],
+    ) -> Result<core::result::Result<(), ErrorReason>> {
+        let content = chunk::delete_pow_content(&delete_key, at);
+        let mailbox = chunk::delete_pow_mailbox(&delete_key);
+        let mut bits = self.pow_bits;
+        loop {
+            let pow = self.prove(content, mailbox, bits).await?;
+            let req = Request::DeleteChunks {
+                delete_key,
+                at,
+                sig,
+                pow,
+            };
+            match self.request(&req).await? {
+                Response::Ok => return Ok(Ok(())),
+                Response::Error(ErrorReason::PowTooWeak) if bits < pow::MAX_POW_BITS => {
+                    bits = retry_bits(bits);
+                }
+                Response::Error(r) => return Ok(Err(r)),
+                _ => return Err(ClientError::Protocol("unexpected response to DeleteChunks")),
+            }
+        }
     }
 
     async fn deposit_once(

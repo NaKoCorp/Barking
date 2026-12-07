@@ -381,6 +381,7 @@ dependencies = [
  "barking-node",
  "barking-packet",
  "barking-proto",
+ "blake3",
  "clap",
  "data-encoding",
  "ed25519-dalek",

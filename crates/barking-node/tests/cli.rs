@@ -250,10 +250,15 @@ fn message(n: u8, mailbox: [u8; 16]) -> Vec<u8> {
     .encode()
 }
 
-/// Looks for `needle` in all the files of the directory (database, WAL...).
+/// Looks for `needle` in all the files of the directory (database, WAL...)
+/// and of its subdirectories (the attachment chunks).
 fn files_contain(dir: &Path, needle: &[u8]) -> bool {
     fs::read_dir(dir).unwrap().any(|e| {
-        let bytes = fs::read(e.unwrap().path()).unwrap();
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            return files_contain(&path, needle);
+        }
+        let bytes = fs::read(path).unwrap();
         bytes.windows(needle.len()).any(|w| w == needle)
     })
 }

@@ -71,6 +71,8 @@ pub struct Dht {
     key: SigningKey,
     id: NodeId,
     cfg: DhtConfig,
+    /// The node stores attachment chunks: said in its record.
+    attachments: bool,
     policy: RecordPolicy,
     /// Our record, republished by maintenance.
     record: Mutex<NodeRecord>,
@@ -114,9 +116,11 @@ impl Dht {
         db_jobs_per_peer: u32,
         tick: Option<Duration>,
         limits: DiversityLimits,
+        attachments: bool,
     ) -> Dht {
         let id = NodeId::from_public_key(&key.verifying_key());
-        let record = NodeRecord::sign(&key, cfg.public_v4, cfg.public_v6, unix_now());
+        let record =
+            NodeRecord::sign_with(&key, cfg.public_v4, cfg.public_v6, attachments, unix_now());
         Dht {
             policy: RecordPolicy::network(cfg.allow_private_addrs),
             pool: PeerPool::new(
@@ -128,6 +132,7 @@ impl Dht {
             key,
             id,
             cfg,
+            attachments,
             record: Mutex::new(record),
             table: Mutex::new(RoutingTable::with_limits(id, limits)),
             limiter: PeerLimiter::new(),
@@ -162,8 +167,13 @@ impl Dht {
 
     /// Signs a new record dated `now` (spec §6.1).
     pub fn republish(&self, now: u64) {
-        *lock(&self.record) =
-            NodeRecord::sign(&self.key, self.cfg.public_v4, self.cfg.public_v6, now);
+        *lock(&self.record) = NodeRecord::sign_with(
+            &self.key,
+            self.cfg.public_v4,
+            self.cfg.public_v6,
+            self.attachments,
+            now,
+        );
     }
 
     /// Access to the table (never held across an await).
@@ -762,6 +772,7 @@ mod tests {
             4,
             None,
             DiversityLimits::SPEC,
+            false,
         )
     }
 
@@ -925,6 +936,7 @@ mod tests {
             4,
             None,
             DiversityLimits::SPEC,
+            false,
         );
         let id = NodeId([9; 32]);
         let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -969,6 +981,7 @@ mod tests {
             4,
             None,
             DiversityLimits::SPEC,
+            false,
         );
         let id = NodeId([9; 32]);
         let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

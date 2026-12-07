@@ -8,8 +8,8 @@
 //! creations and slot proof checks included) raised,
 //! cadences brought down to `TICK`, and the test-only hooks of
 //! `ServerConfig` (`test_swallow_deposits`, `test_response_delay`,
-//! `test_send_rate`, `test_purge_interval`), and a clock offset shared by
-//! the nodes of the process (`set_clock_offset`).
+//! `test_send_rate`, `test_purge_interval`, `test_chunk_rate`), and a clock
+//! offset shared by the nodes of the process (`set_clock_offset`).
 
 use std::collections::{BTreeSet, HashSet};
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::config::{DEFAULT_REPLICATION_BYTES_PER_HOUR, DhtConfig};
+use crate::limits::ChunkLimits;
 use crate::server::{self, ServerConfig, ServerStats};
 use crate::wake::WakeConfig;
 use crate::{NodeStore, Policy};
@@ -145,6 +146,14 @@ pub struct NodeSpec {
     /// clients of other crates use; `ProofParams::LIGHT` for tests that
     /// create many slots and solve with it.
     pub slot_proof: ProofParams,
+    /// `ChunkLimits::max_bytes` (`attachments_max_bytes`): the spec's
+    /// default; 0 disables attachments.
+    pub attachments_max_bytes: u64,
+    /// `ChunkLimits::bytes_per_ip_per_day`: lifted by default (1 TiB), the
+    /// tests' clients sharing 127.0.0.1.
+    pub chunk_bytes_per_ip_per_day: u64,
+    /// `ServerConfig::test_chunk_rate`.
+    pub chunk_rate: Option<u64>,
 }
 
 impl NodeSpec {
@@ -165,6 +174,9 @@ impl NodeSpec {
             wake_allow_private: false,
             version: PROTOCOL_VERSION,
             slot_proof: ProofParams::SLOT,
+            attachments_max_bytes: ChunkLimits::default().max_bytes,
+            chunk_bytes_per_ip_per_day: 1 << 40,
+            chunk_rate: None,
         }
     }
 }
@@ -215,6 +227,39 @@ impl TestNode {
                 Some((path, bytes))
             })
             .collect()
+    }
+
+    /// Number of attachment chunks the node holds, read from its database
+    /// (expired ones not yet purged included).
+    pub fn stored_chunks(&self) -> u64 {
+        let store = NodeStore::open_read_only(self.dir.path().join("node.db"))
+            .expect("node database opens read-only");
+        store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get::<_, i64>(0))
+            .map(|n| u64::try_from(n).unwrap_or(0))
+            .expect("chunk rows counted")
+    }
+
+    /// Number of chunk files in the node's chunk directory (temporary
+    /// files of deposits in progress not included).
+    pub fn chunk_files(&self) -> usize {
+        let root = self.dir.path().join("chunks");
+        std::fs::read_dir(&root)
+            .map(|shards| {
+                shards
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_dir())
+                    .filter_map(|e| std::fs::read_dir(e.path()).ok())
+                    .map(|files| files.filter_map(|f| f.ok()).count())
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    /// `PutChunk` requests the node accepted since it started.
+    pub fn chunk_puts(&self) -> u64 {
+        self.stats.chunk_puts()
     }
 
     /// Number of packets the node holds, read from its database.
@@ -312,15 +357,20 @@ fn launch(
     cfg.slot_limits.creations_per_day = 1_000_000;
     cfg.slot_limits.proof_checks_per_hour = 1_000_000;
     cfg.slot_proof = spec.slot_proof;
+    cfg.chunk_limits.max_bytes = spec.attachments_max_bytes;
+    cfg.chunk_limits.bytes_per_ip_per_day = spec.chunk_bytes_per_ip_per_day;
     if spec.shared_ip {
         cfg.limits.max_connections_per_ip = 1_000;
         cfg.limits.requests_per_sec = 10_000;
         cfg.limits.bytes_per_sec = 1 << 30;
+        cfg.chunk_limits.streams_per_group = 1_000;
+        cfg.chunk_limits.bytes_per_sec_per_group = 1 << 30;
     }
     cfg.test_swallow_deposits = spec.swallow_deposits;
     cfg.test_response_delay = spec.response_delay;
     cfg.test_send_rate = spec.send_rate;
     cfg.test_purge_interval = spec.purge_interval;
+    cfg.test_chunk_rate = spec.chunk_rate;
     cfg.wake = spec.wake.clone();
     cfg.wake_allow_private = spec.wake_allow_private;
     cfg.version = spec.version;

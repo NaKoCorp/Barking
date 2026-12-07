@@ -1,0 +1,398 @@
+//! Attachment chunks on a running node (protocol 7): deposit, read without
+//! signature, signed deletion, expiry, quotas and the capability the node
+//! announces. Its own test binary: some tests move the process-wide test
+//! clock, so every test of this binary holds `CLOCK` (`cargo test` runs them
+//! in one process).
+
+use std::net::SocketAddr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use barking_node::testing::{
+    LONG, NodeSpec, TestNode, anon, local_dht, local_socket, set_clock_offset, start_node,
+};
+use barking_packet::{DEFAULT_HOPS, Kind, MailboxId, Packet, PacketId, Tier};
+use barking_proto::chunk::{CHUNK_LIFETIME_SECS, delete_signed_bytes};
+use barking_proto::client::{self, ClientError, Session};
+use barking_proto::{ChunkRead, ErrorReason, MAX_CHUNK_BYTES, Request, Response};
+use ed25519_dalek::{Signer, SigningKey};
+use tokio::sync::{Mutex, MutexGuard};
+
+/// Held by every test: the clock offset is process-wide.
+static CLOCK: Mutex<()> = Mutex::const_new(());
+
+/// The clock lock; the offset goes back to 0 when it is dropped, even after
+/// a failed assertion.
+struct Clock(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Drop for Clock {
+    fn drop(&mut self) {
+        set_clock_offset(0);
+    }
+}
+
+async fn clock() -> Clock {
+    let g = CLOCK.lock().await;
+    set_clock_offset(0);
+    Clock(g)
+}
+
+const MIB: usize = 1 << 20;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn node_with(configure: impl FnOnce(&mut NodeSpec)) -> TestNode {
+    let (socket, v4) = local_socket();
+    let mut spec = NodeSpec::new(0, None);
+    configure(&mut spec);
+    start_node(spec, vec![socket], SocketAddr::V4(v4))
+}
+
+/// A node with a hash table (it answers `Ping` with its record).
+fn dht_node_with(configure: impl FnOnce(&mut NodeSpec)) -> TestNode {
+    let (socket, v4) = local_socket();
+    let mut spec = NodeSpec::new(0, Some(local_dht(v4, vec![], 1 << 20)));
+    configure(&mut spec);
+    start_node(spec, vec![socket], SocketAddr::V4(v4))
+}
+
+fn data(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+fn deletion_key() -> SigningKey {
+    SigningKey::from_bytes(&[42; 32])
+}
+
+async fn put(s: &mut Session, id: u8, key: &SigningKey, bytes: &[u8]) -> Result<u64, ErrorReason> {
+    s.put_chunk(
+        [id; 32],
+        key.verifying_key().to_bytes(),
+        now() + 86_400,
+        bytes,
+    )
+    .await
+    .expect("put answered")
+}
+
+async fn delete(
+    s: &mut Session,
+    key: &SigningKey,
+    signer: &SigningKey,
+    at: u64,
+) -> Result<(), ErrorReason> {
+    let dk = key.verifying_key().to_bytes();
+    let sig = signer.sign(&delete_signed_bytes(&dk, at)).to_bytes();
+    s.delete_chunks_proved(dk, at, sig)
+        .await
+        .expect("delete answered")
+}
+
+async fn read(s: &Session, id: u8) -> ChunkRead {
+    s.get_chunk([id; 32]).await.expect("get answered")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_then_get_without_signature() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    assert!(s.attachments_supported());
+    assert_eq!(s.limits().max_chunk_bytes, MAX_CHUNK_BYTES);
+    let bytes = data(MAX_CHUNK_BYTES as usize, 7);
+    assert_eq!(bytes.len(), 4 * MIB + 16);
+    let key = deletion_key();
+    // Asked a little beyond 7 days (within the clock skew): the node keeps
+    // it 7 days at most and says so.
+    let stored = s
+        .put_chunk(
+            [1; 32],
+            key.verifying_key().to_bytes(),
+            now() + CHUNK_LIFETIME_SECS + 3_000,
+            &bytes,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored <= now() + CHUNK_LIFETIME_SECS, "expiry clamped");
+    assert!(stored + 60 >= now() + CHUNK_LIFETIME_SECS);
+    assert_eq!(node.chunk_puts(), 1);
+    assert_eq!(node.stored_chunks(), 1);
+    assert_eq!(node.chunk_files(), 1);
+    // Another session, no signature: the id is enough.
+    let other = anon(&node).await;
+    let ChunkRead::Data {
+        bytes: got,
+        expires_at,
+    } = read(&other, 1).await
+    else {
+        panic!("chunk not found");
+    };
+    assert!(got == bytes, "same bytes");
+    assert_eq!(expires_at, stored);
+    assert!(expires_at <= now() + 604_800);
+    assert_eq!(read(&other, 2).await, ChunkRead::NotFound);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_with_wrong_hash_is_malformed_and_not_stored() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(64 * 1024, 1);
+    let mut req = barking_proto::PutChunk {
+        chunk: [3; 32],
+        len: bytes.len() as u32,
+        // The hash of other bytes.
+        data_hash: *blake3::hash(b"other bytes").as_bytes(),
+        delete_key: key.verifying_key().to_bytes(),
+        expires_at: now() + 3_600,
+        pow: 0,
+    };
+    req.pow = barking_proto::chunk::solve_put_pow(&req, s.pow_bits()).unwrap();
+    let (mut send, mut recv) = s.connection().open_bi().await.unwrap();
+    barking_proto::frame::write(
+        &mut send,
+        &Request::from(req),
+        barking_proto::frame::MAX_REQUEST_BYTES,
+    )
+    .await
+    .unwrap();
+    send.write_all(&bytes).await.unwrap();
+    send.finish().unwrap();
+    let resp: Response =
+        barking_proto::frame::read(&mut recv, barking_proto::frame::MAX_RESPONSE_BYTES)
+            .await
+            .unwrap();
+    assert_eq!(resp, Response::Error(ErrorReason::Malformed));
+    assert_eq!(node.stored_chunks(), 0);
+    assert_eq!(node.chunk_files(), 0);
+    assert_eq!(node.chunk_puts(), 0);
+    assert_eq!(read(&s, 3).await, ChunkRead::NotFound);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_needs_the_key_signature() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(2 * MIB, 2);
+    put(&mut s, 4, &key, &bytes).await.unwrap();
+    put(&mut s, 5, &key, &bytes).await.unwrap();
+    assert_eq!(node.stored_chunks(), 2);
+    let at = now();
+    // Signed by another key: refused, the chunks stay.
+    let thief = SigningKey::from_bytes(&[43; 32]);
+    assert_eq!(
+        delete(&mut s, &key, &thief, at).await,
+        Err(ErrorReason::Malformed)
+    );
+    assert!(matches!(read(&s, 4).await, ChunkRead::Data { .. }));
+    // Signed by the deletion key: both chunks and their files go.
+    assert_eq!(delete(&mut s, &key, &key, at).await, Ok(()));
+    assert_eq!(read(&s, 4).await, ChunkRead::NotFound);
+    assert_eq!(read(&s, 5).await, ChunkRead::NotFound);
+    assert_eq!(node.stored_chunks(), 0);
+    assert_eq!(node.chunk_files(), 0);
+    // Nothing left to delete: still `Ok`.
+    assert_eq!(delete(&mut s, &key, &key, at).await, Ok(()));
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replayed_delete_spares_reupload() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(256 * 1024, 3);
+    put(&mut s, 6, &key, &bytes).await.unwrap();
+    let at = now();
+    assert_eq!(delete(&mut s, &key, &key, at).await, Ok(()));
+    assert_eq!(read(&s, 6).await, ChunkRead::NotFound);
+    // The re-upload lands at least 2 s after the deletion's time.
+    set_clock_offset(2);
+    put(&mut s, 6, &key, &bytes).await.unwrap();
+    // The same deletion, sent again, spares it.
+    assert_eq!(delete(&mut s, &key, &key, at).await, Ok(()));
+    let ChunkRead::Data { bytes: got, .. } = read(&s, 6).await else {
+        panic!("the re-upload was erased");
+    };
+    assert!(got == bytes);
+    assert_eq!(node.stored_chunks(), 1);
+    assert_eq!(node.chunk_files(), 1);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_then_reput_and_put_then_delete_keep_rows_and_files_together() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let key = deletion_key();
+    let bytes = data(512 * 1024, 4);
+    let mut a = anon(&node).await;
+    let mut b = anon(&node).await;
+    for round in 0..6u8 {
+        // A deletion and a re-upload of the same chunk race; whatever the
+        // order, a row has its file and a file its row.
+        put(&mut a, 7, &key, &bytes).await.unwrap();
+        set_clock_offset(u64::from(round) * 2 + 2);
+        let at = now() + u64::from(round) * 2 + 2;
+        let (p, d) = tokio::join!(put(&mut a, 7, &key, &bytes), delete(&mut b, &key, &key, at));
+        p.unwrap();
+        d.unwrap();
+        assert_eq!(
+            node.stored_chunks(),
+            node.chunk_files() as u64,
+            "round {round}"
+        );
+        match read(&a, 7).await {
+            ChunkRead::Data { bytes: got, .. } => assert!(got == bytes),
+            ChunkRead::NotFound => assert_eq!(node.stored_chunks(), 0),
+        }
+    }
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chunks_expire_after_seven_days() {
+    let _clock = clock().await;
+    let node = node_with(|spec| spec.purge_interval = Some(Duration::from_millis(100)));
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    put(&mut s, 8, &key, &data(64 * 1024, 5)).await.unwrap();
+    assert_eq!(node.chunk_files(), 1);
+    set_clock_offset(604_800 + 120);
+    let deadline = tokio::time::Instant::now() + LONG;
+    while node.stored_chunks() > 0 || node.chunk_files() > 0 {
+        assert!(tokio::time::Instant::now() < deadline, "chunk not purged");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(read(&s, 8).await, ChunkRead::NotFound);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attachment_quota_is_separate() {
+    let _clock = clock().await;
+    let node = node_with(|spec| spec.attachments_max_bytes = 8 * MIB as u64 + 32);
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(MAX_CHUNK_BYTES as usize, 6);
+    put(&mut s, 9, &key, &bytes).await.unwrap();
+    put(&mut s, 10, &key, &bytes).await.unwrap();
+    assert_eq!(
+        put(&mut s, 11, &key, &bytes).await,
+        Err(ErrorReason::NodeFull)
+    );
+    assert_eq!(node.stored_chunks(), 2);
+    assert_eq!(node.chunk_files(), 2);
+    // Messages have their own quota.
+    let packet = Packet {
+        kind: Kind::Message,
+        hops: DEFAULT_HOPS,
+        tier: Tier::S,
+        id: PacketId([1; 16]),
+        expires_at: u32::try_from(now() + 86_400).unwrap(),
+        mailbox: MailboxId([1; 16]),
+        payload: vec![1; 16],
+    };
+    assert_eq!(s.deposit(&packet.encode()).await.unwrap(), Ok(()));
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_address_daily_bytes() {
+    let _clock = clock().await;
+    let node = node_with(|spec| {
+        spec.chunk_bytes_per_ip_per_day = 8 * MIB as u64 + 32;
+        spec.shared_ip = false;
+    });
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(MAX_CHUNK_BYTES as usize, 8);
+    put(&mut s, 12, &key, &bytes).await.unwrap();
+    put(&mut s, 13, &key, &bytes).await.unwrap();
+    assert_eq!(
+        put(&mut s, 14, &key, &bytes).await,
+        Err(ErrorReason::RateLimited)
+    );
+    assert_eq!(node.stored_chunks(), 2);
+    assert_eq!(node.chunk_puts(), 2);
+    node.stop().await;
+}
+
+async fn pong_record(node: &TestNode) -> barking_proto::NodeRecord {
+    let s = anon(node).await;
+    match s.request(&Request::Ping { from: None }).await.unwrap() {
+        Response::Pong { record } => record,
+        other => panic!("Pong expected, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabled_node_refuses_and_announces_none() {
+    let _clock = clock().await;
+    let node = dht_node_with(|spec| spec.attachments_max_bytes = 0);
+    let mut s = anon(&node).await;
+    assert!(!s.attachments_supported());
+    assert_eq!(s.limits().max_chunk_bytes, 0);
+    let key = deletion_key();
+    assert_eq!(
+        put(&mut s, 15, &key, &data(64 * 1024, 9)).await,
+        Err(ErrorReason::Unsupported)
+    );
+    assert!(matches!(
+        s.get_chunk([15; 32]).await,
+        Err(ClientError::Refused(ErrorReason::Unsupported))
+    ));
+    assert_eq!(
+        delete(&mut s, &key, &key, now()).await,
+        Err(ErrorReason::Unsupported)
+    );
+    assert_eq!(node.stored_chunks(), 0);
+    assert!(!pong_record(&node).await.attachments);
+    node.stop().await;
+
+    let node = dht_node_with(|_| {});
+    assert!(pong_record(&node).await.attachments);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_protocol_is_refused() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let (_endpoint, conn) = client::open_connection(node.addr, node.id).await.unwrap();
+    let resp = client::request(
+        &conn,
+        &Request::Hello {
+            version: 6,
+            min_version: 6,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp, Response::Error(ErrorReason::VersionTooOld));
+    node.stop().await;
+}
+
+#[test]
+fn chunk_timeout_grows_with_the_chunk() {
+    assert_eq!(client::chunk_timeout(0), Duration::from_secs(20));
+    assert_eq!(client::chunk_timeout(64 * 1024), Duration::from_secs(21));
+    assert_eq!(
+        client::chunk_timeout(MAX_CHUNK_BYTES),
+        Duration::from_secs(20) + Duration::from_secs_f64(f64::from(MAX_CHUNK_BYTES) / 65_536.0)
+    );
+}

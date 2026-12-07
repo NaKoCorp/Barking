@@ -2,6 +2,7 @@
 //! anti-abuse limits and QUIC server.
 
 pub mod chunk_store;
+mod chunks;
 pub mod config;
 pub mod dht;
 pub mod info;

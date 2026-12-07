@@ -19,6 +19,11 @@
 //!   `SlotLimits::proof_checks_per_hour`, full at the start. A group is kept
 //!   there, under a hash of its key salted per process, until its bucket
 //!   is full again (a day at most).
+//! - Per address group (/32 or /64), attachment chunks (`ChunkLimits`):
+//!   chunk bytes deposited per day (`GroupTokens::bytes_per_day`), chunk
+//!   streams open at once (`ConnectionSlot::try_chunk_stream`) and a chunk
+//!   byte rate both ways, in a bucket of its own apart from the message one
+//!   (`ConnectionSlot::chunk_pace`).
 //!
 //! Addresses live only in these tables, for the duration of the connections
 //! (and of the bucket's return to its starting level, a few seconds; a day
@@ -29,7 +34,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use barking_proto::NodeId;
 use tokio::sync::Notify;
@@ -190,9 +195,11 @@ const CREATIONS_SWEEP_AT: usize = 1024;
 /// hash salted per process and forgotten once their bucket is full again.
 /// Slot creations (`per_day`): only a creation the node accepts takes a
 /// token, so each tracked group cost a creation's proof of work. Slot
-/// proof checks (`per_hour`): each check of a proof sent takes one.
+/// proof checks (`per_hour`): each check of a proof sent takes one. Chunk
+/// bytes (`bytes_per_day`): a chunk deposit takes its length once its
+/// proof of work passed.
 pub struct GroupTokens {
-    per_period: u32,
+    per_period: f64,
     period_secs: f64,
     salt: RandomState,
     buckets: Mutex<HashMap<u64, TokenBucket>>,
@@ -201,15 +208,20 @@ pub struct GroupTokens {
 impl GroupTokens {
     /// `per_day` tokens a day.
     pub fn per_day(per_day: u32) -> GroupTokens {
-        GroupTokens::new(per_day, 86_400.0)
+        GroupTokens::new(f64::from(per_day), 86_400.0)
     }
 
     /// `per_hour` tokens an hour.
     pub fn per_hour(per_hour: u32) -> GroupTokens {
-        GroupTokens::new(per_hour, 3_600.0)
+        GroupTokens::new(f64::from(per_hour), 3_600.0)
     }
 
-    fn new(per_period: u32, period_secs: f64) -> GroupTokens {
+    /// `per_day` bytes a day, taken `n` at a time (`try_take_n`).
+    pub fn bytes_per_day(per_day: u64) -> GroupTokens {
+        GroupTokens::new(per_day as f64, 86_400.0)
+    }
+
+    fn new(per_period: f64, period_secs: f64) -> GroupTokens {
         GroupTokens {
             per_period,
             period_secs,
@@ -225,11 +237,18 @@ impl GroupTokens {
 
     /// Takes a token from the group of `ip`; false if it has none left.
     pub fn try_take(&self, ip: IpAddr, now: Instant) -> bool {
+        self.try_take_n(ip, 1, now)
+    }
+
+    /// Takes `n` tokens from the group of `ip`; false, none taken, if it
+    /// has fewer left.
+    pub fn try_take_n(&self, ip: IpAddr, n: u64, now: Instant) -> bool {
+        let n = n as f64;
         self.with_bucket(ip, now, |b| {
-            if !b.available(1.0, now) {
+            if !b.available(n, now) {
                 return false;
             }
-            b.charge(1.0, now);
+            b.charge(n, now);
             true
         })
     }
@@ -240,7 +259,7 @@ impl GroupTokens {
         now: Instant,
         f: impl FnOnce(&mut TokenBucket) -> bool,
     ) -> bool {
-        let cap = f64::from(self.per_period);
+        let cap = self.per_period;
         let key = self.salt.hash_one(keys(ip).0);
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if buckets.len() >= CREATIONS_SWEEP_AT {
@@ -311,13 +330,26 @@ struct Group {
     bytes: usize,
     db_jobs: u32,
     budget: ConnBudget,
+    /// Chunk streams open (`ChunkStream`).
+    chunk_streams: u32,
+    /// Chunk bytes, both directions (`ConnectionSlot::chunk_pace`); made
+    /// at the group's first chunk byte.
+    chunk_bytes: Option<TokenBucket>,
 }
 
 impl Group {
-    /// No connection nor work in progress, and bucket back at its starting
-    /// level: equivalent to a fresh group, can be forgotten.
+    /// No connection nor work in progress, and buckets back at their
+    /// starting level: equivalent to a fresh group, can be forgotten.
     fn forgettable(&mut self, now: Instant) -> bool {
-        self.conns == 0 && self.bytes == 0 && self.db_jobs == 0 && self.budget.settled(now)
+        self.conns == 0
+            && self.bytes == 0
+            && self.db_jobs == 0
+            && self.chunk_streams == 0
+            && self
+                .chunk_bytes
+                .as_mut()
+                .is_none_or(|b| b.level(now) >= b.capacity)
+            && self.budget.settled(now)
     }
 }
 
@@ -456,6 +488,8 @@ impl Limiter {
             bytes: 0,
             db_jobs: 0,
             budget: ConnBudget::new(&cfg, now),
+            chunk_streams: 0,
+            chunk_bytes: None,
         });
         g.conns += 1;
         for p in &prefixes {
@@ -584,6 +618,62 @@ impl ConnectionSlot {
             key: self.key,
             top: self.top,
         })
+    }
+}
+
+impl ConnectionSlot {
+    /// Reserves a chunk stream for the group: at most `cap` open at once;
+    /// returned when the guard is dropped. `None` past the cap, or for a
+    /// group no longer tracked (evicted connection).
+    pub fn try_chunk_stream(&self, cap: u32) -> Option<ChunkStream> {
+        let mut t = self.limiter.table();
+        let g = t.groups.get_mut(&self.key)?;
+        if g.chunk_streams >= cap {
+            return None;
+        }
+        g.chunk_streams += 1;
+        Some(ChunkStream {
+            limiter: Arc::clone(&self.limiter),
+            key: self.key,
+        })
+    }
+
+    /// Takes `bytes` chunk bytes from the group's chunk bucket (`rate`
+    /// bytes per second, one second of burst, full at the start) and
+    /// returns how long to wait before moving more: zero while the bucket
+    /// is not in debt.
+    pub fn chunk_pace(&self, bytes: usize, rate: u64, now: Instant) -> Duration {
+        let rate = rate.max(1) as f64;
+        let mut t = self.limiter.table();
+        let Some(g) = t.groups.get_mut(&self.key) else {
+            return Duration::ZERO;
+        };
+        let bucket = g
+            .chunk_bytes
+            .get_or_insert_with(|| TokenBucket::new(rate, rate, rate, now));
+        bucket.charge(bytes as f64, now);
+        let level = bucket.level(now);
+        if level >= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(-level / rate)
+        }
+    }
+}
+
+/// A chunk stream counted for an address group.
+pub struct ChunkStream {
+    limiter: Arc<Limiter>,
+    key: IpKey,
+}
+
+impl Drop for ChunkStream {
+    fn drop(&mut self) {
+        let mut t = self.limiter.table();
+        if let Some(g) = t.groups.get_mut(&self.key) {
+            g.chunk_streams = g.chunk_streams.saturating_sub(1);
+        }
+        t.forget_if_idle(self.key, Instant::now());
     }
 }
 
@@ -893,6 +983,52 @@ mod tests {
         let later = t0 + Duration::from_secs(1_801);
         assert!(c.try_take(ip("10.0.0.1"), later));
         assert!(!c.try_take(ip("10.0.0.1"), later));
+    }
+
+    /// Chunk bytes per day: a chunk takes its length, refused whole when
+    /// the group has less left.
+    #[test]
+    fn chunk_bytes_are_limited_per_group_and_day() {
+        let c = GroupTokens::bytes_per_day(10_000);
+        let t0 = Instant::now();
+        assert!(c.try_take_n(ip("10.0.0.1"), 6_000, t0));
+        assert!(!c.try_take_n(ip("10.0.0.1"), 6_000, t0));
+        assert!(c.try_take_n(ip("10.0.0.1"), 4_000, t0));
+        assert!(c.try_take_n(ip("10.0.0.2"), 10_000, t0));
+        // 6,000 bytes back after 0.6 day.
+        let later = t0 + Duration::from_secs(51_841);
+        assert!(c.try_take_n(ip("10.0.0.1"), 6_000, later));
+    }
+
+    #[test]
+    fn chunk_streams_are_capped_per_group() {
+        let l = wide();
+        let a = acq(&l, "10.0.0.1").unwrap();
+        let b = acq(&l, "10.0.0.1").unwrap();
+        let other = acq(&l, "10.0.0.2").unwrap();
+        let s1 = a.try_chunk_stream(2).unwrap();
+        // The cap is the group's, whatever the connection.
+        let _s2 = b.try_chunk_stream(2).unwrap();
+        assert!(a.try_chunk_stream(2).is_none());
+        assert!(other.try_chunk_stream(2).is_some());
+        drop(s1);
+        assert!(b.try_chunk_stream(2).is_some());
+    }
+
+    #[test]
+    fn chunk_pace_waits_once_the_bucket_is_in_debt() {
+        let l = wide();
+        let a = acq(&l, "10.0.0.1").unwrap();
+        let t0 = Instant::now();
+        // A second of burst, then the rate.
+        assert_eq!(a.chunk_pace(1_000, 1_000, t0), Duration::ZERO);
+        let wait = a.chunk_pace(500, 1_000, t0);
+        assert!(wait >= Duration::from_millis(499) && wait <= Duration::from_millis(501));
+        // The message bucket is not touched.
+        assert!(a.admit(1, 0, t0));
+        // Another group has its own.
+        let b = acq(&l, "10.0.0.2").unwrap();
+        assert_eq!(b.chunk_pace(1_000, 1_000, t0), Duration::ZERO);
     }
 
     #[test]

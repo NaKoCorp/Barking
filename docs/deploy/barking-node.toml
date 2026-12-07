@@ -15,6 +15,16 @@ data_dir = "/var/lib/barking-node"
 # Small device (Raspberry Pi, SD card): 256 MiB.
 # storage_max_bytes = 268435456
 
+# Cap on attachment chunk bytes held, apart from storage_max_bytes, in
+# files under <data_dir>/chunks/. Default: 20 GiB. 0 disables attachments:
+# the node refuses chunks and does not announce them.
+# attachments_max_bytes = 21474836480
+# Small device: 0, or a few GiB on a disk rather than an SD card.
+# attachments_max_bytes = 0
+# Attachment chunk bytes an IPv4 address, or an IPv6 /64 prefix, may
+# deposit per day. Default: 2 GiB; at least one chunk (4194320).
+# attachments_bytes_per_ip_per_day = 2147483648
+
 # Base difficulty of the proof of work, from 1 to 24 bits. Default: 18.
 pow_bits = 18
 
