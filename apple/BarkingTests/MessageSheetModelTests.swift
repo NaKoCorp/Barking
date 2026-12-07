@@ -116,6 +116,32 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertNil(plain.transferSection(now: now, bundle: fr.bundle, locale: fr.locale, timeZone: paris))
     }
 
+    /// My album still uploading, or whose upload failed with my file here,
+    /// has no delivery yet: the sheet does not say it was sent from another
+    /// device, and deleting it asks as for a message still here. Once the
+    /// core has its delivery, the sheet shows it.
+    func testAlbumNotSentYetIsNotSentElsewhere() async throws {
+        func photo(_ phase: AttachmentPhase) -> AttachmentInfo {
+            AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: phase, size: 2_411_725, doneBytes: 1_000,
+                           mime: "image/jpeg", width: 400, height: 300, durationMs: nil, waveform: nil,
+                           fileName: nil, blurhash: nil, path: "/p/a.jpg", holders: 0, expiresAt: 0,
+                           erasedAt: nil, originalBytes: 4_299_161, stripped: 5, auto: false, asksLeft: 3)
+        }
+        for phase in [AttachmentPhase.uploading, .failed] {
+            let d = FakeDevice()
+            let m = make(d)
+            d.messageList["a"] = [Message(id: 7, outgoing: true, body: "Plage", at: t0, attachments: [photo(phase)])]
+            await m.load()
+            XCTAssertEqual(m.content, .sending, "\(phase)")
+            XCTAssertEqual(m.confirmation, .pending, "\(phase)")
+            XCTAssertFalse(m.canRetry, "\(phase)")
+            XCTAssertNotNil(m.transferSection(), "\(phase)")
+            d.messageDeliveries[7] = sheet(delivery(.pending, pending: 1))
+            await m.handle(.transfers)
+            XCTAssertEqual(m.content, .sent, "\(phase): sealed, its delivery shows")
+        }
+    }
+
     // MARK: Timeline
 
     /// §6.4 point 3: one timeline per state, the §7.2 texts.

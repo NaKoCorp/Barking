@@ -147,6 +147,15 @@ struct MessageSheetBody: View {
                     if !quoteText.isEmpty { QuoteCard(text: quoteText).padding(.top, Space.s4) }
                 case .sent:
                     sent
+                case .sending:
+                    // My album still on this iPhone alone: pending until sealed.
+                    QuoteCard(text: quoteText)
+                    transfer
+                    ephemeral
+                    gifSection
+                    DeliveryLegend(current: .pending, awaitingAcceptance: false).padding(.top, Space.s4)
+                    reaction
+                    danger
                 case .sentElsewhere:
                     QuoteCard(text: quoteText)
                     transfer

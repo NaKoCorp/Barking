@@ -63,6 +63,14 @@ enum AlbumPhase: Equatable {
         }
     }
 
+    /// My album's items not sent yet: one uploading, or one whose upload
+    /// failed while my file is still here. The core records the delivery
+    /// when it seals the album, so until then there is none (the bubble's
+    /// meta, the delete confirmation and the message sheet ask this).
+    static func awaitsUpload(_ items: [AttachmentInfo]) -> Bool {
+        items.contains { $0.phase == .uploading || ($0.phase == .failed && $0.path != nil) }
+    }
+
     /// An unavailable item among others stays in the grid, dimmed.
     static func cellDimmed(_ info: AttachmentInfo, in phase: AlbumPhase) -> Bool {
         info.phase == .unavailable && phase != .unavailable

@@ -38,6 +38,9 @@ final class MessageSheetModel {
         case loading
         /// Sent from this iPhone: the delivery is known.
         case sent
+        /// My album not sent yet (`AlbumPhase.awaitsUpload`): no delivery
+        /// until the core seals it.
+        case sending
         /// Sent from another of my devices: its delivery is tracked there.
         case sentElsewhere
         case received
@@ -160,7 +163,8 @@ final class MessageSheetModel {
 
     /// The §7.4 case, from the delivery shown.
     var confirmation: DeleteConfirmation {
-        DeleteConfirmation(outgoing: outgoing, delivery: content == .sentElsewhere ? nil : delivery)
+        DeleteConfirmation(outgoing: outgoing, delivery: content == .sentElsewhere ? nil : delivery,
+                           awaitsUpload: content == .sending)
     }
 
     func confirmationTitle(bundle: Bundle = .main, locale: Locale = .current) -> String {
@@ -271,7 +275,7 @@ final class MessageSheetModel {
             }
             guard let sheet = try await core.messageDelivery(messageId) else {
                 show(nil, route: [])
-                content = .sentElsewhere
+                content = AlbumPhase.awaitsUpload(message.attachments) ? .sending : .sentElsewhere
                 return
             }
             let route = (try? await core.messageRoute(messageId)) ?? []
@@ -294,6 +298,8 @@ final class MessageSheetModel {
         case .delivery(let c, let ids) where c == contact && ids.contains(messageId): await refresh()
         // Its time was up: it left this iPhone like a deletion elsewhere.
         case .expired(let ids) where ids.contains(messageId): close(.removedElsewhere)
+        // My album uploading: its progress, then its delivery once sealed.
+        case .transfers where content == .sending: await load()
         default: break
         }
     }

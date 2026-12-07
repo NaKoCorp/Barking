@@ -98,8 +98,7 @@ final class ConversationModel {
         /// was sent from another of my devices.
         var awaitsUpload: Bool {
             guard outgoing, delivery == nil else { return false }
-            return preparing != nil
-                || attachments.contains { $0.phase == .uploading || ($0.phase == .failed && $0.path != nil) }
+            return preparing != nil || AlbumPhase.awaitsUpload(attachments)
         }
     }
 

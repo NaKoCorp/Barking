@@ -100,4 +100,26 @@ final class AlbumBubbleTests: XCTestCase {
         let failedDownload = ConversationModel.Item(id: 4, outgoing: true, text: "", at: at, attachments: [item(.failed)])
         XCTAssertEqual(spoken(failedDownload), elsewhere)
     }
+
+    /// Deleting my album before it went (preparing, uploading, an upload
+    /// that failed with my file here) asks as for a message still on this
+    /// iPhone, never "sent from another of your devices"; one synced from
+    /// another device still is.
+    @MainActor
+    func testDeleteConfirmationOfAnAlbumNotSentYet() {
+        let at = Date(timeIntervalSince1970: 1_700_000_000)
+        let uploading = ConversationModel.Item(id: 1, outgoing: true, text: "Plage", at: at,
+                                               attachments: [item(.uploading, path: "/p/a.jpg")])
+        XCTAssertEqual(DeleteConfirmation(uploading), .pending)
+        let failedUpload = ConversationModel.Item(id: 2, outgoing: true, text: "", at: at,
+                                                  attachments: [item(.failed, path: "/p/a.jpg")])
+        XCTAssertEqual(DeleteConfirmation(failedUpload), .pending)
+        let preparing = ConversationModel.Item(id: -1, outgoing: true, text: "", at: at,
+                                               preparing: [LocalPhoto(id: UUID(), width: 4, height: 3, blurhash: nil)])
+        XCTAssertEqual(DeleteConfirmation(preparing), .pending)
+        let synced = ConversationModel.Item(id: 3, outgoing: true, text: "", at: at, attachments: [item(.toDownload)])
+        XCTAssertEqual(DeleteConfirmation(synced), .sentElsewhere)
+        let theirs = ConversationModel.Item(id: 4, outgoing: false, text: "", at: at, attachments: [item(.ready)])
+        XCTAssertEqual(DeleteConfirmation(theirs), .receivedMessage)
+    }
 }

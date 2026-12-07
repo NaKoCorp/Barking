@@ -348,13 +348,12 @@ struct ConversationView: View {
             .confirmationDialog(Text(verbatim: confirmation?.title(otherDevices: confirmingDevices) ?? ""),
                                 isPresented: confirmingShown,
                                 titleVisibility: .visible, presenting: confirming) { item in
-                Button(DeleteConfirmation(outgoing: item.outgoing, delivery: item.delivery).button, role: .destructive) {
+                Button(DeleteConfirmation(item).button, role: .destructive) {
                     Task { await model.delete(item.id, shown: item.delivery) }
                 }
                 Button("Keep", role: .cancel) {}
             } message: { item in
-                Text(verbatim: DeleteConfirmation(outgoing: item.outgoing, delivery: item.delivery)
-                    .message(name: model.name))
+                Text(verbatim: DeleteConfirmation(item).message(name: model.name))
             }
             // The message went meanwhile (deleted elsewhere): nothing to confirm (§9).
             .onChange(of: model.items.map(\.id)) { _, ids in
@@ -574,7 +573,7 @@ struct ConversationView: View {
     }
 
     private var confirmation: DeleteConfirmation? {
-        confirming.map { DeleteConfirmation(outgoing: $0.outgoing, delivery: $0.delivery) }
+        confirming.map(DeleteConfirmation.init)
     }
 
     private var confirmingShown: Binding<Bool> {
