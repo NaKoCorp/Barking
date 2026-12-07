@@ -23,36 +23,47 @@ struct AlbumLayout: Equatable {
         return CGFloat(width) / CGFloat(height)
     }
 
+    /// A non-finite or non-positive ratio is a square.
+    private static func sane(_ ratio: CGFloat) -> CGFloat {
+        ratio.isFinite && ratio > 0 ? ratio : 1
+    }
+
+    /// `width` below one whole cell (or not finite) gives no frames at all.
+    /// A grid is `2 * cell + gap` wide and as tall (whole points, gap exactly
+    /// 2 pt, no empty strip), which is `width` for an even whole width.
     static func make(ratios: [CGFloat], width: CGFloat) -> AlbumLayout {
         let count = ratios.count
-        let cell = ((width - gap) / 2).rounded(.down)
-        let far = width - cell
-        switch count {
-        case 0:
-            return AlbumLayout(frames: [], size: .zero, overflow: 0)
-        case 1:
-            let ratio = min(max(ratios[0], ratioRange.lowerBound), ratioRange.upperBound)
+        guard count > 0, width.isFinite else { return AlbumLayout(frames: [], size: .zero, overflow: 0) }
+        if count == 1 {
+            guard width > 0 else { return AlbumLayout(frames: [], size: .zero, overflow: 0) }
+            let ratio = min(max(sane(ratios[0]), ratioRange.lowerBound), ratioRange.upperBound)
             let height = width / ratio
             return AlbumLayout(frames: [CGRect(x: 0, y: 0, width: width, height: height)],
                                size: CGSize(width: width, height: height), overflow: 0)
+        }
+        let cell = ((width - gap) / 2).rounded(.down)
+        guard cell >= 1 else { return AlbumLayout(frames: [], size: .zero, overflow: 0) }
+        let side = 2 * cell + gap
+        let far = cell + gap
+        switch count {
         case 2:
             return AlbumLayout(
                 frames: [CGRect(x: 0, y: 0, width: cell, height: cell),
                          CGRect(x: far, y: 0, width: cell, height: cell)],
-                size: CGSize(width: width, height: cell), overflow: 0)
+                size: CGSize(width: side, height: cell), overflow: 0)
         case 3:
             return AlbumLayout(
-                frames: [CGRect(x: 0, y: 0, width: width, height: cell),
-                         CGRect(x: 0, y: cell + gap, width: cell, height: cell),
-                         CGRect(x: far, y: cell + gap, width: cell, height: cell)],
-                size: CGSize(width: width, height: width), overflow: 0)
+                frames: [CGRect(x: 0, y: 0, width: side, height: cell),
+                         CGRect(x: 0, y: far, width: cell, height: cell),
+                         CGRect(x: far, y: far, width: cell, height: cell)],
+                size: CGSize(width: side, height: side), overflow: 0)
         default:
             return AlbumLayout(
                 frames: [CGRect(x: 0, y: 0, width: cell, height: cell),
                          CGRect(x: far, y: 0, width: cell, height: cell),
-                         CGRect(x: 0, y: cell + gap, width: cell, height: cell),
-                         CGRect(x: far, y: cell + gap, width: cell, height: cell)],
-                size: CGSize(width: width, height: width), overflow: count - 4)
+                         CGRect(x: 0, y: far, width: cell, height: cell),
+                         CGRect(x: far, y: far, width: cell, height: cell)],
+                size: CGSize(width: side, height: side), overflow: count - 4)
         }
     }
 

@@ -76,4 +76,50 @@ final class AlbumLayoutTests: XCTestCase {
         XCTAssertEqual(l.frames.map(\.size), [CGSize(width: 99, height: 99), CGSize(width: 99, height: 99)])
         XCTAssertEqual(l.size.width, 200)
     }
+
+    func testOddAndFractionalWidthsStayFlush() {
+        for width: CGFloat in [281, 300.7] {
+            for count in [2, 3, 4, 7] {
+                let l = AlbumLayout.make(ratios: Array(repeating: 1, count: count), width: width)
+                let cell = ((width - 2) / 2).rounded(.down)
+                let side = 2 * cell + 2
+                XCTAssertEqual(l.size.width, side, "\(width) x \(count)")
+                XCTAssertEqual(l.size.height, count == 2 ? cell : side, "\(width) x \(count)")
+                XCTAssertEqual(l.frames.map(\.minX).map { $0.rounded() }, l.frames.map(\.minX))
+                XCTAssertEqual(l.frames.map(\.maxX).max(), side, "right edge flush")
+                XCTAssertEqual(l.frames.map(\.maxY).max(), l.size.height, "no empty strip")
+                XCTAssertEqual(l.frames[1].minX - l.frames[0].maxX, count == 3 ? l.frames[1].minX - l.frames[0].maxX : 2)
+                if count >= 3 { XCTAssertEqual(l.frames[count == 3 ? 1 : 2].minY - l.frames[0].maxY, 2) }
+                if count != 3 { XCTAssertEqual(l.frames[1].minX - l.frames[0].maxX, 2) }
+                else { XCTAssertEqual(l.frames[2].minX - l.frames[1].maxX, 2) }
+            }
+        }
+    }
+
+    func testEdgeCounts() {
+        XCTAssertEqual(AlbumLayout.make(ratios: [], width: w), AlbumLayout(frames: [], size: .zero, overflow: 0))
+        let eleven = AlbumLayout.make(ratios: Array(repeating: 1, count: 11), width: w)
+        XCTAssertEqual(eleven.overflow, 7)
+        XCTAssertEqual(eleven.frames.count, 4)
+    }
+
+    func testBadRatiosAreSquare() {
+        for bad: CGFloat in [0, -1, .nan, .infinity] {
+            XCTAssertEqual(AlbumLayout.make(ratios: [bad], width: w).size, CGSize(width: 280, height: 280), "\(bad)")
+        }
+    }
+
+    func testTinyWidthIsEmpty() {
+        for width: CGFloat in [-5, 0, 1, 2, 3, .nan] {
+            for count in [1, 2, 3, 4] {
+                let l = AlbumLayout.make(ratios: Array(repeating: 1, count: count), width: width)
+                XCTAssertTrue(l.frames.allSatisfy { $0.width >= 0 && $0.height >= 0 }, "\(width)")
+                if count > 1 || width <= 0 || width.isNaN { XCTAssertTrue(l.frames.isEmpty, "\(width) x \(count)") }
+            }
+        }
+    }
+
+    func testCornersForNoItems() {
+        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 0), RectangleCornerRadii())
+    }
 }
