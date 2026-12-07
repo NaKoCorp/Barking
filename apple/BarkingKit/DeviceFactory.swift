@@ -27,15 +27,20 @@ public enum DeviceFactory {
         return FileManager.default.fileExists(atPath: path)
     }
 
-    public static func config(key: Data, lockTimeoutMs: UInt64) throws -> DeviceConfig {
+    /// `attachments`: the app's device, which keeps the attachment files
+    /// and runs their transfers (`SharedPaths.attachments`). Without it (the
+    /// notification extension) the directory is empty: that core never
+    /// sweeps the app's files nor runs a transfer.
+    public static func config(key: Data, lockTimeoutMs: UInt64, attachments: Bool) throws -> DeviceConfig {
         DeviceConfig(
             dbPath: try SharedPaths.database.path, lockPath: try SharedPaths.lock.path,
-            dbKey: key, lockTimeoutMs: lockTimeoutMs, allowPrivate: allowPrivate)
+            dbKey: key, lockTimeoutMs: lockTimeoutMs, allowPrivate: allowPrivate,
+            attachmentsDir: attachments ? try SharedPaths.attachments.path : "")
     }
 
     /// The database file is there (whatever its key); checked with a dummy key.
     static func databaseExists() throws -> Bool {
-        deviceExists(config: try config(key: Data(count: 32), lockTimeoutMs: 0))
+        deviceExists(config: try config(key: Data(count: 32), lockTimeoutMs: 0, attachments: false))
     }
 
     /// Spec §7.1: the clear key is zeroed once the FFI has taken it. The
@@ -52,10 +57,10 @@ public enum DeviceFactory {
         return device
     }
 
-    private static func handing<T>(_ key: inout Data, lockTimeoutMs: UInt64,
+    private static func handing<T>(_ key: inout Data, lockTimeoutMs: UInt64, attachments: Bool = true,
                                    _ body: (DeviceConfig) throws -> T) throws -> T {
         defer { key.wipe() }
-        return try body(config(key: key, lockTimeoutMs: lockTimeoutMs))
+        return try body(config(key: key, lockTimeoutMs: lockTimeoutMs, attachments: attachments))
     }
 
     /// The existing identity; `nil` without a key or a database. Creates nothing.
@@ -70,7 +75,9 @@ public enum DeviceFactory {
 
     /// The existing identity without opening it (no lock, nothing read): the
     /// extension spends its lock wait on the quick sync only. `nil` without a
-    /// key or a database; `KeyStore.Locked` before the first unlock. Creates nothing.
+    /// key or a database; `KeyStore.Locked` before the first unlock. Creates
+    /// nothing. No attachment directory: the extension's device (and the
+    /// app's measurement runs) never touch the attachment files.
     /// `keyRead` runs once the key is read and unwrapped (the bench times it).
     public static func existing(lockTimeoutMs: UInt64, paths: WipePaths = .live,
                                 keyStore: KeyStore = DeviceFactory.keyStore,
@@ -81,7 +88,7 @@ public enum DeviceFactory {
         keyRead()
         guard var key = read else { return nil }
         guard try databaseExists() else { key.wipe(); return nil }
-        return withIpdb(try handing(&key, lockTimeoutMs: lockTimeoutMs) { try Device.at(config: $0) })
+        return withIpdb(try handing(&key, lockTimeoutMs: lockTimeoutMs, attachments: false) { try Device.at(config: $0) })
     }
 
     /// A new key for a new database. A key left without its database

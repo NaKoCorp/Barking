@@ -27,12 +27,26 @@ public enum Budget {
     /// on cellular. Its own budget, the searching screen already up; the
     /// app's other calls wait for nothing then.
     public static let restoreMs: UInt64 = 25_000
+    /// The app's work after a sync or a network change, from its start:
+    /// 5 s of margin on the 30 s of a background task. The transfer run
+    /// that follows a sync gets what the sync left of it (`transferDeadline`).
+    public static let appWorkMs: UInt64 = 25_000
+    /// Below this, a transfer run is not worth starting: it waits for the
+    /// next sync.
+    public static let minTransferMs: UInt64 = 2_000
     /// Lock wait in the extension (spec iOS push §6.1).
     public static let extensionLockMs: UInt64 = 2_000
     /// The extension's work from its start; 5 s of margin on the 25 s.
     public static let extensionWorkMs: UInt64 = 17_000
     /// Closing of a sync's runtime (barking-ffi `SHUTDOWN`).
     public static let shutdownMs: UInt64 = 1_000
+
+    /// What is left of the app's work for a transfer run, its closing
+    /// included; `nil` when too little is left (`minTransferMs`).
+    public static func transferDeadline(elapsedMs: UInt64) -> UInt64? {
+        let left = appWorkMs > elapsedMs + shutdownMs ? appWorkMs - elapsedMs - shutdownMs : 0
+        return left >= minTransferMs ? left : nil
+    }
 
     /// What is left of the extension's work for the quick sync.
     public static func quickSyncDeadline(elapsedMs: UInt64) -> UInt64 {

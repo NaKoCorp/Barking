@@ -10,7 +10,8 @@ enum TestDevice {
         return DeviceConfig(
             dbPath: dir.appending(path: "barking.db").path,
             lockPath: dir.appending(path: "barking.lock").path,
-            dbKey: key, lockTimeoutMs: lockTimeoutMs, allowPrivate: false)
+            dbKey: key, lockTimeoutMs: lockTimeoutMs, allowPrivate: false,
+            attachmentsDir: dir.appending(path: "attachments").path)
     }
 
     static func with(_ c: DeviceConfig, lockTimeoutMs: UInt64) -> DeviceConfig {

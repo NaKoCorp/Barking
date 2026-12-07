@@ -255,6 +255,10 @@ struct ChatRowView: View {
                         if let s = row.lastStatus { DeliveryGlyph(s) }
                         Text(verbatim: MediaKind.previewName(kind, bundle: .strings(for: locale), locale: locale))
                             .font(.bBodySmall).foregroundStyle(Color.fgMuted).lineLimit(1)
+                    case .attachments(let preview, let caption):
+                        if let s = row.lastStatus { DeliveryGlyph(s) }
+                        Text(verbatim: ChatRow.attachmentText(preview, caption: caption, locale: locale))
+                            .font(.bBodySmall).foregroundStyle(Color.fgMuted).lineLimit(1)
                     case .disappearing:
                         if let s = row.lastStatus { DeliveryGlyph(s) }
                         Image(systemName: "hourglass").font(.bSymbol(12, relativeTo: .footnote, weight: .semibold))

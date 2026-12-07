@@ -29,15 +29,28 @@ public actor CoreService {
     public private(set) var lastSyncAt: Date?
     /// A sync is running now, whoever started it.
     public var isSyncing: Bool { inFlight != nil }
+    /// The app's network monitor: with it this core gives the device its
+    /// network before the first sync and runs the attachment transfers
+    /// (the app only, plan "network kind"); without it, neither.
+    private let network: (any NetworkWatching)?
+    /// The monitor's start, which the first sync waits for.
+    private var networkStart: Task<Void, Never>?
+    /// A transfer run is going; `transfersAgain`: the network changed
+    /// meanwhile, another run follows (a run reads the network as it starts).
+    private var transfersRunning = false
+    private var transfersAgain = false
 
     /// `sleep` waits out the delivery window (tests open it by hand).
+    /// `network`: the app's monitor (`NetworkKindMonitor`), see `network`.
     public init(device: any DeviceHandle, runner: any CallRunner,
                 onFailed: (@Sendable ([DeliveryChange]) async -> Void)? = nil,
-                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                network: (any NetworkWatching)? = nil) {
         self.device = device
         self.runner = runner
         self.onFailed = onFailed
         self.sleep = sleep
+        self.network = network
     }
 
     /// A new stream of changes; ends when the consumer stops iterating.
@@ -118,6 +131,7 @@ public actor CoreService {
     /// waits for the sync and the calls in flight.
     public func close() async {
         closed = true
+        network?.cancel()
         deliveryFlush?.cancel()
         pendingDelivery = [:]
         if let inFlight { _ = await inFlight.value }
@@ -602,10 +616,12 @@ public actor CoreService {
 
     private func runSync(_ name: String, quick: Bool,
                          _ body: @escaping @Sendable (any DeviceHandle) throws -> SyncSummary) async -> SyncOutcome {
+        await startNetwork()
         if let inFlight { return await inFlight.value }
         if closed {
             return SyncOutcome(networkUp: false, received: 0, sent: 0, lines: ["$ barking sync"])
         }
+        let started = DispatchTime.now()
         let task = Task { () -> SyncOutcome in
             do {
                 let summary = try await rawCall(name, body)
@@ -636,8 +652,52 @@ public actor CoreService {
         for contact in Set(outcome.newMessageContacts + outcome.syncedContacts + outcome.reactionContacts).sorted() {
             publish(.messages(contact: contact))
         }
+        // The transfers follow, within what the sync left of the app's work.
+        let elapsedMs = (DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+        if let deadline = Budget.transferDeadline(elapsedMs: elapsedMs) { startTransfers(deadlineMs: deadline) }
         return outcome
     }
+
+    // MARK: Attachment transfers (plan, "network kind")
+
+    /// Starts the network monitor once and waits until the device has its
+    /// network: the first sync's automatic resends read it.
+    private func startNetwork() async {
+        guard let network, !closed else { return }
+        if networkStart == nil {
+            let device = self.device
+            let changed: @Sendable () -> Void = { [weak self] in Task { await self?.networkChanged() } }
+            networkStart = Task { await network.start(device: device, changed: changed) }
+        }
+        await networkStart?.value
+    }
+
+    /// A path change: a run on the new network.
+    private func networkChanged() {
+        startTransfers(deadlineMs: Budget.appWorkMs - Budget.shutdownMs)
+    }
+
+    /// One run at a time; a request during a run gives one more after it.
+    /// The app's core only (`network`), never after `close`.
+    private func startTransfers(deadlineMs: UInt64) {
+        guard network != nil, !closed else { return }
+        guard !transfersRunning else { transfersAgain = true; return }
+        transfersRunning = true
+        Task { await runTransfers(deadlineMs: deadlineMs) }
+    }
+
+    /// Messages whose attachments are all up are sealed by the run: they
+    /// leave with a sync at once rather than the next timer.
+    private func runTransfers(deadlineMs: UInt64) async {
+        let summary = try? await rawCall("transfers") { try $0.runAttachmentTransfers(deadlineMs: deadlineMs) }
+        transfersRunning = false
+        if (summary?.sealed ?? 0) > 0 { Task { _ = await self.sync(reason: .afterSend) } }
+        if transfersAgain {
+            transfersAgain = false
+            networkChanged()
+        }
+    }
+
     public func nodes() async throws -> [NodeInfo] { try await call("nodes") { try $0.nodes() } }
     public func addNode(id: String, addr: String) async throws {
         try await call("node") { try $0.addNode(id: id, addr: addr) }
