@@ -94,6 +94,38 @@ final class VideoPosterTests: XCTestCase {
         XCTAssertNotNil(poster)
     }
 
+    /// What AVFoundation cannot read fails at once, with no poster.
+    func testPosterOfGarbageAndEmptyFiles() async throws {
+        let html = dir.appending(path: "page")
+        try Data("<html><body>not a video</body></html>".utf8).write(to: html)
+        let empty = dir.appending(path: "empty")
+        try Data().write(to: empty)
+        let images = AttachmentImages()
+        for file in [html, empty] {
+            do {
+                _ = try await VideoPoster.image(url: file, mime: "video/mp4", maxPixel: 200)
+                XCTFail("a file that is not a video has no poster")
+            } catch {}
+            let poster = await images.poster(path: file.path, mime: "video/mp4", maxPixel: 200)
+            XCTAssertNil(poster)
+        }
+    }
+
+    /// A poster is served from the cache the second time, and decoded
+    /// again once its file's pictures are evicted.
+    func testPosterServedFromCacheUntilEvicted() async throws {
+        let images = AttachmentImages()
+        let url = try await VideoFixture.write(to: dir)
+        let first = await images.poster(path: url.path, mime: "video/mp4", maxPixel: 200)
+        try FileManager.default.removeItem(at: url)
+        let second = await images.poster(path: url.path, mime: "video/mp4", maxPixel: 200)
+        XCTAssertNotNil(first)
+        XCTAssertTrue(second === first, "served from the cache, the file is gone")
+        await images.evict(paths: [url.path])
+        let third = await images.poster(path: url.path, mime: "video/mp4", maxPixel: 200)
+        XCTAssertNil(third, "evicted: decoded again, and the file is gone")
+    }
+
     /// The types of the top-level atoms, walked from offset 0.
     private func topLevelAtoms(_ data: Data) throws -> [String] {
         var types: [String] = []
