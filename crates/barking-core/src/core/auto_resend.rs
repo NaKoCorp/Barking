@@ -10,7 +10,9 @@
 //!
 //! The per-message cap is applied here (`Candidate::capped`); the pass
 //! (`Core::send_auto_resends`) applies the guards per contact: the silence
-//! guard (`contact_alive`) and the daily budget (`send::MAX_RESENT`).
+//! guard (`contact_alive`) and the daily budget (`send::MAX_RESENT`); and
+//! one budget for all contacts: `MAX_RESENT` packets per hour, stored, as
+//! passes run on every full sync.
 //!
 //! An invitation not accepted goes again once the packets of its last
 //! attempt expired past their ack grace (`invite_candidates`), under the
@@ -295,12 +297,13 @@ pub struct AutoResendReport {
 
 /// The turn of one candidate in the pass (`within_budget`).
 enum Resend<T> {
-    /// Sealed again: its packets, and what the resealing returned.
-    Sealed(u32, T),
+    /// Sealed again: what the resealing returned.
+    Sealed(T),
     /// Left as it was: no device to seal for, or the contact's daily
     /// budget would be overrun.
     Skipped,
-    /// What one pass may seal would be overrun: the pass ends here.
+    /// The hourly budget of the passes (`hourly_budget_used`) would be
+    /// overrun: the pass ends here.
     PassFull,
 }
 
@@ -317,8 +320,10 @@ impl Core {
     /// 2. A contact silent for `CONTACT_SILENCE_SECS` (`contact_alive`)
     ///    gets nothing; `AutoResendStopped { Silent }` is logged once per
     ///    silence (`note_silence`), not on every pass.
-    /// 3. Once this pass sealed `MAX_RESENT` packets, it stops: a resealing
-    ///    that would go past them is undone and ends the pass.
+    /// 3. Once the passes sealed `MAX_RESENT` packets within the hour, all
+    ///    contacts together (`hourly_budget_used`, stored: back-to-back
+    ///    syncs share it), the pass stops: a resealing that would go past
+    ///    them is undone and ends the pass.
     /// 4. The contact's daily budget (`MAX_RESENT` packets, shared with
     ///    `send::resend_unreceived`) is never overrun: a message that would
     ///    is left as it was.
@@ -326,7 +331,7 @@ impl Core {
     ///    (`send::reseal_failed`), same message identifier, envelope dated
     ///    `now`; with no device to seal for (`NoSession`, `StaleCard`) it
     ///    is left as it was.
-    /// 6. Its packets are spent from the budget, its counter goes up
+    /// 6. Its packets are spent from both budgets, its counter goes up
     ///    (`auto_resends`, `auto_resent_at` = `now`) and `AutoResent` is
     ///    logged.
     ///
@@ -334,7 +339,7 @@ impl Core {
     ///
     /// Then, unless the pass is full, my invitations not accepted
     /// (`invite_candidates`), oldest first, each in its own transaction,
-    /// under the same pass and daily budgets (steps 3 and 4): sealed again
+    /// under the same hourly and daily budgets (steps 3 and 4): sealed again
     /// under their message identifier (`requests::reinvite`, my card
     /// refreshed once before), their counter up (`invites.auto_resends`,
     /// `auto_resent_at`) and `AutoResent` logged with their attempt. A
@@ -350,7 +355,6 @@ impl Core {
         self.ensure_active()?;
         let mut report = AutoResendReport::default();
         let mut alive: HashMap<Fingerprint, bool> = HashMap::new();
-        let mut sealed = 0u32;
         let mut full = false;
         for candidate in message_candidates(&self.store, now)? {
             let contact = candidate.contact;
@@ -398,15 +402,9 @@ impl Core {
                 self.settle(failed);
                 continue;
             }
-            let room = MAX_RESENT.saturating_sub(sealed);
-            if room == 0 {
-                full = true;
-                break;
-            }
             let Core { store, device, .. } = self;
-            match store.transaction(|tx| resend_one(tx, device, &candidate, room, now, rng))? {
-                Resend::Sealed(packets, change) => {
-                    sealed = sealed.saturating_add(packets);
+            match store.transaction(|tx| resend_one(tx, device, &candidate, now, rng))? {
+                Resend::Sealed(change) => {
                     report.messages += 1;
                     self.note_changes([change]);
                 }
@@ -431,14 +429,9 @@ impl Core {
             Err(e) => return Err(e),
         }
         for candidate in invites {
-            let room = MAX_RESENT.saturating_sub(sealed);
-            if room == 0 {
-                break;
-            }
             let Core { store, device, .. } = self;
-            match store.transaction(|tx| reinvite_one(tx, device, candidate, room, now, rng))? {
-                Resend::Sealed(packets, ()) => {
-                    sealed = sealed.saturating_add(packets);
+            match store.transaction(|tx| reinvite_one(tx, device, candidate, now, rng))? {
+                Resend::Sealed(..) => {
                     report.invites += 1;
                 }
                 Resend::Skipped => {}
@@ -449,20 +442,53 @@ impl Core {
     }
 }
 
-/// Runs `reseal` for `contact` in the caller's transaction, with at most
-/// `room` packets left to this pass, and keeps it only when its packets
-/// fit both `room` and the contact's daily budget (`MAX_RESENT`, spent
-/// here): otherwise it is rolled back to before it. `reseal` returns how
-/// many packets it sealed and its result, `None` when it sealed nothing
-/// (rolled back too). A contact whose budget is spent is skipped without
-/// running it.
+/// Meta key of the hourly budget of the automatic passes, all
+/// contacts together: `(start of the hour, packets sealed since)`.
+const META_HOURLY_BUDGET: &str = "auto_resend_hour";
+
+/// Length of the window of the hourly budget (`hourly_budget_used`).
+const BUDGET_HOUR_SECS: u64 = 3_600;
+
+/// Packets the automatic passes sealed, all contacts together, in the hour
+/// that holds `now`, out of `MAX_RESENT` (spec pièces jointes, partie A,
+/// smoothing: passes run on every full sync, so the cap is stored, not
+/// per pass). The hour starts with the first packet sealed after the last
+/// one ended; a clock moved back starts a new one.
+fn hourly_budget_used(q: &impl Queries, now: u64) -> Result<u32> {
+    Ok(current_hour(q, now)?.map_or(0, |(_, used)| used))
+}
+
+/// The hourly budget's window holding `now`, if one is open.
+fn current_hour(q: &impl Queries, now: u64) -> Result<Option<(u64, u32)>> {
+    Ok(q.get_meta::<(u64, u32)>(META_HOURLY_BUDGET)?
+        .filter(|(start, _)| *start <= now && now < start.saturating_add(BUDGET_HOUR_SECS)))
+}
+
+/// Counts `packets` more sealed by the automatic passes at `now`
+/// (`hourly_budget_used`), opening a new hour when none holds `now`.
+fn spend_hourly_budget(q: &impl Queries, now: u64, packets: u32) -> Result<()> {
+    let (start, used) = current_hour(q, now)?.unwrap_or((now, 0));
+    q.put_meta(META_HOURLY_BUDGET, &(start, used.saturating_add(packets)))
+}
+
+/// Runs `reseal` for `contact` in the caller's transaction and keeps it
+/// only when its packets fit both what is left of the hourly budget of
+/// the passes (`hourly_budget_used`) and the contact's daily budget
+/// (`MAX_RESENT` each, both spent here): otherwise it is rolled back to
+/// before it. `reseal` returns how many packets it sealed and its result,
+/// `None` when it sealed nothing (rolled back too). With the hourly budget
+/// spent the pass is full; a contact whose daily budget is spent is
+/// skipped; neither runs `reseal`.
 fn within_budget<T>(
     q: &impl Queries,
     contact: Fingerprint,
-    room: u32,
     now: u64,
     reseal: impl FnOnce() -> Result<Option<(u32, T)>>,
 ) -> Result<Resend<T>> {
+    let room = MAX_RESENT.saturating_sub(hourly_budget_used(q, now)?);
+    if room == 0 {
+        return Ok(Resend::PassFull);
+    }
     let used = send::resend_budget_used(q, contact, now)?;
     if used >= MAX_RESENT {
         return Ok(Resend::Skipped);
@@ -488,7 +514,8 @@ fn within_budget<T>(
         });
     }
     send::spend_resend_budget(q, contact, now, count)?;
-    Ok(Resend::Sealed(count, out))
+    spend_hourly_budget(q, now, count)?;
+    Ok(Resend::Sealed(out))
 }
 
 fn packet_count<T>(packets: &[T]) -> u32 {
@@ -503,12 +530,11 @@ fn reinvite_one(
     q: &impl Queries,
     device: &DeviceKeys,
     candidate: InviteCandidate,
-    room: u32,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Resend<()>> {
     let contact = candidate.contact;
-    let resent = within_budget(q, contact, room, now, || {
+    let resent = within_budget(q, contact, now, || {
         match requests::reinvite(q, device, contact, candidate.message_id, now, rng) {
             Ok(packets) if packets.is_empty() => Ok(None),
             Ok(packets) => Ok(Some((packet_count(&packets), ()))),
@@ -531,20 +557,19 @@ fn reinvite_one(
     Ok(resent)
 }
 
-/// Steps 4 to 6 of `Core::send_auto_resends` for `candidate`, in the
-/// caller's transaction, with at most `room` packets left to this pass. A
-/// resealing that would overrun `room` or the contact's daily budget is
-/// rolled back to before it.
+/// Steps 3 to 6 of `Core::send_auto_resends` for `candidate`, in the
+/// caller's transaction (`within_budget`). A resealing that would overrun
+/// the hourly budget of the passes or the contact's daily budget is rolled
+/// back to before it.
 fn resend_one(
     q: &impl Queries,
     device: &DeviceKeys,
     candidate: &Candidate,
-    room: u32,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Resend<delivery::Change>> {
     let contact = candidate.contact;
-    let resent = within_budget(q, contact, room, now, || {
+    let resent = within_budget(q, contact, now, || {
         match send::reseal_failed(q, device, candidate.row_id, true, now, rng) {
             Ok((packets, change)) => Ok(Some((packet_count(&packets), change))),
             Err(CoreError::NoSession | CoreError::StaleCard | CoreError::NothingToRetry) => {

@@ -21970,6 +21970,96 @@ fn auto_pass_caps_total_per_pass() {
 }
 
 #[test]
+fn auto_passes_share_an_hourly_budget() {
+    let (_da, mut a) = party("a", 1);
+    let mut rng = StdRng::seed_from_u64(7);
+    let mut parties = Vec::new();
+    for (name, seed) in [("b", 2), ("c", 3), ("d", 4)] {
+        let (dir, c) = party(name, seed);
+        a.add_contact(&c.contact_card(name).unwrap(), Some(name), NOW, &mut rng)
+            .unwrap();
+        parties.push((dir, c.fingerprint()));
+    }
+    for k in 0..40u64 {
+        for (n, (_, fp)) in parties.iter().enumerate() {
+            let at = NOW + k * 3 + n as u64;
+            a.send_text(fp, &format!("m{k}-{n}"), at, &mut rng).unwrap();
+        }
+    }
+    let at = NOW + DEFAULT_TTL_SECS + 1_000;
+    a.expire_due(at).unwrap();
+    assert_eq!(
+        a.send_auto_resends(at, &mut rng).unwrap().messages,
+        send::MAX_RESENT
+    );
+    // Back-to-back syncs within the hour: nothing more.
+    for later in [at + 1, at + 600, at + 3_599] {
+        assert_eq!(
+            a.send_auto_resends(later, &mut rng).unwrap(),
+            AutoResendReport::default()
+        );
+        assert_eq!(sealed_at(&a, later), 0);
+    }
+    // The next hour, the next ones.
+    let next = at + 3_600;
+    assert_eq!(
+        a.send_auto_resends(next, &mut rng).unwrap().messages,
+        send::MAX_RESENT
+    );
+    assert_eq!(sealed_at(&a, next), i64::from(send::MAX_RESENT));
+}
+
+#[test]
+fn auto_pass_full_skips_invites() {
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    let (_dc, c) = party("c", 3);
+    let carol = c.fingerprint();
+    a.add_contact(
+        &c.contact_card("Carol").unwrap(),
+        Some("carol"),
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    for k in 0..u64::from(send::MAX_RESENT) {
+        a.send_text(&carol, &format!("m{k}"), NOW + k, &mut rng)
+            .unwrap();
+    }
+    let due = invite_due(NOW + 100);
+    a.expire_due(due).unwrap();
+    let report = a.send_auto_resends(due, &mut rng).unwrap();
+    assert_eq!(report.messages, send::MAX_RESENT);
+    assert_eq!(report.invites, 0);
+    assert_eq!(invite_resends(&a, bob).1, 0);
+    // The next hour, the invitation goes.
+    let report = a.send_auto_resends(due + 3_600, &mut rng).unwrap();
+    assert_eq!(report.invites, 1);
+}
+
+#[test]
+fn auto_pass_contact_budget_blocks_reinvite() {
+    let (_da, mut a, _db, b, mut rng) = alice_knows_bob();
+    let bob = b.fingerprint();
+    invite_one(&mut a, bob, NOW, &mut rng);
+    let due = invite_due(NOW);
+    // Bob's budget nearly spent today (by resends of messages): the
+    // invitation's three packets do not fit, it waits.
+    a.store
+        .transaction(|tx| send::spend_resend_budget(tx, bob, due, send::MAX_RESENT - 2))
+        .unwrap();
+    assert_eq!(
+        a.send_auto_resends(due, &mut rng).unwrap(),
+        AutoResendReport::default()
+    );
+    assert_eq!(invite_resends(&a, bob).1, 0);
+    assert!(invite_ids_sealed_at(&a, due).is_empty());
+    let next = due + AUTO_DAY;
+    assert_eq!(a.send_auto_resends(next, &mut rng).unwrap().invites, 1);
+}
+
+#[test]
 fn auto_pass_commits_per_item() {
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
