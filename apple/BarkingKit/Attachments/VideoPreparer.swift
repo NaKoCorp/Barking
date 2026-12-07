@@ -24,6 +24,30 @@ public struct VideoProbe: Sendable, Equatable {
     public var tooLarge: Bool { estimatedBytes > VideoPreparer.maxBytes }
 }
 
+/// A video ready to send (spec partie D): its compressed file in the
+/// preparation directory and what its reference says about it.
+public struct PreparedVideo: Sendable, Equatable {
+    /// `<dir>/<UUID>.mp4`.
+    public let url: URL
+    public let mime: String
+    public let width: UInt16
+    public let height: UInt16
+    public let durationMs: UInt32
+    /// The probe's, from the poster frame.
+    public let blurhash: String?
+    /// The source file's size.
+    public let originalBytes: UInt64
+    /// What the source carried and the file lost (`STRIPPED_*` bits).
+    public let stripped: UInt8
+
+    /// What `sendAttachments` takes.
+    public var input: AttachmentInput {
+        AttachmentInput(path: url.path, kind: .video, mime: mime, width: width, height: height,
+                        durationMs: durationMs, waveform: nil, fileName: nil, blurhash: blurhash,
+                        originalBytes: originalBytes, stripped: stripped)
+    }
+}
+
 public enum VideoPreparationError: Error, Equatable {
     /// AVFoundation cannot read the source as a video (no video track, no
     /// duration, damaged, missing).
@@ -171,7 +195,7 @@ public enum VideoPreparer {
     /// queue. Throws `.unreadable` when the source has no video track or no
     /// duration.
     public static func probe(_ source: URL) async throws -> VideoProbe {
-        let mime = UTType(filenameExtension: source.pathExtension)?.preferredMIMEType ?? "video/mp4"
+        let mime = mime(of: source)
         let asset = VideoPoster.asset(url: source, mime: mime)
         do {
             let tracks = try await asset.load(.tracks)
@@ -209,6 +233,11 @@ public enum VideoPreparer {
         }
     }
 
+    /// A picked source keeps its extension: `.mov`, `.mp4`, `.m4v`.
+    private static func mime(of source: URL) -> String {
+        UTType(filenameExtension: source.pathExtension)?.preferredMIMEType ?? "video/mp4"
+    }
+
     /// The first enabled track of `type`, else its first track: the one the
     /// compression keeps.
     private static func firstTrack(_ type: AVMediaType, of tracks: [AVAssetTrack]) async throws -> AVAssetTrack? {
@@ -225,5 +254,366 @@ public enum VideoPreparer {
             .compactMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame }
             .first ?? 2
         return channels == 1 ? monoBitRate : stereoBitRate
+    }
+}
+
+// MARK: Compression
+
+extension VideoPreparer {
+    /// The free space for important use on `url`'s volume; nil when the
+    /// system cannot tell.
+    @usableFromInline
+    static func freeBytes(at url: URL) -> UInt64? {
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let capacity = values?.volumeAvailableCapacityForImportantUsage, capacity >= 0 else { return nil }
+        return UInt64(capacity)
+    }
+
+    /// Compresses `source` into `<dir>/<UUID>.mp4` (plan Decisions "AVAssetReader
+    /// → AVAssetWriter", "encoding values", "metadata"): its first video and
+    /// audio tracks only, fitted and upright, H.264 High and AAC-LC, `moov`
+    /// first, no metadata. Refuses a video over 200 MiB by `probe` before
+    /// anything is read, and one without the room to write it (`freeBytes`
+    /// nil means unknown: it goes ahead). `progress` comes from the writer's
+    /// queue, at most every 250 ms, then once with 1.0. A writer or reader
+    /// failure while `isActive()` is false is `.interrupted`, never a
+    /// failure. Task cancellation stops both at once. Nothing is left in
+    /// `dir` on any throw.
+    public static func prepare(_ source: URL, probe: VideoProbe, into dir: URL,
+                               freeBytes: (URL) -> UInt64? = VideoPreparer.freeBytes,
+                               isActive: @Sendable () -> Bool = { true },
+                               progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
+        try await prepare(source, probe: probe, into: dir, freeBytes: freeBytes, isActive: isActive,
+                          failAfterFrames: nil, progress: progress)
+    }
+
+    /// `prepare`, with the writer made to fail once `failAfterFrames` video
+    /// frames are in (tests only, F34).
+    static func prepare(_ source: URL, probe: VideoProbe, into dir: URL,
+                        freeBytes: (URL) -> UInt64? = VideoPreparer.freeBytes,
+                        isActive: @Sendable () -> Bool = { true }, failAfterFrames: Int?,
+                        progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
+        guard !probe.tooLarge else { throw VideoPreparationError.tooLarge }
+        let (needed, overflow) = probe.estimatedBytes.addingReportingOverflow(spaceMargin)
+        if let free = freeBytes(dir), overflow || free < needed { throw VideoPreparationError.noSpace }
+
+        let setup: Compression.Setup
+        do {
+            setup = try await compressionSetup(source, probe: probe)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw VideoPreparationError.unreadable
+        }
+        // The writer works in a directory of its own: whatever it leaves
+        // there (its temporary files included) goes with it.
+        let name = UUID().uuidString
+        let work = dir.appending(path: name, directoryHint: .isDirectory)
+        let written = work.appending(path: "video.mp4")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let job: Compression
+        do {
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+            job = try Compression(setup, output: written, failAfterFrames: failAfterFrames, progress: progress)
+        } catch {
+            throw VideoPreparationError.unreadable
+        }
+        let outcome = await withTaskCancellationHandler {
+            await job.run()
+        } onCancel: {
+            job.cancel()
+        }
+        switch outcome {
+        case .cancelled:
+            throw CancellationError()
+        case .failed(let interrupted):
+            throw interrupted || !isActive() ? VideoPreparationError.interrupted : .unreadable
+        case .completed:
+            break
+        }
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: written.path)[.size] as? NSNumber)?
+            .uint64Value
+        guard let bytes else { throw VideoPreparationError.unreadable }
+        guard bytes <= maxBytes else { throw VideoPreparationError.tooLarge }
+        let url = dir.appending(path: "\(name).mp4")
+        do {
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: written.path)
+            try FileManager.default.moveItem(at: written, to: url)
+        } catch {
+            throw VideoPreparationError.unreadable
+        }
+        progress(1)
+        return PreparedVideo(url: url, mime: "video/mp4", width: setup.width, height: setup.height,
+                             durationMs: probe.durationMs, blurhash: probe.blurhash,
+                             originalBytes: setup.originalBytes, stripped: probe.stripped)
+    }
+
+    /// The reader's side: a composition holding only the source's first
+    /// video track and first audio track (no timed metadata track can pass),
+    /// and the video composition that fits the frame upright into the
+    /// output size, in BT.709.
+    private static func compressionSetup(_ source: URL, probe: VideoProbe) async throws -> Compression.Setup {
+        let size = (try FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.uint64Value
+        guard let originalBytes = size else { throw VideoPreparationError.unreadable }
+        let asset = VideoPoster.asset(url: source, mime: mime(of: source))
+        let tracks = try await asset.load(.tracks)
+        guard let video = try await firstTrack(.video, of: tracks) else { throw VideoPreparationError.unreadable }
+        let (natural, transform, sourceRate, videoRange) = try await video.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange)
+        let output = outputSize(natural: natural, transform: transform)
+        guard output.width > 0, output.height > 0 else { throw VideoPreparationError.unreadable }
+
+        let composition = AVMutableComposition()
+        guard let videoTrack = composition.addMutableTrack(withMediaType: .video,
+                                                           preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw VideoPreparationError.unreadable }
+        try videoTrack.insertTimeRange(videoRange, of: video, at: videoRange.start)
+
+        var audio: (track: AVMutableCompositionTrack, channels: Int, bitRate: Int)?
+        if let sound = try await firstTrack(.audio, of: tracks),
+           let bitRate = try await audioBitRate([sound]),
+           let track = composition.addMutableTrack(withMediaType: .audio,
+                                                   preferredTrackID: kCMPersistentTrackID_Invalid) {
+            let range = try await sound.load(.timeRange)
+            try track.insertTimeRange(range, of: sound, at: range.start)
+            audio = (track, bitRate == monoBitRate ? 1 : 2, bitRate)
+        }
+
+        let fps = sourceRate.isFinite && sourceRate >= 1 ? min(sourceRate, maxFrameRate) : maxFrameRate
+        let duration = try await composition.load(.duration)
+        var layer = AVVideoCompositionLayerInstruction.Configuration(assetTrack: videoTrack)
+        layer.setTransform(fitTransform(natural: natural, transform: transform, into: output), at: .zero)
+        var instruction = AVVideoCompositionInstruction.Configuration()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        instruction.layerInstructions = [AVVideoCompositionLayerInstruction(configuration: layer)]
+        var configuration = AVVideoComposition.Configuration()
+        configuration.instructions = [AVVideoCompositionInstruction(configuration: instruction)]
+        configuration.renderSize = output
+        // 1/fps on a 90 kHz clock: 29.97 stays 29.97, 60 becomes 30.
+        configuration.frameDuration = CMTime(value: CMTimeValue((90_000 / Double(fps)).rounded()), timescale: 90_000)
+        configuration.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        configuration.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        configuration.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+
+        return Compression.Setup(
+            composition: composition, videoTrack: videoTrack,
+            videoComposition: AVVideoComposition(configuration: configuration), audio: audio,
+            width: UInt16(output.width), height: UInt16(output.height), fps: Int(fps.rounded()),
+            videoBitRate: probe.videoBitRate, duration: duration, originalBytes: originalBytes)
+    }
+
+    /// The source's `preferredTransform`, moved back to the origin and
+    /// scaled to `size`: the frame comes out upright, filling the output.
+    static func fitTransform(natural: CGSize, transform: CGAffineTransform, into size: CGSize) -> CGAffineTransform {
+        let shown = CGRect(origin: .zero, size: natural).applying(transform)
+        return transform
+            .concatenating(CGAffineTransform(translationX: -shown.minX, y: -shown.minY))
+            .concatenating(CGAffineTransform(scaleX: size.width / shown.width, y: size.height / shown.height))
+    }
+}
+
+/// One compression: the reader's outputs pumped into the writer's inputs on
+/// one serial queue, which owns every mutable field (hence unchecked).
+private final class Compression: @unchecked Sendable {
+    struct Setup {
+        let composition: AVComposition
+        let videoTrack: AVCompositionTrack
+        let videoComposition: AVVideoComposition
+        let audio: (track: AVMutableCompositionTrack, channels: Int, bitRate: Int)?
+        let width: UInt16
+        let height: UInt16
+        let fps: Int
+        let videoBitRate: Int
+        let duration: CMTime
+        let originalBytes: UInt64
+    }
+
+    enum Outcome {
+        case completed
+        case cancelled
+        /// `interrupted`: the system stopped the reader or the writer
+        /// (`AVError.operationInterrupted`).
+        case failed(interrupted: Bool)
+    }
+
+    private struct Pump {
+        let output: AVAssetReaderOutput
+        let input: AVAssetWriterInput
+        let isVideo: Bool
+    }
+
+    private static let progressInterval: UInt64 = 250_000_000
+
+    private let queue = DispatchQueue(label: "barking.video-compression", qos: .userInitiated)
+    private let reader: AVAssetReader
+    private let writer: AVAssetWriter
+    private let pumps: [Pump]
+    private let duration: Double
+    private let failAfterFrames: Int?
+    private let progress: @Sendable (Double) -> Void
+
+    private var outcome: Outcome?
+    private var continuation: CheckedContinuation<Outcome, Never>?
+    private var unfinished = 0
+    private var frames = 0
+    private var reported: (at: UInt64, value: Double)?
+
+    init(_ setup: Setup, output url: URL, failAfterFrames: Int?,
+         progress: @escaping @Sendable (Double) -> Void) throws {
+        reader = try AVAssetReader(asset: setup.composition)
+        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        writer.metadata = []
+        duration = setup.duration.seconds
+        self.failAfterFrames = failAfterFrames
+        self.progress = progress
+
+        let videoOutput = AVAssetReaderVideoCompositionOutput(videoTracks: [setup.videoTrack], videoSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ])
+        videoOutput.videoComposition = setup.videoComposition
+        videoOutput.alwaysCopiesSampleData = false
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(setup.width),
+            AVVideoHeightKey: Int(setup.height),
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: setup.videoBitRate,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoExpectedSourceFrameRateKey: setup.fps,
+                AVVideoMaxKeyFrameIntervalKey: setup.fps * 2,
+                AVVideoMaxKeyFrameIntervalDurationKey: 2,
+            ],
+        ])
+        var pumps = [Pump(output: videoOutput, input: videoInput, isVideo: true)]
+
+        if let audio = setup.audio {
+            var layout = AudioChannelLayout()
+            layout.mChannelLayoutTag = audio.channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+            let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+            let audioOutput = AVAssetReaderAudioMixOutput(audioTracks: [audio.track], audioSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: audio.channels,
+                AVChannelLayoutKey: layoutData,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ])
+            audioOutput.alwaysCopiesSampleData = false
+            let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: audio.channels,
+                AVChannelLayoutKey: layoutData,
+                AVEncoderBitRateKey: audio.bitRate,
+            ])
+            pumps.append(Pump(output: audioOutput, input: audioInput, isVideo: false))
+        }
+
+        for pump in pumps {
+            pump.input.expectsMediaDataInRealTime = false
+            guard reader.canAdd(pump.output), writer.canAdd(pump.input) else {
+                throw VideoPreparationError.unreadable
+            }
+            reader.add(pump.output)
+            writer.add(pump.input)
+        }
+        self.pumps = pumps
+    }
+
+    /// Runs to the end, a failure or a cancellation.
+    func run() async -> Outcome {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
+            queue.async {
+                self.continuation = continuation
+                if self.outcome == nil { self.start() } else { self.resume() }
+            }
+        }
+    }
+
+    /// From any thread: stops the reader and the writer.
+    func cancel() {
+        queue.async { self.stop(.cancelled) }
+    }
+
+    // On `queue` from here on.
+
+    private func start() {
+        guard reader.startReading() else { return stop(failure(reader.error)) }
+        guard writer.startWriting() else { return stop(failure(writer.error)) }
+        writer.startSession(atSourceTime: .zero)
+        unfinished = pumps.count
+        for index in pumps.indices {
+            pumps[index].input.requestMediaDataWhenReady(on: queue) { [weak self] in self?.drain(index) }
+        }
+    }
+
+    private func drain(_ index: Int) {
+        let pump = pumps[index]
+        while outcome == nil, pump.input.isReadyForMoreMediaData {
+            guard let sample = pump.output.copyNextSampleBuffer() else {
+                guard reader.status != .failed else { return stop(failure(reader.error)) }
+                pump.input.markAsFinished()
+                unfinished -= 1
+                if unfinished == 0 { finish() }
+                return
+            }
+            if pump.isVideo {
+                frames += 1
+                if let failAfterFrames, frames > failAfterFrames { return stop(.failed(interrupted: false)) }
+                report(CMSampleBufferGetPresentationTimeStamp(sample))
+            }
+            guard pump.input.append(sample) else { return stop(failure(writer.error)) }
+        }
+    }
+
+    private func finish() {
+        writer.finishWriting { [self] in
+            queue.async {
+                self.stop(self.writer.status == .completed ? .completed : self.failure(self.writer.error))
+            }
+        }
+    }
+
+    /// The fraction done at `time`, at most every 250 ms, never going back
+    /// and below 1 (1 is said once, when the file is ready).
+    private func report(_ time: CMTime) {
+        guard time.isNumeric, duration > 0 else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        if let reported, now - reported.at < Self.progressInterval { return }
+        let value = max(reported?.value ?? 0, min(max(time.seconds / duration, 0), 0.999))
+        reported = (now, value)
+        progress(value)
+    }
+
+    private func failure(_ error: Error?) -> Outcome {
+        .failed(interrupted: (error as? AVError)?.code == .operationInterrupted)
+    }
+
+    private func stop(_ result: Outcome) {
+        guard outcome == nil else { return }
+        outcome = result
+        switch result {
+        case .completed:
+            break
+        case .cancelled, .failed:
+            if reader.status == .reading { reader.cancelReading() }
+            if writer.status == .writing { writer.cancelWriting() }
+        }
+        resume()
+    }
+
+    private func resume() {
+        guard let continuation, let outcome else { return }
+        self.continuation = nil
+        continuation.resume(returning: outcome)
     }
 }
