@@ -872,7 +872,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// Each `setNetwork`, in order.
     var networkCalls: [NetworkKind] { lock.withLock { _networkCalls } }
     private var _events: [String] = []
-    /// `setNetwork`, `sync` and `transfers` calls, in order.
+    /// `setNetwork`, `sync`, `transfers` and `stop` calls, in order.
     var events: [String] { lock.withLock { _events } }
     private var _transferDeadlines: [UInt64] = []
     /// Deadline of each `runAttachmentTransfers`, in call order.
@@ -889,10 +889,82 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary {
         lock.withLock { _transferDeadlines.append(deadlineMs); _events.append("transfers") }
         Thread.sleep(forTimeInterval: transferDelay)
+        if holdTransfers {
+            // As the core's `begin`: a stop given before the run is lost.
+            transferGate.lock()
+            transferReleased = false
+            lock.withLock { _transfersHeld += 1 }
+            let limit = Date().addingTimeInterval(5)
+            while !transferReleased, transferGate.wait(until: limit) {}
+            transferGate.unlock()
+        }
         return lock.withLock {
             defer { transferSummary = Self.noTransfer }
             return transferSummary
         }
+    }
+
+    // MARK: Attachments (spec partie C)
+
+    /// A run waits in the fake until `releaseTransfers` or
+    /// `stopAttachmentTransfers` (5 s at most).
+    var holdTransfers = false
+    private let transferGate = NSCondition()
+    private var transferReleased = false
+    private var _transfersHeld = 0
+    /// Runs that reached the hold (they wait now, or did).
+    var transfersHeld: Int { lock.withLock { _transfersHeld } }
+    /// Lets a held run end.
+    func releaseTransfers() {
+        transferGate.lock()
+        transferReleased = true
+        transferGate.broadcast()
+        transferGate.unlock()
+    }
+    private var _stopCalls = 0
+    /// How many times `stopAttachmentTransfers` ran.
+    var stopCalls: Int { lock.withLock { _stopCalls } }
+    func stopAttachmentTransfers() {
+        lock.withLock { _stopCalls += 1; _events.append("stop") }
+        releaseTransfers()
+    }
+
+    struct AttachmentSend {
+        let contacts: [String]
+        let items: [AttachmentInput]
+        let caption: String
+        let replyTo: Int64?
+        let ttlSecs: UInt32?
+    }
+    private var _attachmentSends: [AttachmentSend] = []
+    var attachmentSends: [AttachmentSend] { lock.withLock { _attachmentSends } }
+    /// Attachment calls other than sends, as `"download:7:0"`, in order.
+    private var _attachmentCalls: [String] = []
+    var attachmentCalls: [String] { lock.withLock { _attachmentCalls } }
+    var attachmentList: [Int64: [AttachmentInfo]] = [:]
+    var askOutcome = AskOutcome.sent
+    func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
+                         replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64] {
+        if let sendError { throw sendError }
+        return lock.withLock {
+            _attachmentSends.append(AttachmentSend(contacts: contacts, items: items, caption: caption,
+                                                   replyTo: replyTo, ttlSecs: ttlSecs))
+            return contacts.map { _ in nextSentId += 1; return nextSentId }
+        }
+    }
+    func attachments(messageId: Int64) throws -> [AttachmentInfo] { attachmentList[messageId] ?? [] }
+    func downloadAttachment(messageId: Int64, index: UInt8) throws {
+        lock.withLock { _attachmentCalls.append("download:\(messageId):\(index)") }
+    }
+    func cancelAttachment(messageId: Int64, index: UInt8) throws {
+        lock.withLock { _attachmentCalls.append("cancel:\(messageId):\(index)") }
+    }
+    func retryAttachment(messageId: Int64) throws {
+        lock.withLock { _attachmentCalls.append("retry:\(messageId)") }
+    }
+    func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome {
+        lock.withLock { _attachmentCalls.append("ask:\(messageId):\(index)") }
+        return askOutcome
     }
     func configureMedia(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
     /// The provider of a kind, when it is not `gifProviderInfo`.

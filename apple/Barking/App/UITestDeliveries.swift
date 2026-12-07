@@ -924,6 +924,22 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary {
         try device.runAttachmentTransfers(deadlineMs: deadlineMs)
     }
+    func stopAttachmentTransfers() { device.stopAttachmentTransfers() }
+    func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
+                         replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64] {
+        try device.sendAttachments(contacts: contacts, items: items, caption: caption, replyTo: replyTo, ttlSecs: ttlSecs)
+    }
+    func attachments(messageId: Int64) throws -> [AttachmentInfo] { try device.attachments(messageId: messageId) }
+    func downloadAttachment(messageId: Int64, index: UInt8) throws {
+        try device.downloadAttachment(messageId: messageId, index: index)
+    }
+    func cancelAttachment(messageId: Int64, index: UInt8) throws {
+        try device.cancelAttachment(messageId: messageId, index: index)
+    }
+    func retryAttachment(messageId: Int64) throws { try device.retryAttachment(messageId: messageId) }
+    func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome {
+        try device.askAttachmentAgain(messageId: messageId, index: index)
+    }
     func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { device.mediaProviderFor(kind: kind) }
     func mediaProviders() -> [MediaProviderInfo] { device.mediaProviders() }
     func mediaSettings() throws -> MediaSettingsInfo { try device.mediaSettings() }

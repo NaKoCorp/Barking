@@ -325,6 +325,175 @@ final class CoreServiceTests: XCTestCase {
             XCTAssertTrue(started, "\(name): \(device.syncEvents)")
         }
     }
+
+    // MARK: Attachments (spec partie C)
+
+    private func photo() -> AttachmentInput {
+        AttachmentInput(path: "/prep/a.jpg", kind: .photo, mime: "image/jpeg", width: 2048, height: 1536,
+                        durationMs: nil, waveform: nil, fileName: nil, blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj",
+                        originalBytes: 4_000_000, stripped: 7)
+    }
+
+    private func ticks(_ all: [CoreChange]) -> Int { all.filter { $0 == .transfers }.count }
+
+    /// While a run goes, `.transfers` every tick (the test opens each by
+    /// hand); one more at its end, and none after it from the ticker left
+    /// asleep.
+    func testTransfersPublishedDuringAndAfterRun() async throws {
+        XCTAssertEqual(CoreService.transferTick, .milliseconds(250))
+        let gate = DeliveryGate()
+        let d = FakeDevice()
+        d.holdTransfers = true
+        let core = CoreService(device: d, runner: DirectRunner(), sleep: { await gate.sleep($0) },
+                               network: FakeNetwork(.wifi))
+        let seen = Seen(await core.changes)
+        try await core.downloadAttachment(7, index: 0)
+        await eventually { d.transfersHeld == 1 }
+        await gate.open()
+        _ = await seen.eventually { self.ticks($0) >= 1 }
+        await gate.open()
+        let ticked = await seen.eventually { self.ticks($0) >= 2 }
+        XCTAssertTrue(ticked, "\(seen.all)")
+        let during = ticks(seen.all)
+        d.releaseTransfers()
+        let ended = await seen.eventually { self.ticks($0) == during + 1 }
+        XCTAssertTrue(ended, "\(seen.all)")
+        await gate.open()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(ticks(seen.all), during + 1, "no tick once the run is over")
+        let requested = await gate.requested
+        XCTAssertTrue(requested.allSatisfy { $0 == CoreService.transferTick }, "\(requested)")
+    }
+
+    /// An album: the core gets the items and the caption, the conversation
+    /// and the chat list reload, and a run starts with the app's budget.
+    func testSendAttachmentsPublishesAndRuns() async throws {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
+        let seen = Seen(await core.changes)
+        let id = try await core.sendAttachments([photo(), photo()], to: "FP1", caption: "Vacances",
+                                                replyTo: 3, ttlSecs: 3600)
+        XCTAssertEqual(id, 1001)
+        let send = try XCTUnwrap(d.attachmentSends.first)
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        XCTAssertEqual(send.contacts, ["FP1"])
+        XCTAssertEqual(send.caption, "Vacances")
+        XCTAssertEqual(send.items, [photo(), photo()])
+        XCTAssertEqual(send.replyTo, 3)
+        XCTAssertEqual(send.ttlSecs, 3600)
+        let ok = await seen.eventually { $0.contains(.messages(contact: "FP1")) && $0.contains(.contacts) }
+        XCTAssertTrue(ok, "\(seen.all)")
+        await eventually { d.transferDeadlines.count == 1 }
+        XCTAssertEqual(d.transferDeadlines, [Budget.appWorkMs - Budget.shutdownMs])
+    }
+
+    /// A download or a retry starts a run at once; a cancel reloads the
+    /// conversation (an unsealed upload's message is gone); the attachments
+    /// are read as the core gives them.
+    func testDownloadStartsRun() async throws {
+        let d = FakeDevice()
+        d.transferDelay = 0.1
+        let info = AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: .toDownload, size: 300_000,
+                                  doneBytes: 0, mime: "image/jpeg", width: 2048, height: 1536, durationMs: nil,
+                                  waveform: nil, fileName: nil, blurhash: nil, path: nil, holders: 3,
+                                  expiresAt: 0, erasedAt: nil, originalBytes: nil, stripped: 0, auto: false,
+                                  asksLeft: 3)
+        d.attachmentList = [7: [info]]
+        let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
+        let seen = Seen(await core.changes)
+        let read = try await core.attachments(of: 7)
+        XCTAssertEqual(read, [info])
+        try await core.downloadAttachment(7, index: 0)
+        await eventually { d.transferDeadlines.count == 1 }
+        XCTAssertEqual(d.transferDeadlines, [Budget.appWorkMs - Budget.shutdownMs])
+        await eventually { self.ticks(seen.all) >= 1 }
+        try await core.retryAttachment(7)
+        await eventually { d.transferDeadlines.count == 2 }
+        XCTAssertEqual(d.transferDeadlines.count, 2)
+        try await core.cancelAttachment(7, index: 0, contact: "FP1")
+        XCTAssertEqual(d.attachmentCalls, ["download:7:0", "retry:7", "cancel:7:0"])
+        let ok = await seen.eventually { $0.contains(.messages(contact: "FP1")) }
+        XCTAssertTrue(ok, "\(seen.all)")
+    }
+
+    /// "Demander à nouveau" gives the core's answer and syncs at once.
+    func testAskAgainSyncs() async throws {
+        let d = FakeDevice()
+        d.askOutcome = .tooSoon
+        let core = CoreService(device: d, runner: DirectRunner())
+        let outcome = try await core.askAgain(7, index: 1)
+        XCTAssertEqual(outcome, .tooSoon)
+        XCTAssertEqual(d.attachmentCalls, ["ask:7:1"])
+        let started = await syncStarted(d)
+        XCTAssertTrue(started, "\(d.syncEvents)")
+    }
+
+    /// Reset of a removed device during a transfer: `close` stops the run
+    /// (the fake ends its run on the stop) and returns well within 2 s.
+    func testCloseStopsTransfers() async throws {
+        let d = FakeDevice()
+        d.holdTransfers = true
+        let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
+        try await core.downloadAttachment(7, index: 0)
+        await eventually { d.transfersHeld == 1 }
+        let started = Date()
+        await core.close()
+        XCTAssertGreaterThanOrEqual(d.stopCalls, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    /// No run starts once `close` began: neither the one a network change
+    /// asked for during the stopped run, nor one asked after it.
+    func testCloseThenNoRunStarts() async throws {
+        let d = FakeDevice()
+        d.holdTransfers = true
+        let network = FakeNetwork(.wifi)
+        let core = CoreService(device: d, runner: DirectRunner(), network: network)
+        _ = await core.sync(reason: .pull)
+        await eventually { d.transfersHeld == 1 }
+        network.change()
+        try await Task.sleep(for: .milliseconds(50))
+        await core.close()
+        network.change()
+        do {
+            try await core.downloadAttachment(7, index: 0)
+            XCTFail("call after close")
+        } catch {}
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(d.transferDeadlines.count, 1, "\(d.events)")
+    }
+
+    /// A run already past the closed check when `close` stops it begins
+    /// after the stop and clears it (as the core's `begin` does): `close`
+    /// stops it again and still returns quickly.
+    func testCloseStopsARunThatBeganAfterTheStop() async throws {
+        let d = FakeDevice()
+        d.holdTransfers = true
+        let runner = SlowTransfersRunner()
+        let core = CoreService(device: d, runner: runner, network: FakeNetwork(.wifi))
+        try await core.downloadAttachment(7, index: 0)
+        await eventually { runner.transfersEntered }
+        let started = Date()
+        await core.close()
+        XCTAssertEqual(d.transfersHeld, 1, "the run began after the first stop")
+        XCTAssertGreaterThanOrEqual(d.stopCalls, 2, "\(d.events)")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+}
+
+/// Holds a transfer run 100 ms between the core's closed check and the
+/// device call.
+final class SlowTransfersRunner: CallRunner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _transfersEntered = false
+    var transfersEntered: Bool { lock.withLock { _transfersEntered } }
+    func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        if name == "transfers" {
+            lock.withLock { _transfersEntered = true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return try await Task.detached { try body() }.value
+    }
 }
 
 /// Counts the calls that go through the core's runner.

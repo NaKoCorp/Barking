@@ -557,6 +557,14 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo] { throw Never() }
     func setNetwork(kind: NetworkKind) {}
     func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary { throw Never() }
+    func stopAttachmentTransfers() {}
+    func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
+                         replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64] { throw Never() }
+    func attachments(messageId: Int64) throws -> [AttachmentInfo] { [] }
+    func downloadAttachment(messageId: Int64, index: UInt8) throws { throw Never() }
+    func cancelAttachment(messageId: Int64, index: UInt8) throws { throw Never() }
+    func retryAttachment(messageId: Int64) throws { throw Never() }
+    func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome { throw Never() }
 }
 #endif
 
