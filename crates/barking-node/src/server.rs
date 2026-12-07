@@ -1557,6 +1557,8 @@ async fn hello(conn: &Connection, shared: &Arc<Shared>) -> bool {
                             max_request_bytes: MAX_REQUEST_BYTES as u32,
                             max_response_bytes: MAX_RESPONSE_BYTES as u32,
                             wake: shared.wake.enabled,
+                            // Chunk storage comes with the node chunk store.
+                            max_chunk_bytes: 0,
                         },
                     },
                     true,
@@ -1875,6 +1877,10 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
         }
         // A node is not a relay.
         Request::Wake { .. } => Stored::Done(Response::Error(ErrorReason::Unsupported)),
+        // Not stored yet: the node advertises `max_chunk_bytes: 0`.
+        Request::PutChunk { .. } | Request::GetChunk { .. } | Request::DeleteChunks { .. } => {
+            Stored::Done(Response::Error(ErrorReason::Unsupported))
+        }
         // From memory, through the same limiters as any request; not logged.
         Request::Info { relay } => Stored::Done(Response::Info(shared.info.snapshot(relay))),
         Request::Ping { .. }

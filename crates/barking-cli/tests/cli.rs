@@ -1778,7 +1778,7 @@ mod census {
         for node in listed {
             assert_eq!(node["id"].as_str().unwrap().len(), 8);
             assert_eq!(node["in_table"], true);
-            assert_eq!(node["protocol"], 6);
+            assert_eq!(node["protocol"], 7);
             assert!(node.get("addr").is_none());
         }
         assert!(stderr.contains("3 nodes answered"), "{stderr}");

@@ -21,6 +21,8 @@ pub struct NodeRecord {
     pub v4: Option<SocketAddrV4>,
     pub v6: Option<SocketAddrV6>,
     pub issued_at: u64,
+    /// True if the node stores attachment chunks (protocol 7). Signed.
+    pub attachments: bool,
     pub signature: Signature,
 }
 
@@ -59,45 +61,62 @@ pub enum RecordError {
     Unroutable,
 }
 
-/// Signed bytes: context, then `postcard(public_key, v4, v6, issued_at)`.
+/// Signed bytes: context, then `postcard(public_key, v4, v6, issued_at,
+/// attachments)`.
 fn signed_bytes(
     public_key: &[u8; 32],
     v4: &Option<SocketAddrV4>,
     v6: &Option<SocketAddrV6>,
     issued_at: u64,
+    attachments: bool,
 ) -> Vec<u8> {
     let mut out = RECORD_CONTEXT.to_vec();
     out.extend(
-        postcard::to_allocvec(&(public_key, v4, v6, issued_at))
+        postcard::to_allocvec(&(public_key, v4, v6, issued_at, attachments))
             .expect("in-memory serialization does not fail"),
     );
     out
 }
 
 impl NodeRecord {
-    /// Signs a record; `now` is rounded down to the hour.
+    /// Signs a record without the attachments flag; `now` is rounded down
+    /// to the hour.
     pub fn sign(
         key: &SigningKey,
         v4: Option<SocketAddrV4>,
         v6: Option<SocketAddrV6>,
         now: u64,
     ) -> NodeRecord {
-        Self::sign_at(key, v4, v6, now - now % 3600)
+        Self::sign_with(key, v4, v6, false, now)
+    }
+
+    /// Signs a record; `attachments` says whether the node stores attachment
+    /// chunks. `now` is rounded down to the hour.
+    pub fn sign_with(
+        key: &SigningKey,
+        v4: Option<SocketAddrV4>,
+        v6: Option<SocketAddrV6>,
+        attachments: bool,
+        now: u64,
+    ) -> NodeRecord {
+        Self::sign_at(key, v4, v6, attachments, now - now % 3600)
     }
 
     fn sign_at(
         key: &SigningKey,
         v4: Option<SocketAddrV4>,
         v6: Option<SocketAddrV6>,
+        attachments: bool,
         issued_at: u64,
     ) -> NodeRecord {
         let public_key = key.verifying_key().to_bytes();
-        let signature = key.sign(&signed_bytes(&public_key, &v4, &v6, issued_at));
+        let signature = key.sign(&signed_bytes(&public_key, &v4, &v6, issued_at, attachments));
         NodeRecord {
             public_key,
             v4,
             v6,
             issued_at,
+            attachments,
             signature,
         }
     }
@@ -118,7 +137,13 @@ impl NodeRecord {
     /// the node identifier.
     pub fn verify(&self, now: u64, policy: &RecordPolicy) -> Result<NodeId, RecordError> {
         let key = VerifyingKey::from_bytes(&self.public_key).map_err(|_| RecordError::BadKey)?;
-        let msg = signed_bytes(&self.public_key, &self.v4, &self.v6, self.issued_at);
+        let msg = signed_bytes(
+            &self.public_key,
+            &self.v4,
+            &self.v6,
+            self.issued_at,
+            self.attachments,
+        );
         key.verify_strict(&msg, &self.signature)
             .map_err(|_| RecordError::BadSignature)?;
         let id = NodeId::from_public_key(&key);
@@ -234,6 +259,23 @@ mod tests {
     }
 
     #[test]
+    fn attachments_flag_is_signed() {
+        let key = any_key();
+        let plain = NodeRecord::sign(&key, v4("1.2.3.4:4433"), None, NOW);
+        assert!(!plain.attachments);
+        assert!(plain.verify(NOW, &lax()).is_ok());
+        let capable = NodeRecord::sign_with(&key, v4("1.2.3.4:4433"), None, true, NOW);
+        assert!(capable.attachments);
+        assert!(capable.verify(NOW, &lax()).is_ok());
+        let mut flipped = capable;
+        flipped.attachments = false;
+        assert_eq!(flipped.verify(NOW, &lax()), Err(RecordError::BadSignature));
+        let mut raised = plain;
+        raised.attachments = true;
+        assert_eq!(raised.verify(NOW, &lax()), Err(RecordError::BadSignature));
+    }
+
+    #[test]
     fn issued_at_is_rounded_to_hour() {
         let rec = NodeRecord::sign(&any_key(), v4("1.2.3.4:4433"), None, 7_205);
         assert_eq!(rec.issued_at, 7_200);
@@ -253,9 +295,9 @@ mod tests {
     #[test]
     fn future_record_is_refused() {
         let key = any_key();
-        let late = NodeRecord::sign_at(&key, v4("1.2.3.4:4433"), None, NOW + 3_601);
+        let late = NodeRecord::sign_at(&key, v4("1.2.3.4:4433"), None, false, NOW + 3_601);
         assert_eq!(late.verify(NOW, &lax()), Err(RecordError::FromFuture));
-        let edge = NodeRecord::sign_at(&key, v4("1.2.3.4:4433"), None, NOW + 3_600);
+        let edge = NodeRecord::sign_at(&key, v4("1.2.3.4:4433"), None, false, NOW + 3_600);
         assert!(edge.verify(NOW, &lax()).is_ok());
     }
 

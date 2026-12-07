@@ -355,7 +355,10 @@ impl Dht {
             | Request::Info { .. }
             | Request::PutSlot { .. }
             | Request::GetSlot { .. }
-            | Request::DeleteSlot { .. } => err(ErrorReason::Malformed),
+            | Request::DeleteSlot { .. }
+            | Request::PutChunk { .. }
+            | Request::GetChunk { .. }
+            | Request::DeleteChunks { .. } => err(ErrorReason::Malformed),
         }
     }
 

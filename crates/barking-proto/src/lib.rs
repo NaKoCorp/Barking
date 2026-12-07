@@ -2,6 +2,7 @@
 //! node identity, pinned TLS and QUIC client.
 
 pub mod addr;
+pub mod chunk;
 pub mod client;
 pub mod frame;
 #[cfg(feature = "server")]
@@ -15,6 +16,7 @@ pub mod slot;
 pub mod tls;
 
 pub use addr::embeds_ipv4;
+pub use chunk::{ChunkRead, MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, PutChunk};
 pub use msg::{
     ACK_CURSOR_BASE, ErrorReason, FillTier, Limits, MAX_AS_NAME_LEN, MAX_HOLDINGS_PER_PAGE,
     MAX_NODES_PER_RESPONSE, MAX_PAGE_ITEMS, MAX_SOFTWARE_LEN, MAX_WAKE_ITEMS, MIN_PAGE_BYTES,
@@ -26,8 +28,9 @@ pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart, SlotRead};
 
 /// Protocol version. 4: messages may live `P4_LIFETIME_SECS` (7 days).
 /// 5: the public `Info` request. 6: durable encrypted slots (`PutSlot`,
-/// `GetSlot`, `DeleteSlot`).
-pub const PROTOCOL_VERSION: u16 = 6;
+/// `GetSlot`, `DeleteSlot`). 7: attachment chunks (`PutChunk`, `GetChunk`,
+/// `DeleteChunks`).
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// Message lifetime a protocol 4 node accepts: 7 days. Fixed by the
 /// protocol, not by the client's `DEFAULT_TTL_SECS`: shortening the client

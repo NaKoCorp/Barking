@@ -58,7 +58,7 @@ use crate::slot::{self, PutSlot, SlotPart, SlotRead, part_fits};
 use crate::{NodeId, PROTOCOL_VERSION, max_expiry_secs, pow, tls};
 
 /// Oldest protocol version this client can speak.
-pub const MIN_PROTOCOL_VERSION: u16 = 6;
+pub const MIN_PROTOCOL_VERSION: u16 = 7;
 /// Round trip samples a session keeps (the most recent).
 pub const MAX_RTT_SAMPLES: usize = 8;
 /// Maximum number of items accepted per `fetch` call.
