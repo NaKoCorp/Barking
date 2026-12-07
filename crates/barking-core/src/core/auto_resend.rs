@@ -205,23 +205,23 @@ pub(super) fn invite_candidates(q: &impl Queries, now: u64) -> Result<Vec<Invite
 }
 
 /// Whether the contact `fp` sent me anything recently enough for an
-/// automatic resend at `now`: its last packet received on any session
-/// (`sessions.last_rx`), or its addition when later (`contacts.added_at`:
-/// a contact that has not answered yet gets its 30 days too), is less than
-/// `CONTACT_SILENCE_SECS` old. An unknown contact is not.
+/// automatic resend at `now`: its last authenticated packet, message or
+/// ack (`contacts.last_heard`, kept whatever becomes of its sessions), or
+/// its addition when later (`contacts.added_at`: a contact that has not
+/// answered yet gets its 30 days too), is less than `CONTACT_SILENCE_SECS`
+/// old. An unknown contact is not.
 pub(super) fn contact_alive(q: &impl Queries, fp: Fingerprint, now: u64) -> Result<bool> {
     Ok(last_heard(q, fp)?.is_some_and(|h| h.saturating_add(CONTACT_SILENCE_SECS) > now))
 }
 
-/// When I last heard of the contact `fp`: its last packet received on any
-/// session, or its addition when later (`contact_alive`). `None` for an
-/// unknown contact.
+/// When I last heard of the contact `fp`: its last authenticated packet,
+/// or its addition when later (`contact_alive`). `None` for an unknown
+/// contact.
 fn last_heard(q: &impl Queries, fp: Fingerprint) -> Result<Option<u64>> {
     let heard: Option<i64> = q
         .conn()
         .query_row(
-            "SELECT max(c.added_at, coalesce((SELECT MAX(s.last_rx) FROM sessions s \
-             WHERE s.contact_fp = c.fp), 0)) FROM contacts c WHERE c.fp = ?1",
+            "SELECT max(added_at, last_heard) FROM contacts WHERE fp = ?1",
             params![fp.0.as_slice()],
             |r| r.get(0),
         )

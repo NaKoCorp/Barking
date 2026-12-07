@@ -35,7 +35,9 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   (tie-breaker at equal date). Last writer wins between my devices.
 /// - `contacts.verified_at`: date of the last verification change;
 ///   `ever_acked`: the contact acknowledged one of my messages;
-///   `added_at` (v13): when the contact was first stored (kept by upserts).
+///   `added_at` (v13): when the contact was first stored (kept by upserts);
+///   `last_heard` (v13): when its last authenticated packet (message or
+///   ack) arrived, never moved back, 0 before any.
 /// - Automatic resends (v13): `messages.auto_resends` counts the automatic
 ///   resends of an outgoing message, `messages.auto_resent_at` dates the
 ///   last one, `messages.auto_stopped_at` dates the stop logged when it
@@ -92,7 +94,8 @@ CREATE TABLE contacts (
     verified INTEGER NOT NULL,
     verified_at INTEGER NOT NULL DEFAULT 0,
     ever_acked INTEGER NOT NULL DEFAULT 0,
-    added_at INTEGER NOT NULL DEFAULT 0
+    added_at INTEGER NOT NULL DEFAULT 0,
+    last_heard INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE sessions (
     contact_device BLOB NOT NULL,

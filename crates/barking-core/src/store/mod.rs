@@ -2077,6 +2077,19 @@ pub trait Queries {
         Ok(())
     }
 
+    /// Notes that an authenticated packet came from the contact `fp` at
+    /// `at` (`contacts.last_heard`, never moved back). No effect on a
+    /// fingerprint that is not a contact (my own, a stranger).
+    fn note_heard(&self, fp: Fingerprint, at: u64) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE contacts SET last_heard = max(last_heard, ?2) WHERE fp = ?1",
+                params![fp.0.as_slice(), to_i64(at)],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
     /// `true` if the contact `fp` ever acknowledged one of my messages.
     fn ever_acked(&self, fp: Fingerprint) -> Result<bool> {
         Ok(self

@@ -21337,6 +21337,57 @@ fn contact_alive_counts_from_added_at() {
     assert!(!auto_resend::contact_alive(&a.store, Fingerprint([9; 32]), t0).unwrap());
 }
 
+#[test]
+fn contact_alive_counts_acks() {
+    // Bob only acks what Alice sends: he is heard of all the same.
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let day = 86_400;
+    let heard = NOW + 25 * day;
+    let sent = p.a.send_text(&bob, "ping", heard, &mut p.rng).unwrap();
+    let ack = match p
+        .b
+        .receive(&sent[0].encode(), "t", heard, &mut p.rng)
+        .unwrap()
+    {
+        ReceiveOutcome::Message { ack, .. } => ack,
+        o => panic!("{o:?}"),
+    };
+    p.a.receive(&ack.encode(), "t", heard, &mut p.rng).unwrap();
+    assert!(auto_resend::contact_alive(&p.a.store, bob, NOW + 40 * day).unwrap());
+    assert!(!auto_resend::contact_alive(&p.a.store, bob, heard + 30 * day).unwrap());
+}
+
+#[test]
+fn contact_alive_survives_session_changes() {
+    let mut p = settled_pair();
+    let (alice, bob) = (p.a.fingerprint(), p.b.fingerprint());
+    let day = 86_400;
+    let heard = NOW + 20 * day;
+    let hello = p.b.send_text(&alice, "hello", heard, &mut p.rng).unwrap();
+    assert!(matches!(
+        p.a.receive(&hello[0].encode(), "t", heard, &mut p.rng)
+            .unwrap(),
+        ReceiveOutcome::Message { .. }
+    ));
+    // A newer session demotes the others (`last_rx` back to 0), and old
+    // ones are pruned: the contact was heard of all the same.
+    p.a.store
+        .conn()
+        .execute("UPDATE sessions SET last_rx = 0", [])
+        .unwrap();
+    assert!(auto_resend::contact_alive(&p.a.store, bob, NOW + 40 * day).unwrap());
+    p.a.store
+        .conn()
+        .execute(
+            "DELETE FROM sessions WHERE contact_fp = ?1",
+            [bob.0.as_slice()],
+        )
+        .unwrap();
+    assert!(auto_resend::contact_alive(&p.a.store, bob, NOW + 40 * day).unwrap());
+    assert!(!auto_resend::contact_alive(&p.a.store, bob, heard + 30 * day).unwrap());
+}
+
 // --- Automatic resends: resealing lost deliveries.
 
 #[test]

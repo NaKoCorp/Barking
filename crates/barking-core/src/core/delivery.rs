@@ -858,10 +858,11 @@ fn reset_unanswered(q: &impl Queries, fp: Fingerprint) -> Result<()> {
 
 /// A verified acknowledgement of my delivery `packet` (not yet recorded):
 /// when it is a contact device's, not one of my own, the contact proved it
-/// can answer (`ever_acked`) and its unanswered rescue count goes back to 0.
+/// can answer (`ever_acked`), was heard of at `now` (`Queries::note_heard`)
+/// and its unanswered rescue count goes back to 0.
 /// The contact is the one of the message, or else the one whose session
 /// the device belongs to (a delivery without a message row).
-pub(super) fn note_contact_ack(q: &impl Queries, packet: PacketId) -> Result<()> {
+pub(super) fn note_contact_ack(q: &impl Queries, packet: PacketId, now: u64) -> Result<()> {
     let fp: Option<Option<Vec<u8>>> = q
         .conn()
         .query_row(
@@ -880,6 +881,7 @@ pub(super) fn note_contact_ack(q: &impl Queries, packet: PacketId) -> Result<()>
     };
     let fp = Fingerprint(arr(fp)?);
     q.set_ever_acked(fp)?;
+    q.note_heard(fp, now)?;
     reset_unanswered(q, fp)
 }
 
