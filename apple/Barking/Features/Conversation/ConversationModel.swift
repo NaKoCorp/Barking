@@ -130,8 +130,9 @@ final class ConversationModel {
         case contactRemoved
         /// "Resend" of the pending invitation failed (not "too soon").
         case inviteFailed
-        /// No photo of an album sent could be prepared: nothing went.
-        case photoNotPrepared
+        /// No item of an album sent could be prepared: nothing went. Says
+        /// the reason of the last one.
+        case notPrepared(PreparationFailure)
         /// None of the photos picked could be handed over by the system.
         case photosNotLoaded
         /// My card no longer fits in an invitation: a resend cannot help.
@@ -163,8 +164,7 @@ final class ConversationModel {
                 String(localized: "Not sent. Try again in a moment.", bundle: bundle, locale: locale)
             case .inviteTooLarge:
                 String(localized: "Your card is too large for an invitation", bundle: bundle, locale: locale)
-            case .photoNotPrepared:
-                String(localized: "Couldn’t prepare this photo", bundle: bundle, locale: locale)
+            case .notPrepared(let reason): reason.message(bundle: bundle, locale: locale)
             case .photosNotLoaded:
                 String(localized: "Couldn’t load the photos", bundle: bundle, locale: locale)
             }
@@ -988,7 +988,7 @@ final class ConversationModel {
         guard let sender, let failure = sender.failure(for: contact) else { return }
         sender.clearFailure(for: contact)
         switch failure {
-        case .notPrepared: notice = .photoNotPrepared
+        case .notPrepared(let reason): notice = .notPrepared(reason)
         case .notSent: sendError = "Not sent. Try again in a moment."
         }
     }
@@ -1005,11 +1005,11 @@ final class ConversationModel {
                 localAlbums[album.id] = entry
                 return entry
             }()
-            let photos = album.photos.map { photo in
-                let (width, height) = Self.pixels(photo.size)
+            let photos = album.items.map { item in
+                let (width, height) = Self.pixels(item.size)
                 var blurhash: String?
-                if case .ready(let prepared) = photo.state { blurhash = prepared.blurhash }
-                return LocalItem(id: photo.id, kind: .photo, width: width, height: height, blurhash: blurhash,
+                if case .ready(let prepared) = item.state { blurhash = prepared.blurhash }
+                return LocalItem(id: item.id, kind: .photo, width: width, height: height, blurhash: blurhash,
                                  durationMs: nil, progress: nil)
             }
             return Item(id: local.id, outgoing: true, text: album.caption, at: local.at,

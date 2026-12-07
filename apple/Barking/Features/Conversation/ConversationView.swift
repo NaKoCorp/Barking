@@ -666,7 +666,7 @@ struct ConversationView: View {
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                 .accessibilityIdentifier("conversation.inviteTooLarge")
         case .deleteFailed, .noReachableDevice, .staleCard, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved, .inviteFailed, .photoNotPrepared, .photosNotLoaded:
+             .contactRemoved, .inviteFailed, .notPrepared, .photosNotLoaded:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }

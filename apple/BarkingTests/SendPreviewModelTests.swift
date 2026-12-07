@@ -11,7 +11,7 @@ import XCTest
 final class SendPreviewModelTests: XCTestCase {
     private func make(_ preparations: FakePreparations = FakePreparations()) -> (SendPreviewModel, AttachmentSender) {
         let sender = AttachmentSender(core: CoreService(device: FakeDevice(), runner: DirectRunner()),
-                                      prepare: preparations.prepare, background: { {} })
+                                      preparePhoto: preparations.prepare, background: { _ in {} })
         return (SendPreviewModel(sender: sender), sender)
     }
 
@@ -49,11 +49,11 @@ final class SendPreviewModelTests: XCTestCase {
         preparations.failing = [sources[0].lastPathComponent]
         preview.add(sources)
         await sender.settle()
-        XCTAssertEqual(preview.items[0].state, .failed)
+        XCTAssertEqual(preview.items[0].state, .failed(.unreadable(.photo)))
         guard case .ready = preview.items[1].state else { return XCTFail("the other is ready") }
         XCTAssertTrue(preview.canSend)
         let ready = preview.items[1].id
-        XCTAssertEqual(preview.album(contact: "b", replyTo: nil, ttlSecs: nil).photos.map(\.id), [ready],
+        XCTAssertEqual(preview.album(contact: "b", replyTo: nil, ttlSecs: nil).items.map(\.id), [ready],
                        "the failed one is left out")
     }
 
@@ -117,7 +117,7 @@ final class SendPreviewModelTests: XCTestCase {
         let album = preview.album(contact: "b", replyTo: nil, ttlSecs: nil)
         preview.discardAll()
         XCTAssertTrue(preview.closed)
-        for photo in album.photos {
+        for photo in album.items {
             guard case .ready? = sender.state(of: photo.id) else { return XCTFail("given up") }
         }
     }

@@ -118,7 +118,7 @@ struct SendPreviewSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Photo \(index + 1) of \(count)"))
-        .accessibilityValue(item.state == .failed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
+        .accessibilityValue(item.state.isFailed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button(role: .destructive) { preview.remove(item.id) } label: {
@@ -208,7 +208,7 @@ private struct PreviewLarge: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Photo, selected"))
-        .accessibilityValue(item.state == .failed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
+        .accessibilityValue(item.state.isFailed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
         .accessibilityAddTraits(.isImage)
     }
 

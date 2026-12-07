@@ -2,69 +2,191 @@ import BarkingKit
 import CoreGraphics
 import Foundation
 import Observation
+import Synchronization
 import UIKit
 
-/// What a photo of the preview sheet comes from: a file (picked, copied
-/// into `SharedPaths.preparing`) or the camera's image.
+/// What an item of the preview sheet comes from: a picked photo file or
+/// movie (copied into `SharedPaths.preparing`), or the camera's photo.
 /// `@unchecked`: the camera's metadata is a `[String: Any]` read once by the
 /// preparation and never written after the capture.
 enum PreviewSource: @unchecked Sendable {
     case file(URL)
     case camera(UIImage, metadata: [String: Any]?)
-}
+    case movie(URL)
 
-/// A photo of the preview sheet: its id in `AttachmentSender`, the source's
-/// pixel size, orientation applied (read as it is added, so a local bubble
-/// in "Preparing" already has its final ratio), and its preparation.
-struct PreviewItem: Identifiable, Equatable {
-    let id: UUID
-    let size: CGSize
-    var state: State
+    var kind: AttachmentKind {
+        if case .movie = self { return .video }
+        return .photo
+    }
 
-    enum State: Equatable {
-        case preparing
-        case ready(PreparedPhoto)
-        case failed
+    /// The file it comes from; nil for the camera's photo.
+    var url: URL? {
+        switch self {
+        case .file(let file), .movie(let file): file
+        case .camera: nil
+        }
     }
 }
 
-/// An album sent from the preview sheet, not in the core yet: its photos in
+/// An item ready to send: its file in `SharedPaths.preparing` and what its
+/// reference says.
+enum PreparedItem: Sendable, Equatable {
+    case photo(PreparedPhoto)
+    case video(PreparedVideo)
+
+    var input: AttachmentInput {
+        switch self {
+        case .photo(let photo): photo.input
+        case .video(let video): video.input
+        }
+    }
+
+    var url: URL {
+        switch self {
+        case .photo(let photo): photo.url
+        case .video(let video): video.url
+        }
+    }
+
+    var blurhash: String? {
+        switch self {
+        case .photo(let photo): photo.blurhash
+        case .video(let video): video.blurhash
+        }
+    }
+
+    var kind: AttachmentKind {
+        switch self {
+        case .photo: .photo
+        case .video: .video
+        }
+    }
+}
+
+/// Why an item cannot be sent.
+enum PreparationFailure: Equatable {
+    /// Its source could not be read or written as that kind (a photo's
+    /// every error reads so, F32).
+    case unreadable(AttachmentKind)
+    /// A video over 200 MiB, by its estimate or once compressed.
+    case tooLarge
+    /// No room to write a video's compressed file.
+    case noSpace
+
+    /// What the preview and the conversation say of it.
+    func message(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        switch self {
+        case .unreadable(.video): String(localized: "Couldn’t prepare this video", bundle: bundle, locale: locale)
+        case .unreadable: String(localized: "Couldn’t prepare this photo", bundle: bundle, locale: locale)
+        case .tooLarge: String(localized: "This video is over 200 MB, even compressed", bundle: bundle, locale: locale)
+        case .noSpace: String(localized: "Not enough space to prepare this video", bundle: bundle, locale: locale)
+        }
+    }
+}
+
+/// An item of the preview sheet: its id in `AttachmentSender`, its kind, the
+/// source's pixel size, orientation applied (read as it is added, so a local
+/// bubble in "Preparing" already has its final ratio), the picked or filmed
+/// file it comes from (nil for a camera photo: what the preview draws a
+/// video's poster from until its output exists, F12), its preparation and,
+/// for a video, its probe.
+struct PreviewItem: Identifiable, Equatable {
+    let id: UUID
+    let kind: AttachmentKind
+    let size: CGSize
+    let source: URL?
+    var state: State
+    var probe: VideoProbe?
+
+    enum State: Equatable {
+        /// Being prepared: a video's compression progress (0 while it
+        /// waits or after an interruption), nil for a photo.
+        case preparing(progress: Double?)
+        case ready(PreparedItem)
+        case failed(PreparationFailure)
+
+        var isFailed: Bool {
+            if case .failed = self { return true }
+            return false
+        }
+    }
+}
+
+/// An album sent from the preview sheet, not in the core yet: its items in
 /// the order chosen, what goes with them.
 struct PendingAlbum: Identifiable {
     let id: UUID
     let contact: String
-    var photos: [PreviewItem]
+    var items: [PreviewItem]
     let caption: String
     let replyTo: Int64?
     let ttlSecs: UInt32?
 }
 
-/// Prepares and sends photos for the whole app (plan, Decisions
-/// "preparation runs in the app"; pre-flight F7, F17, F24): one preparation
-/// queue, at most `concurrent` at a time for file and camera sources alike,
-/// that goes on after the sheet or the conversation that asked is gone. A
-/// sent album waits for its photos, then goes to the core inside a
-/// background task, so that leaving the conversation or locking the screen
+/// Whether the app is active, readable from any thread (F1): the video
+/// writer's queue asks it after a failure, and `UIApplication` is main-actor
+/// only. The sender sets it from the app's state notifications.
+final class ActiveFlag: Sendable {
+    private let value: Mutex<Bool>
+
+    init(_ value: Bool) { self.value = Mutex(value) }
+
+    var isActive: Bool { value.withLock { $0 } }
+
+    func set(_ active: Bool) { value.withLock { $0 = active } }
+}
+
+/// Prepares and sends photos and videos for the whole app (plan, Decisions
+/// "preparation runs in the app", "probe first, then compression",
+/// "background"; pre-flight F1, F2, F7, F16, F17, F24). Photos go through a
+/// lane of `concurrent`; a video is probed at once, outside any lane, then
+/// compressed in a lane of `concurrentVideos`; both go on after the sheet or
+/// the conversation that asked is gone. A compression holds a background
+/// task. iOS taking that time back, or the encoder stopped while the app is
+/// not active, interrupts it: never failed, it goes back to the front of its
+/// lane at 0 and starts again at the next `didBecomeActive` (on a device, a
+/// compression in the background may never get the GPU it needs, F16). A
+/// sent album waits for its items, then goes to the core inside a background
+/// task of its own, so that leaving the conversation or locking the screen
 /// does not stop it.
 @MainActor @Observable
 final class AttachmentSender {
-    /// Preparations running at once.
+    /// Photo preparations running at once.
     static let concurrent = 2
+    /// Video compressions running at once, app-wide: one hardware encoder.
+    static let concurrentVideos = 1
+
+    /// Compresses a probed movie: the source, its probe, whether the app is
+    /// active (asked from the writer's queue), and its progress.
+    typealias VideoPreparation = @Sendable (_ source: URL, _ probe: VideoProbe,
+                                            _ isActive: @escaping @Sendable () -> Bool,
+                                            _ progress: @escaping @Sendable (Double) -> Void) async throws
+        -> PreparedVideo
 
     /// Why an album of a conversation was dropped, for it to say.
     enum Failure: Equatable {
-        /// Every photo of the album failed its preparation.
-        case notPrepared
+        /// Every item of the album failed its preparation; the reason is
+        /// the last one's.
+        case notPrepared(PreparationFailure)
         /// The core refused the album.
         case notSent
     }
 
     private let core: CoreService
-    @ObservationIgnored private let prepare: @Sendable (PreviewSource) throws -> PreparedPhoto
-    @ObservationIgnored private let background: @MainActor () -> (() -> Void)
+    @ObservationIgnored private let preparePhoto: @Sendable (PreviewSource) throws -> PreparedPhoto
+    @ObservationIgnored private let probeVideo: @Sendable (URL) async throws -> VideoProbe
+    @ObservationIgnored private let prepareVideo: VideoPreparation
+    @ObservationIgnored private let background: @MainActor (_ onExpire: @escaping @MainActor () -> Void)
+        -> (() -> Void)
+    /// Whether the app is active, from any thread (F1): by default the flag
+    /// the app's state notifications set.
+    nonisolated let isActive: @Sendable () -> Bool
+    @ObservationIgnored nonisolated(unsafe) private var observers: [any NSObjectProtocol] = []
 
     /// Each item's preparation, by `PreviewItem.id`.
     private var states: [UUID: PreviewItem.State] = [:]
+    /// Each video's probe, once it returned.
+    private var probes: [UUID: VideoProbe] = [:]
     /// The albums sent and not in the core yet, in the order sent.
     private var albums: [PendingAlbum] = []
     /// The last failure of each conversation, until it is taken.
@@ -73,113 +195,323 @@ final class AttachmentSender {
     /// takes it to hand its local row over (final review M5).
     @ObservationIgnored private var delivered: [UUID: Int64] = [:]
 
-    @ObservationIgnored private var queue: [(id: UUID, source: PreviewSource)] = []
-    @ObservationIgnored private var running = 0
-    /// Items given up while their preparation ran: its output is removed.
+    @ObservationIgnored private var photoQueue: [(id: UUID, source: PreviewSource)] = []
+    @ObservationIgnored private var runningPhotos = 0
+    /// Probed videos waiting for the video lane, in order.
+    @ObservationIgnored private var videoQueue: [VideoJob] = []
+    /// The run of each compression under way, by item id: a progress or an
+    /// expiry of an earlier run is ignored.
+    @ObservationIgnored private var videoRuns: [UUID: UUID] = [:]
+    /// Compressions whose background time ran out: interrupted, not failed.
+    @ObservationIgnored private var expired: Set<UUID> = []
+    /// The end of each compression's background task.
+    @ObservationIgnored private var compressionEnds: [UUID: () -> Void] = [:]
+    /// Items given up while being probed or prepared: what they leave is
+    /// removed when that ends.
     @ObservationIgnored private var discarded: Set<UUID> = []
     /// Albums whose core call has started.
     @ObservationIgnored private var delivering: Set<UUID> = []
     /// The end of each album's background task.
     @ObservationIgnored private var backgroundEnds: [UUID: () -> Void] = [:]
-    /// Preparations and core calls under way, by item or album id.
+    /// Probes, preparations and core calls under way, by item or album id.
     @ObservationIgnored private var inFlight: [UUID: Task<Void, Never>] = [:]
 
+    /// A probed video in the video lane; `paused` once interrupted, until
+    /// the app is active again.
+    private struct VideoJob {
+        let id: UUID
+        let source: URL
+        let probe: VideoProbe
+        var paused = false
+    }
+
     init(core: CoreService,
-         prepare: @escaping @Sendable (PreviewSource) throws -> PreparedPhoto = { source in
+         preparePhoto: @escaping @Sendable (PreviewSource) throws -> PreparedPhoto = { source in
              switch source {
              case .file(let url): try PhotoPreparer.prepare(fileAt: url, into: SharedPaths.preparing)
              case .camera(let image, let metadata):
                  try PhotoPreparer.prepare(cameraImage: image, metadata: metadata, into: SharedPaths.preparing)
+             // Never here: a movie goes to the video lane.
+             case .movie: throw PhotoPreparationError.unreadable
              }
          },
-         background: @escaping @MainActor () -> (() -> Void) = { AttachmentSender.beginBackgroundTask() }) {
+         probeVideo: @escaping @Sendable (URL) async throws -> VideoProbe = VideoPreparer.probe,
+         prepareVideo: @escaping VideoPreparation = { source, probe, isActive, progress in
+             try await VideoPreparer.prepare(source, probe: probe, into: SharedPaths.preparing,
+                                             isActive: isActive, progress: progress)
+         },
+         isActive: (@Sendable () -> Bool)? = nil,
+         background: @escaping @MainActor (_ onExpire: @escaping @MainActor () -> Void) -> (() -> Void) = {
+             AttachmentSender.beginBackgroundTask(onExpire: $0)
+         }) {
         self.core = core
-        self.prepare = prepare
+        self.preparePhoto = preparePhoto
+        self.probeVideo = probeVideo
+        self.prepareVideo = prepareVideo
         self.background = background
+        let flag = ActiveFlag(UIApplication.shared.applicationState == .active)
+        self.isActive = isActive ?? { flag.isActive }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil,
+                               queue: .main) { [weak self] _ in
+                flag.set(true)
+                MainActor.assumeIsolated { self?.resumeInterrupted() }
+            },
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil,
+                               queue: .main) { _ in flag.set(false) },
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil,
+                               queue: .main) { _ in flag.set(false) },
+        ]
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     // MARK: Preparation
 
-    /// Queues the preparation of `source` as item `id`.
+    /// Queues the preparation of `source` as item `id`: a photo in the
+    /// photo lane; a movie is probed at once, then waits for the video lane.
     func enqueue(_ source: PreviewSource, id: UUID, size: CGSize) {
         guard states[id] == nil else { return }
-        states[id] = .preparing
-        queue.append((id, source))
-        pump()
+        if case .movie(let url) = source {
+            states[id] = .preparing(progress: 0)
+            startProbe(id, url)
+        } else {
+            states[id] = .preparing(progress: nil)
+            photoQueue.append((id, source))
+            pumpPhotos()
+        }
     }
 
     func state(of id: UUID) -> PreviewItem.State? { states[id] }
 
-    /// Gives up item `id` (removed from the sheet, or the sheet closed): a
-    /// waiting one never starts, a running one's output is removed when it
-    /// ends, a ready one's file is removed now.
+    /// Video `id`'s probe, once it returned.
+    func probe(of id: UUID) -> VideoProbe? { probes[id] }
+
+    /// Gives up item `id` (removed from the sheet, the sheet closed, its
+    /// album cancelled): a waiting one never starts, a running compression
+    /// is cancelled, what a running one leaves is removed when it ends, a
+    /// ready one's file is removed now.
     func discard(_ id: UUID) {
-        if let at = queue.firstIndex(where: { $0.id == id }) {
-            let source = queue.remove(at: at).source
-            states[id] = nil
+        if let at = photoQueue.firstIndex(where: { $0.id == id }) {
+            let source = photoQueue.remove(at: at).source
+            forget(id)
             Self.removePickedCopy(source)
             return
         }
+        if let at = videoQueue.firstIndex(where: { $0.id == id }) {
+            let job = videoQueue.remove(at: at)
+            forget(id)
+            Self.removePickedCopy(.movie(job.source))
+            pumpVideos()
+            return
+        }
         switch states[id] {
-        case .preparing?: discarded.insert(id)
-        case .ready(let photo)?: try? FileManager.default.removeItem(at: photo.url)
+        case .preparing?:
+            discarded.insert(id)
+            if videoRuns[id] != nil { inFlight[id]?.cancel() }
+        case .ready(let item)?: try? FileManager.default.removeItem(at: item.url)
         case .failed?, nil: break
         }
-        states[id] = nil
+        forget(id)
     }
 
-    private func pump() {
-        while running < Self.concurrent, !queue.isEmpty {
-            let (id, source) = queue.removeFirst()
-            running += 1
-            let prepare = self.prepare
+    /// Starts again the compressions interrupted (the app is active again).
+    func resumeInterrupted() {
+        for index in videoQueue.indices { videoQueue[index].paused = false }
+        pumpVideos()
+    }
+
+    private func forget(_ id: UUID) {
+        states[id] = nil
+        probes[id] = nil
+    }
+
+    /// Item `id` cannot be sent, for `reason`.
+    private func fail(_ id: UUID, _ reason: PreparationFailure) {
+        states[id] = .failed(reason)
+        dropFailed(id, reason)
+    }
+
+    private func pumpPhotos() {
+        while runningPhotos < Self.concurrent, !photoQueue.isEmpty {
+            let (id, source) = photoQueue.removeFirst()
+            runningPhotos += 1
+            let preparePhoto = self.preparePhoto
             inFlight[id] = Task {
                 let result = await Task.detached(priority: .userInitiated) {
-                    let result = Result(catching: { try prepare(source) })
+                    let result = Result(catching: { try preparePhoto(source) })
                     // The picked copy is not needed any more, whatever came of it.
                     Self.removePickedCopy(source)
                     return result
                 }.value
-                self.finish(id, result)
+                self.finishPhoto(id, result)
             }
         }
     }
 
-    private func finish(_ id: UUID, _ result: Result<PreparedPhoto, any Error>) {
-        running -= 1
+    private func finishPhoto(_ id: UUID, _ result: Result<PreparedPhoto, any Error>) {
+        runningPhotos -= 1
         inFlight[id] = nil
         if discarded.remove(id) != nil {
             if case .success(let photo) = result { try? FileManager.default.removeItem(at: photo.url) }
         } else {
             switch result {
-            case .success(let photo): states[id] = .ready(photo)
-            case .failure:
-                states[id] = .failed
-                dropFailed(id)
+            case .success(let photo): states[id] = .ready(.photo(photo))
+            // Whatever went wrong, a photo says C's words (F32).
+            case .failure: fail(id, .unreadable(.photo))
             }
         }
         advance()
-        pump()
+        pumpPhotos()
     }
 
-    /// A picked file lives in `SharedPaths.preparing` only for its
+    private func startProbe(_ id: UUID, _ url: URL) {
+        let probeVideo = self.probeVideo
+        inFlight[id] = Task {
+            let result: Result<VideoProbe, any Error>
+            do {
+                result = .success(try await probeVideo(url))
+            } catch {
+                result = .failure(error)
+            }
+            self.probed(id, url, result)
+        }
+    }
+
+    /// A video over 200 MiB by its estimate is refused here, before any
+    /// compression; any other waits for the video lane.
+    private func probed(_ id: UUID, _ url: URL, _ result: Result<VideoProbe, any Error>) {
+        inFlight[id] = nil
+        if discarded.remove(id) != nil {
+            Self.removePickedCopy(.movie(url))
+            return
+        }
+        switch result {
+        case .success(let probe):
+            probes[id] = probe
+            if probe.tooLarge {
+                Self.removePickedCopy(.movie(url))
+                fail(id, .tooLarge)
+            } else {
+                videoQueue.append(VideoJob(id: id, source: url, probe: probe))
+                pumpVideos()
+            }
+        case .failure:
+            Self.removePickedCopy(.movie(url))
+            fail(id, .unreadable(.video))
+        }
+        advance()
+    }
+
+    private func pumpVideos() {
+        while videoRuns.count < Self.concurrentVideos, let job = videoQueue.first, !job.paused {
+            videoQueue.removeFirst()
+            compress(job)
+        }
+    }
+
+    /// Compresses `job` inside a background task whose expiry interrupts it.
+    private func compress(_ job: VideoJob) {
+        let id = job.id
+        let run = UUID()
+        videoRuns[id] = run
+        states[id] = .preparing(progress: 0)
+        compressionEnds[id] = background { [weak self] in self?.expire(id, run: run) }
+        let prepareVideo = self.prepareVideo
+        let isActive = self.isActive
+        let progress: @Sendable (Double) -> Void = { value in
+            Task { @MainActor in self.progressed(id, run: run, value) }
+        }
+        inFlight[id] = Task {
+            let result: Result<PreparedVideo, any Error>
+            do {
+                result = .success(try await prepareVideo(job.source, job.probe, isActive, progress))
+            } catch {
+                result = .failure(error)
+            }
+            self.compressed(job, result)
+        }
+    }
+
+    private func progressed(_ id: UUID, run: UUID, _ value: Double) {
+        guard videoRuns[id] == run, !expired.contains(id) else { return }
+        states[id] = .preparing(progress: value)
+    }
+
+    /// iOS took the background time of run `run` back: it is cancelled, and
+    /// `compressed` puts it back in the lane.
+    private func expire(_ id: UUID, run: UUID) {
+        guard videoRuns[id] == run else { return }
+        expired.insert(id)
+        inFlight[id]?.cancel()
+    }
+
+    private func compressed(_ job: VideoJob, _ result: Result<PreparedVideo, any Error>) {
+        let id = job.id
+        videoRuns[id] = nil
+        inFlight[id] = nil
+        compressionEnds.removeValue(forKey: id)?()
+        let interrupted = expired.remove(id) != nil
+        if discarded.remove(id) != nil {
+            if case .success(let video) = result { try? FileManager.default.removeItem(at: video.url) }
+            Self.removePickedCopy(.movie(job.source))
+        } else {
+            switch result {
+            case .success(let video):
+                states[id] = .ready(.video(video))
+                Self.removePickedCopy(.movie(job.source))
+            case .failure(let error):
+                if let reason = Self.failure(of: error, interrupted: interrupted) {
+                    Self.removePickedCopy(.movie(job.source))
+                    fail(id, reason)
+                } else {
+                    // Back at the front at 0, until the app is active again.
+                    states[id] = .preparing(progress: 0)
+                    var again = job
+                    again.paused = true
+                    videoQueue.insert(again, at: 0)
+                }
+            }
+        }
+        advance()
+        pumpVideos()
+    }
+
+    /// What a compression's error says of the video: nil when it was only
+    /// interrupted (iOS took the time or the encoder back, or cancelled it
+    /// other than by a discard), which is never a failure.
+    nonisolated static func failure(of error: any Error, interrupted: Bool) -> PreparationFailure? {
+        if interrupted || error is CancellationError { return nil }
+        switch error as? VideoPreparationError {
+        case .interrupted?: return nil
+        case .tooLarge?: return .tooLarge
+        case .noSpace?: return .noSpace
+        case .unreadable?, .writeFailed?, nil: return .unreadable(.video)
+        }
+    }
+
+    /// A picked file or movie lives in `SharedPaths.preparing` only for its
     /// preparation (pre-flight F24); any other file is not ours to remove.
     nonisolated static func removePickedCopy(_ source: PreviewSource) {
-        guard case .file(let url) = source, PickedImage.isCopy(url) else { return }
+        guard let url = source.url, PickedImage.isCopy(url) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 
     // MARK: Sending
 
-    /// The albums of `contact` not in the core yet, each photo with its
-    /// preparation now.
+    /// The albums of `contact` not in the core yet, each item with its
+    /// preparation and probe now.
     func pending(for contact: String) -> [PendingAlbum] {
         albums.filter { $0.contact == contact }.map { album in
             var album = album
-            album.photos = album.photos.map { photo in
-                var photo = photo
-                photo.state = states[photo.id] ?? .failed
-                return photo
+            album.items = album.items.map { item in
+                var item = item
+                item.state = states[item.id] ?? .failed(.unreadable(item.kind))
+                item.probe = probes[item.id]
+                return item
             }
             return album
         }
@@ -194,51 +526,63 @@ final class AttachmentSender {
     /// The core's message id of album `id`, once it took it; given once.
     func takeDelivered(_ id: UUID) -> Int64? { delivered.removeValue(forKey: id) }
 
-    /// Sends `album` once every photo is prepared: the failed ones are left
+    /// Sends `album` once every item is prepared: the failed ones are left
     /// out, and an album with none left is dropped and said.
     func send(_ album: PendingAlbum) {
         Haptic.send.play()
-        backgroundEnds[album.id] = background()
+        backgroundEnds[album.id] = background {}
         var album = album
-        album.photos = album.photos.filter { photo in
-            switch states[photo.id] {
+        var reason: PreparationFailure?
+        album.items = album.items.filter { item in
+            switch states[item.id] {
             case .preparing?, .ready?: return true
-            case .failed?, nil:
-                states[photo.id] = nil
+            case .failed(let failure)?:
+                reason = failure
+                forget(item.id)
                 return false
+            case nil: return false
             }
         }
         albums.append(album)
-        if album.photos.isEmpty {
-            drop(album.id, failure: .notPrepared)
+        if album.items.isEmpty {
+            drop(album.id, failure: .notPrepared(reason ?? .unreadable(.photo)))
         } else {
             advance()
         }
     }
 
+    /// Album `id` is given up (its cancel action): its items are discarded,
+    /// a compression of its stopped, and it goes without a word. Too late
+    /// once its core call has started.
+    func cancel(album id: UUID) {
+        guard let album = albums.first(where: { $0.id == id }), !delivering.contains(id) else { return }
+        for item in album.items { discard(item.id) }
+        drop(id, failure: nil)
+    }
+
     /// Item `id` failed: it leaves its album, and an album left empty goes.
-    private func dropFailed(_ id: UUID) {
-        for index in albums.indices.reversed() where albums[index].photos.contains(where: { $0.id == id }) {
-            albums[index].photos.removeAll { $0.id == id }
-            states[id] = nil
-            if albums[index].photos.isEmpty { drop(albums[index].id, failure: .notPrepared) }
+    private func dropFailed(_ id: UUID, _ reason: PreparationFailure) {
+        for index in albums.indices.reversed() where albums[index].items.contains(where: { $0.id == id }) {
+            albums[index].items.removeAll { $0.id == id }
+            forget(id)
+            if albums[index].items.isEmpty { drop(albums[index].id, failure: .notPrepared(reason)) }
         }
     }
 
     private func drop(_ albumId: UUID, failure: Failure?) {
         guard let index = albums.firstIndex(where: { $0.id == albumId }) else { return }
         let album = albums.remove(at: index)
-        for photo in album.photos { states[photo.id] = nil }
+        for item in album.items { forget(item.id) }
         if let failure { failures[album.contact] = failure }
         delivering.remove(albumId)
         backgroundEnds.removeValue(forKey: albumId)?()
     }
 
-    /// Starts the core call of every album whose photos are all prepared.
+    /// Starts the core call of every album whose items are all prepared.
     private func advance() {
         for album in albums where !delivering.contains(album.id) {
-            let prepared = album.photos.allSatisfy { photo in
-                if case .preparing? = states[photo.id] { return false }
+            let prepared = album.items.allSatisfy { item in
+                if case .preparing? = states[item.id] { return false }
                 return true
             }
             guard prepared else { continue }
@@ -253,51 +597,61 @@ final class AttachmentSender {
 
     private func deliver(_ albumId: UUID) async {
         guard let album = albums.first(where: { $0.id == albumId }) else { return }
-        let photos: [PreparedPhoto] = album.photos.compactMap {
-            if case .ready(let photo)? = states[$0.id] { return photo }
+        let prepared: [PreparedItem] = album.items.compactMap {
+            if case .ready(let item)? = states[$0.id] { return item }
             return nil
         }
-        guard !photos.isEmpty else {
-            drop(albumId, failure: .notPrepared)
+        guard !prepared.isEmpty else {
+            drop(albumId, failure: .notPrepared(.unreadable(album.items.first?.kind ?? .photo)))
             return
         }
         do {
-            let id = try await core.sendAttachments(photos.map(\.input), to: album.contact,
+            let id = try await core.sendAttachments(prepared.map(\.input), to: album.contact,
                                                     caption: album.caption, replyTo: album.replyTo,
                                                     ttlSecs: album.ttlSecs)
             // The conversation keeps the local row until the core's shows.
             delivered[albumId] = id
             drop(albumId, failure: nil)
         } catch {
-            for photo in photos { try? FileManager.default.removeItem(at: photo.url) }
+            for item in prepared { try? FileManager.default.removeItem(at: item.url) }
             drop(albumId, failure: .notSent)
         }
     }
 
-    /// Tests: waits until no preparation nor core call is under way.
+    /// Tests: waits until no probe, preparation nor core call is under way
+    /// (an interrupted compression waits for `resumeInterrupted`).
     func settle() async {
         while let task = inFlight.values.first { await task.value }
     }
 
     // MARK: Background time
 
-    /// Begins a background task for one send; the closure returned ends it,
-    /// once (iOS's expiration ends it too).
-    static func beginBackgroundTask() -> () -> Void {
-        let task = SendBackgroundTask()
+    /// Begins a background task for one send or one compression; the
+    /// closure returned ends it, once. iOS's expiration calls `onExpire`,
+    /// then ends it.
+    static func beginBackgroundTask(onExpire: @escaping @MainActor () -> Void) -> () -> Void {
+        let task = SendBackgroundTask(onExpire: onExpire)
         return { task.end() }
     }
 }
 
-/// One background task, ended once: by the send or by iOS.
+/// One background task, ended once: by its owner or by iOS, which tells the
+/// owner first.
 @MainActor
 private final class SendBackgroundTask {
     private var id: UIBackgroundTaskIdentifier = .invalid
+    private let onExpire: @MainActor () -> Void
 
-    init() {
+    init(onExpire: @escaping @MainActor () -> Void) {
+        self.onExpire = onExpire
         id = UIApplication.shared.beginBackgroundTask(withName: "send-attachments") { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
+            MainActor.assumeIsolated { self?.expire() }
         }
+    }
+
+    private func expire() {
+        onExpire()
+        end()
     }
 
     func end() {

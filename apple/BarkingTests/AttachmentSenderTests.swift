@@ -12,17 +12,26 @@ final class AttachmentSenderTests: XCTestCase {
     }
 
     private func make(_ device: FakeDevice = FakeDevice(), _ preparations: FakePreparations,
+                      videos: FakeVideos = FakeVideos(), active: FakeActive = FakeActive(),
                       background: FakeBackground? = nil) -> AttachmentSender {
         let core = CoreService(device: device, runner: DirectRunner())
-        guard let background else { return AttachmentSender(core: core, prepare: preparations.prepare, background: { {} }) }
-        return AttachmentSender(core: core, prepare: preparations.prepare, background: background.begin)
+        guard let background else {
+            return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
+                                    prepareVideo: videos.prepare, isActive: active.read, background: { _ in {} })
+        }
+        return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
+                                prepareVideo: videos.prepare, isActive: active.read, background: background.begin)
     }
 
-    private func album(_ ids: [UUID], caption: String = "", replyTo: Int64? = nil,
+    private func album(_ ids: [UUID], kinds: [AttachmentKind]? = nil, caption: String = "", replyTo: Int64? = nil,
                        ttlSecs: UInt32? = nil) -> PendingAlbum {
-        PendingAlbum(id: UUID(), contact: "b",
-                     photos: ids.map { PreviewItem(id: $0, size: CGSize(width: 40, height: 30), state: .preparing) },
-                     caption: caption, replyTo: replyTo, ttlSecs: ttlSecs)
+        let kinds = kinds ?? ids.map { _ in .photo }
+        return PendingAlbum(id: UUID(), contact: "b",
+                            items: zip(ids, kinds).map { id, kind in
+                                PreviewItem(id: id, kind: kind, size: CGSize(width: 40, height: 30), source: nil,
+                                            state: .preparing(progress: nil))
+                            },
+                            caption: caption, replyTo: replyTo, ttlSecs: ttlSecs)
     }
 
     /// Sent while its photos are still prepared: the core gets the album
@@ -37,7 +46,9 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertEqual(sender.pending(for: "b").count, 1)
         preparations.release("c.jpg")
         preparations.release("a.jpg")
-        await poll { sender.state(of: ids[0]) != .preparing && sender.state(of: ids[2]) != .preparing }
+        await poll {
+            sender.state(of: ids[0]) != .preparing(progress: nil) && sender.state(of: ids[2]) != .preparing(progress: nil)
+        }
         XCTAssertTrue(d.attachmentSends.isEmpty, "b is still prepared")
         preparations.release("b.jpg")
         await sender.settle()
@@ -82,7 +93,7 @@ final class AttachmentSenderTests: XCTestCase {
         sender.send(album(ids))
         await sender.settle()
         XCTAssertTrue(d.attachmentSends.isEmpty)
-        XCTAssertEqual(sender.failure(for: "b"), .notPrepared)
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.unreadable(.photo)))
         XCTAssertTrue(sender.pending(for: "b").isEmpty)
         XCTAssertEqual(background.begun, 1)
         XCTAssertEqual(background.ended, 1, "the dropped album ends its background task")
@@ -134,7 +145,7 @@ final class AttachmentSenderTests: XCTestCase {
         let id = UUID()
         sender.enqueue(source("a"), id: id, size: .zero)
         await sender.settle()
-        XCTAssertEqual(sender.state(of: id), .failed)
+        XCTAssertEqual(sender.state(of: id), .failed(.unreadable(.photo)))
     }
 
     /// The core call runs inside the background task: begun before, ended after.
@@ -185,7 +196,7 @@ final class AttachmentSenderTests: XCTestCase {
         let preparations = FakePreparations(writes: true)
         let background = FakeBackground()
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: background.begin)
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: background.begin)
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let name = "refused-\(UUID().uuidString)"
@@ -249,5 +260,271 @@ final class AttachmentSenderTests: XCTestCase {
         sender.discard(id)
         XCTAssertNil(sender.state(of: id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+    }
+
+    // MARK: Videos
+
+    /// One compression at a time app-wide, while photos keep their two.
+    func testOneVideoAtATimePhotosAlongside() async {
+        let preparations = FakePreparations(held: true)
+        let videos = FakeVideos(held: true)
+        let sender = make(FakeDevice(), preparations, videos: videos)
+        let movies = [UUID(), UUID()]
+        let photos = [UUID(), UUID(), UUID()]
+        sender.enqueue(FakeVideos.movie("v1"), id: movies[0], size: .zero)
+        sender.enqueue(FakeVideos.movie("v2"), id: movies[1], size: .zero)
+        for (id, name) in zip(photos, ["a", "b", "c"]) { sender.enqueue(source(name), id: id, size: .zero) }
+        await poll { videos.running == 1 && preparations.running == 2 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(videos.started, ["v1.mov"])
+        XCTAssertEqual(preparations.running, 2)
+        XCTAssertEqual(sender.state(of: movies[1]), .preparing(progress: 0), "waits in the video lane")
+        videos.releaseAll()
+        preparations.releaseAll()
+        await sender.settle()
+        XCTAssertEqual(videos.peak, 1)
+        XCTAssertEqual(preparations.peak, 2)
+        XCTAssertEqual(videos.started, ["v1.mov", "v2.mov"])
+        for id in movies + photos {
+            guard case .ready? = sender.state(of: id) else { return XCTFail("\(id) not ready") }
+        }
+        guard case .ready(let item)? = sender.state(of: movies[0]) else { return XCTFail("not ready") }
+        XCTAssertEqual(item.kind, .video)
+        XCTAssertEqual(sender.probe(of: movies[0])?.durationMs, 3000)
+    }
+
+    func testProgressPublished() async {
+        let videos = FakeVideos(held: true)
+        videos.progress = [0.3]
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("p"), id: id, size: .zero)
+        await poll { sender.state(of: id) == .preparing(progress: 0.3) }
+        XCTAssertEqual(sender.state(of: id), .preparing(progress: 0.3))
+        videos.releaseAll()
+        await sender.settle()
+        guard case .ready? = sender.state(of: id) else { return XCTFail("not ready") }
+    }
+
+    /// Over 200 MiB by its estimate: refused at once, never compressed, its
+    /// copy removed; an album holding it goes with the others, in order.
+    func testTooLargeRefusedWithoutCompression() async throws {
+        let d = FakeDevice()
+        let videos = FakeVideos()
+        let background = FakeBackground()
+        let sender = make(d, FakePreparations(), videos: videos, background: background)
+        let original = FileManager.default.temporaryDirectory.appending(path: "orig-\(UUID().uuidString).mov")
+        try Data([1, 2, 3]).write(to: original)
+        addTeardownBlock { try? FileManager.default.removeItem(at: original) }
+        let copy = try PickedImage.copy(original, into: try SharedPaths.preparing)
+        videos.tooLarge = [copy.lastPathComponent]
+        let ids = [UUID(), UUID(), UUID()]
+        sender.enqueue(source("first"), id: ids[0], size: .zero)
+        sender.enqueue(.movie(copy), id: ids[1], size: .zero)
+        sender.enqueue(source("last"), id: ids[2], size: .zero)
+        await sender.settle()
+        XCTAssertEqual(sender.state(of: ids[1]), .failed(.tooLarge))
+        XCTAssertEqual(sender.probe(of: ids[1])?.tooLarge, true)
+        XCTAssertTrue(videos.started.isEmpty, "never compressed")
+        XCTAssertEqual(background.begun, 0, "no compression, no background task")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "its picked copy")
+        sender.send(album(ids, kinds: [.photo, .video, .photo]))
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        XCTAssertEqual(d.attachmentSends.first?.items.map { URL(fileURLWithPath: $0.path).lastPathComponent },
+                       ["prepared-first.jpg.jpg", "prepared-last.jpg.jpg"])
+        XCTAssertNil(sender.failure(for: "b"))
+    }
+
+    /// A probe that cannot read the movie marks it failed as a video.
+    func testUnreadableProbeFails() async {
+        let videos = FakeVideos()
+        videos.unreadable = ["bad.mov"]
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("bad"), id: id, size: .zero)
+        await sender.settle()
+        XCTAssertEqual(sender.state(of: id), .failed(.unreadable(.video)))
+        XCTAssertNil(sender.probe(of: id))
+        XCTAssertTrue(videos.started.isEmpty)
+    }
+
+    /// The compression's own refusals say why.
+    func testCompressionRefusalsMapToTheirReasons() async {
+        let videos = FakeVideos()
+        videos.failOnce = ["big.mov": VideoPreparationError.tooLarge, "full.mov": VideoPreparationError.noSpace,
+                           "odd.mov": VideoPreparationError.writeFailed]
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos)
+        let ids = [UUID(), UUID(), UUID()]
+        for (id, name) in zip(ids, ["big", "full", "odd"]) { sender.enqueue(FakeVideos.movie(name), id: id, size: .zero) }
+        await sender.settle()
+        XCTAssertEqual(ids.map { sender.state(of: $0) },
+                       [.failed(.tooLarge), .failed(.noSpace), .failed(.unreadable(.video))])
+    }
+
+    /// iOS took the encoder back: never failed, back at the front at 0,
+    /// and not tried again before the app is active.
+    func testInterruptedResumesOnActive() async {
+        let d = FakeDevice()
+        let videos = FakeVideos()
+        let active = FakeActive()
+        active.value = false
+        videos.failOnce = ["i.mov": VideoPreparationError.interrupted]
+        let background = FakeBackground()
+        let sender = make(d, FakePreparations(), videos: videos, active: active, background: background)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("i"), id: id, size: .zero)
+        sender.send(album([id], kinds: [.video]))
+        await sender.settle()
+        XCTAssertEqual(sender.state(of: id), .preparing(progress: 0))
+        XCTAssertEqual(videos.activeSeen, [false], "the sender's flag reaches the compression")
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(videos.started, ["i.mov"], "paused until the app is active")
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+        XCTAssertNil(sender.failure(for: "b"))
+        XCTAssertEqual(sender.pending(for: "b").count, 1, "the album waits")
+        active.value = true
+        sender.resumeInterrupted()
+        await sender.settle()
+        XCTAssertEqual(videos.started, ["i.mov", "i.mov"])
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        XCTAssertEqual(d.attachmentSends.first?.items.first?.kind, .video)
+        XCTAssertEqual(background.begun, background.ended, "every background task ended")
+    }
+
+    /// iOS's expiry of the compression's background task interrupts it: it
+    /// is cancelled and waits at 0, not discarded (F2).
+    func testExpiryInterruptsNotFails() async {
+        let videos = FakeVideos(held: true)
+        let background = FakeBackground()
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos, background: background)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("e"), id: id, size: .zero)
+        await poll { videos.running == 1 }
+        XCTAssertEqual(background.begun, 1, "held while it compresses")
+        background.expiries[0]()
+        await sender.settle()
+        XCTAssertEqual(videos.cancelled, 1)
+        XCTAssertEqual(sender.state(of: id), .preparing(progress: 0))
+        XCTAssertEqual(background.ended, 1)
+        videos.releaseAll()
+        sender.resumeInterrupted()
+        await sender.settle()
+        XCTAssertEqual(videos.started, ["e.mov", "e.mov"])
+        guard case .ready? = sender.state(of: id) else { return XCTFail("not ready") }
+    }
+
+    /// The default `isActive` follows the app's state, read off the main
+    /// actor (F1).
+    func testActiveFlagFollowsNotifications() async {
+        let sender = AttachmentSender(core: CoreService(device: FakeDevice(), runner: DirectRunner()))
+        let read = sender.isActive
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        let resigned = await readOffMain(read, until: false)
+        XCTAssertFalse(resigned)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let back = await readOffMain(read, until: true)
+        XCTAssertTrue(back)
+    }
+
+    /// `read` called on a detached task until it gives `expected` (3 s at most).
+    private func readOffMain(_ read: @escaping @Sendable () -> Bool, until expected: Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(3)
+        var value = await Task.detached { read() }.value
+        while value != expected, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+            value = await Task.detached { read() }.value
+        }
+        return value
+    }
+
+    /// Cancelled album: its compression stops, nothing goes to the core,
+    /// nothing is said, and no background task is left.
+    func testCancelAlbumStopsCompression() async {
+        let d = FakeDevice()
+        let videos = FakeVideos(held: true)
+        let background = FakeBackground()
+        let sender = make(d, FakePreparations(), videos: videos, background: background)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("c"), id: id, size: .zero)
+        let pending = album([id], kinds: [.video])
+        sender.send(pending)
+        await poll { videos.running == 1 }
+        sender.cancel(album: pending.id)
+        await sender.settle()
+        XCTAssertEqual(videos.cancelled, 1)
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+        XCTAssertNil(sender.failure(for: "b"))
+        XCTAssertTrue(sender.pending(for: "b").isEmpty)
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertEqual(background.begun, 2, "the album's and the compression's")
+        XCTAssertEqual(background.ended, 2)
+        videos.releaseAll()
+        sender.resumeInterrupted()
+        await sender.settle()
+        XCTAssertEqual(videos.started, ["c.mov"], "not started again")
+    }
+
+    /// The conversation that sent it goes mid-compression: the album still
+    /// reaches the core, as a video with its duration.
+    func testLeavingConversationKeepsCompressing() async {
+        let d = FakeDevice()
+        let videos = FakeVideos(held: true)
+        let sender = make(d, FakePreparations(), videos: videos)
+        var model: ConversationModel? = ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()),
+                                                          sender: sender)
+        await model?.onAppear()
+        weak var gone: ConversationModel?
+        gone = model
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("l"), id: id, size: .zero)
+        sender.send(album([id], kinds: [.video]))
+        await poll { videos.running == 1 && model?.items.contains { $0.preparing != nil } == true }
+        model = nil
+        XCTAssertNil(gone)
+        videos.releaseAll()
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        XCTAssertEqual(d.attachmentSends.first?.items.first?.kind, .video)
+        XCTAssertEqual(d.attachmentSends.first?.items.first?.durationMs, 3000)
+    }
+
+    /// An album whose only video is too large: dropped, and the
+    /// conversation says why in the video's own words.
+    func testAllFailedNoticeReason() async {
+        let d = FakeDevice()
+        let videos = FakeVideos()
+        videos.tooLarge = ["big.mov"]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, probeVideo: videos.probe,
+                                      prepareVideo: videos.prepare, background: { _ in {} })
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("big"), id: id, size: .zero)
+        sender.send(album([id], kinds: [.video]))
+        await sender.settle()
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.tooLarge))
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        XCTAssertEqual(m.notice, .notPrepared(.tooLarge))
+        let english = Locale(identifier: "en")
+        XCTAssertEqual(m.notice?.text(bundle: .strings(for: english), locale: english),
+                       "This video is over 200 MB, even compressed")
+    }
+
+    /// Each reason in its words: a photo keeps C's, whatever went wrong.
+    func testFailureMessages() {
+        let english = Locale(identifier: "en")
+        let french = Locale(identifier: "fr")
+        let cases: [(PreparationFailure, String, String)] = [
+            (.unreadable(.photo), "Couldn’t prepare this photo", "Impossible de préparer cette photo"),
+            (.unreadable(.video), "Couldn’t prepare this video", "Impossible de préparer cette vidéo"),
+            (.tooLarge, "This video is over 200 MB, even compressed", "Cette vidéo dépasse 200 Mo, même compressée"),
+            (.noSpace, "Not enough space to prepare this video", "Pas assez d’espace pour préparer cette vidéo"),
+        ]
+        for (failure, en, fr) in cases {
+            XCTAssertEqual(failure.message(bundle: .strings(for: english), locale: english), en)
+            XCTAssertEqual(failure.message(bundle: .strings(for: french), locale: french), fr)
+        }
     }
 }

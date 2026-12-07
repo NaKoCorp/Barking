@@ -70,14 +70,15 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: CGSize(width: 4000, height: 3000))
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: id, size: CGSize(width: 4000, height: 3000), state: .preparing)],
+                                 items: [PreviewItem(id: id, kind: .photo, size: CGSize(width: 4000, height: 3000), source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "Plage", replyTo: nil, ttlSecs: nil))
         await poll { m.items.contains { $0.preparing != nil } }
         let row = m.items.first { $0.preparing != nil }
@@ -100,14 +101,15 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let picked = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/h.jpg")), id: picked, size: CGSize(width: 400, height: 300))
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: picked, size: CGSize(width: 400, height: 300), state: .preparing)],
+                                 items: [PreviewItem(id: picked, kind: .photo, size: CGSize(width: 400, height: 300), source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "Plage", replyTo: nil, ttlSecs: nil))
         await poll { m.items.contains { $0.preparing != nil } }
         guard let local = m.items.first(where: { $0.preparing != nil })?.id else { return XCTFail("no local row") }
@@ -134,14 +136,15 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let picked = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/h.jpg")), id: picked, size: CGSize(width: 400, height: 300))
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: picked, size: CGSize(width: 400, height: 300), state: .preparing)],
+                                 items: [PreviewItem(id: picked, kind: .photo, size: CGSize(width: 400, height: 300), source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "Plage", replyTo: nil, ttlSecs: nil))
         await poll { m.items.contains { $0.preparing != nil } }
         guard let local = m.items.first(where: { $0.preparing != nil })?.id else { return XCTFail("no local row") }
@@ -163,17 +166,18 @@ final class ConversationModelTests: XCTestCase {
         let preparations = FakePreparations()
         preparations.failing = ["a.jpg"]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 items: [PreviewItem(id: id, kind: .photo, size: .zero, source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "", replyTo: nil, ttlSecs: nil))
         await sender.settle()
         await poll { m.notice != nil }
-        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertEqual(m.notice, .notPrepared(.unreadable(.photo)))
         XCTAssertNil(sender.failure(for: "b"), "said once")
     }
 
@@ -185,20 +189,21 @@ final class ConversationModelTests: XCTestCase {
         let preparations = FakePreparations()
         preparations.failing = ["a.jpg"]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 items: [PreviewItem(id: id, kind: .photo, size: .zero, source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "", replyTo: nil, ttlSecs: nil))
         await sender.settle()
-        XCTAssertEqual(sender.failure(for: "b"), .notPrepared)
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.unreadable(.photo)))
         let thrownAway = ConversationModel(contact: "b", core: core, sender: sender)
         XCTAssertNil(thrownAway.notice)
-        XCTAssertEqual(sender.failure(for: "b"), .notPrepared, "a model never shown took the failure")
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.unreadable(.photo)), "a model never shown took the failure")
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
-        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertEqual(m.notice, .notPrepared(.unreadable(.photo)))
         XCTAssertNil(sender.failure(for: "b"), "said once")
     }
 
@@ -207,7 +212,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
@@ -230,7 +235,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()

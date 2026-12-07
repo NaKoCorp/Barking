@@ -15,8 +15,9 @@ final class SendPreviewModel {
     static let maxItems = 10
 
     private let sender: AttachmentSender
-    /// The photos added, in order: their ids in the sender and source sizes.
-    private var entries: [(id: UUID, size: CGSize)] = []
+    /// The photos added, in order: their ids in the sender, kinds, source
+    /// sizes and files.
+    private var entries: [(id: UUID, kind: AttachmentKind, size: CGSize, source: URL?)] = []
     /// The photo shown large: an index into `items`.
     var current = 0
     var caption = ""
@@ -32,7 +33,10 @@ final class SendPreviewModel {
 
     /// The photos, each with its preparation as the sender has it.
     var items: [PreviewItem] {
-        entries.map { PreviewItem(id: $0.id, size: $0.size, state: sender.state(of: $0.id) ?? .failed) }
+        entries.map {
+            PreviewItem(id: $0.id, kind: $0.kind, size: $0.size, source: $0.source,
+                        state: sender.state(of: $0.id) ?? .failed(.unreadable($0.kind)), probe: sender.probe(of: $0.id))
+        }
     }
 
     var remaining: Int { Self.maxItems - entries.count }
@@ -41,7 +45,7 @@ final class SendPreviewModel {
     var showsCounter: Bool { captionBytes >= ConversationModel.counterFrom }
     /// One photo at least that can go, and a caption that fits.
     var canSend: Bool {
-        items.contains { $0.state != .failed } && captionBytes <= ConversationModel.maxBytes
+        items.contains { !$0.state.isFailed } && captionBytes <= ConversationModel.maxBytes
     }
 
     /// Adds picked files, in order, as many as there is room for; a file
@@ -70,7 +74,7 @@ final class SendPreviewModel {
 
     private func append(_ source: PreviewSource, size: CGSize) {
         let id = UUID()
-        entries.append((id, size))
+        entries.append((id, source.kind, size, source.url))
         sender.enqueue(source, id: id, size: size)
     }
 
@@ -101,11 +105,11 @@ final class SendPreviewModel {
     /// not fail, in order, with the caption. The model is closed then, so
     /// that the sheet going away gives nothing of it up.
     func album(contact: String, replyTo: Int64?, ttlSecs: UInt32?) -> PendingAlbum {
-        let album = PendingAlbum(id: UUID(), contact: contact, photos: items.filter { $0.state != .failed },
+        let album = PendingAlbum(id: UUID(), contact: contact, items: items.filter { !$0.state.isFailed },
                                  caption: caption.trimmingCharacters(in: .whitespacesAndNewlines),
                                  replyTo: replyTo, ttlSecs: ttlSecs)
         // The failed ones stay with the sender only as states: forgotten.
-        for entry in entries where !album.photos.contains(where: { $0.id == entry.id }) { sender.discard(entry.id) }
+        for entry in entries where !album.items.contains(where: { $0.id == entry.id }) { sender.discard(entry.id) }
         closed = true
         entries = []
         current = 0
