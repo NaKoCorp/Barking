@@ -732,7 +732,7 @@ final class ConversationModel {
         // place; a read started after the hand-over without it says it is gone.
         for (id, entry) in handingOver {
             if messages.contains(where: { $0.id == id }) {
-                replaced[id] = entry.row.id
+                takeOver(id, from: entry.row.id)
                 handingOver[id] = nil
             } else if let read, read > entry.after {
                 handingOver[id] = nil
@@ -941,13 +941,21 @@ final class ConversationModel {
             guard let id = sender.takeDelivered(album),
                   let row = items.first(where: { $0.id == local.id }) else { continue }
             if let shown = items.firstIndex(where: { $0.id == id }) {
-                replaced[id] = local.id
+                takeOver(id, from: local.id)
                 items[shown].shownAs = local.id
             } else {
                 handingOver[id] = (row, reads)
             }
         }
         return left
+    }
+
+    /// The core's row `id` takes the local row `local`'s place. It keeps
+    /// that row's view (`rowKey`), whose `onAppear` does not fire again:
+    /// on screen as the local row was, so the ticks keep reading it.
+    private func takeOver(_ id: Int64, from local: Int64) {
+        replaced[id] = local
+        if onScreen.remove(local) != nil { onScreen.insert(id) }
     }
 
     /// The local rows of my albums the core took, oldest first.

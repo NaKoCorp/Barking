@@ -127,6 +127,36 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.first?.rowKey, local, "and keeps it")
     }
 
+    /// The core's row keeps the local row's view (same `rowKey`), so its
+    /// bubble never appears again: it is on screen as the local row was,
+    /// and the ticks keep moving its progress.
+    func testAlbumHandedOverOnScreenKeepsMoving() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let picked = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/h.jpg")), id: picked, size: CGSize(width: 400, height: 300))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: picked, size: CGSize(width: 400, height: 300), state: .preparing)],
+                                 caption: "Plage", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.contains { $0.preparing != nil } }
+        guard let local = m.items.first(where: { $0.preparing != nil })?.id else { return XCTFail("no local row") }
+        m.bubbleAppeared(local)
+        d.messageList = ["b": [Message(id: 1001, outgoing: true, body: "Plage", at: 1,
+                                       attachments: [photo(.uploading, size: 100, done: 10)])]]
+        preparations.releaseAll()
+        await sender.settle()
+        await poll { m.items.map(\.id) == [1001] }
+        XCTAssertEqual(m.items.first?.rowKey, local)
+        d.attachmentList[1001] = [photo(.uploading, size: 100, done: 60)]
+        await m.handle(.transfers)
+        XCTAssertEqual(m.items.first?.attachments.first?.doneBytes, 60, "the tick reads the handed-over album")
+    }
+
     /// An album none of whose photos could be prepared is said in the banner.
     func testSenderFailureIsSaid() async {
         let d = FakeDevice()
