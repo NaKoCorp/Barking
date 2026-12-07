@@ -296,7 +296,11 @@ struct ConversationView: View {
             .photoSources(picking: $pickingPhotos, selection: $pickedPhotos,
                           remaining: preview?.remaining ?? SendPreviewModel.maxItems,
                           capturing: $capturing, cameraDenied: $cameraDenied) { captured($0) }
-            .fullScreenCover(isPresented: previewShown) {
+            // However it goes (closed, sent, swiped away): what was not
+            // handed to the sender is given up, and a pick still loading
+            // finds the model closed. Not on the sheet's own disappearance:
+            // SwiftUI rebuilds the cover's content once as it presents it.
+            .fullScreenCover(isPresented: previewShown, onDismiss: closePreview) {
                 if let preview {
                     SendPreviewSheet(preview: preview, model: model, onClose: closePreview) {
                         if model.sendAlbum(preview) { self.preview = nil }
@@ -449,6 +453,9 @@ struct ConversationView: View {
             if failed > 0 { model.photosNotLoaded() }
             return
         }
+        // The picker may still be going away: a cover presented meanwhile
+        // gets no safe area and is built twice (as the camera's hand-off).
+        await PresentedScreens.settled()
         preview(files)
         if failed > 0 { preview?.someNotLoaded = true }
     }

@@ -170,3 +170,25 @@ private struct PhotoSourcesModifier: ViewModifier {
             }
     }
 }
+
+/// The screens UIKit presents over the app (the system photo picker).
+@MainActor
+enum PresentedScreens {
+    /// Returns once no presented screen is being dismissed: presenting the
+    /// next one during a dismissal leaves it without its safe area.
+    static func settled() async {
+        while let leaving = dismissing(), let coordinator = leaving.transitionCoordinator {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                coordinator.animate(alongsideTransition: nil) { _ in done.resume() }
+            }
+        }
+    }
+
+    /// The topmost presented screen while it is being dismissed.
+    private static func dismissing() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return nil }
+        while let next = top.presentedViewController { top = next }
+        return top.isBeingDismissed ? top : nil
+    }
+}

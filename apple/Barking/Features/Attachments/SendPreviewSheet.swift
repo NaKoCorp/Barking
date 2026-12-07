@@ -34,10 +34,6 @@ struct SendPreviewSheet: View {
             composer
         }
         .background(Color.surface)
-        // However it goes (closed, sent, the conversation left): what was
-        // not handed to the sender is given up, and a pick still loading
-        // finds the model closed.
-        .onDisappear { preview.discardAll() }
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(preview.remaining, 1),
                       selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
         .onChange(of: picked) { _, chosen in
