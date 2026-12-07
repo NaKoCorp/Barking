@@ -176,4 +176,77 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: bad.path), "after failure")
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path), "not ours")
     }
+
+    /// The core refuses the album: its prepared files go, the background
+    /// task ends, and the conversation says it was not sent.
+    func testCoreRefusalIsSaid() async {
+        let d = FakeDevice()
+        d.sendError = BarkingError.Locked
+        let preparations = FakePreparations(writes: true)
+        let background = FakeBackground()
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: background.begin)
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        let name = "refused-\(UUID().uuidString)"
+        let id = UUID()
+        sender.enqueue(source(name), id: id, size: .zero)
+        sender.send(album([id]))
+        await sender.settle()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: FakePreparations.output("\(name).jpg").path))
+        XCTAssertEqual(background.ended, 1)
+        XCTAssertTrue(sender.pending(for: "b").isEmpty)
+        await poll { m.sendError != nil }
+        XCTAssertEqual(m.sendError, "Not sent. Try again in a moment.")
+    }
+
+    /// Discarded while waiting: it never starts, and its picked copy goes.
+    func testDiscardQueuedNeverStarts() async throws {
+        let preparations = FakePreparations(held: true, writes: true)
+        let sender = make(FakeDevice(), preparations)
+        sender.enqueue(source("q1-\(UUID().uuidString)"), id: UUID(), size: .zero)
+        sender.enqueue(source("q2-\(UUID().uuidString)"), id: UUID(), size: .zero)
+        let original = FileManager.default.temporaryDirectory.appending(path: "orig-\(UUID().uuidString).jpg")
+        try Data([1]).write(to: original)
+        addTeardownBlock { try? FileManager.default.removeItem(at: original) }
+        let copy = try PickedImage.copy(original, into: try SharedPaths.preparing)
+        let id = UUID()
+        sender.enqueue(.file(copy), id: id, size: .zero)
+        sender.discard(id)
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "its picked copy")
+        preparations.releaseAll()
+        await sender.settle()
+        XCTAssertFalse(preparations.started.contains(copy.lastPathComponent), "never started")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: FakePreparations.output(copy.lastPathComponent).path))
+    }
+
+    /// Discarded while it runs: its output is removed when it ends.
+    func testDiscardRunningRemovesItsOutput() async {
+        let preparations = FakePreparations(held: true, writes: true)
+        let sender = make(FakeDevice(), preparations)
+        let name = "run-\(UUID().uuidString)"
+        let id = UUID()
+        sender.enqueue(source(name), id: id, size: .zero)
+        await poll { preparations.running == 1 }
+        sender.discard(id)
+        preparations.releaseAll()
+        await sender.settle()
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: FakePreparations.output("\(name).jpg").path))
+    }
+
+    /// Discarded once ready: its prepared file is removed at once.
+    func testDiscardReadyRemovesItsFile() async {
+        let preparations = FakePreparations(writes: true)
+        let sender = make(FakeDevice(), preparations)
+        let name = "ready-\(UUID().uuidString)"
+        let id = UUID()
+        sender.enqueue(source(name), id: id, size: .zero)
+        await sender.settle()
+        let output = FakePreparations.output("\(name).jpg")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
+        sender.discard(id)
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+    }
 }

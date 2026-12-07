@@ -78,6 +78,7 @@ final class LocalizationTests: XCTestCase {
             "Add photos": "Ajouter des photos",
             "Photo %lld of %lld": "Photo %1$lld sur %2$lld",
             "Photo, selected": "Photo sélectionnée",
+            "Remove photo %lld": "Retirer la photo %lld",
             "Disappearing messages, %@": "Messages éphémères, %@",
             "Close": "Fermer",
             "Remove": "Retirer",

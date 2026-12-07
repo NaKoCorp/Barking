@@ -52,7 +52,8 @@ final class SendPreviewModelTests: XCTestCase {
         XCTAssertEqual(preview.items[0].state, .failed)
         guard case .ready = preview.items[1].state else { return XCTFail("the other is ready") }
         XCTAssertTrue(preview.canSend)
-        XCTAssertEqual(preview.album(contact: "b", replyTo: nil, ttlSecs: nil).photos.map(\.id), [preview.items[1].id],
+        let ready = preview.items[1].id
+        XCTAssertEqual(preview.album(contact: "b", replyTo: nil, ttlSecs: nil).photos.map(\.id), [ready],
                        "the failed one is left out")
     }
 
@@ -88,5 +89,47 @@ final class SendPreviewModelTests: XCTestCase {
         XCTAssertEqual(preview.items.last?.size, CGSize(width: 30, height: 20))
         XCTAssertEqual(preview.current, 1, "the photo just added is shown")
         await sender.settle()
+    }
+
+    /// A pick still loading when the sheet goes: its files are given up,
+    /// nothing joins the closed model.
+    func testAddAfterCloseGivesTheFilesUp() async throws {
+        let (preview, sender) = make()
+        preview.add(files(1))
+        preview.discardAll()
+        XCTAssertTrue(preview.closed)
+        let original = FileManager.default.temporaryDirectory.appending(path: "late-\(UUID().uuidString).jpg")
+        try Data([1]).write(to: original)
+        addTeardownBlock { try? FileManager.default.removeItem(at: original) }
+        let late = try PickedImage.copy(original, into: try SharedPaths.preparing)
+        preview.add([late])
+        preview.add(camera: cameraShot(), metadata: nil)
+        XCTAssertTrue(preview.items.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: late.path))
+        await sender.settle()
+    }
+
+    /// Sent: the model is closed, and the sheet going away gives nothing up.
+    func testAlbumHandsOverAndCloses() async {
+        let (preview, sender) = make()
+        preview.add(files(2))
+        await sender.settle()
+        let album = preview.album(contact: "b", replyTo: nil, ttlSecs: nil)
+        preview.discardAll()
+        XCTAssertTrue(preview.closed)
+        for photo in album.photos {
+            guard case .ready? = sender.state(of: photo.id) else { return XCTFail("given up") }
+        }
+    }
+
+    /// The remove control's 44 pt target sits on the tile's corner and
+    /// reaches outward: a tap on the tile's centre selects it.
+    func testRemoveTargetLeavesTheTileCentre() {
+        let frame = RemoveTarget.frame(tile: 56)
+        XCTAssertEqual(frame.size, CGSize(width: 44, height: 44))
+        XCTAssertFalse(frame.contains(CGPoint(x: 28, y: 28)))
+        XCTAssertTrue(frame.contains(CGPoint(x: 54, y: 2)), "the corner")
+        XCTAssertGreaterThan(frame.maxX, 56, "reaches past the tile")
+        XCTAssertLessThan(frame.minY, 0)
     }
 }

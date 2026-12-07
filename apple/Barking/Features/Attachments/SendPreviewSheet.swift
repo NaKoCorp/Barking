@@ -34,6 +34,10 @@ struct SendPreviewSheet: View {
             composer
         }
         .background(Color.surface)
+        // However it goes (closed, sent, the conversation left): what was
+        // not handed to the sender is given up, and a pick still loading
+        // finds the model closed.
+        .onDisappear { preview.discardAll() }
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(preview.remaining, 1),
                       selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
         .onChange(of: picked) { _, chosen in
@@ -95,7 +99,9 @@ struct SendPreviewSheet: View {
                     }
                     if preview.canAdd { addTile }
                 }
-                .padding(.horizontal, Space.s4).padding(.vertical, Space.s3)
+                // Room for the remove targets, which reach past the tiles.
+                .padding(.leading, Space.s4).padding(.trailing, Space.gutter)
+                .padding(.top, Space.gutter).padding(.bottom, Space.s3)
             }
             .onChange(of: preview.current) { _, current in
                 guard items.indices.contains(current) else { return }
@@ -116,6 +122,7 @@ struct SendPreviewSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Photo \(index + 1) of \(count)"))
+        .accessibilityValue(item.state == .failed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button(role: .destructive) { preview.remove(item.id) } label: {
@@ -123,16 +130,18 @@ struct SendPreviewSheet: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            // The 44 pt target lies inside the tile: no neighbour under it.
+            // Centred on the tile's corner and reaching outward, into the
+            // row's padding and the gap: the tile's centre still selects.
+            // The next tile, drawn above it, keeps its own corner.
             Button { preview.remove(item.id) } label: {
-                Image(systemName: "xmark.circle.fill").font(.bSymbol(20, maximum: 24))
+                Image(systemName: "xmark.circle.fill").font(.bSymbol(24, maximum: 24))
                     .foregroundStyle(Color.fgMuted, Color.surfaceCard)
-                    .padding(2)
-                    .frame(width: 44, height: 44, alignment: .topTrailing)
+                    .frame(width: RemoveTarget.side, height: RemoveTarget.side)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("Remove"))
+            .offset(RemoveTarget.offset)
+            .accessibilityLabel(Text("Remove photo \(index + 1)"))
         }
     }
 
@@ -203,6 +212,7 @@ private struct PreviewLarge: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Photo, selected"))
+        .accessibilityValue(item.state == .failed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
         .accessibilityAddTraits(.isImage)
     }
 
@@ -294,5 +304,18 @@ private struct PreviewThumbnail: View {
         if let hash = photo.blurhash, image == nil { image = await AttachmentImages.shared.blur(hash) }
         let pixels = Int((side * displayScale).rounded(.up))
         if let still = await AttachmentImages.shared.image(path: photo.url.path, maxPixel: pixels) { image = still }
+    }
+}
+
+/// Where a thumbnail's remove control sits: a 44 pt target centred near the
+/// tile's top-trailing corner (2 pt in), aligned top-trailing then shifted
+/// out, so that it never covers the tile's centre.
+enum RemoveTarget {
+    static let side: CGFloat = 44
+    static let offset = CGSize(width: side / 2 - 2, height: -(side / 2 - 2))
+
+    /// The target's frame over a tile of `tile` points at the origin.
+    static func frame(tile: CGFloat) -> CGRect {
+        CGRect(x: tile - side + offset.width, y: offset.height, width: side, height: side)
     }
 }

@@ -1014,3 +1014,4 @@
 "Photo %lld of %lld" = "Photo %1$lld sur %2$lld";
 "Photo, selected" = "Photo sélectionnée";
 "Disappearing messages, %@" = "Messages éphémères, %@";
+"Remove photo %lld" = "Retirer la photo %lld";

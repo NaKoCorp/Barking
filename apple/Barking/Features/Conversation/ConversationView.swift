@@ -62,8 +62,9 @@ struct ConversationView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var capturing = false
     @State private var cameraDenied = false
-    /// Prepares and sends the albums, app-wide.
-    private let sender: AttachmentSender
+    /// Prepares and sends the albums, app-wide; kept as state so that the
+    /// view and its model share the one made in previews.
+    @State private var sender: AttachmentSender
     /// The preview sheet open, with its photos.
     @State private var preview: SendPreviewModel?
 
@@ -95,7 +96,7 @@ struct ConversationView: View {
         self.core = core
         self.focus = focus
         let sender = sender ?? AttachmentSender(core: core)
-        self.sender = sender
+        _sender = State(initialValue: sender)
         _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender))
         _gifs = State(initialValue: MediaSettingsModel(core: core))
         _gifLoads = State(initialValue: MediaLoads(core: core))

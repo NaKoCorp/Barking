@@ -22,6 +22,9 @@ final class SendPreviewModel {
     var caption = ""
     /// Some photos picked could not be handed over by the system.
     var someNotLoaded = false
+    /// Sent or given up: nothing more is added (a pick still loading
+    /// gives its files up).
+    private(set) var closed = false
 
     init(sender: AttachmentSender) {
         self.sender = sender
@@ -46,7 +49,7 @@ final class SendPreviewModel {
     func add(_ files: [URL]) {
         let first = entries.count
         for file in files {
-            guard canAdd else {
+            guard canAdd, !closed else {
                 AttachmentSender.removePickedCopy(.file(file))
                 continue
             }
@@ -57,7 +60,7 @@ final class SendPreviewModel {
 
     /// Adds the camera's photo.
     func add(camera image: UIImage, metadata: [String: Any]?) {
-        guard canAdd else { return }
+        guard canAdd, !closed else { return }
         let first = entries.count
         // `size` is in points, already upright.
         append(.camera(image, metadata: metadata),
@@ -88,17 +91,25 @@ final class SendPreviewModel {
 
     /// The sheet closed without sending: every photo is given up.
     func discardAll() {
+        closed = true
         for entry in entries { sender.discard(entry.id) }
         entries = []
         current = 0
     }
 
-    /// What `AttachmentSender.send` takes: the photos that did not fail, in
-    /// order, with the caption.
+    /// Hands the album over for `AttachmentSender.send`: the photos that did
+    /// not fail, in order, with the caption. The model is closed then, so
+    /// that the sheet going away gives nothing of it up.
     func album(contact: String, replyTo: Int64?, ttlSecs: UInt32?) -> PendingAlbum {
-        PendingAlbum(id: UUID(), contact: contact, photos: items.filter { $0.state != .failed },
-                     caption: caption.trimmingCharacters(in: .whitespacesAndNewlines),
-                     replyTo: replyTo, ttlSecs: ttlSecs)
+        let album = PendingAlbum(id: UUID(), contact: contact, photos: items.filter { $0.state != .failed },
+                                 caption: caption.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 replyTo: replyTo, ttlSecs: ttlSecs)
+        // The failed ones stay with the sender only as states: forgotten.
+        for entry in entries where !album.photos.contains(where: { $0.id == entry.id }) { sender.discard(entry.id) }
+        closed = true
+        entries = []
+        current = 0
+        return album
     }
 
     /// The file's pixel size as shown, orientation applied (5 to 8 turn it a

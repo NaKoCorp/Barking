@@ -19,7 +19,18 @@ final class FakePreparations: @unchecked Sendable {
     private var _started: [String] = []
     private var _failing: Set<String> = []
 
-    init(held: Bool = false) { self.held = held }
+    /// Writes each prepared file, for tests that check it is removed.
+    let writes: Bool
+
+    init(held: Bool = false, writes: Bool = false) {
+        self.held = held
+        self.writes = writes
+    }
+
+    /// Where the photo of source `key` is prepared.
+    static func output(_ key: String) -> URL {
+        FileManager.default.temporaryDirectory.appending(path: "prepared-\(key).jpg")
+    }
 
     var running: Int { lock.withLock { _running } }
     var peak: Int { lock.withLock { _peak } }
@@ -54,7 +65,8 @@ final class FakePreparations: @unchecked Sendable {
         defer { lock.withLock { _running -= 1 } }
         while lock.withLock({ held && !released.contains(key) }) { Thread.sleep(forTimeInterval: 0.002) }
         if failing.contains(key) { throw Failed() }
-        return PreparedPhoto(url: FileManager.default.temporaryDirectory.appending(path: "prepared-\(key).jpg"),
+        if writes { try Data([1]).write(to: Self.output(key)) }
+        return PreparedPhoto(url: Self.output(key),
                              mime: "image/jpeg", width: 40, height: 30, blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj",
                              originalBytes: 1000, stripped: 0, animated: false)
     }
