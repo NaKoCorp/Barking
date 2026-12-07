@@ -130,3 +130,26 @@ pub const SLOT_DELETE: &[u8] = b"barking/v1/slot-delete";
 /// Signature domain of the root over a backup state copied to my other
 /// devices (`BackupSync::signed_bytes`).
 pub const BACKUP_SYNC: &[u8] = b"barking/v1/backup-sync";
+
+/// BLAKE3 context of an attachment's AEAD key, derived from its file key.
+pub const ATTACHMENT_ENC: &str = "barking/v1/attachment-enc";
+
+/// BLAKE3 context of the key of an attachment's chunk ids (derived from its
+/// file key): the id of chunk `i` is `keyed_hash(key, i as u32 LE)`.
+pub const ATTACHMENT_CHUNK_ID: &str = "barking/v1/attachment-chunk-id";
+
+/// BLAKE3 context of an attachment's wire id (the first 16 bytes of the key
+/// derived from its file key).
+pub const ATTACHMENT_ID: &str = "barking/v1/attachment-id";
+
+/// BLAKE3 context of an attachment's placement mailbox (the first 16 bytes
+/// of the key derived from its file key): the nodes closest to it hold it.
+pub const ATTACHMENT_PLACE: &str = "barking/v1/attachment-place";
+
+/// Associated data of an attachment chunk, followed by the chunk count
+/// (`u16` LE) and the padded size (`u64` LE): a chunk of another layout does
+/// not open.
+pub const ATTACHMENT_AAD: &[u8] = b"barking/v1/attachment";
+
+/// Signature domain of a chunk deletion (shared with `barking-proto`).
+pub const CHUNK_DELETE: &[u8] = b"barking/v1/chunk-delete";
