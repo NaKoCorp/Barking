@@ -40,8 +40,8 @@ struct SendPreviewSheet: View {
             guard !chosen.isEmpty else { return }
             picked = []
             Task {
-                let (files, failed) = await PickedImage.load(chosen)
-                preview.add(files)
+                let (files, failed) = await PickedMedia.load(chosen)
+                preview.add(PickedMedia.imagesGivingUpMovies(files))
                 if failed > 0 { preview.someNotLoaded = true }
             }
         }

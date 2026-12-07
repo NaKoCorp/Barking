@@ -75,11 +75,13 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>Take photos to send, and scan a contact's or a relay's Barking code.</string>
+	<string>Take photos and videos to send, and scan a contact's or a relay's Barking code.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Confirm it’s you before a sensitive action</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record sound with the videos you film.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Save the photos you receive to your library.</string>
+	<string>Save the photos and videos you receive to your library.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>FiraCode-Regular.ttf</string>

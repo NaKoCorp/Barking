@@ -6,11 +6,10 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A photo chosen in the system picker (spec partie C, plan Decisions
-/// "images only in C"), as a file of ours: the system's file only lives
-/// during the import, so it is copied into `SharedPaths.preparing` first.
-/// The sender deletes that copy once its preparation has succeeded or
-/// failed (`AttachmentSender`).
+/// A photo chosen in the system picker (spec partie C), as a file of ours:
+/// the system's file only lives during the import, so it is copied into
+/// `SharedPaths.preparing` first. The sender deletes that copy once its
+/// preparation has succeeded or failed (`AttachmentSender`).
 struct PickedImage: Transferable {
     let url: URL
 
@@ -21,8 +20,8 @@ struct PickedImage: Transferable {
     }
 
     /// Copies `file` into `dir` under a fresh name: never the picked file's
-    /// name, only its extension when it is a plain one (ImageIO reads the
-    /// content either way).
+    /// name, only its extension when it is a plain one (ImageIO and
+    /// AVFoundation read the content either way).
     static func copy(_ file: URL, into dir: URL) throws -> URL {
         let ext = file.pathExtension.lowercased()
         let plain = !ext.isEmpty && ext.count <= 5 && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
@@ -39,37 +38,93 @@ struct PickedImage: Transferable {
               let dir = try? SharedPaths.preparing else { return false }
         return url.deletingLastPathComponent().standardizedFileURL.path == dir.standardizedFileURL.path
     }
+}
 
-    /// Hands over the picked items as files of ours, in the order given;
+/// A video chosen in the system picker (spec partie D), copied as a photo
+/// is, so that the same `picked-` rule removes it once prepared.
+struct PickedMovie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            PickedMovie(url: try PickedImage.copy(received.file, into: SharedPaths.preparing))
+        }
+    }
+}
+
+/// A picked file of ours, with what it holds.
+enum PickedFile: Equatable {
+    case image(URL), movie(URL)
+
+    var url: URL {
+        switch self {
+        case .image(let url), .movie(let url): url
+        }
+    }
+}
+
+/// The mixed picker's items as files of ours (plan Decisions "sources").
+enum PickedMedia {
+    /// Hands over the picked items as files of ours, in the order given:
+    /// as a movie when one of its types is one, otherwise as an image.
     /// `failed` counts those the system could not hand over.
-    static func load(_ items: [PhotosPickerItem]) async -> (files: [URL], failed: Int) {
-        var files: [URL] = []
+    static func load(_ items: [PhotosPickerItem]) async -> (files: [PickedFile], failed: Int) {
+        var files: [PickedFile] = []
         var failed = 0
         for item in items {
-            if let image = try? await item.loadTransferable(type: PickedImage.self) {
-                files.append(image.url)
+            if isMovie(item.supportedContentTypes) {
+                if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
+                    files.append(.movie(movie.url))
+                } else {
+                    failed += 1
+                }
+            } else if let image = try? await item.loadTransferable(type: PickedImage.self) {
+                files.append(.image(image.url))
             } else {
                 failed += 1
             }
         }
         return (files, failed)
     }
+
+    /// Whether an item with these types is a video. A Live Photo is a
+    /// photo: its types are the Live Photo's and the still's.
+    static func isMovie(_ types: [UTType]) -> Bool {
+        types.contains { $0.conforms(to: .movie) }
+    }
+
+    /// The images of `files`; the movies are given up (their copies
+    /// removed) until the preview sheet takes videos.
+    static func imagesGivingUpMovies(_ files: [PickedFile]) -> [URL] {
+        files.compactMap { file in
+            guard case .image(let url) = file else {
+                AttachmentSender.removePickedCopy(.file(file.url))
+                return nil
+            }
+            return url
+        }
+    }
 }
 
-/// What the system camera handed back.
+/// What the system camera handed back; a movie as a copy of ours in
+/// `SharedPaths.preparing`.
 enum CameraResult {
     case photo(UIImage, metadata: [String: Any]?)
     case movie(URL)
 }
 
-/// Whether the camera row can open the camera, ask for it, or only lead to
-/// Settings; `unavailable` (no camera, as in the Simulator) hides the row
-/// (plan Decisions "camera menu row hidden when no camera").
+/// Whether the camera row can open the camera, ask for it, only lead to
+/// Settings, or only say it is not available (restricted, #134);
+/// `unavailable` (no camera, as in the Simulator) hides the row (plan
+/// Decisions "camera menu row hidden when no camera").
 enum CameraAccess {
-    case allowed, ask, denied, unavailable
+    case allowed, ask, denied, restricted, unavailable
+
+    /// Whether the iPhone has a camera: read once, it never changes.
+    @MainActor static let hasCamera = UIImagePickerController.isSourceTypeAvailable(.camera)
 
     @MainActor static func current() -> CameraAccess {
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else { return .unavailable }
+        guard hasCamera else { return .unavailable }
         return of(AVCaptureDevice.authorizationStatus(for: .video))
     }
 
@@ -77,14 +132,16 @@ enum CameraAccess {
         switch status {
         case .authorized: .allowed
         case .notDetermined: .ask
-        case .denied, .restricted: .denied
+        case .restricted: .restricted
+        case .denied: .denied
         @unknown default: .denied
         }
     }
 }
 
-/// The system camera (`UIImagePickerController`), photos only until partie D
-/// passes `.movie` too. `onResult(nil)` when cancelled.
+/// The system camera (`UIImagePickerController`). With `.movie`, it films
+/// in high quality up to the longest video that fits once compressed
+/// (`VideoPreparer.maxDurationMs`). `onResult(nil)` when cancelled.
 struct CameraCapture: UIViewControllerRepresentable {
     var mediaTypes: [UTType] = [.image]
     let onResult: (CameraResult?) -> Void
@@ -93,6 +150,10 @@ struct CameraCapture: UIViewControllerRepresentable {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
         picker.mediaTypes = mediaTypes.map(\.identifier)
+        if mediaTypes.contains(.movie) {
+            picker.videoQuality = .typeHigh
+            picker.videoMaximumDuration = TimeInterval(VideoPreparer.maxDurationMs / 1000)
+        }
         picker.delegate = context.coordinator
         return picker
     }
@@ -108,10 +169,13 @@ struct CameraCapture: UIViewControllerRepresentable {
 
         init(onResult: @escaping (CameraResult?) -> Void) { self.onResult = onResult }
 
+        /// A movie is copied into `SharedPaths.preparing` at once: the
+        /// camera removes its own file once dismissed. One that cannot be
+        /// copied is handed back as nothing, as a cancel is.
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             if let movie = info[.mediaURL] as? URL {
-                onResult(.movie(movie))
+                onResult((try? PickedImage.copy(movie, into: SharedPaths.preparing)).map(CameraResult.movie))
             } else if let image = info[.originalImage] as? UIImage {
                 onResult(.photo(image, metadata: info[.mediaMetadata] as? [String: Any]))
             } else {
@@ -124,15 +188,17 @@ struct CameraCapture: UIViewControllerRepresentable {
 }
 
 extension View {
-    /// The "+" menu's two sources: the system photo picker (up to
-    /// `remaining`, in the order tapped) and the system camera in a full
-    /// screen cover, with the alert that leads to Settings when the camera
-    /// was refused (plan Decisions: never a dead tap).
+    /// The "+" menu's two sources: the system picker, photos and videos
+    /// mixed (up to `remaining`, in the order tapped), and the system
+    /// camera in a full screen cover, with the alert that leads to Settings
+    /// when the camera was refused and the one that says it is restricted
+    /// (plan Decisions: never a dead tap).
     func photoSources(picking: Binding<Bool>, selection: Binding<[PhotosPickerItem]>, remaining: Int,
-                      capturing: Binding<Bool>, cameraDenied: Binding<Bool>,
+                      capturing: Binding<Bool>, cameraDenied: Binding<Bool>, cameraRestricted: Binding<Bool>,
                       onCapture: @escaping (CameraResult) -> Void) -> some View {
         modifier(PhotoSourcesModifier(picking: picking, selection: selection, remaining: remaining,
-                                      capturing: capturing, cameraDenied: cameraDenied, onCapture: onCapture))
+                                      capturing: capturing, cameraDenied: cameraDenied,
+                                      cameraRestricted: cameraRestricted, onCapture: onCapture))
     }
 }
 
@@ -142,6 +208,7 @@ private struct PhotoSourcesModifier: ViewModifier {
     let remaining: Int
     @Binding var capturing: Bool
     @Binding var cameraDenied: Bool
+    @Binding var cameraRestricted: Bool
     let onCapture: (CameraResult) -> Void
     @Environment(\.openURL) private var openURL
     /// The shot, handed on once the camera has gone: what it opens (the
@@ -151,12 +218,13 @@ private struct PhotoSourcesModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .photosPicker(isPresented: $picking, selection: $selection, maxSelectionCount: max(remaining, 1),
-                          selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
+                          selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
+                          preferredItemEncoding: .current)
             .fullScreenCover(isPresented: $capturing, onDismiss: {
                 if let shot { onCapture(shot) }
                 shot = nil
             }) {
-                CameraCapture { result in
+                CameraCapture(mediaTypes: [.image, .movie]) { result in
                     shot = result
                     capturing = false
                 }
@@ -167,6 +235,10 @@ private struct PhotoSourcesModifier: ViewModifier {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }
                 Button("Cancel", role: .cancel) {}
+            }
+            // Settings cannot lift a restriction: nothing to open there.
+            .alert(Text("The camera isn’t available on this device."), isPresented: $cameraRestricted) {
+                Button("OK", role: .cancel) {}
             }
     }
 }

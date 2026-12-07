@@ -1017,6 +1017,7 @@
 "Voice message" = "Message vocal";
 "Barking can’t use the camera. Allow it in Settings." = "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.";
 "Open Settings" = "Ouvrir Réglages";
+"The camera isn’t available on this device." = "La caméra n’est pas disponible sur cet appareil.";
 
 /* The preview before an album is sent, and its sender (partie C). */
 "Couldn’t prepare this photo" = "Impossible de préparer cette photo";

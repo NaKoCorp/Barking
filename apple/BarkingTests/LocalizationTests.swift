@@ -60,6 +60,8 @@ final class LocalizationTests: XCTestCase {
                 "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.",
             "Open Settings": "Ouvrir Réglages",
             "Cancel": "Annuler",
+            "The camera isn’t available on this device.": "La caméra n’est pas disponible sur cet appareil.",
+            "OK": "OK",
         ]
         for (key, value) in expected {
             XCTAssertEqual(fr[key] as? String, value, key)
@@ -119,19 +121,25 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
-    /// The camera takes photos and scans codes; the library is only
-    /// written to (add-only), in both languages (plan Decisions).
+    /// The camera takes photos and videos and scans codes, the microphone
+    /// records their sound; the library is only written to (add-only), in
+    /// both languages (plan Decisions).
     func testInfoPlistStrings() throws {
         let en = try XCTUnwrap(table("en", "InfoPlist"))
         let fr = try XCTUnwrap(table("fr", "InfoPlist"))
         XCTAssertEqual(en["NSCameraUsageDescription"] as? String,
-                       "Take photos to send, and scan a contact's or a relay's Barking code.")
+                       "Take photos and videos to send, and scan a contact's or a relay's Barking code.")
         XCTAssertEqual(fr["NSCameraUsageDescription"] as? String,
-                       "Prends des photos à envoyer et scanne le code Barking d’un contact ou d’un relais.")
+                       "Prends des photos et des vidéos à envoyer et scanne le code Barking d’un contact ou d’un relais.")
         XCTAssertEqual(en["NSPhotoLibraryAddUsageDescription"] as? String,
-                       "Save the photos you receive to your library.")
+                       "Save the photos and videos you receive to your library.")
         XCTAssertEqual(fr["NSPhotoLibraryAddUsageDescription"] as? String,
-                       "Enregistre dans ta photothèque les photos reçues.")
+                       "Enregistre dans ta photothèque les photos et vidéos reçues.")
+        // The camera records sound with a video: without this text the
+        // system ends the app (plan Decisions).
+        XCTAssertEqual(en["NSMicrophoneUsageDescription"] as? String, "Record sound with the videos you film.")
+        XCTAssertEqual(fr["NSMicrophoneUsageDescription"] as? String, "Enregistre le son des vidéos que tu filmes.")
+        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription"))
         XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription"),
                      "the picker needs no library access: never ask to read it")
         XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription"))

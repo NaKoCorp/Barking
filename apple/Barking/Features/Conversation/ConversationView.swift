@@ -56,12 +56,14 @@ struct ConversationView: View {
 
     private struct SheetTarget: Identifiable { let id: Int64 }
 
-    /// The "+" menu's sources (spec partie C): the photo picker and what was
-    /// picked in it, the camera, the alert when the camera was refused.
+    /// The "+" menu's sources (spec partie C, D): the picker and what was
+    /// picked in it, the camera, the alerts when the camera was refused or
+    /// is restricted.
     @State private var pickingPhotos = false
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var capturing = false
     @State private var cameraDenied = false
+    @State private var cameraRestricted = false
     /// Prepares and sends the albums, app-wide; kept as state so that the
     /// view and its model share the one made in previews.
     @State private var sender: AttachmentSender
@@ -132,7 +134,7 @@ struct ConversationView: View {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
             ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
-                         onCamera: CameraAccess.current() == .unavailable ? nil : { openCamera() })
+                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil)
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -297,7 +299,8 @@ struct ConversationView: View {
         view
             .photoSources(picking: $pickingPhotos, selection: $pickedPhotos,
                           remaining: preview?.remaining ?? SendPreviewModel.maxItems,
-                          capturing: $capturing, cameraDenied: $cameraDenied) { captured($0) }
+                          capturing: $capturing, cameraDenied: $cameraDenied,
+                          cameraRestricted: $cameraRestricted) { captured($0) }
             // However it goes (closed, sent, swiped away): what was not
             // handed to the sender is given up, and a pick still loading
             // finds the model closed. Not on the sheet's own disappearance:
@@ -436,7 +439,9 @@ struct ConversationView: View {
     }
 
     /// The "+" menu's camera row: the camera once allowed, the system's
-    /// question the first time, Settings once refused (plan Decisions).
+    /// question the first time, Settings once refused, a plain notice when
+    /// restricted (plan Decisions). Its access is read here, once per tap,
+    /// never per render (#134).
     private func openCamera() {
         switch CameraAccess.current() {
         case .allowed:
@@ -447,16 +452,21 @@ struct ConversationView: View {
             }
         case .denied:
             cameraDenied = true
+        case .restricted:
+            cameraRestricted = true
         case .unavailable:
             break
         }
     }
 
-    /// The photos picked, copied into the preparation folder in the order
-    /// tapped. One the system could not hand over is left out and said:
-    /// in the sheet when others came, in the banner when none did.
+    /// The photos and videos picked, copied into the preparation folder in
+    /// the order tapped. One the system could not hand over is left out and
+    /// said: in the sheet when others came, in the banner when none did.
+    /// Until the preview takes videos, a video is given up as a file past
+    /// the limit is.
     private func picked(_ items: [PhotosPickerItem]) async {
-        let (files, failed) = await PickedImage.load(items)
+        let (chosen, failed) = await PickedMedia.load(items)
+        let files = PickedMedia.imagesGivingUpMovies(chosen)
         guard !files.isEmpty else {
             if failed > 0 { model.photosNotLoaded() }
             return
@@ -482,7 +492,9 @@ struct ConversationView: View {
     }
 
     /// The camera's photo goes to the preview sheet as a picked one does.
+    /// Until the preview takes videos, a filmed one's copy is removed.
     private func captured(_ result: CameraResult) {
+        if case .movie(let url) = result { AttachmentSender.removePickedCopy(.file(url)) }
         guard case .photo(let image, let metadata) = result else { return }
         let preview = self.preview ?? SendPreviewModel(sender: sender)
         preview.add(camera: image, metadata: metadata)

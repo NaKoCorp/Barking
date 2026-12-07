@@ -133,3 +133,22 @@ final class SendPreviewModelTests: XCTestCase {
         XCTAssertLessThan(frame.minY, 0)
     }
 }
+
+/// What the mixed picker and the camera hand over (spec partie D, plan
+/// Decisions "sources"): an item is a movie when one of its types is one.
+final class PickedMediaTests: XCTestCase {
+    func testIsMovie() {
+        XCTAssertTrue(PickedMedia.isMovie([.quickTimeMovie]))
+        XCTAssertTrue(PickedMedia.isMovie([.mpeg4Movie]))
+        XCTAssertTrue(PickedMedia.isMovie([.movie, .image]))
+        XCTAssertFalse(PickedMedia.isMovie([.heic]))
+        XCTAssertFalse(PickedMedia.isMovie([.livePhoto, .heic]))
+    }
+
+    /// Restricted (parental controls, a managed device) is not refused:
+    /// Settings cannot allow it (#134).
+    func testCameraAccessRestricted() {
+        XCTAssertEqual(CameraAccess.of(.restricted), .restricted)
+        XCTAssertEqual(CameraAccess.of(.denied), .denied)
+    }
+}
