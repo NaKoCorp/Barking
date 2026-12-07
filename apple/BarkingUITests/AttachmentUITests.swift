@@ -115,6 +115,26 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(album(app, "ready").exists)
     }
 
+    /// The viewer is a cover of the conversation, not a way out of it: the
+    /// delay chosen before opening it is still set once it closes (final
+    /// review C1).
+    func testDelayOutlivesTheViewer() {
+        let app = openSentAlbum()
+        app.buttons["composer.attach"].tap()
+        let delays = app.buttons["Disappearing messages"]
+        XCTAssertTrue(delays.waitForExistence(timeout: 5), "no Disappearing messages row")
+        delays.tap()
+        let hour = app.buttons["1 hour"]
+        XCTAssertTrue(hour.waitForExistence(timeout: 5), "no 1 hour in the submenu")
+        hour.tap()
+        let banner = app.descendants(matching: .any)["composer.delayBanner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "no delay banner after choosing 1 hour")
+        openViewer(app)
+        app.buttons["viewer.close"].tap()
+        XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 5), "the viewer did not close")
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "the viewer dropped the delay")
+    }
+
     func testViewerSaveAsksOnceAndReplyLandsInComposer() {
         let app = openSentAlbum(askPhotosAgain: true)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")

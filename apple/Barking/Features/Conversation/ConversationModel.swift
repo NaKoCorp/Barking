@@ -218,9 +218,17 @@ final class ConversationModel {
     private var retrying: Set<Int64> = []
     /// Rows whose manual reaction resend is running.
     private var retryingReaction: Set<Int64> = []
-    /// On screen: from `onAppear` to `onDisappear` (the conversation left,
-    /// or a full-screen cover over it).
+    /// The conversation is open: from `onAppear` until it is left. A
+    /// full-screen cover it presents itself (the preview, the camera, the
+    /// viewer) does not leave it (`onDisappear(underCover:)`).
     private(set) var visible = false
+    /// One of the conversation's own covers is up: it stays open (its
+    /// delay, reply, changes and expiry timer go on), but nothing under the
+    /// cover is seen, read or announced.
+    private(set) var underCover = false
+    /// The core's changes, read from `observeChanges` until the
+    /// conversation is left.
+    @ObservationIgnored private var changesTask: Task<Void, Never>?
     private(set) var sendError: String?
     /// Said to VoiceOver when it appears: the banner itself is not focused.
     private(set) var notice: Notice? {
@@ -476,6 +484,7 @@ final class ConversationModel {
 
     func onAppear() async {
         visible = true
+        underCover = false
         removed = ((try? await core.removed()) ?? nil) != nil
         await loadDraft()
         await reload()
@@ -524,8 +533,42 @@ final class ConversationModel {
         if (try? await core.setDraft(contact, text: text)) != nil { lastSaved = text }
     }
 
-    func onDisappear() {
+    /// Reads the core's changes until the conversation is left; a second
+    /// call while they are read does nothing. Not tied to the view's own
+    /// task, which SwiftUI ends under a cover: an album erased or deleted
+    /// meanwhile must still leave (and close its viewer). A `.transfers`
+    /// tick is not waited for, so that ticks never pile up behind it.
+    func observeChanges() async {
+        guard changesTask == nil else { return }
+        let changes = await core.changes
+        guard changesTask == nil, visible else { return }
+        changesTask = Task { [weak self] in
+            for await change in changes {
+                guard let self else { return }
+                if change == .transfers {
+                    Task { await self.handle(change) }
+                } else {
+                    await self.handle(change)
+                }
+            }
+        }
+    }
+
+    /// The view went away. `underCover`: one of the conversation's own
+    /// full-screen covers took the screen (final review C1): the delay, the
+    /// reply, the changes and the expiry timer stay; only what is seen
+    /// stops until it comes back. Otherwise the conversation was left.
+    func onDisappear(underCover: Bool = false) {
+        guard !underCover else {
+            // The bubbles stay as they were: back from the cover, the
+            // reload reports what is still on screen.
+            self.underCover = true
+            return
+        }
         visible = false
+        self.underCover = false
+        changesTask?.cancel()
+        changesTask = nil
         ttl = nil
         onScreen = []
         visibleBubbles = []
@@ -557,7 +600,7 @@ final class ConversationModel {
     /// Hands the ephemerals on screen, not seen yet, to the tracker: only
     /// with the conversation shown, the app active and its lock down.
     private func reportSeen() {
-        guard visible, active, !covered else { return }
+        guard visible, active, !covered, !underCover else { return }
         let ids = items.filter { $0.awaitsSeen && visibleBubbles.contains($0.id) }.map(\.id)
         if !ids.isEmpty { seen.saw(ids) }
     }
@@ -641,7 +684,7 @@ final class ConversationModel {
         show(messages)
         await refreshAwaiting()
         // What arrives while the conversation is on screen is read.
-        if visible, let last = items.last(where: { !$0.outgoing }) {
+        if visible, !underCover, let last = items.last(where: { !$0.outgoing }) {
             try? await core.markRead(contact, upTo: last.id)
         }
         reportSeen()
@@ -711,7 +754,7 @@ final class ConversationModel {
             items[i].delivery = u.delivery
             items[i].myReactionState = u.myReactionState
             let after = items[i].state
-            guard visible, onScreen.contains(u.messageId), after != before else { continue }
+            guard visible, !underCover, onScreen.contains(u.messageId), after != before else { continue }
             if after == .received { received += 1 }
             if after == .notDelivered { notDelivered += 1 }
         }

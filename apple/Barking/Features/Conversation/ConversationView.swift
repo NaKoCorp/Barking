@@ -375,7 +375,12 @@ struct ConversationView: View {
             .onChange(of: locale, initial: true) { _, new in model.language = (Bundle.strings(for: new), new) }
             .onAppear { syncLoop?.conversationOpen = true }
             .onDisappear {
-                model.onDisappear()
+                // One of its own covers is not leaving the conversation: the
+                // delay, the reply and the changes go on (iOS 26 does not call
+                // this under a cover; earlier systems did). The 15 s syncs
+                // stop either way: `onAppear` turns them on again, and a
+                // conversation popped under its cover must not keep them.
+                model.onDisappear(underCover: presentsCover)
                 syncLoop?.conversationOpen = false
                 draftSave?.cancel()
                 Task { await model.saveDraft() }
@@ -402,7 +407,9 @@ struct ConversationView: View {
                 if let focus, model.items.contains(where: { $0.id == focus }) { scrollTarget = focus }
                 gifLoads.onTurnedOff = { Task { await refreshGifs() } }
                 await refreshGifs()
-                for await change in await core.changes { await model.handle(change) }
+                // The model's own loop: it goes on under the covers this view
+                // presents, when SwiftUI has ended this task.
+                await model.observeChanges()
             }
             // GIFs turned on or off, auto-play changed (here or in the sheet).
             .onChange(of: [gifs.enabled, gifs.autoLoad, gifs.clipSound]) { syncGifs() }
@@ -479,6 +486,10 @@ struct ConversationView: View {
         preview.add(camera: image, metadata: metadata)
         self.preview = preview
     }
+
+    /// A full-screen cover of this conversation is up, or going up: the
+    /// preview sheet, the camera or the viewer.
+    private var presentsCover: Bool { preview != nil || viewing != nil || capturing }
 
     private var previewShown: Binding<Bool> {
         Binding(get: { preview != nil }, set: { if !$0 { closePreview() } })

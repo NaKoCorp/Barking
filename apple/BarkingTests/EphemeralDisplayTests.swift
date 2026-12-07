@@ -287,6 +287,25 @@ final class EphemeralDisplayTests: XCTestCase {
         XCTAssertNil(m.expiryTimer)
     }
 
+    /// Nothing under a cover is seen; back from it, what is on screen is.
+    func testNothingIsSeenUnderACover() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 2, outgoing: false, body: "new", at: t0, ttlSecs: 300,
+                                       expireAt: t0 + 604_800)]]
+        let gate = Gate()
+        let m = make(d)
+        m.seenSleep = { try await gate.wait($0) }
+        await m.onAppear()
+        await m.phaseChanged(active: true)
+        m.onDisappear(underCover: true)
+        m.bubbleVisibility(2, shown: true)
+        try await Task.sleep(for: .milliseconds(20))
+        let none = await gate.waiting()
+        XCTAssertEqual(none, 0, "seen under the cover")
+        await m.onAppear()
+        try await waitUntil { await gate.waiting() == 1 }
+    }
+
     /// A sync that erased rows of this conversation reloads it.
     func testExpiredChangeReloads() async {
         let d = FakeDevice()

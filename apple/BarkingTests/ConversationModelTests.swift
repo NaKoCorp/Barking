@@ -133,6 +133,69 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 300)
     }
 
+    /// The preview sheet is a cover of the conversation: going under it and
+    /// back keeps the delay and the reply chosen before, and the album takes
+    /// both (final review C1).
+    func testCoverKeepsDelayAndReplyForTheAlbum() async {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        m.startReply(4)
+        m.ttl = 3600
+        m.onDisappear(underCover: true)
+        XCTAssertEqual(m.ttl, 3600, "a cover is not leaving")
+        XCTAssertEqual(m.replyingTo?.id, 4)
+        XCTAssertTrue(m.visible, "a pick finishing under the cover still reaches the sheet")
+        let preview = SendPreviewModel(sender: sender)
+        preview.add([URL(fileURLWithPath: "/tmp/c.jpg")])
+        XCTAssertTrue(m.sendAlbum(preview), "sent from the sheet, still under the cover")
+        await m.onAppear()
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 3600)
+        XCTAssertEqual(d.attachmentSends.first?.replyTo, 4)
+    }
+
+    /// Back from the viewer, the delay is still set for the next text; the
+    /// conversation really left drops it.
+    func testCoverKeepsTheDelayLeavingDropsIt() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.onAppear()
+        m.ttl = 300
+        m.onDisappear(underCover: true)
+        await m.onAppear()
+        XCTAssertEqual(m.ttl, 300)
+        m.onDisappear()
+        XCTAssertNil(m.ttl)
+        XCTAssertFalse(m.visible)
+    }
+
+    /// Under a cover the conversation still follows the core: a message
+    /// deleted elsewhere leaves (final review C1, I2); once left, nothing.
+    func testChangesAreReadUnderACoverNotOnceLeft() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let m = ConversationModel(contact: "b", core: core)
+        await m.onAppear()
+        await m.observeChanges()
+        m.onDisappear(underCover: true)
+        d.messageList = ["b": []]
+        try await core.cancelAttachment(4, index: 0, contact: "b")
+        await poll { m.items.isEmpty }
+        XCTAssertTrue(m.items.isEmpty, "the deletion reached the conversation under its cover")
+        m.onDisappear()
+        let reads = d.messagesCalls
+        try await core.cancelAttachment(4, index: 0, contact: "b")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(d.messagesCalls, reads, "a conversation left reads nothing")
+    }
+
     func testFailedSendTakesItsBubbleBack() async {
         let d = FakeDevice()
         d.sendError = BarkingError.Locked
