@@ -142,6 +142,28 @@ final class MessageSheetModelTests: XCTestCase {
         }
     }
 
+    /// My album uploading: ticks that come while the sheet reads do not
+    /// queue a full read each (final review M4).
+    func testTransferTicksDoNotPileUp() async {
+        let d = FakeDevice()
+        let m = make(d)
+        let info = AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: .uploading, size: 2_411_725,
+                                  doneBytes: 1_000, mime: "image/jpeg", width: 400, height: 300, durationMs: nil,
+                                  waveform: nil, fileName: nil, blurhash: nil, path: "/p/a.jpg", holders: 0,
+                                  expiresAt: 0, erasedAt: nil, originalBytes: nil, stripped: 0, auto: false,
+                                  asksLeft: 3)
+        d.messageList["a"] = [Message(id: 7, outgoing: true, body: "Plage", at: t0, attachments: [info])]
+        await m.load()
+        XCTAssertEqual(m.content, .sending)
+        let before = d.messagesCalls
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 { group.addTask { await m.handle(.transfers) } }
+        }
+        let reads = d.messagesCalls - before
+        XCTAssertGreaterThanOrEqual(reads, 1)
+        XCTAssertLessThanOrEqual(reads, 2, "one read for the ticks, and one after them")
+    }
+
     // MARK: Timeline
 
     /// §6.4 point 3: one timeline per state, the §7.2 texts.

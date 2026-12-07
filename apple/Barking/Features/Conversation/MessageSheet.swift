@@ -62,7 +62,15 @@ struct MessageSheet: View {
             // Subscribe before reading: a change during the load is not lost.
             let changes = await core.changes
             await model.load()
-            for await change in changes { await model.handle(change) }
+            for await change in changes {
+                // A tick is not waited for: the model reads once for the
+                // ticks that come meanwhile (final review M4).
+                if change == .transfers {
+                    Task { await model.handle(change) }
+                } else {
+                    await model.handle(change)
+                }
+            }
         }
     }
 

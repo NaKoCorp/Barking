@@ -1432,6 +1432,23 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertFalse(m.items[0].awaitsUpload)
     }
 
+    /// Ticks that come while a read runs do not queue a read each: one
+    /// more follows it, which reads the last state (final review M4).
+    func testTransferTicksDoNotPileUp() async {
+        let uploading = [photo(.uploading, size: 100, done: 10)]
+        let (d, m) = await loaded([album(5, outgoing: true, uploading)])
+        d.attachmentList[5] = uploading
+        m.bubbleAppeared(5)
+        await m.appearRefresh?.value
+        let before = d.attachmentReads.count
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 { group.addTask { await m.handle(.transfers) } }
+        }
+        let reads = d.attachmentReads.count - before
+        XCTAssertGreaterThanOrEqual(reads, 1)
+        XCTAssertLessThanOrEqual(reads, 2, "one read for the ticks, and one after them")
+    }
+
     /// Albums off screen are not read at each tick: one is read when it
     /// appears. An unchanged read changes no row.
     func testTransfersPollOnlyRowsOnScreen() async {

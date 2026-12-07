@@ -85,6 +85,8 @@ final class MessageSheetModel {
     private(set) var outgoing = true
     /// The message's attachments, in album order (empty for a plain message).
     private(set) var attachments: [AttachmentInfo] = []
+    /// The `.transfers` ticks read the message once at a time.
+    @ObservationIgnored private let transferTicks = CoalescedRefresh()
 
     /// One line of the transfer section: its text, and the same in words for
     /// VoiceOver.
@@ -298,8 +300,9 @@ final class MessageSheetModel {
         case .delivery(let c, let ids) where c == contact && ids.contains(messageId): await refresh()
         // Its time was up: it left this iPhone like a deletion elsewhere.
         case .expired(let ids) where ids.contains(messageId): close(.removedElsewhere)
-        // My album uploading: its progress, then its delivery once sealed.
-        case .transfers where content == .sending: await load()
+        // My album uploading: its progress, then its delivery once sealed;
+        // one read at a time however fast the ticks come (final review M4).
+        case .transfers where content == .sending: await transferTicks.run { await load() }
         default: break
         }
     }

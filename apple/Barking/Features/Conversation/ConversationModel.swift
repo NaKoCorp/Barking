@@ -662,8 +662,9 @@ final class ConversationModel {
             await refreshContact()
             await refreshAwaiting()
         case .expired(let ids) where items.contains(where: { ids.contains($0.id) }): await reload()
-        // Published every 250 ms while a transfer run goes.
-        case .transfers: await refreshTransfers()
+        // Published every 250 ms while a transfer run goes: one read at a
+        // time, never a queue of them (final review M4).
+        case .transfers: await transferTicks.run { await refreshTransfers() }
         default: break
         }
     }
@@ -769,6 +770,8 @@ final class ConversationModel {
     /// still move on its own (one core call each), patched in place. A row
     /// off screen is read when it appears (`bubbleAppeared`): a thread of
     /// many albums to download costs nothing at each tick.
+    @ObservationIgnored private let transferTicks = CoalescedRefresh()
+
     func refreshTransfers() async {
         for id in items.filter({ onScreen.contains($0.id) && movingAlbum($0) }).map(\.id) {
             await refreshAttachments(id)
@@ -1222,6 +1225,26 @@ struct LocalPhoto: Equatable, Identifiable {
     let width: UInt16
     let height: UInt16
     let blurhash: String?
+}
+
+/// One refresh at a time for the `.transfers` ticks (every 250 ms while a
+/// run goes, plan "change event"): a tick that comes while one runs asks
+/// for one more after it, so the last state is always read, and ticks never
+/// queue up behind a slow read (final review M4).
+@MainActor
+final class CoalescedRefresh {
+    private var running = false
+    private var again = false
+
+    func run(_ body: () async -> Void) async {
+        guard !running else { again = true; return }
+        running = true
+        defer { running = false }
+        repeat {
+            again = false
+            await body()
+        } while again
+    }
 }
 
 /// VoiceOver announcements of state changes (§8): at most one every 3 s;
