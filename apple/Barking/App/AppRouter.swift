@@ -65,6 +65,8 @@ final class AppRouter {
     /// The state at launch: the existing identity, else onboarding. A wipe
     /// cut short (app killed) finishes first, before the database opens.
     static func boot() -> AppRouter {
+        // Photos left half prepared by the last run (spec partie C).
+        try? SharedPaths.clearPreparing()
         // Still unfinished: the database stays closed, the erase screen shows.
         if let unfinished = afterResume({ try Wipe.resumeIfNeeded() }) { return AppRouter(start: unfinished) }
         #if BARKING_DEV
