@@ -367,6 +367,21 @@ final class VideoPreparerTests: XCTestCase {
         XCTAssertEqual(try outputs(), [])
     }
 
+    /// Cancelled while the writer finishes the file: not cancelled under
+    /// it, still reported as cancelled, nothing left (review M2).
+    func testCancelWhileFinishingLeavesNothing() async throws {
+        let source = try await VideoFixture.write(.init(), to: dir)
+        let probe = try await VideoPreparer.probe(source)
+        do {
+            _ = try await VideoPreparer.prepare(source, probe: probe, into: out, fault: .cancelledWhileFinishing,
+                                                progress: { _ in })
+            XCTFail("cancelled")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(try outputs(), [])
+    }
+
     func testRefusals() async throws {
         let source = try await VideoFixture.write(.init(), to: dir)
         let probe = try await VideoPreparer.probe(source)

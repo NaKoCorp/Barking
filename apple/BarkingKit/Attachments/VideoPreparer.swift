@@ -295,6 +295,8 @@ extension VideoPreparer {
         /// Seen only in the writer's status, as an encoder failing on its
         /// own thread: no further request for data comes.
         case writerFailsUnseen(afterFrames: Int)
+        /// The task cancelled once the writer is finishing the file.
+        case cancelledWhileFinishing
     }
 
     /// `prepare`, with a writer failure injected (tests only, F34).
@@ -472,6 +474,10 @@ private final class Compression: @unchecked Sendable {
     private var frames = 0
     private var reported: (at: UInt64, value: Double)?
     private var watchdog: DispatchSourceTimer?
+    /// `finishWriting` is under way: the writer is not cancelled under it.
+    private var finishing = false
+    /// A cancellation that came while finishing, reported once it is done.
+    private var cancelWhenFinished = false
 
     init(_ setup: Setup, output url: URL, fault: VideoPreparer.Fault?,
          progress: @escaping @Sendable (Double) -> Void) throws {
@@ -555,7 +561,9 @@ private final class Compression: @unchecked Sendable {
 
     /// From any thread: stops the reader and the writer.
     func cancel() {
-        queue.async { self.stop(.cancelled) }
+        queue.async {
+            if self.finishing { self.cancelWhenFinished = true } else { self.stop(.cancelled) }
+        }
     }
 
     // On `queue` from here on.
@@ -615,11 +623,17 @@ private final class Compression: @unchecked Sendable {
     }
 
     private func finish() {
+        finishing = true
         writer.finishWriting { [self] in
             queue.async {
-                self.stop(self.writer.status == .completed ? .completed : self.failure(self.writer.error))
+                if self.cancelWhenFinished {
+                    self.stop(.cancelled)
+                } else {
+                    self.stop(self.writer.status == .completed ? .completed : self.failure(self.writer.error))
+                }
             }
         }
+        if case .cancelledWhileFinishing = fault { cancel() }
     }
 
     /// The fraction done at `time`, at most every 250 ms, never going back
@@ -647,7 +661,7 @@ private final class Compression: @unchecked Sendable {
             break
         case .cancelled, .failed:
             if reader.status == .reading { reader.cancelReading() }
-            if writer.status == .writing { writer.cancelWriting() }
+            if !finishing, writer.status == .writing { writer.cancelWriting() }
         }
         resume()
     }
