@@ -1490,6 +1490,9 @@ pub(super) fn record_ask(
 ///
 /// - its contact gone or blocked: no answer (nothing goes to a blocked
 ///   contact), the ask no longer owed;
+/// - owed for `LIFETIME_SECS` already (an upload again still waiting for
+///   its network or budget, or running): it lapses unanswered, nothing
+///   more charged for it; the asker may ask again within its limits;
 /// - its attachment `Uploaded` and held for a while yet (`held_fresh`):
 ///   its reference rebuilt from its holders (`rebuild_ref`) and sent as
 ///   `AttachmentRenewed { id, holders, expires_at }`, to the asker's
@@ -1527,8 +1530,9 @@ pub(super) fn answer_asks(
     for (id, contact, asked_at) in owed {
         let contact = Fingerprint(arr(contact)?);
         let reachable = q.get_contact(contact)?.is_some() && !q.block_state(contact)?.blocked;
+        let lapsed = to_u64(asked_at).saturating_add(LIFETIME_SECS) <= now;
         let row = match load_row(q, id)? {
-            Some(row) if reachable && row.direction == Direction::Out => row,
+            Some(row) if reachable && !lapsed && row.direction == Direction::Out => row,
             _ => {
                 settle_ask(q, id, contact)?;
                 continue;

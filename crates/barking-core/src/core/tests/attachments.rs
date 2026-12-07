@@ -2693,10 +2693,15 @@ fn message_rows(c: &Core) -> i64 {
 /// it and acked it, never downloaded it. Returns Alice's message row and
 /// attachment, then Bob's.
 fn received_not_downloaded(p: &mut Pair) -> (i64, i64, i64, i64) {
+    received_not_downloaded_of(p, 3 << 20)
+}
+
+/// `received_not_downloaded` with a photo of `len` bytes.
+fn received_not_downloaded_of(p: &mut Pair, len: usize) -> (i64, i64, i64, i64) {
     let dir = p._d.0.path().to_path_buf();
     p.a.set_attachments_dir(dir.join("att"));
     p.b.set_attachments_dir(p._d.1.path().join("att"));
-    let (row, attachment) = send_photo(&dir, &mut p.a, &p.b, 3 << 20, &mut p.rng);
+    let (row, attachment) = send_photo(&dir, &mut p.a, &p.b, len, &mut p.rng);
     store_on_two(&mut p.a, attachment, NOW);
     assert_eq!(p.a.seal_ready_attachments(NOW, &mut p.rng).unwrap(), 1);
     let sent = queued(&p.a, row, false);
@@ -3055,4 +3060,39 @@ fn received_not_downloaded_is_not_resent_automatically() {
     assert_eq!(sealed_at(&p.a, EXPIRED), 0);
     assert!(queued_messages(&mut p.a, EXPIRED).is_empty());
     assert_eq!(auto_counter(&p.a, row), (0, None));
+}
+
+/// An owed ask whose upload again keeps waiting (above 20 MiB, never on
+/// Wi-Fi) lapses after `LIFETIME_SECS`, unanswered and nothing charged;
+/// Bob may ask again within his limits.
+#[test]
+fn owed_ask_lapses_after_a_lifetime() {
+    let mut p = settled_pair();
+    let len = usize::try_from(WIFI_ONLY_ABOVE).unwrap() + 1;
+    let (_, attachment, theirs, _) = received_not_downloaded_of(&mut p, len);
+    bob_asks(&mut p, theirs, EXPIRED);
+    let owed = |c: &Core| count(c, "SELECT count(*) FROM attachment_asks WHERE owed = 1");
+    let rowless = "SELECT count(*) FROM deliveries \
+         WHERE message_id NOT IN (SELECT message_id FROM messages)";
+    let pass = |p: &mut Pair, at, net| {
+        p.a.send_auto_resends(at, net, &mut p.rng)
+            .unwrap()
+            .reuploads
+    };
+    assert_eq!(pass(&mut p, EXPIRED, NetKind::Cellular), 0);
+    let last = EXPIRED + LIFETIME_SECS - 1;
+    assert_eq!(pass(&mut p, last, NetKind::Cellular), 0);
+    assert_eq!(owed(&p.a), 1, "still owed");
+    let answers = count(&p.a, rowless);
+    assert_eq!(pass(&mut p, last + 1, NetKind::Cellular), 0);
+    assert_eq!(owed(&p.a), 0, "lapsed");
+    assert_eq!(count(&p.a, rowless), answers, "unanswered");
+    // Even on Wi-Fi now: nothing planned nor charged for it.
+    assert_eq!(pass(&mut p, last + 2, NetKind::Wifi), 0);
+    assert_eq!(reupload_day(&p.a), None);
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
+    // Bob asks again: honoured, owed anew.
+    bob_asks(&mut p, theirs, last + 3);
+    assert_eq!(honoured(&p.a)[0].2, 2);
+    assert_eq!(owed(&p.a), 1);
 }
