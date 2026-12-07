@@ -509,6 +509,12 @@ pub struct MessageDeliveryDetail {
     pub rescue_sent_at: Option<u64>,
     /// Status of the latest rescue packet carrying the message.
     pub rescue_state: Option<MessageStatus>,
+    /// Automatic resends done so far (`messages.auto_resends`, at most
+    /// `AUTO_RESEND_MAX`); a manual Retry resets it to 0.
+    pub auto_resends: u8,
+    /// When the latest automatic resend sealed (`messages.auto_resent_at`);
+    /// `None` if none did since the last reset.
+    pub auto_resent_at: Option<u64>,
 }
 
 /// Delivery detail of my current reaction send toward the contact on a
@@ -1087,13 +1093,23 @@ pub trait Queries {
         card: &[u8],
         alias: &str,
         verified: bool,
+        now: u64,
     ) -> Result<()> {
+        // `added_at` is written by the insert only: an upsert of a known
+        // contact keeps the date it was added.
         self.conn()
             .execute(
-                "INSERT INTO contacts(fp, card, alias, verified) VALUES (?1, ?2, ?3, ?4) \
+                "INSERT INTO contacts(fp, card, alias, verified, added_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
                  ON CONFLICT(fp) DO UPDATE SET card = excluded.card, \
                  alias = excluded.alias, verified = excluded.verified",
-                params![fp.0.as_slice(), card, alias, verified],
+                params![
+                    fp.0.as_slice(),
+                    card,
+                    alias,
+                    verified,
+                    i64::try_from(now).unwrap_or(i64::MAX)
+                ],
             )
             .map_err(map_err)?;
         Ok(())
@@ -2061,6 +2077,19 @@ pub trait Queries {
         Ok(())
     }
 
+    /// Notes that an authenticated packet came from the contact `fp` at
+    /// `at` (`contacts.last_heard`, never moved back). No effect on a
+    /// fingerprint that is not a contact (my own, a stranger).
+    fn note_heard(&self, fp: Fingerprint, at: u64) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE contacts SET last_heard = max(last_heard, ?2) WHERE fp = ?1",
+                params![fp.0.as_slice(), to_i64(at)],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
     /// `true` if the contact `fp` ever acknowledged one of my messages.
     fn ever_acked(&self, fp: Fingerprint) -> Result<bool> {
         Ok(self
@@ -2940,6 +2969,14 @@ pub trait Queries {
         let (deliveries, relays, own_copies) =
             deliveries_and_relays(self.conn(), message.message_id)?;
         let (rescue_sent_at, rescue_state) = self.rescue_info(message.message_id)?;
+        let (auto_resends, auto_resent_at): (i64, Option<i64>) = self
+            .conn()
+            .query_row(
+                "SELECT auto_resends, auto_resent_at FROM messages WHERE id = ?1",
+                params![row_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(map_err)?;
         Ok(Some(MessageDeliveryDetail {
             row_id,
             contact: message.contact_fp,
@@ -2949,6 +2986,8 @@ pub trait Queries {
             own_copies,
             rescue_sent_at,
             rescue_state,
+            auto_resends: u8::try_from(auto_resends).unwrap_or(u8::MAX),
+            auto_resent_at: auto_resent_at.map(to_u64),
         }))
     }
 

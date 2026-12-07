@@ -519,7 +519,7 @@ pub(super) fn add_in(
         replaced = Some(other.fp);
         verified = false;
     }
-    q.upsert_contact(fp, &c.bytes, &stored_alias, verified)?;
+    q.upsert_contact(fp, &c.bytes, &stored_alias, verified, now)?;
     observe_card_and_resend(q, device, fp, card, &card.bundles, now, rng)?;
     backup::mark_dirty(q, now)?;
     Ok((fp, replaced))
@@ -599,13 +599,13 @@ pub(super) fn upsert_in(
         q.delete_sessions_for_device(fp, *id)?;
     }
     if let Some(other) = strip {
-        q.upsert_contact(other.fp, &other.card, "", other.verified)?;
+        q.upsert_contact(other.fp, &other.card, "", other.verified, now)?;
     }
     let verified = match q.get_contact(fp)? {
         Some(known) => known.verified,
         None => verified,
     };
-    q.upsert_contact(fp, &bytes, alias, verified)?;
+    q.upsert_contact(fp, &bytes, alias, verified, now)?;
     // The received card's bundles, against the card kept (the received one
     // when newer): an older card's are stale, or refused for a device the
     // kept card no longer lists.
@@ -708,7 +708,7 @@ pub(super) fn apply_card_update(
     for id in &c.revoked {
         q.delete_sessions_for_device(c.fp, *id)?;
     }
-    q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified)?;
+    q.upsert_contact(c.fp, &c.bytes, &current.alias, current.verified, now)?;
     observe_card_and_resend(q, device, c.fp, card, &card.bundles, now, rng)?;
     // Not a backup change: a contact free to send card updates could
     // otherwise trigger my backup writes at will and match their timing to
@@ -1370,7 +1370,7 @@ pub(super) fn set_alias_in(
             "alias already used by another contact",
         ));
     }
-    q.upsert_contact(row.fp, &row.card, alias, row.verified)?;
+    q.upsert_contact(row.fp, &row.card, alias, row.verified, now)?;
     backup::mark_dirty(q, now)?;
     Ok(alias.to_owned())
 }

@@ -78,23 +78,43 @@ pub(super) fn log_limited(
     Ok(())
 }
 
-/// Events a contact (`fp`) triggers at will, throttled per contact.
+/// Events written at most once per contact (`fp`) and hour: those a
+/// contact triggers at will, and the automatic resends to a contact and
+/// their stops (spec pièces jointes, partie A: "par contact et par heure,
+/// comme les autres", spec B5).
 fn per_contact(e: &TransparencyEvent) -> bool {
     matches!(
         e,
         TransparencyEvent::SessionEstablished { .. }
             | TransparencyEvent::ContactCardUpdated { .. }
             | TransparencyEvent::BundleUpdated { .. }
+            | TransparencyEvent::AutoResent { .. }
+            | TransparencyEvent::AutoReinvited { .. }
+            | TransparencyEvent::AutoResendStopped { .. }
     )
+}
+
+/// Whether `new` may be counted on the entry `old` of the same type: a
+/// stop of the automatic resends only on one of the same reason, so that
+/// a contact fallen silent is never hidden behind a cap reached.
+fn groups_with(old: &TransparencyEvent, new: &TransparencyEvent) -> bool {
+    match (old, new) {
+        (
+            TransparencyEvent::AutoResendStopped { reason: a, .. },
+            TransparencyEvent::AutoResendStopped { reason: b, .. },
+        ) => a == b,
+        _ => true,
+    }
 }
 
 /// Logs `e`, triggered by the contact `fp` (or by one of my devices, `fp`
 /// then my own fingerprint), dated `now`. A session, a new card or a new
-/// bundle is written at most once per contact, type and
-/// `PER_CONTACT_LOG_INTERVAL_SECS`: within that time the entry already
-/// written counts one more instead (a card's added and removed devices
-/// summed, so that a later update cannot hide a replacement). Any other
-/// event is written as is.
+/// bundle, an automatic resend or its stop is written at most once per
+/// contact, type and `PER_CONTACT_LOG_INTERVAL_SECS`: within that time the
+/// latest entry of that type counts one more instead (a card's added and
+/// removed devices summed, so that a later update cannot hide a
+/// replacement), unless it cannot hold it (`groups_with`). Any other event
+/// is written as is.
 pub(super) fn log_per_contact(
     q: &impl Queries,
     fp: Fingerprint,
@@ -104,12 +124,14 @@ pub(super) fn log_per_contact(
     if per_contact(e) {
         let after = now.saturating_sub(PER_CONTACT_LOG_INTERVAL_SECS);
         if let Some((id, bytes)) = q.latest_event_about(fp, e.kind(), after)? {
-            let merged = postcard::from_bytes::<TransparencyEvent>(&bytes)
-                .ok()
-                .map(|old| merge(old, e))
-                .and_then(|m| postcard::to_allocvec(&m).ok())
-                .unwrap_or(bytes);
-            return q.bump_event(id, &merged);
+            let old = postcard::from_bytes::<TransparencyEvent>(&bytes).ok();
+            if old.as_ref().is_none_or(|old| groups_with(old, e)) {
+                let merged = old
+                    .map(|old| merge(old, e))
+                    .and_then(|m| postcard::to_allocvec(&m).ok())
+                    .unwrap_or(bytes);
+                return q.bump_event(id, &merged);
+            }
         }
     }
     log_about(q, now, None, Some(fp), e)

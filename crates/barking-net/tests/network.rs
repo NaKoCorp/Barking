@@ -1089,15 +1089,9 @@ async fn sender_sees_not_delivered_after_relay_purge() {
     let offset = nodes_at(expiry + REPLICATION_SLACK_SECS + 60).await;
     let r = sync_later(&mut alice, boot, offset).await;
     assert_eq!(status_of(&alice, &fb, "lost"), MessageStatus::NotDelivered);
-    let row = alice
-        .core
-        .messages_with(&fb, now())
-        .unwrap()
-        .into_iter()
-        .find(|m| m.body == "lost")
-        .unwrap()
-        .id;
-    assert_eq!(r.failed, vec![(fb, row)], "{r:?}");
+    // Failed, but the automatic resends take it over: no notice yet (it
+    // comes when they give up, spec pièces jointes partie A).
+    assert!(r.failed.is_empty(), "{r:?}");
     stop_all(nodes).await;
 }
 

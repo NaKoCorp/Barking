@@ -77,8 +77,12 @@ fn transaction_rollback_on_error() {
 fn contacts_sessions_messages_events() {
     let (_d, _p, store) = open_tmp();
     let fp = Fingerprint([4; 32]);
-    store.upsert_contact(fp, b"card1", "alice", false).unwrap();
-    store.upsert_contact(fp, b"card2", "alice", true).unwrap();
+    store
+        .upsert_contact(fp, b"card1", "alice", false, 1_000)
+        .unwrap();
+    store
+        .upsert_contact(fp, b"card2", "alice", true, 1_000)
+        .unwrap();
     let c = store.get_contact(fp).unwrap().unwrap();
     assert_eq!(c.card, b"card2");
     assert!(c.verified);
@@ -188,7 +192,7 @@ fn message_lookup_and_deletions() {
     assert_eq!(m.direction, Direction::Out);
     assert_eq!(m.status, MessageStatus::OnNetwork);
 
-    store.upsert_contact(fp, b"c", "a", false).unwrap();
+    store.upsert_contact(fp, b"c", "a", false, 1_000).unwrap();
     let dev = crate::identity::device::DeviceId([5; 16]);
     let row = |sid: u8| SessionRow {
         contact_device: dev,
@@ -880,7 +884,7 @@ fn own_delivery_never_aggregates_and_survives_contact_removal() {
         MessageStatus::Pending
     );
     // Contact deletion: the copy for my device stays in the queue.
-    store.upsert_contact(fp, b"c", "", false).unwrap();
+    store.upsert_contact(fp, b"c", "", false, 1_000).unwrap();
     store.delete_contact(fp).unwrap();
     let left: Vec<PacketId> = store
         .outbox_pending(0)
@@ -1154,7 +1158,7 @@ fn contact_avatar_rows_replace_list_and_delete() {
         Fingerprint([3; 32]),
     );
     for fp in [a, b] {
-        store.upsert_contact(fp, b"card", "", false).unwrap();
+        store.upsert_contact(fp, b"card", "", false, 1_000).unwrap();
     }
     store
         .put_contact_avatar(b, Some((AvatarKind::Photo, &[0xFF, 0xD8])), 1)
@@ -1200,6 +1204,57 @@ const V10_TABLES: [&str; 6] = [
     "restore_invites",
 ];
 
+#[test]
+fn contact_added_at_is_set_once() {
+    let (_d, _p, store) = open_tmp();
+    let fp = Fingerprint([9; 32]);
+    store.upsert_contact(fp, b"c", "a", false, 1_000).unwrap();
+    store.upsert_contact(fp, b"c2", "a", true, 2_000).unwrap();
+    let at: i64 = store
+        .conn()
+        .query_row("SELECT added_at FROM contacts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(at, 1_000);
+}
+
+#[test]
+fn v13_columns_have_defaults() {
+    let (_d, _p, store) = open_tmp();
+    let fp = Fingerprint([8; 32]);
+    store.upsert_contact(fp, b"c", "a", false, 1_000).unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO messages(message_id, contact_fp, direction, body, status, at) \
+             VALUES (x'01', ?1, 0, 'hi', 0, 5)",
+            [fp.0.as_slice()],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO invites(fp, at) VALUES (?1, 5)",
+            [fp.0.as_slice()],
+        )
+        .unwrap();
+    for table in ["messages", "invites"] {
+        let (n, at): (i64, Option<i64>) = store
+            .conn()
+            .query_row(
+                &format!("SELECT auto_resends, auto_resent_at FROM {table}"),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((n, at), (0, None), "{table}");
+    }
+    let mid: Option<Vec<u8>> = store
+        .conn()
+        .query_row("SELECT message_id FROM invites", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mid, None);
+}
+
 fn table_exists(conn: &Connection, name: &str) -> bool {
     conn.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -1210,10 +1265,10 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 }
 
 #[test]
-fn fresh_database_is_v12() {
+fn fresh_database_is_v13() {
     let (_d, path, store) = open_tmp();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(12));
-    assert_eq!(schema::SCHEMA_VERSION, 12);
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(13));
+    assert_eq!(schema::SCHEMA_VERSION, 13);
     for t in V10_TABLES {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1248,10 +1303,10 @@ fn fresh_database_is_v12() {
             .unwrap();
         assert!(present, "{table}.{column}");
     }
-    // Reopened: nothing to do, still v12.
+    // Reopened: nothing to do, still v13.
     drop(store);
     let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(12));
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(13));
 }
 
 #[test]

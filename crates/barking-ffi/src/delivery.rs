@@ -130,6 +130,14 @@ pub struct MessageDelivery {
     /// `devices` nor in `relays`.
     #[uniffi(default = None)]
     pub rescue_sent_at: Option<u64>,
+    /// Automatic resends of the message so far (0 to 3); a manual Retry
+    /// resets it.
+    #[uniffi(default = 0)]
+    pub auto_resends: u8,
+    /// When the latest automatic resend left (Unix seconds); `None` if none
+    /// did since the last reset.
+    #[uniffi(default = None)]
+    pub auto_resent_at: Option<u64>,
     /// State of that rescue copy: `Pending` while it waits here,
     /// `OnNetwork` once a node took it, `Received` once answered,
     /// `NotDelivered` once it expired unanswered.
@@ -463,6 +471,8 @@ fn detail_of(
         relays: p.relays,
         own_copies: p.own_copies,
         rescue_sent_at: d.rescue_sent_at,
+        auto_resends: d.auto_resends,
+        auto_resent_at: d.auto_resent_at,
         rescue_state: d.rescue_state.map(state_of),
         awaiting_acceptance,
     })
@@ -768,6 +778,51 @@ mod tests {
             ..summary
         });
         assert_eq!(none.rescue_sent_at, None);
+    }
+
+    /// The message sheet carries the automatic resend counter and date
+    /// (Partie A), read from the message's row.
+    #[test]
+    fn message_delivery_carries_auto_resends() {
+        let mut rng = rand::rng();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut a, _) = Core::create(
+            &dir.path().join("a.db"),
+            &[1; 32],
+            "a",
+            1_800_000_000,
+            &mut rng,
+        )
+        .unwrap();
+        let (b, _) = Core::create(
+            &dir.path().join("b.db"),
+            &[2; 32],
+            "b",
+            1_800_000_000,
+            &mut rng,
+        )
+        .unwrap();
+        a.add_contact(
+            &b.contact_card("Bob").unwrap(),
+            None,
+            1_800_000_000,
+            &mut rng,
+        )
+        .unwrap();
+        let bob = b.fingerprint();
+        let t = 1_800_000_000;
+        a.send_text(&bob, "hello", t, &mut rng).unwrap();
+        let row = a.messages_with(&bob, t).unwrap()[0].id;
+        let detail = a.message_delivery(row, t).unwrap().unwrap();
+        let fresh = detail_of(&a, detail, t).unwrap();
+        assert_eq!((fresh.auto_resends, fresh.auto_resent_at), (0, None));
+        // It expires unanswered, then the automatic pass resends it.
+        let at = t + barking_core::packet::DEFAULT_TTL_SECS + 1;
+        a.expire_due(at).unwrap();
+        assert_eq!(a.send_auto_resends(at, &mut rng).unwrap().messages, 1);
+        let detail = a.message_delivery(row, at).unwrap().unwrap();
+        let d = detail_of(&a, detail, at).unwrap();
+        assert_eq!((d.auto_resends, d.auto_resent_at), (1, Some(at)));
     }
 
     /// M8: the rescue copy's date has one type in both records, the

@@ -561,7 +561,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let rescue: (at: UInt64?, state: DeliveryState?) = state == .rescued ? (UInt64(t + 300), .onNetwork) : (nil, nil)
         return MessageDelivery(messageId: messageId, delivery: delivery(state, at: t),
                                devices: deviceDeliveries(state, at: t), relays: relays(state, at: t),
-                               ownCopies: real.ownCopies, rescueSentAt: rescue.at, rescueState: rescue.state)
+                               ownCopies: real.ownCopies, rescueSentAt: rescue.at,
+                               autoResends: real.autoResends, autoResentAt: real.autoResentAt,
+                               rescueState: rescue.state)
     }
 
     func deliveryCounts(contact: String) throws -> DeliveryCounts {
