@@ -2,8 +2,9 @@ import Foundation
 
 /// Sizes as the attachment bubbles say them (plan, Decisions "units"):
 /// binary, `KB`/`MB` in English and `Ko`/`Mo` in French, the locale's
-/// decimal separator. Under 1 MiB whole KiB rounded up (at least 1); under
-/// 10 MiB one decimal; above, whole.
+/// decimal separator. Under 1 MiB whole KiB rounded up (at least 1; the
+/// done side of a progress rounded down, from 0); under 10 MiB one
+/// decimal; above, whole.
 enum ByteText {
     private static let kib: UInt64 = 1 << 10
     private static let mib: UInt64 = 1 << 20
@@ -32,7 +33,7 @@ enum ByteText {
     static func progress(done: UInt64, total: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch scale(of: total) {
         case .kilo:
-            let (d, t) = (Int64(min(kilobytes(done), kilobytes(total))), Int64(kilobytes(total)))
+            let (d, t) = (Int64(doneKilobytes(done, total)), Int64(kilobytes(total)))
             return String(localized: "\(d) / \(t) KB", bundle: bundle, locale: locale)
         case .mega(let decimals):
             let (d, t) = (megabytes(min(done, total), decimals, locale), megabytes(total, decimals, locale))
@@ -44,7 +45,7 @@ enum ByteText {
     static func spokenProgress(done: UInt64, total: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch scale(of: total) {
         case .kilo:
-            let (d, t) = (Int64(min(kilobytes(done), kilobytes(total))), Int64(kilobytes(total)))
+            let (d, t) = (Int64(doneKilobytes(done, total)), Int64(kilobytes(total)))
             return String(localized: "\(d) of \(t) KB", bundle: bundle, locale: locale)
         case .mega(let decimals):
             let (d, t) = (megabytes(min(done, total), decimals, locale), megabytes(total, decimals, locale))
@@ -62,6 +63,12 @@ enum ByteText {
 
     private static func kilobytes(_ bytes: UInt64) -> UInt64 {
         max(1, (bytes + kib - 1) / kib)
+    }
+
+    /// The done side in KiB: whole KiB done only (0 before the first),
+    /// the total once all of it is.
+    private static func doneKilobytes(_ done: UInt64, _ total: UInt64) -> UInt64 {
+        done >= total ? kilobytes(total) : done / kib
     }
 
     private static func megabytes(_ bytes: UInt64, _ decimals: Int, _ locale: Locale) -> String {

@@ -42,6 +42,17 @@ final class ByteTextTests: XCTestCase {
         XCTAssertEqual(try progress(100 << 10, 300 << 10, "en"), "100 / 300 KB")
     }
 
+    /// Nothing sent yet reads 0, never the size's "at least 1"; part of a
+    /// KiB is not counted before it is done; done reads the total.
+    func testProgressStartsAtZero() throws {
+        XCTAssertEqual(try progress(0, 33 << 10, "en"), "0 / 33 KB")
+        XCTAssertEqual(try progress(1_000, 33 << 10, "en"), "0 / 33 KB")
+        XCTAssertEqual(try progress(33_500, 33_500, "en"), "33 / 33 KB")
+        XCTAssertEqual(try progress(0, 48 << 20, "fr"), "0 / 48 Mo")
+        XCTAssertEqual(ByteText.spokenProgress(done: 0, total: 33 << 10, bundle: try bundle("en"),
+                                               locale: Locale(identifier: "en")), "0 of 33 KB")
+    }
+
     func testSpokenProgress() throws {
         XCTAssertEqual(ByteText.spokenProgress(done: 12 << 20, total: 48 << 20, bundle: try bundle("fr"),
                                                locale: Locale(identifier: "fr")), "12 sur 48 Mo")
