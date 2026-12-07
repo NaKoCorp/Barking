@@ -69,6 +69,9 @@ final class AttachmentSender {
     private var albums: [PendingAlbum] = []
     /// The last failure of each conversation, until it is taken.
     private var failures: [String: Failure] = [:]
+    /// The core's message id of each album it took, until its conversation
+    /// takes it to hand its local row over (final review M5).
+    @ObservationIgnored private var delivered: [UUID: Int64] = [:]
 
     @ObservationIgnored private var queue: [(id: UUID, source: PreviewSource)] = []
     @ObservationIgnored private var running = 0
@@ -188,6 +191,9 @@ final class AttachmentSender {
     /// The conversation said it: forgotten.
     func clearFailure(for contact: String) { failures[contact] = nil }
 
+    /// The core's message id of album `id`, once it took it; given once.
+    func takeDelivered(_ id: UUID) -> Int64? { delivered.removeValue(forKey: id) }
+
     /// Sends `album` once every photo is prepared: the failed ones are left
     /// out, and an album with none left is dropped and said.
     func send(_ album: PendingAlbum) {
@@ -256,9 +262,11 @@ final class AttachmentSender {
             return
         }
         do {
-            _ = try await core.sendAttachments(photos.map(\.input), to: album.contact, caption: album.caption,
-                                               replyTo: album.replyTo, ttlSecs: album.ttlSecs)
-            // The core's row replaces the local one at the next `.messages`.
+            let id = try await core.sendAttachments(photos.map(\.input), to: album.contact,
+                                                    caption: album.caption, replyTo: album.replyTo,
+                                                    ttlSecs: album.ttlSecs)
+            // The conversation keeps the local row until the core's shows.
+            delivered[albumId] = id
             drop(albumId, failure: nil)
         } catch {
             for photo in photos { try? FileManager.default.removeItem(at: photo.url) }

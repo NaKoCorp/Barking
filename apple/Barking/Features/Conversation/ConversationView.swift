@@ -221,9 +221,11 @@ struct ConversationView: View {
                         Text(verbatim: DayLabel.text(for: group.day))
                             .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
                             .padding(.top, 8)
-                        ForEach(group.items) { item in
+                        // By `rowKey`: my album's core row takes over its local
+                        // row in place.
+                        ForEach(group.items, id: \.rowKey) { item in
                             row(item, showsMeta: shown.contains(item.id))
-                                .id(item.id)
+                                .id(item.rowKey)
                                 // A cancelled message leaves (§6.3); at once under Reduce Motion.
                                 .transition(.asymmetric(insertion: .identity,
                                                         removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing))))
@@ -231,7 +233,7 @@ struct ConversationView: View {
                     }
                 }
                 .padding(16)
-                .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.id))
+                .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.rowKey))
             }
             // Held at the bottom: it opens there, and the keyboard or a
             // new bubble keeps the last message in view without a jump.
@@ -260,19 +262,19 @@ struct ConversationView: View {
                 g.containerSize.height
             } action: { old, new in
                 guard new < old, pinned, scrollTarget == nil,
-                      let last = model.items.last?.id else { return }
+                      let last = model.items.last?.rowKey else { return }
                 proxy.scrollTo(last, anchor: .bottom)
                 // Again once the keyboard's animation is over: a scroll
                 // asked during it may be dropped.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    guard scrollTarget == nil, model.items.last?.id == last else { return }
+                    guard scrollTarget == nil, model.items.last?.rowKey == last else { return }
                     proxy.scrollTo(last, anchor: .bottom)
                 }
             }
             // A message I send while reading higher up: brought into
             // view. At the bottom the anchor already shows it, and a
             // received message never moves what I am reading.
-            .onChange(of: model.items.last?.id) { _, id in
+            .onChange(of: model.items.last?.rowKey) { _, id in
                 guard let id, scrollTarget == nil, !atBottom,
                       model.items.last?.outgoing == true else { return }
                 pinned = true
@@ -283,7 +285,7 @@ struct ConversationView: View {
             .onChange(of: scrollTarget) { _, id in
                 guard let id else { return }
                 pinned = model.items.last?.id == id
-                proxy.scrollTo(id, anchor: .center)
+                proxy.scrollTo(model.rowKey(of: id), anchor: .center)
                 // Done: new messages scroll into view again.
                 scrollTarget = nil
             }

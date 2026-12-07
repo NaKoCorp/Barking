@@ -56,8 +56,31 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     private var _messagesCalls = 0
     /// How many times `messagesWith` ran (a conversation's full reloads).
     var messagesCalls: Int { lock.withLock { _messagesCalls } }
+    /// While on, a read of the messages waits in the fake until it is
+    /// turned off (5 s at most); the messages are read after the wait.
+    var holdMessages: Bool {
+        get { messagesGate.withLock { _holdMessages } }
+        set {
+            messagesGate.lock()
+            _holdMessages = newValue
+            messagesGate.broadcast()
+            messagesGate.unlock()
+        }
+    }
+    private let messagesGate = NSCondition()
+    private var _holdMessages = false
+    private var _messagesHeld = 0
+    /// Reads of the messages that reached the hold.
+    var messagesHeld: Int { messagesGate.withLock { _messagesHeld } }
     func messagesWith(contact: String) throws -> [Message] {
         lock.withLock { _messagesCalls += 1 }
+        messagesGate.lock()
+        if _holdMessages {
+            _messagesHeld += 1
+            let limit = Date().addingTimeInterval(5)
+            while _holdMessages, messagesGate.wait(until: limit) {}
+        }
+        messagesGate.unlock()
         return (messageList[contact] ?? []).map { m in
             var m = m
             if let state = reactionStates[m.id] { m.myReactionState = state }

@@ -44,6 +44,13 @@ final class ConversationModel {
         /// My album while its photos are prepared, before the core has them:
         /// their sizes reserve the bubble at its final shape at once.
         var preparing: [LocalPhoto]?
+        /// The local row this core row took over (my album, once the core
+        /// had it): its bubble keeps that place and identity on screen.
+        var shownAs: Int64?
+
+        /// The bubble's identity in the list: the local row's for the core
+        /// row that replaced it, so the hand-over moves nothing.
+        var rowKey: Int64 { shownAs ?? id }
 
         /// The album's one state; nil for a message without attachments.
         var phase: AlbumPhase? {
@@ -181,6 +188,14 @@ final class ConversationModel {
     /// The local row of each album of mine the sender holds: its id here
     /// (negative) and when it was sent.
     @ObservationIgnored private var localAlbums: [UUID: (id: Int64, at: Date)] = [:]
+    /// My albums the core took, by message id, whose local row stays until a
+    /// read shows the core's row (final review M5): the row, and the reads
+    /// started by then (one started later without the row means it is gone).
+    @ObservationIgnored private var handingOver: [Int64: (row: Item, after: Int)] = [:]
+    /// The local row each of my albums' core rows took over (`Item.shownAs`).
+    @ObservationIgnored private var replaced: [Int64: Int64] = [:]
+    /// Reads of the messages started (`reload`).
+    @ObservationIgnored private var reads = 0
     private(set) var items: [Item] = []
     /// The history was read once: no message then means an empty
     /// conversation, not one still loading.
@@ -681,8 +696,11 @@ final class ConversationModel {
 
     func reload() async {
         await refreshContact()
-        let messages = (try? await core.messages(with: contact)) ?? []
-        show(messages)
+        reads += 1
+        let started = reads
+        let messages = try? await core.messages(with: contact)
+        // A failed read says nothing of what the core holds.
+        show(messages ?? [], read: messages == nil ? nil : started)
         await refreshAwaiting()
         // What arrives while the conversation is on screen is read.
         if visible, !underCover, let last = items.last(where: { !$0.outgoing }) {
@@ -703,8 +721,20 @@ final class ConversationModel {
 
     /// The core's rows become the bubbles, with the send in progress, if
     /// its row is not there yet. No core call: a send shows its row at once.
-    private func show(_ messages: [Message]) {
+    /// `read`: the number of the `reload` read these rows come from.
+    private func show(_ messages: [Message], read: Int? = nil) {
         loaded = true
+        _ = noteAlbumsLeft()
+        // My albums the core took: their core row takes the local row's
+        // place; a read started after the hand-over without it says it is gone.
+        for (id, entry) in handingOver {
+            if messages.contains(where: { $0.id == id }) {
+                replaced[id] = entry.row.id
+                handingOver[id] = nil
+            } else if let read, read > entry.after {
+                handingOver[id] = nil
+            }
+        }
         // A failed message with a later sent copy was retried the old way
         // (before Lot M, a new row): hide it, even after reopening.
         let resent = messages.filter { $0.failed && $0.outgoing }.filter { f in
@@ -723,8 +753,8 @@ final class ConversationModel {
                  at: Date(timeIntervalSince1970: TimeInterval($0.at)), delivery: $0.delivery,
                  quote: $0.replyTo, reactions: $0.reactions, needsUpdate: $0.needsUpdate,
                  myReactionState: $0.myReactionState, ttl: $0.ttlSecs, seenAt: $0.seenAt, expireAt: $0.expireAt,
-                 gif: Self.bubbleMedia($0), attachments: $0.attachments)
-        } + [shownAtSend].compactMap { $0 } + localAlbumRows()
+                 gif: Self.bubbleMedia($0), attachments: $0.attachments, shownAs: replaced[$0.id])
+        } + [shownAtSend].compactMap { $0 } + handingOverRows + localAlbumRows()
         // The row being answered left (deleted): nothing to answer any more.
         if let target = replyingTo, !items.contains(where: { $0.id == target.id }) { replyingTo = nil }
     }
@@ -880,12 +910,41 @@ final class ConversationModel {
     private func senderChanged() async {
         observeSender()
         takeSenderFailure()
-        let before = Set(items.filter { $0.preparing != nil }.map(\.id))
-        items = items.filter { $0.preparing == nil } + localAlbumRows()
-        let after = Set(items.filter { $0.preparing != nil }.map(\.id))
-        // An album left the sender: the core's row (or nothing) replaces it.
-        if !before.isSubset(of: after) { await reload() }
+        let left = noteAlbumsLeft()
+        items = items.filter { $0.preparing == nil } + handingOverRows + localAlbumRows()
+        // The core's row (or nothing) replaces what left.
+        if left { await reload() }
     }
+
+    /// My albums that left the sender since the rows were built. One the
+    /// core took keeps its local row until the core's row shows, which then
+    /// takes its place (final review M5); a dropped one goes. True when one left.
+    private func noteAlbumsLeft() -> Bool {
+        guard let sender else { return false }
+        let pending = Set(sender.pending(for: contact).map(\.id))
+        var left = false
+        for (album, local) in localAlbums where !pending.contains(album) {
+            left = true
+            localAlbums[album] = nil
+            guard let id = sender.takeDelivered(album),
+                  let row = items.first(where: { $0.id == local.id }) else { continue }
+            if let shown = items.firstIndex(where: { $0.id == id }) {
+                replaced[id] = local.id
+                items[shown].shownAs = local.id
+            } else {
+                handingOver[id] = (row, reads)
+            }
+        }
+        return left
+    }
+
+    /// The local rows of my albums the core took, oldest first.
+    private var handingOverRows: [Item] {
+        handingOver.values.map(\.row).sorted { $0.id > $1.id }
+    }
+
+    /// The identity in the list of the row `id` (`Item.rowKey`).
+    func rowKey(of id: Int64) -> Int64 { items.first { $0.id == id }?.rowKey ?? id }
 
     /// A dropped album of this conversation is said here once.
     private func takeSenderFailure() {
