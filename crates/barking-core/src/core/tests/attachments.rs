@@ -886,7 +886,7 @@ fn upload_gives_up_after_a_day() {
 
 #[test]
 fn downloads_follow_policy() {
-    let (dir, mut a, _t, b, _v1, _rng) = alice_tablet_bob();
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
     a.set_attachments_dir(dir.path().join("att"));
     let bob = b.fingerprint();
     let (row, attachment) = received_stub(&mut a, bob, MediaKind::Video, 5 << 20, 0x41);
@@ -901,7 +901,7 @@ fn downloads_follow_policy() {
     assert_eq!(views[0].holders, 2);
     assert_eq!(views[0].asks_left, 3);
     assert!(views[0].path.is_none());
-    a.request_download(row, 0).unwrap();
+    a.request_download(row, 0, NOW, &mut rng).unwrap();
     let jobs = a.next_transfers(NOW, NetKind::Cellular).unwrap();
     let downs = downloads(&jobs);
     assert_eq!(downs.len(), 1);
@@ -917,7 +917,8 @@ fn downloads_follow_policy() {
         2
     );
     // Chunk by chunk to `Ready`; the path shows only then.
-    a.record_chunk_downloaded(attachment, 1, NOW).unwrap();
+    a.record_chunk_downloaded(attachment, 1, NOW, &mut rng)
+        .unwrap();
     let view = &a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0];
     assert_eq!(view.phase, AttachmentPhase::Downloading);
     assert_eq!(view.done_bytes, 1 << 20);
@@ -931,8 +932,9 @@ fn downloads_follow_policy() {
     a.cancel_transfer(row, 0, NOW).unwrap();
     assert!(downloads(&a.next_transfers(NOW, NetKind::Cellular).unwrap()).is_empty());
     assert_eq!(state_of(&a, attachment), AttachmentState::Announced as i64);
-    a.request_download(row, 0).unwrap();
-    a.record_chunk_downloaded(attachment, 0, NOW).unwrap();
+    a.request_download(row, 0, NOW, &mut rng).unwrap();
+    a.record_chunk_downloaded(attachment, 0, NOW, &mut rng)
+        .unwrap();
     let view = &a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0];
     assert_eq!(view.phase, AttachmentPhase::Ready);
     assert_eq!(view.done_bytes, 5 << 20);
@@ -1105,7 +1107,7 @@ fn cancel_upload_deletes_the_message() {
 /// the network; a touch on it downloads it.
 #[test]
 fn cancelled_auto_download_sticks() {
-    let (dir, mut a, _t, b, _v1, _rng) = alice_tablet_bob();
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
     a.set_attachments_dir(dir.path().join("att"));
     let (row, attachment) = received_stub(&mut a, b.fingerprint(), MediaKind::Photo, 1_000, 0x43);
     let listed = |a: &mut Core| {
@@ -1118,7 +1120,7 @@ fn cancelled_auto_download_sticks() {
     assert!(!listed(&mut a));
     assert!(!listed(&mut a), "still not on a later call");
     assert!(!a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0].auto);
-    a.request_download(row, 0).unwrap();
+    a.request_download(row, 0, NOW, &mut rng).unwrap();
     assert!(listed(&mut a));
 }
 
@@ -1126,7 +1128,7 @@ fn cancelled_auto_download_sticks() {
 /// download stays cancelled; a touch then finds it whole.
 #[test]
 fn chunk_after_cancel_keeps_download_cancelled() {
-    let (dir, mut a, _t, b, _v1, _rng) = alice_tablet_bob();
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
     a.set_attachments_dir(dir.path().join("att"));
     let (row, attachment) = received_stub(&mut a, b.fingerprint(), MediaKind::Photo, 1_000, 0x44);
     assert_eq!(
@@ -1134,15 +1136,18 @@ fn chunk_after_cancel_keeps_download_cancelled() {
         1
     );
     a.cancel_transfer(row, 0, NOW).unwrap();
-    a.record_chunk_downloaded(attachment, 0, NOW).unwrap();
+    a.record_chunk_downloaded(attachment, 0, NOW, &mut rng)
+        .unwrap();
     assert_eq!(state_of(&a, attachment), AttachmentState::Announced as i64);
     assert_eq!(
         a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0].phase,
         AttachmentPhase::ToDownload
     );
     assert!(downloads(&a.next_transfers(NOW, NetKind::Wifi).unwrap()).is_empty());
-    a.request_download(row, 0).unwrap();
+    a.request_download(row, 0, LATER, &mut rng).unwrap();
     assert_eq!(state_of(&a, attachment), AttachmentState::Downloaded as i64);
+    // Downloaded by the touch: its confirmation leaves then.
+    assert_eq!(rowless_to(&a, b.device.public().id(), LATER).len(), 1);
 }
 
 /// Once every expected device confirmed, the erasure takes the attachment
@@ -1604,8 +1609,8 @@ fn unknown_album_item_shows_unavailable() {
     );
     assert_eq!((views[2].width, views[2].height), (30, 20));
     // Never downloaded, even when asked; a cancel changes nothing.
-    b.request_download(row, 1).unwrap();
-    b.request_download(row, 2).unwrap();
+    b.request_download(row, 1, NOW, &mut rng).unwrap();
+    b.request_download(row, 2, NOW, &mut rng).unwrap();
     b.cancel_transfer(row, 2, NOW).unwrap();
     let jobs = b.next_transfers(NOW, NetKind::Wifi).unwrap();
     assert_eq!(downloads(&jobs).len(), 1);
@@ -1636,4 +1641,278 @@ fn unknown_album_item_shows_unavailable() {
             (5, AttachmentPhase::Unavailable),
         ]
     );
+}
+
+// --- Task 10: confirmations and erasure.
+
+/// When downloads finish in these tests: their confirmations are the
+/// rowless deliveries sealed then.
+const LATER: u64 = NOW + 60;
+
+/// The packets `c` queued at `at` for `device` without a message row (the
+/// confirmations sealed then).
+fn rowless_to(c: &Core, device: DeviceId, at: u64) -> Vec<Packet> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare(
+            "SELECT o.bytes FROM outbox o JOIN deliveries d ON d.packet_id = o.packet_id \
+             WHERE d.device = ?1 AND d.sealed_at = ?2 \
+             AND d.message_id NOT IN (SELECT message_id FROM messages) ORDER BY o.rowid",
+        )
+        .unwrap();
+    stmt.query_map(rusqlite::params![device.0.as_slice(), at as i64], |r| {
+        r.get::<_, Vec<u8>>(0)
+    })
+    .unwrap()
+    .map(|b| Packet::decode(&b.unwrap()).unwrap())
+    .collect()
+}
+
+/// `c` downloads every attachment it may on Wi-Fi at `LATER`, chunk by
+/// chunk; returns how many it downloaded.
+fn download_all(c: &mut Core, rng: &mut StdRng) -> usize {
+    let jobs = c.next_transfers(LATER, NetKind::Wifi).unwrap();
+    let downs = downloads(&jobs);
+    for d in &downs {
+        for i in 0..chunk_count(d.padded) {
+            c.record_chunk_downloaded(d.attachment, i, LATER, rng)
+                .unwrap();
+        }
+    }
+    downs.len()
+}
+
+/// `from` downloads what it may, then `to` receives each confirmation
+/// `from` sealed for it; returns how many it received.
+fn download_and_confirm(from: &mut Core, to: &mut Core, rng: &mut StdRng) -> usize {
+    download_all(from, rng);
+    let packets = rowless_to(from, to.device.public().id(), LATER);
+    for p in &packets {
+        let out = to.receive(&p.encode(), "t", LATER, rng).unwrap();
+        assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+        assert_eq!(acks_for(to, p), 1, "acked");
+    }
+    packets.len()
+}
+
+/// `(account, device, confirmed_at)` of each expected device of `c`.
+fn expected(c: &Core) -> Vec<(Vec<u8>, Vec<u8>, Option<i64>)> {
+    let mut stmt = c
+        .store
+        .conn()
+        .prepare("SELECT account, device, confirmed_at FROM attachment_expected ORDER BY rowid")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// The devices of `c`'s expected set that confirmed.
+fn confirmed(c: &Core) -> Vec<Vec<u8>> {
+    expected(c)
+        .into_iter()
+        .filter(|(_, _, at)| at.is_some())
+        .map(|(_, d, _)| d)
+        .collect()
+}
+
+#[test]
+fn confirmation_goes_to_sender() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let rows = send_album(dir.path(), &mut a, &[bob], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    let theirs = linked_attachments(&b, album_rows(&b, &alice)[0].id);
+    assert_eq!(download_all(&mut b, &mut rng), 1);
+    assert_eq!(state_of(&b, theirs[0]), AttachmentState::Downloaded as i64);
+    let a_id = a.device.public().id();
+    let packets = rowless_to(&b, a_id, LATER);
+    assert_eq!(packets.len(), 1, "one confirmation for Alice's phone");
+    // Recording the chunk again seals nothing more.
+    b.record_chunk_downloaded(theirs[0], 0, LATER, &mut rng)
+        .unwrap();
+    assert_eq!(rowless_to(&b, a_id, LATER).len(), 1);
+    // Besides its ack, nothing is logged for a confirmation.
+    let events = |c: &Core| {
+        c.transparency_log(100_000)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, e)| !matches!(e, TransparencyEvent::AckEmitted { .. }))
+            .count()
+    };
+    let logged = events(&a);
+    let out = a
+        .receive(&packets[0].encode(), "t", LATER, &mut rng)
+        .unwrap();
+    assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+    assert_eq!(acks_for(&mut a, &packets[0]), 1);
+    assert_eq!(confirmed(&a), vec![b.device.public().id().0.to_vec()]);
+    assert_eq!(
+        expected(&a)
+            .into_iter()
+            .find(|(acc, _, _)| *acc == bob.0.to_vec())
+            .unwrap()
+            .2,
+        Some(LATER as i64)
+    );
+    assert_eq!(events(&a), logged, "nothing logged");
+    // The same packet again: a duplicate, nothing changes.
+    let again = a
+        .receive(&packets[0].encode(), "t", LATER + 1, &mut rng)
+        .unwrap();
+    assert!(matches!(again, ReceiveOutcome::Duplicate), "{again:?}");
+    assert_eq!(confirmed(&a).len(), 1);
+}
+
+#[test]
+fn erase_waits_for_my_other_devices() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let bob = b.fingerprint();
+    let rows = send_album(dir.path(), &mut a, &[bob], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    deliver(&mut t, &queued(&a, rows[0], true)[0], &mut rng);
+    assert_eq!(download_and_confirm(&mut b, &mut a, &mut rng), 1);
+    assert!(erasures(&a.next_transfers(LATER, NetKind::Wifi).unwrap()).is_empty());
+    // My tablet downloads the synced copy and confirms to my other devices.
+    assert_eq!(download_and_confirm(&mut t, &mut a, &mut rng), 1);
+    assert_eq!(confirmed(&a).len(), 2);
+    let jobs = a.next_transfers(LATER, NetKind::Wifi).unwrap();
+    assert_eq!(erasures(&jobs).len(), 1);
+    assert_eq!(
+        erasures(&jobs)[0].attachment,
+        linked_attachments(&a, rows[0])[0]
+    );
+}
+
+#[test]
+fn shared_upload_waits_for_every_recipient() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (_dc, c) = befriend(&mut a, "carol", 9);
+    let to = [b.fingerprint(), c.fingerprint()];
+    let rows = send_album(dir.path(), &mut a, &to, 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    assert_eq!(download_and_confirm(&mut b, &mut a, &mut rng), 1);
+    assert_eq!(expected(&a).len(), 3, "Bob, Carol and my tablet");
+    assert_eq!(confirmed(&a).len(), 1);
+    assert!(erasures(&a.next_transfers(LATER, NetKind::Wifi).unwrap()).is_empty());
+}
+
+#[test]
+fn confirmation_from_unexpected_device_ignored() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let rows = send_album(dir.path(), &mut a, &[bob], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    let wire: Vec<u8> = count_bytes(&b, "SELECT wire_id FROM attachments");
+    let wire: [u8; 16] = wire.try_into().unwrap();
+    // Bob links a new device after the send (it gets his contacts); Alice
+    // learns its card.
+    let offer = b.link_offer(NOW, &mut rng).unwrap();
+    let (mut b2, req) = Core::begin_link(
+        &dir.path().join("b2"),
+        &[5; 32],
+        &offer,
+        "b2",
+        NOW,
+        &mut rng,
+    )
+    .unwrap();
+    let out = b.link_device(&req, false, NOW, &mut rng).unwrap();
+    b2.finish_link(&out.bundle, None, NOW).unwrap();
+    let updated = out
+        .packets
+        .iter()
+        .filter(|p| {
+            matches!(
+                a.receive(&p.encode(), "t", NOW, &mut rng),
+                Ok(ReceiveOutcome::CardUpdated { .. })
+            )
+        })
+        .count();
+    assert_eq!(updated, 1);
+    let body = ExtContent::AttachmentReceived { ids: vec![wire] }.to_body();
+    let a_id = a.device.public().id();
+    let sealed = seal_body(
+        &mut b2,
+        &send::Target::Contact(alice),
+        &body,
+        MessageId([0xA1; 16]),
+        &mut rng,
+    );
+    let (p, _) = sealed.iter().find(|(_, d)| *d == a_id).unwrap();
+    let out = a.receive(&p.encode(), "t", LATER, &mut rng).unwrap();
+    assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+    assert_eq!(acks_for(&mut a, p), 1, "acked");
+    // Bob's expected device, an unknown id: nothing either.
+    let body = ExtContent::AttachmentReceived {
+        ids: vec![[0xEE; 16]],
+    }
+    .to_body();
+    let sealed = seal_body(
+        &mut b,
+        &send::Target::Contact(alice),
+        &body,
+        MessageId([0xA2; 16]),
+        &mut rng,
+    );
+    let (p, _) = sealed.iter().find(|(_, d)| *d == a_id).unwrap();
+    let out = a.receive(&p.encode(), "t", LATER, &mut rng).unwrap();
+    assert!(matches!(out, ReceiveOutcome::Ignored), "{out:?}");
+    assert!(confirmed(&a).is_empty(), "nothing recorded");
+    assert!(erasures(&a.next_transfers(LATER, NetKind::Wifi).unwrap()).is_empty());
+}
+
+#[test]
+fn record_erased_logs_once() {
+    let (dir, mut a, mut t, mut b, mut rng) = album_parties();
+    let (_dc, mut c) = befriend(&mut a, "carol", 9);
+    c.set_attachments_dir(dir.path().join("att-c"));
+    let to = [b.fingerprint(), c.fingerprint()];
+    let rows = send_album(dir.path(), &mut a, &to, 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    deliver(&mut c, &queued(&a, rows[1], false)[0], &mut rng);
+    deliver(&mut t, &queued(&a, rows[0], true)[0], &mut rng);
+    for from in [&mut b, &mut c, &mut t] {
+        assert_eq!(download_and_confirm(from, &mut a, &mut rng), 1);
+    }
+    assert_eq!(confirmed(&a).len(), 3);
+    let jobs = a.next_transfers(LATER, NetKind::Wifi).unwrap();
+    let erase = erasures(&jobs);
+    assert_eq!(erase.len(), 1);
+    let attachment = erase[0].attachment;
+    let at = LATER + 5;
+    a.record_erased(attachment, 3, at).unwrap();
+    a.record_erased(attachment, 3, at + 1).unwrap();
+    assert_eq!(
+        count(
+            &a,
+            &format!("SELECT erased_at FROM attachments WHERE id = {attachment}")
+        ),
+        at as i64
+    );
+    assert!(erasures(&a.next_transfers(at + 2, NetKind::Wifi).unwrap()).is_empty());
+    let mut erased: Vec<TransparencyEvent> = a
+        .transparency_log(100_000)
+        .unwrap()
+        .into_iter()
+        .map(|(_, e)| e)
+        .filter(|e| matches!(e, TransparencyEvent::AttachmentErased { .. }))
+        .collect();
+    let mut want: Vec<TransparencyEvent> = to
+        .iter()
+        .map(|contact| TransparencyEvent::AttachmentErased {
+            contact: *contact,
+            nodes: 3,
+        })
+        .collect();
+    let key = |e: &TransparencyEvent| format!("{e:?}");
+    erased.sort_by_key(key);
+    want.sort_by_key(key);
+    assert_eq!(erased, want);
+}
+
+fn count_bytes(c: &Core, sql: &str) -> Vec<u8> {
+    c.store.conn().query_row(sql, [], |r| r.get(0)).unwrap()
 }

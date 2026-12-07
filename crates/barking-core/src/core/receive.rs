@@ -11,8 +11,8 @@ use super::route::{self, RouteStep};
 use super::send::SealTime;
 use super::{
     Core, MAX_AGE_SECS, MAX_FUTURE_SECS, OwnDevices, ReceiveOutcome, SEEN_RETENTION_SECS, admin,
-    attachments, contacts, de_state, ephemeral, load_card, log, reactions, remove, removed,
-    requests, rescue, ser_state, session_ad, session_id, sync,
+    attachment_jobs, attachments, contacts, de_state, ephemeral, load_card, log, reactions, remove,
+    removed, requests, rescue, ser_state, session_ad, session_id, sync,
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
@@ -1117,7 +1117,8 @@ struct Ext<'a> {
 /// `SyncRescue` and `SyncBackup` go through the sync path (`accept_sync`).
 /// A contact's `RescueKey` is stored if its root attests it
 /// (`rescue::on_rescue_key`) and acked; from one of my devices it is
-/// `R_UNEXPECTED`.
+/// `R_UNEXPECTED`. An `AttachmentReceived`, from a contact or one of my
+/// devices, is applied (`accept_confirmation`) and acked.
 /// An unknown kind is acknowledged like a message (the sender stops
 /// resending it) and, per its `unknown` policy, ignored or shown as a
 /// placeholder asking for an update (never for my own devices: they would
@@ -1284,6 +1285,11 @@ fn accept_ext(
             rescue::on_rescue_key(q, o.row.contact_fp, cert, now)?;
             return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
         }
+        // A device downloaded one of my attachments (a contact's, or one
+        // of mine for the synced copy).
+        (ExtContent::AttachmentReceived { ids }, from_me) => {
+            return accept_confirmation(q, limiter, packet, o, env, &ids, from_me, now, rng);
+        }
         // A contact device's new key bundle (spec §5.6).
         (ExtContent::BundleUpdate { bundle }, false) => {
             return accept_bundle_update(q, limiter, packet, o, env, &bundle, device, now, rng);
@@ -1447,6 +1453,56 @@ fn accept_answer(
     };
     emit_ack(q, packet, env, now, rng)?;
     Ok(outcome)
+}
+
+/// An `AttachmentReceived` from a contact's device or one of mine: session
+/// written, packet marked seen, deduplicated by envelope identifier
+/// (`inbound`), the confirmations recorded
+/// (`attachment_jobs::record_confirmations`: only pairs of wire id and
+/// sending device expected here count), acked, `Ignored`. Nothing is
+/// logged for it beyond its ack, whether it counted or not (a duplicate
+/// is logged like any). A blocked contact's is dropped like its texts.
+#[allow(clippy::too_many_arguments)]
+fn accept_confirmation(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    packet: &Packet,
+    o: Opened,
+    env: &Envelope,
+    ids: &[[u8; 16]],
+    from_me: bool,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<RxOut> {
+    if !from_me && q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
+        let id = Some(ack::packet_id_for(&env.ack_secret));
+        return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+    }
+    let device = o.row.contact_device;
+    let (row, _) = commit_session(q, o, now)?;
+    q.mark_seen(packet.id, now)?;
+    // For my own devices `row.contact_fp` is my fingerprint, as in `accept_sync`.
+    let from = row.contact_fp;
+    let received = MessageId::incoming(&from, &env.message_id);
+    let already = q.inbound_has_message(received)?;
+    q.record_inbound(packet.id, received, from)?;
+    route::record(q, packet.id, RouteStep::Opened, now, None)?;
+    if already {
+        log_limited(
+            q,
+            limiter,
+            now,
+            Some(packet.id),
+            &TransparencyEvent::DuplicateIgnored {
+                packet_id: packet.id,
+            },
+        )?;
+        emit_ack(q, packet, env, now, rng)?;
+        return Ok(ReceiveOutcome::Duplicate);
+    }
+    attachment_jobs::record_confirmations(q, from, device, ids, now)?;
+    emit_ack(q, packet, env, now, rng)?;
+    Ok(ReceiveOutcome::Ignored)
 }
 
 /// Unknown kind of `Body::Ext`: see `accept_ext`.

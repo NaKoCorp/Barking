@@ -14,23 +14,31 @@
 //! - Erase: my attachments every expected device confirmed, signed here
 //!   (the deletion key never leaves the core).
 //!
+//! Confirmations: a received attachment that becomes `Downloaded` seals
+//! `AttachmentReceived` for its sender (`seal_confirmation`); the device
+//! holding the deletion key records those of expected devices
+//! (`record_confirmations`, from `receive.rs`).
+//!
 //! `attachment_views` gives what a bubble shows (spec partie H, "Bulles").
 
 use std::path::PathBuf;
 
+use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::attachments::{attachment_of, bitmap_len, has_bit, known, linked, store_ref};
 use super::log_limit::log_per_contact;
-use super::{Core, ephemeral};
+use super::send::Target;
+use super::{Core, ephemeral, sync};
 use crate::attachment::crypto::{DeleteKey, FileKey, placement};
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{
     CHUNK_BYTES, DownloadPolicy, HOLDERS, LIFETIME_SECS, MAX_ASKS, MIN_HOLDERS, NetKind,
     UPLOAD_GIVE_UP_SECS, download_policy,
 };
-use crate::identity::Fingerprint;
+use crate::content::ExtContent;
+use crate::identity::{DeviceId, DeviceKeys, Fingerprint};
 use crate::media::{HolderNode, MediaKind, MediaRef, MediaSource};
 use crate::store::{
     AttachmentState, Direction, MessageStatus, Queries, arr, map_err, to_i64, to_u64,
@@ -289,14 +297,22 @@ impl Core {
 
     /// Records that chunk `index` of the received attachment `attachment`
     /// is written and authenticated: it becomes `Downloading`, and
-    /// `Downloaded` once every chunk is; one the user cancelled (declined,
+    /// `Downloaded` once every chunk is, which seals its confirmation for
+    /// its sender (`seal_confirmation`); one the user cancelled (declined,
     /// not asked again) keeps the chunk but stays `Announced`. Nothing for
-    /// a row gone or not
-    /// downloading (`Announced`, `Downloading`); `Malformed` for an
-    /// attachment I send or a chunk past its last.
-    pub fn record_chunk_downloaded(&mut self, attachment: i64, index: u16, now: u64) -> Result<()> {
+    /// a row gone or not downloading (`Announced`, `Downloading`);
+    /// `Malformed` for an attachment I send or a chunk past its last.
+    pub fn record_chunk_downloaded(
+        &mut self,
+        attachment: i64,
+        index: u16,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<()> {
         self.ensure_active()?;
-        self.store.transaction(|tx| {
+        let me = self.fingerprint();
+        let Core { store, device, .. } = self;
+        store.transaction(|tx| {
             let Some(row) = load_row(tx, attachment)? else {
                 return Ok(());
             };
@@ -313,7 +329,7 @@ impl Core {
             if index >= chunks {
                 return Err(CoreError::Malformed("chunk index"));
             }
-            let mut done = row.done;
+            let mut done = row.done.clone();
             done.resize(bitmap_len(chunks), 0);
             done[usize::from(index / 8)] |= 1 << (index % 8);
             let state = if row.declined && !row.requested {
@@ -331,6 +347,9 @@ impl Core {
                     params![attachment, done, state as i64, to_i64(now)],
                 )
                 .map_err(map_err)?;
+            if state == AttachmentState::Downloaded {
+                seal_confirmation(tx, device, me, &row, now, rng)?;
+            }
             Ok(())
         })
     }
@@ -415,12 +434,22 @@ impl Core {
 
     /// The user asks for attachment `index` of the received message
     /// `message_row`: it downloads whatever the network
-    /// (`requested = 1`), a cancel before forgotten (`declined = 0`).
+    /// (`requested = 1`), a cancel before forgotten (`declined = 0`). One
+    /// whose every chunk came in while it was cancelled becomes
+    /// `Downloaded` here, its confirmation sealed at `now`.
     /// `MessageNotFound`, or `Malformed` for no such
     /// attachment or one I send.
-    pub fn request_download(&mut self, message_row: i64, index: u8) -> Result<()> {
+    pub fn request_download(
+        &mut self,
+        message_row: i64,
+        index: u8,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<()> {
         self.ensure_active()?;
-        self.store.transaction(|tx| {
+        let me = self.fingerprint();
+        let Core { store, device, .. } = self;
+        store.transaction(|tx| {
             let id = attachment_at(tx, message_row, index)?;
             let row = load_row(tx, id)?.ok_or(CoreError::Store("missing attachment".into()))?;
             if row.direction != Direction::In {
@@ -444,6 +473,7 @@ impl Core {
             ) && (0..chunks).all(|i| has_bit(&row.done, i))
             {
                 set_state(tx, id, AttachmentState::Downloaded)?;
+                seal_confirmation(tx, device, me, &row, now, rng)?;
             }
             Ok(())
         })
@@ -923,6 +953,74 @@ fn erase_job(q: &impl Queries, id: i64, now: u64) -> Result<EraseJob> {
         at: now,
         sig: key.sign_delete(now),
     })
+}
+
+/// Seals `AttachmentReceived { ids: [its wire id] }` for the sender of
+/// the received attachment `row`, just downloaded (plan, "confirmations"):
+/// to the contact's devices (`Target::Contact`), or to my other devices
+/// (`Target::OwnDevices`) for the copy of a message I sent from another
+/// one. Queued without a message row (`seal_rowless`): its ack only clears
+/// it. Nothing for a sender no longer a contact or blocked (nothing goes
+/// to a blocked contact): its nodes erase the chunks at expiry.
+fn seal_confirmation(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    me: Fingerprint,
+    row: &Row,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<()> {
+    let Some(sender) = row.sender_fp else {
+        return Ok(());
+    };
+    let target = if sender == me {
+        Target::OwnDevices
+    } else {
+        if q.get_contact(sender)?.is_none() || q.block_state(sender)?.blocked {
+            return Ok(());
+        }
+        Target::Contact(sender)
+    };
+    let body = ExtContent::AttachmentReceived {
+        ids: vec![row.wire_id],
+    }
+    .to_body();
+    sync::seal_rowless(q, device, &target, &body, now, rng)?;
+    Ok(())
+}
+
+/// Applies an `AttachmentReceived` from `from`'s device `device` (a
+/// contact's, or one of mine), received at `now`: on the device holding
+/// the deletion key, each attachment of `ids` that expects this device
+/// (`attachment_expected`, account and device) gets `confirmed_at = now`,
+/// the first confirmation kept. Anything else (an unknown id, a device
+/// not expected, such as one linked after the send, an attachment I did
+/// not send from here) is ignored.
+pub(super) fn record_confirmations(
+    q: &impl Queries,
+    from: Fingerprint,
+    device: DeviceId,
+    ids: &[[u8; 16]],
+    now: u64,
+) -> Result<()> {
+    for id in ids {
+        q.conn()
+            .execute(
+                "UPDATE attachment_expected SET confirmed_at = ?4 \
+                 WHERE confirmed_at IS NULL AND account = ?2 AND device = ?3 \
+                 AND attachment IN (SELECT id FROM attachments \
+                     WHERE wire_id = ?1 AND direction = ?5 AND delete_key IS NOT NULL)",
+                params![
+                    id.as_slice(),
+                    from.0.as_slice(),
+                    device.0.as_slice(),
+                    to_i64(now),
+                    Direction::Out as i64
+                ],
+            )
+            .map_err(map_err)?;
+    }
+    Ok(())
 }
 
 /// Deletes my attachment `id` when no message links it any more: its row,
