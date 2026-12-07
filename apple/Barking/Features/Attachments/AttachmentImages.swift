@@ -49,13 +49,14 @@ actor AttachmentImages {
     }
 
     /// The GIF at `path`, every frame within `maxPixel` pixels, kept while
-    /// all the frames fit `maxAnimatedBytes`; nil when ImageIO cannot read it.
-    func animated(path: String, maxPixel: Int) async -> AnimatedImage? {
-        let key = "a\(maxPixel):\(path)" as NSString
+    /// all the frames fit `maxBytes` (`maxAnimatedBytes` by default, the
+    /// viewer's; a bubble's cell asks for less); nil when ImageIO cannot read it.
+    func animated(path: String, maxPixel: Int, maxBytes: Int = maxAnimatedBytes) async -> AnimatedImage? {
+        let key = "a\(maxPixel)/\(maxBytes):\(path)" as NSString
         if let hit = cache.object(forKey: key)?.animated { return hit }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
               let image = AnimatedImage.decode(data, maxPixelSize: max(1, maxPixel),
-                                               maxBytes: Self.maxAnimatedBytes)
+                                               maxBytes: maxBytes)
         else { return nil }
         let cost = image.frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }
         cache.setObject(Entry(animated: image), forKey: key, cost: cost)

@@ -694,17 +694,24 @@ final class ConversationModel {
 
     // MARK: Attachments (spec partie C; plan, Decisions "album actions")
 
-    /// Reads again the attachments of the rows whose album can still move
-    /// on its own (one core call each), patched in place.
+    /// Reads again the attachments of the rows on screen whose album can
+    /// still move on its own (one core call each), patched in place. A row
+    /// off screen is read when it appears (`bubbleAppeared`): a thread of
+    /// many albums to download costs nothing at each tick.
     func refreshTransfers() async {
-        for id in items.filter({ $0.phase?.moves == true && !$0.local }).map(\.id) {
+        for id in items.filter({ onScreen.contains($0.id) && movingAlbum($0) }).map(\.id) {
             await refreshAttachments(id)
         }
     }
 
+    private func movingAlbum(_ item: Item) -> Bool { item.phase?.moves == true && !item.local }
+
+    /// Patches the row only when its attachments changed: an unchanged
+    /// read redraws nothing.
     private func refreshAttachments(_ id: Int64) async {
         guard let fresh = try? await core.attachments(of: id),
-              let i = items.firstIndex(where: { $0.id == id }) else { return }
+              let i = items.firstIndex(where: { $0.id == id }),
+              items[i].attachments != fresh else { return }
         items[i].attachments = fresh
     }
 
@@ -762,7 +769,15 @@ final class ConversationModel {
         return outcome
     }
 
-    func bubbleAppeared(_ id: Int64) { onScreen.insert(id) }
+    /// Reads of an album that came on screen (tests wait for them).
+    @ObservationIgnored private(set) var appearRefresh: Task<Void, Never>?
+
+    func bubbleAppeared(_ id: Int64) {
+        onScreen.insert(id)
+        // Its transfers moved while it was off screen.
+        guard let item = items.first(where: { $0.id == id }), movingAlbum(item) else { return }
+        appearRefresh = Task { [weak self] in await self?.refreshAttachments(id) }
+    }
     func bubbleDisappeared(_ id: Int64) { onScreen.remove(id) }
 
     /// Says what waits, if the last announcement is 3 s old; otherwise

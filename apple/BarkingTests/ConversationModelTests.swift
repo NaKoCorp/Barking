@@ -1258,21 +1258,47 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertNil(plain.items[0].phase, "a text has no album state")
     }
 
-    /// A transfers change reads the attachments of the rows that can still
-    /// move, nothing else, and no full reload.
+    /// A transfers change reads the attachments of the rows on screen that
+    /// can still move, nothing else, and no full reload.
     func testTransfersRefreshesMovingRowsOnly() async {
-        let (d, m) = await loaded([album(5, outgoing: true, [photo(.uploading, size: 100, done: 10)]),
-                                   album(6, [photo(.ready)])])
+        let uploading = [photo(.uploading, size: 100, done: 10)]
+        let (d, m) = await loaded([album(5, outgoing: true, uploading), album(6, [photo(.ready)])])
+        d.attachmentList[5] = uploading
+        m.bubbleAppeared(5)
+        m.bubbleAppeared(6)
+        await m.appearRefresh?.value
+        XCTAssertEqual(d.attachmentReads, [5], "the ready album is not read on appearing")
         let reloads = d.messagesCalls
         XCTAssertEqual(m.items[0].phase, .uploading(done: 10, total: 100))
         d.attachmentList[5] = [photo(.ready, size: 100, done: 100)]
         await m.handle(.transfers)
-        XCTAssertEqual(d.attachmentReads, [5])
+        XCTAssertEqual(d.attachmentReads, [5, 5])
         XCTAssertEqual(m.items[0].phase, .ready)
         XCTAssertEqual(m.items[1].phase, .ready)
         XCTAssertEqual(d.messagesCalls, reloads, "patched in place")
         await m.handle(.transfers)
-        XCTAssertEqual(d.attachmentReads, [5], "nothing moves any more")
+        XCTAssertEqual(d.attachmentReads, [5, 5], "nothing moves any more")
+    }
+
+    /// Albums off screen are not read at each tick: one is read when it
+    /// appears. An unchanged read changes no row.
+    func testTransfersPollOnlyRowsOnScreen() async {
+        let waiting = [photo(.toDownload)]
+        let (d, m) = await loaded([album(5, waiting), album(6, waiting), album(7, waiting)])
+        for id: Int64 in [5, 6, 7] { d.attachmentList[id] = waiting }
+        m.bubbleAppeared(5)
+        await m.appearRefresh?.value
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5, 5], "6 and 7 are off screen")
+        m.bubbleAppeared(6)
+        await m.appearRefresh?.value
+        XCTAssertEqual(d.attachmentReads, [5, 5, 6], "read as it appears")
+        m.bubbleDisappeared(5)
+        let changed = LockedFlag()
+        withObservationTracking { _ = m.items } onChange: { changed.set() }
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5, 5, 6, 6])
+        XCTAssertFalse(changed.value, "the same attachments: the rows are left alone")
     }
 
     /// Cancel during an upload not sealed yet: the core erases the message
@@ -1357,4 +1383,12 @@ final class ConversationModelTests: XCTestCase {
         let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
         return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))
     }
+}
+
+/// A flag set from an observation's change callback.
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func set() { lock.withLock { on = true } }
+    var value: Bool { lock.withLock { on } }
 }

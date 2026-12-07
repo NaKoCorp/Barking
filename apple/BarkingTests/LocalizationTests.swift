@@ -34,7 +34,7 @@ final class LocalizationTests: XCTestCase {
                     "Already asked today", "Asked 3 times already", "preparing", "uploading, %@",
                     "downloading, %@", "failed", "to download", "no longer available",
                     "Open", "Download", "Double-tap to open the photo", "Double-tap to download",
-                    "Double-tap to retry", "Double-tap to ask again", "Double-tap to cancel",
+                    "Double-tap to retry", "Double-tap to ask again",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }

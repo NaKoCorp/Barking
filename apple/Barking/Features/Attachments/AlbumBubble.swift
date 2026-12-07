@@ -152,31 +152,58 @@ extension AlbumBubble {
     }
 
     /// What VoiceOver's double-tap does on the bubble, and its hint (pre-
-    /// flight F20): a ready album opens its first photo; an album with an
-    /// action does it; otherwise nothing.
+    /// flight F20): a ready album opens its first photo; an album to
+    /// download, retry or ask again does it. Never a cancel: a running
+    /// transfer is stopped only by its named action.
     enum DoubleTap: Equatable {
         case open(Int)
-        case act(AlbumAction)
+        case download, retry, askAgain
 
         var hint: LocalizedStringKey {
             switch self {
             case .open: "Double-tap to open the photo"
-            case .act(.download): "Double-tap to download"
-            case .act(.retry): "Double-tap to retry"
-            case .act(.askAgain): "Double-tap to ask again"
-            case .act(.cancel): "Double-tap to cancel"
+            case .download: "Double-tap to download"
+            case .retry: "Double-tap to retry"
+            case .askAgain: "Double-tap to ask again"
+            }
+        }
+
+        /// The album action it runs; nil for opening a photo.
+        var action: AlbumAction? {
+            switch self {
+            case .open: nil
+            case .download: .download
+            case .retry: .retry
+            case .askAgain: .askAgain
             }
         }
     }
 
     static func doubleTap(items: [AttachmentInfo], preparing: [LocalPhoto]?, phase: AlbumPhase,
                           askOutcome: AskOutcome?) -> DoubleTap? {
-        switch phase {
-        case .uploading, .downloading: return .act(.cancel)
-        case .ready:
+        if phase == .ready {
             return cells(items: items, preparing: preparing, phase: phase).firstIndex(where: \.opens).map(DoubleTap.open)
-        default: return tapAction(phase, askOutcome: askOutcome).map(DoubleTap.act)
         }
+        return switch tapAction(phase, askOutcome: askOutcome) {
+        case .download?: .download
+        case .retry?: .retry
+        case .askAgain?: .askAgain
+        case .cancel?, nil: nil
+        }
+    }
+
+    /// An animated GIF's frames in one cell, at most: several cells stay
+    /// well within the images' cache (the viewer has the full budget).
+    static let cellAnimatedBytes = 16 << 20
+
+    /// Pixels of the photo's long side for it to fill a cell of `cell`
+    /// points sharply, within the prepared photo's 2048; 0 before layout.
+    static func cellPixels(ratio: CGFloat, cell: CGSize, scale: CGFloat) -> Int {
+        guard cell.width > 0, cell.height > 0, ratio > 0, ratio.isFinite else { return 0 }
+        // The photo as `ratio x 1`, scaled to cover the cell.
+        let cover = max(cell.width / ratio, cell.height)
+        let long = cover * max(ratio, 1) * scale
+        return min(Int(long.rounded(.up)), PhotoPreparer.maxSide)
     }
 
     /// The actions VoiceOver offers on the bubble, as the phase allows.
@@ -303,16 +330,6 @@ private struct AlbumCell: View {
         let animated: Bool
     }
 
-    /// Pixels of the photo's long side for it to fill the cell sharply,
-    /// within the prepared photo's 2048.
-    static func pixels(ratio: CGFloat, cell: CGSize, scale: CGFloat) -> Int {
-        guard cell.width > 0, cell.height > 0, ratio > 0, ratio.isFinite else { return 0 }
-        // The photo as `ratio x 1`, scaled to cover the cell.
-        let cover = max(cell.width / ratio, cell.height)
-        let long = cover * max(ratio, 1) * scale
-        return min(Int(long.rounded(.up)), PhotoPreparer.maxSide)
-    }
-
     var body: some View {
         let shape = UnevenRoundedRectangle(cornerRadii: corners)
         Group {
@@ -341,14 +358,22 @@ private struct AlbumCell: View {
             let image = await AttachmentImages.shared.blur(hash)
             if !Task.isCancelled { blur = image }
         }
-        .task(id: Load(path: content.path, pixels: Self.pixels(ratio: content.ratio, cell: size, scale: displayScale),
-                       animated: content.animated)) {
+        .task(id: Load(path: content.path, pixels: pixels, animated: content.animated)) {
             await load()
         }
-        .onDisappear { playing = false }
+        // Off screen, its frames go (the cache may keep them); its task
+        // loads them again when it comes back.
+        .onDisappear {
+            playing = false
+            animation = nil
+        }
     }
 
     private var loaded: Bool { photo != nil || animation != nil }
+
+    private var pixels: Int {
+        AlbumBubble.cellPixels(ratio: content.ratio, cell: size, scale: displayScale)
+    }
 
     private var photoLayers: some View {
         Color.surfaceAlt
@@ -382,7 +407,8 @@ private struct AlbumCell: View {
             }
             .overlay {
                 if content.dimmed {
-                    Text("No longer available").font(.bMeta).foregroundStyle(Color.white)
+                    Text("No longer available").font(BarkingFont.sans(.footnote, size: 13))
+                        .foregroundStyle(Color.white)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .lineLimit(2).multilineTextAlignment(.center)
                         // A small cell at the largest sizes: smaller rather than cut.
@@ -426,10 +452,11 @@ private struct AlbumCell: View {
             animation = nil
             return
         }
-        let pixels = Self.pixels(ratio: content.ratio, cell: size, scale: displayScale)
+        let pixels = pixels
         // Not laid out yet: no size to decode for.
         guard pixels > 0 else { return }
-        if content.animated, let gif = await AttachmentImages.shared.animated(path: path, maxPixel: pixels) {
+        if content.animated, let gif = await AttachmentImages.shared.animated(path: path, maxPixel: pixels,
+                                                                              maxBytes: AlbumBubble.cellAnimatedBytes) {
             guard !Task.isCancelled else { return }
             animation = gif
             photo = nil
@@ -512,7 +539,7 @@ private struct AlbumOverlay: View {
                 circleButton("arrow.down", label: "Download") { onAction(.download) }
                     .frame(width: Self.circle, height: Self.circle)
                     .background(Self.scrim, in: .circle)
-                onScrim(Text(verbatim: phase.label(bundle: strings, locale: locale) ?? "").font(Self.words))
+                onScrim(Self.tapToDownload(phase, bundle: strings, locale: locale))
             }
         case .failed:
             Button { onAction(.retry) } label: {
@@ -553,6 +580,8 @@ private struct AlbumOverlay: View {
                 .capsuleText()
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(Color.surfaceCard, in: RoundedRectangle(cornerRadius: Radius.chip))
+                // Not a button: a tap goes through to the cell.
+                .allowsHitTesting(false)
         case .ready:
             EmptyView()
         }
@@ -567,12 +596,27 @@ private struct AlbumOverlay: View {
         return "Already asked today"
     }
 
-    /// A text in white on the scrim, in its capsule.
+    /// A text in white on the scrim, in its capsule. Not a button: a tap
+    /// goes through to the cell under it.
     private func onScrim(_ text: some View) -> some View {
         text.foregroundStyle(Color.white)
             .capsuleText()
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Self.scrim, in: RoundedRectangle(cornerRadius: Radius.chip))
+            .allowsHitTesting(false)
+    }
+
+    /// "Tap to download · 48 MB": the words in the words' font, the size in
+    /// Fira (data).
+    static func tapToDownload(_ phase: AlbumPhase, bundle: Bundle, locale: Locale) -> Text {
+        guard case .toDownload(let total) = phase, let label = phase.label(bundle: bundle, locale: locale)
+        else { return Text(verbatim: "") }
+        var styled = AttributedString(label)
+        styled.font = words
+        if let range = styled.range(of: ByteText.size(total, bundle: bundle, locale: locale)) {
+            styled[range].font = .bMeta
+        }
+        return Text(styled)
     }
 
     /// A 44 pt white symbol button, for the 48 pt circle.

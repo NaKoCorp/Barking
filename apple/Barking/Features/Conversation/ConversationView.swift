@@ -781,9 +781,10 @@ struct ConversationView: View {
     }
 
     private func albumDoubleTap(_ item: ConversationModel.Item, _ tap: AlbumBubble.DoubleTap) {
-        switch tap {
-        case .open(let index): openPhoto(item, index)
-        case .act(let action): albumAction(item, action)
+        if case .open(let index) = tap {
+            openPhoto(item, index)
+        } else if let action = tap.action {
+            albumAction(item, action)
         }
     }
 
