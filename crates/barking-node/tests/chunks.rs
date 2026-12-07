@@ -13,7 +13,7 @@ use barking_node::testing::{
 use barking_packet::{DEFAULT_HOPS, Kind, MailboxId, Packet, PacketId, Tier};
 use barking_proto::chunk::{CHUNK_LIFETIME_SECS, delete_signed_bytes};
 use barking_proto::client::{self, ClientError, Session};
-use barking_proto::{ChunkRead, ErrorReason, MAX_CHUNK_BYTES, Request, Response};
+use barking_proto::{ChunkRead, ErrorReason, MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, Request, Response};
 use ed25519_dalek::{Signer, SigningKey};
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -329,6 +329,113 @@ async fn per_address_daily_bytes() {
     );
     assert_eq!(node.stored_chunks(), 2);
     assert_eq!(node.chunk_puts(), 2);
+    node.stop().await;
+}
+
+/// A transfer slower than the connection's idle timeout, within its own
+/// deadline, is not cut: a stream running keeps the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_transfer_outlasts_the_idle_timeout() {
+    let _clock = clock().await;
+    let node = node_with(|spec| {
+        spec.idle_timeout = Some(Duration::from_secs(2));
+        // 1 MiB at 256 KiB/s: about 4 s each way.
+        spec.chunk_rate = Some(256 * 1024);
+    });
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(MIB, 10);
+    let started = tokio::time::Instant::now();
+    put(&mut s, 16, &key, &bytes).await.unwrap();
+    assert!(started.elapsed() > Duration::from_secs(3));
+    let started = tokio::time::Instant::now();
+    let ChunkRead::Data { bytes: got, .. } = read(&s, 16).await else {
+        panic!("chunk not found");
+    };
+    assert!(started.elapsed() > Duration::from_secs(3));
+    assert!(got == bytes);
+    node.stop().await;
+}
+
+/// Opens a deposit of `len` bytes and sends the first `sent` of them.
+async fn partial_put(s: &Session, id: u8, len: usize, sent: usize) -> quinn::SendStream {
+    let key = deletion_key();
+    let bytes = data(len, 11);
+    let mut req = barking_proto::PutChunk {
+        chunk: [id; 32],
+        len: len as u32,
+        data_hash: *blake3::hash(&bytes).as_bytes(),
+        delete_key: key.verifying_key().to_bytes(),
+        expires_at: now() + 3_600,
+        pow: 0,
+    };
+    req.pow = barking_proto::chunk::solve_put_pow(&req, s.pow_bits()).unwrap();
+    let (mut send, _recv) = s.connection().open_bi().await.unwrap();
+    barking_proto::frame::write(
+        &mut send,
+        &Request::from(req),
+        barking_proto::frame::MAX_REQUEST_BYTES,
+    )
+    .await
+    .unwrap();
+    send.write_all(&bytes[..sent]).await.unwrap();
+    send
+}
+
+async fn wait_temp_files(node: &TestNode, n: usize) {
+    let deadline = tokio::time::Instant::now() + LONG;
+    while node.temp_chunk_files() != n {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{} temporary files, {n} expected",
+            node.temp_chunk_files()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A body cut mid-stream, or a deposit stopped with the node, leaves no
+/// temporary file behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cut_bodies_leave_no_temporary_file() {
+    let _clock = clock().await;
+    let node = node_with(|spec| spec.chunk_rate = Some(256 * 1024));
+    let s = anon(&node).await;
+    let mut send = partial_put(&s, 17, MIB, 256 * 1024).await;
+    wait_temp_files(&node, 1).await;
+    send.reset(0u32.into()).unwrap();
+    wait_temp_files(&node, 0).await;
+    assert_eq!(node.stored_chunks(), 0);
+
+    // The node stops while a deposit is in progress.
+    let _send = partial_put(&s, 18, MIB, 256 * 1024).await;
+    wait_temp_files(&node, 1).await;
+    let stopped = node.halt().await;
+    assert_eq!(stopped.temp_chunk_files(), 0);
+}
+
+/// A key's chunks are deleted over several database operations.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_of_many_chunks_goes_by_batches() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(MIN_CHUNK_BYTES as usize, 12);
+    let n = 300;
+    for i in 0..n {
+        let mut id = [0u8; 32];
+        id[..2].copy_from_slice(&(i as u16).to_le_bytes());
+        s.put_chunk(id, key.verifying_key().to_bytes(), now() + 3_600, &bytes)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(node.stored_chunks(), n);
+    assert_eq!(node.chunk_files(), n as usize);
+    assert_eq!(delete(&mut s, &key, &key, now()).await, Ok(()));
+    assert_eq!(node.stored_chunks(), 0);
+    assert_eq!(node.chunk_files(), 0);
     node.stop().await;
 }
 

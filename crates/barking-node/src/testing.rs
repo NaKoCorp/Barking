@@ -154,6 +154,8 @@ pub struct NodeSpec {
     pub chunk_bytes_per_ip_per_day: u64,
     /// `ServerConfig::test_chunk_rate`.
     pub chunk_rate: Option<u64>,
+    /// `ServerConfig::idle_timeout`; `None`: the spec's.
+    pub idle_timeout: Option<Duration>,
 }
 
 impl NodeSpec {
@@ -177,6 +179,7 @@ impl NodeSpec {
             attachments_max_bytes: ChunkLimits::default().max_bytes,
             chunk_bytes_per_ip_per_day: 1 << 40,
             chunk_rate: None,
+            idle_timeout: None,
         }
     }
 }
@@ -257,6 +260,11 @@ impl TestNode {
             .unwrap_or(0)
     }
 
+    /// Temporary files of chunk deposits in progress.
+    pub fn temp_chunk_files(&self) -> usize {
+        temp_chunk_files(self.dir.path())
+    }
+
     /// `PutChunk` requests the node accepted since it started.
     pub fn chunk_puts(&self) -> u64 {
         self.stats.chunk_puts()
@@ -319,6 +327,11 @@ impl TestNode {
 }
 
 impl StoppedNode {
+    /// Temporary chunk files left in the node's data directory.
+    pub fn temp_chunk_files(&self) -> usize {
+        temp_chunk_files(self.dir.path())
+    }
+
     /// Starts the node again on its address, with its database.
     ///
     /// The sockets were kept bound since the halt: a port released and bound
@@ -327,6 +340,18 @@ impl StoppedNode {
     pub async fn restart(self) -> TestNode {
         launch(self.spec, self.held, self.addr, self.dir)
     }
+}
+
+/// Temporary chunk files (`*.tmp` under `chunks/`) of a data directory.
+fn temp_chunk_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir.join("chunks"))
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 /// Starts node `spec` on `sockets`, reached by the tests at `addr`, with a
@@ -371,6 +396,9 @@ fn launch(
     cfg.test_send_rate = spec.send_rate;
     cfg.test_purge_interval = spec.purge_interval;
     cfg.test_chunk_rate = spec.chunk_rate;
+    if let Some(idle) = spec.idle_timeout {
+        cfg.idle_timeout = idle;
+    }
     cfg.wake = spec.wake.clone();
     cfg.wake_allow_private = spec.wake_allow_private;
     cfg.version = spec.version;

@@ -69,8 +69,8 @@ const PIECE: usize = 64 * 1024;
 /// Added to `chunk_deadline` on the node's side: the client, which uses
 /// it as is, gives up first.
 const DEADLINE_GRACE: Duration = Duration::from_secs(5);
-/// Chunks purged per database operation.
-const PURGE_BATCH: usize = 256;
+/// Chunks purged, or deleted, per database operation.
+pub(crate) const PURGE_BATCH: usize = 256;
 
 /// The node's chunk state, shared by its connections.
 pub(crate) struct Chunks {
@@ -280,9 +280,13 @@ async fn put_chunk(
         return refuse(ErrorReason::RateLimited);
     }
 
-    // The body, into a temporary file.
+    // The body, into a temporary file, removed whatever ends the deposit
+    // (refusal, cut, task aborted, commit failed) unless moved into place.
     let temp_dir = dir.clone();
-    let (temp, file) = match tokio::task::spawn_blocking(move || temp_dir.temp()).await {
+    let made = tokio::task::spawn_blocking(move || {
+        temp_dir.temp().map(|(path, file)| (TempFile(path), file))
+    });
+    let (temp, file) = match made.await {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => {
             tracing::error!("chunk temporary file not created: {e}");
@@ -298,24 +302,20 @@ async fn put_chunk(
     .await;
     let hash = match received {
         Ok(Ok(hash)) => hash,
-        Ok(Err(Received::Cut)) | Err(_) => {
-            remove_quietly(temp).await;
-            return End::Reset;
-        }
+        Ok(Err(Received::Cut)) | Err(_) => return End::Reset,
         Ok(Err(Received::File(e))) => {
             tracing::error!("chunk temporary file not written: {e}");
-            remove_quietly(temp).await;
             return End::Reset;
         }
     };
     if hash != put.data_hash {
-        remove_quietly(temp).await;
         return refuse(ErrorReason::Malformed);
     }
 
-    // The row, then the file into place on the writer thread.
+    // The row, then the file into place on the writer thread. The
+    // temporary file goes with the action: whether the job commits, fails
+    // or is never run, it is gone once the action is dropped.
     let target = dir.path_of(&put.chunk);
-    let moved = temp.clone();
     let PutChunk {
         chunk,
         delete_key,
@@ -335,12 +335,12 @@ async fn put_chunk(
             },
             move |r| {
                 if r.is_ok()
-                    && let Err(e) = std::fs::rename(&moved, &target)
+                    && let Err(e) = std::fs::rename(&temp.0, &target)
                 {
                     // The row stays and reads as not found until it expires.
                     tracing::error!("chunk file not moved into place: {e}");
-                    let _ = std::fs::remove_file(&moved);
                 }
+                drop(temp);
             },
         )
         .await;
@@ -349,18 +349,9 @@ async fn put_chunk(
             shared.stats().chunk_stored();
             End::Answer(Response::ChunkStored { expires_at })
         }
-        Stored::Done(Err(r)) => {
-            remove_quietly(temp).await;
-            refuse(r)
-        }
-        Stored::Busy => {
-            remove_quietly(temp).await;
-            refuse(ErrorReason::RateLimited)
-        }
-        Stored::Failed => {
-            remove_quietly(temp).await;
-            End::Reset
-        }
+        Stored::Done(Err(r)) => refuse(r),
+        Stored::Busy => refuse(ErrorReason::RateLimited),
+        Stored::Failed => End::Reset,
     }
 }
 
@@ -453,7 +444,8 @@ async fn get_chunk(
 }
 
 /// `DeleteChunks`: erases the chunks of `delete_key` stored at or before
-/// `at`, their files after the commit. `Ok` whether or not any was held.
+/// `at`, `PURGE_BATCH` at a time, the files of each batch after its commit.
+/// `Ok` whether or not any was held.
 pub(crate) async fn delete(
     shared: &Arc<Shared>,
     slot: &ConnectionSlot,
@@ -471,18 +463,24 @@ pub(crate) async fn delete(
     if let Err(r) = check_delete(&delete_key, at, &sig, unix_now()) {
         return Stored::Done(Response::Error(r));
     }
-    match shared
-        .with_store_then(
-            false,
-            Some(slot),
-            move |s, _| s.chunks_delete(&delete_key, at),
-            move |ids| remove_files(&dir, ids),
-        )
-        .await
-    {
-        Stored::Done(_) => Stored::Done(Response::Ok),
-        Stored::Busy => Stored::Busy,
-        Stored::Failed => Stored::Failed,
+    // `PURGE_BATCH` rows per database operation, the files of each batch
+    // after its commit: one key's many chunks never hold the writer long.
+    loop {
+        let files = dir.clone();
+        match shared
+            .with_store_then(
+                false,
+                Some(slot),
+                move |s, _| s.chunks_delete(&delete_key, at, PURGE_BATCH),
+                move |ids| remove_files(&files, ids),
+            )
+            .await
+        {
+            Stored::Done(ids) if ids.len() < PURGE_BATCH => return Stored::Done(Response::Ok),
+            Stored::Done(_) => {}
+            Stored::Busy => return Stored::Busy,
+            Stored::Failed => return Stored::Failed,
+        }
     }
 }
 
@@ -534,9 +532,14 @@ fn node_deadline(len: u32) -> Duration {
     chunk_deadline(len).saturating_add(DEADLINE_GRACE)
 }
 
-/// Removes a temporary file; it may be gone already.
-async fn remove_quietly(path: PathBuf) {
-    let _ = tokio::fs::remove_file(&path).await;
+/// A deposit's temporary file, removed when dropped (after its rename into
+/// place, there is nothing left to remove).
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Where the chunk files of a database at `db` live: beside it.

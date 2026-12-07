@@ -34,9 +34,10 @@
 //!   /56, /48 and /24, in memory only; no address is logged. An evicted
 //!   connection (full table) is closed with the `CLOSE_EVICTED` code.
 //! - **Timeouts**: handshake and `Hello` under `hello_timeout` (5 s);
-//!   connection closed without a new request for `idle_timeout` (60 s, also
-//!   the QUIC idle timeout); reading a request under `request_timeout`
-//!   (10 s).
+//!   connection closed after `idle_timeout` (60 s, also the QUIC idle
+//!   timeout) without a new request nor a stream running (a chunk transfer
+//!   runs within its own deadline, `chunk::chunk_deadline`); reading a
+//!   request under `request_timeout` (10 s).
 //! - **Streams**: at most `max_streams` (4) simultaneous bidirectional
 //!   streams per connection, no unidirectional stream; reduced receive
 //!   (256 KiB) and send (2 MiB) windows: bounded memory per connection.
@@ -1417,8 +1418,14 @@ async fn serve_connection(
     let mut streams = JoinSet::new();
     loop {
         while streams.try_join_next().is_some() {}
+        // Idle only without a stream running: a slow chunk transfer, within
+        // its own deadline, keeps the connection; the timer starts again
+        // once the last stream ends.
+        let busy = !streams.is_empty();
         let next = tokio::select! {
-            r = timeout(shared.idle_timeout, conn.accept_bi()) => r,
+            r = conn.accept_bi() => Ok(r),
+            () = tokio::time::sleep(shared.idle_timeout), if !busy => Err(()),
+            Some(_) = streams.join_next(), if busy => continue,
             _ = stop.changed() => {
                 conn.close(CLOSE_NORMAL.into(), b"arret");
                 break;

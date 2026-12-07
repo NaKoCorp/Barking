@@ -208,18 +208,25 @@ impl NodeStore {
         Ok(Ok(()))
     }
 
-    /// Deletes the chunks held under `delete_key` stored at or before
-    /// `stored_before` (a deletion's signed time): a chunk uploaded again
-    /// after it is kept. Returns the ids deleted, whose files the caller
-    /// removes after this returns.
+    /// Deletes at most `limit` chunks held under `delete_key` stored at or
+    /// before `stored_before` (a deletion's signed time): a chunk uploaded
+    /// again after it is kept. Returns the ids deleted, whose files the
+    /// caller removes after this returns; fewer than `limit` means none is
+    /// left.
     pub fn chunks_delete(
         &mut self,
         delete_key: &[u8; 32],
         stored_before: u64,
+        limit: usize,
     ) -> Result<Vec<[u8; 32]>> {
         self.drop_chunks(
-            "DELETE FROM chunks WHERE delete_key=?1 AND stored_at<=?2 RETURNING id, len",
-            params![&delete_key[..], sql(stored_before)],
+            "DELETE FROM chunks WHERE id IN (SELECT id FROM chunks WHERE delete_key=?1
+                 AND stored_at<=?2 ORDER BY id LIMIT ?3) RETURNING id, len",
+            params![
+                &delete_key[..],
+                sql(stored_before),
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
         )
     }
 
@@ -349,15 +356,36 @@ mod tests {
             .unwrap()
             .unwrap();
         // A deletion signed at 200 erases only what was stored by then.
-        assert_eq!(s.chunks_delete(&KEY, 200).unwrap(), vec![[4; 32]]);
+        assert_eq!(s.chunks_delete(&KEY, 200, 10).unwrap(), vec![[4; 32]]);
         assert_eq!(s.chunk_bytes().unwrap(), 6_000);
         assert!(s.chunk_get(&ID, 200).unwrap().is_some());
-        assert_eq!(s.chunks_delete(&KEY, 300).unwrap(), vec![ID]);
+        assert_eq!(s.chunks_delete(&KEY, 300, 10).unwrap(), vec![ID]);
         assert_eq!(s.chunk_get(&ID, 300).unwrap(), None);
         assert_eq!(s.chunk_bytes().unwrap(), 4_000);
         // Another key's chunk stays.
         assert!(s.chunk_get(&[5; 32], 300).unwrap().is_some());
-        assert!(s.chunks_delete(&KEY, 300).unwrap().is_empty());
+        assert!(s.chunks_delete(&KEY, 300, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chunks_delete_goes_by_batches() {
+        let mut s = NodeStore::open_in_memory().unwrap();
+        for n in 0..5u8 {
+            s.chunk_put(&[n; 32], &KEY, 1_100, T0 + 100, T0, 1 << 30)
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(
+            s.chunks_delete(&KEY, T0, 2).unwrap(),
+            vec![[0; 32], [1; 32]]
+        );
+        assert_eq!(
+            s.chunks_delete(&KEY, T0, 2).unwrap(),
+            vec![[2; 32], [3; 32]]
+        );
+        assert_eq!(s.chunks_delete(&KEY, T0, 2).unwrap(), vec![[4; 32]]);
+        assert!(s.chunks_delete(&KEY, T0, 2).unwrap().is_empty());
+        assert_eq!(s.chunk_bytes().unwrap(), 0);
     }
 
     #[test]
