@@ -71,6 +71,7 @@ final class LocalizationTests: XCTestCase {
 
     /// The preview sheet before an album is sent and its sender (spec
     /// partie H "Écran d'aperçu avant envoi").
+    @MainActor
     func testSendPreviewStrings() throws {
         let fr = try XCTUnwrap(table("fr"))
         let expected: [String: String] = [
