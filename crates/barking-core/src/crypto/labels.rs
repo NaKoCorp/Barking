@@ -146,6 +146,10 @@ pub const ATTACHMENT_ID: &str = "barking/v1/attachment-id";
 /// of the key derived from its file key): the nodes closest to it hold it.
 pub const ATTACHMENT_PLACE: &str = "barking/v1/attachment-place";
 
+/// BLAKE3 context of an attachment row's local directory name, over
+/// `direction ‖ sender fingerprint ‖ wire id` (`attachment::files::LocalId`).
+pub const ATTACHMENT_LOCAL: &str = "barking/v1/attachment-local";
+
 /// Associated data of an attachment chunk, followed by the chunk count
 /// (`u16` LE) and the padded size (`u64` LE): a chunk of another layout does
 /// not open.

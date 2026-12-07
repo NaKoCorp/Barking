@@ -89,7 +89,7 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   key), `ref` the postcard of its current `MediaRef`, `delete_key`
 ///   the deletion key (on the sending device only), `state`
 ///   (`AttachmentState`), `file` the local plaintext path (under
-///   `attachments_dir`, named by the wire id), `plain_hash` the BLAKE3 of
+///   `attachments_dir`, named by the row's `LocalId`), `plain_hash` the BLAKE3 of
 ///   the prepared plaintext (sending device only, recorded at import and
 ///   checked before any re-encryption), `done` the bitmap of the
 ///   chunks downloaded, `requested` a download asked by the user,

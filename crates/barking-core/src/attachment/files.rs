@@ -1,10 +1,15 @@
 //! Local attachment files (spec partie B, plan "local files"): one
-//! directory per attachment under the device's `attachments_dir`, named by
-//! the wire id in lowercase hex, holding `file`, the plaintext.
+//! directory per attachment row under the device's `attachments_dir`,
+//! named by its `LocalId` in lowercase hex, holding `file`, the plaintext.
+//!
+//! The directory is per row, not per wire id: anyone holding a reference
+//! can send it again (same file key, same wire id), so two received rows,
+//! or a received copy of my own attachment, may share a wire id; each
+//! keeps its own file, and erasing one leaves the others.
 //!
 //! The sender keeps the prepared file it was given and encrypts each chunk
 //! as it uploads; the recipient decrypts each chunk into the same layout,
-//! at its offset. A path is only ever built from a wire id, never from a
+//! at its offset. A path is only ever built from a `LocalId`, never from a
 //! name received in a reference. The sender's file never changes once
 //! imported (a re-upload encrypts it again under the same key and nonces):
 //! it is made read-only, its BLAKE3 hash (`plain_hash`) is recorded on the
@@ -19,10 +24,40 @@ use std::path::{Path, PathBuf};
 
 use super::CHUNK_BYTES;
 use super::crypto::chunk_plain_len;
+use crate::crypto::labels;
+use crate::identity::root::Fingerprint;
+use crate::store::Direction;
 use crate::{CoreError, Result};
 
 /// Name of the plaintext file inside an attachment's directory.
 const FILE_NAME: &str = "file";
+/// Name of a copy in progress (`import` across volumes).
+const TMP_NAME: &str = "file.tmp";
+
+/// Local name of an attachment row's directory: BLAKE3 `derive_key`
+/// (`ATTACHMENT_LOCAL`) over `direction (u8) ‖ sender fingerprint (32 zero
+/// bytes for mine) ‖ wire id`, the row's identity
+/// (`UNIQUE(direction, sender_fp, wire_id)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalId([u8; 32]);
+
+impl LocalId {
+    /// The id of the row `(direction, sender_fp, wire_id)`; `sender_fp` is
+    /// `None` for an attachment I send.
+    pub fn of(
+        direction: Direction,
+        sender_fp: Option<&Fingerprint>,
+        wire_id: &[u8; 16],
+    ) -> LocalId {
+        let mut input = [0u8; 1 + 32 + 16];
+        input[0] = direction as u8;
+        if let Some(fp) = sender_fp {
+            input[1..33].copy_from_slice(&fp.0);
+        }
+        input[33..].copy_from_slice(wire_id);
+        LocalId(blake3::derive_key(labels::ATTACHMENT_LOCAL, &input))
+    }
+}
 
 /// The attachment directory of a device (`DeviceConfig.attachments_dir`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,43 +74,37 @@ impl AttachmentFiles {
         &self.root
     }
 
-    fn dir(&self, wire_id: &[u8; 16]) -> PathBuf {
-        self.root.join(data_encoding::HEXLOWER.encode(wire_id))
+    /// The only place a path under `root` is built.
+    fn dir(&self, id: &LocalId) -> PathBuf {
+        self.root.join(data_encoding::HEXLOWER.encode(&id.0))
     }
 
-    /// Moves the prepared file `src` to `<hex wire id>/file`: a rename, else
-    /// (another volume) a copy then the source removed. The file is then
-    /// read-only. A file already there under this wire id is refused.
-    pub fn import(&self, wire_id: &[u8; 16], src: &Path) -> Result<PathBuf> {
-        let dir = self.dir(wire_id);
-        fs::create_dir_all(&dir).map_err(|_| CoreError::File("create directory"))?;
+    /// Moves the prepared file `src` to `<hex local id>/file`: a rename,
+    /// else (another volume) a copy to `file.tmp`, synced, renamed, then
+    /// the source removed. The file is then read-only. A file already there
+    /// is refused and kept; on any other error the directory is erased.
+    pub fn import(&self, id: &LocalId, src: &Path) -> Result<PathBuf> {
+        let dir = self.dir(id);
         let path = dir.join(FILE_NAME);
         if fs::symlink_metadata(&path).is_ok() {
             return Err(CoreError::File("file exists"));
         }
-        if fs::rename(src, &path).is_err() {
-            if let Err(e) = fs::copy(src, &path) {
-                let _ = fs::remove_file(&path);
-                return Err(open_error(e));
-            }
-            if fs::remove_file(src).is_err() {
-                let _ = fs::remove_file(&path);
-                return Err(CoreError::File("import"));
+        match move_in(&dir, &path, src) {
+            Ok(()) => Ok(path),
+            Err(e) => {
+                // `file` was not there before: the directory holds only
+                // what this import left.
+                let _ = fs::remove_dir_all(&dir);
+                Err(e)
             }
         }
-        let mut perms = fs::metadata(&path)
-            .map_err(|_| CoreError::File("import"))?
-            .permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&path, perms).map_err(|_| CoreError::File("import"))?;
-        Ok(path)
     }
 
-    /// Creates `<hex wire id>/file` for a download, empty: each chunk is
+    /// Creates `<hex local id>/file` for a download, empty: each chunk is
     /// written at its offset (`write_plain`), the file growing sparse. An
     /// existing file is kept as is (a download resumed).
-    pub fn create(&self, wire_id: &[u8; 16]) -> Result<PathBuf> {
-        let dir = self.dir(wire_id);
+    pub fn create(&self, id: &LocalId) -> Result<PathBuf> {
+        let dir = self.dir(id);
         fs::create_dir_all(&dir).map_err(|_| CoreError::File("create directory"))?;
         let path = dir.join(FILE_NAME);
         OpenOptions::new()
@@ -133,7 +162,8 @@ impl AttachmentFiles {
             .map_err(|_| CoreError::File("write"))?;
         file.write_all(&plain[..to_usize(keep)?])
             .map_err(|_| CoreError::File("write"))?;
-        Ok(())
+        // On disk before the chunk is recorded as downloaded.
+        file.sync_data().map_err(|_| CoreError::File("write"))
     }
 
     /// BLAKE3 hash of the file at `path`, read in 64 KiB pieces (never
@@ -172,14 +202,34 @@ impl AttachmentFiles {
         Ok(())
     }
 
-    /// Erases the attachment's directory and what it holds. Nothing there
-    /// is not an error.
-    pub fn remove(&self, wire_id: &[u8; 16]) -> Result<()> {
-        match fs::remove_dir_all(self.dir(wire_id)) {
+    /// Erases the attachment row's directory and what it holds. Nothing
+    /// there is not an error.
+    pub fn remove(&self, id: &LocalId) -> Result<()> {
+        match fs::remove_dir_all(self.dir(id)) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(CoreError::File("remove")),
             _ => Ok(()),
         }
     }
+}
+
+/// `import` without its cleanup: `src` renamed to `path`, or copied to
+/// `file.tmp`, synced and renamed, then removed; `path` made read-only.
+fn move_in(dir: &Path, path: &Path, src: &Path) -> Result<()> {
+    fs::create_dir_all(dir).map_err(|_| CoreError::File("create directory"))?;
+    if fs::rename(src, path).is_err() {
+        let tmp = dir.join(TMP_NAME);
+        fs::copy(src, &tmp).map_err(open_error)?;
+        File::open(&tmp)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| CoreError::File("import"))?;
+        fs::rename(&tmp, path).map_err(|_| CoreError::File("import"))?;
+        fs::remove_file(src).map_err(|_| CoreError::File("import"))?;
+    }
+    let mut perms = fs::metadata(path)
+        .map_err(|_| CoreError::File("import"))?
+        .permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(path, perms).map_err(|_| CoreError::File("import"))
 }
 
 fn open_error(e: std::io::Error) -> CoreError {
@@ -201,12 +251,18 @@ mod tests {
     use crate::attachment::CHUNK_BYTES;
     use crate::attachment::crypto::{chunk_count, padded_size};
 
+    /// The local id of an attachment I send with this wire id.
+    fn mine(wire_id: u8) -> LocalId {
+        LocalId::of(Direction::Out, None, &[wire_id; 16])
+    }
+
     fn content(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i % 251) as u8 + 1).collect()
     }
 
-    /// The prepared file is moved under its wire id; a chunk read past the
-    /// file end is padded with zeros up to the padded size.
+    /// The prepared file is moved under its local id and made read-only; a
+    /// chunk read past the file end is padded with zeros up to the padded
+    /// size.
     #[test]
     fn import_moves_and_reads_padded() {
         let dir = tempfile::tempdir().unwrap();
@@ -214,16 +270,26 @@ mod tests {
         let src = dir.path().join("prepared.jpg");
         let data = content(5_000);
         std::fs::write(&src, &data).unwrap();
-        let wire_id = [0xabu8; 16];
-        let path = files.import(&wire_id, &src).unwrap();
+        let id = mine(0xab);
+        let path = files.import(&id, &src).unwrap();
         assert!(!src.exists());
+        let mut input = vec![Direction::Out as u8];
+        input.extend_from_slice(&[0u8; 32]);
+        input.extend_from_slice(&[0xab; 16]);
+        let name =
+            data_encoding::HEXLOWER.encode(&blake3::derive_key(labels::ATTACHMENT_LOCAL, &input));
+        assert_eq!(path, dir.path().join("attachments").join(name).join("file"));
+        assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+        assert!(OpenOptions::new().write(true).open(&path).is_err());
+        // A second import under the same id is refused, the first kept.
+        let again = dir.path().join("again.jpg");
+        std::fs::write(&again, b"other").unwrap();
         assert_eq!(
-            path,
-            dir.path()
-                .join("attachments")
-                .join("abababababababababababababababab")
-                .join("file")
+            files.import(&id, &again),
+            Err(CoreError::File("file exists"))
         );
+        assert!(again.exists());
+        assert!(std::fs::read(&path).unwrap() == data);
         let padded = padded_size(5_000);
         let chunk = AttachmentFiles::read_plain(&path, 5_000, padded, 0).unwrap();
         assert_eq!(chunk.len() as u64, padded);
@@ -246,7 +312,7 @@ mod tests {
         // Past one 64 KiB read piece.
         let data = content(200_000);
         std::fs::write(&src, &data).unwrap();
-        let path = files.import(&[3u8; 16], &src).unwrap();
+        let path = files.import(&mine(3), &src).unwrap();
         let hash = AttachmentFiles::plain_hash(&path).unwrap();
         assert_eq!(hash, *blake3::hash(&data).as_bytes());
         AttachmentFiles::verify_plain(&path, 200_000, &hash).unwrap();
@@ -267,7 +333,7 @@ mod tests {
             AttachmentFiles::verify_plain(&path, 199_999, &hash),
             Err(CoreError::File("file changed"))
         );
-        files.remove(&[3u8; 16]).unwrap();
+        files.remove(&mine(3)).unwrap();
         assert_eq!(
             AttachmentFiles::verify_plain(&path, 200_000, &hash),
             Err(CoreError::File("missing file"))
@@ -294,7 +360,7 @@ mod tests {
             }
             plain
         };
-        let path = files.create(&[1u8; 16]).unwrap();
+        let path = files.create(&mine(1)).unwrap();
         for i in [2u16, 0, 1] {
             AttachmentFiles::write_plain(&path, size, i, &chunk(i)).unwrap();
         }
@@ -318,18 +384,61 @@ mod tests {
     fn remove_erases_the_directory() {
         let dir = tempfile::tempdir().unwrap();
         let files = AttachmentFiles::new(dir.path().to_path_buf());
-        let wire_id = [7u8; 16];
-        let path = files.create(&wire_id).unwrap();
+        let id = mine(7);
+        let path = files.create(&id).unwrap();
         assert!(path.exists());
-        files.remove(&wire_id).unwrap();
+        files.remove(&id).unwrap();
         assert!(!path.parent().unwrap().exists());
         // Removing again is not an error.
-        files.remove(&wire_id).unwrap();
+        files.remove(&id).unwrap();
         assert_eq!(
             AttachmentFiles::write_plain(&path, 10, 0, &[1u8; 10]),
             Err(CoreError::File("missing file"))
         );
         assert!(!path.exists());
         assert!(!path.parent().unwrap().exists());
+    }
+
+    /// One wire id, three rows (mine, and two senders of the same
+    /// reference): three directories, and erasing one keeps the others.
+    #[test]
+    fn rows_sharing_a_wire_id_keep_their_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = AttachmentFiles::new(dir.path().to_path_buf());
+        let wire_id = [9u8; 16];
+        let alice = Fingerprint([1; 32]);
+        let bob = Fingerprint([2; 32]);
+        let out = LocalId::of(Direction::Out, None, &wire_id);
+        let from_alice = LocalId::of(Direction::In, Some(&alice), &wire_id);
+        let from_bob = LocalId::of(Direction::In, Some(&bob), &wire_id);
+        // Mine is not a received row with an all-zero sender either.
+        let zero_in = LocalId::of(Direction::In, Some(&Fingerprint([0; 32])), &wire_id);
+        assert!(out != from_alice && from_alice != from_bob && out != zero_in);
+        let src = dir.path().join("prepared");
+        std::fs::write(&src, b"prepared").unwrap();
+        let prepared = files.import(&out, &src).unwrap();
+        let a = files.create(&from_alice).unwrap();
+        let b = files.create(&from_bob).unwrap();
+        assert!(prepared != a && a != b && prepared != b);
+        AttachmentFiles::write_plain(&a, 3, 0, b"abc").unwrap();
+        files.remove(&from_alice).unwrap();
+        assert!(!a.exists());
+        assert!(b.exists());
+        assert_eq!(std::fs::read(&prepared).unwrap(), b"prepared");
+        files.remove(&from_bob).unwrap();
+        assert_eq!(std::fs::read(&prepared).unwrap(), b"prepared");
+    }
+
+    /// A failed import leaves no directory behind.
+    #[test]
+    fn failed_import_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = AttachmentFiles::new(dir.path().join("attachments"));
+        let id = mine(4);
+        assert_eq!(
+            files.import(&id, &dir.path().join("absent")),
+            Err(CoreError::File("missing file"))
+        );
+        assert!(!files.dir(&id).exists());
     }
 }
