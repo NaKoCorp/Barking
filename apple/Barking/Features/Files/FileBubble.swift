@@ -20,9 +20,9 @@ enum FileBubbleContent: Equatable {
 /// A message whose only attachment, or only local item, is a file (spec
 /// partie H "Fichier"): `[44 pt type square] 8 pt [name, two lines,
 /// truncated in the middle / EXT · size in mono]` in the usual bubble, the
-/// caption under it. Its height is fixed per text size (the name's two
-/// lines and the "Couldn’t open this file" line are reserved), so nothing
-/// moves between phases. A file inside a mixed album keeps `AlbumBubble`'s
+/// caption under it. The name is fixed for the message's life and the meta
+/// line has a fixed height per text size, so nothing moves between phases;
+/// "Couldn’t open this file" grows it under the meta. A file inside a mixed album keeps `AlbumBubble`'s
 /// `doc` tile.
 /// VoiceOver reads it as one element from the conversation's row: this
 /// view gives the label (`FileBubble.spoken`), the row its value, hint and
@@ -114,28 +114,23 @@ struct FileBubble: View {
             .barkingAnimation(Motion.feedback, value: Self.identifier(content))
             // One element: the row's actions stand for these controls.
             .accessibilityHidden(true)
-            // The column's height is the template's: two name lines, the
-            // meta and the failure line, whatever shows, so nothing moves.
-            ZStack(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: " ").font(.bBody).lineLimit(2, reservesSpace: true)
-                    Text(verbatim: " ").font(.bMeta).modifier(MetaLine(wraps: false, height: metaHeight))
-                    Text(verbatim: " ").font(.attachmentWords).modifier(MetaLine(wraps: false, height: metaHeight))
-                }
-                .hidden()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: Self.displayName(info: info, local: local, bundle: strings, locale: locale))
-                        .font(.bBody)
+            // The name never changes during a message's life and the meta
+            // has a fixed height: the phases do not move the bubble.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: Self.displayName(info: info, local: local, bundle: strings, locale: locale))
+                    .font(.bBody)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                meta(content, strings: strings)
+                    .modifier(MetaLine(wraps: wraps, height: metaHeight))
+                // Shown on a failed open only, growing the bubble, as a
+                // voice's "Couldn’t play this voice message" does.
+                if openFailed {
+                    Text("Couldn’t open this file").font(.attachmentWords)
+                        .foregroundStyle(outgoing ? Color.white : Color.warnFg)
                         .lineLimit(2)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    meta(content, strings: strings)
-                        .modifier(MetaLine(wraps: wraps, height: metaHeight))
-                    if openFailed {
-                        Text("Couldn’t open this file").font(.attachmentWords)
-                            .foregroundStyle(outgoing ? Color.white : Color.warnFg)
-                            .modifier(MetaLine(wraps: wraps, height: metaHeight))
-                    }
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityHidden(true)
@@ -418,6 +413,8 @@ extension FileBubble {
         case .album(.download)?: String(localized: "Double-tap to download", bundle: bundle, locale: locale)
         case .album(.retry)?: String(localized: "Double-tap to retry", bundle: bundle, locale: locale)
         case .album(.askAgain)?: String(localized: "Double-tap to ask again", bundle: bundle, locale: locale)
+        // `defaultAction` never returns a cancel; the case only keeps the
+        // switch exhaustive over `Action`.
         case .album(.cancel)?, nil: nil
         }
         return (label, value, hint, actions(content, askOutcome: askOutcome))
@@ -502,8 +499,11 @@ private struct FilePreviewRow: View {
     }
 }
 
-#Preview("File, couldn’t open") {
+#Preview("File, short name and couldn’t open") {
     PreviewMatrix {
+        // One line of name, no blank space under the meta.
+        FilePreviewRow(info: FilePreviewItems.info(.ready, name: "a.pdf", size: 18_000))
+        FilePreviewRow(info: FilePreviewItems.info(.ready, name: "a.pdf", size: 18_000), openFailed: true)
         FilePreviewRow(info: FilePreviewItems.info(.ready), openFailed: true)
         FilePreviewRow(info: FilePreviewItems.info(.sent), outgoing: true, openFailed: true)
     }
