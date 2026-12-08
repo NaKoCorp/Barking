@@ -69,6 +69,43 @@ extension XCUIElement {
 }
 
 extension XCUIElement {
+    /// Taps this bubble's control slot (a `side` square, `padding` in from
+    /// its leading edge, vertically centred), which is no element of its
+    /// own. First waits until the bubble is hittable and two frame reads in
+    /// a row match (the list done scrolling, the row laid out: a cold first
+    /// run can still be moving), then builds the point from that frame
+    /// right before the tap. On failure the tree is printed, and a long
+    /// press read as such (its menu's "Details") fails the test.
+    func tapControlSlot(padding: CGFloat, side: CGFloat, in app: XCUIApplication,
+                        file: StaticString = #filePath, line: UInt = #line) {
+        let ready = waitUntil({ $0.isHittable }, timeout: 10) && waitUntilSteady()
+        if !ready { print("SLOTTREE>>>\n\(app.debugDescription)\n<<<SLOTTREE") }
+        XCTAssertTrue(ready, "\(self) is not hittable and still", file: file, line: line)
+        coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: padding + side / 2, dy: frame.height / 2))
+            .tap()
+        if app.buttons["Details"].exists {
+            print("SLOTTREE>>>\n\(app.debugDescription)\n<<<SLOTTREE")
+            XCTFail("the slot tap opened the message's menu", file: file, line: line)
+        }
+    }
+
+    /// True once two consecutive frame reads match, within `timeout`.
+    private func waitUntilSteady(timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = frame
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            guard exists else { return false }
+            let now = frame
+            if now == last, !now.isEmpty { return true }
+            last = now
+        }
+        return false
+    }
+}
+
+extension XCUIElement {
     var hasKeyboardFocus: Bool { (value(forKey: "hasKeyboardFocus") as? Bool) ?? false }
 
     /// Scrolls the field out from under the keyboard's call-to-action bar,
