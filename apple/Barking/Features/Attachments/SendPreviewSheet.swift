@@ -93,10 +93,10 @@ struct SendPreviewSheet: View {
     /// moves nothing; VoiceOver hears it from the item.
     private func metaLine(_ items: [PreviewItem]) -> some View {
         let meta = items.indices.contains(preview.current)
-            ? preview.meta(of: items[preview.current], bundle: Bundle.strings(for: locale), locale: locale)
+            ? preview.videoMeta(of: items[preview.current], bundle: Bundle.strings(for: locale), locale: locale)
             : nil
-        return Text(verbatim: meta ?? "0:00")
-            .font(.bMeta).foregroundStyle(Color.fgMuted)
+        return Text(meta?.styled ?? AttributedString("0:00"))
+            .foregroundStyle(Color.fgMuted)
             .multilineTextAlignment(.center).lineLimit(2)
             .opacity(meta == nil ? 0 : 1)
             .frame(maxWidth: .infinity)

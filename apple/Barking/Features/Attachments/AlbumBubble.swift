@@ -592,7 +592,7 @@ private struct AlbumOverlay: View {
     }
 
     /// Words on a capsule (not data: those are in Fira).
-    private static var words: Font { BarkingFont.sans(.footnote, size: 13) }
+    private static var words: Font { .attachmentWords }
 
     /// Why "Ask again" is not offered: asked already (today, or 3 times).
     static func asked(_ outcome: AskOutcome?, asksLeft: UInt8) -> LocalizedStringKey {
@@ -659,6 +659,12 @@ extension Ring where Center == EmptyView {
     init(fraction: Double) {
         self.init(fraction: fraction) { EmptyView() }
     }
+}
+
+extension Font {
+    /// Words on an attachment's overlay or beside its data (sans footnote,
+    /// 13): never Fira, which is for the data (C-T10 M6, C-D-T8).
+    static var attachmentWords: Font { BarkingFont.sans(.footnote, size: 13) }
 }
 
 extension View {

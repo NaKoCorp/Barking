@@ -129,6 +129,17 @@ final class SendPreviewModelTests: XCTestCase {
         XCTAssertEqual(try frenchMeta(preview, item), "1:42 · 12 Mo", "kept, not read again")
     }
 
+    /// The figures of the meta line are data, in Fira; its words are in
+    /// the sans role (C-D-T8).
+    func testMetaSetsOnlyItsFiguresInFira() throws {
+        let meta = VideoMeta(text: "1:42 · environ 12 Mo une fois compressée", figures: ["1:42", "12 Mo"])
+        let styled = meta.styled
+        let fira = styled.runs.filter { $0.font == .bMeta }.map { String(styled[$0.range].characters) }
+        XCTAssertEqual(fira, ["1:42", "12 Mo"])
+        let words = styled.runs.filter { $0.font == .attachmentWords }.map { String(styled[$0.range].characters) }
+        XCTAssertEqual(words, [" · environ ", " une fois compressée"])
+    }
+
     func testPhotoHasNoMeta() async throws {
         let (preview, sender) = make()
         preview.add(files(1))

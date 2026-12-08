@@ -5,6 +5,27 @@ import ImageIO
 import Observation
 import UIKit
 
+/// A video's meta line under the preview's large item, and the figures in
+/// it (data, in Fira); the rest is words.
+struct VideoMeta: Equatable {
+    let text: String
+    let figures: [String]
+
+    /// The line with its figures in `.bMeta` and its words in the sans
+    /// footnote role (C-D-T8), as `AlbumOverlay.tapToDownload` does.
+    var styled: AttributedString {
+        var styled = AttributedString(text)
+        styled.font = .attachmentWords
+        var from = styled.startIndex
+        for figure in figures {
+            guard let range = styled[from...].range(of: figure) else { continue }
+            styled[range].font = .bMeta
+            from = range.upperBound
+        }
+        return styled
+    }
+}
+
 /// The preview sheet before an album is sent (spec partie H "Écran d'aperçu
 /// avant envoi"): the photos and videos chosen, in order, up to `maxItems`,
 /// the one shown large, the caption. It prepares nothing itself: each item
@@ -150,19 +171,31 @@ final class SendPreviewModel {
     /// "1:42 · 12 MB" once compressed, the duration alone once failed; nil
     /// for a photo and for a video not probed yet.
     func meta(of item: PreviewItem, bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        videoMeta(of: item, bundle: bundle, locale: locale)?.text
+    }
+
+    /// The meta line and its figures (the duration, the size), which the
+    /// sheet sets in Fira while the words stay in the sans role (C-D-T8).
+    func videoMeta(of item: PreviewItem, bundle: Bundle = .main, locale: Locale = .current) -> VideoMeta? {
         guard item.kind == .video else { return nil }
         switch item.state {
         case .ready(.video(let video)):
             let clock = DurationText.clock(ms: video.durationMs)
-            guard let bytes = outputSize(of: item.id, at: video.url) else { return clock }
-            return "\(clock) · \(ByteText.size(bytes, bundle: bundle, locale: locale))"
+            guard let bytes = outputSize(of: item.id, at: video.url) else { return VideoMeta(text: clock, figures: [clock]) }
+            let size = ByteText.size(bytes, bundle: bundle, locale: locale)
+            return VideoMeta(text: "\(clock) · \(size)", figures: [clock, size])
         case .preparing:
             guard let probe = item.probe else { return nil }
+            let clock = DurationText.clock(ms: probe.durationMs)
             let size = ByteText.size(probe.estimatedBytes, bundle: bundle, locale: locale)
-            return String(localized: "\(DurationText.clock(ms: probe.durationMs)) · about \(size) once compressed",
-                          bundle: bundle, locale: locale)
+            return VideoMeta(text: String(localized: "\(clock) · about \(size) once compressed", bundle: bundle,
+                                          locale: locale),
+                             figures: [clock, size])
         case .ready(.photo), .failed:
-            return item.probe.map { DurationText.clock(ms: $0.durationMs) }
+            return item.probe.map {
+                let clock = DurationText.clock(ms: $0.durationMs)
+                return VideoMeta(text: clock, figures: [clock])
+            }
         }
     }
 
