@@ -78,7 +78,15 @@ extension XCUIElement {
     /// press read as such (its menu's "Details") fails the test.
     func tapControlSlot(padding: CGFloat, side: CGFloat, in app: XCUIApplication,
                         file: StaticString = #filePath, line: UInt = #line) {
-        let ready = waitUntil({ $0.isHittable }, timeout: 10) && waitUntilSteady()
+        // Cold first run (a freshly booted simulator): the banners above
+        // the list arrive late and can leave a short thread drawn below
+        // the list's visible part, out of reach, until the list is
+        // scrolled. A drag brings it back; the tap stays the subject here.
+        if !waitUntil({ $0.isHittable }, timeout: 5) {
+            print("SLOTTREE (not hittable, list dragged)>>>\n\(app.debugDescription)\n<<<SLOTTREE")
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        let ready = waitUntil({ $0.isHittable }, timeout: 5) && waitUntilSteady()
         if !ready { print("SLOTTREE>>>\n\(app.debugDescription)\n<<<SLOTTREE") }
         XCTAssertTrue(ready, "\(self) is not hittable and still", file: file, line: line)
         coordinate(withNormalizedOffset: .zero)
