@@ -171,14 +171,20 @@ final class FakeVideos: @unchecked Sendable {
         }
     }
 
+    /// Reports `value` through the progress of the compression that
+    /// started last, at any time (a late report after its end included).
+    func report(_ value: Double) { lock.withLock { _reporter }?(value) }
+    private var _reporter: (@Sendable (Double) -> Void)?
+
     /// What `isActive` said as each compression started.
     var activeSeen: [Bool] { lock.withLock { _activeSeen } }
     private var _activeSeen: [Bool] = []
 
     private func run(_ movie: URL, probed: VideoProbe, active: Bool,
-                     report: @Sendable (Double) -> Void) async throws -> PreparedVideo {
+                     report: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
         let key = movie.lastPathComponent
         let failure: (any Error)? = lock.withLock {
+            _reporter = report
             _activeSeen.append(active)
             _running += 1
             _peak = max(_peak, _running)

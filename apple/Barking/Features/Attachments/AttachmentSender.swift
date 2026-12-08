@@ -437,7 +437,7 @@ final class AttachmentSender {
     }
 
     private func progressed(_ id: UUID, run: UUID, _ value: Double) {
-        guard videoRuns[id] == run, !expired.contains(id) else { return }
+        guard videoRuns[id] == run, !expired.contains(id), !discarded.contains(id) else { return }
         states[id] = .preparing(progress: value)
     }
 
@@ -458,6 +458,7 @@ final class AttachmentSender {
         if discarded.remove(id) != nil {
             if case .success(let video) = result { try? FileManager.default.removeItem(at: video.url) }
             Self.removePickedCopy(.movie(job.source))
+            forget(id)
         } else {
             switch result {
             case .success(let video):

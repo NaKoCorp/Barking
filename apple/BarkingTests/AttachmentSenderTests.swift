@@ -465,6 +465,22 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertEqual(videos.started, ["c.mov"], "not started again")
     }
 
+    /// A progress that comes after its video was discarded brings no
+    /// state back.
+    func testLateProgressAfterDiscardLeavesNothing() async {
+        let videos = FakeVideos(held: true)
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("late"), id: id, size: .zero)
+        await poll { videos.running == 1 }
+        sender.discard(id)
+        videos.report(0.5)
+        await sender.settle()
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertNil(sender.probe(of: id))
+    }
+
     /// The conversation that sent it goes mid-compression: the album still
     /// reaches the core, as a video with its duration.
     func testLeavingConversationKeepsCompressing() async {
