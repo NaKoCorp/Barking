@@ -1794,6 +1794,109 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertTrue(m.items[1].canCopy)
     }
 
+    // MARK: Voice messages (Task 7)
+
+    /// A folder of its own for one test's voice drafts, removed after it.
+    private func voiceDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "voice-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    /// A conversation with "b" whose sender is wired, appeared.
+    private func voiceConversation(_ d: FakeDevice, drafts: VoiceDraftStore? = nil) async
+        -> (ConversationModel, AttachmentSender) {
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender, voiceDrafts: drafts)
+        await m.onAppear()
+        return (m, sender)
+    }
+
+    /// A 3 s recording as the contact's draft.
+    private func voiceDraft(in dir: URL, seconds: Double = 3) throws -> VoiceDraft {
+        let file = try VoiceFixture.write(seconds: seconds, to: dir)
+        return VoiceDraft(id: UUID(), contact: "b", durationMs: UInt32(seconds * 1000), file: file)
+    }
+
+    /// The voice answers the message being answered and takes the delay
+    /// set, both then dropped as after a text.
+    func testVoiceAnswersReplyAndTakesDelay() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        let (m, sender) = await voiceConversation(d)
+        m.startReply(4)
+        m.ttl = 3600
+        let sent = await m.sendVoice(try voiceDraft(in: try voiceDir()))
+        XCTAssertTrue(sent)
+        XCTAssertNil(m.replyingTo)
+        XCTAssertNil(m.ttl)
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        XCTAssertEqual(d.attachmentSends.first?.replyTo, 4)
+        XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 3600)
+        XCTAssertEqual(d.attachmentSends.first?.items.first?.kind, .voice)
+    }
+
+    /// Until the core answers, my voice is a local row in "Preparing" with
+    /// its duration and its waveform.
+    func testLocalVoiceRow() async throws {
+        let d = FakeDevice()
+        d.holdSends = true
+        let (m, sender) = await voiceConversation(d)
+        let draft = try voiceDraft(in: try voiceDir())
+        let sent = await m.sendVoice(draft)
+        XCTAssertTrue(sent)
+        await poll { m.items.contains { $0.preparing != nil } }
+        let row = m.items.first { $0.preparing != nil }
+        let item = row?.preparing?.first
+        XCTAssertEqual(row?.preparing?.count, 1)
+        XCTAssertEqual(item?.kind, .voice)
+        XCTAssertEqual(Double(item?.durationMs ?? 0), 3000, accuracy: 100)
+        XCTAssertEqual(item?.waveform?.count, 32)
+        XCTAssertNil(item?.progress)
+        XCTAssertEqual(row?.phase, .preparing(progress: nil))
+        XCTAssertEqual(row?.local, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.file.path), "the draft's file is cloned, not moved")
+        d.holdSends = false
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1)
+    }
+
+    /// A draft that is not audio: nothing goes, the draft stays, and the
+    /// banner says the voice could not be recorded.
+    func testVoicePreparationFailureKeepsDraft() async throws {
+        let d = FakeDevice()
+        let (m, sender) = await voiceConversation(d)
+        let dir = try voiceDir()
+        let file = dir.appending(path: "\(UUID().uuidString).m4a")
+        try Data("not audio".utf8).write(to: file)
+        let sent = await m.sendVoice(VoiceDraft(id: UUID(), contact: "b", durationMs: 3000, file: file))
+        XCTAssertFalse(sent)
+        XCTAssertEqual(m.notice, .notPrepared(.unreadable(.voice)))
+        XCTAssertEqual(m.notice?.text(bundle: .strings(for: Locale(identifier: "en")), locale: Locale(identifier: "en")),
+                       "Couldn’t record the voice message")
+        await sender.settle()
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+        XCTAssertTrue(sender.pending(for: "b").isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the draft stays")
+    }
+
+    /// The drafts of contacts that are gone go when the conversation loads
+    /// (plan Decisions "drafts": removed for an unknown contact).
+    func testUnknownContactsDraftsPrunedOnAppear() async throws {
+        let dir = try voiceDir()
+        let store = VoiceDraftStore(dir: { dir })
+        let mine = try store.save(recording: try VoiceFixture.write(seconds: 1, to: dir), contact: "b", durationMs: 1000)
+        let gone = try store.save(recording: try VoiceFixture.write(seconds: 1, to: dir), contact: "z", durationMs: 1000)
+        _ = await voiceConversation(FakeDevice(), drafts: store)
+        XCTAssertEqual(store.draft(for: "b"), mine)
+        XCTAssertNil(store.draft(for: "z"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.file.path))
+    }
+
     private func bundle(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
         let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
         return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))

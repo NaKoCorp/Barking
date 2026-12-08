@@ -103,7 +103,8 @@ struct ConversationView: View {
         self.focus = focus
         let sender = sender ?? AttachmentSender(core: core)
         _sender = State(initialValue: sender)
-        _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender))
+        _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender,
+                                                       voiceDrafts: VoiceDraftStore()))
         _gifs = State(initialValue: MediaSettingsModel(core: core))
         _gifLoads = State(initialValue: MediaLoads(core: core))
     }
