@@ -108,7 +108,7 @@ targets:
         # Klipy API key for GIFs (empty: GIFs unavailable); set in Local.xcconfig, never committed.
         BarkingKlipyKey: $(BARKING_KLIPY_KEY)
         UIBackgroundModes: [remote-notification, fetch]
-        BGTaskSchedulerPermittedIdentifiers: [com.nakocorp.barking.refresh]
+        BGTaskSchedulerPermittedIdentifiers: [com.nakocorp.barking.refresh, com.nakocorp.barking.compress.*]
         UIAppFonts: [FiraCode-Regular.ttf, FiraCode-Medium.ttf, FiraCode-SemiBold.ttf]
         NSCameraUsageDescription: Take photos and videos to send, and scan a contact's or a relay's Barking code.
         # The camera records sound with a video; without this text the system

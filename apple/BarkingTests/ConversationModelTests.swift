@@ -107,7 +107,7 @@ final class ConversationModelTests: XCTestCase {
         let core = CoreService(device: d, runner: DirectRunner())
         let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
                                       prepareVideo: videos.prepare, isActive: FakeActive().read,
-                                      background: { _, _ in {} })
+                                      background: { _, _ in {} }, continued: ContinuedCompression(submit: { _, _, _ in }))
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()

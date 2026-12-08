@@ -17,10 +17,12 @@ final class AttachmentSenderTests: XCTestCase {
         let core = CoreService(device: device, runner: DirectRunner())
         guard let background else {
             return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
-                                    prepareVideo: videos.prepare, isActive: active.read, background: { _, _ in {} })
+                                    prepareVideo: videos.prepare, isActive: active.read, background: { _, _ in {} },
+                                    continued: ContinuedCompression(submit: { _, _, _ in }))
         }
         return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
-                                prepareVideo: videos.prepare, isActive: active.read, background: background.begin)
+                                prepareVideo: videos.prepare, isActive: active.read, background: background.begin,
+                                continued: ContinuedCompression(submit: { _, _, _ in }))
     }
 
     private func album(_ ids: [UUID], kinds: [AttachmentKind]? = nil, caption: String = "", replyTo: Int64? = nil,
@@ -611,8 +613,10 @@ final class AttachmentSenderTests: XCTestCase {
         let (first, queued) = (try pickedMovie(), try pickedMovie())
         let ids = [UUID(), UUID()]
         sender.enqueue(.movie(first), id: ids[0], size: .zero)
+        await poll { videos.running == 1 }
+        // Queued behind the running one (probes end in any order).
         sender.enqueue(.movie(queued), id: ids[1], size: .zero)
-        await poll { videos.running == 1 && sender.probe(of: ids[1]) != nil }
+        await poll { sender.probe(of: ids[1]) != nil }
         sender.discard(ids[1])
         XCTAssertFalse(FileManager.default.fileExists(atPath: queued.path))
         XCTAssertNil(sender.state(of: ids[1]))
@@ -693,7 +697,8 @@ final class AttachmentSenderTests: XCTestCase {
         videos.tooLarge = ["big.mov"]
         let core = CoreService(device: d, runner: DirectRunner())
         let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, probeVideo: videos.probe,
-                                      prepareVideo: videos.prepare, background: { _, _ in {} })
+                                      prepareVideo: videos.prepare, background: { _, _ in {} },
+                                      continued: ContinuedCompression(submit: { _, _, _ in }))
         let id = UUID()
         sender.enqueue(FakeVideos.movie("big"), id: id, size: .zero)
         sender.send(album([id], kinds: [.video]))

@@ -5,6 +5,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.nakocorp.barking.refresh</string>
+		<string>com.nakocorp.barking.compress.*</string>
 	</array>
 	<key>BarkingApnsEnvironment</key>
 	<string>$(BARKING_APS_ENVIRONMENT)</string>

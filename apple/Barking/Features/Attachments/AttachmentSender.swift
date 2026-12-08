@@ -148,7 +148,9 @@ final class ActiveFlag: Sendable {
 /// compression in the background may never get the GPU it needs, F16). A
 /// sent album waits for its items, then goes to the core inside a background
 /// task of its own, so that leaving the conversation or locking the screen
-/// does not stop it.
+/// does not stop it. On iOS 26, an album sent while its video compresses
+/// also asks for continued processing (`ContinuedCompression`), whose expiry
+/// interrupts that compression the same way.
 @MainActor @Observable
 final class AttachmentSender {
     /// Photo preparations running at once.
@@ -186,6 +188,8 @@ final class AttachmentSender {
     @ObservationIgnored private let background: @MainActor (_ name: String,
                                                             _ onExpire: @escaping @MainActor () -> Void)
         -> (() -> Void)
+    /// Lets a sent album's compression carry on in the background (iOS 26).
+    @ObservationIgnored private let continued: ContinuedCompression
     /// Whether the app is active, from any thread (F1): by default the flag
     /// the app's state notifications set.
     nonisolated let isActive: @Sendable () -> Bool
@@ -256,12 +260,14 @@ final class AttachmentSender {
          },
          isActive: (@Sendable () -> Bool)? = nil,
          background: @escaping @MainActor (_ name: String, _ onExpire: @escaping @MainActor () -> Void)
-             -> (() -> Void) = { AttachmentSender.beginBackgroundTask(name: $0, onExpire: $1) }) {
+             -> (() -> Void) = { AttachmentSender.beginBackgroundTask(name: $0, onExpire: $1) },
+         continued: ContinuedCompression = ContinuedCompression()) {
         self.core = core
         self.preparePhoto = preparePhoto
         self.probeVideo = probeVideo
         self.prepareVideo = prepareVideo
         self.background = background
+        self.continued = continued
         let flag = ActiveFlag(UIApplication.shared.applicationState == .active)
         self.isActive = isActive ?? { flag.isActive }
         let center = NotificationCenter.default
@@ -606,7 +612,44 @@ final class AttachmentSender {
         if album.items.isEmpty {
             drop(album.id, failure: .notPrepared(reason ?? .unreadable(.photo)))
         } else {
+            continueCompression(of: album)
             advance()
+        }
+    }
+
+    /// Album `album` holds a video still compressing: iOS is asked to let
+    /// it carry on in the background, its progress the album's.
+    private func continueCompression(of album: PendingAlbum) {
+        let compressing = album.items.contains { item in
+            guard item.kind == .video, case .preparing? = states[item.id] else { return false }
+            return true
+        }
+        guard compressing else { return }
+        let albumId = album.id
+        continued.begin(album: albumId, progress: { [weak self] in self?.compressionProgress(of: albumId) ?? 0 },
+                        onExpiry: { [weak self] in self?.interruptCompressions(of: albumId) })
+    }
+
+    /// The fraction of album `albumId`'s videos compressed.
+    private func compressionProgress(of albumId: UUID) -> Double {
+        guard let album = albums.first(where: { $0.id == albumId }) else { return 0 }
+        let fractions: [Double] = album.items.filter { $0.kind == .video }.map { item in
+            switch states[item.id] {
+            case .preparing(let progress)?: progress ?? 0
+            case .ready?: 1
+            case .failed?, nil: 0
+            }
+        }
+        guard !fractions.isEmpty else { return 0 }
+        return fractions.reduce(0, +) / Double(fractions.count)
+    }
+
+    /// iOS took album `albumId`'s continued time back: its compression
+    /// under way is interrupted, as a background task's expiry does.
+    private func interruptCompressions(of albumId: UUID) {
+        guard let album = albums.first(where: { $0.id == albumId }) else { return }
+        for item in album.items {
+            if let run = videoRuns[item.id] { expire(item.id, run: run) }
         }
     }
 
@@ -642,6 +685,8 @@ final class AttachmentSender {
         for item in album.items { forget(item.id) }
         if let failure { failures[album.contact] = failure }
         delivering.remove(albumId)
+        // Ended already when it reached the core.
+        continued.end(album: albumId, success: false)
         backgroundEnds.removeValue(forKey: albumId)?()
     }
 
@@ -679,6 +724,7 @@ final class AttachmentSender {
                                                     ttlSecs: album.ttlSecs)
             // The conversation keeps the local row until the core's shows.
             delivered[albumId] = id
+            continued.end(album: albumId, success: true)
             drop(albumId, failure: nil)
         } catch {
             for item in prepared { try? FileManager.default.removeItem(at: item.url) }
