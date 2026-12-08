@@ -10,6 +10,12 @@ import XCTest
 final class VoiceUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
+    /// `VoiceBubble`'s horizontal padding and its 44 pt control slot, at
+    /// the bubble's leading edge, vertically centred in a bubble with no
+    /// quote nor caption.
+    private static let bubblePadding: CGFloat = 12
+    private static let controlSide: CGFloat = 44
+
     private func launch(_ scenario: String = "ready", extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication.seeded(scenario, extra: ["-BarkingUITestFakeMic"] + extra)
         app.launch()
@@ -60,8 +66,10 @@ final class VoiceUITests: XCTestCase {
         XCTAssertEqual(bubbles(app).count, 1)
     }
 
+    /// The fake microphone's clock runs ten times slower here: the 0.2 s
+    /// press is 20 ms to the recorder, under the minimum on any runner.
     func testShortPressShowsHint() {
-        let app = launch()
+        let app = launch(extra: ["-BarkingUITestSlowMic"])
         let field = openSamChat(app)
         micCentre(app).press(forDuration: 0.2)
         XCTAssertTrue(app.staticTexts["Hold to record"].waitForExistence(timeout: 5), "no hint after a short press")
@@ -147,12 +155,13 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(bubble.label.hasPrefix("Voice message"), bubble.label)
         let said = bubble.value as? String ?? ""
         XCTAssertTrue(said.contains("uploading"), said)
-        // XCUITest cannot list VoiceOver's named actions (the bubble's
-        // "Cancel" is in `VoiceBubbleTests.testSpokenLabel`): the ring's
-        // Cancel, in the control slot at the bubble's leading edge, is
-        // tapped instead, and the voice goes.
+        // XCUITest can neither list nor perform VoiceOver's named actions
+        // (the bubble's "Cancel" is `VoiceBubbleTests.testSpokenLabel`'s),
+        // and the ring's Cancel is no element of its own (one element per
+        // bubble, spec H): it is tapped where the bubble draws its control
+        // slot, and the voice goes.
         bubble.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: 12 + 22, dy: bubble.frame.height / 2))
+            .withOffset(CGVector(dx: Self.bubblePadding + Self.controlSide / 2, dy: bubble.frame.height / 2))
             .tap()
         XCTAssertTrue(bubble.waitForNonExistence(timeout: 10), "Cancel did not remove the voice")
         XCTAssertEqual(bubbles(app).count, 0)

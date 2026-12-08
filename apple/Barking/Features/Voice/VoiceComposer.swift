@@ -11,12 +11,16 @@ extension VoiceRecorderModel {
     /// `onPreempted` reaches the model through a weak link set once the
     /// model exists: no retain cycle, and a pre-emption before that finds
     /// nothing to stop. `-BarkingUITestFakeMic`: a fake microphone, access
-    /// granted.
+    /// granted (its clock ten times slower with `-BarkingUITestSlowMic`).
     static func make(contact: String, focus: AudioFocus, drafts: VoiceDraftStore,
                      send: @escaping @MainActor (VoiceDraft) async -> Bool) -> VoiceRecorderModel {
         #if BARKING_DEV
         if UITestFlags.fakeMic {
-            return VoiceRecorderModel(contact: contact, engine: FakeMicEngine(), drafts: drafts,
+            let origin = Date()
+            let engine = UITestFlags.slowMic
+                ? FakeMicEngine { origin.addingTimeInterval(Date().timeIntervalSince(origin) / 10) }
+                : FakeMicEngine()
+            return VoiceRecorderModel(contact: contact, engine: engine, drafts: drafts,
                                       access: { .allowed }, request: { true }, send: send)
         }
         #endif

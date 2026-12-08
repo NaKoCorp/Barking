@@ -19,6 +19,13 @@ enum UITestFlags {
         ProcessInfo.processInfo.arguments.contains("-BarkingUITestFakeMic")
     }
 
+    /// `-BarkingUITestSlowMic`, with `-BarkingUITestFakeMic`: the fake
+    /// microphone's clock runs ten times slower, so a short press stays
+    /// under the 500 ms minimum however slow the runner is (final review 6).
+    static var slowMic: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestSlowMic")
+    }
+
     /// `-BarkingUITestVoiceOver`: the microphone takes the VoiceOver path (a
     /// button with two taps) without VoiceOver running.
     static var voiceOver: Bool {
