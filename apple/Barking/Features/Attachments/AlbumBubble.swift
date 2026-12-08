@@ -456,13 +456,13 @@ private struct AlbumCell: View {
             .barkingAnimation(Motion.feedback, value: loaded)
             .overlay {
                 if let animation, animation.frames.count > 1, !moving {
-                    Button { playing = true } label: { playCircle }
+                    Button { playing = true } label: { PlayButton(diameter: 44, symbol: 18) }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text("Play"))
                 } else if content.plays, showsPlay, overflow == 0 {
                     // The cell's own tap plays it; the bubble's "Play"
                     // action is VoiceOver's way.
-                    playCircle
+                    PlayButton(diameter: 44, symbol: 18)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -480,14 +480,6 @@ private struct AlbumCell: View {
                         .padding(4)
                 }
             }
-    }
-
-    /// The 44 pt play button: white on the scrim's circle.
-    private var playCircle: some View {
-        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
-            .foregroundStyle(Color.white)
-            .frame(width: 44, height: 44)
-            .background(Color.scrim, in: .circle)
     }
 
     /// Moving now: on its own, or from its play button.
@@ -713,6 +705,22 @@ private struct AlbumOverlay: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(label))
+    }
+}
+
+/// The play glyph on a video or a GIF: `play.fill` white on the scrim's
+/// circle, `diameter` wide, its glyph `symbol` points (44 and 18 on a
+/// cell, 64 and 24 on the viewer's page). The one play button (F13); the
+/// caller makes it a button or not.
+struct PlayButton: View {
+    let diameter: CGFloat
+    let symbol: CGFloat
+
+    var body: some View {
+        Image(systemName: "play.fill").font(.bSymbol(symbol, relativeTo: .body))
+            .foregroundStyle(Color.white)
+            .frame(width: diameter, height: diameter)
+            .background(Color.scrim, in: .circle)
     }
 }
 

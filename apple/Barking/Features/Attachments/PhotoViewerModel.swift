@@ -3,28 +3,44 @@ import Foundation
 import Observation
 
 /// The full screen viewer of an album (spec partie H "Plein écran", plan
-/// Decisions "viewer zoom"): the photos it pages through, the page shown,
+/// Decisions "viewer zoom"): the photos and videos it pages through, the page shown,
 /// whether its bars are hidden, when a swipe down closes it. Built from the
 /// message as it was when a photo was tapped.
 @MainActor @Observable
 final class PhotoViewerModel: Identifiable {
-    /// One photo whose file is here.
+    /// One photo or video whose file is here.
     struct Page: Equatable, Identifiable {
         let id: String
         let messageId: Int64
         /// Position in the album: the `index` of the calls on it.
         let index: UInt8
+        /// The complete file (a `path`, never a received head).
         let path: String
+        /// Allowlisted: `image/jpeg`, `image/gif`, `video/mp4` or
+        /// `video/quicktime`, whatever the message said.
         let mime: String
         let width: UInt16
         let height: UInt16
+        /// `.photo` or `.video`.
+        let kind: AttachmentKind
+        /// A video's length, for its page.
+        let durationMs: UInt32?
 
         var animated: Bool { mime == "image/gif" }
+
+        /// What a received MIME is saved, shared and played as: a video's
+        /// through `VideoPoster`'s allowlist (else `video/mp4`), a photo's
+        /// a GIF or else a JPEG (what `PhotoPreparer` makes).
+        static func mime(_ mime: String, kind: AttachmentKind) -> String {
+            if kind == .video { return VideoPoster.mimes.contains(mime) ? mime : "video/mp4" }
+            return mime == "image/gif" ? mime : "image/jpeg"
+        }
     }
 
     /// The message shown: its details, its reply.
     let messageId: Int64
-    /// The message's photos with a file (`Ready`, or mine kept), in album order.
+    /// The message's photos and videos with a file (`Ready`, or mine kept),
+    /// in album order.
     let pages: [Page]
     /// The page shown.
     var current: Int
@@ -48,10 +64,12 @@ final class PhotoViewerModel: Identifiable {
         var startPage = 0
         for (position, info) in item.attachments.enumerated() {
             // As a cell that opens (`AlbumBubble.CellContent.opens`).
-            guard info.kind == .photo, info.phase != .unavailable, let path = info.path else { continue }
+            guard let kind = info.kind, kind == .photo || kind == .video, info.phase != .unavailable,
+                  let path = info.path else { continue }
             if position <= start { startPage = pages.count }
             pages.append(Page(id: "\(item.id)-\(info.index)", messageId: item.id, index: info.index, path: path,
-                              mime: info.mime, width: info.width, height: info.height))
+                              mime: Page.mime(info.mime, kind: kind), width: info.width, height: info.height,
+                              kind: kind, durationMs: kind == .video ? info.durationMs : nil))
         }
         messageId = item.id
         self.pages = pages
@@ -107,11 +125,20 @@ final class PhotoViewerModel: Identifiable {
                       locale: language.locale)
     }
 
-    /// What VoiceOver says of a page: "Photo 2 of 5", or "Photo" alone.
+    /// What VoiceOver says of a page: "Photo 2 of 5", "Video 2 of 5", or
+    /// "Photo" or "Video" alone.
     func spokenLabel(page: Int) -> String {
-        guard pages.count > 1 else { return String(localized: "Photo", bundle: language.bundle, locale: language.locale) }
-        return String(localized: "Photo \(page + 1) of \(pages.count)", bundle: language.bundle,
-                      locale: language.locale)
+        let video = pages.indices.contains(page) && pages[page].kind == .video
+        guard pages.count > 1 else {
+            guard video else { return String(localized: "Photo", bundle: language.bundle, locale: language.locale) }
+            // The kit's word, as the bubble's tile and the notification say it.
+            return NotificationContent.attachmentText(AttachmentPreview(kind: .video, count: 1, mixed: false),
+                                                      caption: "",
+                                                      bundle: NotificationContent.strings(for: language.locale))
+        }
+        return video
+            ? String(localized: "Video \(page + 1) of \(pages.count)", bundle: language.bundle, locale: language.locale)
+            : String(localized: "Photo \(page + 1) of \(pages.count)", bundle: language.bundle, locale: language.locale)
     }
 
     func next() { current = min(current + 1, max(pages.count - 1, 0)) }

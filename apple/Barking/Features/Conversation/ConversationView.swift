@@ -321,7 +321,8 @@ struct ConversationView: View {
                             onReply: {
                                 closeViewer(animated: !reduceMotion)
                                 model.startReply(viewer.messageId)
-                            }) {
+                            },
+                            onPlay: { play(path: $0.path, mime: $0.mime, messageId: $0.messageId) }) {
                     viewerDetails(viewer)
                 }
             }
@@ -951,15 +952,23 @@ struct ConversationView: View {
     /// A video of the album, tapped (or its "Play" action): it plays full
     /// screen, from its complete file only (never a received head).
     private func playVideo(_ item: ConversationModel.Item, _ index: Int) {
-        guard let phase = item.phase, playing == nil, VideoPlayback.showing == nil else { return }
+        guard let phase = item.phase else { return }
         let cells = AlbumBubble.cells(items: item.attachments, preparing: item.preparing, phase: phase)
         guard cells.indices.contains(index), cells[index].plays, let path = cells[index].path else { return }
-        playing = item.id
-        VideoPlayback.present(url: URL(fileURLWithPath: path), mime: cells[index].mime, messageId: item.id) {
+        play(path: path, mime: cells[index].mime, messageId: item.id)
+    }
+
+    /// The complete file at `path` (from a bubble or the viewer's page)
+    /// plays full screen, over whatever is shown; one at a time.
+    private func play(path: String, mime: String, messageId: Int64) {
+        guard playing == nil, VideoPlayback.showing == nil else { return }
+        playing = messageId
+        VideoPlayback.present(url: URL(fileURLWithPath: path), mime: mime, messageId: messageId) {
             playing = nil
         }
-        // Deleted, or an ephemeral erased, while it plays: it closes.
-        VideoPlayback.closeWhenGone(messageId: item.id, in: model) { $0.items.map(\.id) }
+        // Deleted, or an ephemeral erased, while it plays: it closes (and
+        // then the viewer under it, from `onChange` of the items).
+        VideoPlayback.closeWhenGone(messageId: messageId, in: model) { $0.items.map(\.id) }
     }
 
     /// A photo of the album, tapped: the album full screen at that photo

@@ -15,6 +15,16 @@ final class PhotoViewerModelTests: XCTestCase {
                        originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
     }
 
+    private func video(_ index: UInt8, _ phase: AttachmentPhase, path: String? = nil, head: String? = nil,
+                       mime: String = "video/mp4") -> AttachmentInfo {
+        var info = AttachmentInfo(index: index, kind: .video, rawKind: 2, phase: phase, size: 9 << 20, doneBytes: 0,
+                                  mime: mime, width: 1280, height: 720, durationMs: 62_000, waveform: nil,
+                                  fileName: nil, blurhash: nil, path: path, holders: 3, expiresAt: 0, erasedAt: nil,
+                                  originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
+        info.headPath = head
+        return info
+    }
+
     private func item(_ attachments: [AttachmentInfo], ttl: UInt32? = nil) -> ConversationModel.Item {
         var item = ConversationModel.Item(id: 7, outgoing: false, text: "", at: Date(timeIntervalSince1970: 1_000),
                                           attachments: attachments)
@@ -41,6 +51,48 @@ final class PhotoViewerModelTests: XCTestCase {
         // An unavailable item keeps no file to show.
         let gone = self.item([info(0, .unavailable, path: "/p/a.jpg"), info(1, .ready, path: "/p/b.jpg")])
         XCTAssertEqual(PhotoViewerModel(item: gone, start: 1, senderName: "Ana").pages.map(\.index), [1])
+    }
+
+    /// Partie D: a video whose file is here is a page, in album order; one
+    /// still downloading is not (its head is never played, saved or shared).
+    func testPagesIncludeVideosInOrder() {
+        let item = item([info(0, .ready, path: "/p/a.jpg"), video(1, .ready, path: "/p/b"),
+                         video(2, .downloading, head: "/p/c")])
+        let model = PhotoViewerModel(item: item, start: 1, senderName: "Ana")
+        guard model.pages.count == 2 else { return XCTFail("\(model.pages.count) pages") }
+        XCTAssertEqual(model.pages.map(\.index), [0, 1])
+        XCTAssertEqual(model.pages.map(\.kind), [.photo, .video])
+        XCTAssertEqual(model.pages[1].path, "/p/b")
+        XCTAssertEqual(model.pages[1].mime, "video/mp4")
+        XCTAssertEqual(model.pages[1].durationMs, 62_000)
+        XCTAssertNil(model.pages[0].durationMs)
+        XCTAssertEqual(model.current, 1, "the tapped video's page")
+        XCTAssertFalse(model.pages.contains { $0.path == "/p/c" }, "a head is never a page")
+    }
+
+    /// A received MIME is allowlisted once, for the page: what is saved,
+    /// shared or played is only ever one of the four known types.
+    func testPageMimeIsAllowlisted() {
+        let item = item([info(0, .ready, path: "/p/a", mime: "image/png"), video(1, .ready, path: "/p/b", mime: "video/x"),
+                         video(2, .ready, path: "/p/c", mime: "video/quicktime"),
+                         info(3, .ready, path: "/p/d", mime: "image/gif")])
+        let model = PhotoViewerModel(item: item, start: 0, senderName: "Ana")
+        XCTAssertEqual(model.pages.map(\.mime), ["image/jpeg", "video/mp4", "video/quicktime", "image/gif"])
+    }
+
+    /// "Vidéo 2 sur 3"; a video alone is "Vidéo".
+    func testSpokenVideoPage() {
+        let model = PhotoViewerModel(item: item([info(0, .ready, path: "/p/a"), video(1, .ready, path: "/p/b"),
+                                                 info(2, .ready, path: "/p/c")]),
+                                     start: 0, senderName: "Ana")
+        model.language = (Bundle.strings(for: Locale(identifier: "fr")), Locale(identifier: "fr"))
+        XCTAssertEqual(model.spokenLabel(page: 1), "Vidéo 2 sur 3")
+        XCTAssertEqual(model.spokenLabel(page: 0), "Photo 1 sur 3")
+        let one = PhotoViewerModel(item: item([video(0, .ready, path: "/p/b")]), start: 0, senderName: "Ana")
+        one.language = (Bundle.strings(for: Locale(identifier: "fr")), Locale(identifier: "fr"))
+        XCTAssertEqual(one.spokenLabel(page: 0), "Vidéo")
+        one.language = (Bundle.strings(for: Locale(identifier: "en")), Locale(identifier: "en"))
+        XCTAssertEqual(one.spokenLabel(page: 0), "Video")
     }
 
     /// Under VoiceOver the bars never hide: no control is ever out of reach.
@@ -130,5 +182,10 @@ final class PhotoViewerModelTests: XCTestCase {
                        "Barking 2026-12-07 14.03.09.jpg")
         XCTAssertEqual(ExportedPhoto.fileName(mime: "image/gif", date: date, timeZone: TimeZone(identifier: "UTC")!),
                        "Barking 2026-12-07 14.03.09.gif")
+        XCTAssertEqual(ExportedPhoto.fileName(mime: "video/mp4", date: date, timeZone: TimeZone(identifier: "UTC")!),
+                       "Barking 2026-12-07 14.03.09.mp4")
+        XCTAssertEqual(ExportedPhoto.fileName(mime: "video/quicktime", date: date,
+                                              timeZone: TimeZone(identifier: "UTC")!),
+                       "Barking 2026-12-07 14.03.09.mov")
     }
 }
