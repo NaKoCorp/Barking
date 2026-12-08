@@ -493,8 +493,7 @@ private struct AlbumCell: View {
         case .voice: "waveform"
         case .photo, .file: "doc"
         }
-        let name = NotificationContent.attachmentText(AttachmentPreview(kind: kind, count: 1, mixed: false),
-                                                      caption: "", bundle: NotificationContent.strings(for: locale))
+        let name = kind.oneItemName(locale: locale)
         return Color.surfaceAlt
             .overlay {
                 VStack(spacing: Space.s1) {

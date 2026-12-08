@@ -28,6 +28,14 @@ final class AlbumPhaseTests: XCTestCase {
         XCTAssertEqual(AlbumPhase.of(items, preparing: false), .uploading(done: 1_500, total: 5_000))
     }
 
+    /// One item's kind in the kit's words, the one helper the tile, the
+    /// viewer's label and its share preview use (Task 11 M2).
+    func testOneItemName() {
+        XCTAssertEqual(AttachmentKind.video.oneItemName(locale: Locale(identifier: "en")), "Video")
+        XCTAssertEqual(AttachmentKind.video.oneItemName(locale: Locale(identifier: "fr")), "Vidéo")
+        XCTAssertEqual(AttachmentKind.photo.oneItemName(locale: Locale(identifier: "fr")), "Photo")
+    }
+
     func testPrecedence() {
         XCTAssertEqual(AlbumPhase.of([item(.failed), item(.toDownload)], preparing: false), .failed)
         XCTAssertEqual(AlbumPhase.of([item(.toDownload, size: 10), item(.toDownload, size: 5), item(.expired)], preparing: false),

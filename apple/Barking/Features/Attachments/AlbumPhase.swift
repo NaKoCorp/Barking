@@ -149,3 +149,12 @@ enum AlbumPhase: Equatable {
         }
     }
 }
+
+extension AttachmentKind {
+    /// One item of this kind in the kit's words ("Video", "Vidéo"), as the
+    /// notification and the chats list say it.
+    func oneItemName(locale: Locale) -> String {
+        NotificationContent.attachmentText(AttachmentPreview(kind: self, count: 1, mixed: false), caption: "",
+                                           bundle: NotificationContent.strings(for: locale))
+    }
+}
