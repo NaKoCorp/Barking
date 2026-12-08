@@ -2,7 +2,7 @@ import Foundation
 
 /// Sizes as the attachment bubbles say them (plan, Decisions "units"):
 /// binary, `KB`/`MB` in English and `Ko`/`Mo` in French, the locale's
-/// decimal separator. Under 1 MiB whole KiB rounded up (at least 1);
+/// decimal separator. Up to 1023 KiB whole KiB rounded up (at least 1);
 /// under 10 MiB one decimal; above, whole. The done side of a progress is
 /// rounded down, from 0, and reads the total only once all is done.
 enum ByteText {
@@ -11,54 +11,54 @@ enum ByteText {
 
     /// "1 KB", "2.3 MB", "48 MB".
     static func size(_ bytes: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        switch scale(of: bytes) {
-        case .kilo:
-            return String(localized: "\(Int64(kilobytes(bytes))) KB", bundle: bundle, locale: locale)
-        case .mega(let decimals):
-            return String(localized: "\(megabytes(bytes, decimals, locale)) MB", bundle: bundle, locale: locale)
+        switch amounts(done: bytes, total: bytes, locale: locale) {
+        case .kilo(_, let total): String(localized: "\(total) KB", bundle: bundle, locale: locale)
+        case .mega(_, let total): String(localized: "\(total) MB", bundle: bundle, locale: locale)
         }
     }
 
     /// "2.3 megabytes", "1 kilobyte": the units spelled out, for VoiceOver.
     static func spoken(_ bytes: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        switch scale(of: bytes) {
-        case .kilo:
-            return String(localized: "\(Int64(kilobytes(bytes))) kilobytes", bundle: bundle, locale: locale)
-        case .mega(let decimals):
-            return String(localized: "\(megabytes(bytes, decimals, locale)) megabytes", bundle: bundle, locale: locale)
+        switch amounts(done: bytes, total: bytes, locale: locale) {
+        case .kilo(_, let total): String(localized: "\(total) kilobytes", bundle: bundle, locale: locale)
+        case .mega(_, let total): String(localized: "\(total) megabytes", bundle: bundle, locale: locale)
         }
     }
 
     /// "12 / 48 MB": both sides in the total's unit and precision.
     static func progress(done: UInt64, total: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        switch scale(of: total) {
-        case .kilo:
-            let (d, t) = (Int64(doneKilobytes(done, total)), Int64(kilobytes(total)))
-            return String(localized: "\(d) / \(t) KB", bundle: bundle, locale: locale)
-        case .mega(let decimals):
-            let (d, t) = (doneMegabytes(done, total, decimals, locale), megabytes(total, decimals, locale))
-            return String(localized: "\(d) / \(t) MB", bundle: bundle, locale: locale)
+        switch amounts(done: done, total: total, locale: locale) {
+        case .kilo(let d, let t): String(localized: "\(d) / \(t) KB", bundle: bundle, locale: locale)
+        case .mega(let d, let t): String(localized: "\(d) / \(t) MB", bundle: bundle, locale: locale)
         }
     }
 
     /// "12 of 48 MB", for VoiceOver.
     static func spokenProgress(done: UInt64, total: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        switch scale(of: total) {
-        case .kilo:
-            let (d, t) = (Int64(doneKilobytes(done, total)), Int64(kilobytes(total)))
-            return String(localized: "\(d) of \(t) KB", bundle: bundle, locale: locale)
-        case .mega(let decimals):
-            let (d, t) = (doneMegabytes(done, total, decimals, locale), megabytes(total, decimals, locale))
-            return String(localized: "\(d) of \(t) MB", bundle: bundle, locale: locale)
+        switch amounts(done: done, total: total, locale: locale) {
+        case .kilo(let d, let t): String(localized: "\(d) of \(t) KB", bundle: bundle, locale: locale)
+        case .mega(let d, let t): String(localized: "\(d) of \(t) MB", bundle: bundle, locale: locale)
         }
     }
 
-    private enum Scale { case kilo, mega(decimals: Int) }
+    /// Both sides of an amount in the total's unit: whole KiB, or MiB as
+    /// the locale writes them in the total's precision. A size is its own
+    /// total, all done.
+    private enum Amounts {
+        case kilo(done: Int64, total: Int64)
+        case mega(done: String, total: String)
+    }
 
-    private static func scale(of bytes: UInt64) -> Scale {
-        if bytes < mib { return .kilo }
+    /// The one scale switch (#134) every reading goes through. Above
+    /// 1023 KiB a size reads in MiB: rounded up, it would read "1024 KB"
+    /// (pre-flight F4).
+    private static func amounts(done: UInt64, total: UInt64, locale: Locale) -> Amounts {
+        guard total > 1023 * kib else {
+            return .kilo(done: Int64(doneKilobytes(done, total)), total: Int64(kilobytes(total)))
+        }
         // 9.96 MiB reads "10", not "10.0".
-        return .mega(decimals: Double(bytes) / Double(mib) < 9.95 ? 1 : 0)
+        let decimals = Double(total) / Double(mib) < 9.95 ? 1 : 0
+        return .mega(done: doneMegabytes(done, total, decimals, locale), total: megabytes(total, decimals, locale))
     }
 
     private static func kilobytes(_ bytes: UInt64) -> UInt64 {

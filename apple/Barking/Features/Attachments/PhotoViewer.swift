@@ -1,10 +1,11 @@
 import BarkingKit
 import SwiftUI
 
-/// An album's photos full screen (spec partie H "Plein écran", plan
-/// Decisions "viewer zoom"): on black, one photo per page, paged sideways
-/// within the album, zoomed by pinch or double tap, closed by a swipe down
-/// at 1x. The top bar (close, sender, date, count, details) and the bottom
+/// An album's photos and videos full screen (spec partie H "Plein écran",
+/// plan Decisions "viewer zoom"): on black, one item per page, paged
+/// sideways within the album, a photo zoomed by pinch or double tap, a
+/// video's poster with its play button (never zoomed), closed by a swipe
+/// down at 1x. The top bar (close, sender, date, count, details) and the bottom
 /// bar hide with a tap, never under VoiceOver. The transfer line is in the
 /// details, never on the photo. Under Reduce Motion it fades in and out,
 /// and a swipe down no longer moves the photo.
@@ -16,11 +17,13 @@ struct PhotoViewer<Details: View>: View {
     let onClose: (_ animated: Bool) -> Void
     /// Hooks of the bottom bar (Task 14): each button shows once its hook
     /// is given, Share and Save only when the model allows them.
-    /// Share hands the system share sheet a temporary copy of the photo;
-    /// Save answers how the library took it.
+    /// Share hands the system share sheet a temporary copy of the photo or
+    /// video; Save answers how the library took it.
     let share: ((PhotoViewerModel.Page) -> ExportedPhoto)?
     let onSave: ((PhotoViewerModel.Page) async -> PhotoSaver.Outcome)?
     let onReply: (() -> Void)?
+    /// A video page's play button: the video full screen (`VideoPlayback`).
+    let onPlay: ((PhotoViewerModel.Page) -> Void)?
     /// The message sheet, from "Details".
     let details: () -> Details
 
@@ -52,17 +55,21 @@ struct PhotoViewer<Details: View>: View {
     @State private var saving = false
     @State private var saveDenied = false
     @State private var saveFailed = false
+    /// What the failed save was: the alert names it.
+    @State private var failedKind: AttachmentKind = .photo
 
     init(model: PhotoViewerModel, fades: Bool, onClose: @escaping (_ animated: Bool) -> Void,
          share: ((PhotoViewerModel.Page) -> ExportedPhoto)? = nil,
          onSave: ((PhotoViewerModel.Page) async -> PhotoSaver.Outcome)? = nil,
-         onReply: (() -> Void)? = nil, @ViewBuilder details: @escaping () -> Details) {
+         onReply: (() -> Void)? = nil, onPlay: ((PhotoViewerModel.Page) -> Void)? = nil,
+         @ViewBuilder details: @escaping () -> Details) {
         self.model = model
         self.fades = fades
         self.onClose = onClose
         self.share = share
         self.onSave = onSave
         self.onReply = onReply
+        self.onPlay = onPlay
         self.details = details
         _shown = State(initialValue: !fades)
     }
@@ -88,7 +95,8 @@ struct PhotoViewer<Details: View>: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .alert(Text("Couldn’t save the photo"), isPresented: $saveFailed) {
+        .alert(failedKind == .video ? Text("Couldn’t save the video") : Text("Couldn’t save the photo"),
+               isPresented: $saveFailed) {
             Button("OK", role: .cancel) {}
         }
         // The share sheet is over: its temporary copies go.
@@ -123,14 +131,27 @@ struct PhotoViewer<Details: View>: View {
         TabView(selection: $model.current) {
             ForEach(Array(model.pages.enumerated()), id: \.element.id) { index, page in
                 let current = index == model.current
-                ViewerPage(page: page, near: model.isNear(index), current: current,
-                           zoomed: current ? $zoomed : .constant(false),
-                           onPinch: { if current { pinching = $0 } }) {
-                    model.toggleBars(voiceOver: voiceOver)
+                let play = page.kind == .video ? onPlay.map { hook in { hook(page) } } : nil
+                Group {
+                    if page.kind == .video {
+                        VideoPage(page: page, near: model.isNear(index), onPlay: play) {
+                            model.toggleBars(voiceOver: voiceOver)
+                        }
+                    } else {
+                        ViewerPage(page: page, near: model.isNear(index), current: current,
+                                   zoomed: current ? $zoomed : .constant(false),
+                                   onPinch: { if current { pinching = $0 } }) {
+                            model.toggleBars(voiceOver: voiceOver)
+                        }
+                    }
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: model.spokenLabel(page: index)))
-                .accessibilityAddTraits(.isImage)
+                .accessibilityValue(Text(verbatim: page.durationMs.map {
+                    DurationText.spoken(ms: $0, locale: model.language.locale)
+                } ?? ""))
+                .accessibilityAddTraits(page.kind == .video ? [] : .isImage)
+                .modifier(PlaysOnActivation(play: play))
                 .accessibilityIdentifier("viewer.page.\(index)")
                 .accessibilityScrollAction { edge in
                     switch edge {
@@ -140,8 +161,8 @@ struct PhotoViewer<Details: View>: View {
                     }
                 }
                 .accessibilityActions {
-                    if index < model.pages.count - 1 { Button("Next photo") { turn(1) } }
-                    if index > 0 { Button("Previous photo") { turn(-1) } }
+                    if let next = model.turnName(from: index, by: 1) { Button(next) { turn(1) } }
+                    if let previous = model.turnName(from: index, by: -1) { Button(previous) { turn(-1) } }
                 }
                 .tag(index)
             }
@@ -247,18 +268,21 @@ struct PhotoViewer<Details: View>: View {
             barButton("info.circle", label: "Details", identifier: "viewer.details") { showsDetails = true }
         }
         .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
-        .background(Color.black.opacity(0.45).ignoresSafeArea(edges: .top))
+        .background(Color.scrim.ignoresSafeArea(edges: .top))
     }
 
     /// The line above the bar after a save: it fades in, stays 2 s and goes.
+    /// One element, which VoiceOver is told of once, by the save's
+    /// announcement (#134).
     private var savedNote: some View {
         Text("Saved to Photos")
             .font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
             .lineLimit(2)
             .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
-            .background(Color.black.opacity(0.45), in: .rect(cornerRadius: Radius.tag))
+            .background(Color.scrim, in: .rect(cornerRadius: Radius.tag))
             .padding(.bottom, Space.s1)
             .transition(.opacity)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("viewer.saved")
     }
 
@@ -278,7 +302,9 @@ struct PhotoViewer<Details: View>: View {
             guard savedLine == line else { return }
             withAnimation(Motion.gated(Motion.feedback, reduceMotion: reduceMotion)) { savedShown = false }
         case .denied: saveDenied = true
-        case .failed: saveFailed = true
+        case .failed:
+            failedKind = page.kind
+            saveFailed = true
         }
     }
 
@@ -288,7 +314,7 @@ struct PhotoViewer<Details: View>: View {
         if share != nil || save != nil || onReply != nil {
             HStack(spacing: 0) {
                 if let share {
-                    ShareButton(item: share(page), path: page.path)
+                    ShareButton(item: share(page), page: page)
                         .frame(maxWidth: .infinity)
                 }
                 if let save {
@@ -303,7 +329,7 @@ struct PhotoViewer<Details: View>: View {
                 }
             }
             .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
-            .background(Color.black.opacity(0.45).ignoresSafeArea(edges: .bottom))
+            .background(Color.scrim.ignoresSafeArea(edges: .bottom))
         }
     }
 
@@ -421,15 +447,125 @@ private struct ViewerPage: View {
     }
 }
 
-/// The bar's Share: the system share sheet with a copy of the photo,
-/// previewed by a small thumbnail.
-private struct ShareButton: View {
-    let item: ExportedPhoto
-    let path: String
-    @State private var thumbnail: Image?
+/// A video's page (plan Decisions "tap to play, never autoplay"): its
+/// poster at the screen's size, whole, never zoomed, with the 64 pt play
+/// button at its centre and the duration under it. The button plays it
+/// full screen; a tap elsewhere hides the bars. Only the page shown and
+/// its neighbours keep their poster.
+private struct VideoPage: View {
+    let page: PhotoViewerModel.Page
+    let near: Bool
+    let onPlay: (() -> Void)?
+    let onTap: () -> Void
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var size: CGSize = .zero
+    @State private var poster: CGImage?
+
+    private struct Load: Equatable {
+        let near: Bool
+        let pixels: Int
+    }
+
+    private static let diameter: CGFloat = 64
 
     var body: some View {
-        ShareLink(item: item, preview: SharePreview("Photo", image: thumbnail ?? Image(systemName: "photo"))) {
+        Color.clear
+            .contentShape(.rect)
+            .onTapGesture(perform: onTap)
+            .overlay {
+                if let poster {
+                    Image(decorative: poster, scale: 1).resizable().interpolation(.medium).scaledToFit()
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay { playButton.overlay(alignment: .top) { duration } }
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
+            .task(id: Load(near: near, pixels: pixels)) { await load() }
+    }
+
+    @ViewBuilder private var playButton: some View {
+        if let onPlay {
+            Button(action: onPlay) { PlayButton(diameter: Self.diameter, symbol: 24) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Play"))
+                .accessibilityIdentifier("viewer.play")
+        } else {
+            PlayButton(diameter: Self.diameter, symbol: 24)
+        }
+    }
+
+    /// Under the button, which stays at the centre; on the scrim, as text
+    /// on a picture is.
+    @ViewBuilder private var duration: some View {
+        if let ms = page.durationMs {
+            Text(verbatim: DurationText.clock(ms: ms))
+                .font(.bMeta).monospacedDigit()
+                .foregroundStyle(Color.white.opacity(0.85))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .lineLimit(1)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Color.scrim, in: RoundedRectangle(cornerRadius: Radius.tag))
+                .fixedSize()
+                .offset(y: Self.diameter + Space.s2)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// The screen's long side in pixels, at most 2048.
+    private var pixels: Int {
+        guard size.width > 0, size.height > 0 else { return 0 }
+        return min(Int((max(size.width, size.height) * displayScale).rounded(.up)), PhotoPreparer.maxSide)
+    }
+
+    private func load() async {
+        guard near else {
+            // Far from the page shown: its poster goes (the cache may keep it).
+            poster = nil
+            return
+        }
+        let pixels = pixels
+        guard pixels > 0 else { return }
+        let still = await AttachmentImages.shared.poster(path: page.path, mime: page.mime, maxPixel: pixels)
+        guard !Task.isCancelled, let still else { return }
+        poster = still
+    }
+}
+
+/// VoiceOver's double-tap on a video's page plays it; a photo's page has
+/// no default action.
+private struct PlaysOnActivation: ViewModifier {
+    let play: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let play {
+            content
+                .accessibilityAction(.default, play)
+                .accessibilityAddTraits(.startsMediaSession)
+                .accessibilityHint(Text("Double-tap to play the video"))
+        } else {
+            content
+        }
+    }
+}
+
+/// The bar's Share: the system share sheet with a copy of the photo or
+/// video, previewed by a small thumbnail (the video's poster).
+private struct ShareButton: View {
+    let item: ExportedPhoto
+    let page: PhotoViewerModel.Page
+    @Environment(\.locale) private var locale
+    @State private var thumbnail: Image?
+
+    private var preview: SharePreview<Image, Never> {
+        let image = thumbnail ?? Image(systemName: page.kind == .video ? "video" : "photo")
+        guard page.kind == .video else { return SharePreview(Text("Photo"), image: image) }
+        // The kit's word, as the bubble and the notification say it.
+        return SharePreview(Text(verbatim: AttachmentKind.video.oneItemName(locale: locale)), image: image)
+    }
+
+    var body: some View {
+        ShareLink(item: item, preview: preview) {
             Image(systemName: "square.and.arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
@@ -437,9 +573,12 @@ private struct ShareButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Share"))
         .accessibilityIdentifier("viewer.share")
-        .task(id: path) {
-            guard let cg = await AttachmentImages.shared.image(path: path, maxPixel: 256) else { return }
-            thumbnail = Image(decorative: cg, scale: 1)
+        .task(id: page.path) {
+            let still = page.kind == .video
+                ? await AttachmentImages.shared.poster(path: page.path, mime: page.mime, maxPixel: 256)
+                : await AttachmentImages.shared.image(path: page.path, maxPixel: 256)
+            guard let still else { return }
+            thumbnail = Image(decorative: still, scale: 1)
         }
     }
 }

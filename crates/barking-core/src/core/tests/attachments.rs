@@ -1262,6 +1262,75 @@ fn chunk_after_cancel_keeps_download_cancelled() {
     assert_eq!(rowless_to(&a, b.device.public().id(), LATER).len(), 1);
 }
 
+/// Spec partie D: a received video shows its file once its first chunk is
+/// in (for a poster frame), and only until it is `Ready`, where `path`
+/// takes over. Never for a photo, nor for my own video.
+#[test]
+fn head_path_once_first_chunk_of_received_video() {
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let bob = b.fingerprint();
+    let size = 9 << 20;
+    assert_eq!(chunk_count(padded_size(size)), 3);
+    let (row, attachment) = received_stub(&mut a, bob, MediaKind::Video, size, 0x45);
+    let head = |a: &Core| a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0].clone();
+    assert!(head(&a).head_path.is_none(), "no file before the download");
+    // The download job creates the file.
+    let file = downloads(&a.next_transfers(NOW, NetKind::Wifi).unwrap())
+        .into_iter()
+        .find(|d| d.attachment == attachment)
+        .map(|d| d.file.clone())
+        .unwrap();
+    assert!(file.is_file());
+    a.record_chunk_downloaded(attachment, 1, NOW, &mut rng)
+        .unwrap();
+    let view = head(&a);
+    assert_eq!(view.phase, AttachmentPhase::Downloading);
+    assert!(view.head_path.is_none(), "chunk 0 not in yet");
+    a.record_chunk_downloaded(attachment, 0, NOW, &mut rng)
+        .unwrap();
+    let view = head(&a);
+    assert_eq!(view.phase, AttachmentPhase::Downloading);
+    assert_eq!(view.head_path.as_deref(), Some(file.as_path()));
+    assert!(view.path.is_none());
+    // A file gone shows none.
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(head(&a).head_path.is_none(), "missing file");
+    std::fs::write(&file, bytes).unwrap();
+    assert!(head(&a).head_path.is_some());
+    // Ready: `path` takes over.
+    a.record_chunk_downloaded(attachment, 2, NOW, &mut rng)
+        .unwrap();
+    let view = head(&a);
+    assert_eq!(view.phase, AttachmentPhase::Ready);
+    assert!(view.head_path.is_none());
+    assert_eq!(view.path.as_deref(), Some(file.as_path()));
+
+    // A received photo, its first chunk in: none.
+    let (prow, photo_att) = received_stub(&mut a, bob, MediaKind::Photo, size, 0x46);
+    assert!(
+        downloads(&a.next_transfers(NOW, NetKind::Wifi).unwrap())
+            .iter()
+            .any(|d| d.attachment == photo_att && d.file.is_file())
+    );
+    a.record_chunk_downloaded(photo_att, 0, NOW, &mut rng)
+        .unwrap();
+    let view = &a.attachment_views(prow, NOW, NetKind::Wifi).unwrap()[0];
+    assert_eq!(view.phase, AttachmentPhase::Downloading);
+    assert!(view.head_path.is_none());
+
+    // My own video: `path`, never `head_path`.
+    let src = prepared(dir.path(), "mine.mp4", 300_000);
+    let mine = a
+        .send_attachments(&[bob], vec![video(src)], "", None, None, NOW, &mut rng)
+        .unwrap()[0];
+    let view = &a.attachment_views(mine, NOW, NetKind::Wifi).unwrap()[0];
+    assert_eq!(view.phase, AttachmentPhase::Uploading);
+    assert!(view.path.is_some());
+    assert!(view.head_path.is_none());
+}
+
 /// Once every expected device confirmed, the erasure takes the attachment
 /// and the third holder is no longer filled in the same run.
 #[test]

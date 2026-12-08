@@ -45,7 +45,7 @@ final class FakePreparations: @unchecked Sendable {
 
     static func key(_ source: PreviewSource) -> String {
         switch source {
-        case .file(let url): url.lastPathComponent
+        case .file(let url), .movie(let url): url.lastPathComponent
         case .camera: "camera"
         }
     }
@@ -72,20 +72,27 @@ final class FakePreparations: @unchecked Sendable {
     }
 }
 
-/// Counts the background tasks a sender begins and ends.
+/// Counts the background tasks a sender begins and ends, and keeps each
+/// expiry hook it is given, for a test to play iOS taking the time back.
 @MainActor
 final class FakeBackground {
     private(set) var begun = 0
     private(set) var ended = 0
+    private(set) var expiries: [@MainActor () -> Void] = []
     /// What `atBegin`/`atEnd` read when each happened.
     var atBegin: () -> Int = { 0 }
     private(set) var readAtBegin: [Int] = []
     var atEnd: () -> Int = { 0 }
     private(set) var readAtEnd: [Int] = []
 
-    var begin: @MainActor () -> (() -> Void) {
-        { [self] in
+    /// The name each task was begun with.
+    private(set) var names: [String] = []
+
+    var begin: @MainActor (_ name: String, _ onExpire: @escaping @MainActor () -> Void) -> (() -> Void) {
+        { [self] name, onExpire in
             begun += 1
+            names.append(name)
+            expiries.append(onExpire)
             readAtBegin.append(atBegin())
             return { [self] in
                 ended += 1
@@ -93,6 +100,143 @@ final class FakeBackground {
             }
         }
     }
+}
+
+/// A stand-in for `VideoPreparer` in `AttachmentSender`: the probe answers
+/// at once (too large for the names in `tooLarge`, unreadable for those in
+/// `unreadable`); each compression reports `progress`, then is held until
+/// released, counted while it runs, and throws the errors `failures` holds
+/// for its name, one per start, in order. A movie's key is its file name.
+final class FakeVideos: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: Bool
+    private var _running = 0
+    private var _peak = 0
+    private var _started: [String] = []
+    private var _cancelled = 0
+    private var _tooLarge: Set<String> = []
+    private var _unreadable: Set<String> = []
+    private var _failures: [String: [any Error]] = [:]
+    private var _progress: [Double] = []
+
+    init(held: Bool = false) { self.held = held }
+
+    var running: Int { lock.withLock { _running } }
+    var peak: Int { lock.withLock { _peak } }
+    var started: [String] { lock.withLock { _started } }
+    /// Compressions that ended on a cancellation.
+    var cancelled: Int { lock.withLock { _cancelled } }
+    var tooLarge: Set<String> {
+        get { lock.withLock { _tooLarge } }
+        set { lock.withLock { _tooLarge = newValue } }
+    }
+    var unreadable: Set<String> {
+        get { lock.withLock { _unreadable } }
+        set { lock.withLock { _unreadable = newValue } }
+    }
+    var failures: [String: [any Error]] {
+        get { lock.withLock { _failures } }
+        set { lock.withLock { _failures = newValue } }
+    }
+    var progress: [Double] {
+        get { lock.withLock { _progress } }
+        set { lock.withLock { _progress = newValue } }
+    }
+
+    func releaseAll() { lock.withLock { held = false } }
+
+    /// The duration each probe reports.
+    var durationMs: UInt32 {
+        get { lock.withLock { _durationMs } }
+        set { lock.withLock { _durationMs = newValue } }
+    }
+    private var _durationMs: UInt32 = 3000
+
+    /// Probes wait while this holds.
+    var probesHeld: Bool {
+        get { lock.withLock { _probesHeld } }
+        set { lock.withLock { _probesHeld = newValue } }
+    }
+    private var _probesHeld = false
+
+    /// A movie of `name` in the temporary directory (never read).
+    static func movie(_ name: String) -> PreviewSource {
+        .movie(FileManager.default.temporaryDirectory.appending(path: "\(name).mov"))
+    }
+
+    /// Where the video of movie `key` is compressed.
+    static func output(_ key: String) -> URL {
+        FileManager.default.temporaryDirectory.appending(path: "prepared-\(key).mp4")
+    }
+
+    /// The closure `AttachmentSender` takes as `probeVideo`.
+    var probe: @Sendable (URL) async throws -> VideoProbe {
+        { [self] movie in
+            let key = movie.lastPathComponent
+            while probesHeld { try await Task.sleep(for: .milliseconds(2)) }
+            if unreadable.contains(key) { throw VideoPreparationError.unreadable }
+            let big = tooLarge.contains(key)
+            return VideoProbe(durationMs: durationMs, width: 1280, height: 720,
+                              estimatedBytes: big ? VideoPreparer.maxBytes + 1 : 500_000,
+                              blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj", stripped: 0,
+                              videoBitRate: 1_200_000, audioBitRate: 96_000)
+        }
+    }
+
+    /// The closure `AttachmentSender` takes as `prepareVideo`.
+    var prepare: AttachmentSender.VideoPreparation {
+        { [self] movie, probed, active, report in
+            try await run(movie, probed: probed, active: active(), report: report)
+        }
+    }
+
+    /// Reports `value` through the progress of the compression that
+    /// started last, at any time (a late report after its end included).
+    func report(_ value: Double) { lock.withLock { _reporter }?(value) }
+    private var _reporter: (@Sendable (Double) -> Void)?
+
+    /// What `isActive` said as each compression started.
+    var activeSeen: [Bool] { lock.withLock { _activeSeen } }
+    private var _activeSeen: [Bool] = []
+
+    private func run(_ movie: URL, probed: VideoProbe, active: Bool,
+                     report: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
+        let key = movie.lastPathComponent
+        let failure: (any Error)? = lock.withLock {
+            _reporter = report
+            _activeSeen.append(active)
+            _running += 1
+            _peak = max(_peak, _running)
+            _started.append(key)
+            guard var errors = _failures[key], !errors.isEmpty else { return nil }
+            let first = errors.removeFirst()
+            _failures[key] = errors
+            return first
+        }
+        defer { lock.withLock { _running -= 1 } }
+        if let failure { throw failure }
+        for value in progress { report(value) }
+        do {
+            while lock.withLock({ held }) { try await Task.sleep(for: .milliseconds(2)) }
+        } catch {
+            lock.withLock { _cancelled += 1 }
+            throw error
+        }
+        return PreparedVideo(url: Self.output(key), mime: "video/mp4", width: probed.width, height: probed.height,
+                             durationMs: probed.durationMs, blurhash: probed.blurhash, originalBytes: 1000,
+                             stripped: probed.stripped)
+    }
+}
+
+/// An active flag a test sets.
+final class FakeActive: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = true
+    var value: Bool {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
+    var read: @Sendable () -> Bool { { [self] in value } }
 }
 
 extension XCTestCase {

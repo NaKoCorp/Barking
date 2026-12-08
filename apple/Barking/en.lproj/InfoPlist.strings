@@ -1,3 +1,4 @@
-"NSCameraUsageDescription" = "Take photos to send, and scan a contact's or a relay's Barking code.";
-"NSPhotoLibraryAddUsageDescription" = "Save the photos you receive to your library.";
+"NSCameraUsageDescription" = "Take photos and videos to send, and scan a contact's or a relay's Barking code.";
+"NSMicrophoneUsageDescription" = "Record sound with the videos you film.";
+"NSPhotoLibraryAddUsageDescription" = "Save the photos and videos you receive to your library.";
 "Barking device link" = "Barking device link";
