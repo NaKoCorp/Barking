@@ -31,6 +31,9 @@ struct AttachMenu: View {
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
+        // The rows read top to bottom as `rows` lists them (spec H), even
+        // though the menu opens upwards, which the system would reverse.
+        .menuOrder(.fixed)
         .accessibilityLabel(Text("Attach"))
         // The menu took the hourglass's place: the delay on is said here.
         .accessibilityValue(Text(verbatim: Self.delayValue(model.ttl, bundle: .strings(for: locale), locale: locale)))
