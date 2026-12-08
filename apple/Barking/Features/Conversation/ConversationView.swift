@@ -476,23 +476,26 @@ struct ConversationView: View {
             for file in files { AttachmentSender.removePickedCopy(.file(file.url)) }
             return
         }
-        let preview = self.preview ?? SendPreviewModel(sender: sender)
-        preview.add(files)
-        self.preview = preview
-        if failed > 0 { preview.someNotLoaded = true }
+        toPreview {
+            $0.add(files)
+            if failed > 0 { $0.someNotLoaded = true }
+        }
     }
 
     /// The camera's photo or movie goes to the preview sheet as a picked
     /// one does; a movie that could not be kept is said.
     private func captured(_ result: CameraResult) {
-        let preview = self.preview ?? SendPreviewModel(sender: sender)
         switch result {
-        case .photo(let image, let metadata): preview.add(camera: image, metadata: metadata)
-        case .movie(let url): preview.add(movie: url)
-        case .movieNotKept:
-            model.cameraVideoNotKept()
-            return
+        case .photo(let image, let metadata): toPreview { $0.add(camera: image, metadata: metadata) }
+        case .movie(let url): toPreview { $0.add(movie: url) }
+        case .movieNotKept: model.cameraVideoNotKept()
         }
+    }
+
+    /// Adds to the preview sheet, made when none is up.
+    private func toPreview(_ add: (SendPreviewModel) -> Void) {
+        let preview = self.preview ?? SendPreviewModel(sender: sender)
+        add(preview)
         self.preview = preview
     }
 
