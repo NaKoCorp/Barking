@@ -387,11 +387,16 @@ final class PickedMediaTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let movie = dir.appending(path: "camera.mov")
         try Data([1, 2, 3]).write(to: movie)
-        guard case .movie(let copy) = await CameraResult.keep(movie, into: { dir }) else {
+        let onMain = FakeActive()
+        guard case .movie(let copy) = await CameraResult.keep(movie, into: {
+            onMain.value = Thread.isMainThread
+            return dir
+        }) else {
             return XCTFail("not kept")
         }
         XCTAssertEqual(try Data(contentsOf: copy), Data([1, 2, 3]))
         XCTAssertNotEqual(copy, movie)
+        XCTAssertFalse(onMain.value, "copied off the main thread")
         guard case .movieNotKept = await CameraResult.keep(dir.appending(path: "gone.mov"), into: { dir }) else {
             return XCTFail("a failed copy is said")
         }
