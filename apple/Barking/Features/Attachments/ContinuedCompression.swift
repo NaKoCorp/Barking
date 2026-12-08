@@ -148,8 +148,9 @@ private final class SystemContinuedTask: ContinuedTask {
 
     init(_ task: BGContinuedProcessingTask) {
         self.task = task
-        // iOS may call it on any queue.
-        task.expirationHandler = { [weak self] in
+        // iOS may call it on any queue: `@Sendable`, so that no main-actor
+        // check runs where it is called; it hops to the main actor.
+        task.expirationHandler = { @Sendable [weak self] in
             Task { @MainActor in self?.expirationHandler?() }
         }
     }
