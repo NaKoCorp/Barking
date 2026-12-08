@@ -197,6 +197,46 @@ final class UITestSeedTests: XCTestCase {
         }
     }
 
+    // MARK: The voice scenario (spec partie E, plan Task 12, F17, F24)
+
+    /// A 3 s voice prepared as the app prepares a recording, sent to Sam and
+    /// still uploading: its file stays here, its reference carries the
+    /// duration and a 32-byte waveform, and no scratch recording is left.
+    func testVoiceSendsAPreparedVoiceStillUploading() async throws {
+        let scratch = try FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())
+            .filter { $0.hasSuffix(".m4a") }
+        try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "voice", "-BarkingUITestSeedCard", samCardForTests])
+        let device = try XCTUnwrap(DeviceFactory.openExisting(lockTimeoutMs: 1_000))
+        let sam = try XCTUnwrap(device.contacts().first?.fingerprint)
+        let messages = try device.messagesWith(contact: sam)
+        XCTAssertEqual(messages.count, 1)
+        let message = try XCTUnwrap(messages.first)
+        XCTAssertTrue(message.outgoing)
+        XCTAssertEqual(message.body, "")
+        let items = try device.attachments(messageId: message.id)
+        XCTAssertEqual(items.map(\.kind), [.voice])
+        let voice = try XCTUnwrap(items.first)
+        XCTAssertEqual(voice.phase, .uploading)
+        XCTAssertEqual(voice.mime, VoiceFormat.mime)
+        XCTAssertEqual(Double(try XCTUnwrap(voice.durationMs)), Double(UITestSeed.voiceDurationMs), accuracy: 100)
+        XCTAssertEqual(voice.waveform?.count, 32)
+        // The tone rises: its last bar is the loudest, never flat.
+        XCTAssertEqual(VoiceWaveform.unpack(voice.waveform).last, 15)
+        let path = try XCTUnwrap(voice.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        let tracks = try await AVURLAsset(url: URL(fileURLWithPath: path), options: VideoPoster.options(mime: voice.mime))
+            .loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())
+            .filter { $0.hasSuffix(".m4a") }, scratch, "the scratch recording is left")
+    }
+
+    func testVoiceWithoutCardThrows() {
+        XCTAssertThrowsError(try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "voice"])) {
+            XCTAssertEqual($0 as? UITestSeed.Error, .missingCard("voice"))
+        }
+    }
+
     func testAlbumWithoutCardThrows() {
         XCTAssertThrowsError(try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "album"])) {
             XCTAssertEqual($0 as? UITestSeed.Error, .missingCard("album"))
