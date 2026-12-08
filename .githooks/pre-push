@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Before each push: the security checks on the commits being pushed (secrets,
-# credential files) and on the tree (trivy, cargo-deny, workflows), then the
-# full test suite (scripts/check.sh --full).
-# Installed by scripts/install-hooks.sh. Bypass (then the CI checks it):
-# git push --no-verify
+# Before each push: only what is fast and cannot be undone once pushed to a
+# public repository, on the commits being pushed: no credential file, no
+# secret (scripts/security-check.sh --push). The CI requires everything else
+# before a merge: tests, clippy, script lint, trivy, cargo-deny, workflow
+# linters. Installed by scripts/install-hooks.sh.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 zero="0000000000000000000000000000000000000000"
-checked=false
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$zero" ] && continue # branch deletion
   if [ "$remote_sha" = "$zero" ]; then
@@ -17,9 +16,5 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     base="$remote_sha"
   fi
   echo "pre-push: $local_ref → $remote_ref ($base..$local_sha)"
-  "$root/scripts/security-check.sh" --range "$base..$local_sha"
-  checked=true
+  "$root/scripts/security-check.sh" --push "$base..$local_sha"
 done
-$checked || echo "pre-push: nothing to check"
-# Tests: once for the whole push, not once per ref.
-"$root/scripts/check.sh" --full

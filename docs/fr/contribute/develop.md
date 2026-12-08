@@ -36,7 +36,7 @@ Dans l'ordre, il lance :
 - les tests des scripts de déploiement (`scripts/tests/stack-init.sh`, `scripts/tests/relay-replica.sh`), qui utilisent de fausses commandes `docker` et `ssh` et n'ont besoin d'aucun démon ;
 - si `docker compose` est installé, `scripts/tests/compose-config.sh`, qui résout [`deploy/compose.yaml`](../../../deploy/compose.yaml) pour les deux profils.
 
-Le profil nextest `default` sert au travail courant, parce qu'il est rapide : il laisse de côté les binaires de test qui démarrent de vrais nœuds en QUIC ou qui prennent plus de deux secondes. Avant de pousser, lancez-les tous :
+Le profil nextest `default` sert au travail courant, parce qu'il est rapide : il laisse de côté les binaires de test qui démarrent de vrais nœuds en QUIC ou qui prennent plus de deux secondes. La CI les lance tous sur chaque pull request ; pour les lancer vous-même :
 
 ```sh
 scripts/check.sh --full
@@ -54,10 +54,10 @@ cargo nextest run -p barking-core
 
 `scripts/install-hooks.sh` crée dans le dossier des hooks de votre clone des liens vers les hooks versionnés de `.githooks/`. Il refuse de remplacer un hook existant qui n'est pas un lien symbolique, et ne touche pas aux autres hooks.
 
-- **pre-commit** : `scripts/security-check.sh --staged`, puis `cargo fmt --check` si un fichier Rust est indexé.
-- **pre-push** : `scripts/security-check.sh --range` sur les commits poussés, puis `scripts/check.sh --full`.
+- **pre-commit** : `scripts/security-check.sh --staged` sur les changements indexés : aucun fichier d'identifiants, aucun secret.
+- **pre-push** : `scripts/security-check.sh --push` sur les commits poussés : les deux mêmes contrôles.
 
-`git commit --no-verify` et `git push --no-verify` les contournent, mais la CI refait les mêmes contrôles sur chaque pull request.
+Chacun prend une seconde. Les hooks ne gardent que ce qui ne se rattrape pas une fois les commits publics : un secret dans l'historique. Le formatage, clippy, les tests et les autres contrôles de sécurité tournent dans la CI, qui les exige avant un merge. Ne contournez pas les hooks avec `--no-verify` : un secret trouvé par la CI est déjà publié.
 
 ## Contrôles de sécurité
 
@@ -65,18 +65,19 @@ cargo nextest run -p barking-core
 
 | Mode | Quand | Ce qu'il couvre |
 |---|---|---|
-| `--staged` | pre-commit | les changements sur le point d'être commités |
-| `--range <a>..<b>` | pre-push, pull requests | ces commits |
+| `--staged` | pre-commit | les changements sur le point d'être commités, fichiers et gitleaks seulement |
+| `--push <a>..<b>` | pre-push | ces commits, fichiers et gitleaks seulement |
+| `--range <a>..<b>` | pull requests | ces commits |
 | `--all` | à la main | tout l'historique et toute l'arborescence |
 
 | Contrôle | Ce qu'il refuse | Modes |
 |---|---|---|
 | fichiers | les fichiers d'identifiants (clés APNs, certificats, profils de provisionnement, `.env`, clés SSH, `apple/Local.xcconfig`), quel que soit leur contenu | tous |
 | gitleaks | les secrets dans les commits ou dans le diff indexé | tous |
-| shellcheck | les avertissements dans les scripts shell modifiés | tous |
-| trivy | les dépendances vulnérables, secrets et erreurs de configuration classés HIGH ou CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | sauf `--staged` |
-| cargo-deny | les avis RustSec, les licences incompatibles avec l'AGPL, les sources autres que crates.io ([`deny.toml`](../../../deny.toml)) | sauf `--staged` |
-| zizmor, actionlint | les problèmes dans les workflows GitHub Actions | sauf `--staged` |
+| shellcheck | les avertissements dans les scripts shell modifiés | `--range`, `--all` |
+| trivy | les dépendances vulnérables, secrets et erreurs de configuration classés HIGH ou CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | `--range`, `--all` |
+| cargo-deny | les avis RustSec, les licences incompatibles avec l'AGPL, les sources autres que crates.io ([`deny.toml`](../../../deny.toml)) | `--range`, `--all` |
+| zizmor, actionlint | les problèmes dans les workflows GitHub Actions | `--range`, `--all` |
 
 Un outil manquant fait échouer le contrôle, avec la façon de l'installer.
 
