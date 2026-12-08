@@ -143,10 +143,18 @@ mod tests {
                 assert_eq!(clean_file_name(name).as_ref(), Some(name), "{raw:?}");
             }
         }
-        // The byte counts the plan gives.
-        assert_eq!(vectors[9].1.as_ref().unwrap().len(), 254);
-        assert_eq!(vectors[11].1.as_ref().unwrap().len(), 238);
-        assert_eq!(vectors[18].1.as_ref().unwrap().len(), 254);
+        // The byte counts the plan gives, keyed by row: a row added or
+        // moved above never shifts them.
+        let bytes_of = |raw: &str| {
+            vectors
+                .iter()
+                .find(|(r, _)| r == raw)
+                .and_then(|(_, want)| want.as_ref())
+                .map(String::len)
+        };
+        assert_eq!(bytes_of(&("\u{E9}".repeat(200) + ".pdf")), Some(254));
+        assert_eq!(bytes_of(&(family.repeat(30) + ".png")), Some(238));
+        assert_eq!(bytes_of(&("a".repeat(250) + " bcdef.pdf")), Some(254));
     }
 
     /// Each listed character goes, ZWJ stays, and a cut never splits a
