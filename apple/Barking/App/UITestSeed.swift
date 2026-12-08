@@ -1,5 +1,6 @@
 #if BARKING_DEV
 import BarkingKit
+import CoreMedia
 import Foundation
 import UIKit
 
@@ -40,6 +41,7 @@ enum UITestSeed {
         case "deliveries": try deliveries(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "history": try history(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "album": try album(card: value(of: "-BarkingUITestSeedCard", in: arguments))
+        case "video": try video(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         default: throw Error.unknownScenario(scenario)
         }
     }
@@ -96,6 +98,59 @@ enum UITestSeed {
         }
         _ = try device.sendAttachments(contacts: [sam], items: photos.map(\.input), caption: albumCaption,
                                        replyTo: nil, ttlSecs: nil)
+    }
+
+    /// The length of the `video` scenario's video.
+    static let videoDurationMs: UInt32 = 3000
+
+    /// `ready`, then a mixed album to Sam captioned "Plage": the album's
+    /// first two photos, then a 3 s 1280 x 720 H.264/AAC video (its
+    /// BlurHash from its poster frame's colour). It stays
+    /// `Uploading`, as `album` does. The video is written by `SampleVideo`,
+    /// not prepared: its compression is the unit tests' (F14).
+    private static func video(card: String?) throws {
+        let (device, sam) = try ready(card: card)
+        guard let sam else { throw Error.missingCard("video") }
+        let dir = try SharedPaths.preparing
+        let photos = try albumColors.prefix(2).enumerated().map { i, color in
+            try PhotoPreparer.prepare(cameraImage: albumImage(color, landscape: i == 0), metadata: nil, into: dir).input
+        }
+        _ = try device.sendAttachments(contacts: [sam], items: photos + [sampleVideo(in: dir)], caption: albumCaption,
+                                       replyTo: nil, ttlSecs: nil)
+    }
+
+    /// The written video's outcome, handed from the writer's task to the
+    /// main thread waiting on it.
+    private final class Written: @unchecked Sendable {
+        var error: Swift.Error?
+    }
+
+    /// Writes the scenario's video into `dir` and describes it as the app
+    /// sends a prepared one. The main thread waits for the writer, which
+    /// never needs it: `apply` runs before the first screen.
+    private static func sampleVideo(in dir: URL) throws -> AttachmentInput {
+        let url = dir.appendingPathComponent("\(UUID().uuidString).mp4")
+        var options = SampleVideo.Options()
+        options.seconds = Double(videoDurationMs) / 1000
+        options.fileType = .mp4
+        options.faststart = true
+        let written = Written()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { [options] in
+            do { try await SampleVideo.write(options, to: url) } catch { written.error = error }
+            done.signal()
+        }
+        done.wait()
+        if let error = written.error { throw error }
+        let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64 ?? 0
+        // The BlurHash of the poster frame, as a prepared video's: the
+        // colour of the second the poster is taken at.
+        let at = VideoPoster.time(duration: CMTime(value: CMTimeValue(videoDurationMs), timescale: 1000))
+        let poster = SampleVideo.colourImage(second: Int(at.seconds), size: CGSize(width: 64, height: 36))
+        return AttachmentInput(path: url.path, kind: .video, mime: "video/mp4", width: UInt16(options.size.width),
+                               height: UInt16(options.size.height), durationMs: videoDurationMs, waveform: nil,
+                               fileName: nil, blurhash: poster.flatMap { BlurHash.encode($0) },
+                               originalBytes: bytes, stripped: 0)
     }
 
     /// A plain photo of `color` with a lighter band, so a page of the

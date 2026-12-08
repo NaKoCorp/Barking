@@ -141,6 +141,22 @@ enum SampleVideo {
     /// The colour of each second, BGRA, in turn.
     private static let colours: [UInt32] = [0xFF20_40C0, 0xFF30_A040, 0xFFC0_5020, 0xFF80_8080, 0xFF20_C0C0]
 
+    /// A plain frame of second `second`'s colour at `size` (not noise): the
+    /// picture a BlurHash of the video's poster is drawn from.
+    static func colourImage(second: Int, size: CGSize) -> CGImage? {
+        let bgra = colours[second % colours.count]
+        let channel = { (shift: UInt32) in CGFloat((bgra >> shift) & 0xFF) / 255 }
+        let width = Int(size.width), height = Int(size.height)
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.setFillColor(red: channel(16), green: channel(8), blue: channel(0), alpha: 1)
+        context.fill(CGRect(origin: .zero, size: size))
+        return context.makeImage()
+    }
+
     private static let block = 16
 
     private static func pixelBuffer(pool: CVPixelBufferPool, frame: Int, fps: Int,
