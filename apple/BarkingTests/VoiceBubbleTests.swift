@@ -153,11 +153,19 @@ final class VoiceBubbleTests: XCTestCase {
         XCTAssertTrue(VoiceBubble.isCurrent(player: p, key: key))
     }
 
+    /// The finger's place on the waveform (shown while it scrubs, then
+    /// sought); only a sideways drag scrubs, a vertical one scrolls.
     func testSeekFollowsTheFinger() {
-        XCTAssertEqual(VoiceBubble.seekMs(x: 96, width: 192, durationMs: 60_000), 30_000)
-        XCTAssertEqual(VoiceBubble.seekMs(x: -10, width: 192, durationMs: 60_000), 0)
-        XCTAssertEqual(VoiceBubble.seekMs(x: 500, width: 192, durationMs: 60_000), 60_000)
-        XCTAssertEqual(VoiceBubble.seekMs(x: 50, width: 0, durationMs: 60_000), 0)
+        XCTAssertEqual(VoiceBubble.seekFraction(x: 96, width: 192), 0.5)
+        XCTAssertEqual(VoiceBubble.seekFraction(x: -10, width: 192), 0)
+        XCTAssertEqual(VoiceBubble.seekFraction(x: 500, width: 192), 1)
+        XCTAssertEqual(VoiceBubble.seekFraction(x: 50, width: 0), 0)
+        XCTAssertEqual(VoiceBubble.seekMs(fraction: 0.5, durationMs: 60_000), 30_000)
+        XCTAssertEqual(VoiceBubble.seekMs(fraction: 1.2, durationMs: 60_000), 60_000)
+        XCTAssertTrue(VoiceBubble.scrubs(CGSize(width: 20, height: 5)))
+        XCTAssertTrue(VoiceBubble.scrubs(CGSize(width: -20, height: 5)))
+        XCTAssertFalse(VoiceBubble.scrubs(CGSize(width: 5, height: 30)))
+        XCTAssertFalse(VoiceBubble.scrubs(CGSize(width: 10, height: -10)))
         XCTAssertEqual(VoiceBubble.adjusted(positionMs: 3_000, by: -5_000, durationMs: 60_000), 0)
         XCTAssertEqual(VoiceBubble.adjusted(positionMs: 58_000, by: 5_000, durationMs: 60_000), 60_000)
         XCTAssertEqual(VoiceBubble.adjusted(positionMs: 10_000, by: 5_000, durationMs: 60_000), 15_000)

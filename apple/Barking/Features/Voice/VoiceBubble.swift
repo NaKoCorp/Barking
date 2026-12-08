@@ -46,6 +46,9 @@ struct VoiceBubble: View {
     /// The meta line's height at this text size: the same in every phase.
     @ScaledMetric(relativeTo: .caption) private var metaHeight: CGFloat = 18
     @State private var waveWidth: CGFloat = 0
+    /// Where the finger is while it scrubs the current voice (0…1); the
+    /// voice moves there when it lifts.
+    @GestureState private var scrub: Double?
     /// The preparing ring shows after 300 ms only (C's short ring).
     @State private var spinner = false
 
@@ -171,7 +174,8 @@ struct VoiceBubble: View {
             circleButton(playing ? "pause.fill" : "play.fill", label: playing ? "Pause" : "Play") { toggle() }
                 .disabled(player == nil)
         case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
-            Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0) {
+            // Sized to the 44 pt slot (an album's ring is 48 on its photo).
+            Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0, diameter: 44) {
                 Button { onAction(.cancel) } label: {
                     Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
                         .foregroundStyle(Color.white)
@@ -225,21 +229,39 @@ struct VoiceBubble: View {
     // MARK: The waveform and its line
 
     private func waveform(_ content: VoiceBubbleContent) -> some View {
-        let progress: Double = {
+        let progress: Double = scrub ?? {
             guard current, let player, player.loadedMs > 0 else { return 0 }
             return min(1, Double(player.positionMs) / Double(player.loadedMs))
         }()
+        let mask: GestureMask = current ? .all : .subviews
         return WaveformView(values: Self.values(info, local), progress: progress,
-                            played: outgoing ? Color.white : Color.accentFill,
+                            // `accent`, not `accentFill`: on the dark card `accentFill`
+                            // is under 3:1 (#6640AF in light, #B9A6E0 in dark).
+                            played: outgoing ? Color.white : Color.accent,
                             // Controller Q6: `fgMuted` on `accentFill` fails contrast.
                             rest: outgoing ? Color.white.opacity(0.45) : Color.fgMuted)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { waveWidth = $0 }
             .contentShape(.rect)
-            // A tap or a drag on the current voice's waveform moves it.
-            .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
-                guard let player, current else { return }
-                player.seek(toMs: Self.seekMs(x: drag.location.x, width: waveWidth, durationMs: player.loadedMs))
-            }, including: current ? .all : .subviews)
+            // On the current voice, a tap moves it there…
+            .gesture(SpatialTapGesture().onEnded { tap in seek(to: Self.seekFraction(x: tap.location.x,
+                                                                                       width: waveWidth)) },
+                     including: mask)
+            // …and a sideways drag scrubs, the bars following the finger. A
+            // mostly vertical drag is left to the scroll.
+            .simultaneousGesture(DragGesture(minimumDistance: 8)
+                .updating($scrub) { drag, state, _ in
+                    guard state != nil || Self.scrubs(drag.translation) else { return }
+                    state = Self.seekFraction(x: drag.location.x, width: waveWidth)
+                }
+                .onEnded { drag in
+                    guard Self.scrubs(drag.translation) else { return }
+                    seek(to: Self.seekFraction(x: drag.location.x, width: waveWidth))
+                }, including: mask)
+    }
+
+    private func seek(to fraction: Double) {
+        guard let player, current else { return }
+        player.seek(toMs: Self.seekMs(fraction: fraction, durationMs: player.loadedMs))
     }
 
     @ViewBuilder private func meta(_ content: VoiceBubbleContent, strings: Bundle) -> some View {
@@ -249,7 +271,7 @@ struct VoiceBubble: View {
             case .play(_, let unplayed):
                 Text(verbatim: clock).font(.bMeta).monospacedDigit()
                 if unplayed {
-                    Circle().fill(outgoing ? Color.white : Color.accentFill).frame(width: 6, height: 6)
+                    Circle().fill(outgoing ? Color.white : Color.accent).frame(width: 6, height: 6)
                 }
                 Spacer(minLength: 0)
                 if current, let player { speedButton(player, color: muted) }
@@ -383,12 +405,21 @@ extension VoiceBubble {
         return failed == key
     }
 
-    /// Where a tap at `x` on a waveform `width` wide moves a voice of
-    /// `durationMs`.
-    static func seekMs(x: CGFloat, width: CGFloat, durationMs: UInt32) -> UInt32 {
+    /// Where a finger at `x` on a waveform `width` wide is, 0…1.
+    static func seekFraction(x: CGFloat, width: CGFloat) -> Double {
         guard width > 0 else { return 0 }
-        let fraction = min(max(Double(x / width), 0), 1)
-        return UInt32((fraction * Double(durationMs)).rounded())
+        return min(max(Double(x / width), 0), 1)
+    }
+
+    /// The position at `fraction` of a voice of `durationMs`.
+    static func seekMs(fraction: Double, durationMs: UInt32) -> UInt32 {
+        UInt32((min(max(fraction, 0), 1) * Double(durationMs)).rounded())
+    }
+
+    /// A drag scrubs when it goes more sideways than up or down; otherwise
+    /// it is the list's scroll.
+    static func scrubs(_ translation: CGSize) -> Bool {
+        abs(translation.width) > abs(translation.height)
     }
 
     /// VoiceOver's adjustment: `by` ms from `positionMs`, within the voice.

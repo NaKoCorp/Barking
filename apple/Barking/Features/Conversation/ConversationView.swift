@@ -787,7 +787,11 @@ struct ConversationView: View {
             .onTapGesture {
                 if saved, item.gif == nil, album == nil, voice == nil { sheetOf = SheetTarget(id: item.id) }
             }
-            .swipeToReply(enabled: acts, outgoing: item.outgoing) { model.startReply(item.id) }
+            // The current voice's waveform scrubs sideways: no swipe to reply
+            // there (the menu's "Reply" stays).
+            .swipeToReply(enabled: acts && voice?.current != true, outgoing: item.outgoing) {
+                model.startReply(item.id)
+            }
             .contextMenu {
                 if acts {
                     emojiRow(item)
@@ -1021,8 +1025,8 @@ struct ConversationView: View {
         // A play failure is said first, as the bubble shows it under the waveform.
         let failure = VoiceBubble.playFailed(player: player, key: key)
             ? String(localized: "Couldn’t play this voice message", bundle: strings, locale: locale) : ""
-        return VoiceParts(info: lone.info, content: content, current: current, playing: playing,
-                          value: [failure, spoken.value].filter { !$0.isEmpty }.joined(separator: ", "), hint: VoiceBubble.hint(content, askOutcome: outcome),
+        let value = [failure, spoken.value].filter { !$0.isEmpty }.joined(separator: ", ")
+        return VoiceParts(info: lone.info, content: content, current: current, playing: playing, value: value, hint: VoiceBubble.hint(content, askOutcome: outcome),
                           doubleTap: VoiceBubble.defaultAction(content, askOutcome: outcome),
                           actions: VoiceBubble.actions(content, current: current, askOutcome: outcome),
                           names: spoken.actions)

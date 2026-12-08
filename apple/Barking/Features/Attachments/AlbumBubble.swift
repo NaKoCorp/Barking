@@ -730,6 +730,8 @@ struct PlayButton: View {
 /// Motion. The one ring of the bubbles and the preview (F13).
 struct Ring<Center: View>: View {
     let fraction: Double
+    /// 48 on a photo; a voice bubble's 44 pt control slot takes 44.
+    var diameter: CGFloat = 48
     @ViewBuilder let center: () -> Center
 
     var body: some View {
@@ -742,7 +744,7 @@ struct Ring<Center: View>: View {
                 .barkingAnimation(Motion.feedback, value: fraction)
             center()
         }
-        .frame(width: 48, height: 48)
+        .frame(width: diameter, height: diameter)
     }
 }
 
