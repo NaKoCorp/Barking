@@ -86,7 +86,9 @@ final class AudioFocus {
                     let (category, mode, options) = configuration(role)
                     try session.setCategory(category, mode: mode, options: options)
                     // Or the haptics of locking and cancelling a recording
-                    // are never felt (pre-flight F9).
+                    // are never felt (pre-flight F9). Never set back to
+                    // false: the flag matters only while recording, and the
+                    // other roles' categories do not record (T2).
                     if role == .recording { try session.setAllowHapticsAndSystemSoundsDuringRecording(true) }
                     try session.setActive(true)
                 } else {

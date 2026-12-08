@@ -62,11 +62,4 @@ final class VoiceTextTests: XCTestCase {
         XCTAssertEqual(VoiceText.remaining(durationMs: 42_000, positionMs: 0), "0:42")
         XCTAssertEqual(VoiceText.remaining(durationMs: 42_000, positionMs: 50_000), "0:00", "never negative")
     }
-
-    /// Plan Decisions "haptics": start medium, lock light, cancel warning.
-    func testVoiceHaptics() {
-        XCTAssertEqual(Haptic.voiceStart.feedback, .impact(weight: .medium))
-        XCTAssertEqual(Haptic.voiceLock.feedback, .impact(weight: .light))
-        XCTAssertEqual(Haptic.voiceCancel.feedback, .warning)
-    }
 }

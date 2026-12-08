@@ -102,8 +102,9 @@ final class VideoPlaybackTests: XCTestCase {
     func testRefusedPresentationRollsBack() {
         var applied: [AudioFocus.Role?] = []
         let focus = AudioFocus { applied.append($0) }
+        let previous = VideoPlayback.focus
         VideoPlayback.focus = focus
-        defer { VideoPlayback.focus = nil }
+        defer { VideoPlayback.focus = previous }
         var closes = 0
         let detached = PlayerController()
         VideoPlayback.present(detached, from: UIViewController(), messageId: 7) { closes += 1 }

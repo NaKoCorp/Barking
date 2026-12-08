@@ -1,4 +1,3 @@
-import AVFoundation
 import UIKit
 import XCTest
 @testable import Barking
@@ -8,14 +7,17 @@ import XCTest
 final class ClipAudioTests: XCTestCase {
     private var applied: [AudioFocus.Role?] = []
     private var focus: AudioFocus!
+    /// The app's focus for videos before the test, put back after (T2).
+    private var previousFocus: AudioFocus?
 
     override func setUp() async throws {
+        previousFocus = VideoPlayback.focus
         applied = []
         focus = AudioFocus { [weak self] role in self?.applied.append(role) }
     }
 
     override func tearDown() async throws {
-        VideoPlayback.focus = nil
+        VideoPlayback.focus = previousFocus
     }
 
     private func audio() -> ClipAudio { ClipAudio(focus: focus) }
