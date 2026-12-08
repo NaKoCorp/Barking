@@ -70,20 +70,21 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: CGSize(width: 4000, height: 3000))
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: id, size: CGSize(width: 4000, height: 3000), state: .preparing)],
+                                 items: [PreviewItem(id: id, kind: .photo, size: CGSize(width: 4000, height: 3000), source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "Plage", replyTo: nil, ttlSecs: nil))
         await poll { m.items.contains { $0.preparing != nil } }
         let row = m.items.first { $0.preparing != nil }
         XCTAssertEqual(row?.preparing?.map(\.width), [4000])
         XCTAssertEqual(row?.preparing?.map(\.height), [3000])
-        XCTAssertEqual(row?.phase, .preparing)
+        XCTAssertEqual(row?.phase, .preparing(progress: nil))
         XCTAssertEqual(row?.text, "Plage")
         XCTAssertEqual(row?.local, true)
         d.messageList = ["b": [Message(id: 9, outgoing: true, body: "Plage", at: 1, delivery: .state(.pending))]]
@@ -93,6 +94,56 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.map(\.id), [9], "the core's row, read again, replaces the local one")
     }
 
+    /// My album with a video compressing at 40 % and a photo: its local row
+    /// is "Preparing" at 40 %, its cells the video then the photo at their
+    /// probed sizes. Cancelling it drops it from the sender: the row goes,
+    /// and the core is never asked.
+    func testLocalVideoAlbumShowsProgressAndCancels() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let videos = FakeVideos(held: true)
+        videos.durationMs = 20_000
+        videos.progress = [0.4]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
+                                      prepareVideo: videos.prepare, isActive: FakeActive().read,
+                                      background: { _, _ in {} }, continued: ContinuedCompression(submit: { _, _, _ in }))
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let movie = UUID()
+        let photo = UUID()
+        sender.enqueue(FakeVideos.movie("clip"), id: movie, size: CGSize(width: 1920, height: 1080))
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: photo, size: CGSize(width: 4000, height: 3000))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 items: [PreviewItem(id: movie, kind: .video, size: CGSize(width: 1920, height: 1080),
+                                                     source: nil, state: .preparing(progress: 0)),
+                                         PreviewItem(id: photo, kind: .photo, size: CGSize(width: 4000, height: 3000),
+                                                     source: nil, state: .preparing(progress: nil))],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.first?.phase == .preparing(progress: 0.4) }
+        let row = m.items.first { $0.preparing != nil }
+        XCTAssertEqual(row?.phase, .preparing(progress: 0.4))
+        XCTAssertEqual(row?.preparing?.map(\.kind), [.video, .photo])
+        XCTAssertEqual(row?.preparing?.map(\.width), [1280, 4000], "the video at its probed size")
+        XCTAssertEqual(row?.preparing?.map(\.height), [720, 3000])
+        XCTAssertEqual(row?.preparing?.first?.durationMs, 20_000)
+        XCTAssertEqual(row?.preparing?.first?.estimatedBytes, 500_000, "the probe's estimate")
+        XCTAssertNil(row?.preparing?.last?.estimatedBytes, "a photo has none")
+        XCTAssertEqual(row?.preparing?.first?.blurhash, "LEHV6nWB2yk8pyo0adR*.7kCMdnj")
+        XCTAssertNil(row?.preparing?.last?.progress)
+        guard let local = row?.id else { return XCTFail("no local row") }
+        await m.cancelTransfer(local)
+        await poll { m.items.isEmpty }
+        XCTAssertTrue(m.items.isEmpty, "the row goes")
+        XCTAssertTrue(sender.pending(for: "b").isEmpty)
+        XCTAssertTrue(d.attachmentCalls.isEmpty, "nothing was in the core")
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+        videos.releaseAll()
+        preparations.releaseAll()
+        await sender.settle()
+    }
+
     /// My album the core took keeps its bubble while the core's row is
     /// read, and that row then takes the bubble's place and identity: no
     /// gap, no jump (final review M5).
@@ -100,14 +151,15 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let picked = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/h.jpg")), id: picked, size: CGSize(width: 400, height: 300))
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: picked, size: CGSize(width: 400, height: 300), state: .preparing)],
+                                 items: [PreviewItem(id: picked, kind: .photo, size: CGSize(width: 400, height: 300), source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "Plage", replyTo: nil, ttlSecs: nil))
         await poll { m.items.contains { $0.preparing != nil } }
         guard let local = m.items.first(where: { $0.preparing != nil })?.id else { return XCTFail("no local row") }
@@ -127,6 +179,50 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.first?.rowKey, local, "and keeps it")
     }
 
+    /// Once every item is prepared the album is handed to the core, which
+    /// may wait on its lock: from then on it can no longer be cancelled, so
+    /// its row offers no Cancel (its compression's ring is gone too), and
+    /// a cancel then changes nothing.
+    func testHandOffOffersNoCancel() async {
+        let d = FakeDevice()
+        let videos = FakeVideos(held: true)
+        videos.durationMs = 20_000
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, probeVideo: videos.probe,
+                                      prepareVideo: videos.prepare, isActive: FakeActive().read,
+                                      background: { _, _ in {} }, continued: ContinuedCompression(submit: { _, _, _ in }))
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let movie = UUID()
+        sender.enqueue(FakeVideos.movie("clip"), id: movie, size: CGSize(width: 1920, height: 1080))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 items: [PreviewItem(id: movie, kind: .video, size: CGSize(width: 1920, height: 1080),
+                                                     source: nil, state: .preparing(progress: 0))],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.first?.phase == .preparing(progress: 0) }
+        XCTAssertEqual(m.items.first.flatMap(\.phase).map { AlbumBubble.actions($0, askOutcome: nil) }, [.cancel],
+                       "compressing: it can be cancelled")
+        d.holdSends = true
+        videos.releaseAll()
+        await poll { d.sendsHeld >= 1 }
+        await poll { m.items.first?.phase == .preparing(progress: nil) }
+        let row = m.items.first
+        XCTAssertEqual(row?.phase, .preparing(progress: nil), "handed to the core: no ring")
+        XCTAssertEqual(row.flatMap(\.phase).map { AlbumBubble.actions($0, askOutcome: nil) }, [], "no Cancel")
+        if let local = row?.id { await m.cancelTransfer(local) }
+        // The core took it; its row is read: the local row stays meanwhile,
+        // still without a Cancel.
+        d.holdMessages = true
+        d.holdSends = false
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1, "the album went")
+        await poll { d.messagesHeld >= 1 }
+        XCTAssertEqual(m.items.map(\.id), [row?.id], "the local row stays while the core's is read")
+        XCTAssertEqual(m.items.first?.phase, .preparing(progress: nil), "still nothing to cancel")
+        d.holdMessages = false
+    }
+
     /// The core's row keeps the local row's view (same `rowKey`), so its
     /// bubble never appears again: it is on screen as the local row was,
     /// and the ticks keep moving its progress.
@@ -134,14 +230,15 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let picked = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/h.jpg")), id: picked, size: CGSize(width: 400, height: 300))
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: picked, size: CGSize(width: 400, height: 300), state: .preparing)],
+                                 items: [PreviewItem(id: picked, kind: .photo, size: CGSize(width: 400, height: 300), source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "Plage", replyTo: nil, ttlSecs: nil))
         await poll { m.items.contains { $0.preparing != nil } }
         guard let local = m.items.first(where: { $0.preparing != nil })?.id else { return XCTFail("no local row") }
@@ -163,18 +260,29 @@ final class ConversationModelTests: XCTestCase {
         let preparations = FakePreparations()
         preparations.failing = ["a.jpg"]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 items: [PreviewItem(id: id, kind: .photo, size: .zero, source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "", replyTo: nil, ttlSecs: nil))
         await sender.settle()
         await poll { m.notice != nil }
-        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertEqual(m.notice, .notPrepared(.unreadable(.photo)))
         XCTAssertNil(sender.failure(for: "b"), "said once")
+    }
+
+    /// The camera's movie that could not be copied is said, never taken for
+    /// a cancel (C-D-T6).
+    func testCameraVideoNotKeptIsSaid() {
+        let m = ConversationModel(contact: "b", core: CoreService(device: FakeDevice(), runner: DirectRunner()))
+        m.cameraVideoNotKept()
+        XCTAssertEqual(m.notice, .notPrepared(.unreadable(.video)))
+        XCTAssertEqual(m.notice?.text(bundle: .strings(for: Locale(identifier: "fr")), locale: Locale(identifier: "fr")),
+                       "Impossible de préparer cette vidéo")
     }
 
     /// A model the view builds and throws away (each `ConversationView.init`)
@@ -185,20 +293,21 @@ final class ConversationModelTests: XCTestCase {
         let preparations = FakePreparations()
         preparations.failing = ["a.jpg"]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
         sender.send(PendingAlbum(id: UUID(), contact: "b",
-                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 items: [PreviewItem(id: id, kind: .photo, size: .zero, source: nil,
+                                                     state: .preparing(progress: nil))],
                                  caption: "", replyTo: nil, ttlSecs: nil))
         await sender.settle()
-        XCTAssertEqual(sender.failure(for: "b"), .notPrepared)
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.unreadable(.photo)))
         let thrownAway = ConversationModel(contact: "b", core: core, sender: sender)
         XCTAssertNil(thrownAway.notice)
-        XCTAssertEqual(sender.failure(for: "b"), .notPrepared, "a model never shown took the failure")
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.unreadable(.photo)), "a model never shown took the failure")
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
-        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertEqual(m.notice, .notPrepared(.unreadable(.photo)))
         XCTAssertNil(sender.failure(for: "b"), "said once")
     }
 
@@ -207,14 +316,14 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         m.startReply(4)
         m.ttl = 300
         let preview = SendPreviewModel(sender: sender)
-        preview.add([URL(fileURLWithPath: "/tmp/b.jpg")])
+        preview.add([.image(URL(fileURLWithPath: "/tmp/b.jpg"))])
         XCTAssertTrue(m.sendAlbum(preview))
         XCTAssertNil(m.replyingTo)
         XCTAssertNil(m.ttl)
@@ -230,7 +339,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
@@ -241,12 +350,41 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.replyingTo?.id, 4)
         XCTAssertTrue(m.visible, "a pick finishing under the cover still reaches the sheet")
         let preview = SendPreviewModel(sender: sender)
-        preview.add([URL(fileURLWithPath: "/tmp/c.jpg")])
+        preview.add([.image(URL(fileURLWithPath: "/tmp/c.jpg"))])
         XCTAssertTrue(m.sendAlbum(preview), "sent from the sheet, still under the cover")
         await m.onAppear()
         await sender.settle()
         XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 3600)
         XCTAssertEqual(d.attachmentSends.first?.replyTo, 4)
+    }
+
+    /// A video playing is one of the conversation's covers (pre-flight F3):
+    /// under it the delay and the change subscription stay, so an ephemeral
+    /// erased meanwhile still leaves (closing its player), and the album
+    /// sent next keeps its delay.
+    func testPlayerKeepsDelayAndChanges() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        await m.observeChanges()
+        m.ttl = 300
+        m.onDisappear(underCover: ConversationView.presentsCover(preview: false, viewing: false, capturing: false,
+                                                                 playing: true))
+        XCTAssertEqual(m.ttl, 300, "the player is not leaving")
+        d.messageList = ["b": []]
+        try await core.cancelAttachment(4, index: 0, contact: "b")
+        await poll { m.items.isEmpty }
+        XCTAssertTrue(m.items.isEmpty, "the erasure reached the conversation under its player")
+        await m.onAppear()
+        let preview = SendPreviewModel(sender: sender)
+        preview.add([.image(URL(fileURLWithPath: "/tmp/p.jpg"))])
+        XCTAssertTrue(m.sendAlbum(preview))
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 300)
     }
 
     /// Back from the viewer, the delay is still set for the next text; the
@@ -1601,6 +1739,24 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items[0].phase, .uploading(done: 0, total: 1_000))
     }
 
+    /// An erased row takes the pictures decoded from its file out of the
+    /// cache; a row that stays keeps them.
+    func testExpiredEvictsTheRowsFiles() async {
+        var gone = photo(.ready, index: 0)
+        gone.path = "/files/gone"
+        var head = photo(.downloading, index: 1)
+        head.headPath = "/files/head"
+        var kept = photo(.ready, index: 0)
+        kept.path = "/files/kept"
+        let (d, m) = await loaded([album(5, [gone, head]), album(6, [kept])])
+        let evicted = Evicted()
+        m.evictImages = { await evicted.add($0) }
+        d.messageList = ["b": [album(6, [kept])]]
+        await m.handle(.expired(ids: [5]))
+        let paths = await evicted.paths
+        XCTAssertEqual(paths, ["/files/gone", "/files/head"])
+    }
+
     /// "Ask again" on each expired item; "too soon" is kept for the bubble.
     func testAskAgainTooSoonSurfaces() async {
         let (d, m) = await loaded([album(5, [photo(.expired, index: 0), photo(.ready, index: 1),
@@ -1650,4 +1806,9 @@ private final class LockedFlag: @unchecked Sendable {
     private var on = false
     func set() { lock.withLock { on = true } }
     var value: Bool { lock.withLock { on } }
+}
+
+private actor Evicted {
+    private(set) var paths: [String] = []
+    func add(_ more: [String]) { paths += more }
 }

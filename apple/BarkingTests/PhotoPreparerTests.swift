@@ -464,4 +464,16 @@ final class PhotoPreparerTests: XCTestCase {
         try SharedPaths.clearPreparing()
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: try SharedPaths.preparing.path), [])
     }
+
+    /// A compression killed with the app leaves its scratch folder
+    /// (`<preparing>/<UUID>/`) and a half-written file in it: the launch
+    /// sweep removes them too.
+    func testClearPreparingRemovesScratchFolders() throws {
+        let scratch = try SharedPaths.preparing.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        try Data([1]).write(to: scratch.appending(path: "video.mp4"))
+        try SharedPaths.clearPreparing()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scratch.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: try SharedPaths.preparing.path), [])
+    }
 }

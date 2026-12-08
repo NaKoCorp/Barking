@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Barking
 @testable import BarkingKit
@@ -155,6 +156,45 @@ final class UITestSeedTests: XCTestCase {
         XCTAssertTrue(items.allSatisfy { $0.path.map { FileManager.default.fileExists(atPath: $0) } == true })
         XCTAssertEqual(AlbumPhase.of(items, preparing: false),
                        .uploading(done: 0, total: items.reduce(0) { $0 + $1.size }))
+    }
+
+    // MARK: The video scenario (spec partie D, plan Task 13, F14)
+
+    /// Two photos and a 3 s video, captioned "Plage", sent to Sam and still
+    /// uploading: a mixed album whose files stay here.
+    func testVideoSendsAMixedAlbumStillUploading() async throws {
+        try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "video", "-BarkingUITestSeedCard", samCardForTests])
+        let device = try XCTUnwrap(DeviceFactory.openExisting(lockTimeoutMs: 1_000))
+        let sam = try XCTUnwrap(device.contacts().first?.fingerprint)
+        let album = try XCTUnwrap(device.messagesWith(contact: sam).first)
+        XCTAssertEqual(album.body, "Plage")
+        let items = try device.attachments(messageId: album.id)
+        XCTAssertEqual(items.map(\.kind), [.photo, .photo, .video])
+        XCTAssertEqual(Set(items.map(\.phase)), [.uploading])
+        let video = try XCTUnwrap(items.last)
+        XCTAssertEqual(video.mime, "video/mp4")
+        XCTAssertEqual([video.width, video.height], [1280, 720])
+        XCTAssertEqual(video.durationMs, 3000)
+        XCTAssertNotNil(video.blurhash, "drawn from the poster frame's colour")
+        let path = try XCTUnwrap(video.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        // Kept under the core's own name, without an extension: opened
+        // by its MIME, as the app plays it.
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path), options: VideoPoster.options(mime: video.mime))
+        let seconds = try await asset.load(.duration).seconds
+        XCTAssertEqual(seconds, 3, accuracy: 0.1)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let metadata = try await asset.load(.metadata)
+        XCTAssertEqual(videoTracks.count, 1)
+        XCTAssertEqual(audioTracks.count, 1)
+        XCTAssertTrue(metadata.isEmpty, "no metadata")
+    }
+
+    func testVideoWithoutCardThrows() {
+        XCTAssertThrowsError(try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "video"])) {
+            XCTAssertEqual($0 as? UITestSeed.Error, .missingCard("video"))
+        }
     }
 
     func testAlbumWithoutCardThrows() {

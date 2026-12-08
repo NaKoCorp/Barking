@@ -56,12 +56,14 @@ struct ConversationView: View {
 
     private struct SheetTarget: Identifiable { let id: Int64 }
 
-    /// The "+" menu's sources (spec partie C): the photo picker and what was
-    /// picked in it, the camera, the alert when the camera was refused.
+    /// The "+" menu's sources (spec partie C, D): the picker and what was
+    /// picked in it, the camera, the alerts when the camera was refused or
+    /// is restricted.
     @State private var pickingPhotos = false
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var capturing = false
     @State private var cameraDenied = false
+    @State private var cameraRestricted = false
     /// Prepares and sends the albums, app-wide; kept as state so that the
     /// view and its model share the one made in previews.
     @State private var sender: AttachmentSender
@@ -69,6 +71,8 @@ struct ConversationView: View {
     @State private var preview: SendPreviewModel?
     /// The album open full screen, at the photo tapped.
     @State private var viewing: PhotoViewerModel?
+    /// The message whose video plays full screen, from this conversation.
+    @State private var playing: Int64?
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: MediaSettingsModel
@@ -132,7 +136,7 @@ struct ConversationView: View {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
             ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
-                         onCamera: CameraAccess.current() == .unavailable ? nil : { openCamera() })
+                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil)
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -297,7 +301,8 @@ struct ConversationView: View {
         view
             .photoSources(picking: $pickingPhotos, selection: $pickedPhotos,
                           remaining: preview?.remaining ?? SendPreviewModel.maxItems,
-                          capturing: $capturing, cameraDenied: $cameraDenied) { captured($0) }
+                          capturing: $capturing, cameraDenied: $cameraDenied,
+                          cameraRestricted: $cameraRestricted) { captured($0) }
             // However it goes (closed, sent, swiped away): what was not
             // handed to the sender is given up, and a pick still loading
             // finds the model closed. Not on the sheet's own disappearance:
@@ -316,7 +321,8 @@ struct ConversationView: View {
                             onReply: {
                                 closeViewer(animated: !reduceMotion)
                                 model.startReply(viewer.messageId)
-                            }) {
+                            },
+                            onPlay: { play(path: $0.path, mime: $0.mime, messageId: $0.messageId) }) {
                     viewerDetails(viewer)
                 }
             }
@@ -362,6 +368,8 @@ struct ConversationView: View {
                 if let c = confirming, !ids.contains(c.id) { confirming = nil }
                 // Deleted or erased (an ephemeral) while open: nothing left to show.
                 if let shown = viewing?.messageId, !ids.contains(shown) { closeViewer(animated: false) }
+                // A video playing closes from `playVideo`'s watch: this view is
+                // not updated under the player.
             }
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -436,7 +444,9 @@ struct ConversationView: View {
     }
 
     /// The "+" menu's camera row: the camera once allowed, the system's
-    /// question the first time, Settings once refused (plan Decisions).
+    /// question the first time, Settings once refused, a plain notice when
+    /// restricted (plan Decisions). Its access is read here, once per tap,
+    /// never per render (#134).
     private func openCamera() {
         switch CameraAccess.current() {
         case .allowed:
@@ -447,16 +457,18 @@ struct ConversationView: View {
             }
         case .denied:
             cameraDenied = true
+        case .restricted:
+            cameraRestricted = true
         case .unavailable:
             break
         }
     }
 
-    /// The photos picked, copied into the preparation folder in the order
-    /// tapped. One the system could not hand over is left out and said:
-    /// in the sheet when others came, in the banner when none did.
+    /// The photos and videos picked, copied into the preparation folder in
+    /// the order tapped. One the system could not hand over is left out and
+    /// said: in the sheet when others came, in the banner when none did.
     private func picked(_ items: [PhotosPickerItem]) async {
-        let (files, failed) = await PickedImage.load(items)
+        let (files, failed) = await PickedMedia.load(items)
         guard !files.isEmpty else {
             if failed > 0 { model.photosNotLoaded() }
             return
@@ -466,32 +478,45 @@ struct ConversationView: View {
         await PresentedScreens.settled()
         // Left meanwhile: no sheet will show them, so nothing is prepared.
         guard model.visible else {
-            for file in files { AttachmentSender.removePickedCopy(.file(file)) }
+            for file in files { AttachmentSender.removePickedCopy(.file(file.url)) }
             return
         }
-        preview(files)
-        if failed > 0 { preview?.someNotLoaded = true }
+        toPreview {
+            $0.add(files)
+            if failed > 0 { $0.someNotLoaded = true }
+        }
     }
 
-    /// The picked photos go to the preview sheet, which starts preparing
-    /// them at once.
-    private func preview(_ files: [URL]) {
-        let preview = self.preview ?? SendPreviewModel(sender: sender)
-        preview.add(files)
-        self.preview = preview
-    }
-
-    /// The camera's photo goes to the preview sheet as a picked one does.
+    /// The camera's photo or movie goes to the preview sheet as a picked
+    /// one does; a movie that could not be kept is said.
     private func captured(_ result: CameraResult) {
-        guard case .photo(let image, let metadata) = result else { return }
+        switch result {
+        case .photo(let image, let metadata): toPreview { $0.add(camera: image, metadata: metadata) }
+        case .movie(let url): toPreview { $0.add(movie: url) }
+        case .movieNotKept: model.cameraVideoNotKept()
+        }
+    }
+
+    /// Adds to the preview sheet, made when none is up.
+    private func toPreview(_ add: (SendPreviewModel) -> Void) {
         let preview = self.preview ?? SendPreviewModel(sender: sender)
-        preview.add(camera: image, metadata: metadata)
+        add(preview)
         self.preview = preview
     }
 
     /// A full-screen cover of this conversation is up, or going up: the
-    /// preview sheet, the camera or the viewer.
-    private var presentsCover: Bool { preview != nil || viewing != nil || capturing }
+    /// preview sheet, the camera, the viewer or a video's player.
+    private var presentsCover: Bool {
+        Self.presentsCover(preview: preview != nil, viewing: viewing != nil, capturing: capturing,
+                           playing: playing != nil)
+    }
+
+    /// The player counts (pre-flight F3): presented through UIKit, it can
+    /// make this view disappear, and leaving would drop the delay and the
+    /// changes that close it when its ephemeral is erased.
+    static func presentsCover(preview: Bool, viewing: Bool, capturing: Bool, playing: Bool) -> Bool {
+        preview || viewing || capturing || playing
+    }
 
     private var previewShown: Binding<Bool> {
         Binding(get: { preview != nil }, set: { if !$0 { closePreview() } })
@@ -654,7 +679,7 @@ struct ConversationView: View {
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                 .accessibilityIdentifier("conversation.inviteTooLarge")
         case .deleteFailed, .noReachableDevice, .staleCard, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved, .inviteFailed, .photoNotPrepared, .photosNotLoaded:
+             .contactRemoved, .inviteFailed, .notPrepared, .photosNotLoaded:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }
@@ -759,7 +784,11 @@ struct ConversationView: View {
             .albumDoubleTap(album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
             .accessibilityActions {
                 if let album {
-                    if case .open(let index)? = album.doubleTap { Button("Open") { openPhoto(item, index) } }
+                    switch album.doubleTap {
+                    case .open(let index)?: Button("Open") { openPhoto(item, index) }
+                    case .play(let index)?: Button("Play") { playVideo(item, index) }
+                    default: EmptyView()
+                    }
                     ForEach(album.actions, id: \.self) { action in
                         Button(Self.albumActionName(action)) { albumAction(item, action) }
                     }
@@ -795,7 +824,8 @@ struct ConversationView: View {
             AlbumBubble(items: item.attachments, preparing: item.preparing, caption: item.text,
                         outgoing: item.outgoing, phase: phase, quote: quote, highlighted: highlighted,
                         askOutcome: model.askOutcome(item.id), onQuote: onQuote,
-                        onOpen: { openPhoto(item, $0) }, onAction: { albumAction(item, $0) })
+                        onOpen: { openPhoto(item, $0) }, onPlay: { playVideo(item, $0) },
+                        onAction: { albumAction(item, $0) })
         } else if let media = item.gif, !item.needsUpdate {
             MediaBubble(media: media, outgoing: item.outgoing, state: gifLoads.state(item.id),
                         providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
@@ -879,11 +909,22 @@ struct ConversationView: View {
     static func spokenAlbum(_ item: ConversationModel.Item, bundle: Bundle = .main,
                             locale: Locale = .current) -> String? {
         guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
-        guard item.preparing == nil else {
-            // Not in the core yet: its photos, being prepared, and the caption.
-            let kinds = item.attachmentText(caption: "", bundle: bundle, locale: locale)
-            return [kinds, String(localized: "preparing", bundle: bundle, locale: locale), item.text]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        if let preparing = item.preparing {
+            // Not in the core yet: its items (one video with its duration
+            // and estimated size, as a received one), their preparation (a
+            // video's progress), and the caption.
+            var parts = [item.attachmentText(caption: "", bundle: bundle, locale: locale)]
+            if preparing.count == 1, let only = preparing.first, only.kind == .video {
+                parts.append(only.durationMs.map { DurationText.spoken(ms: $0, locale: locale) })
+                parts.append(only.estimatedBytes.map {
+                    String(localized: "about \(ByteText.size($0, bundle: bundle, locale: locale))",
+                           bundle: bundle, locale: locale)
+                })
+            }
+            parts.append(AlbumPhase.state(phase, count: preparing.count, mixed: Set(preparing.map(\.kind)).count > 1,
+                                          outgoing: true, bundle: bundle, locale: locale))
+            parts.append(item.text)
+            return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         }
         return AlbumPhase.spoken(item.attachments, phase: phase, caption: item.text, outgoing: item.outgoing,
                                  bundle: bundle, locale: locale)
@@ -910,11 +951,37 @@ struct ConversationView: View {
     }
 
     private func albumDoubleTap(_ item: ConversationModel.Item, _ tap: AlbumBubble.DoubleTap) {
-        if case .open(let index) = tap {
-            openPhoto(item, index)
-        } else if let action = tap.action {
-            albumAction(item, action)
+        switch tap {
+        case .open(let index): openPhoto(item, index)
+        case .play(let index): playVideo(item, index)
+        case .download, .retry, .askAgain: if let action = tap.action { albumAction(item, action) }
         }
+    }
+
+    /// A video of the album, tapped (or its "Play" action): it plays full
+    /// screen, from its complete file only (never a received head).
+    private func playVideo(_ item: ConversationModel.Item, _ index: Int) {
+        guard let phase = item.phase else { return }
+        let cells = AlbumBubble.cells(items: item.attachments, preparing: item.preparing, phase: phase)
+        guard cells.indices.contains(index), cells[index].plays, let path = cells[index].path else { return }
+        play(path: path, mime: cells[index].mime, messageId: item.id)
+    }
+
+    /// The complete file at `path` (from a bubble or the viewer's page)
+    /// plays full screen, over whatever is shown; one at a time.
+    private func play(path: String, mime: String, messageId: Int64) {
+        guard playing == nil, VideoPlayback.showing == nil else { return }
+        playing = messageId
+        VideoPlayback.present(url: URL(fileURLWithPath: path), mime: mime, messageId: messageId) {
+            playing = nil
+            // The viewer under it goes with it when its message is gone: the
+            // covered view's `onChange` of the items may not have run.
+            if let shown = viewing?.messageId, !model.items.map(\.id).contains(shown) {
+                closeViewer(animated: false)
+            }
+        }
+        // Deleted, or an ephemeral erased, while it plays: it closes.
+        VideoPlayback.closeWhenGone(messageId: messageId, in: model) { $0.items.map(\.id) }
     }
 
     /// A photo of the album, tapped: the album full screen at that photo

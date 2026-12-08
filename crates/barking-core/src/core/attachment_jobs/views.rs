@@ -94,6 +94,16 @@ fn view(
         };
         (done, a.holders.len())
     };
+    let shows_head = row.direction == Direction::In
+        && kind == MediaKind::Video
+        && !matches!(phase, AttachmentPhase::Ready | AttachmentPhase::Unavailable)
+        && indices(&row.done, a.chunks).contains(&0);
+    let head_path = row
+        .file
+        .as_deref()
+        .filter(|_| shows_head)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
     let shows_file = row.direction == Direction::Out || phase == AttachmentPhase::Ready;
     let path = row
         .file
@@ -116,6 +126,7 @@ fn view(
         file_name: a.file_name.clone(),
         blurhash: a.blurhash.clone(),
         path,
+        head_path,
         holders: u8::try_from(holders).unwrap_or(u8::MAX),
         expires_at: a.expires_at,
         erased_at: row.erased_at,
@@ -155,6 +166,7 @@ fn unknown_view(row: &Row, index: u8) -> AttachmentView {
         file_name: None,
         blurhash: None,
         path: None,
+        head_path: None,
         holders: 0,
         expires_at: 0,
         erased_at: None,

@@ -60,6 +60,8 @@ final class LocalizationTests: XCTestCase {
                 "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.",
             "Open Settings": "Ouvrir Réglages",
             "Cancel": "Annuler",
+            "The camera isn’t available on this device.": "La caméra n’est pas disponible sur cet appareil.",
+            "OK": "OK",
         ]
         for (key, value) in expected {
             XCTAssertEqual(fr[key] as? String, value, key)
@@ -119,19 +121,25 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
-    /// The camera takes photos and scans codes; the library is only
-    /// written to (add-only), in both languages (plan Decisions).
+    /// The camera takes photos and videos and scans codes, the microphone
+    /// records their sound; the library is only written to (add-only), in
+    /// both languages (plan Decisions).
     func testInfoPlistStrings() throws {
         let en = try XCTUnwrap(table("en", "InfoPlist"))
         let fr = try XCTUnwrap(table("fr", "InfoPlist"))
         XCTAssertEqual(en["NSCameraUsageDescription"] as? String,
-                       "Take photos to send, and scan a contact's or a relay's Barking code.")
+                       "Take photos and videos to send, and scan a contact's or a relay's Barking code.")
         XCTAssertEqual(fr["NSCameraUsageDescription"] as? String,
-                       "Prends des photos à envoyer et scanne le code Barking d’un contact ou d’un relais.")
+                       "Prends des photos et des vidéos à envoyer et scanne le code Barking d’un contact ou d’un relais.")
         XCTAssertEqual(en["NSPhotoLibraryAddUsageDescription"] as? String,
-                       "Save the photos you receive to your library.")
+                       "Save the photos and videos you receive to your library.")
         XCTAssertEqual(fr["NSPhotoLibraryAddUsageDescription"] as? String,
-                       "Enregistre dans ta photothèque les photos reçues.")
+                       "Enregistre dans ta photothèque les photos et vidéos reçues.")
+        // The camera records sound with a video: without this text the
+        // system ends the app (plan Decisions).
+        XCTAssertEqual(en["NSMicrophoneUsageDescription"] as? String, "Record sound with the videos you film.")
+        XCTAssertEqual(fr["NSMicrophoneUsageDescription"] as? String, "Enregistre le son des vidéos que tu filmes.")
+        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription"))
         XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription"),
                      "the picker needs no library access: never ask to read it")
         XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription"))
@@ -222,6 +230,42 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// Videos (spec partie D, plan Task 5): their states, refusals and
+    /// controls. Their kind words are the kit's (F21).
+    func testVideoStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "This video is over 200 MB, even compressed": "Cette vidéo dépasse 200 Mo, même compressée",
+            "Not enough space to prepare this video": "Pas assez d’espace pour préparer cette vidéo",
+            "Couldn’t prepare this video": "Impossible de préparer cette vidéo",
+            "%@ · about %@ once compressed": "%1$@ · environ %2$@ une fois compressée",
+            "Add photos or videos": "Ajouter des photos ou des vidéos",
+            "Play": "Lire",
+            "Double-tap to play the video": "Touche deux fois pour lire la vidéo",
+            "Video %lld of %lld": "Vidéo %1$lld sur %2$lld",
+            "Video, selected": "Vidéo sélectionnée",
+            "Remove video %lld": "Retirer la vidéo %lld",
+            "Couldn’t save the video": "Impossible d’enregistrer la vidéo",
+            "Preparing a video": "Préparation d’une vidéo",
+            "Preparing · %@": "Préparation · %@",
+            "preparing, %@": "préparation, %@",
+            "about %@": "environ %@",
+            "Next video": "Vidéo suivante",
+            "Previous video": "Vidéo précédente",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+        let en = table("en")
+        for key in expected.keys { XCTAssertNil(en?[key], "English override for \(key)") }
+        let plurals = try XCTUnwrap(table("fr", "Localizable", "stringsdict"))
+        for (key, other) in ["downloaded items (%lld)": "téléchargés", "sent items (%lld)": "envoyés",
+                             "expired items (%lld)": "expirés"] {
+            let rule = (plurals[key] as? NSDictionary)?["n"] as? NSDictionary
+            XCTAssertEqual(rule?["other"] as? String, other, key)
+        }
+    }
+
     /// Transparency › Wake-ups (spec iOS push §5.7) has French and a plural.
     func testWakeUpsStringsInFrench() throws {
         let fr = try XCTUnwrap(table("fr"))
@@ -243,7 +287,8 @@ final class LocalizationTests: XCTestCase {
         for lang in ["en", "fr"] {
             let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
             for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
-                        "downloaded (%lld)", "sent (%lld)"] {
+                        "downloaded (%lld)", "sent (%lld)", "downloaded items (%lld)", "sent items (%lld)",
+                        "expired items (%lld)"] {
                 let rule = (d[key] as? NSDictionary)?["n"] as? NSDictionary
                 XCTAssertNotNil(rule?["one"], "\(lang) \(key)")
                 XCTAssertNotNil(rule?["other"], "\(lang) \(key)")
