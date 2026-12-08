@@ -114,6 +114,21 @@ final class SendPreviewModelTests: XCTestCase {
         }
     }
 
+    /// The compressed size is read once, when first shown, and kept: no
+    /// file read on every pass of the sheet (review M1).
+    func testReadySizeReadOnce() async throws {
+        let release = FakeActive()
+        let fake = video(estimated: 12 << 20, bytes: 12_163_481, release: release)
+        let (preview, sender) = make(probe: fake.probe, prepare: fake.prepare)
+        preview.add(movie: try movies(1)[0])
+        await sender.settle()
+        let item = try XCTUnwrap(preview.items.first)
+        guard case .ready(.video(let video)) = item.state else { return XCTFail("not ready") }
+        XCTAssertEqual(try frenchMeta(preview, item), "1:42 · 12 Mo")
+        try FileManager.default.removeItem(at: video.url)
+        XCTAssertEqual(try frenchMeta(preview, item), "1:42 · 12 Mo", "kept, not read again")
+    }
+
     func testPhotoHasNoMeta() async throws {
         let (preview, sender) = make()
         preview.add(files(1))

@@ -24,6 +24,9 @@ final class SendPreviewModel {
     var caption = ""
     /// Some photos picked could not be handed over by the system.
     var someNotLoaded = false
+    /// Each compressed video's size, read once when first shown (review
+    /// M1): the sheet asks on every pass.
+    @ObservationIgnored private var outputBytes: [UUID: UInt64] = [:]
     /// Sent or given up: nothing more is added (a pick still loading
     /// gives its files up).
     private(set) var closed = false
@@ -111,6 +114,7 @@ final class SendPreviewModel {
     func remove(_ id: UUID) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries.remove(at: index)
+        outputBytes[id] = nil
         sender.discard(id)
         if index < current || (index == current && current > 0) { current -= 1 }
         current = min(max(0, current), max(0, entries.count - 1))
@@ -121,6 +125,7 @@ final class SendPreviewModel {
         closed = true
         for entry in entries { sender.discard(entry.id) }
         entries = []
+        outputBytes = [:]
         current = 0
     }
 
@@ -135,6 +140,7 @@ final class SendPreviewModel {
         for entry in entries where !album.items.contains(where: { $0.id == entry.id }) { sender.discard(entry.id) }
         closed = true
         entries = []
+        outputBytes = [:]
         current = 0
         return album
     }
@@ -148,8 +154,8 @@ final class SendPreviewModel {
         switch item.state {
         case .ready(.video(let video)):
             let clock = DurationText.clock(ms: video.durationMs)
-            guard let bytes = try? video.url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return clock }
-            return "\(clock) · \(ByteText.size(UInt64(bytes), bundle: bundle, locale: locale))"
+            guard let bytes = outputSize(of: item.id, at: video.url) else { return clock }
+            return "\(clock) · \(ByteText.size(bytes, bundle: bundle, locale: locale))"
         case .preparing:
             guard let probe = item.probe else { return nil }
             let size = ByteText.size(probe.estimatedBytes, bundle: bundle, locale: locale)
@@ -158,6 +164,15 @@ final class SendPreviewModel {
         case .ready(.photo), .failed:
             return item.probe.map { DurationText.clock(ms: $0.durationMs) }
         }
+    }
+
+    /// The compressed file of video `id`, its size kept once read.
+    private func outputSize(of id: UUID, at url: URL) -> UInt64? {
+        if let bytes = outputBytes[id] { return bytes }
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
+        else { return nil }
+        outputBytes[id] = size.uint64Value
+        return size.uint64Value
     }
 
     /// The file's pixel size as shown, orientation applied (5 to 8 turn it a
