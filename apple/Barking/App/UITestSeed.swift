@@ -31,6 +31,35 @@ enum UITestFlags {
     static var voiceOver: Bool {
         ProcessInfo.processInfo.arguments.contains("-BarkingUITestVoiceOver")
     }
+
+    /// `-BarkingUITestPickFile`: the "+" menu's File row picks
+    /// `UITestFiles.samplePDF()` at once, without the system picker.
+    static var pickFile: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestPickFile")
+    }
+}
+
+/// The file the UI tests "pick" (`UITestFlags.pickFile`) and the `file`
+/// seed sends: a one-page PDF outside the app's container, as a picked
+/// file is.
+enum UITestFiles {
+    static let name = "Rapport annuel 2026.pdf"
+
+    /// Writes the PDF to `<tmp>/ui-pick/<name>` (again each time) and
+    /// returns its URL.
+    static func samplePDF() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ui-pick")
+        let url = dir.appending(path: name)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let page = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let data = UIGraphicsPDFRenderer(bounds: page).pdfData { context in
+            context.beginPage()
+            ("Rapport annuel 2026" as NSString).draw(at: CGPoint(x: 72, y: 72),
+                                                     withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+        }
+        try? data.write(to: url, options: .atomic)
+        return url
+    }
 }
 
 /// An identity made at launch, so a UI test starts on the chats instead of
@@ -62,6 +91,7 @@ enum UITestSeed {
         case "album": try album(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "video": try video(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "voice": try voice(card: value(of: "-BarkingUITestSeedCard", in: arguments))
+        case "file": try file(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         default: throw Error.unknownScenario(scenario)
         }
     }
@@ -159,6 +189,49 @@ enum UITestSeed {
                                        ttlSecs: nil)
     }
 
+    /// The name the `file` scenario sends: `UITestFiles.name` with a
+    /// right-to-left override, which the core removes at send.
+    static let fileSentName = "Rapport\u{202E} annuel 2026.pdf"
+
+    /// `ready`, then `UITestFiles.samplePDF()` prepared by `FilePreparer`
+    /// as the app prepares a picked file, sent to Sam under `fileSentName`.
+    /// UI tests have no network: it stays `Uploading`
+    /// (`-BarkingUITestAlbumSent` shows it sent).
+    private static func file(card: String?) throws {
+        let (device, sam) = try ready(card: card)
+        guard let sam else { throw Error.missingCard("file") }
+        var input = try samplePDF(in: SharedPaths.preparing).input
+        input.fileName = fileSentName
+        _ = try device.sendAttachments(contacts: [sam], items: [input], caption: "", replyTo: nil,
+                                       ttlSecs: nil)
+    }
+
+    /// The prepared file, handed from the preparer's task to the main
+    /// thread waiting on it.
+    private final class PreparedSample: @unchecked Sendable {
+        var result: Result<PreparedFile, Swift.Error>?
+    }
+
+    /// Copies the sample PDF into `dir`. The main thread waits:
+    /// `FilePreparer` coordinates on a private queue and never needs it
+    /// (F24, pre-flight P6).
+    private static func samplePDF(in dir: URL) throws -> PreparedFile {
+        let picked = UITestFiles.samplePDF()
+        let prepared = PreparedSample()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            do {
+                prepared.result = .success(try await FilePreparer.prepare(picked, into: dir))
+            } catch {
+                prepared.result = .failure(error)
+            }
+            done.signal()
+        }
+        done.wait()
+        guard let result = prepared.result else { throw FilePreparationError.unreadable }
+        return try result.get()
+    }
+
     /// The prepared voice, handed from the preparer's task to the main
     /// thread waiting on it.
     private final class Prepared: @unchecked Sendable {
@@ -243,5 +316,6 @@ enum UITestFlags {
     static var noAnimations: Bool { false }
     static var fakeMic: Bool { false }
     static var voiceOver: Bool { false }
+    static var pickFile: Bool { false }
 }
 #endif

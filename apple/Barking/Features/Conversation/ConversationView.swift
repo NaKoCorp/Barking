@@ -64,6 +64,8 @@ struct ConversationView: View {
     @State private var capturing = false
     @State private var cameraDenied = false
     @State private var cameraRestricted = false
+    /// The document picker is up (spec partie F).
+    @State private var pickingFile = false
     /// Prepares and sends the albums, app-wide; kept as state so that the
     /// view and its model share the one made in previews.
     @State private var sender: AttachmentSender
@@ -150,7 +152,8 @@ struct ConversationView: View {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
             ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
-                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil, recorder: recorder)
+                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil,
+                         onFile: { pickingFile = true }, recorder: recorder)
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -317,6 +320,7 @@ struct ConversationView: View {
                           remaining: preview?.remaining ?? SendPreviewModel.maxItems,
                           capturing: $capturing, cameraDenied: $cameraDenied,
                           cameraRestricted: $cameraRestricted) { captured($0) }
+            .fileSources(picking: $pickingFile) { picked($0) }
             // However it goes (closed, sent, swiped away): what was not
             // handed to the sender is given up, and a pick still loading
             // finds the model closed. Not on the sheet's own disappearance:
@@ -533,6 +537,15 @@ struct ConversationView: View {
         case .movie(let url): toPreview { $0.add(movie: url) }
         case .movieNotKept: model.cameraVideoNotKept()
         }
+    }
+
+    /// A picked document goes alone to a preview sheet of its own; the
+    /// send is the album's.
+    private func picked(_ document: URL) {
+        closePreview()
+        let preview = SendPreviewModel(sender: sender)
+        preview.add(document: document)
+        self.preview = preview
     }
 
     /// Adds to the preview sheet, made when none is up.
@@ -1286,6 +1299,8 @@ struct ComposerView: View {
     var onPhotos: () -> Void = {}
     /// The "+" menu's camera row; nil hides it (no camera).
     var onCamera: (() -> Void)?
+    /// The "+" menu's File row.
+    var onFile: () -> Void = {}
     /// The conversation's voice recording (partie E); nil: no microphone.
     var recorder: VoiceRecorderModel?
     @Environment(\.locale) private var locale
@@ -1332,7 +1347,7 @@ struct ComposerView: View {
                     VoiceComposerRow(recorder: recorder, focus: $voiceFocus)
                         .transition(.opacity)
                 } else {
-                    AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera)
+                    AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera, onFile: onFile)
                         .padding(.bottom, sideLift)
                         .transition(.opacity)
                     field.transition(.opacity)
