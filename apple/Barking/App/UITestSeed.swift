@@ -12,6 +12,18 @@ enum UITestFlags {
     static var noAnimations: Bool {
         ProcessInfo.processInfo.arguments.contains("-BarkingUITestNoAnimations")
     }
+
+    /// `-BarkingUITestFakeMic`: the conversation records with `FakeMicEngine`,
+    /// access granted, so no simulator microphone is needed.
+    static var fakeMic: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestFakeMic")
+    }
+
+    /// `-BarkingUITestVoiceOver`: the microphone takes the VoiceOver path (a
+    /// button with two taps) without VoiceOver running.
+    static var voiceOver: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestVoiceOver")
+    }
 }
 
 /// An identity made at launch, so a UI test starts on the chats instead of
@@ -176,5 +188,7 @@ enum UITestSeed {
 /// Release has no UI test flags: nothing is turned off by one.
 enum UITestFlags {
     static var noAnimations: Bool { false }
+    static var fakeMic: Bool { false }
+    static var voiceOver: Bool { false }
 }
 #endif

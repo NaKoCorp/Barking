@@ -12,7 +12,14 @@ final class ComposerTrailingTests: XCTestCase {
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: true, voiceAvailable: true), .voice)
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: false, voiceAvailable: true), .send)
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: false, voiceAvailable: false), .send)
-        XCTAssertFalse(ComposerTrailing.voiceAvailable, "no microphone before partie E")
+    }
+
+    /// Partie E turns the microphone on: an empty field shows it, a typed
+    /// one the send arrow (pre-flight F20).
+    func testMicWhenEmpty() {
+        XCTAssertTrue(ComposerTrailing.voiceAvailable)
+        XCTAssertEqual(ComposerTrailing.mode(draftEmpty: true, voiceAvailable: ComposerTrailing.voiceAvailable), .voice)
+        XCTAssertEqual(ComposerTrailing.mode(draftEmpty: false, voiceAvailable: ComposerTrailing.voiceAvailable), .send)
     }
 }
 

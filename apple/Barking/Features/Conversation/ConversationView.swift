@@ -88,6 +88,14 @@ struct ConversationView: View {
     @State private var gifLoads: MediaLoads
     /// Which clip has sound, app-wide (spec §7.1).
     @Environment(ClipAudio.self) private var clipAudio: ClipAudio?
+    /// The app's one audio owner: the recorder takes it (nil in previews,
+    /// which then have no microphone).
+    @Environment(AudioFocus.self) private var audioFocus: AudioFocus?
+    /// The voice recording of this conversation (partie E), made at the
+    /// first appearance, once the audio owner can be read.
+    @State private var recorder: VoiceRecorderModel?
+    /// The voice drafts, shared by the recorder and the model.
+    @State private var voiceDrafts: VoiceDraftStore
 
     private enum GifSheet: Identifiable {
         /// The warning, the picker, or Settings › Media (from
@@ -103,8 +111,10 @@ struct ConversationView: View {
         self.focus = focus
         let sender = sender ?? AttachmentSender(core: core)
         _sender = State(initialValue: sender)
+        let drafts = VoiceDraftStore()
+        _voiceDrafts = State(initialValue: drafts)
         _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender,
-                                                       voiceDrafts: VoiceDraftStore()))
+                                                       voiceDrafts: drafts))
         _gifs = State(initialValue: MediaSettingsModel(core: core))
         _gifLoads = State(initialValue: MediaLoads(core: core))
     }
@@ -137,7 +147,7 @@ struct ConversationView: View {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
             ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
-                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil)
+                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil, recorder: recorder)
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -384,7 +394,10 @@ struct ConversationView: View {
     private func lifecycle(_ view: some View) -> some View {
         view
             .onChange(of: locale, initial: true) { _, new in model.language = (Bundle.strings(for: new), new) }
-            .onAppear { syncLoop?.conversationOpen = true }
+            .onAppear {
+                syncLoop?.conversationOpen = true
+                prepareRecorder()
+            }
             .onDisappear {
                 // One of its own covers is not leaving the conversation: the
                 // delay, the reply and the changes go on (iOS 26 does not call
@@ -392,6 +405,11 @@ struct ConversationView: View {
                 // stop either way: `onAppear` turns them on again, and a
                 // conversation popped under its cover must not keep them.
                 model.onDisappear(underCover: presentsCover)
+                // Left (popped, another tab, the tabs gone at a wipe): a
+                // recording stops into a review draft, the microphone and
+                // the idle timer let go. The background is the model's own
+                // (`RecordingStop`).
+                if !presentsCover { recorder?.leave() }
                 syncLoop?.conversationOpen = false
                 draftSave?.cancel()
                 Task { await model.saveDraft() }
@@ -429,6 +447,18 @@ struct ConversationView: View {
             .onReceive(NotificationCenter.default.publisher(for: GifNetworkPath.changed)) { _ in
                 gifLoads.pathChanged()
             }
+    }
+
+    /// Makes the recorder once, then brings back this contact's voice
+    /// draft, if one was left (leaving, a call, a kill).
+    private func prepareRecorder() {
+        if recorder == nil, let audioFocus {
+            let conversation = model
+            recorder = .make(contact: conversation.contact, focus: audioFocus, drafts: voiceDrafts) { draft in
+                await conversation.sendVoice(draft)
+            }
+        }
+        recorder?.restoreDraft()
     }
 
     /// The field's media icon: the media sheet on its last tab, on or off; a tab
@@ -1161,8 +1191,15 @@ struct ComposerView: View {
     var onPhotos: () -> Void = {}
     /// The "+" menu's camera row; nil hides it (no camera).
     var onCamera: (() -> Void)?
+    /// The conversation's voice recording (partie E); nil: no microphone.
+    var recorder: VoiceRecorderModel?
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.openURL) private var openURL
+    /// VoiceOver goes to the stop once recording, to "Listen again" once
+    /// stopped (plan Decisions "VoiceOver").
+    @AccessibilityFocusState private var voiceFocus: VoiceComposerFocus?
 
     /// The field's capsule: its padding, which the media icon's 44 pt
     /// target overlaps instead of growing the field.
@@ -1174,34 +1211,100 @@ struct ComposerView: View {
         static let target: CGFloat = 44
     }
 
+    /// A voice row is in the field's place.
+    private var recording: Bool { recorder?.showsRow ?? false }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             ComposerBanners(model: model)
-            if model.showsCounter {
+            if let notice = recorder?.notice, !recording {
+                Text(verbatim: notice).font(.footnote).foregroundStyle(Color.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if model.showsCounter, !recording {
                 Text(verbatim: "\(model.byteCount) / \(ConversationModel.maxBytes)")
                     .font(BarkingFont.mono(.caption2, size: 11))
                     .foregroundStyle(model.byteCount > ConversationModel.maxBytes ? Color.danger : Color.fgSoft)
             }
             // The "+" and the right circle sit on the field's last line, as
-            // the media icon does.
+            // the media icon does. While recording, a row of 44 pt takes the
+            // place of the "+" and the field; the right circle stays put
+            // (its identity too: the hold's gesture lives on it).
             HStack(alignment: .bottom, spacing: 8) {
-                AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera)
-                    .padding(.bottom, sideLift)
-                field
+                if let recorder, recording {
+                    VoiceComposerRow(recorder: recorder, focus: $voiceFocus)
+                        .transition(.opacity)
+                } else {
+                    AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera)
+                        .padding(.bottom, sideLift)
+                        .transition(.opacity)
+                    field.transition(.opacity)
+                }
                 ComposerTrailingControl(
                     mode: ComposerTrailing.mode(draftEmpty: model.draft.isEmpty,
                                                 voiceAvailable: ComposerTrailing.voiceAvailable),
-                    canSend: model.canSend
+                    canSend: model.canSend,
+                    recorder: recorder
                 ) {
                     Haptic.send.play()
                     Task { await model.send() }
                 }
-                .padding(.bottom, sideLift)
+                .padding(.bottom, recording ? 0 : sideLift)
+                // Above the circle: hung from a line of no height at its top.
+                .overlay(alignment: .top) {
+                    Color.clear.frame(height: 0).overlay(alignment: .bottom) {
+                        if recorder?.phase == .holding {
+                            VoiceLockAffordance()
+                                .fixedSize()
+                                .padding(.bottom, 12)
+                                .transition(.opacity)
+                        }
+                    }
+                }
             }
+            .barkingAnimation(Motion.feedback, value: recorder?.phase)
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.surfaceCard)
         .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
+        // Above the microphone, over the messages, for 2 s.
+        .overlay(alignment: .top) {
+            Color.clear.frame(height: 0).overlay(alignment: .bottomTrailing) {
+                if recorder?.hintShown == true {
+                    VoiceHint()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16).padding(.bottom, 4)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .barkingAnimation(Motion.feedback, value: recorder?.hintShown)
+        .onChange(of: recorder?.hintShown ?? false) { _, shown in
+            guard shown else { return }
+            let bundle = Bundle.strings(for: locale)
+            AccessibilityNotification.Announcement(String(localized: "Hold to record", bundle: bundle, locale: locale)).post()
+        }
+        .onChange(of: recorder?.phase) { _, now in
+            guard voiceOver || UITestFlags.voiceOver else { return }
+            switch now {
+            case .locked: voiceFocus = .stop
+            case .review: voiceFocus = .listen
+            default: break
+            }
+        }
+        .alert(Text("Barking can’t use the microphone. Allow it in Settings."), isPresented: micDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    /// A press while the microphone is refused shows the alert.
+    private var micDenied: Binding<Bool> {
+        Binding(get: { recorder?.phase == .denied },
+                set: { shown in if !shown { recorder?.deniedShown() } })
     }
 
     /// How far above the field's bottom a 44 pt control beside it sits so

@@ -275,7 +275,7 @@ final class LocalizationTests: XCTestCase {
         let fr = try XCTUnwrap(table("fr"))
         let expected: [String: String] = [
             "Hold to record": "Maintiens pour enregistrer",
-            "‹ Slide to cancel": "‹ Glisser pour annuler",
+            "‹ Slide to cancel": "‹ Glisse pour annuler",
             "Record a voice message": "Enregistrer un message vocal",
             "Stop recording": "Arrêter l’enregistrement",
             "Listen again": "Réécouter",
