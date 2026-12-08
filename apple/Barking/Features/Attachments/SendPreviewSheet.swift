@@ -468,7 +468,6 @@ struct FilePreviewCard: View {
                 Text(reason.message(bundle: strings, locale: locale))
                     .font(.bBodySmall).foregroundStyle(Color.warnFg)
                     .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("preview.fileFailure")
             }
         }
         .accessibilityElement(children: .ignore)

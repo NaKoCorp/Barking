@@ -85,18 +85,18 @@ final class FileBubbleTests: XCTestCase {
     /// Review Focus 1, Swift side: the name is cleaned again for display,
     /// the true extension shows, and a name with nothing left reads "File".
     func testHostileNameDisplays() throws {
-        let enB = try bundle("en"), frB = try bundle("fr")
+        let enB = try bundle("en")
         let hostile = file(.ready, name: "x\u{202E}cod.exe", mime: "application/octet-stream")
-        XCTAssertEqual(FileBubble.displayName(info: hostile, local: nil, bundle: enB, locale: en), "xcod.exe")
+        XCTAssertEqual(FileBubble.displayName(info: hostile, local: nil, locale: en), "xcod.exe")
         let meta = FileBubble.meta(info: hostile, local: nil, bundle: enB, locale: en)
         XCTAssertTrue(meta.figures.contains("EXE"), meta.text)
         XCTAssertEqual(meta.text, "EXE · 2.3 MB")
 
         let unnamed = file(.ready, name: nil)
-        XCTAssertEqual(FileBubble.displayName(info: unnamed, local: nil, bundle: enB, locale: en), "File")
-        XCTAssertEqual(FileBubble.displayName(info: unnamed, local: nil, bundle: frB, locale: fr), "Fichier")
+        XCTAssertEqual(FileBubble.displayName(info: unnamed, local: nil, locale: en), "File")
+        XCTAssertEqual(FileBubble.displayName(info: unnamed, local: nil, locale: fr), "Fichier")
         let invisible = file(.ready, name: "\u{2066}")
-        XCTAssertEqual(FileBubble.displayName(info: invisible, local: nil, bundle: enB, locale: en), "File")
+        XCTAssertEqual(FileBubble.displayName(info: invisible, local: nil, locale: en), "File")
         XCTAssertEqual(FileBubble.meta(info: unnamed, local: nil, bundle: enB, locale: en).text, "2.3 MB",
                        "no extension: the size alone")
 

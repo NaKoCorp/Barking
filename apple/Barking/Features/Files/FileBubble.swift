@@ -22,8 +22,8 @@ enum FileBubbleContent: Equatable {
 /// truncated in the middle / EXT · size in mono]` in the usual bubble, the
 /// caption under it. The name is fixed for the message's life and the meta
 /// line has a fixed height per text size, so nothing moves between phases;
-/// "Couldn’t open this file" grows it under the meta. A file inside a mixed album keeps `AlbumBubble`'s
-/// `doc` tile.
+/// "Couldn’t open this file" grows it under the meta. A file inside a
+/// mixed album keeps `AlbumBubble`'s `doc` tile.
 /// VoiceOver reads it as one element from the conversation's row: this
 /// view gives the label (`FileBubble.spoken`), the row its value, hint and
 /// actions.
@@ -117,7 +117,7 @@ struct FileBubble: View {
             // The name never changes during a message's life and the meta
             // has a fixed height: the phases do not move the bubble.
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: Self.displayName(info: info, local: local, bundle: strings, locale: locale))
+                Text(verbatim: Self.displayName(info: info, local: local, locale: locale))
                     .font(.bBody)
                     .lineLimit(2)
                     .truncationMode(.middle)
@@ -213,7 +213,12 @@ struct FileBubble: View {
 
     @ViewBuilder private func meta(_ content: FileBubbleContent, strings: Bundle) -> some View {
         let muted = outgoing ? Color.white : Color.fgMuted
-        HStack(spacing: 6) {
+        // From `accessibility1` the pieces stack: side by side, "Expired"
+        // broke as "Ex-/pired" beside "Ask again" (AX3). Every other state
+        // is one piece, and does not move.
+        let line = wraps ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                         : AnyLayout(HStackLayout(spacing: 6))
+        line {
             switch content {
             case .open:
                 let meta = Self.meta(info: info, local: local, bundle: strings, locale: locale)
@@ -314,9 +319,9 @@ extension FileBubble {
         info?.size ?? local?.bytes
     }
 
-    /// The name the bubble shows: the cleaned name, else the kit's "File".
-    static func displayName(info: AttachmentInfo?, local: LocalItem?, bundle: Bundle = .main,
-                            locale: Locale = .current) -> String {
+    /// The name the bubble shows: the cleaned name, else the kit's "File"
+    /// (the kit's word in `locale`; no app bundle is read).
+    static func displayName(info: AttachmentInfo?, local: LocalItem?, locale: Locale = .current) -> String {
         name(info: info, local: local) ?? AttachmentKind.file.oneItemName(locale: locale)
     }
 
