@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Security checks of a public repository: the same ones in the git hooks
 # (.githooks/) and in the CI job `security`.
-# Usage: scripts/security-check.sh --staged          (pre-commit: what is about to be committed)
-#        scripts/security-check.sh --range <a>..<b>  (pre-push, pull request: these commits)
+# Usage: scripts/security-check.sh --staged          (pre-commit: what is about to be committed, files and gitleaks only)
+#        scripts/security-check.sh --push <a>..<b>   (pre-push: these commits, files and gitleaks only)
+#        scripts/security-check.sh --range <a>..<b>  (pull request: these commits)
 #        scripts/security-check.sh --all             (whole history and tree)
 #
 # Checks:
 #   files      no credential file (APNs key, certificates, provisioning, .env…)
 #   gitleaks   no secret in the commits (or the staged diff)
+#   (only with --range and --all: the CI catches them before a merge, and the
+#   hooks must stay fast)
 #   scripts    shell scripts pass shellcheck
-#   (not with --staged)
 #   trivy      vulnerable dependencies, secrets, misconfigurations: HIGH and CRITICAL fail (trivy.yaml)
 #   cargo-deny RustSec advisories, AGPL-compatible licenses, crates.io only (deny.toml)
 #   zizmor, actionlint  GitHub Actions workflows
@@ -19,14 +21,14 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-usage() { sed -n 4,6p "$0" | sed 's/^# //'; }
+usage() { sed -n 4,7p "$0" | sed 's/^# //'; }
 fail() { echo "error: $*" >&2; exit 1; }
 
 mode=""
 range=""
 case "${1:-}" in
   --staged) mode=staged ;;
-  --range) [ $# -ge 2 ] || { usage; exit 2; }; mode=range; range="$2" ;;
+  --range|--push) [ $# -ge 2 ] || { usage; exit 2; }; mode="${1#--}"; range="$2" ;;
   --all) mode=all ;;
   -h|--help) usage; exit 0 ;;
   *) usage; exit 2 ;;
@@ -45,7 +47,7 @@ forbidden='\.(p8|p12|pfx|mobileprovision|keystore|jks|key|pem)$|(^|/)\.env($|\.)
 
 case "$mode" in
   staged) files="$(git diff --cached --name-only --diff-filter=ACMR)" ;;
-  range) files="$(git diff --name-only --diff-filter=ACMR "$range")" ;;
+  range|push) files="$(git diff --name-only --diff-filter=ACMR "$range")" ;;
   all) files="$(git ls-files)" ;;
 esac
 
@@ -58,19 +60,19 @@ step "gitleaks: no secret"
 need gitleaks gitleaks
 case "$mode" in
   staged) gitleaks git --pre-commit --staged --redact --no-banner --log-level warn . || bad "gitleaks found a secret in the staged changes" ;;
-  range) gitleaks git --log-opts="$range" --redact --no-banner --log-level warn . || bad "gitleaks found a secret in $range" ;;
+  range|push) gitleaks git --log-opts="$range" --redact --no-banner --log-level warn . || bad "gitleaks found a secret in $range" ;;
   all) gitleaks git --redact --no-banner --log-level warn . || bad "gitleaks found a secret in the history" ;;
 esac
 
-step "shellcheck: shell scripts"
-need shellcheck shellcheck
-scripts="$(printf '%s\n' "$files" | grep -E '(\.sh$|^\.githooks/)' || true)"
-if [ -n "$scripts" ]; then
-  # shellcheck disable=SC2086 # one path per word, none with spaces
-  shellcheck --severity=warning $scripts || bad "shellcheck"
-fi
+if [ "$mode" = range ] || [ "$mode" = all ]; then
+  step "shellcheck: shell scripts"
+  need shellcheck shellcheck
+  scripts="$(printf '%s\n' "$files" | grep -E '(\.sh$|^\.githooks/)' || true)"
+  if [ -n "$scripts" ]; then
+    # shellcheck disable=SC2086 # one path per word, none with spaces
+    shellcheck --severity=warning $scripts || bad "shellcheck"
+  fi
 
-if [ "$mode" != staged ]; then
   step "trivy: HIGH and CRITICAL findings"
   need trivy trivy
   trivy fs --config trivy.yaml --quiet . >/dev/null || {

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Links the versioned hooks of .githooks/ into .git/hooks (pre-commit,
 # pre-push). Other hooks there (graphify's post-* hooks) are left alone, which
-# is why core.hooksPath is not used. Tools: brew install gitleaks trivy
-# cargo-deny zizmor actionlint shellcheck
+# is why core.hooksPath is not used. Tool: brew install gitleaks
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 hooks="$(git -C "$root" rev-parse --git-path hooks)"

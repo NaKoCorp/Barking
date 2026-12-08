@@ -2,7 +2,7 @@
 # Usage: scripts/check.sh [--full]
 #   (no option)  fmt, clippy, fast nextest profile (default), doc tests.
 #   --full       the same with the slow nextest profile (every binary,
-#                including the network tests); run before pushing and in CI.
+#                including the network tests); the CI runs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 profile=default

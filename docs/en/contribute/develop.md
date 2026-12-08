@@ -36,7 +36,7 @@ In this order, it runs:
 - the deployment script tests (`scripts/tests/stack-init.sh`, `scripts/tests/relay-replica.sh`), which use fake `docker` and `ssh` commands and need no daemon;
 - if `docker compose` is installed, `scripts/tests/compose-config.sh`, which resolves [`deploy/compose.yaml`](../../../deploy/compose.yaml) for both profiles.
 
-The `default` nextest profile is the fast loop: it leaves out the test binaries that start real nodes over QUIC or take more than two seconds. Before you push, run them all:
+The `default` nextest profile is the fast loop: it leaves out the test binaries that start real nodes over QUIC or take more than two seconds. The CI runs them all on every pull request; to run them yourself:
 
 ```sh
 scripts/check.sh --full
@@ -54,10 +54,10 @@ cargo nextest run -p barking-core
 
 `scripts/install-hooks.sh` links the versioned hooks of `.githooks/` into your clone's hooks directory. It refuses to replace an existing hook that is not a symbolic link, and leaves the other hooks alone.
 
-- **pre-commit**: `scripts/security-check.sh --staged`, then `cargo fmt --check` if a staged file is Rust.
-- **pre-push**: `scripts/security-check.sh --range` on the commits being pushed, then `scripts/check.sh --full`.
+- **pre-commit**: `scripts/security-check.sh --staged` on the staged changes: no credential file, no secret.
+- **pre-push**: `scripts/security-check.sh --push` on the commits being pushed: the same two checks.
 
-`git commit --no-verify` and `git push --no-verify` skip them, but the CI runs the same checks on every pull request.
+Each takes a second. The hooks keep only what cannot be undone once the commits are public: a secret in the history. Formatting, clippy, the tests and the other security checks run in the CI, which requires them before a merge. Do not skip the hooks with `--no-verify`: a secret the CI finds is already published.
 
 ## Security checks
 
@@ -65,18 +65,19 @@ cargo nextest run -p barking-core
 
 | Mode | When | What it covers |
 |---|---|---|
-| `--staged` | pre-commit | the changes about to be committed |
-| `--range <a>..<b>` | pre-push, pull requests | those commits |
+| `--staged` | pre-commit | the changes about to be committed, files and gitleaks only |
+| `--push <a>..<b>` | pre-push | those commits, files and gitleaks only |
+| `--range <a>..<b>` | pull requests | those commits |
 | `--all` | by hand | the whole history and tree |
 
 | Check | What it rejects | Modes |
 |---|---|---|
 | files | credential files (APNs keys, certificates, provisioning profiles, `.env`, SSH keys, `apple/Local.xcconfig`), whatever their content | all |
 | gitleaks | secrets in the commits or the staged diff | all |
-| shellcheck | warnings in the shell scripts that changed | all |
-| trivy | vulnerable dependencies, secrets and misconfigurations rated HIGH or CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | not `--staged` |
-| cargo-deny | RustSec advisories, licenses not compatible with the AGPL, sources other than crates.io ([`deny.toml`](../../../deny.toml)) | not `--staged` |
-| zizmor, actionlint | problems in the GitHub Actions workflows | not `--staged` |
+| shellcheck | warnings in the shell scripts that changed | `--range`, `--all` |
+| trivy | vulnerable dependencies, secrets and misconfigurations rated HIGH or CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | `--range`, `--all` |
+| cargo-deny | RustSec advisories, licenses not compatible with the AGPL, sources other than crates.io ([`deny.toml`](../../../deny.toml)) | `--range`, `--all` |
+| zizmor, actionlint | problems in the GitHub Actions workflows | `--range`, `--all` |
 
 A missing tool fails the check and says how to install it.
 
