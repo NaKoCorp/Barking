@@ -287,6 +287,48 @@ final class EphemeralDisplayTests: XCTestCase {
         XCTAssertNil(m.expiryTimer)
     }
 
+    /// Under one of the conversation's covers (the viewer on an ephemeral
+    /// album) the timer goes on: the album is erased on time, and the viewer
+    /// open on it closes as its row leaves (final review I2).
+    func testTimerGoesOnUnderACover() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 2, outgoing: false, body: "bye", at: t0, ttlSecs: 60, seenAt: t0 - 55,
+                                       expireAt: t0 + 5)]]
+        d.nextExpiryValue = t0 + 5
+        let gate = Gate()
+        let m = make(d)
+        m.expirySleep = { try await gate.wait($0) }
+        await m.onAppear()
+        await m.phaseChanged(active: true)
+        try await waitUntil { await gate.waiting() == 1 }
+        m.onDisappear(underCover: true)
+        XCTAssertNotNil(m.expiryTimer, "a cover is not leaving")
+        d.messageList = [:]
+        d.nextExpiryValue = nil
+        d.expiring = [2]
+        await gate.open()
+        try await waitUntil { m.items.isEmpty }
+    }
+
+    /// Nothing under a cover is seen; back from it, what is on screen is.
+    func testNothingIsSeenUnderACover() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 2, outgoing: false, body: "new", at: t0, ttlSecs: 300,
+                                       expireAt: t0 + 604_800)]]
+        let gate = Gate()
+        let m = make(d)
+        m.seenSleep = { try await gate.wait($0) }
+        await m.onAppear()
+        await m.phaseChanged(active: true)
+        m.onDisappear(underCover: true)
+        m.bubbleVisibility(2, shown: true)
+        try await Task.sleep(for: .milliseconds(20))
+        let none = await gate.waiting()
+        XCTAssertEqual(none, 0, "seen under the cover")
+        await m.onAppear()
+        try await waitUntil { await gate.waiting() == 1 }
+    }
+
     /// A sync that erased rows of this conversation reloads it.
     func testExpiredChangeReloads() async {
         let d = FakeDevice()

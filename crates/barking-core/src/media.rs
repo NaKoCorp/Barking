@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::attachment::crypto::FileKey;
 use crate::identity::DeviceId;
 
 /// What a notification or a conversation row shows for a media whose kind
@@ -144,9 +145,9 @@ impl fmt::Debug for HolderNode {
 /// into every chunk's encryption, so a node cannot reorder or truncate.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRef {
-    /// The file key (`attachment::crypto::FileKey`); zero in a history
+    /// The file key, wiped on drop; zero ([`FileKey::zero`]) in a history
     /// export, which never downloads.
-    pub key: [u8; 32],
+    pub key: FileKey,
     /// Number of chunks: `chunk_count(padded_size)`.
     pub chunks: u16,
     /// Size after padding: `padded_size(size)`.

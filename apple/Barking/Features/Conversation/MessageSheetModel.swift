@@ -38,6 +38,9 @@ final class MessageSheetModel {
         case loading
         /// Sent from this iPhone: the delivery is known.
         case sent
+        /// My album not sent yet (`AlbumPhase.awaitsUpload`): no delivery
+        /// until the core seals it.
+        case sending
         /// Sent from another of my devices: its delivery is tracked there.
         case sentElsewhere
         case received
@@ -80,6 +83,45 @@ final class MessageSheetModel {
         quoteMediaKind.map { MediaKind.previewName($0, bundle: bundle, locale: locale) } ?? quote
     }
     private(set) var outgoing = true
+    /// The message's attachments, in album order (empty for a plain message).
+    private(set) var attachments: [AttachmentInfo] = []
+    /// The `.transfers` ticks read the message once at a time.
+    @ObservationIgnored private let transferTicks = CoalescedRefresh()
+
+    /// One line of the transfer section: its text, and the same in words for
+    /// VoiceOver.
+    struct TransferRow: Equatable {
+        let text: String
+        let spoken: String
+    }
+
+    /// The details' section for the message's attachments: the signature,
+    /// then (mine) what was removed and the compression. nil without any.
+    struct TransferSection: Equatable {
+        let title: String
+        let lines: [TransferRow]
+    }
+
+    func transferSection(now: Date = .now, bundle: Bundle = .main, locale: Locale = .current,
+                         timeZone: TimeZone = .current) -> TransferSection? {
+        guard !attachments.isEmpty else { return nil }
+        var lines = [TransferRow(
+            text: TransferLine.signature(attachments, outgoing: outgoing, now: now, bundle: bundle, locale: locale, timeZone: timeZone),
+            spoken: TransferLine.spokenSignature(attachments, outgoing: outgoing, now: now, bundle: bundle, locale: locale, timeZone: timeZone))]
+        if outgoing {
+            // The union of what each file lost.
+            if let removed = TransferLine.metadata(attachments.reduce(0) { $0 | $1.stripped }, bundle: bundle, locale: locale) {
+                lines.append(TransferRow(text: removed, spoken: removed))
+            }
+            let originals = attachments.compactMap(\.originalBytes)
+            if originals.count == attachments.count {
+                let (before, sent) = (originals.reduce(0, +), attachments.reduce(0) { $0 + $1.size })
+                lines.append(TransferRow(text: TransferLine.sizes(original: before, sent: sent, bundle: bundle, locale: locale),
+                                         spoken: TransferLine.spokenSizes(original: before, sent: sent, bundle: bundle, locale: locale)))
+            }
+        }
+        return TransferSection(title: TransferLine.title(attachments, bundle: bundle, locale: locale), lines: lines)
+    }
     /// An ephemeral's delay (seconds), first sighting and planned erasure
     /// (Unix seconds); nil for a plain message.
     private(set) var ttl: UInt32?
@@ -123,7 +165,8 @@ final class MessageSheetModel {
 
     /// The §7.4 case, from the delivery shown.
     var confirmation: DeleteConfirmation {
-        DeleteConfirmation(outgoing: outgoing, delivery: content == .sentElsewhere ? nil : delivery)
+        DeleteConfirmation(outgoing: outgoing, delivery: content == .sentElsewhere ? nil : delivery,
+                           awaitsUpload: content == .sending)
     }
 
     func confirmationTitle(bundle: Bundle = .main, locale: Locale = .current) -> String {
@@ -218,6 +261,7 @@ final class MessageSheetModel {
             quote = message.body
             quoteMediaKind = message.media?.kind ?? message.mediaUnavailable?.kind
             outgoing = message.outgoing
+            attachments = message.attachments
             ttl = message.ttlSecs
             seenAt = message.seenAt
             expireAt = message.expireAt
@@ -233,7 +277,7 @@ final class MessageSheetModel {
             }
             guard let sheet = try await core.messageDelivery(messageId) else {
                 show(nil, route: [])
-                content = .sentElsewhere
+                content = AlbumPhase.awaitsUpload(message.attachments) ? .sending : .sentElsewhere
                 return
             }
             let route = (try? await core.messageRoute(messageId)) ?? []
@@ -256,6 +300,9 @@ final class MessageSheetModel {
         case .delivery(let c, let ids) where c == contact && ids.contains(messageId): await refresh()
         // Its time was up: it left this iPhone like a deletion elsewhere.
         case .expired(let ids) where ids.contains(messageId): close(.removedElsewhere)
+        // My album uploading: its progress, then its delivery once sealed;
+        // one read at a time however fast the ticks come (final review M4).
+        case .transfers where content == .sending: await transferTicks.run { await load() }
         default: break
         }
     }

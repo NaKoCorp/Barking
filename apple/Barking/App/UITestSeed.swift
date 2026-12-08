@@ -1,6 +1,7 @@
 #if BARKING_DEV
 import BarkingKit
 import Foundation
+import UIKit
 
 /// Launch arguments of the UI tests that are read after the identity reset.
 /// Never compiled into Release.
@@ -38,6 +39,7 @@ enum UITestSeed {
         case "ready": _ = try ready(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "deliveries": try deliveries(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "history": try history(card: value(of: "-BarkingUITestSeedCard", in: arguments))
+        case "album": try album(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         default: throw Error.unknownScenario(scenario)
         }
     }
@@ -71,6 +73,43 @@ enum UITestSeed {
         let (device, sam) = try ready(card: card)
         guard let sam else { throw Error.missingCard("history") }
         for n in 1...40 { try device.sendText(contact: sam, text: "History message \(n)", replyTo: nil) }
+    }
+
+    /// The caption of the `album` scenario.
+    static let albumCaption = "Plage"
+
+    /// The colours of the album's photos, one per photo: the first is
+    /// landscape, the others square.
+    static let albumColors: [UIColor] = [(0.0, 0.76, 0.82), (1.0, 0.55, 0.16), (1.0, 0.8, 0.0), (0.0, 0.3, 0.55),
+                                         (0.2, 0.7, 0.35)].map { UIColor(red: $0.0, green: $0.1, blue: $0.2, alpha: 1) }
+
+    /// `ready`, then an album of five small generated photos with the
+    /// caption "Plage" to Sam, prepared as the app prepares a camera photo.
+    /// UI tests have no network: it stays `Uploading` (`-BarkingUITestAlbumSent`
+    /// shows it sent).
+    private static func album(card: String?) throws {
+        let (device, sam) = try ready(card: card)
+        guard let sam else { throw Error.missingCard("album") }
+        let dir = try SharedPaths.preparing
+        let photos = try albumColors.enumerated().map { i, color in
+            try PhotoPreparer.prepare(cameraImage: albumImage(color, landscape: i == 0), metadata: nil, into: dir)
+        }
+        _ = try device.sendAttachments(contacts: [sam], items: photos.map(\.input), caption: albumCaption,
+                                       replyTo: nil, ttlSecs: nil)
+    }
+
+    /// A plain photo of `color` with a lighter band, so a page of the
+    /// viewer and its zoom can be told apart.
+    private static func albumImage(_ color: UIColor, landscape: Bool) -> UIImage {
+        let size = landscape ? CGSize(width: 640, height: 480) : CGSize(width: 480, height: 480)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            color.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.withAlphaComponent(0.5).setFill()
+            context.fill(CGRect(x: 0, y: size.height * 0.45, width: size.width, height: size.height * 0.1))
+        }
     }
 
     private static func value(of flag: String, in arguments: [String]) -> String? {

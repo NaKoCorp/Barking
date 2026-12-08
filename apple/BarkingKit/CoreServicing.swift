@@ -171,6 +171,27 @@ public protocol DeviceHandle: AnyObject, Sendable {
     /// Uploads, downloads and erasures due, within `deadlineMs`. The app's
     /// device only (`InvalidInput` without an attachment directory).
     func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary
+    /// Stops the run going in this process within one 64 KiB piece; its
+    /// jobs are neither failed nor done (the next run resumes them). Memory
+    /// only. A stop given before a run begins is lost (the run clears it).
+    func stopAttachmentTransfers()
+    /// Sends `items` (1 to 10 prepared files, moved into the attachment
+    /// directory) with `caption` to each of `contacts`: one row per contact,
+    /// in their order, its attachments `Uploading` until a run seals it.
+    func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
+                         replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64]
+    /// The attachments of a message, in album order, with the progress of
+    /// a run going now; empty for a message without any.
+    func attachments(messageId: Int64) throws -> [AttachmentInfo]
+    /// "Toucher pour télécharger": downloads at the next run, whatever the network.
+    func downloadAttachment(messageId: Int64, index: UInt8) throws
+    /// Stops a download, or erases a message whose upload is not sealed yet.
+    func cancelAttachment(messageId: Int64, index: UInt8) throws
+    /// "Réessayer": every failed transfer of the message, at the next run.
+    func retryAttachment(messageId: Int64) throws
+    /// "Demander à nouveau" on an expired received attachment: once a day,
+    /// 3 times at most.
+    func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome
 }
 
 extension Device: DeviceHandle {}
@@ -180,6 +201,18 @@ extension Device: DeviceHandle {}
 /// extension's framework); tests run it directly.
 public protocol CallRunner: Sendable {
     func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T
+    /// The same; `onExpire` runs if the background time ends first (the
+    /// app's runner: iOS's expiration handler), to stop the call quickly.
+    func run<T: Sendable>(_ name: String, onExpire: @escaping @Sendable () -> Void,
+                          _ body: @escaping @Sendable () throws -> T) async throws -> T
+}
+
+public extension CallRunner {
+    /// Without a background time to run out (tests, the extension): the call alone.
+    func run<T: Sendable>(_ name: String, onExpire: @escaping @Sendable () -> Void,
+                          _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(name, body)
+    }
 }
 
 /// What changed, for the screen models to reload.
@@ -200,6 +233,9 @@ public enum CoreChange: Sendable, Equatable {
     /// Ephemeral rows erased (`Message.id`): the expiry names no contact,
     /// so each screen checks whether it shows one of them.
     case expired(ids: [Int64])
+    /// A transfer run is going (every `CoreService.transferTick`) or just
+    /// ended: the screens reload the attachments whose phase can move.
+    case transfers
 }
 
 public enum SyncReason: Sendable {

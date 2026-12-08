@@ -1,4 +1,6 @@
+import AVFoundation
 import BarkingKit
+import PhotosUI
 import SwiftUI
 
 /// Screen 4 of the mockup, without the "Send from" chooser. Each bubble
@@ -54,6 +56,20 @@ struct ConversationView: View {
 
     private struct SheetTarget: Identifiable { let id: Int64 }
 
+    /// The "+" menu's sources (spec partie C): the photo picker and what was
+    /// picked in it, the camera, the alert when the camera was refused.
+    @State private var pickingPhotos = false
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var capturing = false
+    @State private var cameraDenied = false
+    /// Prepares and sends the albums, app-wide; kept as state so that the
+    /// view and its model share the one made in previews.
+    @State private var sender: AttachmentSender
+    /// The preview sheet open, with its photos.
+    @State private var preview: SendPreviewModel?
+    /// The album open full screen, at the photo tapped.
+    @State private var viewing: PhotoViewerModel?
+
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: MediaSettingsModel
     /// The GIF sheet open: the warning, or the picker. One sheet at a time.
@@ -76,10 +92,14 @@ struct ConversationView: View {
         var id: Self { self }
     }
 
-    init(core: CoreService, contact: String, focus: Int64? = nil) {
+    /// `sender` is the app's; without one (previews), a sender of this
+    /// screen only, whose sends stop when it goes.
+    init(core: CoreService, contact: String, focus: Int64? = nil, sender: AttachmentSender? = nil) {
         self.core = core
         self.focus = focus
-        _model = State(initialValue: ConversationModel(contact: contact, core: core))
+        let sender = sender ?? AttachmentSender(core: core)
+        _sender = State(initialValue: sender)
+        _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender))
         _gifs = State(initialValue: MediaSettingsModel(core: core))
         _gifLoads = State(initialValue: MediaLoads(core: core))
     }
@@ -111,7 +131,8 @@ struct ConversationView: View {
             if let e = model.sendError {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
-            ComposerView(model: model) { openMedia() }
+            ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
+                         onCamera: CameraAccess.current() == .unavailable ? nil : { openCamera() })
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -200,9 +221,11 @@ struct ConversationView: View {
                         Text(verbatim: DayLabel.text(for: group.day))
                             .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
                             .padding(.top, 8)
-                        ForEach(group.items) { item in
+                        // By `rowKey`: my album's core row takes over its local
+                        // row in place.
+                        ForEach(group.items, id: \.rowKey) { item in
                             row(item, showsMeta: shown.contains(item.id))
-                                .id(item.id)
+                                .id(item.rowKey)
                                 // A cancelled message leaves (§6.3); at once under Reduce Motion.
                                 .transition(.asymmetric(insertion: .identity,
                                                         removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing))))
@@ -210,7 +233,7 @@ struct ConversationView: View {
                     }
                 }
                 .padding(16)
-                .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.id))
+                .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.rowKey))
             }
             // Held at the bottom: it opens there, and the keyboard or a
             // new bubble keeps the last message in view without a jump.
@@ -239,19 +262,19 @@ struct ConversationView: View {
                 g.containerSize.height
             } action: { old, new in
                 guard new < old, pinned, scrollTarget == nil,
-                      let last = model.items.last?.id else { return }
+                      let last = model.items.last?.rowKey else { return }
                 proxy.scrollTo(last, anchor: .bottom)
                 // Again once the keyboard's animation is over: a scroll
                 // asked during it may be dropped.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    guard scrollTarget == nil, model.items.last?.id == last else { return }
+                    guard scrollTarget == nil, model.items.last?.rowKey == last else { return }
                     proxy.scrollTo(last, anchor: .bottom)
                 }
             }
             // A message I send while reading higher up: brought into
             // view. At the bottom the anchor already shows it, and a
             // received message never moves what I am reading.
-            .onChange(of: model.items.last?.id) { _, id in
+            .onChange(of: model.items.last?.rowKey) { _, id in
                 guard let id, scrollTarget == nil, !atBottom,
                       model.items.last?.outgoing == true else { return }
                 pinned = true
@@ -262,7 +285,7 @@ struct ConversationView: View {
             .onChange(of: scrollTarget) { _, id in
                 guard let id else { return }
                 pinned = model.items.last?.id == id
-                proxy.scrollTo(id, anchor: .center)
+                proxy.scrollTo(model.rowKey(of: id), anchor: .center)
                 // Done: new messages scroll into view again.
                 scrollTarget = nil
             }
@@ -272,6 +295,36 @@ struct ConversationView: View {
     /// The sheets, the delete confirmation and the toolbar.
     private func presentations(_ view: some View) -> some View {
         view
+            .photoSources(picking: $pickingPhotos, selection: $pickedPhotos,
+                          remaining: preview?.remaining ?? SendPreviewModel.maxItems,
+                          capturing: $capturing, cameraDenied: $cameraDenied) { captured($0) }
+            // However it goes (closed, sent, swiped away): what was not
+            // handed to the sender is given up, and a pick still loading
+            // finds the model closed. Not on the sheet's own disappearance:
+            // SwiftUI rebuilds the cover's content once as it presents it.
+            .fullScreenCover(isPresented: previewShown, onDismiss: closePreview) {
+                if let preview {
+                    SendPreviewSheet(preview: preview, model: model, onClose: closePreview) {
+                        if model.sendAlbum(preview) { self.preview = nil }
+                    }
+                }
+            }
+            .fullScreenCover(item: $viewing) { viewer in
+                PhotoViewer(model: viewer, fades: reduceMotion, onClose: closeViewer,
+                            share: { ExportedPhoto(source: URL(fileURLWithPath: $0.path), mime: $0.mime, date: viewer.date) },
+                            onSave: { await PhotoSaver.save(fileAt: URL(fileURLWithPath: $0.path), mime: $0.mime) },
+                            onReply: {
+                                closeViewer(animated: !reduceMotion)
+                                model.startReply(viewer.messageId)
+                            }) {
+                    viewerDetails(viewer)
+                }
+            }
+            .onChange(of: pickedPhotos) { _, items in
+                guard !items.isEmpty else { return }
+                pickedPhotos = []
+                Task { await picked(items) }
+            }
             .sheet(isPresented: $verifying) {
                 NavigationStack {
                     SafetyCodeView(core: core, contact: model.contact)
@@ -297,17 +350,18 @@ struct ConversationView: View {
             .confirmationDialog(Text(verbatim: confirmation?.title(otherDevices: confirmingDevices) ?? ""),
                                 isPresented: confirmingShown,
                                 titleVisibility: .visible, presenting: confirming) { item in
-                Button(DeleteConfirmation(outgoing: item.outgoing, delivery: item.delivery).button, role: .destructive) {
+                Button(DeleteConfirmation(item).button, role: .destructive) {
                     Task { await model.delete(item.id, shown: item.delivery) }
                 }
                 Button("Keep", role: .cancel) {}
             } message: { item in
-                Text(verbatim: DeleteConfirmation(outgoing: item.outgoing, delivery: item.delivery)
-                    .message(name: model.name))
+                Text(verbatim: DeleteConfirmation(item).message(name: model.name))
             }
             // The message went meanwhile (deleted elsewhere): nothing to confirm (§9).
             .onChange(of: model.items.map(\.id)) { _, ids in
                 if let c = confirming, !ids.contains(c.id) { confirming = nil }
+                // Deleted or erased (an ephemeral) while open: nothing left to show.
+                if let shown = viewing?.messageId, !ids.contains(shown) { closeViewer(animated: false) }
             }
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -323,7 +377,12 @@ struct ConversationView: View {
             .onChange(of: locale, initial: true) { _, new in model.language = (Bundle.strings(for: new), new) }
             .onAppear { syncLoop?.conversationOpen = true }
             .onDisappear {
-                model.onDisappear()
+                // One of its own covers is not leaving the conversation: the
+                // delay, the reply and the changes go on (iOS 26 does not call
+                // this under a cover; earlier systems did). The 15 s syncs
+                // stop either way: `onAppear` turns them on again, and a
+                // conversation popped under its cover must not keep them.
+                model.onDisappear(underCover: presentsCover)
                 syncLoop?.conversationOpen = false
                 draftSave?.cancel()
                 Task { await model.saveDraft() }
@@ -350,7 +409,9 @@ struct ConversationView: View {
                 if let focus, model.items.contains(where: { $0.id == focus }) { scrollTarget = focus }
                 gifLoads.onTurnedOff = { Task { await refreshGifs() } }
                 await refreshGifs()
-                for await change in await core.changes { await model.handle(change) }
+                // The model's own loop: it goes on under the covers this view
+                // presents, when SwiftUI has ended this task.
+                await model.observeChanges()
             }
             // GIFs turned on or off, auto-play changed (here or in the sheet).
             .onChange(of: [gifs.enabled, gifs.autoLoad, gifs.clipSound]) { syncGifs() }
@@ -372,6 +433,74 @@ struct ConversationView: View {
             warningFor = nil
             gifSheet = .picker
         }
+    }
+
+    /// The "+" menu's camera row: the camera once allowed, the system's
+    /// question the first time, Settings once refused (plan Decisions).
+    private func openCamera() {
+        switch CameraAccess.current() {
+        case .allowed:
+            capturing = true
+        case .ask:
+            Task {
+                if await AVCaptureDevice.requestAccess(for: .video) { capturing = true }
+            }
+        case .denied:
+            cameraDenied = true
+        case .unavailable:
+            break
+        }
+    }
+
+    /// The photos picked, copied into the preparation folder in the order
+    /// tapped. One the system could not hand over is left out and said:
+    /// in the sheet when others came, in the banner when none did.
+    private func picked(_ items: [PhotosPickerItem]) async {
+        let (files, failed) = await PickedImage.load(items)
+        guard !files.isEmpty else {
+            if failed > 0 { model.photosNotLoaded() }
+            return
+        }
+        // The picker may still be going away: a cover presented meanwhile
+        // gets no safe area and is built twice (as the camera's hand-off).
+        await PresentedScreens.settled()
+        // Left meanwhile: no sheet will show them, so nothing is prepared.
+        guard model.visible else {
+            for file in files { AttachmentSender.removePickedCopy(.file(file)) }
+            return
+        }
+        preview(files)
+        if failed > 0 { preview?.someNotLoaded = true }
+    }
+
+    /// The picked photos go to the preview sheet, which starts preparing
+    /// them at once.
+    private func preview(_ files: [URL]) {
+        let preview = self.preview ?? SendPreviewModel(sender: sender)
+        preview.add(files)
+        self.preview = preview
+    }
+
+    /// The camera's photo goes to the preview sheet as a picked one does.
+    private func captured(_ result: CameraResult) {
+        guard case .photo(let image, let metadata) = result else { return }
+        let preview = self.preview ?? SendPreviewModel(sender: sender)
+        preview.add(camera: image, metadata: metadata)
+        self.preview = preview
+    }
+
+    /// A full-screen cover of this conversation is up, or going up: the
+    /// preview sheet, the camera or the viewer.
+    private var presentsCover: Bool { preview != nil || viewing != nil || capturing }
+
+    private var previewShown: Binding<Bool> {
+        Binding(get: { preview != nil }, set: { if !$0 { closePreview() } })
+    }
+
+    /// Closed without sending: its photos are given up.
+    private func closePreview() {
+        preview?.discardAll()
+        preview = nil
     }
 
     /// The GIF messages, in the conversation's order.
@@ -462,7 +591,7 @@ struct ConversationView: View {
     }
 
     private var confirmation: DeleteConfirmation? {
-        confirming.map { DeleteConfirmation(outgoing: $0.outgoing, delivery: $0.delivery) }
+        confirming.map(DeleteConfirmation.init)
     }
 
     private var confirmingShown: Binding<Bool> {
@@ -525,7 +654,7 @@ struct ConversationView: View {
                    action: .init(label: "Show my code", hint: "Opens your code.") { showsMyCode = true })
                 .accessibilityIdentifier("conversation.inviteTooLarge")
         case .deleteFailed, .noReachableDevice, .staleCard, .reactionTooMany, .reactionFailed, .reactionResendFailed,
-             .contactRemoved, .inviteFailed:
+             .contactRemoved, .inviteFailed, .photoNotPrepared, .photosNotLoaded:
             Banner(kind: .warning, verbatim: notice.text(bundle: .strings(for: locale), locale: locale))
         }
     }
@@ -591,8 +720,10 @@ struct ConversationView: View {
         let acts = item.canReplyOrReact
         let strings = Bundle.strings(for: locale)
         let gifState = gifLoads.state(item.id)
+        // An album's own taps open its photos or run its transfer: never the sheet.
+        let album = albumParts(item)
         return bubbleContent(item, strings: strings)
-            .onTapGesture { if saved, item.gif == nil { sheetOf = SheetTarget(id: item.id) } }
+            .onTapGesture { if saved, item.gif == nil, album == nil { sheetOf = SheetTarget(id: item.id) } }
             .swipeToReply(enabled: acts, outgoing: item.outgoing) { model.startReply(item.id) }
             .contextMenu {
                 if acts {
@@ -622,9 +753,17 @@ struct ConversationView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, strings: strings)))
-            .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved))
-            .accessibilityIdentifier(item.gif == nil ? "" : MediaBubble.identifier(gifState))
+            .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved, album: album))
+            .accessibilityIdentifier(item.gif != nil ? MediaBubble.identifier(gifState)
+                                        : album.map { AlbumBubble.identifier($0.phase) } ?? "")
+            .albumDoubleTap(album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
             .accessibilityActions {
+                if let album {
+                    if case .open(let index)? = album.doubleTap { Button("Open") { openPhoto(item, index) } }
+                    ForEach(album.actions, id: \.self) { action in
+                        Button(Self.albumActionName(action)) { albumAction(item, action) }
+                    }
+                }
                 if acts {
                     Button("Reply") { model.startReply(item.id) }
                     Button("React") { reactingTo = SheetTarget(id: item.id) }
@@ -652,7 +791,12 @@ struct ConversationView: View {
         let quote = model.quoteLine(for: item, bundle: strings, locale: locale)
         let highlighted = model.highlighted == item.id
         let onQuote = { if let quote = item.quote { scrollTarget = model.jump(to: quote) } }
-        if let media = item.gif, !item.needsUpdate {
+        if let phase = item.phase, !item.needsUpdate, item.gif == nil {
+            AlbumBubble(items: item.attachments, preparing: item.preparing, caption: item.text,
+                        outgoing: item.outgoing, phase: phase, quote: quote, highlighted: highlighted,
+                        askOutcome: model.askOutcome(item.id), onQuote: onQuote,
+                        onOpen: { openPhoto(item, $0) }, onAction: { albumAction(item, $0) })
+        } else if let media = item.gif, !item.needsUpdate {
             MediaBubble(media: media, outgoing: item.outgoing, state: gifLoads.state(item.id),
                         providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
                         sounding: clipAudio?.sounding == item.id, autoSound: gifLoads.soundOnItsOwn(item.id),
@@ -685,8 +829,11 @@ struct ConversationView: View {
     }
 
     /// What a double-tap does: a GIF's own hint until it is loaded, then
-    /// the message's, as any bubble.
-    private func bubbleHint(_ item: ConversationModel.Item, gif: MediaLoad?, saved: Bool) -> Text {
+    /// the message's, as any bubble. An album's by its state (pre-flight
+    /// F20): its tap never opens the details.
+    private func bubbleHint(_ item: ConversationModel.Item, gif: MediaLoad?, saved: Bool,
+                            album: AlbumParts?) -> Text {
+        if let album { return album.doubleTap.map { Text($0.hint) } ?? Text(verbatim: "") }
         if let media = item.gif, let hint = MediaBubble.hintKey(gif, kind: MediaKind(info: media), now: .now) {
             return Text(hint)
         }
@@ -699,12 +846,103 @@ struct ConversationView: View {
     private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, strings: Bundle) -> String {
         let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
                                locale: locale)
+        if let album = Self.spokenAlbum(item, bundle: strings, locale: locale) { return "\(album), \(base)" }
         guard let media = item.gif,
               let caption = MediaBubble.caption(gif, kind: MediaKind(info: media),
                                                 providerName: gifs.provider?.name ?? "", now: .now,
                                                 bundle: strings, locale: locale)
         else { return base }
         return "\(caption), \(base)"
+    }
+
+    // MARK: Albums (spec partie C)
+
+    /// What the row's album offers VoiceOver; nil for a message without one.
+    private struct AlbumParts: Equatable {
+        let phase: AlbumPhase
+        let doubleTap: AlbumBubble.DoubleTap?
+        let actions: [AlbumAction]
+    }
+
+    private func albumParts(_ item: ConversationModel.Item) -> AlbumParts? {
+        guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
+        let outcome = model.askOutcome(item.id)
+        return AlbumParts(
+            phase: phase,
+            doubleTap: AlbumBubble.doubleTap(items: item.attachments, preparing: item.preparing, phase: phase,
+                                             askOutcome: outcome),
+            actions: AlbumBubble.actions(phase, askOutcome: outcome))
+    }
+
+    /// What VoiceOver says of an album first (`AlbumPhase.spoken`); nil for
+    /// a message without one.
+    static func spokenAlbum(_ item: ConversationModel.Item, bundle: Bundle = .main,
+                            locale: Locale = .current) -> String? {
+        guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
+        guard item.preparing == nil else {
+            // Not in the core yet: its photos, being prepared, and the caption.
+            let kinds = item.attachmentText(caption: "", bundle: bundle, locale: locale)
+            return [kinds, String(localized: "preparing", bundle: bundle, locale: locale), item.text]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        return AlbumPhase.spoken(item.attachments, phase: phase, caption: item.text, outgoing: item.outgoing,
+                                 bundle: bundle, locale: locale)
+    }
+
+    static func albumActionName(_ action: AlbumAction) -> LocalizedStringKey {
+        switch action {
+        case .download: "Download"
+        case .cancel: "Cancel"
+        case .retry: "Retry"
+        case .askAgain: "Ask again"
+        }
+    }
+
+    private func albumAction(_ item: ConversationModel.Item, _ action: AlbumAction) {
+        Task {
+            switch action {
+            case .download: await model.download(item.id)
+            case .cancel: await model.cancelTransfer(item.id)
+            case .retry: await model.retryTransfer(item.id)
+            case .askAgain: await model.askAgain(item.id)
+            }
+        }
+    }
+
+    private func albumDoubleTap(_ item: ConversationModel.Item, _ tap: AlbumBubble.DoubleTap) {
+        if case .open(let index) = tap {
+            openPhoto(item, index)
+        } else if let action = tap.action {
+            albumAction(item, action)
+        }
+    }
+
+    /// A photo of the album, tapped: the album full screen at that photo
+    /// (spec partie H "Plein écran"). Under Reduce Motion the cover does
+    /// not slide: the viewer fades in.
+    private func openPhoto(_ item: ConversationModel.Item, _ index: Int) {
+        guard !item.local else { return }
+        let strings = Bundle.strings(for: locale)
+        let sender = item.outgoing ? String(localized: "You", bundle: strings, locale: locale) : model.name
+        let viewer = PhotoViewerModel(item: item, start: index, senderName: sender)
+        guard !viewer.pages.isEmpty else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = reduceMotion || UITestFlags.noAnimations
+        withTransaction(transaction) { viewing = viewer }
+    }
+
+    /// The viewer goes: sliding down, or at once once it has faded out.
+    private func closeViewer(animated: Bool) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = !animated
+        withTransaction(transaction) { viewing = nil }
+    }
+
+    /// The viewer's "Details": the message sheet, over it.
+    private func viewerDetails(_ viewer: PhotoViewerModel) -> some View {
+        MessageSheet(core: core, messageId: viewer.messageId, contact: model.contact, contactName: model.name) {
+            model.showDeleted($0)
+        }
     }
 
     /// The row above the menu: the six frequent emoji and "+" (§5.6). One of
@@ -739,7 +977,7 @@ struct ConversationView: View {
 
     /// The bubble's VoiceOver value (§7.1): the state sentence of a sent
     /// message, "Sent from another of your devices" without a record, the
-    /// time of a received one. An ephemeral adds how long it has left.
+    /// time of a received one or of my album not uploaded yet. An ephemeral adds how long it has left.
     /// `awaitingAcceptance`: On the network says "Awaiting acceptance", as
     /// the bubble's Large Content Viewer (invitations/rescue §10), then the
     /// bubble's time, which VoiceOver reads nowhere else.
@@ -755,6 +993,10 @@ struct ConversationView: View {
             } else if let d = item.delivery {
                 let rescueSentAt = d.rescueSentAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 base = d.state.spoken(d, rescueSentAt: rescueSentAt, bundle: bundle, locale: locale)
+            } else if item.awaitsUpload {
+                // The album's own state says where it is: the time, as under the bubble.
+                base = item.at.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale,
+                                                          timeZone: timeZone))
             } else {
                 base = BubbleMeta.sentElsewhere(bundle: bundle, locale: locale)
             }
@@ -841,11 +1083,16 @@ private struct ChatHeader: View {
     }
 }
 
-/// Text field with its media icon, byte counter and send button.
+/// The "+" menu, the text field with its media icon, the byte counter and
+/// the send button (spec partie H "Barre de saisie").
 struct ComposerView: View {
     @Bindable var model: ConversationModel
     /// The media icon: the same whether media are on or off (spec §9.1).
     var onMedia: () -> Void = {}
+    /// The "+" menu's Photos row.
+    var onPhotos: () -> Void = {}
+    /// The "+" menu's camera row; nil hides it (no camera).
+    var onCamera: (() -> Void)?
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -861,38 +1108,41 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            if let banner = model.replyBanner(bundle: .strings(for: locale), locale: locale) {
-                replyBanner(banner)
-            }
-            if let warning = model.ephemeralBanner(bundle: .strings(for: locale), locale: locale) {
-                ephemeralBanner(warning)
-            }
+            ComposerBanners(model: model)
             if model.showsCounter {
                 Text(verbatim: "\(model.byteCount) / \(ConversationModel.maxBytes)")
                     .font(BarkingFont.mono(.caption2, size: 11))
                     .foregroundStyle(model.byteCount > ConversationModel.maxBytes ? Color.danger : Color.fgSoft)
             }
-            HStack(spacing: 8) {
-                EphemeralMenu(model: model)
+            // The "+" and the right circle sit on the field's last line, as
+            // the media icon does.
+            HStack(alignment: .bottom, spacing: 8) {
+                AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera)
+                    .padding(.bottom, sideLift)
                 field
-                Button {
+                ComposerTrailingControl(
+                    mode: ComposerTrailing.mode(draftEmpty: model.draft.isEmpty,
+                                                voiceAvailable: ComposerTrailing.voiceAvailable),
+                    canSend: model.canSend
+                ) {
                     Haptic.send.play()
                     Task { await model.send() }
-                } label: {
-                    // Disabled is a slot, never a translucent purple (U-3).
-                    Image(systemName: "arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(model.canSend ? Color.white : Color.fgDisabled)
-                        .frame(width: 44, height: 44)
-                        .background(model.canSend ? Color.accentFill : Color.fillDisabled, in: .circle)
-                        .overlay { if !model.canSend { Circle().strokeBorder(Color.borderDisabled, lineWidth: 1) } }
                 }
-                .disabled(!model.canSend)
-                .accessibilityLabel(Text("Send"))
+                .padding(.bottom, sideLift)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.surfaceCard)
         .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
+    }
+
+    /// How far above the field's bottom a 44 pt control beside it sits so
+    /// that it is centred on the last line, like the media icon: nothing
+    /// while one line is about as tall as the control.
+    private var sideLift: CGFloat {
+        _ = dynamicType
+        let line = UIFont.preferredFont(forTextStyle: .body).lineHeight
+        return max(0, Field.vertical + line / 2 - Field.target / 2)
     }
 
     /// The text field and, inside its capsule at the trailing end, the
@@ -930,10 +1180,25 @@ struct ComposerView: View {
     }
 }
 
-extension ComposerView {
+/// What sits above the field while it applies to the next send: the
+/// message answered, then the disappearing delay. The preview sheet shows
+/// them too, above its caption.
+struct ComposerBanners: View {
+    @Bindable var model: ConversationModel
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        if let banner = model.replyBanner(bundle: .strings(for: locale), locale: locale) {
+            replyBanner(banner)
+        }
+        if let warning = model.ephemeralBanner(bundle: .strings(for: locale), locale: locale) {
+            ephemeralBanner(warning)
+        }
+    }
+
     /// When a delay is set: when the message erases for you and for the
     /// contact, and that a screenshot stays possible (§5.5).
-    fileprivate func ephemeralBanner(_ text: String) -> some View {
+    private func ephemeralBanner(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "hourglass").font(.bSymbol(13, weight: .semibold, maximum: 20))
                 .foregroundStyle(Color.accent)
@@ -948,7 +1213,7 @@ extension ComposerView {
 
     /// "Replying to Sam", the start of the original, and an ✕ (§5.6). Not
     /// part of the draft.
-    fileprivate func replyBanner(_ banner: (name: String, excerpt: String)) -> some View {
+    private func replyBanner(_ banner: (name: String, excerpt: String)) -> some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 1.5).fill(Color.accentFill).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
@@ -1012,8 +1277,27 @@ private struct SwipeToReply: ViewModifier {
 }
 
 extension View {
+    /// VoiceOver's double-tap on an album's bubble does what its hint says
+    /// (nothing in a state without one); nil, any other bubble, is left as
+    /// it is.
+    fileprivate func albumDoubleTap(_ action: (() -> Void)?) -> some View {
+        modifier(AlbumDoubleTap(action: action))
+    }
+
     fileprivate func swipeToReply(enabled: Bool, outgoing: Bool, reply: @escaping () -> Void) -> some View {
         modifier(SwipeToReply(enabled: enabled, outgoing: outgoing, reply: reply))
+    }
+}
+
+private struct AlbumDoubleTap: ViewModifier {
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction(.default, action)
+        } else {
+            content
+        }
     }
 }
 

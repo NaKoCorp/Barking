@@ -1,0 +1,75 @@
+import BarkingKit
+import Foundation
+import ImageIO
+
+/// The pictures of the album bubbles and the viewer (spec partie C): a
+/// photo downsampled by ImageIO to the pixels it shows at (never decoded
+/// at full size), a GIF's frames, a BlurHash placeholder. Kept in one
+/// cache of 64 MB, by path and size; the files are never written.
+actor AttachmentImages {
+    static let shared = AttachmentImages()
+
+    /// The cache's cost limit, in decoded bytes.
+    static let cacheBytes = 64 << 20
+    /// An animated GIF's frames, decoded, at most: the rest are dropped.
+    static let maxAnimatedBytes = 48 << 20
+    /// A BlurHash is decoded this small, then scaled up by the view.
+    static let blurSide = 32
+
+    private final class Entry {
+        let image: CGImage?
+        let animated: AnimatedImage?
+        init(image: CGImage) { self.image = image; animated = nil }
+        init(animated: AnimatedImage) { image = nil; self.animated = animated }
+    }
+
+    private let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.totalCostLimit = cacheBytes
+        return cache
+    }()
+
+    /// The photo at `path`, its long side at most `maxPixel` pixels,
+    /// orientation applied; nil when ImageIO cannot read it.
+    func image(path: String, maxPixel: Int) async -> CGImage? {
+        let key = "i\(maxPixel):\(path)" as NSString
+        if let hit = cache.object(forKey: key)?.image { return hit }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixel),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL,
+                                                      [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        cache.setObject(Entry(image: image), forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+
+    /// The GIF at `path`, every frame within `maxPixel` pixels, kept while
+    /// all the frames fit `maxBytes` (`maxAnimatedBytes` by default, the
+    /// viewer's; a bubble's cell asks for less); nil when ImageIO cannot read it.
+    func animated(path: String, maxPixel: Int, maxBytes: Int = maxAnimatedBytes) async -> AnimatedImage? {
+        let key = "a\(maxPixel)/\(maxBytes):\(path)" as NSString
+        if let hit = cache.object(forKey: key)?.animated { return hit }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+              let image = AnimatedImage.decode(data, maxPixelSize: max(1, maxPixel),
+                                               maxBytes: maxBytes)
+        else { return nil }
+        let cost = image.frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+        cache.setObject(Entry(animated: image), forKey: key, cost: cost)
+        return image
+    }
+
+    /// The placeholder of a BlurHash, 32 x 32 pixels whatever the hash
+    /// says; nil for a malformed hash.
+    func blur(_ hash: String) -> CGImage? {
+        let key = "b:\(hash)" as NSString
+        if let hit = cache.object(forKey: key)?.image { return hit }
+        guard let image = BlurHash.decode(hash, width: Self.blurSide, height: Self.blurSide) else { return nil }
+        cache.setObject(Entry(image: image), forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+}

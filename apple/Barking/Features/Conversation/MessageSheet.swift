@@ -62,7 +62,15 @@ struct MessageSheet: View {
             // Subscribe before reading: a change during the load is not lost.
             let changes = await core.changes
             await model.load()
-            for await change in changes { await model.handle(change) }
+            for await change in changes {
+                // A tick is not waited for: the model reads once for the
+                // ticks that come meanwhile (final review M4).
+                if change == .transfers {
+                    Task { await model.handle(change) }
+                } else {
+                    await model.handle(change)
+                }
+            }
         }
     }
 
@@ -147,8 +155,18 @@ struct MessageSheetBody: View {
                     if !quoteText.isEmpty { QuoteCard(text: quoteText).padding(.top, Space.s4) }
                 case .sent:
                     sent
+                case .sending:
+                    // My album still on this iPhone alone: pending until sealed.
+                    QuoteCard(text: quoteText)
+                    transfer
+                    ephemeral
+                    gifSection
+                    DeliveryLegend(current: .pending, awaitingAcceptance: false).padding(.top, Space.s4)
+                    reaction
+                    danger
                 case .sentElsewhere:
                     QuoteCard(text: quoteText)
+                    transfer
                     ephemeral
                     gifSection
                     Text("Sent from another of your devices. Its delivery is tracked there.")
@@ -159,6 +177,7 @@ struct MessageSheetBody: View {
                     danger
                 case .received:
                     QuoteCard(text: quoteText)
+                    transfer
                     ephemeral
                     gifSection
                     section("Delivery")
@@ -181,6 +200,7 @@ struct MessageSheetBody: View {
 
     @ViewBuilder private var sent: some View {
         QuoteCard(text: quoteText)
+        transfer
         ephemeral
         gifSection
         if let state = model.delivery?.state {
@@ -226,6 +246,28 @@ struct MessageSheetBody: View {
         }
         PrivacyBlock(contactName: model.contactName).padding(.top, Space.section)
         danger
+    }
+
+    /// The transfer signature of a photo or album, under the quote: Fira
+    /// Code, one line each, one VoiceOver element per line, in words.
+    @ViewBuilder private var transfer: some View {
+        // Asked again each minute: the expiry may pass while the sheet is open.
+        TimelineView(.everyMinute) { context in
+            if let section = model.transferSection(now: context.date, bundle: .strings(for: locale), locale: locale) {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionLabel(verbatim: section.title).padding(.top, Space.section).padding(.bottom, Space.s2)
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        ForEach(Array(section.lines.enumerated()), id: \.offset) { _, row in
+                            Text(verbatim: row.text).font(.bMeta).foregroundStyle(Color.fgMuted)
+                                .textSelection(.disabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(Text(verbatim: row.spoken))
+                        }
+                    }
+                    .accessibilityIdentifier("sheet.transfer")
+                }
+            }
+        }
     }
 
     /// A media's title, author and tags, under the quote: what its bubble
@@ -557,6 +599,14 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func mediaUsage(days: UInt8) throws -> [MediaUsageDayInfo] { throw Never() }
     func setNetwork(kind: NetworkKind) {}
     func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary { throw Never() }
+    func stopAttachmentTransfers() {}
+    func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
+                         replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64] { throw Never() }
+    func attachments(messageId: Int64) throws -> [AttachmentInfo] { [] }
+    func downloadAttachment(messageId: Int64, index: UInt8) throws { throw Never() }
+    func cancelAttachment(messageId: Int64, index: UInt8) throws { throw Never() }
+    func retryAttachment(messageId: Int64) throws { throw Never() }
+    func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome { throw Never() }
 }
 #endif
 

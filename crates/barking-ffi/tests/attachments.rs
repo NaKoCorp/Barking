@@ -197,6 +197,88 @@ async fn photo_end_to_end() {
     stop_all(nodes).await;
 }
 
+/// Spec partie C: an album of ten photos with a 4000-byte caption goes end
+/// to end: one message, the ten references in album order with their
+/// dimensions and BlurHash, ten byte-identical downloads, ten erasures.
+#[tokio::test(flavor = "multi_thread")]
+async fn album_of_ten_photos_with_caption() {
+    // A 28-character BlurHash.
+    const BLURHASH: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    let nodes = nodes_with(|_| {}).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        // Incompressible, distinct per photo (xorshift64, one seed each).
+        let mut files: Vec<Vec<u8>> = Vec::new();
+        let mut items = Vec::new();
+        for n in 0..10usize {
+            let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ ((n as u64 + 1) << 32);
+            let bytes: Vec<u8> = (0..300_000)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 24) as u8
+                })
+                .collect();
+            let path = src.path().join(format!("photo{n}.jpg"));
+            std::fs::write(&path, &bytes).unwrap();
+            let mut it = item(&path, AttachmentKind::Photo, bytes.len());
+            it.width = 2048;
+            it.height = 1536;
+            it.blurhash = Some(BLURHASH.into());
+            items.push(it);
+            files.push(bytes);
+        }
+        let caption = "é".repeat(2000);
+        assert_eq!(caption.len(), 4000);
+
+        let (row, _) = send_and_deliver(&alice, &bob, &fb, items, &caption);
+        assert_eq!(alice.attachments(row).unwrap().len(), 10);
+
+        let got = last_received(&bob, &fa);
+        assert_eq!(
+            bob.messages_with(fa.clone())
+                .unwrap()
+                .iter()
+                .filter(|m| !m.outgoing)
+                .count(),
+            1,
+            "one message for the whole album"
+        );
+        assert_eq!(got.body, caption);
+        assert_eq!(got.attachments.len(), 10);
+        for (n, a) in got.attachments.iter().enumerate() {
+            assert_eq!(usize::from(a.index), n, "album order");
+            assert_eq!(a.phase, AttachmentPhase::ToDownload);
+            assert_eq!(a.kind, Some(AttachmentKind::Photo));
+            assert_eq!((a.width, a.height), (2048, 1536));
+            assert_eq!(a.blurhash.as_deref(), Some(BLURHASH));
+            assert_eq!(a.size, 300_000);
+        }
+
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((down.downloaded, down.failed), (10, 0), "{down:?}");
+        let ready = bob.attachments(got.id).unwrap();
+        assert_eq!(ready.len(), 10);
+        for (n, a) in ready.iter().enumerate() {
+            assert_eq!(a.phase, AttachmentPhase::Ready, "photo {n}");
+            let file = a.path.clone().expect("the downloaded file");
+            assert!(std::fs::read(file).unwrap() == files[n], "photo {n}");
+        }
+
+        bob.sync(DEADLINE_MS).unwrap();
+        alice.sync(DEADLINE_MS).unwrap();
+        let erase = alice.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(erase.erased, 10, "{erase:?}");
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
 /// Spec, automatic download: a video on cellular waits for a touch.
 #[tokio::test(flavor = "multi_thread")]
 async fn video_on_cellular_waits_for_tap() {
@@ -286,6 +368,210 @@ async fn progress_counts_bytes() {
         assert_eq!((up.sealed, up.uploaded), (1, 1), "{up:?}");
         assert!(seen.len() >= 3, "progress seen: {seen:?}");
         assert_eq!(alice.attachments(row).unwrap()[0].done_bytes, len as u64);
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// Plan, "live byte progress": a photo is one chunk, yet its upload shows
+/// bytes moving within it, not 0 then done.
+#[tokio::test(flavor = "multi_thread")]
+async fn single_chunk_progress_moves() {
+    // 1 MiB/s per chunk stream: a 3 MiB chunk takes about 3 s.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(1 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, _bob, fb, _) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        let len = 3 << 20;
+        let (path, _) = prepared(src.path(), "photo.jpg", len, 5);
+        let row = alice
+            .send_attachments(
+                vec![fb],
+                vec![item(&path, AttachmentKind::Photo, len)],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap()[0];
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let mut between = Vec::new();
+        let mut last = 0;
+        let start = Instant::now();
+        while !run.is_finished() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the upload never ended"
+            );
+            match alice.attachments(row) {
+                Ok(v) => {
+                    let done = v[0].done_bytes;
+                    assert!(done <= v[0].size, "{done} above {}", v[0].size);
+                    assert!(done >= last, "{done} after {last}");
+                    last = done;
+                    if done > 0 && done < v[0].size {
+                        between.push(done);
+                    }
+                }
+                Err(BarkingError::Locked) => {}
+                Err(e) => panic!("{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let up = run.join().unwrap().unwrap();
+        assert_eq!((up.sealed, up.uploaded), (1, 1), "{up:?}");
+        assert!(!between.is_empty(), "no progress within the chunk");
+        assert_eq!(alice.attachments(row).unwrap()[0].done_bytes, len as u64);
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// Review Focus 5: `stop_attachment_transfers` ends a run within a piece:
+/// it returns in under 2 s, nothing failed, the upload still `Uploading`;
+/// the next run resumes it and seals the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_run_quickly_and_resumes() {
+    // 4 MiB/s per chunk stream: the 9 MiB upload takes seconds.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(4 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, _bob, fb, _) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        let len = 9 << 20;
+        let (path, _) = prepared(src.path(), "long.mp4", len, 6);
+        let row = alice
+            .send_attachments(
+                vec![fb],
+                vec![item(&path, AttachmentKind::Video, len)],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap()[0];
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "no progress seen"
+            );
+            assert!(!run.is_finished(), "the run ended before any progress");
+            if alice.attachments(row).is_ok_and(|v| v[0].done_bytes > 0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stopped = Instant::now();
+        alice.stop_attachment_transfers();
+        let up = run.join().unwrap().unwrap();
+        assert!(
+            stopped.elapsed() < Duration::from_secs(2),
+            "stopped in {:?}",
+            stopped.elapsed()
+        );
+        assert_eq!((up.failed, up.sealed, up.uploaded), (0, 0, 0), "{up:?}");
+        let mine = alice.attachments(row).unwrap();
+        assert_eq!(mine[0].phase, AttachmentPhase::Uploading);
+        assert!(mine[0].done_bytes < len as u64);
+
+        let again = alice.run_attachment_transfers(60_000).unwrap();
+        assert_eq!(
+            (again.sealed, again.uploaded, again.failed),
+            (1, 1, 0),
+            "{again:?}"
+        );
+        assert_eq!(
+            alice.attachments(row).unwrap()[0].phase,
+            AttachmentPhase::Sent
+        );
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// A run that resumes an upload starts its progress from what the earlier
+/// run recorded: chunk 0 already on its holders counts whole, and chunk 1
+/// in flight shows on top of it. Without that, nothing between 5 and 8 MiB
+/// could show (the run would count only its own chunks, under the
+/// recorded figure).
+#[tokio::test(flavor = "multi_thread")]
+async fn resumed_upload_progress_starts_from_recorded() {
+    // 4 MiB/s per chunk stream: each 4 MiB chunk takes about a second.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(4 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, _bob, fb, _) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        const MIB: u64 = 1 << 20;
+        let len = 9 << 20;
+        let (path, _) = prepared(src.path(), "long.mp4", len, 7);
+        let row = alice
+            .send_attachments(
+                vec![fb],
+                vec![item(&path, AttachmentKind::Video, len)],
+                String::new(),
+                None,
+                None,
+            )
+            .unwrap()[0];
+        // First run, stopped once chunk 1 moves: its holders got their
+        // answers for chunk 0, recorded before they send the next one.
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let start = Instant::now();
+        while !alice
+            .attachments(row)
+            .is_ok_and(|v| v[0].done_bytes > 4 * MIB + (512 << 10))
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "chunk 0 never up"
+            );
+            assert!(!run.is_finished(), "the run ended early");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        alice.stop_attachment_transfers();
+        let up = run.join().unwrap().unwrap();
+        assert_eq!((up.failed, up.sealed), (0, 0), "{up:?}");
+        let recorded = alice.attachments(row).unwrap()[0].done_bytes;
+        assert!((4 * MIB..len as u64).contains(&recorded), "{recorded}");
+
+        // Second run: never under the recorded figure, growing, and chunk
+        // 1's bytes show on top of chunk 0.
+        let runner = Arc::clone(&alice);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(60_000));
+        let mut last = recorded;
+        let mut over_chunk_0 = Vec::new();
+        while !run.is_finished() {
+            match alice.attachments(row) {
+                Ok(v) => {
+                    let done = v[0].done_bytes;
+                    assert!(done >= last, "{done} after {last}");
+                    last = done;
+                    if done > 5 * MIB && done < 8 * MIB {
+                        over_chunk_0.push(done);
+                    }
+                }
+                Err(BarkingError::Locked) => {}
+                Err(e) => panic!("{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let again = run.join().unwrap().unwrap();
+        assert_eq!((again.sealed, again.failed), (1, 0), "{again:?}");
+        assert!(
+            !over_chunk_0.is_empty(),
+            "chunk 1's bytes never showed on top of chunk 0"
+        );
     })
     .await
     .unwrap();

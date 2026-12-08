@@ -29,12 +29,112 @@ final class LocalizationTests: XCTestCase {
                     "Your identity is locked: the key that opened it on this iPhone is gone.",
                     "Lock your identity on this iPhone", "Use Face ID", "step 3 of 3",
                     "Set a passcode on the iPhone to lock it",
+                    "%@ MB", "%@ / %@ MB", "%lld / %lld KB", "%@ of %@ MB", "%lld of %lld KB",
+                    "Preparing", "Tap to download · %@", "Expired", "Ask again", "No longer available",
+                    "Already asked today", "Asked 3 times already", "preparing", "uploading, %@",
+                    "downloading, %@", "failed", "to download", "no longer available",
+                    "Open", "Download", "Double-tap to open the photo", "Double-tap to download",
+                    "Double-tap to retry", "Double-tap to ask again",
+                    "expires %@", "received · removed from the nodes", "Removed: %@", "GPS", "device model",
+                    "date (removed metadata)", "%@ before compression, %@ sent", "Photo", "Attachments",
+                    "%@ megabytes", "received, removed from the nodes", "removed from the nodes",
                     "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
         XCTAssertNil(fr["Contacts and history are not restored"], "the old banner key is gone")
         // R47: no phrase export outside onboarding, where the backup is off.
         XCTAssertNil(fr["Your contacts backup is also encrypted with your phrase"], "the phrase-export line is gone")
+    }
+
+    /// The composer's "+" menu and the camera's permission alert (spec
+    /// partie H "Barre de saisie", plan Decisions).
+    func testAttachMenuStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "Attach": "Joindre",
+            "Photos": "Photos",
+            "Camera": "Appareil photo",
+            "Disappearing messages": "Messages éphémères",
+            "Voice message": "Message vocal",
+            "Barking can’t use the camera. Allow it in Settings.":
+                "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.",
+            "Open Settings": "Ouvrir Réglages",
+            "Cancel": "Annuler",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+        // English is the key itself: no English table overrides these.
+        let en = table("en")
+        for key in expected.keys { XCTAssertNil(en?[key], "English override for \(key)") }
+    }
+
+    /// The preview sheet before an album is sent and its sender (spec
+    /// partie H "Écran d'aperçu avant envoi").
+    @MainActor
+    func testSendPreviewStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "Couldn’t prepare this photo": "Impossible de préparer cette photo",
+            "Couldn’t load the photos": "Impossible de charger les photos",
+            "Some photos couldn’t be loaded": "Certaines photos n’ont pas pu être chargées",
+            "Add a caption": "Ajouter une légende",
+            "Add photos": "Ajouter des photos",
+            "Photo %lld of %lld": "Photo %1$lld sur %2$lld",
+            "Photo, selected": "Photo sélectionnée",
+            "Remove photo %lld": "Retirer la photo %lld",
+            "Disappearing messages, %@": "Messages éphémères, %@",
+            "Close": "Fermer",
+            "Remove": "Retirer",
+            "Send": "Envoyer",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+        let strings = Bundle.strings(for: Locale(identifier: "fr"))
+        XCTAssertEqual(AttachMenu.delayValue(3600, bundle: strings, locale: Locale(identifier: "fr")),
+                       "Messages éphémères, 1 heure")
+        XCTAssertEqual(AttachMenu.delayValue(nil), "")
+    }
+
+    /// The full screen viewer (spec partie H "Plein écran").
+    func testPhotoViewerStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "%lld of %lld": "%1$lld sur %2$lld",
+            "Next photo": "Photo suivante",
+            "Previous photo": "Photo précédente",
+            "Share": "Partager",
+            "Save to Photos": "Enregistrer dans Photos",
+            "Saved to Photos": "Enregistrée dans Photos",
+            "Barking can’t add to Photos. Allow it in Settings.":
+                "Barking ne peut pas ajouter à Photos. Autorise-le dans Réglages.",
+            "Couldn’t save the photo": "Impossible d’enregistrer la photo",
+            "Details": "Détails",
+            "Reply": "Répondre",
+            "You": "Toi",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+    }
+
+    /// The camera takes photos and scans codes; the library is only
+    /// written to (add-only), in both languages (plan Decisions).
+    func testInfoPlistStrings() throws {
+        let en = try XCTUnwrap(table("en", "InfoPlist"))
+        let fr = try XCTUnwrap(table("fr", "InfoPlist"))
+        XCTAssertEqual(en["NSCameraUsageDescription"] as? String,
+                       "Take photos to send, and scan a contact's or a relay's Barking code.")
+        XCTAssertEqual(fr["NSCameraUsageDescription"] as? String,
+                       "Prends des photos à envoyer et scanne le code Barking d’un contact ou d’un relais.")
+        XCTAssertEqual(en["NSPhotoLibraryAddUsageDescription"] as? String,
+                       "Save the photos you receive to your library.")
+        XCTAssertEqual(fr["NSPhotoLibraryAddUsageDescription"] as? String,
+                       "Enregistre dans ta photothèque les photos reçues.")
+        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription"),
+                     "the picker needs no library access: never ask to read it")
+        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription"))
     }
 
     /// Every key the core can log (`logKeys()`) and every arg token has an
@@ -142,7 +242,8 @@ final class LocalizationTests: XCTestCase {
     func testPluralsInBothLanguages() throws {
         for lang in ["en", "fr"] {
             let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
-            for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays"] {
+            for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
+                        "downloaded (%lld)", "sent (%lld)"] {
                 let rule = (d[key] as? NSDictionary)?["n"] as? NSDictionary
                 XCTAssertNotNil(rule?["one"], "\(lang) \(key)")
                 XCTAssertNotNil(rule?["other"], "\(lang) \(key)")

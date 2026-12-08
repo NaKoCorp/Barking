@@ -135,6 +135,51 @@ final class UITestSeedTests: XCTestCase {
         XCTAssertEqual(try fake.messagesWith(contact: sam).map(\.body), ["hi from Sam"])
     }
 
+    // MARK: The album scenario (spec partie C)
+
+    func testAlbumSendsFivePhotosCaptionedPlageStillUploading() throws {
+        try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "album", "-BarkingUITestSeedCard", samCardForTests])
+        let device = try XCTUnwrap(DeviceFactory.openExisting(lockTimeoutMs: 1_000))
+        let sam = try XCTUnwrap(device.contacts().first?.fingerprint)
+        let messages = try device.messagesWith(contact: sam)
+        XCTAssertEqual(messages.count, 1)
+        let album = try XCTUnwrap(messages.first)
+        XCTAssertTrue(album.outgoing)
+        XCTAssertEqual(album.body, "Plage")
+        let items = try device.attachments(messageId: album.id)
+        XCTAssertEqual(items.count, 5)
+        XCTAssertEqual(Set(items.map(\.phase)), [.uploading])
+        XCTAssertEqual(Set(items.map(\.mime)), ["image/jpeg"])
+        XCTAssertEqual([items[0].width, items[0].height], [640, 480])
+        XCTAssertEqual([items[1].width, items[1].height], [480, 480])
+        XCTAssertTrue(items.allSatisfy { $0.path.map { FileManager.default.fileExists(atPath: $0) } == true })
+        XCTAssertEqual(AlbumPhase.of(items, preparing: false),
+                       .uploading(done: 0, total: items.reduce(0) { $0 + $1.size }))
+    }
+
+    func testAlbumWithoutCardThrows() {
+        XCTAssertThrowsError(try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "album"])) {
+            XCTAssertEqual($0 as? UITestSeed.Error, .missingCard("album"))
+        }
+    }
+
+    /// `-BarkingUITestAlbumSent`: the seeded album reads as sent, so it opens
+    /// in the viewer; the real core still has it uploading.
+    func testAlbumSentReadsTheUploadAsSent() throws {
+        try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "album", "-BarkingUITestSeedCard", samCardForTests])
+        let real = try XCTUnwrap(DeviceFactory.openExisting(lockTimeoutMs: 1_000))
+        let device = UITestDeliveries.wrap(real, arguments: ["-BarkingUITestAlbumSent"])
+        XCTAssertFalse(device === real)
+        let sam = try XCTUnwrap(real.contacts().first?.fingerprint)
+        let message = try XCTUnwrap(device.messagesWith(contact: sam).first)
+        let items = try device.attachments(messageId: message.id)
+        XCTAssertEqual(Set(items.map(\.phase)), [.sent])
+        XCTAssertEqual(message.attachments.map(\.phase), items.map(\.phase))
+        XCTAssertTrue(items.allSatisfy { $0.doneBytes == $0.size && $0.holders == 2 && $0.path != nil })
+        XCTAssertEqual(AlbumPhase.of(items, preparing: false), .ready)
+        XCTAssertEqual(Set(try real.attachments(messageId: message.id).map(\.phase)), [.uploading])
+    }
+
     // MARK: Guards on the UI test sources
 
     private func uiTestSources() throws -> [(name: String, text: String)] {

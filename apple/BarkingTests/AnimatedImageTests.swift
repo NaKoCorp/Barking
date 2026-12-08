@@ -45,4 +45,14 @@ final class AnimatedImageTests: XCTestCase {
         XCTAssertEqual(image.frameIndex(at: 0.25), 2)
         XCTAssertEqual(image.frameIndex(at: 0.35), 0)
     }
+
+    /// Frames are kept while all of them fit `maxBytes` (32 x 32 x 4 each);
+    /// the first always stays.
+    func testMaxBytesKeepsTheFramesThatFit() throws {
+        let data = try fixture("sticker-anim")
+        XCTAssertEqual(AnimatedImage.decode(data, maxBytes: 2 * 32 * 32 * 4)?.frames.count, 2)
+        XCTAssertEqual(AnimatedImage.decode(data, maxBytes: 2 * 32 * 32 * 4)?.delays.count, 2)
+        XCTAssertEqual(AnimatedImage.decode(data, maxBytes: 1)?.frames.count, 1)
+        XCTAssertEqual(AnimatedImage.decode(data, maxBytes: 48 << 20)?.frames.count, 3)
+    }
 }

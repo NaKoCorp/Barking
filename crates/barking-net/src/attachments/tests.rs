@@ -72,6 +72,22 @@ fn sealed_chunks(key: &FileKey, size: u64) -> Vec<Vec<u8>> {
 /// Chunk bytes by node and chunk id.
 type Held = HashMap<(NodeId, [u8; 32]), Vec<u8>>;
 
+/// Pieces the fake node reports per chunk, as the proto client reports
+/// its 64 KiB pieces.
+const PIECES: u64 = 4;
+
+/// Reports `len` bytes in `PIECES` pieces to `progress`: `Cancelled` as
+/// soon as it answers `false`.
+fn pieces(len: usize, progress: ChunkProgress<'_>) -> Result<(), DialError> {
+    let len = len as u64;
+    for k in 1..=PIECES {
+        if !progress(len * k / PIECES) {
+            return Err(DialError::Cancelled);
+        }
+    }
+    Ok(())
+}
+
 /// Nodes in memory: what each holds, which are down or full, and what
 /// was asked of them.
 #[derive(Default)]
@@ -80,6 +96,13 @@ struct ChunkNet {
     full: HashSet<NodeId>,
     /// Nodes that refuse every chunk request in passing (`RateLimited`).
     limited: HashSet<NodeId>,
+    /// Nodes whose every chunk transfer ends stopped by its hook
+    /// (`Cancelled`), whatever the sink says.
+    stopping: HashSet<NodeId>,
+    /// Every dial waits this long before it connects.
+    stall_dial: Option<Duration>,
+    /// Every chunk answer waits this long after the bytes moved.
+    stall_answer: Option<Duration>,
     held: Mutex<Held>,
     connects: Mutex<Vec<NodeId>>,
     puts: Mutex<Vec<(NodeId, u16)>>,
@@ -120,6 +143,9 @@ impl Connector for ChunkNet {
 
     async fn connect(&self, id: NodeId, _addrs: &[SocketAddr]) -> Result<NodeId, DialError> {
         self.connects.lock().unwrap().push(id);
+        if let Some(stall) = self.stall_dial {
+            tokio::time::sleep(stall).await;
+        }
         if self.down.contains(&id) {
             Err(DialError::Unreachable)
         } else {
@@ -142,12 +168,20 @@ impl Chunker for ChunkNet {
         _delete_key: [u8; 32],
         expires_at: u64,
         data: &[u8],
+        progress: ChunkProgress<'_>,
     ) -> Result<Result<u64, ErrorReason>, DialError> {
         if self.full.contains(conn) {
             return Ok(Err(ErrorReason::NodeFull));
         }
         if self.limited.contains(conn) {
             return Ok(Err(ErrorReason::RateLimited));
+        }
+        if self.stopping.contains(conn) {
+            return Err(DialError::Cancelled);
+        }
+        pieces(data.len(), progress)?;
+        if let Some(stall) = self.stall_answer {
+            tokio::time::sleep(stall).await;
         }
         let index = (0..50)
             .find(|i| chunk_id(&file_key(), *i) == chunk)
@@ -160,15 +194,30 @@ impl Chunker for ChunkNet {
         Ok(Ok(expires_at))
     }
 
-    async fn get_chunk(&self, conn: &mut NodeId, chunk: [u8; 32]) -> Result<ChunkRead, DialError> {
+    async fn get_chunk(
+        &self,
+        conn: &mut NodeId,
+        chunk: [u8; 32],
+        progress: ChunkProgress<'_>,
+    ) -> Result<ChunkRead, DialError> {
         if self.limited.contains(conn) {
             return Err(DialError::Refused(ErrorReason::RateLimited));
         }
-        Ok(match self.held.lock().unwrap().get(&(*conn, chunk)) {
-            Some(bytes) => ChunkRead::Data {
-                bytes: bytes.clone(),
-                expires_at: EXPIRES,
-            },
+        if self.stopping.contains(conn) {
+            return Err(DialError::Cancelled);
+        }
+        let held = self.held.lock().unwrap().get(&(*conn, chunk)).cloned();
+        Ok(match held {
+            Some(bytes) => {
+                pieces(bytes.len(), progress)?;
+                if let Some(stall) = self.stall_answer {
+                    tokio::time::sleep(stall).await;
+                }
+                ChunkRead::Data {
+                    bytes,
+                    expires_at: EXPIRES,
+                }
+            }
             None => ChunkRead::NotFound,
         })
     }
@@ -201,13 +250,17 @@ enum Event {
 
 type Hook = Box<dyn Fn(u16) + Send + Sync>;
 
-/// A sink keeping the events; it cancels the job once `cancel_at` chunks
-/// are stored if asked, and runs `on_downloaded` at each chunk downloaded.
+/// A sink keeping the events and the partial progress apart; it cancels
+/// the job once `cancel_at` chunks are stored, or at the `cancel_at_piece`th
+/// piece reported, if asked, and runs `on_downloaded` at each chunk
+/// downloaded.
 #[derive(Default)]
 struct Sink {
     events: Mutex<Vec<Event>>,
-    bytes: AtomicU64,
+    /// Each `partial`: chunk, node, bytes.
+    partials: Mutex<Vec<(u16, NodeId, u64)>>,
     cancel_at: Option<usize>,
+    cancel_at_piece: Option<usize>,
     cancelled: AtomicBool,
     on_downloaded: Option<Hook>,
 }
@@ -215,6 +268,10 @@ struct Sink {
 impl Sink {
     fn events(&self) -> Vec<Event> {
         self.events.lock().unwrap().clone()
+    }
+
+    fn partials(&self) -> Vec<(u16, NodeId, u64)> {
+        self.partials.lock().unwrap().clone()
     }
 
     fn push(&self, e: Event) {
@@ -255,8 +312,13 @@ impl TransferSink for Sink {
         self.push(Event::Erased(nodes.into_iter().map(NodeId).collect()));
     }
 
-    fn bytes_moved(&self, _attachment: i64, bytes: u64) {
-        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    fn partial(&self, attachment: i64, index: u16, node: [u8; 32], bytes: u64) {
+        assert_eq!(attachment, 1);
+        let mut partials = self.partials.lock().unwrap();
+        partials.push((index, NodeId(node), bytes));
+        if self.cancel_at_piece.is_some_and(|at| partials.len() >= at) {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
     }
 
     fn cancelled(&self, _attachment: i64) -> bool {
@@ -513,8 +575,14 @@ async fn upload_replaces_refusing_holder() {
             assert_eq!(bytes, &good[usize::from(i)]);
         }
     }
+    // Each holder reported each chunk up to its sealed length.
+    let mut reached: HashMap<(u16, NodeId), u64> = HashMap::new();
+    for (index, node, bytes) in sink.partials() {
+        let at = reached.entry((index, node)).or_default();
+        *at = (*at).max(bytes);
+    }
     assert_eq!(
-        sink.bytes.load(Ordering::Relaxed),
+        reached.values().sum::<u64>(),
         3 * good.iter().map(|c| c.len() as u64).sum::<u64>()
     );
 }
@@ -817,4 +885,250 @@ async fn cancel_at_last_record_counts_nothing() {
     .await;
     assert_eq!(net.puts().len(), 2);
     assert_eq!(report, TransferReport::default());
+}
+
+/// Plan, "live byte progress": every piece the chunker reports reaches the
+/// sink as a `partial` of its chunk and holder, the last at the chunk's
+/// sealed length; on a download too.
+#[tokio::test]
+async fn partial_progress_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[1, 2, 3], &[]);
+    let job = upload_job(prepared(dir.path(), TWO_CHUNKS), TWO_CHUNKS, Vec::new());
+    let net = ChunkNet::default();
+    let sink = Sink::default();
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.uploaded, 1, "{report:?}");
+    let good = sealed_chunks(&file_key(), TWO_CHUNKS);
+    let partials = sink.partials();
+    assert_eq!(partials.len(), 3 * 2 * PIECES as usize);
+    for n in 1..=3 {
+        for i in 0..2u16 {
+            let seen: Vec<u64> = partials
+                .iter()
+                .filter(|(index, node, _)| *index == i && *node == id_of(n))
+                .map(|(.., b)| *b)
+                .collect();
+            assert_eq!(seen.len(), PIECES as usize, "{n} {i}");
+            assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+            assert_eq!(
+                seen.last().copied(),
+                Some(good[usize::from(i)].len() as u64)
+            );
+        }
+    }
+
+    // A download reports its pieces by holder.
+    let down = tempfile::tempdir().unwrap();
+    let net = ChunkNet::default();
+    for (i, bytes) in good.iter().enumerate() {
+        net.serve(id_of(1), u16::try_from(i).unwrap(), bytes.clone());
+    }
+    let job = download_job(down.path(), TWO_CHUNKS, vec![holder_of(1)]);
+    let sink = Sink::default();
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.downloaded, 1, "{report:?}");
+    let partials = sink.partials();
+    assert_eq!(partials.len(), 2 * PIECES as usize);
+    assert!(partials.iter().all(|(_, node, _)| *node == id_of(1)));
+    assert!(partials.contains(&(1, id_of(1), good[1].len() as u64)));
+}
+
+/// A transfer that ends `Cancelled` (its progress hook said stop) ends the
+/// holder as stopped: no other candidate is dialed in its place, no holder
+/// is reported as failed, nothing counts as failed; a download the same,
+/// no download failed. The fake node answers `Cancelled` by itself here,
+/// the sink never cancelling: only the outcome stops the job.
+#[tokio::test]
+async fn dial_cancelled_ends_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[1, 2, 3, 4], &[]);
+    let job = upload_job(prepared(dir.path(), TWO_CHUNKS), TWO_CHUNKS, Vec::new());
+    let order = view.closest_capable(&MailboxId(job.placement), HOLDER_CANDIDATES, NOW);
+    let net = ChunkNet {
+        stopping: HashSet::from([order[0]]),
+        ..ChunkNet::default()
+    };
+    let sink = Sink::default();
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report, TransferReport::default());
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::HolderFailed(_))),
+        "{:?}",
+        sink.events()
+    );
+    let connects = net.connects.lock().unwrap().clone();
+    assert!(
+        !connects.contains(&order[HOLDERS]),
+        "a candidate dialed in a stopped place: {connects:?}"
+    );
+
+    let down = tempfile::tempdir().unwrap();
+    let good = sealed_chunks(&file_key(), TWO_CHUNKS);
+    let net = ChunkNet {
+        stopping: HashSet::from([id_of(1)]),
+        ..ChunkNet::default()
+    };
+    for n in 1..=2 {
+        for (i, bytes) in good.iter().enumerate() {
+            net.serve(id_of(n), u16::try_from(i).unwrap(), bytes.clone());
+        }
+    }
+    let job = download_job(down.path(), TWO_CHUNKS, vec![holder_of(1), holder_of(2)]);
+    let sink = Sink::default();
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report, TransferReport::default());
+    let events = sink.events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::DownloadFailed(_) | Event::Downloaded(0))),
+        "no download failed and chunk 0 not fetched elsewhere: {events:?}"
+    );
+}
+
+/// A download cancelled within a chunk stops there: nothing written past
+/// it, no holder failed, no download failed, nothing counts as failed.
+#[tokio::test]
+async fn cancel_mid_chunk_stops_without_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = sealed_chunks(&file_key(), THREE_CHUNKS);
+    let net = ChunkNet::default();
+    for n in 1..=2 {
+        for (i, bytes) in good.iter().enumerate() {
+            net.serve(id_of(n), u16::try_from(i).unwrap(), bytes.clone());
+        }
+    }
+    let job = download_job(dir.path(), THREE_CHUNKS, vec![holder_of(1), holder_of(2)]);
+    // Within the first chunk of the second holder.
+    let sink = Sink {
+        cancel_at_piece: Some(PIECES as usize + 2),
+        ..Sink::default()
+    };
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report, TransferReport::default());
+    let events = sink.events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::DownloadFailed(_) | Event::HolderFailed(_))),
+        "{events:?}"
+    );
+    assert!(events.len() <= 1, "{events:?}");
+
+    // The same within an upload chunk.
+    let up = tempfile::tempdir().unwrap();
+    let view = view_of(&[1, 2, 3], &[]);
+    let job = upload_job(prepared(up.path(), TWO_CHUNKS), TWO_CHUNKS, Vec::new());
+    let net = ChunkNet::default();
+    let sink = Sink {
+        cancel_at_piece: Some(PIECES as usize + 1),
+        ..Sink::default()
+    };
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.failed, 0, "{report:?}");
+    assert_eq!(report, TransferReport::default());
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::HolderFailed(_))),
+        "{:?}",
+        sink.events()
+    );
+}
+
+/// Plan, "`close()` during a run": a job cancelled while a dial or a
+/// node's answer waits (a stalled node) stops within the poll, not at the
+/// stall's end: nothing reported failed, nothing counted.
+#[tokio::test]
+async fn stop_cuts_a_stalled_dial_or_answer() {
+    const STALL: Duration = Duration::from_secs(30);
+    // One small chunk: sealing it costs nothing next to the poll.
+    const SIZE: u64 = 3_000;
+    let good = sealed_chunks(&file_key(), SIZE);
+    for (dial, answer) in [(true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let view = view_of(&[1, 2, 3], &[]);
+        let up = upload_job(prepared(dir.path(), SIZE), SIZE, Vec::new());
+        let down = download_job(dir.path(), SIZE, vec![holder_of(1)]);
+        for job in [TransferJob::Upload(up), TransferJob::Download(down)] {
+            let net = ChunkNet {
+                stall_dial: dial.then_some(STALL),
+                stall_answer: answer.then_some(STALL),
+                ..ChunkNet::default()
+            };
+            for (i, bytes) in good.iter().enumerate() {
+                net.serve(id_of(1), u16::try_from(i).unwrap(), bytes.clone());
+            }
+            let sink = Sink::default();
+            let started = Instant::now();
+            let (report, ()) = tokio::join!(
+                run_transfers(&view, vec![job], &net, &sink, opts(true)),
+                async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    sink.cancelled.store(true, Ordering::Relaxed);
+                }
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "dial {dial}, answer {answer}: {:?}",
+                started.elapsed()
+            );
+            assert_eq!(report, TransferReport::default());
+            assert!(
+                !sink
+                    .events()
+                    .iter()
+                    .any(|e| matches!(e, Event::HolderFailed(_) | Event::DownloadFailed(_))),
+                "{:?}",
+                sink.events()
+            );
+        }
+    }
 }

@@ -59,6 +59,10 @@ pub enum DialError {
     Refused(ErrorReason),
     #[error("invalid response from the node")]
     Protocol,
+    /// The caller stopped the exchange (an attachment transfer's progress
+    /// hook): nothing is wrong with the node.
+    #[error("the transfer was stopped")]
+    Cancelled,
 }
 
 /// Exchanges with nodes, as an anonymous client. Implementations dial `addrs`
@@ -132,6 +136,7 @@ pub(crate) fn dial_error(e: ClientError) -> DialError {
     match e {
         ClientError::Timeout => DialError::Timeout,
         ClientError::Refused(reason) => DialError::Refused(reason),
+        ClientError::Cancelled => DialError::Cancelled,
         ClientError::Connect(_) | ClientError::ConnectionRefused | ClientError::Connection(_) => {
             DialError::Unreachable
         }

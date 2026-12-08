@@ -10,7 +10,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 apple="$root/apple"
 derived="$apple/build/DerivedData"
 xcfw="$root/target/apple/BarkingFFI.xcframework"
-sim_name="Barking iPhone"
+sim_name="${BARKING_SIM:-Barking iPhone}"
 
 fail() { echo "error: $*" >&2; exit 1; }
 

@@ -50,6 +50,9 @@ struct MainTabView: View {
     @State private var expiry: ExpiryTimer
     /// The photos and emoji I gave my contacts, for every screen.
     @State private var avatars: AvatarStore
+    /// Prepares and sends albums: app-level, so that leaving a conversation
+    /// does not stop them (plan, Decisions "preparation runs in the app").
+    @State private var sender: AttachmentSender
     @Environment(AppRouter.self) private var router
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
@@ -66,6 +69,7 @@ struct MainTabView: View {
         _loop = State(initialValue: SyncLoop(core: core))
         _expiry = State(initialValue: ExpiryTimer(core: core))
         _avatars = State(initialValue: AvatarStore(core: core))
+        _sender = State(initialValue: AttachmentSender(core: core))
     }
 
     var body: some View {
@@ -86,6 +90,7 @@ struct MainTabView: View {
         .onChange(of: router.pendingRelayLink, initial: true) { _, link in if link != nil { tab = .network } }
         .environment(\.syncLoop, loop)
         .environment(avatars)
+        .environment(sender)
         .onChange(of: phase, initial: true) { _, now in
             loop.scenePhaseChanged(to: now)
             // At launch and each return: what fell due meanwhile goes (the
