@@ -42,6 +42,15 @@ enum FileType {
         type(of: component).map(isWebContent) ?? false
     }
 
+    /// Whether a file named `name` with `mime` is web content: its export
+    /// component's extension or its MIME says so (T2 ruling). A tap then
+    /// shares it, and its icon says so; a lying MIME can only send a file
+    /// to the share sheet, never into Quick Look.
+    static func isWeb(name: String?, mime: String) -> Bool {
+        isWebContent(FileName.exportComponent(name, mime: mime))
+            || UTType(mimeType: mime.lowercased()).map(isWebContent) ?? false
+    }
+
     private static func isWebContent(_ type: UTType) -> Bool {
         [UTType.html, .xml, .svg, .webArchive].contains { type.conforms(to: $0) }
     }

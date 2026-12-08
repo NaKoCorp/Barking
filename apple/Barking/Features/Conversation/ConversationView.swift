@@ -95,6 +95,9 @@ struct ConversationView: View {
     @Environment(AudioFocus.self) private var audioFocus: AudioFocus?
     /// Plays the voice bubbles, app-wide (nil in previews).
     @Environment(VoicePlayer.self) private var player: VoicePlayer?
+    /// The message whose file the opener could not open (P12); Task 7's
+    /// `FileOpener.failed` takes its place.
+    @State private var fileOpenFailure: Int64?
     /// The voice recording of this conversation (partie E), made at the
     /// first appearance, once the audio owner can be read.
     @State private var recorder: VoiceRecorderModel?
@@ -796,13 +799,25 @@ struct ConversationView: View {
         let acts = item.canReplyOrReact
         let strings = Bundle.strings(for: locale)
         let gifState = gifLoads.state(item.id)
-        // A lone voice is read and driven as a voice; any other album as an album.
+        // A lone voice is read and driven as a voice, a lone file as a file;
+        // any other album as an album.
         let voice = voiceParts(item, strings: strings)
+        let file = voice == nil ? fileParts(item, strings: strings) : nil
         // An album's own taps open its photos or run its transfer: never the sheet.
-        let album = voice == nil ? albumParts(item) : nil
+        let album = voice == nil && file == nil ? albumParts(item) : nil
+        let hint: Text = voice.map { parts in parts.hint.map { Text($0) } ?? Text(verbatim: "") }
+            ?? file.map { parts in Text(verbatim: parts.hint ?? "") }
+            ?? bubbleHint(item, gif: gifState, saved: saved, album: album)
+        let identifier: String = item.gif != nil ? MediaBubble.identifier(gifState)
+            : voice.map { VoiceBubble.identifier($0.content) }
+            ?? file.map { FileBubble.identifier($0.content) }
+            ?? album.map { AlbumBubble.identifier($0.phase) } ?? ""
+        let doubleTap: (() -> Void)? = voice.map { parts in { if let action = parts.doubleTap { voiceAction(item, parts, action) } } }
+            ?? file.map { parts in { if let action = parts.doubleTap { fileAction(item, action) } } }
+            ?? album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } }
         return bubbleContent(item, strings: strings)
             .onTapGesture {
-                if saved, item.gif == nil, album == nil, voice == nil { sheetOf = SheetTarget(id: item.id) }
+                if saved, item.gif == nil, album == nil, voice == nil, file == nil { sheetOf = SheetTarget(id: item.id) }
             }
             // The current voice's waveform scrubs sideways: no swipe to reply
             // there (the menu's "Reply" stays).
@@ -836,19 +851,21 @@ struct ConversationView: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, voice: voice, strings: strings)))
-            .accessibilityHint(voice.map { parts in parts.hint.map { Text($0) } ?? Text(verbatim: "") }
-                               ?? bubbleHint(item, gif: gifState, saved: saved, album: album))
-            .accessibilityIdentifier(item.gif != nil ? MediaBubble.identifier(gifState)
-                                        : voice.map { VoiceBubble.identifier($0.content) }
-                                        ?? album.map { AlbumBubble.identifier($0.phase) } ?? "")
-            .albumDoubleTap(voice.map { parts in { if let action = parts.doubleTap { voiceAction(item, parts, action) } } }
-                            ?? album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
+            .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, voice: voice, file: file,
+                                                           strings: strings)))
+            .accessibilityHint(hint)
+            .accessibilityIdentifier(identifier)
+            .albumDoubleTap(doubleTap)
             .voiceAdjustable(voice?.current == true ? { step in voiceAdjust(by: step) } : nil)
             .accessibilityActions {
                 if let voice {
                     ForEach(Array(zip(voice.actions, voice.names)), id: \.1) { action, name in
                         Button(name) { voiceAction(item, voice, action) }
+                    }
+                }
+                if let file {
+                    ForEach(Array(zip(file.actions, file.names)), id: \.1) { action, name in
+                        Button(name) { fileAction(item, action) }
                     }
                 }
                 if let album {
@@ -894,6 +911,12 @@ struct ConversationView: View {
                         outgoing: item.outgoing, phase: phase, caption: item.text, quote: quote,
                         highlighted: highlighted, askOutcome: model.askOutcome(item.id), onQuote: onQuote,
                         onAction: { albumAction(item, $0) })
+        } else if let phase = item.phase, !item.needsUpdate, item.gif == nil,
+                  let lone = FileBubble.lone(attachments: item.attachments, preparing: item.preparing) {
+            FileBubble(info: lone.info, local: lone.local, outgoing: item.outgoing, phase: phase, caption: item.text,
+                       quote: quote, highlighted: highlighted, askOutcome: model.askOutcome(item.id),
+                       openFailed: fileOpenFailed(item), onQuote: onQuote, onOpen: { openFile(item) },
+                       onAction: { albumAction(item, $0) })
         } else if let phase = item.phase, !item.needsUpdate, item.gif == nil {
             AlbumBubble(items: item.attachments, preparing: item.preparing, caption: item.text,
                         outgoing: item.outgoing, phase: phase, quote: quote, highlighted: highlighted,
@@ -948,11 +971,13 @@ struct ConversationView: View {
     /// The bubble's value: a media's caption first (what is shown), then the
     /// time and state as for any bubble.
     private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, voice: VoiceParts?,
-                             strings: Bundle) -> String {
+                             file: FileParts?, strings: Bundle) -> String {
         let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
                                locale: locale)
         // A voice: its playback or transfer, its caption, then the time and state.
         if let voice { return [voice.value, item.text, base].filter { !$0.isEmpty }.joined(separator: ", ") }
+        // A file, the same way.
+        if let file { return [file.value, item.text, base].filter { !$0.isEmpty }.joined(separator: ", ") }
         if let album = Self.spokenAlbum(item, bundle: strings, locale: locale) { return "\(album), \(base)" }
         guard let media = item.gif,
               let caption = MediaBubble.caption(gif, kind: MediaKind(info: media),
@@ -1061,6 +1086,58 @@ struct ConversationView: View {
         case .speed: player?.cycleRate()
         case .album(let album): albumAction(item, album)
         }
+    }
+
+    // MARK: Files (partie F)
+
+    /// What the row's lone file offers VoiceOver (`FileBubble.spoken`); nil
+    /// for any other message. The bubble gives the label.
+    private struct FileParts {
+        let content: FileBubbleContent
+        let value: String
+        let hint: String?
+        /// `.open` or an album action, never a cancel.
+        let doubleTap: FileBubble.Action?
+        let actions: [FileBubble.Action]
+        let names: [String]
+    }
+
+    private func fileParts(_ item: ConversationModel.Item, strings: Bundle) -> FileParts? {
+        guard let phase = item.phase, !item.needsUpdate, item.gif == nil,
+              let lone = FileBubble.lone(attachments: item.attachments, preparing: item.preparing)
+        else { return nil }
+        let content = FileBubble.content(info: lone.info, local: lone.local, phase: phase)
+        let outcome = model.askOutcome(item.id)
+        let spoken = FileBubble.spoken(content: content, name: FileBubble.name(info: lone.info, local: lone.local),
+                                       bytes: FileBubble.bytes(info: lone.info, local: lone.local),
+                                       outgoing: item.outgoing,
+                                       webContent: FileBubble.webContent(info: lone.info, local: lone.local),
+                                       askOutcome: outcome, bundle: strings, locale: locale)
+        // An open failure is said first, as the bubble shows it under the meta.
+        let failure = fileOpenFailed(item)
+            ? String(localized: "Couldn’t open this file", bundle: strings, locale: locale) : ""
+        return FileParts(content: content,
+                         value: [failure, spoken.value].filter { !$0.isEmpty }.joined(separator: ", "),
+                         hint: spoken.hint, doubleTap: FileBubble.defaultAction(content, askOutcome: outcome),
+                         actions: spoken.actions,
+                         names: spoken.actions.map { FileBubble.actionName($0, bundle: strings, locale: locale) })
+    }
+
+    private func fileAction(_ item: ConversationModel.Item, _ action: FileBubble.Action) {
+        switch action {
+        case .open: openFile(item)
+        case .album(let album): albumAction(item, album)
+        }
+    }
+
+    /// Opens the row's file: Quick Look, or the share sheet for web content.
+    /// Task 7's `FileOpener` plugs in here; until then it does nothing.
+    private func openFile(_ item: ConversationModel.Item) {}
+
+    /// The opener failed on this message's file: "Couldn’t open this file"
+    /// under its meta only (P12).
+    private func fileOpenFailed(_ item: ConversationModel.Item) -> Bool {
+        fileOpenFailure == item.id
     }
 
     /// VoiceOver's swipe up or down on the current voice: ±5 s.
