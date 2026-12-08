@@ -109,7 +109,7 @@ final class FileOpener {
         if opened != nil {
             preview = nil
             share = nil
-            closed()
+            closeCopy()
         }
         generation += 1
         do {
@@ -131,9 +131,18 @@ final class FileOpener {
         }
     }
 
-    /// Quick Look or the share sheet went: the copy goes. Called again
-    /// when `closeIfGone` cleared the binding, it does nothing more.
-    func closed() {
+    /// Quick Look or the share sheet went from `url`: its copy goes. Only
+    /// when `url` is still the copy shown: a binding's late `onChange` for
+    /// a file another `open` already replaced leaves the new one alone.
+    /// Called again when `closeIfGone` cleared the binding, it does nothing
+    /// more.
+    func closed(_ url: URL) {
+        guard copy?.url == url else { return }
+        closeCopy()
+    }
+
+    /// The copy shown goes, whichever it is.
+    private func closeCopy() {
         if let copy { FileExport.remove(copy.url, root: copy.root) }
         copy = nil
         opened = nil
@@ -147,7 +156,7 @@ final class FileOpener {
         guard attachment?.path == nil else { return }
         preview = nil
         share = nil
-        closed()
+        closeCopy()
     }
 
     /// `closeIfGone` on `model`'s items for as long as a file is shown.
@@ -173,11 +182,14 @@ final class FileOpener {
 
     private func rewatch(_ generation: Int, _ model: ConversationModel?) {
         guard let model else {
-            // The conversation is gone: so is what was shown from it.
+            // Defensive: the model was freed between its change and this
+            // task. The conversation view holds it and this opener alike,
+            // so in the app this does not happen; if it ever does, nothing
+            // watches the file any more, so it closes.
             if generation == self.generation, opened != nil {
                 preview = nil
                 share = nil
-                closed()
+                closeCopy()
             }
             return
         }
@@ -199,8 +211,8 @@ private struct FileOpenerPresentations: ViewModifier {
     func body(content: Content) -> some View {
         content
             .quickLookPreview($opener.preview)
-            .onChange(of: opener.preview) { _, url in if url == nil { opener.closed() } }
-            .onChange(of: opener.share) { _, url in if url == nil { opener.closed() } }
+            .onChange(of: opener.preview) { old, new in if new == nil, let old { opener.closed(old) } }
+            .onChange(of: opener.share) { old, new in if new == nil, let old { opener.closed(old) } }
             .background {
                 ShareSheetHost(opener: opener, share: opener.share, title: opener.shareTitle,
                                symbol: opener.shareSymbol)
@@ -253,10 +265,11 @@ private struct ShareSheetHost: UIViewControllerRepresentable {
         let sheet = UIActivityViewController(
             activityItems: [FileShareItem(url: share, title: title, symbol: symbol)], applicationActivities: nil)
         let opener = self.opener
-        // Saved, copied, cancelled or swiped away: the copy goes.
-        sheet.completionWithItemsHandler = { _, _, _, _ in
+        // Saved, copied, cancelled or swiped away: the copy goes. The sheet
+        // is held weakly: it holds this handler.
+        sheet.completionWithItemsHandler = { [weak offered = sheet] _, _, _, _ in
             MainActor.assumeIsolated {
-                guard coordinator.sheet === sheet else { return }
+                guard let offered, coordinator.sheet === offered else { return }
                 coordinator.sheet = nil
                 opener.share = nil
             }
@@ -280,6 +293,14 @@ private struct ShareSheetHost: UIViewControllerRepresentable {
             coordinator.presenter = top
             top.present(sheet, animated: !UITestFlags.noAnimations) {
                 if coordinator.sheet !== sheet { Self.dismiss(from: top) }
+            }
+            // Refused (the screen was presenting or leaving meanwhile):
+            // nothing shows and no completion will come, so the binding
+            // goes back to nil, and the copy with it.
+            if top.presentedViewController !== sheet {
+                coordinator.sheet = nil
+                coordinator.presenter = nil
+                opener.share = nil
             }
         }
     }

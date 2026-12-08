@@ -69,7 +69,7 @@ final class FileOpenerTests: XCTestCase {
 
     func testConfinedRefusesEscape() throws {
         let folder = root.appending(path: "f", directoryHint: .isDirectory)
-        for component in ["../x", "a/b", "", ".", ".."] {
+        for component in ["../x", "a/b", "", ".", "..", "a\0b.pdf", "\0"] {
             XCTAssertThrowsError(try FileExport.confined(component, in: folder), component) {
                 XCTAssertEqual($0 as? FileExportError, .outside, component)
             }
@@ -100,23 +100,23 @@ final class FileOpenerTests: XCTestCase {
 
     // MARK: Routing (Review Focus 3)
 
-    func testWebTypesShareInsteadOfPreview() {
+    func testWebTypesShareInsteadOfPreview() throws {
         for name in ["page.html", "x.svg", "a.xml", "A.HTML"] {
             let opener = opener()
             opener.open(info(name: name, mime: "application/octet-stream"), messageId: 7)
-            XCTAssertNotNil(opener.share, name)
+            let copy = try XCTUnwrap(opener.share, name)
             XCTAssertNil(opener.preview, name)
             opener.share = nil
-            opener.closed()
+            opener.closed(copy)
         }
         for name in ["a.pdf", "a.zip"] {
             let opener = opener()
             opener.open(info(name: name, mime: "application/octet-stream"), messageId: 7)
-            XCTAssertNotNil(opener.preview, name)
+            let copy = try XCTUnwrap(opener.preview, name)
             XCTAssertNil(opener.share, name)
-            XCTAssertEqual(opener.preview?.lastPathComponent, name)
+            XCTAssertEqual(copy.lastPathComponent, name)
             opener.preview = nil
-            opener.closed()
+            opener.closed(copy)
         }
     }
 
@@ -146,13 +146,36 @@ final class FileOpenerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
         XCTAssertEqual(opener.opened?.messageId, 7)
         opener.preview = nil
-        opener.closed()
+        opener.closed(copy)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
         XCTAssertEqual(try folders(), [])
         XCTAssertNil(opener.opened)
         // Idempotent: a binding's `onChange` calls it once more.
-        opener.closed()
+        opener.closed(copy)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "the core's file stays")
+    }
+
+    /// A file opened over another (the share sheet's web page, then a PDF
+    /// in Quick Look): the share binding's late `onChange` for the page
+    /// closes the page's copy only, never the PDF now shown (F7-3).
+    func testReplacedCopyIsNotClosedByTheOldOnesClose() throws {
+        let opener = opener()
+        opener.open(info(name: "page.html", index: 1), messageId: 7)
+        let page = try XCTUnwrap(opener.share)
+        opener.open(info(name: "a.pdf"), messageId: 8)
+        let pdf = try XCTUnwrap(opener.preview)
+        XCTAssertNil(opener.share)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: page.path), "the page's copy went on replace")
+
+        opener.closed(page)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pdf.path), "the PDF shown keeps its copy")
+        XCTAssertEqual(opener.opened?.messageId, 8)
+        XCTAssertEqual(try folders().count, 1)
+
+        opener.preview = nil
+        opener.closed(pdf)
+        XCTAssertNil(opener.opened)
+        XCTAssertEqual(try folders(), [])
     }
 
     func testClosesAndRemovesCopyWhenGone() throws {
