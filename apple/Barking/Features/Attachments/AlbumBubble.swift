@@ -341,7 +341,7 @@ private struct AlbumCell: View {
         }
         .overlay {
             if overflow > 0 {
-                Color.black.opacity(0.45)
+                Color.scrim
                     .overlay {
                         Text(verbatim: "+\(overflow)")
                             .font(BarkingFont.mono(.title2, size: 22, weight: .semibold))
@@ -399,7 +399,7 @@ private struct AlbumCell: View {
                         Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
                             .foregroundStyle(Color.white)
                             .frame(width: 44, height: 44)
-                            .background(Color.black.opacity(0.45), in: .circle)
+                            .background(Color.scrim, in: .circle)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("Play"))
@@ -414,7 +414,7 @@ private struct AlbumCell: View {
                         // A small cell at the largest sizes: smaller rather than cut.
                         .minimumScaleFactor(0.7)
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.chip))
+                        .background(Color.scrim, in: RoundedRectangle(cornerRadius: Radius.chip))
                         .padding(4)
                 }
             }
@@ -482,7 +482,6 @@ private struct AlbumOverlay: View {
     /// The preparing spinner, after 300 ms only (no flash).
     @State private var spinner = false
 
-    private static let scrim = Color.black.opacity(0.45)
     private static let circle: CGFloat = 48
 
     /// Which overlay shows: a change of it fades, a change of the amounts
@@ -526,7 +525,7 @@ private struct AlbumOverlay: View {
             VStack(spacing: Space.s2) {
                 ProgressView().controlSize(.regular).tint(Color.white)
                     .frame(width: Self.circle, height: Self.circle)
-                    .background(Self.scrim, in: .circle)
+                    .background(Color.scrim, in: .circle)
                     .opacity(spinner ? 1 : 0)
                 onScrim(Text("Preparing").font(Self.words))
             }
@@ -542,7 +541,7 @@ private struct AlbumOverlay: View {
             VStack(spacing: Space.s2) {
                 circleButton("arrow.down", label: "Download") { onAction(.download) }
                     .frame(width: Self.circle, height: Self.circle)
-                    .background(Self.scrim, in: .circle)
+                    .background(Color.scrim, in: .circle)
                 onScrim(Self.tapToDownload(phase, bundle: strings, locale: locale))
             }
         case .failed:
@@ -642,7 +641,7 @@ struct Ring<Center: View>: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(Color.black.opacity(0.45))
+            Circle().fill(Color.scrim)
             Circle().inset(by: 1).stroke(Color.white.opacity(0.3), lineWidth: 2)
             Circle().inset(by: 1).trim(from: 0, to: fraction)
                 .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -661,6 +660,12 @@ extension Ring where Center == EmptyView {
     }
 }
 
+extension Color {
+    /// The scrim under text and controls on a photo or video (spec partie
+    /// H): black at 0.45, white on it. The one definition (review M3).
+    static let scrim = Color.black.opacity(0.45)
+}
+
 extension Font {
     /// Words on an attachment's overlay or beside its data (sans footnote,
     /// 13): never Fira, which is for the data (C-T10 M6, C-D-T8).
@@ -676,13 +681,13 @@ extension View {
             .multilineTextAlignment(.center)
     }
 
-    /// A text on a picture: white on the black 0.45 scrim, in its capsule.
+    /// A text on a picture: white on the scrim, in its capsule.
     /// Not a button: a tap goes through to what is under it.
     func onScrim() -> some View {
         foregroundStyle(Color.white)
             .capsuleText()
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.chip))
+            .background(Color.scrim, in: RoundedRectangle(cornerRadius: Radius.chip))
             .allowsHitTesting(false)
     }
 }

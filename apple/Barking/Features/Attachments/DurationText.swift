@@ -45,7 +45,7 @@ struct DurationBadge: View {
             .lineLimit(1).minimumScaleFactor(0.5)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.tag))
+            .background(Color.scrim, in: RoundedRectangle(cornerRadius: Radius.tag))
             .padding(inset)
             .accessibilityHidden(true)
             .allowsHitTesting(false)

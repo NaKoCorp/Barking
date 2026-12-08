@@ -389,7 +389,7 @@ private struct PreviewThumbnail: View {
                     Image(systemName: "exclamationmark.triangle").font(.bSymbol(17, weight: .semibold, maximum: 26))
                         .foregroundStyle(image == nil ? Color.warnFg : Color.white)
                         .frame(width: 32, height: 32)
-                        .background(image == nil ? Color.clear : Color.black.opacity(0.45), in: .circle)
+                        .background(image == nil ? Color.clear : Color.scrim, in: .circle)
                 }
             }
             .frame(width: side, height: side)

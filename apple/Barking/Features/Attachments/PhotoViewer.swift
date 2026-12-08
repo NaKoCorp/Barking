@@ -247,7 +247,7 @@ struct PhotoViewer<Details: View>: View {
             barButton("info.circle", label: "Details", identifier: "viewer.details") { showsDetails = true }
         }
         .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
-        .background(Color.black.opacity(0.45).ignoresSafeArea(edges: .top))
+        .background(Color.scrim.ignoresSafeArea(edges: .top))
     }
 
     /// The line above the bar after a save: it fades in, stays 2 s and goes.
@@ -256,7 +256,7 @@ struct PhotoViewer<Details: View>: View {
             .font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
             .lineLimit(2)
             .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
-            .background(Color.black.opacity(0.45), in: .rect(cornerRadius: Radius.tag))
+            .background(Color.scrim, in: .rect(cornerRadius: Radius.tag))
             .padding(.bottom, Space.s1)
             .transition(.opacity)
             .accessibilityIdentifier("viewer.saved")
@@ -303,7 +303,7 @@ struct PhotoViewer<Details: View>: View {
                 }
             }
             .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
-            .background(Color.black.opacity(0.45).ignoresSafeArea(edges: .bottom))
+            .background(Color.scrim.ignoresSafeArea(edges: .bottom))
         }
     }
 
