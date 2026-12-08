@@ -105,8 +105,8 @@ final class FakeBackground {
 /// A stand-in for `VideoPreparer` in `AttachmentSender`: the probe answers
 /// at once (too large for the names in `tooLarge`, unreadable for those in
 /// `unreadable`); each compression reports `progress`, then is held until
-/// released, counted while it runs, and throws the error `failOnce` holds
-/// for its name the first time. A movie's key is its file name.
+/// released, counted while it runs, and throws the errors `failures` holds
+/// for its name, one per start, in order. A movie's key is its file name.
 final class FakeVideos: @unchecked Sendable {
     private let lock = NSLock()
     private var held: Bool
@@ -116,7 +116,7 @@ final class FakeVideos: @unchecked Sendable {
     private var _cancelled = 0
     private var _tooLarge: Set<String> = []
     private var _unreadable: Set<String> = []
-    private var _failOnce: [String: any Error] = [:]
+    private var _failures: [String: [any Error]] = [:]
     private var _progress: [Double] = []
 
     init(held: Bool = false) { self.held = held }
@@ -134,9 +134,9 @@ final class FakeVideos: @unchecked Sendable {
         get { lock.withLock { _unreadable } }
         set { lock.withLock { _unreadable = newValue } }
     }
-    var failOnce: [String: any Error] {
-        get { lock.withLock { _failOnce } }
-        set { lock.withLock { _failOnce = newValue } }
+    var failures: [String: [any Error]] {
+        get { lock.withLock { _failures } }
+        set { lock.withLock { _failures = newValue } }
     }
     var progress: [Double] {
         get { lock.withLock { _progress } }
@@ -193,7 +193,10 @@ final class FakeVideos: @unchecked Sendable {
             _running += 1
             _peak = max(_peak, _running)
             _started.append(key)
-            return _failOnce.removeValue(forKey: key)
+            guard var errors = _failures[key], !errors.isEmpty else { return nil }
+            let first = errors.removeFirst()
+            _failures[key] = errors
+            return first
         }
         defer { lock.withLock { _running -= 1 } }
         if let failure { throw failure }

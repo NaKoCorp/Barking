@@ -374,8 +374,8 @@ final class AttachmentSenderTests: XCTestCase {
     /// The compression's own refusals say why.
     func testCompressionRefusalsMapToTheirReasons() async {
         let videos = FakeVideos()
-        videos.failOnce = ["big.mov": VideoPreparationError.tooLarge, "full.mov": VideoPreparationError.noSpace,
-                           "odd.mov": VideoPreparationError.writeFailed]
+        videos.failures = ["big.mov": [VideoPreparationError.tooLarge], "full.mov": [VideoPreparationError.noSpace],
+                           "odd.mov": [VideoPreparationError.writeFailed]]
         let sender = make(FakeDevice(), FakePreparations(), videos: videos)
         let ids = [UUID(), UUID(), UUID()]
         for (id, name) in zip(ids, ["big", "full", "odd"]) { sender.enqueue(FakeVideos.movie(name), id: id, size: .zero) }
@@ -391,7 +391,7 @@ final class AttachmentSenderTests: XCTestCase {
         let videos = FakeVideos()
         let active = FakeActive()
         active.value = false
-        videos.failOnce = ["i.mov": VideoPreparationError.interrupted]
+        videos.failures = ["i.mov": [VideoPreparationError.interrupted]]
         let background = FakeBackground()
         let sender = make(d, FakePreparations(), videos: videos, active: active, background: background)
         let id = UUID()
@@ -414,12 +414,54 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertEqual(background.begun, background.ended, "every background task ended")
     }
 
+    /// Interrupted while the app is active, no `didBecomeActive` comes to
+    /// start it again: it starts again on its own, after a moment.
+    func testInterruptedWhileActiveRestarts() async {
+        let d = FakeDevice()
+        let videos = FakeVideos()
+        videos.failures = ["r.mov": [VideoPreparationError.interrupted]]
+        let background = FakeBackground()
+        let sender = make(d, FakePreparations(), videos: videos, background: background)
+        sender.restartDelay = .milliseconds(10)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("r"), id: id, size: .zero)
+        sender.send(album([id], kinds: [.video]))
+        await sender.settle()
+        XCTAssertEqual(videos.started, ["r.mov", "r.mov"])
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        XCTAssertEqual(background.begun, background.ended)
+    }
+
+    /// Interrupted over and over while active: three restarts, then the
+    /// video fails as unreadable, said by the conversation; never stuck.
+    func testInterruptedRepeatedlyWhileActiveFails() async {
+        let d = FakeDevice()
+        let videos = FakeVideos()
+        videos.failures = ["s.mov": Array(repeating: VideoPreparationError.interrupted, count: 4)]
+        let background = FakeBackground()
+        let sender = make(d, FakePreparations(), videos: videos, background: background)
+        sender.restartDelay = .milliseconds(10)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("s"), id: id, size: .zero)
+        sender.send(album([id], kinds: [.video]))
+        await sender.settle()
+        XCTAssertEqual(videos.started.count, 4, "the first run and three restarts")
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.unreadable(.video)))
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertTrue(sender.pending(for: "b").isEmpty)
+        XCTAssertEqual(background.begun, background.ended)
+    }
+
     /// iOS's expiry of the compression's background task interrupts it: it
     /// is cancelled and waits at 0, not discarded (F2).
     func testExpiryInterruptsNotFails() async {
         let videos = FakeVideos(held: true)
         let background = FakeBackground()
-        let sender = make(FakeDevice(), FakePreparations(), videos: videos, background: background)
+        // iOS takes the time back from an app in the background.
+        let active = FakeActive()
+        active.value = false
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos, active: active, background: background)
         let id = UUID()
         sender.enqueue(FakeVideos.movie("e"), id: id, size: .zero)
         await poll { videos.running == 1 }

@@ -156,6 +156,9 @@ final class AttachmentSender {
     /// Video compressions running at once, app-wide: one hardware encoder.
     static let concurrentVideos = 1
     /// The background tasks' names: an album's send, a video's compression.
+    /// Restarts in a row of a video interrupted while the app is active,
+    /// before it fails as unreadable.
+    static let maxRestarts = 3
     static let sendTask = "send-attachments"
     static let compressTask = "compress-video"
 
@@ -207,6 +210,12 @@ final class AttachmentSender {
     /// The run of each compression under way, by item id: a progress or an
     /// expiry of an earlier run is ignored.
     @ObservationIgnored private var videoRuns: [UUID: UUID] = [:]
+    /// How long a video interrupted while the app is active waits before
+    /// it starts again (tests shorten it).
+    @ObservationIgnored var restartDelay: Duration = .seconds(2)
+    /// Restarts in a row of each video interrupted while the app is active
+    /// (C-D-T7), reset by its success and by a return to the foreground.
+    @ObservationIgnored private var restarts: [UUID: Int] = [:]
     /// Compressions whose background time ran out: interrupted, not failed.
     @ObservationIgnored private var expired: Set<UUID> = []
     /// The end of each compression's background task.
@@ -324,6 +333,7 @@ final class AttachmentSender {
 
     /// Starts again the compressions interrupted (the app is active again).
     func resumeInterrupted() {
+        restarts = [:]
         for index in videoQueue.indices { videoQueue[index].paused = false }
         pumpVideos()
     }
@@ -331,6 +341,7 @@ final class AttachmentSender {
     private func forget(_ id: UUID) {
         states[id] = nil
         probes[id] = nil
+        restarts[id] = nil
     }
 
     /// Item `id` cannot be sent, for `reason`.
@@ -466,6 +477,7 @@ final class AttachmentSender {
         } else {
             switch result {
             case .success(let video):
+                restarts[id] = nil
                 states[id] = .ready(.video(video))
                 Self.removePickedCopy(.movie(job.source))
             case .failure(let error):
@@ -473,15 +485,48 @@ final class AttachmentSender {
                     Self.removePickedCopy(.movie(job.source))
                     fail(id, reason)
                 } else {
-                    // Back at the front at 0, until the app is active again.
-                    states[id] = .preparing(progress: 0)
-                    var again = job
-                    again.paused = true
-                    videoQueue.insert(again, at: 0)
+                    putBack(job)
                 }
             }
         }
         advance()
+        pumpVideos()
+    }
+
+    /// An interrupted compression goes back to the front of the lane at 0,
+    /// paused. While the app is not active, it waits for `didBecomeActive`.
+    /// While it is (the encoder was taken back in the foreground, or the
+    /// app came back before this ran), no such notification will come: it
+    /// starts again on its own after `restartDelay`, `maxRestarts` times in
+    /// a row at most, then fails as unreadable (C-D-T7).
+    private func putBack(_ job: VideoJob) {
+        let id = job.id
+        if isActive() {
+            let count = (restarts[id] ?? 0) + 1
+            guard count <= Self.maxRestarts else {
+                Self.removePickedCopy(.movie(job.source))
+                fail(id, .unreadable(.video))
+                restarts[id] = nil
+                return
+            }
+            restarts[id] = count
+            let delay = restartDelay
+            inFlight[id] = Task {
+                try? await Task.sleep(for: delay)
+                self.restart(id)
+            }
+        }
+        states[id] = .preparing(progress: 0)
+        var again = job
+        again.paused = true
+        videoQueue.insert(again, at: 0)
+    }
+
+    /// Video `id`'s pause after an interruption in the foreground is over.
+    private func restart(_ id: UUID) {
+        // A return to the foreground may have started it meanwhile.
+        if videoRuns[id] == nil { inFlight[id] = nil }
+        if let at = videoQueue.firstIndex(where: { $0.id == id }) { videoQueue[at].paused = false }
         pumpVideos()
     }
 
