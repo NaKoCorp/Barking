@@ -94,6 +94,7 @@ fn view(
         };
         (done, a.holders.len())
     };
+    let from_contact = row.direction == Direction::In && row.sender_fp != Some(me);
     let shows_head = row.direction == Direction::In
         && kind == MediaKind::Video
         && !matches!(phase, AttachmentPhase::Ready | AttachmentPhase::Unavailable)
@@ -136,14 +137,15 @@ fn view(
         auto: phase != AttachmentPhase::Unavailable
             && !row.declined
             && download_policy(kind, a.size, net) == DownloadPolicy::Auto,
-        asks_left: if row.direction == Direction::In
-            && phase != AttachmentPhase::Unavailable
-            && row.sender_fp != Some(me)
-        {
+        asks_left: if from_contact && phase != AttachmentPhase::Unavailable {
             MAX_ASKS.saturating_sub(row.asks)
         } else {
             0
         },
+        unplayed: from_contact
+            && kind == MediaKind::Voice
+            && row.played_at.is_none()
+            && phase != AttachmentPhase::Unavailable,
     })
 }
 
@@ -174,5 +176,6 @@ fn unknown_view(row: &Row, index: u8) -> AttachmentView {
         stripped: 0,
         auto: false,
         asks_left: 0,
+        unplayed: false,
     }
 }
