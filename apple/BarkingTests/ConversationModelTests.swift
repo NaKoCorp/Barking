@@ -179,6 +179,50 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.first?.rowKey, local, "and keeps it")
     }
 
+    /// Once every item is prepared the album is handed to the core, which
+    /// may wait on its lock: from then on it can no longer be cancelled, so
+    /// its row offers no Cancel (its compression's ring is gone too), and
+    /// a cancel then changes nothing.
+    func testHandOffOffersNoCancel() async {
+        let d = FakeDevice()
+        let videos = FakeVideos(held: true)
+        videos.durationMs = 20_000
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, probeVideo: videos.probe,
+                                      prepareVideo: videos.prepare, isActive: FakeActive().read,
+                                      background: { _, _ in {} }, continued: ContinuedCompression(submit: { _, _, _ in }))
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let movie = UUID()
+        sender.enqueue(FakeVideos.movie("clip"), id: movie, size: CGSize(width: 1920, height: 1080))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 items: [PreviewItem(id: movie, kind: .video, size: CGSize(width: 1920, height: 1080),
+                                                     source: nil, state: .preparing(progress: 0))],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.first?.phase == .preparing(progress: 0) }
+        XCTAssertEqual(m.items.first.flatMap(\.phase).map { AlbumBubble.actions($0, askOutcome: nil) }, [.cancel],
+                       "compressing: it can be cancelled")
+        d.holdSends = true
+        videos.releaseAll()
+        await poll { d.sendsHeld >= 1 }
+        await poll { m.items.first?.phase == .preparing(progress: nil) }
+        let row = m.items.first
+        XCTAssertEqual(row?.phase, .preparing(progress: nil), "handed to the core: no ring")
+        XCTAssertEqual(row.flatMap(\.phase).map { AlbumBubble.actions($0, askOutcome: nil) }, [], "no Cancel")
+        if let local = row?.id { await m.cancelTransfer(local) }
+        // The core took it; its row is read: the local row stays meanwhile,
+        // still without a Cancel.
+        d.holdMessages = true
+        d.holdSends = false
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1, "the album went")
+        await poll { d.messagesHeld >= 1 }
+        XCTAssertEqual(m.items.map(\.id), [row?.id], "the local row stays while the core's is read")
+        XCTAssertEqual(m.items.first?.phase, .preparing(progress: nil), "still nothing to cancel")
+        d.holdMessages = false
+    }
+
     /// The core's row keeps the local row's view (same `rowKey`), so its
     /// bubble never appears again: it is on screen as the local row was,
     /// and the ticks keep moving its progress.

@@ -47,6 +47,9 @@ final class ConversationModel {
         /// The local row this core row took over (my album, once the core
         /// had it): its bubble keeps that place and identity on screen.
         var shownAs: Int64?
+        /// My album handed to the core, its row not read yet: nothing is
+        /// left to cancel, and no compression's progress to show.
+        var handedOver = false
 
         /// The bubble's identity in the list: the local row's for the core
         /// row that replaced it, so the hand-over moves nothing.
@@ -54,7 +57,7 @@ final class ConversationModel {
 
         /// The album's one state; nil for a message without attachments.
         var phase: AlbumPhase? {
-            if let preparing { return AlbumPhase.preparing(preparing) }
+            if let preparing { return handedOver ? .preparing(progress: nil) : AlbumPhase.preparing(preparing) }
             return attachments.isEmpty ? nil : AlbumPhase.of(attachments, preparing: false)
         }
 
@@ -970,6 +973,8 @@ final class ConversationModel {
                 takeOver(id, from: local.id)
                 items[shown].shownAs = local.id
             } else {
+                var row = row
+                row.handedOver = true
                 handingOver[id] = (row, reads)
             }
         }
@@ -1018,7 +1023,8 @@ final class ConversationModel {
                         delivery: Delivery(state: .pending, sealedAt: UInt64(local.at.timeIntervalSince1970),
                                            depositedAt: nil, receivedAt: nil, expiredAt: nil, devices: 0,
                                            devicesReceived: 0, devicesLeft: 0, devicesPending: 0),
-                        local: true, ttl: album.ttlSecs, preparing: album.items.map(Self.localItem))
+                        local: true, ttl: album.ttlSecs, preparing: album.items.map(Self.localItem),
+                        handedOver: album.handedOver)
         }
     }
 

@@ -121,6 +121,9 @@ struct PendingAlbum: Identifiable {
     let caption: String
     let replyTo: Int64?
     let ttlSecs: UInt32?
+    /// Every item is prepared and the core call has started: it can no
+    /// longer be cancelled.
+    var handedOver = false
 }
 
 /// Whether the app is active, readable from any thread (F1): the video
@@ -713,6 +716,7 @@ final class AttachmentSender {
             }
             guard prepared else { continue }
             delivering.insert(album.id)
+            if let index = albums.firstIndex(where: { $0.id == album.id }) { albums[index].handedOver = true }
             let albumId = album.id
             inFlight[albumId] = Task {
                 await self.deliver(albumId)
