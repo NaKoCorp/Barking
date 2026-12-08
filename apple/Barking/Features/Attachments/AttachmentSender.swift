@@ -535,7 +535,7 @@ final class AttachmentSender {
     /// out, and an album with none left is dropped and said.
     func send(_ album: PendingAlbum) {
         Haptic.send.play()
-        backgroundEnds[album.id] = background(Self.sendTask) {}
+        holdSendTask(album.id)
         var album = album
         var reason: PreparationFailure?
         album.items = album.items.filter { item in
@@ -553,6 +553,14 @@ final class AttachmentSender {
             drop(album.id, failure: .notPrepared(reason ?? .unreadable(.photo)))
         } else {
             advance()
+        }
+    }
+
+    /// Begins album `albumId`'s background task. iOS ending it (its
+    /// items took too long) forgets it, for the core call to begin another.
+    private func holdSendTask(_ albumId: UUID) {
+        backgroundEnds[albumId] = background(Self.sendTask) { [weak self] in
+            self?.backgroundEnds[albumId] = nil
         }
     }
 
@@ -610,6 +618,7 @@ final class AttachmentSender {
             drop(albumId, failure: .notPrepared(.unreadable(album.items.first?.kind ?? .photo)))
             return
         }
+        if backgroundEnds[albumId] == nil { holdSendTask(albumId) }
         do {
             let id = try await core.sendAttachments(prepared.map(\.input), to: album.contact,
                                                     caption: album.caption, replyTo: album.replyTo,

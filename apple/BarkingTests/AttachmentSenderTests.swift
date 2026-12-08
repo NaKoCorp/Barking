@@ -166,6 +166,28 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertEqual(background.readAtEnd, [1], "ended after it")
     }
 
+    /// The album's background time ran out while its items were prepared
+    /// (iOS ended that task): the core call begins a fresh one.
+    func testExpiredSendTaskBegunAgainForTheCoreCall() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let background = FakeBackground()
+        background.atBegin = { d.attachmentSends.count }
+        background.atEnd = { d.attachmentSends.count }
+        let sender = make(d, preparations, background: background)
+        let id = UUID()
+        sender.enqueue(source("x"), id: id, size: .zero)
+        sender.send(album([id]))
+        XCTAssertEqual(background.begun, 1)
+        background.expiries[0]()
+        preparations.releaseAll()
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        XCTAssertEqual(background.names, ["send-attachments", "send-attachments"])
+        XCTAssertEqual(background.readAtBegin, [0, 0], "begun again before the core call")
+        XCTAssertEqual(background.readAtEnd, [1], "the fresh one ended after it; iOS ended the first")
+    }
+
     /// The picked copy in the preparation folder goes once prepared, both
     /// when it worked and when it failed; a file elsewhere stays.
     func testPickedCopyRemovedAfterPreparation() async throws {
