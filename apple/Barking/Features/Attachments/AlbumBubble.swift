@@ -176,9 +176,11 @@ extension AlbumBubble {
     /// The "+N" over the fourth cell; 0 for none.
     static func overflow(_ cells: [CellContent]) -> Int { max(0, cells.count - 4) }
 
-    /// A video cell shows its duration, unless "+N" covers it.
-    static func showsBadge(_ cell: CellContent, overflow: Int) -> Bool {
-        cell.kind == .video && cell.durationMs != nil && overflow == 0
+    /// A video cell shows its duration only on a ready album (no transfer
+    /// overlay to collide with at large text sizes, C-D-T9), unless "+N"
+    /// covers it or the item is no longer available.
+    static func showsBadge(_ cell: CellContent, overflow: Int, ready: Bool) -> Bool {
+        ready && cell.kind == .video && cell.durationMs != nil && overflow == 0 && !cell.dimmed
     }
 
     /// What a tap on a cell without its photo does: the overlay's action,
@@ -394,7 +396,7 @@ private struct AlbumCell: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if AlbumBubble.showsBadge(content, overflow: overflow), let ms = content.durationMs {
+            if AlbumBubble.showsBadge(content, overflow: overflow, ready: showsPlay), let ms = content.durationMs {
                 DurationBadge(ms: ms, inset: 8)
             }
         }

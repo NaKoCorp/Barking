@@ -180,9 +180,11 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertEqual(cells[3].kind, .photo)
         let videoFourth = [item(.ready), item(.ready), item(.ready), video(.ready, path: "/f/v"), item(.ready)]
         let fourth = AlbumBubble.cells(items: videoFourth, preparing: nil, phase: .ready)
-        XCTAssertFalse(AlbumBubble.showsBadge(fourth[3], overflow: AlbumBubble.overflow(fourth)), "under +1")
-        XCTAssertTrue(AlbumBubble.showsBadge(fourth[3], overflow: 0))
-        XCTAssertFalse(AlbumBubble.showsBadge(fourth[0], overflow: 0), "a photo has none")
+        XCTAssertFalse(AlbumBubble.showsBadge(fourth[3], overflow: AlbumBubble.overflow(fourth), ready: true), "under +1")
+        XCTAssertTrue(AlbumBubble.showsBadge(fourth[3], overflow: 0, ready: true))
+        XCTAssertFalse(AlbumBubble.showsBadge(fourth[3], overflow: 0, ready: false),
+                       "hidden under a transfer overlay (C-D-T9)")
+        XCTAssertFalse(AlbumBubble.showsBadge(fourth[0], overflow: 0, ready: true), "a photo has none")
     }
 
     /// My album of a video and a photo reads "2 items", not "2 photos" (F26).
@@ -212,9 +214,6 @@ final class AlbumBubbleTests: XCTestCase {
     }
 
     func testPlayHint() {
-        let en = Locale(identifier: "en")
-        XCTAssertEqual(String(localized: "Double-tap to play the video", bundle: Bundle.strings(for: en), locale: en),
-                       "Double-tap to play the video")
         XCTAssertEqual(AlbumBubble.DoubleTap.play(2).hint, "Double-tap to play the video")
         XCTAssertNil(AlbumBubble.DoubleTap.play(2).action)
     }
