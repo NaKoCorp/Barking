@@ -467,8 +467,6 @@ final class AttachmentSender {
         states[id] = .preparing(progress: value)
     }
 
-    /// iOS took the background time of run `run` back: it is cancelled, and
-    /// `compressed` puts it back in the lane.
     /// The UIKit background time of run `run` ran out. A continued task
     /// carrying its album keeps it going: only that task's expiry
     /// interrupts it. Otherwise it is interrupted.
@@ -481,6 +479,8 @@ final class AttachmentSender {
         compressionEnds.removeValue(forKey: id)?()
     }
 
+    /// iOS took the background time of run `run` back: it is cancelled, and
+    /// `compressed` puts it back in the lane.
     private func expire(_ id: UUID, run: UUID) {
         guard videoRuns[id] == run else { return }
         expired.insert(id)
