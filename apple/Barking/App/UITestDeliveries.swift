@@ -92,6 +92,10 @@ import Foundation
 /// - `-BarkingUITestGifUsage`: `mediaUsage` reports today 2 searches, 0
 ///   previews and 1 item shown (3 calls to the provider).
 ///
+/// - `-BarkingUITestAlbumSent`: my albums still uploading read as sent, on
+///   two nodes (`messagesWith`, `attachments`), so the `album` seed opens in
+///   the viewer without a network.
+///
 /// Never compiled into Release.
 final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// What the seed recorded: the contact, the four messages (Not
@@ -143,6 +147,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private let fakeGifs: Bool
     /// `-BarkingUITestGifUsage`.
     private let fixedGifUsage: Bool
+    /// `-BarkingUITestAlbumSent`.
+    private let albumSent: Bool
     /// Media requests the app made for the faked GIFs.
     private var gifDataCalls: UInt32 = 0
     static let fakeGifIds = ["hello-hi-662", "thumbs-up-17", "dog-wave-3"]
@@ -220,8 +226,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
          reactionState: DeliveryState? = nil,
          ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
-         inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false) {
+         inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false,
+         albumSent: Bool = false) {
         self.device = device
+        self.albumSent = albumSent
         self.linkedDevices = linkedDevices
         self.gifResults = gifResults
         self.fakeGifs = fakeGifs
@@ -302,9 +310,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let gifResults = arguments.contains("-BarkingUITestGifResults")
         let fakeGifs = arguments.contains("-BarkingUITestFakeGifs")
         let gifUsage = arguments.contains("-BarkingUITestGifUsage")
+        let albumSent = arguments.contains("-BarkingUITestAlbumSent")
         guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
-            || gifResults || fakeGifs || gifUsage else {
+            || gifResults || fakeGifs || gifUsage || albumSent else {
             return device
         }
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
@@ -312,7 +321,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                                 reactionState: reactionState, ephemeral: ephemeral, nodes: nodes, slowSync: slowSync,
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
-                                gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage)
+                                gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage,
+                                albumSent: albumSent)
     }
 
     // MARK: The relays (`-BarkingUITestNodes`)
@@ -467,6 +477,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             var m = m
             if let t = at(m.id) { m.at = t }
             m.delivery = decorate(m.delivery, id: m.id)
+            m.attachments = sent(m.attachments)
             if m.reactions.contains(where: \.mine) {
                 lock.withLock { _ = reacted.insert(m.id) }
                 m.myReactionState = reactionShown(m.id) ?? m.myReactionState
@@ -923,6 +934,37 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func setNetwork(kind: NetworkKind) { device.setNetwork(kind: kind) }
     func runAttachmentTransfers(deadlineMs: UInt64) throws -> TransferSummary {
         try device.runAttachmentTransfers(deadlineMs: deadlineMs)
+    }
+    func stopAttachmentTransfers() { device.stopAttachmentTransfers() }
+    func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
+                         replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64] {
+        try device.sendAttachments(contacts: contacts, items: items, caption: caption, replyTo: replyTo, ttlSecs: ttlSecs)
+    }
+    func attachments(messageId: Int64) throws -> [AttachmentInfo] {
+        sent(try device.attachments(messageId: messageId))
+    }
+
+    /// `-BarkingUITestAlbumSent`: an upload reads as done, on two nodes.
+    private func sent(_ items: [AttachmentInfo]) -> [AttachmentInfo] {
+        guard albumSent else { return items }
+        return items.map { item in
+            guard item.phase == .uploading else { return item }
+            var item = item
+            item.phase = .sent
+            item.doneBytes = item.size
+            item.holders = 2
+            return item
+        }
+    }
+    func downloadAttachment(messageId: Int64, index: UInt8) throws {
+        try device.downloadAttachment(messageId: messageId, index: index)
+    }
+    func cancelAttachment(messageId: Int64, index: UInt8) throws {
+        try device.cancelAttachment(messageId: messageId, index: index)
+    }
+    func retryAttachment(messageId: Int64) throws { try device.retryAttachment(messageId: messageId) }
+    func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome {
+        try device.askAttachmentAgain(messageId: messageId, index: index)
     }
     func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { device.mediaProviderFor(kind: kind) }
     func mediaProviders() -> [MediaProviderInfo] { device.mediaProviders() }

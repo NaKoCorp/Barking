@@ -1,0 +1,118 @@
+import BarkingKit
+import Foundation
+
+/// The one state an album's bubble shows (plan, Decisions "one transfer
+/// overlay per album"), whatever its items' own phases are.
+enum AlbumPhase: Equatable {
+    case preparing
+    case uploading(done: UInt64, total: UInt64)
+    case downloading(done: UInt64, total: UInt64)
+    case failed
+    case toDownload(total: UInt64)
+    case expired(asksLeft: UInt8)
+    case ready
+    /// Every item is gone: one unavailable item among others is a dimmed
+    /// cell, not an album state.
+    case unavailable
+
+    /// Precedence: preparing, uploading, downloading, failed, toDownload,
+    /// expired, ready, unavailable (all items). `Sent` counts as ready; the
+    /// totals sum the items in the winning phase.
+    static func of(_ items: [AttachmentInfo], preparing: Bool) -> AlbumPhase {
+        if preparing { return .preparing }
+        func with(_ phases: AttachmentPhase...) -> [AttachmentInfo] { items.filter { phases.contains($0.phase) } }
+        let uploading = with(.uploading)
+        if !uploading.isEmpty { return .uploading(done: sum(uploading, \.doneBytes), total: sum(uploading, \.size)) }
+        let downloading = with(.downloading)
+        if !downloading.isEmpty { return .downloading(done: sum(downloading, \.doneBytes), total: sum(downloading, \.size)) }
+        if !with(.failed).isEmpty { return .failed }
+        let toDownload = with(.toDownload)
+        if !toDownload.isEmpty { return .toDownload(total: sum(toDownload, \.size)) }
+        let expired = with(.expired)
+        if !expired.isEmpty { return .expired(asksLeft: expired.map(\.asksLeft).min() ?? 0) }
+        if items.isEmpty || !with(.ready, .sent).isEmpty { return .ready }
+        return .unavailable
+    }
+
+    private static func sum(_ items: [AttachmentInfo], _ value: KeyPath<AttachmentInfo, UInt64>) -> UInt64 {
+        items.reduce(0) { $0 + $1[keyPath: value] }
+    }
+
+    /// The overlay's state can still change by itself: the conversation
+    /// reloads these albums on a transfers change.
+    var moves: Bool {
+        switch self {
+        case .preparing, .uploading, .downloading, .toDownload: true
+        case .failed, .expired, .ready, .unavailable: false
+        }
+    }
+
+    /// The overlay's text; nil when the photos show (`ready`).
+    func label(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        switch self {
+        case .preparing: String(localized: "Preparing", bundle: bundle, locale: locale)
+        case .uploading(let done, let total), .downloading(let done, let total):
+            ByteText.progress(done: done, total: total, bundle: bundle, locale: locale)
+        case .toDownload(let total):
+            String(localized: "Tap to download · \(ByteText.size(total, bundle: bundle, locale: locale))",
+                   bundle: bundle, locale: locale)
+        case .failed: String(localized: "Retry", bundle: bundle, locale: locale)
+        case .expired: String(localized: "Expired", bundle: bundle, locale: locale)
+        case .unavailable: String(localized: "No longer available", bundle: bundle, locale: locale)
+        case .ready: nil
+        }
+    }
+
+    /// My album's items not sent yet: one uploading, or one whose upload
+    /// failed while my file is still here. The core records the delivery
+    /// when it seals the album, so until then there is none (the bubble's
+    /// meta, the delete confirmation and the message sheet ask this).
+    static func awaitsUpload(_ items: [AttachmentInfo]) -> Bool {
+        items.contains { $0.phase == .uploading || ($0.phase == .failed && $0.path != nil) }
+    }
+
+    /// An unavailable item among others stays in the grid, dimmed.
+    static func cellDimmed(_ info: AttachmentInfo, in phase: AlbumPhase) -> Bool {
+        info.phase == .unavailable && phase != .unavailable
+    }
+
+    /// What VoiceOver says of the bubble: the kind (and the size, for one
+    /// item), then the state always, then the dimmed cells, then the caption.
+    /// My own album, its photos here, reads "sent", not "downloaded".
+    static func spoken(_ items: [AttachmentInfo], phase: AlbumPhase, caption: String, outgoing: Bool = false,
+                       bundle: Bundle = .main, locale: Locale = .current) -> String {
+        var parts = [kinds(items, caption: "", locale: locale)]
+        if items.count == 1, let only = items.first { parts.append(ByteText.size(only.size, bundle: bundle, locale: locale)) }
+        parts.append(state(phase, count: items.count, outgoing: outgoing, bundle: bundle, locale: locale))
+        let dimmed = items.filter { cellDimmed($0, in: phase) }.count
+        if dimmed > 0 { parts.append(String(localized: "\(dimmed) no longer available", bundle: bundle, locale: locale)) }
+        if !caption.isEmpty { parts.append(caption) }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func kinds(_ items: [AttachmentInfo], caption: String, locale: Locale) -> String {
+        // A kind this version does not know reads as a file, as the chats list does.
+        let all = items.map { $0.kind ?? .file }
+        let preview = AttachmentPreview(kind: all.first ?? .file, count: UInt8(clamping: items.count),
+                                        mixed: Set(all).count > 1)
+        return NotificationContent.attachmentText(preview, caption: caption, bundle: NotificationContent.strings(for: locale))
+    }
+
+    private static func state(_ phase: AlbumPhase, count: Int, outgoing: Bool, bundle: Bundle, locale: Locale) -> String {
+        switch phase {
+        case .preparing: String(localized: "preparing", bundle: bundle, locale: locale)
+        case .uploading(let done, let total):
+            String(localized: "uploading, \(ByteText.spokenProgress(done: done, total: total, bundle: bundle, locale: locale))",
+                   bundle: bundle, locale: locale)
+        case .downloading(let done, let total):
+            String(localized: "downloading, \(ByteText.spokenProgress(done: done, total: total, bundle: bundle, locale: locale))",
+                   bundle: bundle, locale: locale)
+        case .failed: String(localized: "failed", bundle: bundle, locale: locale)
+        case .toDownload: String(localized: "to download", bundle: bundle, locale: locale)
+        case .expired: String(localized: "expired (\(count))", bundle: bundle, locale: locale)
+        case .ready where outgoing: String(localized: "sent (\(count))", bundle: bundle, locale: locale)
+        case .ready: String(localized: "downloaded (\(count))", bundle: bundle, locale: locale)
+        case .unavailable: String(localized: "no longer available", bundle: bundle, locale: locale)
+        }
+    }
+}

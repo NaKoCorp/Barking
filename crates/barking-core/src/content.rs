@@ -1994,7 +1994,7 @@ mod tests {
     fn attachment(kind: MediaKind, size: u64) -> MediaRef {
         let padded = padded_size(size);
         let mut a = crate::media::AttachmentRef {
-            key: [7; 32],
+            key: crate::attachment::crypto::FileKey([7; 32]),
             chunks: chunk_count(padded),
             padded_size: padded,
             size,

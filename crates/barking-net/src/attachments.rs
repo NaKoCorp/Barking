@@ -34,8 +34,18 @@
 //! that take it are reported, the core lists the others again next run.
 //! None taking it leaves the erasure for the next run.
 //!
-//! `cancelled` is asked between chunks: a job the user cancelled, or one
-//! whose row the sink could not record (a deleted message), stops there.
+//! **Progress and stop** (plan, "live byte progress"): the chunker calls
+//! a hook after each piece of a chunk's bytes; the runner's hook reports
+//! them (`TransferSink::partial`) and asks `cancelled`, as it does between
+//! chunks: a job the user cancelled, a run stopped, or one whose row the
+//! sink could not record (a deleted message), stops within a piece. A
+//! transfer stopped that way (`DialError::Cancelled`) ends the job as
+//! stopped, not failed: no holder reported, no other holder dialed, no
+//! download failed; the next run resumes it. The waits between pieces (a
+//! dial, the proof of work, the node's answer) are cut the same way:
+//! `cancelled` is asked every `STOP_POLL` while one runs, so a stop takes
+//! effect within that, whatever the node does.
+//!
 //! A holder is dialed only at a routable address, unless the options allow
 //! private ones (tests): a reference names the addresses its sender chose,
 //! which must not make a recipient dial its own network. Jobs run one after
@@ -44,10 +54,12 @@
 //! file name.
 
 use std::collections::VecDeque;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use barking_core::attachment::crypto::{FileKey, chunk_count, chunk_id, open_chunk, seal_chunk};
@@ -57,7 +69,7 @@ use barking_core::core::{DownloadJob, EraseJob, TransferJob, UploadJob};
 use barking_core::media::HolderNode;
 use barking_packet::MailboxId;
 use barking_proto::chunk::ChunkRead;
-use barking_proto::client::Session;
+use barking_proto::client::{ChunkProgress, Session};
 use barking_proto::record::routable;
 use barking_proto::{ErrorReason, NodeId};
 use tokio::time::Instant;
@@ -71,8 +83,15 @@ use crate::view::View;
 /// from, the job's own holders first.
 pub const HOLDER_CANDIDATES: usize = 6;
 
-/// Chunk requests on a kept connection (see `Session::put_chunk`). A
-/// refusal is the inner `Err`; a failed exchange is the outer one.
+/// How often `cancelled` is asked while a dial or an exchange waits (plan,
+/// "`close()` during a run": a stop takes effect well within 2 s).
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// Chunk requests on a kept connection (see `Session::put_chunk_with`). A
+/// refusal is the inner `Err`; a failed exchange is the outer one. The
+/// bytes of a chunk move in pieces, each reported to `progress` (bytes of
+/// the chunk so far); its `false` ends the exchange as
+/// `DialError::Cancelled`.
 pub trait Chunker: Connector {
     /// Stores the sealed chunk `data` under `chunk` with the attachment's
     /// public deletion key, proof of work included; the expiry the node
@@ -84,6 +103,7 @@ pub trait Chunker: Connector {
         delete_key: [u8; 32],
         expires_at: u64,
         data: &[u8],
+        progress: ChunkProgress<'_>,
     ) -> impl Future<Output = Result<Result<u64, ErrorReason>, DialError>> + Send;
 
     /// Reads a chunk: its bytes, unchecked, or `NotFound`.
@@ -91,6 +111,7 @@ pub trait Chunker: Connector {
         &self,
         conn: &mut Self::Conn,
         chunk: [u8; 32],
+        progress: ChunkProgress<'_>,
     ) -> impl Future<Output = Result<ChunkRead, DialError>> + Send;
 
     /// Erases the chunks held under `delete_key` stored at or before `at`
@@ -112,14 +133,22 @@ impl Chunker for QuicDialer {
         delete_key: [u8; 32],
         expires_at: u64,
         data: &[u8],
+        progress: ChunkProgress<'_>,
     ) -> Result<Result<u64, ErrorReason>, DialError> {
-        conn.put_chunk(chunk, delete_key, expires_at, data)
+        conn.put_chunk_with(chunk, delete_key, expires_at, data, progress)
             .await
             .map_err(dial_error)
     }
 
-    async fn get_chunk(&self, conn: &mut Session, chunk: [u8; 32]) -> Result<ChunkRead, DialError> {
-        conn.get_chunk(chunk).await.map_err(dial_error)
+    async fn get_chunk(
+        &self,
+        conn: &mut Session,
+        chunk: [u8; 32],
+        progress: ChunkProgress<'_>,
+    ) -> Result<ChunkRead, DialError> {
+        conn.get_chunk_with(chunk, progress)
+            .await
+            .map_err(dial_error)
     }
 
     async fn delete_chunks(
@@ -156,9 +185,15 @@ pub trait TransferSink: Sync {
     fn download_failed(&self, attachment: i64, expired: bool);
     /// The holders `nodes` of my attachment took its deletion.
     fn erased(&self, attachment: i64, nodes: Vec<[u8; 32]>);
-    /// `bytes` of the attachment went over the network (progress).
-    fn bytes_moved(&self, attachment: i64, bytes: u64);
-    /// The attachment's job must stop (asked between chunks).
+    /// `bytes` of sealed chunk `index` went to or came from holder `node`
+    /// so far, within the chunk: the progress shown. Called after each
+    /// piece, without a lock held. A drop back to 0 is expected: at the
+    /// start of each attempt (a proof-of-work retry sends the bytes again)
+    /// and after an attempt that failed on that holder (refused, lost,
+    /// bytes that do not open), whose bytes no longer count.
+    fn partial(&self, attachment: i64, index: u16, node: [u8; 32], bytes: u64);
+    /// The attachment's job must stop (asked between chunks and after
+    /// each piece).
     fn cancelled(&self, attachment: i64) -> bool;
 }
 
@@ -301,7 +336,8 @@ enum HolderEnd {
     /// A failed connection or exchange, or a passing refusal: nothing is
     /// reported. `held`: it accepted a chunk of this run.
     Interrupted { held: bool },
-    /// The job stops.
+    /// The job stops (cancelled between chunks or within one, its file
+    /// gone): nothing reported, no other candidate dialed.
     Stopped,
 }
 
@@ -338,6 +374,39 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
             .copied()
             .filter(|a| self.allow_private || routable(a))
             .collect()
+    }
+
+    /// Whether `attachment`'s job goes on: neither `stop` (a place or
+    /// holder of the job stopped) nor cancelled.
+    fn going(&self, attachment: i64, stop: &AtomicBool) -> bool {
+        !stop.load(Ordering::Relaxed) && !self.sink.cancelled(attachment)
+    }
+
+    /// `fut`'s outcome, or `None` as soon as `attachment`'s job stops
+    /// (`going` asked every `STOP_POLL`): `fut` is then dropped, its
+    /// exchange abandoned.
+    async fn unless_stopped<T>(
+        &self,
+        attachment: i64,
+        stop: &AtomicBool,
+        fut: impl Future<Output = T>,
+    ) -> Option<T> {
+        let mut fut = pin!(fut);
+        let mut watch = pin!(async {
+            loop {
+                tokio::time::sleep(STOP_POLL).await;
+                if !self.going(attachment, stop) {
+                    return;
+                }
+            }
+        });
+        poll_fn(|cx| {
+            if let Poll::Ready(out) = fut.as_mut().poll(cx) {
+                return Poll::Ready(Some(out));
+            }
+            watch.as_mut().poll(cx).map(|()| None)
+        })
+        .await
     }
 
     /// A connection to `id` at its dialable addresses, or `None`.
@@ -401,7 +470,7 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
         stop: &AtomicBool,
     ) -> bool {
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if !self.going(job.attachment, stop) {
                 return false;
             }
             let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
@@ -444,14 +513,18 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
         let Some(&first) = dialable.first() else {
             return HolderEnd::Refused;
         };
-        let Some(mut conn) = connect(self.dialer, id, &dialable, self.deadline).await else {
+        let dialed = connect(self.dialer, id, &dialable, self.deadline);
+        let Some(dialed) = self.unless_stopped(job.attachment, stop, dialed).await else {
+            return HolderEnd::Stopped;
+        };
+        let Some(mut conn) = dialed else {
             return HolderEnd::Interrupted { held: false };
         };
         let addr = self.dialer.remote_addr(&conn).unwrap_or(first);
         let node = HolderNode { id: id.0, addr };
         let mut held = false;
         for &index in pending {
-            if stop.load(Ordering::Relaxed) || self.sink.cancelled(job.attachment) {
+            if !self.going(job.attachment, stop) {
                 close(self.dialer, conn).await;
                 return HolderEnd::Stopped;
             }
@@ -468,15 +541,30 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                 }
             };
             let chunk = chunk_id(&job.key, index);
-            match self
-                .dialer
-                .put_chunk(&mut conn, chunk, job.delete_public, job.expires_at, &sealed)
+            let progress = |bytes| {
+                self.sink.partial(job.attachment, index, id.0, bytes);
+                self.going(job.attachment, stop)
+            };
+            let put = self.dialer.put_chunk(
+                &mut conn,
+                chunk,
+                job.delete_public,
+                job.expires_at,
+                &sealed,
+                &progress,
+            );
+            let put = self
+                .unless_stopped(job.attachment, stop, put)
                 .await
-            {
+                .unwrap_or(Err(DialError::Cancelled));
+            if !matches!(put, Ok(Ok(_)) | Err(DialError::Cancelled)) {
+                // Not on it: its bytes no longer count.
+                self.sink.partial(job.attachment, index, id.0, 0);
+            }
+            match put {
                 Ok(Ok(expires_at)) => {
                     self.sink
                         .chunk_stored(job.attachment, node, index, expires_at);
-                    self.sink.bytes_moved(job.attachment, len_u64(&sealed));
                     held = true;
                 }
                 Ok(Err(reason)) => {
@@ -487,6 +575,10 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                     } else {
                         HolderEnd::Interrupted { held }
                     };
+                }
+                Err(DialError::Cancelled) => {
+                    close(self.dialer, conn).await;
+                    return HolderEnd::Stopped;
                 }
                 Err(e) => {
                     tracing::debug!("attachment chunk not sent: {e}");
@@ -618,24 +710,47 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
         let conn = match conn {
             Some(conn) => Some(conn),
             None if dead => None,
-            None => connect(self.dialer, id, addrs, self.deadline).await,
+            None => {
+                let dialed = connect(self.dialer, id, addrs, self.deadline);
+                let Some(dialed) = self.unless_stopped(job.attachment, stop, dialed).await else {
+                    stop.store(true, Ordering::Relaxed);
+                    out.extend(queue.into_iter().map(|i| (i, Fetched::Transient)));
+                    return (None, true, out);
+                };
+                dialed
+            }
         };
         let Some(mut conn) = conn else {
             out.extend(queue.into_iter().map(|i| (i, Fetched::Transient)));
             return (None, false, out);
         };
         for (at, &index) in queue.iter().enumerate() {
-            if stop.load(Ordering::Relaxed) || self.sink.cancelled(job.attachment) {
+            if !self.going(job.attachment, stop) {
                 stop.store(true, Ordering::Relaxed);
                 return (Some(conn), true, out);
             }
-            match self
+            let progress = |bytes| {
+                self.sink.partial(job.attachment, index, id.0, bytes);
+                self.going(job.attachment, stop)
+            };
+            let got = self
                 .dialer
-                .get_chunk(&mut conn, chunk_id(&job.key, index))
+                .get_chunk(&mut conn, chunk_id(&job.key, index), &progress);
+            let got = self
+                .unless_stopped(job.attachment, stop, got)
                 .await
-            {
-                Ok(ChunkRead::Data { bytes, .. }) => {
-                    let Some(plain) = opened(&job.key, index, job.padded, &bytes) else {
+                .unwrap_or(Err(DialError::Cancelled));
+            let plain = match &got {
+                Ok(ChunkRead::Data { bytes, .. }) => opened(&job.key, index, job.padded, bytes),
+                _ => None,
+            };
+            if plain.is_none() && !matches!(got, Err(DialError::Cancelled)) {
+                // Not from this holder: its bytes no longer count.
+                self.sink.partial(job.attachment, index, id.0, 0);
+            }
+            match got {
+                Ok(ChunkRead::Data { .. }) => {
+                    let Some(plain) = plain else {
                         tracing::debug!("attachment chunk rejected: it does not authenticate");
                         out.push((index, Fetched::Bad));
                         continue;
@@ -648,10 +763,13 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                         return (Some(conn), true, out);
                     }
                     self.sink.chunk_downloaded(job.attachment, index);
-                    self.sink.bytes_moved(job.attachment, len_u64(&bytes));
                     out.push((index, Fetched::Written));
                 }
                 Ok(ChunkRead::NotFound) => out.push((index, Fetched::NotFound)),
+                Err(DialError::Cancelled) => {
+                    stop.store(true, Ordering::Relaxed);
+                    return (Some(conn), true, out);
+                }
                 Err(DialError::Refused(reason)) => {
                     tracing::debug!("attachment chunk refused: {}", reason.describe());
                     let outcome = if permanent(reason) {
@@ -674,18 +792,26 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
     }
 
     async fn erase(&self, job: &EraseJob) -> JobEnd {
-        let erased = join_all(job.holders.iter().map(|h| async move {
-            let mut conn = self.open(NodeId(h.id), &[h.addr]).await?;
-            let answer = self
-                .dialer
-                .delete_chunks(&mut conn, job.delete_public, job.at, job.sig)
-                .await;
-            close(self.dialer, conn).await;
-            matches!(answer, Ok(Ok(()))).then_some(h.id)
+        let stop = AtomicBool::new(false);
+        let erased = join_all(job.holders.iter().map(|h| {
+            let stop = &stop;
+            self.unless_stopped(job.attachment, stop, async move {
+                let mut conn = self.open(NodeId(h.id), &[h.addr]).await?;
+                let answer = self
+                    .dialer
+                    .delete_chunks(&mut conn, job.delete_public, job.at, job.sig)
+                    .await;
+                close(self.dialer, conn).await;
+                matches!(answer, Ok(Ok(()))).then_some(h.id)
+            })
         }))
         .await;
-        let nodes: Vec<[u8; 32]> = erased.into_iter().flatten().collect();
+        let nodes: Vec<[u8; 32]> = erased.into_iter().flatten().flatten().collect();
         if nodes.is_empty() {
+            // Stopped before any holder took it: the next run sends it.
+            if self.sink.cancelled(job.attachment) {
+                return JobEnd::Stopped;
+            }
             return JobEnd::Failed;
         }
         self.sink.erased(job.attachment, nodes);
@@ -696,10 +822,6 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
 /// The plaintext of a chunk served for `index`, if it opens under `key`.
 fn opened(key: &FileKey, index: u16, padded: u64, sealed: &[u8]) -> Option<Vec<u8>> {
     open_chunk(key, index, padded, sealed).ok()
-}
-
-fn len_u64(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

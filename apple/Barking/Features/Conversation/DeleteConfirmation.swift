@@ -16,13 +16,16 @@ enum DeleteConfirmation: Equatable {
 
     /// §7.4 "Choix du cas": Pending if nothing left and something waits
     /// here; Mixed if some left and some wait; otherwise the combined state.
-    init(outgoing: Bool, delivery: Delivery?) {
+    /// `awaitsUpload`: my album not sent yet (`Item.awaitsUpload`). It has
+    /// no delivery until the core seals it, and is still on this iPhone
+    /// alone: pending, not sent from another of my devices.
+    init(outgoing: Bool, delivery: Delivery?, awaitsUpload: Bool = false) {
         guard outgoing else {
             self = .receivedMessage
             return
         }
         guard let d = delivery else {
-            self = .sentElsewhere
+            self = awaitsUpload ? .pending : .sentElsewhere
             return
         }
         // A pending packet whose deposit was tried may be on a node (§14.1):
@@ -44,6 +47,11 @@ enum DeleteConfirmation: Equatable {
             case .notDelivered: self = .notDelivered
             }
         }
+    }
+
+    /// The case for a row of the conversation.
+    init(_ item: ConversationModel.Item) {
+        self.init(outgoing: item.outgoing, delivery: item.delivery, awaitsUpload: item.awaitsUpload)
     }
 
     /// `otherDevices`: how many of my other devices are linked. The deletion

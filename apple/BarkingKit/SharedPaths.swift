@@ -63,6 +63,34 @@ public enum SharedPaths {
         }
     }
 
+    /// Photos being prepared for a send (spec partie C, plan Decisions
+    /// "preparation runs in the app"): next to `attachments`, on the same
+    /// volume so the core's import is a rename; created on demand, protected
+    /// like it, out of backups, emptied at each launch (`clearPreparing`).
+    public static var preparing: URL {
+        get throws {
+            var url = try preparingURL
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try protect(url)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+            return url
+        }
+    }
+
+    private static var preparingURL: URL {
+        get throws { try container.appending(path: "attachments-prep", directoryHint: .isDirectory) }
+    }
+
+    /// Removes what a previous run left being prepared (a send never made,
+    /// a shared copy): called at launch, before the core opens.
+    public static func clearPreparing() throws {
+        let url = try preparingURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try FileManager.default.removeItem(at: url)
+    }
+
     /// Readable once the device has been unlocked after a reboot, so that
     /// the extension can open the database while the iPhone is locked.
     public static func protect(_ url: URL) throws {

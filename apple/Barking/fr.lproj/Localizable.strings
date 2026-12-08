@@ -969,3 +969,72 @@
 "Asked again only when you show your code or add a device." = "Redemandé seulement quand tu montres ton code ou ajoutes un appareil.";
 "Set a passcode on the iPhone to lock it" = "Définis un code sur l’iPhone pour la verrouiller";
 "Until then, your identity is protected like the phone’s data." = "D’ici là, ton identité est protégée comme les données du téléphone.";
+
+/* Attachment bubbles (partie C): sizes, the album's one state, VoiceOver. Sizes are binary. */
+"%@ MB" = "%@ Mo";
+"%@ / %@ MB" = "%1$@ / %2$@ Mo";
+"%lld / %lld KB" = "%1$lld / %2$lld Ko";
+"%@ of %@ MB" = "%1$@ sur %2$@ Mo";
+"%lld of %lld KB" = "%1$lld sur %2$lld Ko";
+"Preparing" = "Préparation";
+"Tap to download · %@" = "Toucher pour télécharger · %@";
+"Expired" = "Expiré";
+"Ask again" = "Demander à nouveau";
+"No longer available" = "Plus disponible";
+"Already asked today" = "Déjà demandé aujourd’hui";
+"Asked 3 times already" = "Déjà demandé 3 fois";
+"preparing" = "préparation";
+"uploading, %@" = "envoi, %@";
+"downloading, %@" = "téléchargement, %@";
+"failed" = "échec";
+"to download" = "à télécharger";
+"no longer available" = "plus disponible";
+"Open" = "Ouvrir";
+"Download" = "Télécharger";
+"Double-tap to open the photo" = "Touche deux fois pour ouvrir la photo";
+"Double-tap to download" = "Touche deux fois pour télécharger";
+"Double-tap to retry" = "Touche deux fois pour réessayer";
+"Double-tap to ask again" = "Touche deux fois pour demander à nouveau";
+
+/* The composer's "+" menu and its sources (partie C). */
+"Attach" = "Joindre";
+"Photos" = "Photos";
+"Camera" = "Appareil photo";
+"Disappearing messages" = "Messages éphémères";
+"Voice message" = "Message vocal";
+"Barking can’t use the camera. Allow it in Settings." = "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.";
+"Open Settings" = "Ouvrir Réglages";
+
+/* The preview before an album is sent, and its sender (partie C). */
+"Couldn’t prepare this photo" = "Impossible de préparer cette photo";
+"Couldn’t load the photos" = "Impossible de charger les photos";
+"Some photos couldn’t be loaded" = "Certaines photos n’ont pas pu être chargées";
+"Add a caption" = "Ajouter une légende";
+"Add photos" = "Ajouter des photos";
+"Photo %lld of %lld" = "Photo %1$lld sur %2$lld";
+"Photo, selected" = "Photo sélectionnée";
+"Disappearing messages, %@" = "Messages éphémères, %@";
+"Remove photo %lld" = "Retirer la photo %lld";
+
+/* The full screen viewer (partie C). */
+"%lld of %lld" = "%1$lld sur %2$lld";
+"Next photo" = "Photo suivante";
+"Previous photo" = "Photo précédente";
+"Share" = "Partager";
+"Save to Photos" = "Enregistrer dans Photos";
+"Saved to Photos" = "Enregistrée dans Photos";
+"Barking can’t add to Photos. Allow it in Settings." = "Barking ne peut pas ajouter à Photos. Autorise-le dans Réglages.";
+"Couldn’t save the photo" = "Impossible d’enregistrer la photo";
+
+/* Transfer signature in the message details (partie C). */
+"received · removed from the nodes" = "reçu · supprimé des nœuds";
+"Removed: %@" = "Retiré : %@";
+"GPS" = "GPS";
+"device model" = "modèle de l’appareil";
+"date (removed metadata)" = "date";
+"%@ before compression, %@ sent" = "%1$@ avant compression, %2$@ envoyés";
+"Photo" = "Photo";
+"Attachments" = "Pièces jointes";
+"%@ megabytes" = "%@ mégaoctets";
+"received, removed from the nodes" = "reçu, supprimé des nœuds";
+"removed from the nodes" = "supprimé des nœuds";

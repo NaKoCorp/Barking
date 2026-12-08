@@ -484,7 +484,7 @@ pub(super) fn record_received_attachments(
                 } else {
                     AttachmentState::Announced
                 };
-                (wire_id(&FileKey(a.key)), state)
+                (wire_id(&a.key), state)
             }
             None => (
                 stand_in_id(q, message_row, idx)?,
@@ -514,7 +514,7 @@ pub(super) fn known(media: &MediaRef) -> Option<&AttachmentRef> {
 pub(super) fn stripped(media: &MediaRef) -> MediaRef {
     let mut media = media.clone();
     if let MediaSource::Attachment(a) = &mut media.source {
-        a.key = [0; 32];
+        a.key = FileKey::zero();
         a.holders.clear();
     }
     media
@@ -650,7 +650,7 @@ fn prepare<'a>(
     let media = MediaRef {
         kind: input.kind.as_u8(),
         source: MediaSource::Attachment(Box::new(AttachmentRef {
-            key: key.0,
+            key: key.clone(),
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
