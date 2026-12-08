@@ -442,13 +442,15 @@ final class AttachmentSenderTests: XCTestCase {
         videos.failures = ["w.mov": [VideoPreparationError.interrupted]]
         let active = FakeActive()
         let sender = make(d, FakePreparations(), videos: videos, active: active)
-        sender.restartDelay = .milliseconds(150)
+        // Long enough that the app is inactive before it is over, however
+        // slow the machine; the wait below outlasts it.
+        sender.restartDelay = .seconds(1)
         let id = UUID()
         sender.enqueue(FakeVideos.movie("w"), id: id, size: .zero)
         sender.send(album([id], kinds: [.video]))
         for _ in 0..<200 where videos.started.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         active.value = false
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(1400))
         XCTAssertEqual(videos.started, ["w.mov"], "no restart while inactive")
         active.value = true
         sender.resumeInterrupted()
