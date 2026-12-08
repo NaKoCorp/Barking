@@ -3,7 +3,8 @@ import PhotosUI
 import SwiftUI
 
 /// The preview before an album is sent (spec partie H "Écran d'aperçu avant
-/// envoi"), full screen on `surface`: the photo shown large, the row of
+/// envoi"), full screen on `surface`: the item shown large (a video's
+/// poster, its compression and its meta line under it), the row of
 /// thumbnails (remove one, add up to 10), then the caption field and the
 /// send button where the composer has them, with its banners.
 struct SendPreviewSheet: View {
@@ -24,6 +25,7 @@ struct SendPreviewSheet: View {
         VStack(spacing: 0) {
             topBar(count: items.count)
             large(items)
+            if items.contains(where: { $0.kind == .video }) { metaLine(items) }
             if preview.someNotLoaded {
                 Text("Some photos couldn’t be loaded").font(BarkingFont.sans(.footnote, size: 13))
                     .foregroundStyle(Color.warnFg)
@@ -35,13 +37,14 @@ struct SendPreviewSheet: View {
         }
         .background(Color.surface)
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(preview.remaining, 1),
-                      selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
+                      selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
+                      preferredItemEncoding: .current)
         .onChange(of: picked) { _, chosen in
             guard !chosen.isEmpty else { return }
             picked = []
             Task {
                 let (files, failed) = await PickedMedia.load(chosen)
-                preview.add(PickedMedia.imagesGivingUpMovies(files))
+                preview.add(files)
                 if failed > 0 { preview.someNotLoaded = true }
             }
         }
@@ -68,20 +71,37 @@ struct SendPreviewSheet: View {
         .padding(.horizontal, Space.s2)
     }
 
-    // MARK: The photo shown
+    // MARK: The item shown
 
-    /// The current photo, aspect fit; a sideways swipe shows the next one
+    /// The current item, aspect fit; a sideways swipe shows the next one
     /// (a tap on a thumbnail does too).
     private func large(_ items: [PreviewItem]) -> some View {
-        TabView(selection: $preview.current) {
+        let strings = Bundle.strings(for: locale)
+        return TabView(selection: $preview.current) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                PreviewLarge(item: item)
+                PreviewLarge(item: item, meta: preview.meta(of: item, bundle: strings, locale: locale))
                     .padding(.horizontal, Space.s4)
                     .tag(index)
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .frame(maxHeight: .infinity)
+    }
+
+    /// Under the item shown, while the album holds a video: its duration and
+    /// size, 8 pt below it. Its line is kept for a photo, so that paging
+    /// moves nothing; VoiceOver hears it from the item.
+    private func metaLine(_ items: [PreviewItem]) -> some View {
+        let meta = items.indices.contains(preview.current)
+            ? preview.meta(of: items[preview.current], bundle: Bundle.strings(for: locale), locale: locale)
+            : nil
+        return Text(verbatim: meta ?? "0:00")
+            .font(.bMeta).foregroundStyle(Color.fgMuted)
+            .multilineTextAlignment(.center).lineLimit(2)
+            .opacity(meta == nil ? 0 : 1)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Space.s4).padding(.top, Space.s2)
+            .accessibilityHidden(true)
     }
 
     // MARK: Thumbnails
@@ -117,8 +137,9 @@ struct SendPreviewSheet: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text("Photo \(index + 1) of \(count)"))
-        .accessibilityValue(item.state.isFailed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
+        .accessibilityLabel(item.kind == .video ? Text("Video \(index + 1) of \(count)")
+                                                : Text("Photo \(index + 1) of \(count)"))
+        .accessibilityValue(Text(verbatim: item.spokenState(bundle: Bundle.strings(for: locale), locale: locale) ?? ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button(role: .destructive) { preview.remove(item.id) } label: {
@@ -137,7 +158,8 @@ struct SendPreviewSheet: View {
             }
             .buttonStyle(.plain)
             .offset(RemoveTarget.offset)
-            .accessibilityLabel(Text("Remove photo \(index + 1)"))
+            .accessibilityLabel(item.kind == .video ? Text("Remove video \(index + 1)")
+                                                    : Text("Remove photo \(index + 1)"))
         }
     }
 
@@ -149,7 +171,7 @@ struct SendPreviewSheet: View {
                 .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.tile))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text("Add photos"))
+        .accessibilityLabel(Text("Add photos or videos"))
         .accessibilityIdentifier("preview.add")
     }
 
@@ -189,44 +211,105 @@ struct SendPreviewSheet: View {
     }
 }
 
-/// The photo shown large: the prepared photo over its BlurHash, a spinner
-/// (after 300 ms) while it is prepared, or why it cannot be sent.
+/// What a preview tile draws (F12), for a load keyed on it and never on a
+/// progress: a ready item's file; a video's source while it compresses (its
+/// copy is removed once it is done or failed); the BlurHash under it,
+/// which is all a failed video still has.
+struct PreviewPicture: Equatable {
+    let url: URL?
+    /// A video's MIME, as its poster is read; nil for a photo.
+    let mime: String?
+    let blurhash: String?
+
+    init(_ item: PreviewItem) {
+        switch item.state {
+        case .ready(.photo(let photo)): (url, mime, blurhash) = (photo.url, nil, photo.blurhash)
+        case .ready(.video(let video)): (url, mime, blurhash) = (video.url, video.mime, video.blurhash)
+        case .preparing where item.kind == .video:
+            (url, mime, blurhash) = (item.source, item.source.map(VideoPreparer.mime(of:)), item.probe?.blurhash)
+        case .preparing, .failed:
+            (url, mime, blurhash) = (nil, nil, item.probe?.blurhash)
+        }
+    }
+
+    /// The photo, or the video's poster frame, its long side at most
+    /// `maxPixel` pixels; nil when there is no file to draw or it cannot
+    /// be read.
+    func image(maxPixel: Int) async -> CGImage? {
+        guard let url, maxPixel > 0 else { return nil }
+        if let mime { return await AttachmentImages.shared.poster(path: url.path, mime: mime, maxPixel: maxPixel) }
+        return await AttachmentImages.shared.image(path: url.path, maxPixel: min(maxPixel, PhotoPreparer.maxSide))
+    }
+}
+
+extension PreviewItem {
+    /// What VoiceOver says of its state: a video's compression ("preparing,
+    /// 42%"), why it cannot be sent, nothing otherwise.
+    func spokenState(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        switch state {
+        case .failed(let reason): reason.message(bundle: bundle, locale: locale)
+        case .preparing(let progress?) where kind == .video:
+            String(localized: "preparing, \(DurationText.percent(progress, locale: locale))", bundle: bundle,
+                   locale: locale)
+        case .preparing, .ready: nil
+        }
+    }
+}
+
+/// The item shown large: the photo or the video's poster over its
+/// BlurHash, aspect fit; a photo's spinner (after 300 ms) while it is
+/// prepared; a video's ring and percent while it compresses; why it cannot
+/// be sent.
 private struct PreviewLarge: View {
     let item: PreviewItem
+    /// The video's meta line, said with it.
+    let meta: String?
     @State private var image: CGImage?
     @State private var blur: CGImage?
     @State private var spinner = false
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.locale) private var locale
 
     var body: some View {
         GeometryReader { geometry in
+            let side = max(geometry.size.width, geometry.size.height)
             content
                 .frame(width: geometry.size.width, height: geometry.size.height)
-                .task(id: Key(state: item.state, side: max(geometry.size.width, geometry.size.height))) {
-                    await load(side: max(geometry.size.width, geometry.size.height))
-                }
+                .task(id: Key(id: item.id, picture: PreviewPicture(item), side: side)) { await load(side: side) }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Photo, selected"))
-        .accessibilityValue(item.state.isFailed ? Text("Couldn’t prepare this photo") : Text(verbatim: ""))
+        .accessibilityLabel(item.kind == .video ? Text("Video, selected") : Text("Photo, selected"))
+        .accessibilityValue(Text(verbatim: spoken))
         .accessibilityAddTraits(.isImage)
     }
 
     private struct Key: Equatable {
-        let state: PreviewItem.State
+        let id: UUID
+        let picture: PreviewPicture
         let side: CGFloat
+    }
+
+    /// The meta line, then the state.
+    private var spoken: String {
+        [meta, item.spokenState(bundle: Bundle.strings(for: locale), locale: locale)]
+            .compactMap { $0 }.joined(separator: ", ")
     }
 
     @ViewBuilder private var content: some View {
         switch item.state {
-        case .failed:
-            VStack(spacing: Space.s2) {
-                Image(systemName: "exclamationmark.triangle").font(.bSymbol(28, weight: .semibold, maximum: 40))
-                    .foregroundStyle(Color.warnFg)
-                Text("Couldn’t prepare this photo").font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                    .multilineTextAlignment(.center)
+        case .failed(let reason):
+            ZStack {
+                picture
+                failure(reason)
             }
-            .padding(Space.s4)
+        case .preparing(let progress?) where item.kind == .video:
+            ZStack {
+                picture
+                VStack(spacing: Space.s2) {
+                    Ring(fraction: progress)
+                    Text(verbatim: DurationText.percent(progress, locale: locale)).font(.bMeta).onScrim()
+                }
+            }
         case .preparing:
             ProgressView().opacity(spinner ? 1 : 0)
                 .task {
@@ -234,17 +317,37 @@ private struct PreviewLarge: View {
                     if !Task.isCancelled { spinner = true }
                 }
         case .ready:
-            ZStack {
-                if let blur {
-                    Image(decorative: blur, scale: 1).resizable().interpolation(.medium)
-                        .aspectRatio(ratio, contentMode: .fit)
-                }
-                if let image {
-                    Image(decorative: image, scale: 1).resizable().interpolation(.medium)
-                        .aspectRatio(contentMode: .fit)
-                }
+            picture
+        }
+    }
+
+    /// The file over its BlurHash, both aspect fit in the item's ratio.
+    private var picture: some View {
+        ZStack {
+            if let blur {
+                Image(decorative: blur, scale: 1).resizable().interpolation(.medium)
+                    .aspectRatio(ratio, contentMode: .fit)
+            }
+            if let image {
+                Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                    .aspectRatio(contentMode: .fit)
             }
         }
+    }
+
+    /// C's warning symbol and the reason, on a card when a picture is under
+    /// them.
+    private func failure(_ reason: PreparationFailure) -> some View {
+        VStack(spacing: Space.s2) {
+            Image(systemName: "exclamationmark.triangle").font(.bSymbol(28, weight: .semibold, maximum: 40))
+                .foregroundStyle(Color.warnFg)
+            Text(reason.message(bundle: Bundle.strings(for: locale), locale: locale))
+                .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                .multilineTextAlignment(.center)
+        }
+        .padding(Space.s4)
+        .background(blur == nil ? Color.clear : Color.surfaceCard, in: RoundedRectangle(cornerRadius: Radius.card))
+        .padding(Space.s4)
     }
 
     private var ratio: CGFloat {
@@ -253,19 +356,18 @@ private struct PreviewLarge: View {
     }
 
     private func load(side: CGFloat) async {
-        guard case .ready(let photo) = item.state else {
-            image = nil
-            return
-        }
-        if let hash = photo.blurhash { blur = await AttachmentImages.shared.blur(hash) }
-        let pixels = Int((side * displayScale).rounded(.up))
-        guard pixels > 0 else { return }
-        image = await AttachmentImages.shared.image(path: photo.url.path, maxPixel: min(pixels, PhotoPreparer.maxSide))
+        let picture = PreviewPicture(item)
+        if let hash = picture.blurhash { blur = await AttachmentImages.shared.blur(hash) }
+        // A video's poster stays up until the next one is drawn, and once
+        // it failed (its source is gone, its BlurHash is under it).
+        guard picture.url != nil else { return }
+        if let still = await picture.image(maxPixel: Int((side * displayScale).rounded(.up))) { image = still }
     }
 }
 
-/// A thumbnail of the row: the photo, its BlurHash, or a slot while it is
-/// prepared; a failed one shows the warning symbol.
+/// A thumbnail of the row: the photo or the video's poster over its
+/// BlurHash, a video's duration; a slot while a photo is prepared; a failed
+/// one shows the warning symbol.
 private struct PreviewThumbnail: View {
     let item: PreviewItem
     let side: CGFloat
@@ -275,40 +377,55 @@ private struct PreviewThumbnail: View {
     var body: some View {
         Color.surfaceAlt
             .overlay {
-                switch item.state {
-                case .failed:
+                if let image {
+                    Image(decorative: image, scale: 1).resizable().interpolation(.medium).scaledToFill()
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let ms = durationMs { DurationBadge(ms: ms, inset: Space.s1) }
+            }
+            .overlay {
+                if item.state.isFailed {
                     Image(systemName: "exclamationmark.triangle").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(Color.warnFg)
-                case .preparing:
-                    EmptyView()
-                case .ready:
-                    if let image {
-                        Image(decorative: image, scale: 1).resizable().interpolation(.medium).scaledToFill()
-                    }
+                        .foregroundStyle(image == nil ? Color.warnFg : Color.white)
+                        .frame(width: 32, height: 32)
+                        .background(image == nil ? Color.clear : Color.black.opacity(0.45), in: .circle)
                 }
             }
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: Radius.tile))
-            .task(id: item.state) { await load() }
+            .task(id: Key(id: item.id, picture: PreviewPicture(item))) { await load() }
+    }
+
+    private struct Key: Equatable {
+        let id: UUID
+        let picture: PreviewPicture
+    }
+
+    private var durationMs: UInt32? {
+        guard item.kind == .video else { return nil }
+        if case .ready(.video(let video)) = item.state { return video.durationMs }
+        return item.probe?.durationMs
     }
 
     private func load() async {
-        guard case .ready(let photo) = item.state else {
+        let picture = PreviewPicture(item)
+        if picture.url == nil && picture.blurhash == nil {
             image = nil
             return
         }
-        if let hash = photo.blurhash, image == nil { image = await AttachmentImages.shared.blur(hash) }
-        let pixels = Int((side * displayScale).rounded(.up))
-        if let still = await AttachmentImages.shared.image(path: photo.url.path, maxPixel: pixels) { image = still }
+        if image == nil, let hash = picture.blurhash { image = await AttachmentImages.shared.blur(hash) }
+        if let still = await picture.image(maxPixel: Int((side * displayScale).rounded(.up))) { image = still }
     }
 }
 
 /// Where a thumbnail's remove control sits: a 44 pt target centred near the
-/// tile's top-trailing corner (2 pt in), aligned top-trailing then shifted
-/// out, so that it never covers the tile's centre.
+/// tile's top-trailing corner (4 pt in), aligned top-trailing then shifted
+/// out, so that it never covers the tile's centre, and its 24 pt glyph
+/// stops at the next tile, 8 pt on (#134).
 enum RemoveTarget {
     static let side: CGFloat = 44
-    static let offset = CGSize(width: side / 2 - 2, height: -(side / 2 - 2))
+    static let offset = CGSize(width: side / 2 - 4, height: -(side / 2 - 4))
 
     /// The target's frame over a tile of `tile` points at the origin.
     static func frame(tile: CGFloat) -> CGRect {

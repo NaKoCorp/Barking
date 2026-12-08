@@ -72,7 +72,7 @@ final class AttachmentSenderTests: XCTestCase {
                                                           sender: sender)
         weak var gone = model
         let preview = SendPreviewModel(sender: sender)
-        preview.add([FileManager.default.temporaryDirectory.appending(path: "left.jpg")])
+        preview.add([.image(FileManager.default.temporaryDirectory.appending(path: "left.jpg"))])
         XCTAssertEqual(model?.sendAlbum(preview), true)
         model = nil
         XCTAssertNil(gone)

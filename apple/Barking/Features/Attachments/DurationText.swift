@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// A video's duration and a compression's progress as the bubbles say
 /// them (plan, Task 5): "1:02" on a badge, "1 minute, 2 seconds" for
@@ -25,5 +26,28 @@ enum DurationText {
         // 0.29 × 100 is 28.999…: a hair over before rounding down.
         let whole = (min(max(fraction, 0), 1) * 100 + 1e-9).rounded(.down)
         return (whole / 100).formatted(.percent.precision(.fractionLength(0)).locale(locale))
+    }
+}
+
+/// A video's duration on its picture (plan Decisions "albums mixing photos
+/// and videos", F13): "1:02" in `.bTag`, white on a black 0.45 tag, 6 x 2
+/// padding, `inset` from the corner the caller aligns it to (4 pt on a
+/// preview thumbnail, 8 pt on a bubble's cell). Hidden from VoiceOver: the
+/// item says its duration.
+struct DurationBadge: View {
+    let ms: UInt32
+    let inset: CGFloat
+
+    var body: some View {
+        Text(verbatim: DurationText.clock(ms: ms))
+            .font(.bTag).monospacedDigit()
+            .foregroundStyle(Color.white)
+            .lineLimit(1).minimumScaleFactor(0.5)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.tag))
+            .padding(inset)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }

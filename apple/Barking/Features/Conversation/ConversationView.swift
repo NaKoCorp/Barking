@@ -462,11 +462,8 @@ struct ConversationView: View {
     /// The photos and videos picked, copied into the preparation folder in
     /// the order tapped. One the system could not hand over is left out and
     /// said: in the sheet when others came, in the banner when none did.
-    /// Until the preview takes videos, a video is given up as a file past
-    /// the limit is.
     private func picked(_ items: [PhotosPickerItem]) async {
-        let (chosen, failed) = await PickedMedia.load(items)
-        let files = PickedMedia.imagesGivingUpMovies(chosen)
+        let (files, failed) = await PickedMedia.load(items)
         guard !files.isEmpty else {
             if failed > 0 { model.photosNotLoaded() }
             return
@@ -476,28 +473,26 @@ struct ConversationView: View {
         await PresentedScreens.settled()
         // Left meanwhile: no sheet will show them, so nothing is prepared.
         guard model.visible else {
-            for file in files { AttachmentSender.removePickedCopy(.file(file)) }
+            for file in files { AttachmentSender.removePickedCopy(.file(file.url)) }
             return
         }
-        preview(files)
-        if failed > 0 { preview?.someNotLoaded = true }
-    }
-
-    /// The picked photos go to the preview sheet, which starts preparing
-    /// them at once.
-    private func preview(_ files: [URL]) {
         let preview = self.preview ?? SendPreviewModel(sender: sender)
         preview.add(files)
         self.preview = preview
+        if failed > 0 { preview.someNotLoaded = true }
     }
 
-    /// The camera's photo goes to the preview sheet as a picked one does.
-    /// Until the preview takes videos, a filmed one's copy is removed.
+    /// The camera's photo or movie goes to the preview sheet as a picked
+    /// one does; a movie that could not be kept is said.
     private func captured(_ result: CameraResult) {
-        if case .movie(let url) = result { AttachmentSender.removePickedCopy(.file(url)) }
-        guard case .photo(let image, let metadata) = result else { return }
         let preview = self.preview ?? SendPreviewModel(sender: sender)
-        preview.add(camera: image, metadata: metadata)
+        switch result {
+        case .photo(let image, let metadata): preview.add(camera: image, metadata: metadata)
+        case .movie(let url): preview.add(movie: url)
+        case .movieNotKept:
+            model.cameraVideoNotKept()
+            return
+        }
         self.preview = preview
     }
 

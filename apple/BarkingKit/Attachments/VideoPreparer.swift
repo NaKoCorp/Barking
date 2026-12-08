@@ -233,8 +233,9 @@ public enum VideoPreparer {
         }
     }
 
-    /// A picked source keeps its extension: `.mov`, `.mp4`, `.m4v`.
-    private static func mime(of source: URL) -> String {
+    /// A picked source keeps its extension: `.mov`, `.mp4`, `.m4v`. What
+    /// the source is read as, by the probe and the preview's poster.
+    public static func mime(of source: URL) -> String {
         UTType(filenameExtension: source.pathExtension)?.preferredMIMEType ?? "video/mp4"
     }
 

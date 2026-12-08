@@ -603,11 +603,7 @@ private struct AlbumOverlay: View {
     /// A text in white on the scrim, in its capsule. Not a button: a tap
     /// goes through to the cell under it.
     private func onScrim(_ text: some View) -> some View {
-        text.foregroundStyle(Color.white)
-            .capsuleText()
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Self.scrim, in: RoundedRectangle(cornerRadius: Radius.chip))
-            .allowsHitTesting(false)
+        text.onScrim()
     }
 
     /// "Tap to download · 48 MB": the words in the words' font, the size in
@@ -637,9 +633,10 @@ private struct AlbumOverlay: View {
 }
 
 /// The determinate ring (spec partie H): 2 pt white over a white 0.3
-/// track, on the 48 pt scrim, around its button. Its progress moves with
-/// `Motion.feedback`, not under Reduce Motion.
-private struct Ring<Center: View>: View {
+/// track, on the 48 pt scrim, around its button (none in the preview
+/// sheet). Its progress moves with `Motion.feedback`, not under Reduce
+/// Motion. The one ring of the bubbles and the preview (F13).
+struct Ring<Center: View>: View {
     let fraction: Double
     @ViewBuilder let center: () -> Center
 
@@ -657,13 +654,30 @@ private struct Ring<Center: View>: View {
     }
 }
 
-private extension View {
+extension Ring where Center == EmptyView {
+    /// A ring around nothing: a progress that cannot be cancelled there.
+    init(fraction: Double) {
+        self.init(fraction: fraction) { EmptyView() }
+    }
+}
+
+extension View {
     /// An overlay label on a photo: two lines at most, centred, its text
     /// size capped at `accessibility2`.
     func capsuleText() -> some View {
         dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .lineLimit(2)
             .multilineTextAlignment(.center)
+    }
+
+    /// A text on a picture: white on the black 0.45 scrim, in its capsule.
+    /// Not a button: a tap goes through to what is under it.
+    func onScrim() -> some View {
+        foregroundStyle(Color.white)
+            .capsuleText()
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.chip))
+            .allowsHitTesting(false)
     }
 }
 

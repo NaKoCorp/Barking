@@ -6,17 +6,18 @@ import Observation
 import UIKit
 
 /// The preview sheet before an album is sent (spec partie H "Écran d'aperçu
-/// avant envoi"): the photos chosen, in order, up to `maxItems`, the one
-/// shown large, the caption. It prepares nothing itself: each photo goes to
-/// `AttachmentSender` as it is added, and its state is read from there.
+/// avant envoi"): the photos and videos chosen, in order, up to `maxItems`,
+/// the one shown large, the caption. It prepares nothing itself: each item
+/// goes to `AttachmentSender` as it is added, and its state and a video's
+/// probe are read from there.
 @MainActor @Observable
 final class SendPreviewModel {
-    /// Photos in one send (`MAX_ALBUM`).
+    /// Photos and videos in one send (`MAX_ALBUM`).
     static let maxItems = 10
 
     private let sender: AttachmentSender
-    /// The photos added, in order: their ids in the sender, kinds, source
-    /// sizes and files.
+    /// The items added, in order: their ids in the sender, kinds, source
+    /// sizes (zero for a movie: its probe gives it) and files.
     private var entries: [(id: UUID, kind: AttachmentKind, size: CGSize, source: URL?)] = []
     /// The photo shown large: an index into `items`.
     var current = 0
@@ -31,11 +32,16 @@ final class SendPreviewModel {
         self.sender = sender
     }
 
-    /// The photos, each with its preparation as the sender has it.
+    /// The items, each with its preparation as the sender has it; a
+    /// video's size is its probe's output size, zero until it is probed.
     var items: [PreviewItem] {
         entries.map {
-            PreviewItem(id: $0.id, kind: $0.kind, size: $0.size, source: $0.source,
-                        state: sender.state(of: $0.id) ?? .failed(.unreadable($0.kind)), probe: sender.probe(of: $0.id))
+            let probe = sender.probe(of: $0.id)
+            let size = $0.kind == .video
+                ? probe.map { CGSize(width: Int($0.width), height: Int($0.height)) } ?? .zero
+                : $0.size
+            return PreviewItem(id: $0.id, kind: $0.kind, size: size, source: $0.source,
+                               state: sender.state(of: $0.id) ?? .failed(.unreadable($0.kind)), probe: probe)
         }
     }
 
@@ -43,23 +49,40 @@ final class SendPreviewModel {
     var canAdd: Bool { remaining > 0 }
     var captionBytes: Int { caption.utf8.count }
     var showsCounter: Bool { captionBytes >= ConversationModel.counterFrom }
-    /// One photo at least that can go, and a caption that fits.
+    /// One item at least that can go, no video still waiting for its probe
+    /// (its bubble takes its size from it), and a caption that fits.
     var canSend: Bool {
-        items.contains { !$0.state.isFailed } && captionBytes <= ConversationModel.maxBytes
+        let items = items
+        let unprobed = items.contains { $0.kind == .video && $0.probe == nil && !$0.state.isFailed }
+        return items.contains { !$0.state.isFailed } && !unprobed && captionBytes <= ConversationModel.maxBytes
     }
 
-    /// Adds picked files, in order, as many as there is room for; a file
-    /// past the limit is given up at once.
-    func add(_ files: [URL]) {
+    /// Adds picked files, in order, as many as there is room for: an image
+    /// as a photo, a movie as a video; a file past the limit is given up at
+    /// once.
+    func add(_ files: [PickedFile]) {
         let first = entries.count
         for file in files {
+            let source: PreviewSource = switch file {
+            case .image(let url): .file(url)
+            case .movie(let url): .movie(url)
+            }
             guard canAdd, !closed else {
-                AttachmentSender.removePickedCopy(.file(file))
+                AttachmentSender.removePickedCopy(source)
                 continue
             }
-            append(.file(file), size: Self.pixelSize(of: file))
+            if case .image(let url) = file {
+                append(source, size: Self.pixelSize(of: url))
+            } else {
+                append(source, size: .zero)
+            }
         }
         show(from: first)
+    }
+
+    /// Adds the camera's movie, a copy of ours (`CameraCapture`).
+    func add(movie: URL) {
+        add([.movie(movie)])
     }
 
     /// Adds the camera's photo.
@@ -78,12 +101,12 @@ final class SendPreviewModel {
         sender.enqueue(source, id: id, size: size)
     }
 
-    /// The first photo just added is the one shown.
+    /// The first item just added is the one shown.
     private func show(from first: Int) {
         if first < entries.count { current = first }
     }
 
-    /// Takes photo `id` out; the one shown before it is shown if it was the
+    /// Takes item `id` out; the one shown before it is shown if it was the
     /// current one.
     func remove(_ id: UUID) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
@@ -93,7 +116,7 @@ final class SendPreviewModel {
         current = min(max(0, current), max(0, entries.count - 1))
     }
 
-    /// The sheet closed without sending: every photo is given up.
+    /// The sheet closed without sending: every item is given up.
     func discardAll() {
         closed = true
         for entry in entries { sender.discard(entry.id) }
@@ -101,7 +124,7 @@ final class SendPreviewModel {
         current = 0
     }
 
-    /// Hands the album over for `AttachmentSender.send`: the photos that did
+    /// Hands the album over for `AttachmentSender.send`: the items that did
     /// not fail, in order, with the caption. The model is closed then, so
     /// that the sheet going away gives nothing of it up.
     func album(contact: String, replyTo: Int64?, ttlSecs: UInt32?) -> PendingAlbum {
@@ -114,6 +137,27 @@ final class SendPreviewModel {
         entries = []
         current = 0
         return album
+    }
+
+    /// The line under a video shown large (plan Decisions "preview sheet
+    /// for a video"): "1:42 · about 12 MB once compressed" from its probe,
+    /// "1:42 · 12 MB" once compressed, the duration alone once failed; nil
+    /// for a photo and for a video not probed yet.
+    func meta(of item: PreviewItem, bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        guard item.kind == .video else { return nil }
+        switch item.state {
+        case .ready(.video(let video)):
+            let clock = DurationText.clock(ms: video.durationMs)
+            guard let bytes = try? video.url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return clock }
+            return "\(clock) · \(ByteText.size(UInt64(bytes), bundle: bundle, locale: locale))"
+        case .preparing:
+            guard let probe = item.probe else { return nil }
+            let size = ByteText.size(probe.estimatedBytes, bundle: bundle, locale: locale)
+            return String(localized: "\(DurationText.clock(ms: probe.durationMs)) · about \(size) once compressed",
+                          bundle: bundle, locale: locale)
+        case .ready(.photo), .failed:
+            return item.probe.map { DurationText.clock(ms: $0.durationMs) }
+        }
     }
 
     /// The file's pixel size as shown, orientation applied (5 to 8 turn it a

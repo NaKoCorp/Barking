@@ -915,6 +915,10 @@ final class ConversationModel {
     /// None of the photos picked could be loaded: said in the banner.
     func photosNotLoaded() { notice = .photosNotLoaded }
 
+    /// The camera's movie could not be copied before the camera removed
+    /// it: said in the banner, as a video that could not be prepared.
+    func cameraVideoNotKept() { notice = .notPrepared(.unreadable(.video)) }
+
     /// Watches the sender: each change of its state rebuilds the local
     /// album rows (re-armed after each change, since an observation fires
     /// once). Armed once: a second `onAppear` adds no other observer.

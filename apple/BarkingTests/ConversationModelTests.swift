@@ -181,6 +181,16 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertNil(sender.failure(for: "b"), "said once")
     }
 
+    /// The camera's movie that could not be copied is said, never taken for
+    /// a cancel (C-D-T6).
+    func testCameraVideoNotKeptIsSaid() {
+        let m = ConversationModel(contact: "b", core: CoreService(device: FakeDevice(), runner: DirectRunner()))
+        m.cameraVideoNotKept()
+        XCTAssertEqual(m.notice, .notPrepared(.unreadable(.video)))
+        XCTAssertEqual(m.notice?.text(bundle: .strings(for: Locale(identifier: "fr")), locale: Locale(identifier: "fr")),
+                       "Impossible de préparer cette vidéo")
+    }
+
     /// A model the view builds and throws away (each `ConversationView.init`)
     /// takes nothing from the sender: the failure waits for the
     /// conversation on screen, which says it once (final review M6).
@@ -219,7 +229,7 @@ final class ConversationModelTests: XCTestCase {
         m.startReply(4)
         m.ttl = 300
         let preview = SendPreviewModel(sender: sender)
-        preview.add([URL(fileURLWithPath: "/tmp/b.jpg")])
+        preview.add([.image(URL(fileURLWithPath: "/tmp/b.jpg"))])
         XCTAssertTrue(m.sendAlbum(preview))
         XCTAssertNil(m.replyingTo)
         XCTAssertNil(m.ttl)
@@ -246,7 +256,7 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.replyingTo?.id, 4)
         XCTAssertTrue(m.visible, "a pick finishing under the cover still reaches the sheet")
         let preview = SendPreviewModel(sender: sender)
-        preview.add([URL(fileURLWithPath: "/tmp/c.jpg")])
+        preview.add([.image(URL(fileURLWithPath: "/tmp/c.jpg"))])
         XCTAssertTrue(m.sendAlbum(preview), "sent from the sheet, still under the cover")
         await m.onAppear()
         await sender.settle()

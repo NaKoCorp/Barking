@@ -92,25 +92,23 @@ enum PickedMedia {
     static func isMovie(_ types: [UTType]) -> Bool {
         types.contains { $0.conforms(to: .movie) }
     }
-
-    /// The images of `files`; the movies are given up (their copies
-    /// removed) until the preview sheet takes videos.
-    static func imagesGivingUpMovies(_ files: [PickedFile]) -> [URL] {
-        files.compactMap { file in
-            guard case .image(let url) = file else {
-                AttachmentSender.removePickedCopy(.file(file.url))
-                return nil
-            }
-            return url
-        }
-    }
 }
 
 /// What the system camera handed back; a movie as a copy of ours in
-/// `SharedPaths.preparing`.
+/// `SharedPaths.preparing`, or the word that it could not be copied.
 enum CameraResult {
     case photo(UIImage, metadata: [String: Any]?)
     case movie(URL)
+    case movieNotKept
+
+    /// Copies the camera's `movie` into `dir`, off the main thread (a copy
+    /// to another volume takes time): `.movieNotKept` when it fails.
+    static func keep(_ movie: URL, into dir: @escaping @Sendable () throws -> URL) async -> CameraResult {
+        let copy = await Task.detached(priority: .userInitiated) {
+            try? PickedImage.copy(movie, into: dir())
+        }.value
+        return copy.map(CameraResult.movie) ?? .movieNotKept
+    }
 }
 
 /// Whether the camera row can open the camera, ask for it, only lead to
@@ -169,13 +167,16 @@ struct CameraCapture: UIViewControllerRepresentable {
 
         init(onResult: @escaping (CameraResult?) -> Void) { self.onResult = onResult }
 
-        /// A movie is copied into `SharedPaths.preparing` at once: the
-        /// camera removes its own file once dismissed. One that cannot be
-        /// copied is handed back as nothing, as a cancel is.
+        /// A movie is copied into `SharedPaths.preparing` before the camera
+        /// goes (it removes its own file once dismissed), off the main
+        /// thread; one that cannot be copied is handed back as not kept.
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             if let movie = info[.mediaURL] as? URL {
-                onResult((try? PickedImage.copy(movie, into: SharedPaths.preparing)).map(CameraResult.movie))
+                Task { @MainActor in
+                    let kept = await CameraResult.keep(movie) { try SharedPaths.preparing }
+                    self.onResult(kept)
+                }
             } else if let image = info[.originalImage] as? UIImage {
                 onResult(.photo(image, metadata: info[.mediaMetadata] as? [String: Any]))
             } else {

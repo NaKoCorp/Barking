@@ -243,6 +243,8 @@ final class LocalizationTests: XCTestCase {
             "Play": "Lire",
             "Double-tap to play the video": "Touche deux fois pour lire la vidéo",
             "Video %lld of %lld": "Vidéo %1$lld sur %2$lld",
+            "Video, selected": "Vidéo sélectionnée",
+            "Remove video %lld": "Retirer la vidéo %lld",
             "Couldn’t save the video": "Impossible d’enregistrer la vidéo",
             "Preparing a video": "Préparation d’une vidéo",
             "Preparing · %@": "Préparation · %@",
