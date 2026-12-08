@@ -85,9 +85,13 @@ final class FakeBackground {
     var atEnd: () -> Int = { 0 }
     private(set) var readAtEnd: [Int] = []
 
-    var begin: @MainActor (_ onExpire: @escaping @MainActor () -> Void) -> (() -> Void) {
-        { [self] onExpire in
+    /// The name each task was begun with.
+    private(set) var names: [String] = []
+
+    var begin: @MainActor (_ name: String, _ onExpire: @escaping @MainActor () -> Void) -> (() -> Void) {
+        { [self] name, onExpire in
             begun += 1
+            names.append(name)
             expiries.append(onExpire)
             readAtBegin.append(atBegin())
             return { [self] in

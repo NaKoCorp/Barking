@@ -70,7 +70,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
@@ -101,7 +101,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
@@ -136,7 +136,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         let preparations = FakePreparations(held: true)
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
@@ -166,7 +166,7 @@ final class ConversationModelTests: XCTestCase {
         let preparations = FakePreparations()
         preparations.failing = ["a.jpg"]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
         let id = UUID()
@@ -189,7 +189,7 @@ final class ConversationModelTests: XCTestCase {
         let preparations = FakePreparations()
         preparations.failing = ["a.jpg"]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _ in {} })
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, background: { _, _ in {} })
         let id = UUID()
         sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
         sender.send(PendingAlbum(id: UUID(), contact: "b",
@@ -212,7 +212,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _ in {} })
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
@@ -235,7 +235,7 @@ final class ConversationModelTests: XCTestCase {
         let d = FakeDevice()
         d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
         let core = CoreService(device: d, runner: DirectRunner())
-        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _ in {} })
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()

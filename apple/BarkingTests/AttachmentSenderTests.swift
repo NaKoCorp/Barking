@@ -17,7 +17,7 @@ final class AttachmentSenderTests: XCTestCase {
         let core = CoreService(device: device, runner: DirectRunner())
         guard let background else {
             return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
-                                    prepareVideo: videos.prepare, isActive: active.read, background: { _ in {} })
+                                    prepareVideo: videos.prepare, isActive: active.read, background: { _, _ in {} })
         }
         return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
                                 prepareVideo: videos.prepare, isActive: active.read, background: background.begin)
@@ -458,6 +458,7 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertTrue(sender.pending(for: "b").isEmpty)
         XCTAssertNil(sender.state(of: id))
         XCTAssertEqual(background.begun, 2, "the album's and the compression's")
+        XCTAssertEqual(background.names, ["send-attachments", "compress-video"])
         XCTAssertEqual(background.ended, 2)
         videos.releaseAll()
         sender.resumeInterrupted()
@@ -513,7 +514,7 @@ final class AttachmentSenderTests: XCTestCase {
         videos.tooLarge = ["big.mov"]
         let core = CoreService(device: d, runner: DirectRunner())
         let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, probeVideo: videos.probe,
-                                      prepareVideo: videos.prepare, background: { _ in {} })
+                                      prepareVideo: videos.prepare, background: { _, _ in {} })
         let id = UUID()
         sender.enqueue(FakeVideos.movie("big"), id: id, size: .zero)
         sender.send(album([id], kinds: [.video]))

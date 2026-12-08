@@ -155,6 +155,9 @@ final class AttachmentSender {
     static let concurrent = 2
     /// Video compressions running at once, app-wide: one hardware encoder.
     static let concurrentVideos = 1
+    /// The background tasks' names: an album's send, a video's compression.
+    static let sendTask = "send-attachments"
+    static let compressTask = "compress-video"
 
     /// Compresses a probed movie: the source, its probe, whether the app is
     /// active (asked from the writer's queue), and its progress.
@@ -176,7 +179,9 @@ final class AttachmentSender {
     @ObservationIgnored private let preparePhoto: @Sendable (PreviewSource) throws -> PreparedPhoto
     @ObservationIgnored private let probeVideo: @Sendable (URL) async throws -> VideoProbe
     @ObservationIgnored private let prepareVideo: VideoPreparation
-    @ObservationIgnored private let background: @MainActor (_ onExpire: @escaping @MainActor () -> Void)
+    /// Begins a background task of a name (`sendTask`, `compressTask`).
+    @ObservationIgnored private let background: @MainActor (_ name: String,
+                                                            _ onExpire: @escaping @MainActor () -> Void)
         -> (() -> Void)
     /// Whether the app is active, from any thread (F1): by default the flag
     /// the app's state notifications set.
@@ -241,9 +246,8 @@ final class AttachmentSender {
                                              isActive: isActive, progress: progress)
          },
          isActive: (@Sendable () -> Bool)? = nil,
-         background: @escaping @MainActor (_ onExpire: @escaping @MainActor () -> Void) -> (() -> Void) = {
-             AttachmentSender.beginBackgroundTask(onExpire: $0)
-         }) {
+         background: @escaping @MainActor (_ name: String, _ onExpire: @escaping @MainActor () -> Void)
+             -> (() -> Void) = { AttachmentSender.beginBackgroundTask(name: $0, onExpire: $1) }) {
         self.core = core
         self.preparePhoto = preparePhoto
         self.probeVideo = probeVideo
@@ -419,7 +423,7 @@ final class AttachmentSender {
         let run = UUID()
         videoRuns[id] = run
         states[id] = .preparing(progress: 0)
-        compressionEnds[id] = background { [weak self] in self?.expire(id, run: run) }
+        compressionEnds[id] = background(Self.compressTask) { [weak self] in self?.expire(id, run: run) }
         let prepareVideo = self.prepareVideo
         let isActive = self.isActive
         let progress: @Sendable (Double) -> Void = { value in
@@ -531,7 +535,7 @@ final class AttachmentSender {
     /// out, and an album with none left is dropped and said.
     func send(_ album: PendingAlbum) {
         Haptic.send.play()
-        backgroundEnds[album.id] = background {}
+        backgroundEnds[album.id] = background(Self.sendTask) {}
         var album = album
         var reason: PreparationFailure?
         album.items = album.items.filter { item in
@@ -630,8 +634,8 @@ final class AttachmentSender {
     /// Begins a background task for one send or one compression; the
     /// closure returned ends it, once. iOS's expiration calls `onExpire`,
     /// then ends it.
-    static func beginBackgroundTask(onExpire: @escaping @MainActor () -> Void) -> () -> Void {
-        let task = SendBackgroundTask(onExpire: onExpire)
+    static func beginBackgroundTask(name: String, onExpire: @escaping @MainActor () -> Void) -> () -> Void {
+        let task = SendBackgroundTask(name: name, onExpire: onExpire)
         return { task.end() }
     }
 }
@@ -643,9 +647,9 @@ private final class SendBackgroundTask {
     private var id: UIBackgroundTaskIdentifier = .invalid
     private let onExpire: @MainActor () -> Void
 
-    init(onExpire: @escaping @MainActor () -> Void) {
+    init(name: String, onExpire: @escaping @MainActor () -> Void) {
         self.onExpire = onExpire
-        id = UIApplication.shared.beginBackgroundTask(withName: "send-attachments") { [weak self] in
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
             MainActor.assumeIsolated { self?.expire() }
         }
     }

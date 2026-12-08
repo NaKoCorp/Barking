@@ -11,7 +11,7 @@ import XCTest
 final class SendPreviewModelTests: XCTestCase {
     private func make(_ preparations: FakePreparations = FakePreparations()) -> (SendPreviewModel, AttachmentSender) {
         let sender = AttachmentSender(core: CoreService(device: FakeDevice(), runner: DirectRunner()),
-                                      preparePhoto: preparations.prepare, background: { _ in {} })
+                                      preparePhoto: preparations.prepare, background: { _, _ in {} })
         return (SendPreviewModel(sender: sender), sender)
     }
 
