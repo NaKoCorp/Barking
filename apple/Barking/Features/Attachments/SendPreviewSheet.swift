@@ -89,15 +89,15 @@ struct SendPreviewSheet: View {
     }
 
     /// Under the item shown, while the album holds a video: its duration and
-    /// size, 8 pt below it. Its line is kept for a photo, so that paging
-    /// moves nothing; VoiceOver hears it from the item.
+    /// size, 8 pt below it. Its two lines are kept, for a photo too, so
+    /// that the item shown never resizes; VoiceOver hears it from the item.
     private func metaLine(_ items: [PreviewItem]) -> some View {
         let meta = items.indices.contains(preview.current)
             ? preview.videoMeta(of: items[preview.current], bundle: Bundle.strings(for: locale), locale: locale)
             : nil
         return Text(meta?.styled ?? AttributedString("0:00"))
             .foregroundStyle(Color.fgMuted)
-            .multilineTextAlignment(.center).lineLimit(2)
+            .multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
             .opacity(meta == nil ? 0 : 1)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Space.s4).padding(.top, Space.s2)
