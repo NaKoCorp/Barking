@@ -312,6 +312,35 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(d.attachmentSends.first?.replyTo, 4)
     }
 
+    /// A video playing is one of the conversation's covers (pre-flight F3):
+    /// under it the delay and the change subscription stay, so an ephemeral
+    /// erased meanwhile still leaves (closing its player), and the album
+    /// sent next keeps its delay.
+    func testPlayerKeepsDelayAndChanges() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        await m.observeChanges()
+        m.ttl = 300
+        m.onDisappear(underCover: ConversationView.presentsCover(preview: false, viewing: false, capturing: false,
+                                                                 playing: true))
+        XCTAssertEqual(m.ttl, 300, "the player is not leaving")
+        d.messageList = ["b": []]
+        try await core.cancelAttachment(4, index: 0, contact: "b")
+        await poll { m.items.isEmpty }
+        XCTAssertTrue(m.items.isEmpty, "the erasure reached the conversation under its player")
+        await m.onAppear()
+        let preview = SendPreviewModel(sender: sender)
+        preview.add([.image(URL(fileURLWithPath: "/tmp/p.jpg"))])
+        XCTAssertTrue(m.sendAlbum(preview))
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 300)
+    }
+
     /// Back from the viewer, the delay is still set for the next text; the
     /// conversation really left drops it.
     func testCoverKeepsTheDelayLeavingDropsIt() async {

@@ -71,6 +71,8 @@ struct ConversationView: View {
     @State private var preview: SendPreviewModel?
     /// The album open full screen, at the photo tapped.
     @State private var viewing: PhotoViewerModel?
+    /// The message whose video plays full screen, from this conversation.
+    @State private var playing: Int64?
 
     /// GIFs as the core holds them (spec GIF §9.1): read again at each tap.
     @State private var gifs: MediaSettingsModel
@@ -365,6 +367,8 @@ struct ConversationView: View {
                 if let c = confirming, !ids.contains(c.id) { confirming = nil }
                 // Deleted or erased (an ephemeral) while open: nothing left to show.
                 if let shown = viewing?.messageId, !ids.contains(shown) { closeViewer(animated: false) }
+                // A video playing closes from `playVideo`'s watch: this view is
+                // not updated under the player.
             }
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -500,8 +504,18 @@ struct ConversationView: View {
     }
 
     /// A full-screen cover of this conversation is up, or going up: the
-    /// preview sheet, the camera or the viewer.
-    private var presentsCover: Bool { preview != nil || viewing != nil || capturing }
+    /// preview sheet, the camera, the viewer or a video's player.
+    private var presentsCover: Bool {
+        Self.presentsCover(preview: preview != nil, viewing: viewing != nil, capturing: capturing,
+                           playing: playing != nil)
+    }
+
+    /// The player counts (pre-flight F3): presented through UIKit, it can
+    /// make this view disappear, and leaving would drop the delay and the
+    /// changes that close it when its ephemeral is erased.
+    static func presentsCover(preview: Bool, viewing: Bool, capturing: Bool, playing: Bool) -> Bool {
+        preview || viewing || capturing || playing
+    }
 
     private var previewShown: Binding<Bool> {
         Binding(get: { preview != nil }, set: { if !$0 { closePreview() } })
@@ -935,8 +949,18 @@ struct ConversationView: View {
     }
 
     /// A video of the album, tapped (or its "Play" action): it plays full
-    /// screen once the player is wired; until then nothing plays.
-    private func playVideo(_ item: ConversationModel.Item, _ index: Int) {}
+    /// screen, from its complete file only (never a received head).
+    private func playVideo(_ item: ConversationModel.Item, _ index: Int) {
+        guard let phase = item.phase, playing == nil, VideoPlayback.showing == nil else { return }
+        let cells = AlbumBubble.cells(items: item.attachments, preparing: item.preparing, phase: phase)
+        guard cells.indices.contains(index), cells[index].plays, let path = cells[index].path else { return }
+        playing = item.id
+        VideoPlayback.present(url: URL(fileURLWithPath: path), mime: cells[index].mime, messageId: item.id) {
+            playing = nil
+        }
+        // Deleted, or an ephemeral erased, while it plays: it closes.
+        VideoPlayback.closeWhenGone(messageId: item.id) { [model] in model.items.map(\.id) }
+    }
 
     /// A photo of the album, tapped: the album full screen at that photo
     /// (spec partie H "Plein écran"). Under Reduce Motion the cover does
