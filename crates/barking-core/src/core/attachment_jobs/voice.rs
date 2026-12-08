@@ -59,6 +59,7 @@ impl Core {
         now: u64,
         net: NetKind,
     ) -> Result<Option<i64>> {
+        let me = self.fingerprint();
         let conn = self.store.conn();
         let anchor: Option<i64> = if after == 0 {
             None
@@ -71,8 +72,10 @@ impl Core {
             .optional()
             .map_err(map_err)?
         };
-        // Candidates: one attachment, received, Downloaded, not played. The
-        // view then tells a contact's voice from the rest.
+        // Candidates: one attachment, received from someone else than me
+        // (a copy of mine from another device of mine is never in the
+        // chain), Downloaded, not played. The view then tells a contact's
+        // voice from the rest.
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT m.id FROM messages m \
@@ -83,6 +86,7 @@ impl Core {
                  AND EXISTS (SELECT 1 FROM message_attachments l \
                       JOIN attachments a ON a.id = l.attachment \
                       WHERE l.message_row = m.id AND a.direction = ?5 \
+                      AND a.sender_fp IS NOT ?7 \
                       AND a.state = ?6 AND a.played_at IS NULL) \
                  ORDER BY m.at, m.id",
                 live_sql(2)
@@ -97,6 +101,7 @@ impl Core {
                     after,
                     Direction::In as i64,
                     AttachmentState::Downloaded as i64,
+                    me.0.as_slice(),
                 ],
                 |r| r.get::<_, i64>(0),
             )

@@ -4287,6 +4287,51 @@ fn next_unplayed_voice_skips_played_and_not_ready() {
     assert_eq!(next(&b, re, NOW + 10), None);
 }
 
+/// The chain's order on a tie: two voices at the same `at` follow their
+/// rows; an `after` no longer stored starts from the beginning (T1).
+#[test]
+fn next_unplayed_voice_ties_and_missing_after() {
+    let (_dir, a, _t, mut b, _v1, _rng) = alice_tablet_bob();
+    let alice = a.fingerprint();
+    let ready = AttachmentState::Downloaded;
+    let first = voice_from(&mut b, alice, ready, NOW + 3, 0x91);
+    let second = voice_from(&mut b, alice, ready, NOW + 3, 0x92);
+    assert!(second > first);
+    let next = |b: &Core, after: i64| {
+        b.next_unplayed_voice(&alice, after, NOW + 5, NetKind::Wifi)
+            .unwrap()
+    };
+    assert_eq!(next(&b, first), Some(second));
+    assert_eq!(next(&b, second), None);
+    // A row that is not (or no longer) stored: from the start.
+    assert_eq!(next(&b, 999_999), Some(first));
+}
+
+/// A copy of my own voice, received from another device of mine, is never
+/// in the chain, even unplayed and Ready in the SQL's sense (T1).
+#[test]
+fn next_unplayed_voice_skips_copies_of_mine() {
+    let (_dir, a, _t, mut b, _v1, _rng) = alice_tablet_bob();
+    let (alice, me) = (a.fingerprint(), b.fingerprint());
+    let ready = AttachmentState::Downloaded;
+    let _copy = received_at(
+        &mut b,
+        alice,
+        me,
+        Some(MediaKind::Voice),
+        ready,
+        NOW + 1,
+        None,
+        0x93,
+    );
+    let theirs = voice_from(&mut b, alice, ready, NOW + 2, 0x94);
+    assert_eq!(
+        b.next_unplayed_voice(&alice, 0, NOW + 5, NetKind::Wifi)
+            .unwrap(),
+        Some(theirs)
+    );
+}
+
 /// No played marker outlives its message (F2): deleted, or an ephemeral
 /// expired, its attachment row goes with it.
 #[test]
