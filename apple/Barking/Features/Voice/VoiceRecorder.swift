@@ -88,6 +88,9 @@ final class AudioRecorderEngine: NSObject, VoiceRecorderEngine {
     func start(to url: URL) async throws {
         generation += 1
         let current = generation
+        // Nothing of the previous recording shows while this one waits.
+        stoppedMs = 0
+        finishedMs = nil
         token = focus.take(.recording) { [weak self] in self?.preempted() }
         // `.ambient` has no input: record only once `.recording` is applied.
         await focus.activated()
@@ -157,9 +160,11 @@ final class AudioRecorderEngine: NSObject, VoiceRecorderEngine {
     }
 
     /// After the hop: only the current recorder, not stopped by us.
-    private func finished(_ id: ObjectIdentifier) {
+    /// The cap only when it ended successfully (`record(forDuration:)`
+    /// reached 30:00); an encoding error keeps what the recorder still says.
+    private func finished(_ id: ObjectIdentifier, successfully: Bool) {
         guard let recorder, ObjectIdentifier(recorder) == id, finishedMs == nil else { return }
-        finishedMs = VoiceFormat.maxDurationMs
+        finishedMs = successfully ? VoiceFormat.maxDurationMs : Self.ms(recorder.currentTime)
         onFinished?()
     }
 
@@ -175,12 +180,12 @@ extension AudioRecorderEngine: AVAudioRecorderDelegate {
     // recorder's identity crosses the hop.
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         let id = ObjectIdentifier(recorder)
-        Task { @MainActor in self.finished(id) }
+        Task { @MainActor in self.finished(id, successfully: flag) }
     }
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: (any Error)?) {
         let id = ObjectIdentifier(recorder)
-        Task { @MainActor in self.finished(id) }
+        Task { @MainActor in self.finished(id, successfully: false) }
     }
 }
 

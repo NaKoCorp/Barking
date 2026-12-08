@@ -1,0 +1,525 @@
+import AVFoundation
+import BarkingKit
+import XCTest
+@testable import Barking
+
+/// The recording state machine (plan Task 6).
+@MainActor
+final class VoiceRecorderModelTests: XCTestCase {
+    private var root: URL!
+    private var scratch: URL!
+    private var draftDir: URL!
+    private var engine: ModelFakeEngine!
+    private var center: NotificationCenter!
+    private var sent: [VoiceDraft] = []
+    private var sendResult = true
+    private var idle: [Bool] = []
+    private var access: MicAccess = .allowed
+    private var requests = 0
+    private var hintGate: HintGate!
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appending(path: "VoiceRecorderModelTests-\(UUID().uuidString)")
+        scratch = root.appending(path: "scratch")
+        draftDir = root.appending(path: "drafts")
+        for url in [scratch!, draftDir!] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        engine = ModelFakeEngine()
+        center = NotificationCenter()
+        sent = []
+        sendResult = true
+        idle = []
+        access = .allowed
+        requests = 0
+        hintGate = HintGate()
+    }
+
+    override func tearDown() async throws {
+        hintGate.open()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeModel(contact: String = "alice") -> VoiceRecorderModel {
+        let dir = draftDir!, scratchDir = scratch!, gate = hintGate!
+        return VoiceRecorderModel(
+            contact: contact, engine: engine, drafts: VoiceDraftStore(dir: { dir }),
+            access: { [unowned self] in self.access },
+            request: { [unowned self] in
+                self.requests += 1
+                self.access = .allowed
+                return true
+            },
+            scratch: { scratchDir },
+            send: { [unowned self] draft in
+                self.sent.append(draft)
+                return self.sendResult
+            },
+            notifications: center,
+            idleTimer: { [unowned self] in self.idle.append($0) },
+            sleep: { _ in await gate.wait() })
+    }
+
+    private var scratchFiles: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: scratch.path)) ?? []
+    }
+
+    private var draftFiles: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: draftDir.path)) ?? []
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<1000 where !condition() { await Task.yield() }
+        XCTAssertTrue(condition(), "condition never met")
+    }
+
+    // MARK: Hold
+
+    func testHoldAndReleaseSends() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        XCTAssertEqual(model.phase, .holding)
+        engine.ms = 2000
+        model.pressEnded()
+        XCTAssertEqual(model.phase, .idle)
+        try await waitUntil { sent.count == 1 && draftFiles.isEmpty }
+        XCTAssertEqual(sent.first?.durationMs, 2000)
+        XCTAssertEqual(sent.first?.contact, "alice")
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertTrue(draftFiles.isEmpty, "no draft left")
+        XCTAssertTrue(scratchFiles.isEmpty)
+    }
+
+    func testShortPressSendsNothingAndHints() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        engine.ms = 300
+        model.pressEnded()
+        XCTAssertTrue(model.hintShown)
+        XCTAssertEqual(model.phase, .idle)
+        hintGate.open()
+        try await waitUntil { !model.hintShown }
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(scratchFiles.isEmpty)
+        XCTAssertTrue(draftFiles.isEmpty)
+    }
+
+    func testReleaseDuringStartIsShortPress() async throws {
+        let model = makeModel()
+        engine.suspendStart = true
+        let pressing = Task { await model.pressBegan() }
+        try await waitUntil { engine.waiting }
+        model.pressEnded()
+        engine.resume()
+        await pressing.value
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertTrue(model.hintShown)
+        XCTAssertNil(model.notice)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(scratchFiles.isEmpty)
+        XCTAssertTrue(idle.isEmpty, "never recorded")
+    }
+
+    func testCancelDragDuringStart() async throws {
+        let model = makeModel()
+        engine.suspendStart = true
+        let pressing = Task { await model.pressBegan() }
+        try await waitUntil { engine.waiting }
+        model.dragChanged(CGSize(width: -130, height: 0))
+        engine.resume()
+        await pressing.value
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertFalse(model.hintShown)
+        XCTAssertNil(model.notice)
+        XCTAssertTrue(scratchFiles.isEmpty)
+    }
+
+    func testStartFailureNotice() async throws {
+        let model = makeModel()
+        engine.startError = VoiceRecorderError.refused
+        await model.pressBegan()
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertEqual(model.notice, "Couldn’t record the voice message")
+        XCTAssertTrue(scratchFiles.isEmpty, "no file left")
+        XCTAssertTrue(idle.isEmpty)
+        // The next start clears it.
+        engine.startError = nil
+        await model.pressBegan()
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.phase, .holding)
+    }
+
+    /// Controller carry (Task 5 review): the engine calls `onPreempted`
+    /// inside `start` and then throws `.stopped`. One event: one notice, one
+    /// return to idle, no draft, no second stop into review.
+    func testPreemptedStartIsOneEvent() async throws {
+        let model = makeModel()
+        engine.duringStart = { model.interrupted() }
+        engine.startError = VoiceRecorderError.stopped
+        await model.pressBegan()
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertEqual(model.notice, "Couldn’t record the voice message")
+        XCTAssertEqual(engine.starts, 1)
+        XCTAssertTrue(scratchFiles.isEmpty)
+        XCTAssertTrue(draftFiles.isEmpty)
+        XCTAssertTrue(idle.isEmpty)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    /// Controller carry: never a second `start` without a `stop`.
+    func testNoSecondStartWhileRecording() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        await model.pressBegan()
+        await model.toggle()
+        XCTAssertEqual(engine.starts, 1)
+        engine.suspendStart = true
+        model.dragChanged(CGSize(width: -130, height: 0))
+        let again = Task { await model.pressBegan() }
+        try await waitUntil { engine.waiting }
+        await model.pressBegan()
+        engine.resume()
+        await again.value
+        XCTAssertEqual(engine.starts, 2)
+        XCTAssertFalse(engine.startedWhileRecording)
+    }
+
+    func testIdleTimerHeldWhileRecording() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        XCTAssertEqual(idle, [true])
+        model.dragChanged(CGSize(width: 0, height: -70))
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertEqual(idle.last, true)
+        engine.ms = 1000
+        model.stopToReview()
+        XCTAssertEqual(idle, [true, false])
+
+        idle = []
+        model.deleteDraft()
+        await model.pressBegan()
+        model.dragChanged(CGSize(width: -130, height: 0))
+        XCTAssertEqual(idle, [true, false])
+
+        idle = []
+        await model.pressBegan()
+        engine.ms = 1000
+        model.pressEnded()
+        XCTAssertEqual(idle, [true, false])
+    }
+
+    func testRepeatedShortPressesLeaveNoFile() async throws {
+        let model = makeModel()
+        for _ in 0..<3 {
+            await model.pressBegan()
+            engine.ms = 200
+            model.pressEnded()
+        }
+        XCTAssertEqual(engine.starts, 3)
+        XCTAssertEqual(Set(engine.urls).count, 3, "each recording has its own file")
+        XCTAssertTrue(scratchFiles.isEmpty)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testSlideLeftCancels() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        engine.ms = 2000
+        model.dragChanged(CGSize(width: -60, height: 0))
+        XCTAssertEqual(model.cancelOffset, -60)
+        model.dragChanged(CGSize(width: -130, height: 0))
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertEqual(model.cancelOffset, 0)
+        XCTAssertTrue(scratchFiles.isEmpty)
+        model.pressEnded()
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertFalse(model.hintShown)
+        await Task.yield()
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testSlideUpLocks() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        model.dragChanged(CGSize(width: 0, height: -70))
+        XCTAssertEqual(model.phase, .locked)
+        model.pressEnded()
+        XCTAssertEqual(model.phase, .locked)
+        // Once locked, sliding no longer cancels.
+        model.dragChanged(CGSize(width: -200, height: 0))
+        XCTAssertEqual(model.phase, .locked)
+        engine.ms = 1500
+        model.stopToReview()
+        guard case .review(let draft) = model.phase else { return XCTFail("\(model.phase)") }
+        XCTAssertEqual(draft.durationMs, 1500)
+        XCTAssertEqual(model.elapsedMs, 1500)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.file.path))
+        model.deleteDraft()
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertNil(VoiceDraftStore(dir: { self.draftDir }).draft(for: "alice"))
+        XCTAssertTrue(draftFiles.isEmpty)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testLeftWinsOverUp() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        engine.ms = 2000
+        model.dragChanged(CGSize(width: -130, height: -70))
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertTrue(scratchFiles.isEmpty)
+        model.pressEnded()
+        await Task.yield()
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testLockedSendNow() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        model.dragChanged(CGSize(width: 0, height: -70))
+        engine.ms = 4000
+        model.sendNow()
+        XCTAssertEqual(model.phase, .idle)
+        // A second tap finds nothing to send.
+        model.sendNow()
+        try await waitUntil { sent.count == 1 && draftFiles.isEmpty }
+        XCTAssertEqual(sent.first?.durationMs, 4000)
+        await Task.yield()
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    func testVoiceOverToggle() async throws {
+        let model = makeModel()
+        await model.toggle()
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertEqual(idle, [true])
+        engine.ms = 3000
+        await model.toggle()
+        guard case .review(let draft) = model.phase else { return XCTFail("\(model.phase)") }
+        XCTAssertEqual(draft.durationMs, 3000)
+        model.sendNow()
+        try await waitUntil { sent.count == 1 && draftFiles.isEmpty }
+        XCTAssertEqual(sent.first, draft)
+        XCTAssertEqual(model.phase, .idle)
+    }
+
+    func testMeterKeepsTheLastLevels() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        engine.ms = 700
+        for _ in 0..<60 { model.sample() }
+        XCTAssertEqual(model.levels.count, VoiceRecorderModel.levelCount)
+        XCTAssertEqual(model.elapsedMs, 700)
+    }
+
+    // MARK: Stopped by something else
+
+    func testInterruptionWhileHoldingKeepsDraft() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        engine.ms = 3000
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        try await waitUntil { model.phase != .holding }
+        guard case .review(let draft) = model.phase else { return XCTFail("\(model.phase)") }
+        XCTAssertEqual(draft.durationMs, 3000)
+        model.pressEnded()
+        XCTAssertEqual(model.phase, .review(draft))
+        await Task.yield()
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(idle, [true, false])
+    }
+
+    func testInterruptionEndingStopsNothing() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue])
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(model.phase, .holding)
+    }
+
+    func testBackgroundWhileLockedKeepsDraft() async throws {
+        let model = makeModel()
+        await model.toggle()
+        engine.ms = 5000
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        try await waitUntil { model.phase != .locked }
+        guard case .review(let draft) = model.phase else { return XCTFail("\(model.phase)") }
+        XCTAssertEqual(draft.durationMs, 5000)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testCapReachedGoesToReview() async throws {
+        let model = makeModel()
+        await model.pressBegan()
+        engine.ms = VoiceFormat.maxDurationMs
+        engine.onFinished?()
+        guard case .review(let draft) = model.phase else { return XCTFail("\(model.phase)") }
+        XCTAssertEqual(draft.durationMs, VoiceFormat.maxDurationMs)
+        model.pressEnded()
+        await Task.yield()
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(model.phase, .review(draft))
+    }
+
+    func testLeaveWhileLockedKeepsDraft() async throws {
+        let model = makeModel()
+        await model.toggle()
+        engine.ms = 2500
+        model.leave()
+        guard case .review(let draft) = model.phase else { return XCTFail("\(model.phase)") }
+        XCTAssertEqual(VoiceDraftStore(dir: { self.draftDir }).draft(for: "alice"), draft)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(idle, [true, false])
+    }
+
+    func testDraftSurvivesRelaunch() async throws {
+        var first: VoiceRecorderModel? = makeModel()
+        await first?.pressBegan()
+        engine.ms = 3200
+        first?.stopToReview()
+        weak let gone = first
+        first = nil
+        XCTAssertNil(gone)
+
+        engine = ModelFakeEngine()
+        let next = makeModel()
+        next.restoreDraft()
+        guard case .review(let draft) = next.phase else { return XCTFail("\(next.phase)") }
+        XCTAssertEqual(draft.durationMs, 3200)
+        XCTAssertEqual(next.elapsedMs, 3200)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.file.path))
+        XCTAssertNil(makeModel(contact: "bob").restoreDraftResult())
+    }
+
+    // MARK: Access and send
+
+    func testFirstPressOnlyAsks() async throws {
+        access = .ask
+        let model = makeModel()
+        await model.pressBegan()
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertEqual(engine.starts, 0)
+        await model.pressBegan()
+        XCTAssertEqual(model.phase, .holding)
+        XCTAssertEqual(engine.starts, 1)
+    }
+
+    func testDeniedShowsAlert() async throws {
+        access = .denied
+        let model = makeModel()
+        await model.pressBegan()
+        XCTAssertEqual(model.phase, .denied)
+        XCTAssertEqual(engine.starts, 0)
+        model.deniedShown()
+        XCTAssertEqual(model.phase, .idle)
+    }
+
+    func testSendFailureKeepsDraft() async throws {
+        sendResult = false
+        let model = makeModel()
+        await model.pressBegan()
+        engine.ms = 2000
+        model.pressEnded()
+        try await waitUntil { sent.count == 1 && model.phase != .idle }
+        guard case .review(let draft) = model.phase else { return XCTFail("\(model.phase)") }
+        XCTAssertEqual(draft.durationMs, 2000)
+        XCTAssertEqual(VoiceDraftStore(dir: { self.draftDir }).draft(for: "alice"), draft)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draft.file.path))
+    }
+}
+
+private extension VoiceRecorderModel {
+    /// The draft `restoreDraft` brings back, nil when none.
+    func restoreDraftResult() -> VoiceDraft? {
+        restoreDraft()
+        if case .review(let draft) = phase { return draft }
+        return nil
+    }
+}
+
+/// The hint's wait, which the test lets through.
+private final class HintGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock {
+                if opened { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let resumed = lock.withLock {
+            opened = true
+            defer { waiters = [] }
+            return waiters
+        }
+        for waiter in resumed { waiter.resume() }
+    }
+}
+
+/// A microphone whose time the test sets: `start` makes the file as the
+/// real recorder does, may wait for the test or throw; `stop` gives the file.
+@MainActor
+private final class ModelFakeEngine: VoiceRecorderEngine {
+    var onFinished: (@MainActor () -> Void)?
+    var ms: UInt32 = 0
+    var suspendStart = false
+    var startError: (any Error)?
+    var duringStart: (@MainActor () -> Void)?
+    private(set) var starts = 0
+    private(set) var urls: [URL] = []
+    private(set) var waiting = false
+    private(set) var startedWhileRecording = false
+    private var gate: CheckedContinuation<Void, Never>?
+    private var current: URL?
+    private var meter: UInt8 = 0
+
+    func start(to url: URL) async throws {
+        if current != nil { startedWhileRecording = true }
+        starts += 1
+        urls.append(url)
+        ms = 0
+        current = url
+        FileManager.default.createFile(atPath: url.path, contents: Data([0, 1, 2, 3]))
+        duringStart?()
+        if suspendStart {
+            suspendStart = false
+            waiting = true
+            await withCheckedContinuation { gate = $0 }
+            waiting = false
+        }
+        if let startError {
+            current = nil
+            try? FileManager.default.removeItem(at: url)
+            throw startError
+        }
+    }
+
+    func resume() {
+        gate?.resume()
+        gate = nil
+    }
+
+    func stop() -> URL? {
+        defer { current = nil }
+        guard let current, FileManager.default.fileExists(atPath: current.path) else { return nil }
+        return current
+    }
+
+    var elapsedMs: UInt32 { ms }
+
+    func level() -> UInt8 {
+        defer { meter = (meter + 1) % 16 }
+        return meter
+    }
+}

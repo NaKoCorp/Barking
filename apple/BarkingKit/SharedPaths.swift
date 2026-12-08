@@ -79,6 +79,21 @@ public enum SharedPaths {
         }
     }
 
+    /// Voice message drafts (spec partie E), one per contact, kept across
+    /// launches until sent or deleted: created on demand, protected like
+    /// `attachments`, out of backups. `clearPreparing` never touches it.
+    public static var voiceDrafts: URL {
+        get throws {
+            var url = try container.appending(path: "voice-drafts", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try protect(url)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+            return url
+        }
+    }
+
     private static var preparingURL: URL {
         get throws { try container.appending(path: "attachments-prep", directoryHint: .isDirectory) }
     }

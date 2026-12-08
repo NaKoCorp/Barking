@@ -258,6 +258,29 @@ final class VoiceRecorderTests: XCTestCase {
         XCTAssertEqual(engine.elapsedMs, VoiceFormat.maxDurationMs)
     }
 
+    /// An encoding error ends the recording without reaching the cap: the
+    /// length is not 30:00. A new start shows nothing of the previous one.
+    func testErrorFinishIsNotTheCap() async throws {
+        var made: FakeRecorder?
+        let engine = AudioRecorderEngine(focus: AudioFocus { _ in }, onPreempted: {}) { url, settings in
+            let recorder = try FakeRecorder(url: url, settings: settings, session: SessionState())
+            made = recorder
+            return recorder
+        }
+        try await engine.start(to: dir.appending(path: "rec.m4a"))
+        let finished = expectation(description: "finished")
+        engine.onFinished = { finished.fulfill() }
+        let recorder = try XCTUnwrap(made)
+        recorder.time = 4
+        engine.audioRecorderEncodeErrorDidOccur(recorder, error: nil)
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(engine.elapsedMs, 4000)
+        _ = engine.stop()
+        XCTAssertEqual(engine.elapsedMs, 4000)
+        try await engine.start(to: dir.appending(path: "next.m4a"))
+        XCTAssertEqual(engine.elapsedMs, 0)
+    }
+
     /// `didFinish` after our own `stop`, or from a recorder that is no
     /// longer current, is ignored.
     func testFinishAfterOwnStopIsIgnored() async throws {
