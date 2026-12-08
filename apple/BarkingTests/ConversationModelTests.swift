@@ -1804,9 +1804,23 @@ final class ConversationModelTests: XCTestCase {
         return dir
     }
 
-    /// A conversation with "b" whose sender is wired, appeared.
+    /// The files in `SharedPaths.preparing`.
+    private nonisolated static func preparingFiles() -> Set<String> {
+        guard let dir = try? SharedPaths.preparing else { return [] }
+        return Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+    }
+
+    /// A conversation with "b" whose sender is wired, appeared. The voices
+    /// it prepares leave `SharedPaths.preparing` at teardown (T7).
     private func voiceConversation(_ d: FakeDevice, drafts: VoiceDraftStore? = nil) async
         -> (ConversationModel, AttachmentSender) {
+        let before = Self.preparingFiles()
+        addTeardownBlock {
+            guard let dir = try? SharedPaths.preparing else { return }
+            for name in Self.preparingFiles().subtracting(before) where name.hasSuffix(".m4a") {
+                try? FileManager.default.removeItem(at: dir.appending(path: name))
+            }
+        }
         let core = CoreService(device: d, runner: DirectRunner())
         let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare, background: { _, _ in {} })
         d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
@@ -1873,6 +1887,7 @@ final class ConversationModelTests: XCTestCase {
         let dir = try voiceDir()
         let file = dir.appending(path: "\(UUID().uuidString).m4a")
         try Data("not audio".utf8).write(to: file)
+        let preparing = Self.preparingFiles()
         let sent = await m.sendVoice(VoiceDraft(id: UUID(), contact: "b", durationMs: 3000, file: file))
         XCTAssertFalse(sent)
         XCTAssertEqual(m.notice, .notPrepared(.unreadable(.voice)))
@@ -1882,6 +1897,7 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertTrue(d.attachmentSends.isEmpty)
         XCTAssertTrue(sender.pending(for: "b").isEmpty)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the draft stays")
+        XCTAssertEqual(Self.preparingFiles(), preparing, "nothing left in preparing (T7)")
     }
 
     /// The drafts of contacts that are gone go when the conversation loads
@@ -1893,6 +1909,37 @@ final class ConversationModelTests: XCTestCase {
         let gone = try store.save(recording: try VoiceFixture.write(seconds: 1, to: dir), contact: "z", durationMs: 1000)
         _ = await voiceConversation(FakeDevice(), drafts: store)
         XCTAssertEqual(store.draft(for: "b"), mine)
+        XCTAssertNil(store.draft(for: "z"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.file.path))
+    }
+
+    /// T7: a contact list that cannot be read prunes nothing, at the
+    /// conversation's appearance as at the app's `.contacts` change.
+    func testFailedContactsPrunesNothing() async throws {
+        let dir = try voiceDir()
+        let store = VoiceDraftStore(dir: { dir })
+        let gone = try store.save(recording: try VoiceFixture.write(seconds: 1, to: dir), contact: "z", durationMs: 1000)
+        let d = FakeDevice()
+        d.contactsError = BarkingError.Storage(detail: "x")
+        let core = CoreService(device: d, runner: DirectRunner())
+        let m = ConversationModel(contact: "b", core: core, voiceDrafts: store)
+        await m.onAppear()
+        await store.prune(using: core)
+        XCTAssertEqual(store.draft(for: "z"), gone)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: gone.file.path))
+    }
+
+    /// Final review R2: the app's `.contacts` change prunes a removed
+    /// contact's draft, with no conversation open.
+    func testRemovedContactsDraftPrunedByStore() async throws {
+        let dir = try voiceDir()
+        let store = VoiceDraftStore(dir: { dir })
+        let kept = try store.save(recording: try VoiceFixture.write(seconds: 1, to: dir), contact: "b", durationMs: 1000)
+        let gone = try store.save(recording: try VoiceFixture.write(seconds: 1, to: dir), contact: "z", durationMs: 1000)
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        await store.prune(using: CoreService(device: d, runner: DirectRunner()))
+        XCTAssertEqual(store.draft(for: "b"), kept)
         XCTAssertNil(store.draft(for: "z"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: gone.file.path))
     }

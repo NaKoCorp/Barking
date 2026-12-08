@@ -52,7 +52,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func fingerprint() throws -> String { "fp-me" }
     func displayName() throws -> String { "Me" }
     func setDisplayName(name: String) throws {}
-    func contacts() throws -> [Contact] { contactList }
+    /// When set, `contacts()` throws it.
+    var contactsError: Error?
+    func contacts() throws -> [Contact] {
+        if let contactsError { throw contactsError }
+        return contactList
+    }
     private var _messagesCalls = 0
     /// How many times `messagesWith` ran (a conversation's full reloads).
     var messagesCalls: Int { lock.withLock { _messagesCalls } }

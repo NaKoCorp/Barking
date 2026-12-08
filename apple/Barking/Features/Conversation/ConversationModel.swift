@@ -546,12 +546,10 @@ final class ConversationModel {
         if draft.isEmpty { draft = stored }
     }
 
-    /// No voice draft outlives its contact (plan Decisions "drafts"): those
-    /// of contacts no longer listed go. Nothing goes when the list cannot
-    /// be read.
+    /// No voice draft outlives its contact (plan Decisions "drafts"). The
+    /// app also prunes at each `.contacts` change (final review R2).
     private func pruneVoiceDrafts() async {
-        guard let voiceDrafts, let contacts = try? await core.contacts() else { return }
-        voiceDrafts.prune(keeping: Set(contacts.map(\.fingerprint)))
+        await voiceDrafts?.prune(using: core)
     }
 
     /// Keeps the draft in the core. Silent: a draft too long for a message,

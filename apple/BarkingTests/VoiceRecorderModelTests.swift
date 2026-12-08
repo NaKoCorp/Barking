@@ -46,10 +46,10 @@ final class VoiceRecorderModelTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func makeModel(contact: String = "alice") -> VoiceRecorderModel {
+    private func makeModel(contact: String = "alice", drafts: VoiceDraftStore? = nil) -> VoiceRecorderModel {
         let dir = draftDir!, scratchDir = scratch!, gate = hintGate!
         return VoiceRecorderModel(
-            contact: contact, engine: engine, drafts: VoiceDraftStore(dir: { dir }),
+            contact: contact, engine: engine, drafts: drafts ?? VoiceDraftStore(dir: { dir }),
             access: { [unowned self] in self.access },
             request: { [unowned self] in
                 self.requests += 1
@@ -465,6 +465,51 @@ final class VoiceRecorderModelTests: XCTestCase {
         try await waitUntil { draftFiles.isEmpty }
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(model.phase, .idle)
+    }
+
+    /// Final review I1: the conversation opened again (a second model on
+    /// the app's one store) while a voice is being sent neither shows that
+    /// draft (a second send) nor deletes it with a new recording; refused,
+    /// it comes back on either screen.
+    func testSecondScreenSharesDraftsInFlight() async throws {
+        let dir = draftDir!
+        let store = VoiceDraftStore(dir: { dir })
+        let gate = HintGate()
+        sendGate = gate
+        sendResult = false
+        var first: VoiceRecorderModel? = makeModel(drafts: store)
+        await first?.pressBegan()
+        engine.ms = 2000
+        first?.pressEnded()
+        try await waitUntil { sent.count == 1 }
+        let a = try XCTUnwrap(sent.first)
+        // The first screen goes; the conversation opens again.
+        first?.leave()
+        first = nil
+
+        let second = makeModel(drafts: store)
+        second.restoreDraft()
+        XCTAssertEqual(second.phase, .idle, "the draft in flight is not shown again")
+        await second.toggle()
+        engine.ms = 3000
+        second.stopToReview()
+        guard case .review(let b) = second.phase else { return XCTFail("\(second.phase)") }
+        XCTAssertNotEqual(b.id, a.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.file.path), "a new recording keeps the draft in flight")
+
+        let refusals = store.refusals
+        gate.open()
+        try await waitUntil { store.refusals > refusals }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.file.path), "refused, it is kept")
+        XCTAssertEqual(second.phase, .review(b), "the draft on screen stays")
+        second.deleteDraft()
+        XCTAssertEqual(second.phase, .review(a), "the refused draft comes back on the other screen")
+
+        // Or on a screen opened afresh.
+        second.leave()
+        let third = makeModel(drafts: store)
+        XCTAssertEqual(third.restoreDraftResult(), a)
+        XCTAssertEqual(sent.count, 1, "sent once")
     }
 
     // MARK: Stopped by something else

@@ -96,7 +96,7 @@ struct ConversationView: View {
     /// The voice recording of this conversation (partie E), made at the
     /// first appearance, once the audio owner can be read.
     @State private var recorder: VoiceRecorderModel?
-    /// The voice drafts, shared by the recorder and the model.
+    /// The voice drafts, the app's, shared by the recorder and the model.
     @State private var voiceDrafts: VoiceDraftStore
 
     private enum GifSheet: Identifiable {
@@ -106,14 +106,15 @@ struct ConversationView: View {
         var id: Self { self }
     }
 
-    /// `sender` is the app's; without one (previews), a sender of this
-    /// screen only, whose sends stop when it goes.
-    init(core: CoreService, contact: String, focus: Int64? = nil, sender: AttachmentSender? = nil) {
+    /// `sender` and `voiceDrafts` are the app's; without them (previews),
+    /// ones of this screen only, whose sends stop when it goes.
+    init(core: CoreService, contact: String, focus: Int64? = nil, sender: AttachmentSender? = nil,
+         voiceDrafts: VoiceDraftStore? = nil) {
         self.core = core
         self.focus = focus
         let sender = sender ?? AttachmentSender(core: core)
         _sender = State(initialValue: sender)
-        let drafts = VoiceDraftStore()
+        let drafts = voiceDrafts ?? VoiceDraftStore()
         _voiceDrafts = State(initialValue: drafts)
         _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender,
                                                        voiceDrafts: drafts))
@@ -400,6 +401,9 @@ struct ConversationView: View {
                 syncLoop?.conversationOpen = true
                 prepareRecorder()
             }
+            // A voice refused while this screen shows: it comes back here,
+            // whichever screen sent it (final review I1).
+            .onChange(of: voiceDrafts.refusals) { recorder?.restoreDraft() }
             .onDisappear {
                 // One of its own covers is not leaving the conversation: the
                 // delay, the reply and the changes go on (iOS 26 does not call

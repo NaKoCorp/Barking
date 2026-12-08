@@ -67,12 +67,6 @@ final class VoiceRecorderModel {
     @ObservationIgnored private var recording: URL?
     @ObservationIgnored private var meter: Task<Void, Never>?
     @ObservationIgnored private var hintRun = 0
-    /// Drafts whose `send` has not returned: never shown again nor replaced
-    /// meanwhile.
-    @ObservationIgnored private var sending: Set<UUID> = []
-    /// Drafts whose send was refused while another recording or draft was
-    /// on screen: kept on disk, not replaced, until they come back.
-    @ObservationIgnored private var refused: Set<UUID> = []
     /// The microphone prompt is up: another press asks nothing more.
     @ObservationIgnored private var asking = false
 
@@ -254,10 +248,11 @@ final class VoiceRecorderModel {
     func restoreDraft() {
         // Back on screen: an earlier failure is no longer news.
         if phase == .idle, starting == nil { notice = nil }
+        // The store's, app-wide: a draft another screen of this contact
+        // is sending stays out of sight (final review I1).
         guard phase == .idle, starting == nil,
-              let draft = drafts.draft(for: contact, excluding: sending)
+              let draft = drafts.restore(for: contact)
         else { return }
-        refused.remove(draft.id)
         phase = .review(draft)
         elapsedMs = draft.durationMs
     }
@@ -357,8 +352,8 @@ final class VoiceRecorderModel {
             return nil
         }
         do {
-            let draft = try drafts.save(recording: written, contact: contact, durationMs: ms,
-                                        keeping: sending.union(refused))
+            // Never replaces a draft being sent or refused, from any screen.
+            let draft = try drafts.save(recording: written, contact: contact, durationMs: ms)
             elapsedMs = ms
             return draft
         } catch {
@@ -389,16 +384,13 @@ final class VoiceRecorderModel {
     private func deliver(_ draft: VoiceDraft) {
         phase = .idle
         elapsedMs = 0
-        sending.insert(draft.id)
+        drafts.sendBegan(draft)
         let store = drafts, send = self.send
         Task { [weak self] in
             let sent = await send(draft)
-            if sent { store.remove(draft.id) }
-            guard let self else { return }
-            self.sending.remove(draft.id)
-            if !sent { self.refused.insert(draft.id) }
+            store.sendEnded(draft, sent: sent)
             // The refused draft, or one refused earlier.
-            self.restoreDraft()
+            self?.restoreDraft()
         }
     }
 

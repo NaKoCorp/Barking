@@ -3,6 +3,7 @@ import XCTest
 @testable import Barking
 
 /// Voice drafts on disk (plan Task 6, F21).
+@MainActor
 final class VoiceDraftStoreTests: XCTestCase {
     private var root: URL!
     private var dir: URL!

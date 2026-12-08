@@ -65,6 +65,10 @@ struct MainTabView: View {
     /// Plays voice messages, one at a time, app-wide. It lives with its
     /// core: a player that outlived it would play an erased file (F16).
     @State private var player: VoicePlayer
+    /// The voice drafts, one owner for every conversation: a draft being
+    /// sent from one screen is neither shown again nor replaced by another
+    /// (final review I1).
+    @State private var voiceDrafts = VoiceDraftStore()
     /// The lock screen's Now Playing and remote commands for that player;
     /// the player clears it when it lets the session go (stop, Wipe).
     @State private var nowPlaying: NowPlaying
@@ -114,6 +118,7 @@ struct MainTabView: View {
         .environment(avatars)
         .environment(sender)
         .environment(player)
+        .environment(voiceDrafts)
         // A wipe stops the voice before its files go.
         .onAppear { router.player = player }
         .onChange(of: phase, initial: true) { _, now in
@@ -128,8 +133,11 @@ struct MainTabView: View {
             for await change in await core.changes {
                 switch change {
                 case .expired, .network, .messages: await expiry.arm()
-                // A contact deleted or added again: its avatar went with it.
-                case .contacts: await avatars.reload()
+                // A contact deleted or added again: its avatar went with
+                // it, and a removed contact's voice drafts go (R2).
+                case .contacts:
+                    await avatars.reload()
+                    await voiceDrafts.prune(using: core)
                 default: break
                 }
             }

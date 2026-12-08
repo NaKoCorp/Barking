@@ -1,5 +1,6 @@
 import BarkingKit
 import Foundation
+import Observation
 import OSLog
 
 /// A voice message stopped into review: its recording and how long it is,
@@ -43,21 +44,59 @@ struct VoiceDraft: Equatable, Codable {
 }
 
 /// The voice drafts on disk: `<dir>/<id>.m4a` and `<dir>/<id>.json`, one
-/// draft per contact. Main actor use only, as its model.
+/// draft per contact. One for the whole app (final review I1), made beside
+/// the sender and the player: every conversation's recorder shares what is
+/// being sent and what was refused, so a conversation opened again while a
+/// long voice prepares neither shows that draft again (a second send) nor
+/// replaces it.
+@MainActor
+@Observable
 final class VoiceDraftStore {
-    private let dir: () throws -> URL
+    @ObservationIgnored private let dir: () throws -> URL
+    /// Drafts whose send has not returned: never shown again nor replaced
+    /// meanwhile, by any conversation.
+    @ObservationIgnored private(set) var sending: Set<UUID> = []
+    /// Drafts whose send was refused while another recording or draft was
+    /// on screen: kept on disk, not replaced, until they come back.
+    @ObservationIgnored private(set) var refused: Set<UUID> = []
+    /// Counts the refused sends: the screen on show brings its draft back.
+    private(set) var refusals = 0
 
     init(dir: @escaping () throws -> URL = { try SharedPaths.voiceDrafts }) {
         self.dir = dir
     }
 
+    /// `draft` was handed to a send.
+    func sendBegan(_ draft: VoiceDraft) {
+        sending.insert(draft.id)
+    }
+
+    /// The send of `draft` returned: sent, its files go; refused, it is
+    /// kept until a screen brings it back.
+    func sendEnded(_ draft: VoiceDraft, sent: Bool) {
+        sending.remove(draft.id)
+        if sent {
+            remove(draft.id)
+        } else {
+            refused.insert(draft.id)
+            refusals += 1
+        }
+    }
+
+    /// The contact's draft back in review: shown, so no longer held aside.
+    func restore(for contact: String) -> VoiceDraft? {
+        guard let draft = draft(for: contact) else { return nil }
+        refused.remove(draft.id)
+        return draft
+    }
+
     /// Moves `recording` in as the contact's draft, replacing an older one
-    /// unless its id is in `keeping` (a draft being sent, or one whose send
-    /// failed and that has not come back yet).
+    /// unless it is being sent, was refused, or its id is in `keeping`.
     func save(recording: URL, contact: String, durationMs: UInt32,
               keeping: Set<UUID> = []) throws -> VoiceDraft {
         let folder = try dir()
-        let older = drafts(in: folder).filter { $0.contact == contact && !keeping.contains($0.id) }
+        let held = keeping.union(sending).union(refused)
+        let older = drafts(in: folder).filter { $0.contact == contact && !held.contains($0.id) }
         let id = UUID()
         let made = VoiceDraft(id: id, contact: contact, durationMs: durationMs,
                               file: Self.recording(id, in: folder))
@@ -73,15 +112,24 @@ final class VoiceDraftStore {
     }
 
     /// The contact's draft, the newest when several were left, leaving out
-    /// the ids in `excluding` (drafts being sent).
+    /// the drafts being sent and the ids in `excluding`.
     func draft(for contact: String, excluding: Set<UUID> = []) -> VoiceDraft? {
         guard let folder = try? dir() else { return nil }
-        return drafts(in: folder).first { $0.contact == contact && !excluding.contains($0.id) }
+        let hidden = excluding.union(sending)
+        return drafts(in: folder).first { $0.contact == contact && !hidden.contains($0.id) }
     }
 
     func remove(_ id: UUID) {
         guard let folder = try? dir() else { return }
         remove(id, in: folder)
+    }
+
+    /// No voice draft outlives its contact (plan Decisions "drafts"): those
+    /// of contacts no longer listed go. Nothing goes when the list cannot
+    /// be read.
+    func prune(using core: CoreService) async {
+        guard let contacts = try? await core.contacts() else { return }
+        prune(keeping: Set(contacts.map(\.fingerprint)))
     }
 
     /// Removes the drafts of contacts not in `contacts`, and every file that
@@ -103,11 +151,11 @@ final class VoiceDraftStore {
         }
     }
 
-    static func recording(_ id: UUID, in dir: URL) -> URL {
+    nonisolated static func recording(_ id: UUID, in dir: URL) -> URL {
         dir.appending(path: "\(id.uuidString).m4a")
     }
 
-    private static func record(_ id: UUID, in dir: URL) -> URL {
+    nonisolated private static func record(_ id: UUID, in dir: URL) -> URL {
         dir.appending(path: "\(id.uuidString).json")
     }
 
