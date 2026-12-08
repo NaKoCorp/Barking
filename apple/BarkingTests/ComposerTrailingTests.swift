@@ -12,7 +12,29 @@ final class ComposerTrailingTests: XCTestCase {
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: true, voiceAvailable: true), .voice)
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: false, voiceAvailable: true), .send)
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: false, voiceAvailable: false), .send)
-        XCTAssertFalse(ComposerTrailing.voiceAvailable, "no microphone before partie E")
+    }
+
+    /// The right circle per phase (fix 1): with VoiceOver, locked keeps the
+    /// microphone (as "Stop recording") so the focus stays on it; without,
+    /// locked shows the voice's send.
+    func testShownFollowsVoiceOver() {
+        typealias C = ComposerTrailingControl
+        let draft = VoiceDraft(id: UUID(), contact: "a", durationMs: 1000, file: URL(fileURLWithPath: "/x.m4a"))
+        XCTAssertEqual(C.shown(phase: .locked, mode: .voice, voiceOver: true), .mic)
+        XCTAssertEqual(C.shown(phase: .locked, mode: .voice, voiceOver: false), .voiceSend)
+        XCTAssertEqual(C.shown(phase: .holding, mode: .voice, voiceOver: false), .mic)
+        XCTAssertEqual(C.shown(phase: .review(draft), mode: .voice, voiceOver: true), .voiceSend)
+        XCTAssertEqual(C.shown(phase: .idle, mode: .voice, voiceOver: true), .mic)
+        XCTAssertEqual(C.shown(phase: .idle, mode: .send, voiceOver: false), .send)
+        XCTAssertEqual(C.shown(phase: nil, mode: .voice, voiceOver: false), .send, "no recorder, no microphone")
+    }
+
+    /// Partie E turns the microphone on: an empty field shows it, a typed
+    /// one the send arrow (pre-flight F20).
+    func testMicWhenEmpty() {
+        XCTAssertTrue(ComposerTrailing.voiceAvailable)
+        XCTAssertEqual(ComposerTrailing.mode(draftEmpty: true, voiceAvailable: ComposerTrailing.voiceAvailable), .voice)
+        XCTAssertEqual(ComposerTrailing.mode(draftEmpty: false, voiceAvailable: ComposerTrailing.voiceAvailable), .send)
     }
 }
 

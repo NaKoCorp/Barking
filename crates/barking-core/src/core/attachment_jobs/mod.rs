@@ -41,6 +41,7 @@ mod confirmations;
 mod jobs;
 mod reupload;
 mod views;
+mod voice;
 
 pub(super) use self::asks::{apply_renewal, record_ask};
 pub(super) use self::confirmations::record_confirmations;
@@ -204,6 +205,9 @@ pub struct AttachmentView {
     /// "Demander à nouveau" left (received from a contact, not
     /// unavailable).
     pub asks_left: u8,
+    /// A voice received from a contact, not unavailable, not played on
+    /// this device yet (`Core::mark_voice_played`).
+    pub unplayed: bool,
 }
 
 /// What `Core::ask_again` did.
@@ -235,6 +239,8 @@ struct Row {
     erased_at: Option<u64>,
     /// When its last re-upload started (`plan_reupload`).
     reupload_at: Option<u64>,
+    /// When a received voice was first played here.
+    played_at: Option<u64>,
 }
 
 impl Row {
@@ -714,7 +720,7 @@ impl Core {
 
 /// Columns `load_row` reads, in `Row` order.
 const ROW_COLUMNS: &str = "id, direction, sender_fp, wire_id, ref, state, file, done, \
-     requested, declined, original_bytes, stripped, asks, erased_at, reupload_at";
+     requested, declined, original_bytes, stripped, asks, erased_at, reupload_at, played_at";
 
 fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
     type Raw = (
@@ -731,6 +737,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         Option<i64>,
         u8,
         i64,
+        Option<i64>,
         Option<i64>,
         Option<i64>,
     );
@@ -756,6 +763,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
                     r.get(12)?,
                     r.get(13)?,
                     r.get(14)?,
+                    r.get(15)?,
                 ))
             },
         )
@@ -777,6 +785,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         asks,
         erased_at,
         reupload_at,
+        played_at,
     )) = raw
     else {
         return Ok(None);
@@ -801,6 +810,7 @@ fn load_row(q: &impl Queries, id: i64) -> Result<Option<Row>> {
         asks: u8::try_from(asks).unwrap_or(u8::MAX),
         erased_at: erased_at.map(to_u64),
         reupload_at: reupload_at.map(to_u64),
+        played_at: played_at.map(to_u64),
     }))
 }
 

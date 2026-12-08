@@ -137,8 +137,11 @@ final class LocalizationTests: XCTestCase {
                        "Enregistre dans ta photothèque les photos et vidéos reçues.")
         // The camera records sound with a video: without this text the
         // system ends the app (plan Decisions).
-        XCTAssertEqual(en["NSMicrophoneUsageDescription"] as? String, "Record sound with the videos you film.")
-        XCTAssertEqual(fr["NSMicrophoneUsageDescription"] as? String, "Enregistre le son des vidéos que tu filmes.")
+        // Widened for voice messages (partie E Decisions "microphone access").
+        XCTAssertEqual(en["NSMicrophoneUsageDescription"] as? String,
+                       "Record voice messages and the sound of the videos you film.")
+        XCTAssertEqual(fr["NSMicrophoneUsageDescription"] as? String,
+                       "Enregistre des messages vocaux et le son des vidéos que tu filmes.")
         XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription"))
         XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription"),
                      "the picker needs no library access: never ask to read it")
@@ -264,6 +267,37 @@ final class LocalizationTests: XCTestCase {
             let rule = (plurals[key] as? NSDictionary)?["n"] as? NSDictionary
             XCTAssertEqual(rule?["other"] as? String, other, key)
         }
+    }
+
+    /// Voice messages (partie E, Task 4): the composer's words, the bubble's
+    /// VoiceOver words and the failures, in French with « tu ».
+    func testVoiceStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "Hold to record": "Maintiens pour enregistrer",
+            "‹ Slide to cancel": "‹ Glisse pour annuler",
+            "Record a voice message": "Enregistrer un message vocal",
+            "Stop recording": "Arrêter l’enregistrement",
+            "Listen again": "Réécouter",
+            "Delete": "Supprimer",
+            "Pause": "Pause",
+            "not played": "non écouté",
+            "playing": "en lecture",
+            "paused, %@": "en pause, %@",
+            "Speed %@": "Vitesse %@",
+            "Double-tap to listen": "Touche deux fois pour écouter",
+            "Recording": "Enregistrement",
+            "Voice message": "Message vocal",
+            "Barking can’t use the microphone. Allow it in Settings.":
+                "Barking ne peut pas utiliser le micro. Autorise-le dans Réglages.",
+            "Couldn’t record the voice message": "Impossible d’enregistrer le message vocal",
+            "Couldn’t play this voice message": "Impossible de lire ce message vocal",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+        }
+        let en = table("en")
+        for key in expected.keys { XCTAssertNil(en?[key], "English override for \(key)") }
     }
 
     /// Transparency › Wake-ups (spec iOS push §5.7) has French and a plural.

@@ -33,11 +33,13 @@ enum PreviewSource: @unchecked Sendable {
 enum PreparedItem: Sendable, Equatable {
     case photo(PreparedPhoto)
     case video(PreparedVideo)
+    case voice(PreparedVoice)
 
     var input: AttachmentInput {
         switch self {
         case .photo(let photo): photo.input
         case .video(let video): video.input
+        case .voice(let voice): voice.input
         }
     }
 
@@ -45,13 +47,16 @@ enum PreparedItem: Sendable, Equatable {
         switch self {
         case .photo(let photo): photo.url
         case .video(let video): video.url
+        case .voice(let voice): voice.url
         }
     }
 
+    /// Nil for a voice: it has no picture.
     var blurhash: String? {
         switch self {
         case .photo(let photo): photo.blurhash
         case .video(let video): video.blurhash
+        case .voice: nil
         }
     }
 
@@ -59,6 +64,7 @@ enum PreparedItem: Sendable, Equatable {
         switch self {
         case .photo: .photo
         case .video: .video
+        case .voice: .voice
         }
     }
 }
@@ -77,6 +83,7 @@ enum PreparationFailure: Equatable {
     func message(bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch self {
         case .unreadable(.video): String(localized: "Couldn’t prepare this video", bundle: bundle, locale: locale)
+        case .unreadable(.voice): String(localized: "Couldn’t record the voice message", bundle: bundle, locale: locale)
         case .unreadable: String(localized: "Couldn’t prepare this photo", bundle: bundle, locale: locale)
         case .tooLarge: String(localized: "This video is over 200 MB, even compressed", bundle: bundle, locale: locale)
         case .noSpace: String(localized: "Not enough space to prepare this video", bundle: bundle, locale: locale)
@@ -608,6 +615,22 @@ final class AttachmentSender {
 
     /// The core's message id of album `id`, once it took it; given once.
     func takeDelivered(_ id: UUID) -> Int64? { delivered.removeValue(forKey: id) }
+
+    /// Sends a recorded voice, prepared already, alone and without a
+    /// caption: its item is recorded as ready first, for `send` keeps only
+    /// the items it knows (pre-flight F13). The rest is an album's: the
+    /// background task, the failure said, the hand-over of its row. The id
+    /// returned is its item's.
+    @discardableResult
+    func sendVoice(_ voice: PreparedVoice, contact: String, replyTo: Int64?, ttlSecs: UInt32?) -> UUID {
+        let id = UUID()
+        let state = PreviewItem.State.ready(.voice(voice))
+        states[id] = state
+        let item = PreviewItem(id: id, kind: .voice, size: .zero, source: nil, state: state, probe: nil)
+        send(PendingAlbum(id: UUID(), contact: contact, items: [item], caption: "", replyTo: replyTo,
+                          ttlSecs: ttlSecs))
+        return id
+    }
 
     /// Sends `album` once every item is prepared: the failed ones are left
     /// out, and an album with none left is dropped and said.

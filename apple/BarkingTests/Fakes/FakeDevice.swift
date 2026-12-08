@@ -52,7 +52,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func fingerprint() throws -> String { "fp-me" }
     func displayName() throws -> String { "Me" }
     func setDisplayName(name: String) throws {}
-    func contacts() throws -> [Contact] { contactList }
+    /// When set, `contacts()` throws it.
+    var contactsError: Error?
+    func contacts() throws -> [Contact] {
+        if let contactsError { throw contactsError }
+        return contactList
+    }
     private var _messagesCalls = 0
     /// How many times `messagesWith` ran (a conversation's full reloads).
     var messagesCalls: Int { lock.withLock { _messagesCalls } }
@@ -1017,6 +1022,26 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome {
         lock.withLock { _attachmentCalls.append("ask:\(messageId):\(index)") }
         return askOutcome
+    }
+    /// Voice calls, as `"played:7:0"` and `"next:b:7"`, in order.
+    private var _voiceCalls: [String] = []
+    var voiceCalls: [String] { lock.withLock { _voiceCalls } }
+    /// What `nextUnplayedVoice` answers, by `after`; under the lock, as
+    /// the core's runner reads it off the main actor (T8).
+    private var _nextUnplayed: [Int64: Int64] = [:]
+    var nextUnplayed: [Int64: Int64] {
+        get { lock.withLock { _nextUnplayed } }
+        set { lock.withLock { _nextUnplayed = newValue } }
+    }
+    func markVoicePlayed(messageId: Int64, index: UInt8) throws -> Bool {
+        lock.withLock { _voiceCalls.append("played:\(messageId):\(index)") }
+        return true
+    }
+    func nextUnplayedVoice(contact: String, after: Int64) throws -> Int64? {
+        return lock.withLock {
+            _voiceCalls.append("next:\(contact):\(after)")
+            return _nextUnplayed[after]
+        }
     }
     func configureMedia(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
     /// The provider of a kind, when it is not `gifProviderInfo`.

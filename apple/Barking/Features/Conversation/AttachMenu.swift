@@ -51,33 +51,68 @@ extension AttachMenu {
 }
 
 /// The composer's right control: the send arrow, or the microphone when
-/// the field is empty once partie E turns voice messages on (plan
-/// Decisions "no microphone in C"). Same 44 pt circle, swapped by a fade.
+/// the field is empty (plan Decisions "no microphone in C", turned on by
+/// partie E). Same 44 pt circle, swapped by a fade.
 enum ComposerTrailing {
     enum Mode: Equatable { case send, voice }
 
-    /// Off until partie E: no microphone that does nothing.
-    static let voiceAvailable = false
+    /// Partie E: voice messages are on.
+    static let voiceAvailable = true
 
     static func mode(draftEmpty: Bool, voiceAvailable: Bool) -> Mode {
         draftEmpty && voiceAvailable ? .voice : .send
     }
 }
 
-/// The two circles of `ComposerTrailing`, one at a time.
+/// The circles of `ComposerTrailing`, one at a time: the send arrow, the
+/// microphone (with its gesture), and while a voice is locked or in review
+/// the arrow that sends it. Without a recorder (previews, the preview
+/// sheet) there is no microphone.
 struct ComposerTrailingControl: View {
     let mode: ComposerTrailing.Mode
     let canSend: Bool
+    let recorder: VoiceRecorderModel?
     let onSend: () -> Void
+
+    init(mode: ComposerTrailing.Mode, canSend: Bool, recorder: VoiceRecorderModel? = nil,
+         onSend: @escaping () -> Void) {
+        self.mode = mode
+        self.canSend = canSend
+        self.recorder = recorder
+        self.onSend = onSend
+    }
+
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    enum Shown: Equatable { case send, mic, voiceSend }
+
+    /// Holding keeps the microphone under the finger, whatever the field.
+    /// With VoiceOver, locked keeps it too, as "Stop recording": the
+    /// focused element stays and nothing is read into the open microphone.
+    static func shown(phase: VoiceRecorderModel.Phase?, mode: ComposerTrailing.Mode,
+                      voiceOver: Bool) -> Shown {
+        guard let phase else { return .send }
+        switch phase {
+        case .holding: return .mic
+        case .locked: return voiceOver ? .mic : .voiceSend
+        case .review: return .voiceSend
+        case .idle, .denied: return mode == .voice ? .mic : .send
+        }
+    }
+
+    private var shown: Shown {
+        Self.shown(phase: recorder?.phase, mode: mode, voiceOver: voiceOver || UITestFlags.voiceOver)
+    }
 
     var body: some View {
         ZStack {
-            switch mode {
-            case .send: sendButton.transition(.opacity)
-            case .voice: voiceButton.transition(.opacity)
+            switch (shown, recorder) {
+            case (.mic, let recorder?): VoiceMicControl(recorder: recorder).transition(.opacity)
+            case (.voiceSend, let recorder?): VoiceSendButton(recorder: recorder).transition(.opacity)
+            default: sendButton.transition(.opacity)
             }
         }
-        .barkingAnimation(Motion.feedback, value: mode)
+        .barkingAnimation(Motion.feedback, value: shown)
     }
 
     private var sendButton: some View {
@@ -91,14 +126,5 @@ struct ComposerTrailingControl: View {
         }
         .disabled(!canSend)
         .accessibilityLabel(Text("Send"))
-    }
-
-    /// Partie E gives it its gesture; never shown before.
-    private var voiceButton: some View {
-        Image(systemName: "mic").font(.bSymbol(17, weight: .semibold, maximum: 26))
-            .foregroundStyle(Color.white)
-            .frame(width: 44, height: 44)
-            .background(Color.accentFill, in: .circle)
-            .accessibilityLabel(Text("Voice message"))
     }
 }
