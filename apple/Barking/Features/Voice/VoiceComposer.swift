@@ -387,7 +387,9 @@ struct RecordingDot: View {
 // MARK: Above the microphone
 
 /// "Hold to record" after a short press, above the microphone for 2 s.
-/// Announced to VoiceOver by the composer, so hidden from it here.
+/// Announced to VoiceOver by the composer; on screen it stays a plain
+/// text (UI tests read it). It never shows on the VoiceOver path, where
+/// the microphone takes two taps.
 struct VoiceHint: View {
     var body: some View {
         Text("Hold to record")
@@ -396,7 +398,7 @@ struct VoiceHint: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.chip))
             .overlay { RoundedRectangle(cornerRadius: Radius.chip).strokeBorder(Color.border, lineWidth: 1) }
-            .accessibilityHidden(true)
+            .accessibilityIdentifier("voice.hint")
     }
 }
 
