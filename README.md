@@ -128,7 +128,7 @@ Runs formatting checks, Clippy and the workspace tests. Network integration test
 scripts/install-hooks.sh
 ```
 
-Installs the git hooks: before a commit, no credential file and no secret (gitleaks); before a push, also trivy (no HIGH or CRITICAL finding), cargo-deny (advisories, AGPL-compatible licenses) and the workflow linters. The CI runs the same `scripts/security-check.sh`. Tools: `brew install gitleaks trivy cargo-deny zizmor actionlint shellcheck`. Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
+Installs the git hooks: before a commit, no credential file and no secret (gitleaks); before a push, the same two checks on the commits being pushed, nothing slower. The CI runs `scripts/security-check.sh` with shellcheck, trivy (no HIGH or CRITICAL finding), cargo-deny (advisories, AGPL-compatible licenses) and the workflow linters, and the formatting, clippy and full tests. The hooks need `brew install gitleaks`; running every check by hand also needs `trivy cargo-deny zizmor actionlint shellcheck`. Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
 
 Linux release builds run in a pinned Rust/Alpine Docker image and produce static musl binaries; Apple binaries are built natively on macOS.
 
