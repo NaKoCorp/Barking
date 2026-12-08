@@ -856,10 +856,15 @@ final class ConversationModel {
         await refreshAttachments(id)
     }
 
-    /// The ring's cancel. Uploading: the first uploading item, for which
+    /// The ring's cancel. Preparing: my album leaves the sender (nothing
+    /// went to the core). Uploading: the first uploading item, for which
     /// the core erases the message not sealed yet (nothing was sent), so the
     /// conversation reloads. Downloading: each downloading item.
     func cancelTransfer(_ id: Int64) async {
+        if let local = localAlbums.first(where: { $0.value.id == id })?.key {
+            sender?.cancel(album: local)
+            return
+        }
         let album = attachments(of: id)
         if let first = album.first(where: { $0.phase == .uploading }) {
             try? await core.cancelAttachment(id, index: first.index, contact: contact)
@@ -1009,19 +1014,37 @@ final class ConversationModel {
                 localAlbums[album.id] = entry
                 return entry
             }()
-            let photos = album.items.map { item in
-                let (width, height) = Self.pixels(item.size)
-                var blurhash: String?
-                if case .ready(let prepared) = item.state { blurhash = prepared.blurhash }
-                return LocalItem(id: item.id, kind: .photo, width: width, height: height, blurhash: blurhash,
-                                 durationMs: nil, progress: nil)
-            }
             return Item(id: local.id, outgoing: true, text: album.caption, at: local.at,
                         delivery: Delivery(state: .pending, sealedAt: UInt64(local.at.timeIntervalSince1970),
                                            depositedAt: nil, receivedAt: nil, expiredAt: nil, devices: 0,
                                            devicesReceived: 0, devicesLeft: 0, devicesPending: 0),
-                        local: true, ttl: album.ttlSecs, preparing: photos)
+                        local: true, ttl: album.ttlSecs, preparing: album.items.map(Self.localItem))
         }
+    }
+
+    /// One item of my album being prepared, as its cell shows it: a video
+    /// at its probed size with the probe's BlurHash and duration, and its
+    /// compression's progress (0 while it waits, 1 once ready, nil once
+    /// failed); a photo at its source size, its BlurHash once prepared.
+    static func localItem(_ item: PreviewItem) -> LocalItem {
+        var (width, height) = pixels(item.size)
+        var blurhash: String?
+        if case .ready(let prepared) = item.state { blurhash = prepared.blurhash }
+        guard item.kind == .video else {
+            return LocalItem(id: item.id, kind: item.kind, width: width, height: height, blurhash: blurhash,
+                             durationMs: nil, progress: nil)
+        }
+        if let probe = item.probe {
+            (width, height) = (probe.width, probe.height)
+            blurhash = blurhash ?? probe.blurhash
+        }
+        let progress: Double? = switch item.state {
+        case .preparing(let progress): progress ?? 0
+        case .ready: 1
+        case .failed: nil
+        }
+        return LocalItem(id: item.id, kind: .video, width: width, height: height, blurhash: blurhash,
+                         durationMs: item.probe?.durationMs, progress: progress)
     }
 
     /// A source size as a reference's width and height: within 16 bits,

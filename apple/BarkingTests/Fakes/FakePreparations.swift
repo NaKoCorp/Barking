@@ -145,6 +145,13 @@ final class FakeVideos: @unchecked Sendable {
 
     func releaseAll() { lock.withLock { held = false } }
 
+    /// The duration each probe reports.
+    var durationMs: UInt32 {
+        get { lock.withLock { _durationMs } }
+        set { lock.withLock { _durationMs = newValue } }
+    }
+    private var _durationMs: UInt32 = 3000
+
     /// Probes wait while this holds.
     var probesHeld: Bool {
         get { lock.withLock { _probesHeld } }
@@ -169,7 +176,7 @@ final class FakeVideos: @unchecked Sendable {
             while probesHeld { try await Task.sleep(for: .milliseconds(2)) }
             if unreadable.contains(key) { throw VideoPreparationError.unreadable }
             let big = tooLarge.contains(key)
-            return VideoProbe(durationMs: 3000, width: 1280, height: 720,
+            return VideoProbe(durationMs: durationMs, width: 1280, height: 720,
                               estimatedBytes: big ? VideoPreparer.maxBytes + 1 : 500_000,
                               blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj", stripped: 0,
                               videoBitRate: 1_200_000, audioBitRate: 96_000)

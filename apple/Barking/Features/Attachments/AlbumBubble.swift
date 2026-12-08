@@ -9,14 +9,16 @@ enum AlbumAction: Equatable {
 
 /// An album in the conversation (spec partie H, "Bulles"): the grid of
 /// `AlbumLayout` edge to edge in the bubble, each cell its BlurHash then its
-/// photo, one transfer overlay for the whole album, the caption under it.
-/// The bubble takes its final size from the items' width and height before
-/// anything loads, so nothing in the thread moves when a photo arrives.
+/// photo or its video's poster, one transfer overlay for the whole album,
+/// the caption under it. The bubble takes its final size from the items'
+/// width and height before anything loads, so nothing in the thread moves
+/// when a photo or a poster arrives.
 /// VoiceOver reads it from the conversation's row (`AlbumPhase.spoken`):
 /// the grid, its overlay and the caption are hidden here.
 struct AlbumBubble: View {
     let items: [AttachmentInfo]
-    /// My album while its photos are prepared: their sizes and BlurHash.
+    /// My album while its items are prepared: their sizes, BlurHash and,
+    /// for a video, its duration and compression.
     let preparing: [LocalItem]?
     let caption: String
     let outgoing: Bool
@@ -28,6 +30,8 @@ struct AlbumBubble: View {
     var onQuote: () -> Void = {}
     /// A cell showing its photo was tapped: its position in `items`.
     let onOpen: (Int) -> Void
+    /// A video cell that can play was tapped: its position in `items`.
+    let onPlay: (Int) -> Void
     let onAction: (AlbumAction) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -73,16 +77,20 @@ struct AlbumBubble: View {
     }
 
     /// The cells (four at most, the fourth with "+N"), then the album's one
-    /// overlay centred on them.
+    /// overlay centred on them. A video's play button shows only when no
+    /// transfer overlay does.
     private func grid(_ cells: [AlbumCellContent]) -> some View {
         let count = cells.count
-        let overflow = max(0, count - 4)
+        let overflow = Self.overflow(cells)
         let tapAction = Self.tapAction(phase, askOutcome: askOutcome)
         return AlbumGrid(ratios: cells.map(\.ratio)) {
-            ForEach(Array(cells.prefix(4).enumerated()), id: \.offset) { index, cell in
+            ForEach(Array(Self.shown(cells).enumerated()), id: \.offset) { index, cell in
                 AlbumCell(content: cell, corners: AlbumLayout.corners(index: index, count: count),
-                          overflow: index == 3 ? overflow : 0, faded: phase == .unavailable) {
-                    if cell.opens {
+                          overflow: index == 3 ? overflow : 0, faded: phase == .unavailable,
+                          showsPlay: phase == .ready) {
+                    if cell.plays {
+                        onPlay(index)
+                    } else if cell.opens {
                         onOpen(index)
                     } else if let tapAction {
                         onAction(tapAction)
@@ -108,31 +116,69 @@ extension AlbumBubble {
         let width: UInt16
         let height: UInt16
         let blurhash: String?
-        /// The file shown: a ready photo, or my own sent one while kept.
+        /// The file: a ready photo or video, or my own sent one while kept.
         let path: String?
+        /// Where a video's poster is drawn from: its file, else its head
+        /// while it downloads (a picture only, never played).
+        let posterPath: String?
+        let mime: String
+        /// A video's length; nil hides its badge.
+        let durationMs: UInt32?
         let animated: Bool
         /// Unavailable among others: dimmed, with "No longer available".
         let dimmed: Bool
 
         var ratio: CGFloat { AlbumLayout.ratio(width: width, height: height) }
-        /// A tap opens it: a photo whose file is here.
-        var opens: Bool { kind == .photo && path != nil && !dimmed }
+        /// Its file is complete here.
+        var ready: Bool { path != nil }
+        /// A tap opens it: a photo or a video whose file is here.
+        var opens: Bool { (kind == .photo || kind == .video) && path != nil && !dimmed }
+        /// A tap plays it: a video that opens.
+        var plays: Bool { kind == .video && opens }
+
+        /// What its picture loads from, at `pixels`. Readiness is part of
+        /// it: a poster that failed on the head is tried again on the file.
+        func load(pixels: Int) -> Load {
+            Load(path: posterPath ?? path, pixels: pixels, animated: animated, ready: ready)
+        }
     }
 
-    /// The cells of an album: the photos being prepared, or the items.
+    /// A cell's picture load (its task's identity).
+    struct Load: Equatable {
+        let path: String?
+        let pixels: Int
+        let animated: Bool
+        let ready: Bool
+    }
+
+    /// The cells of an album: the items being prepared, or the items.
     static func cells(items: [AttachmentInfo], preparing: [LocalItem]?, phase: AlbumPhase) -> [CellContent] {
         if let preparing {
             return preparing.map {
                 CellContent(kind: $0.kind, width: $0.width, height: $0.height, blurhash: $0.blurhash, path: nil,
-                            animated: false, dimmed: false)
+                            posterPath: nil, mime: "", durationMs: $0.durationMs, animated: false, dimmed: false)
             }
         }
         return items.map { info in
             let dimmed = AlbumPhase.cellDimmed(info, in: phase)
+            let gone = info.phase == .unavailable
             return CellContent(kind: info.kind, width: info.width, height: info.height, blurhash: info.blurhash,
-                               path: info.phase == .unavailable ? nil : info.path,
+                               path: gone ? nil : info.path,
+                               posterPath: info.kind == .video && !gone ? info.path ?? info.headPath : nil,
+                               mime: info.mime, durationMs: info.durationMs,
                                animated: info.mime == "image/gif", dimmed: dimmed)
         }
+    }
+
+    /// The cells shown: four at most.
+    static func shown(_ cells: [CellContent]) -> [CellContent] { Array(cells.prefix(4)) }
+
+    /// The "+N" over the fourth cell; 0 for none.
+    static func overflow(_ cells: [CellContent]) -> Int { max(0, cells.count - 4) }
+
+    /// A video cell shows its duration, unless "+N" covers it.
+    static func showsBadge(_ cell: CellContent, overflow: Int) -> Bool {
+        cell.kind == .video && cell.durationMs != nil && overflow == 0
     }
 
     /// What a tap on a cell without its photo does: the overlay's action,
@@ -152,26 +198,29 @@ extension AlbumBubble {
     }
 
     /// What VoiceOver's double-tap does on the bubble, and its hint (pre-
-    /// flight F20): a ready album opens its first photo; an album to
-    /// download, retry or ask again does it. Never a cancel: a running
-    /// transfer is stopped only by its named action.
+    /// flight F20): a ready album opens its first photo, or plays its first
+    /// video when that comes first; an album to download, retry or ask
+    /// again does it. Never a cancel: a running transfer or compression is
+    /// stopped only by its named action.
     enum DoubleTap: Equatable {
         case open(Int)
+        case play(Int)
         case download, retry, askAgain
 
         var hint: LocalizedStringKey {
             switch self {
             case .open: "Double-tap to open the photo"
+            case .play: "Double-tap to play the video"
             case .download: "Double-tap to download"
             case .retry: "Double-tap to retry"
             case .askAgain: "Double-tap to ask again"
             }
         }
 
-        /// The album action it runs; nil for opening a photo.
+        /// The album action it runs; nil for opening a photo or playing.
         var action: AlbumAction? {
             switch self {
-            case .open: nil
+            case .open, .play: nil
             case .download: .download
             case .retry: .retry
             case .askAgain: .askAgain
@@ -182,7 +231,8 @@ extension AlbumBubble {
     static func doubleTap(items: [AttachmentInfo], preparing: [LocalItem]?, phase: AlbumPhase,
                           askOutcome: AskOutcome?) -> DoubleTap? {
         if phase == .ready {
-            return cells(items: items, preparing: preparing, phase: phase).firstIndex(where: \.opens).map(DoubleTap.open)
+            let all = cells(items: items, preparing: preparing, phase: phase)
+            return all.firstIndex(where: \.opens).map { all[$0].plays ? .play($0) : .open($0) }
         }
         return switch tapAction(phase, askOutcome: askOutcome) {
         case .download?: .download
@@ -210,10 +260,12 @@ extension AlbumBubble {
     static func actions(_ phase: AlbumPhase, askOutcome: AskOutcome?) -> [AlbumAction] {
         switch phase {
         case .uploading, .downloading: [.cancel]
+        // A video's compression can be cancelled; photos alone cannot.
+        case .preparing(let progress): progress == nil ? [] : [.cancel]
         case .toDownload: [.download]
         case .failed: [.retry]
         case .expired(let asksLeft): canAsk(asksLeft: asksLeft, outcome: askOutcome) ? [.askAgain] : []
-        case .preparing, .ready, .unavailable: []
+        case .ready, .unavailable: []
         }
     }
 
@@ -300,10 +352,12 @@ private struct AlbumGrid: Layout {
 
 // MARK: A cell
 
-/// One cell: its BlurHash, then its photo crossfading in once the file is
-/// here (an animated GIF moves unless Reduce Motion or animated images are
-/// off). A video, voice message or file shows a neutral tile until their
-/// parts (plan, Decisions "other kinds before D-F").
+/// One cell: its BlurHash, then its photo or its video's poster
+/// crossfading in once the file (or a video's head) is here (an animated
+/// GIF moves unless Reduce Motion or animated images are off). A video
+/// carries its duration at the bottom trailing corner and, when it can
+/// play, a play button. A voice message or file shows a neutral tile until
+/// their parts (plan, Decisions "other kinds before D-F").
 private struct AlbumCell: View {
     let content: AlbumCellContent
     let corners: RectangleCornerRadii
@@ -311,6 +365,9 @@ private struct AlbumCell: View {
     let overflow: Int
     /// The whole album is unavailable: its blur shows at half.
     let faded: Bool
+    /// No transfer overlay covers the album: a video that plays shows its
+    /// play button.
+    let showsPlay: Bool
     let tap: () -> Void
 
     @Environment(\.displayScale) private var displayScale
@@ -319,24 +376,26 @@ private struct AlbumCell: View {
     @Environment(\.locale) private var locale
     @State private var size: CGSize = .zero
     @State private var blur: CGImage?
-    @State private var photo: CGImage?
+    /// The photo, or the video's poster.
+    @State private var still: CGImage?
     @State private var animation: AnimatedImage?
     /// A still GIF started by its play button.
     @State private var playing = false
 
-    private struct Load: Equatable {
-        let path: String?
-        let pixels: Int
-        let animated: Bool
-    }
+    private var media: Bool { content.kind == .photo || content.kind == .video }
 
     var body: some View {
         let shape = UnevenRoundedRectangle(cornerRadii: corners)
         Group {
-            if content.kind == .photo {
-                photoLayers
+            if media {
+                mediaLayers
             } else {
                 tile
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if AlbumBubble.showsBadge(content, overflow: overflow), let ms = content.durationMs {
+                DurationBadge(ms: ms, inset: 8)
             }
         }
         .overlay {
@@ -358,7 +417,7 @@ private struct AlbumCell: View {
             let image = await AttachmentImages.shared.blur(hash)
             if !Task.isCancelled { blur = image }
         }
-        .task(id: Load(path: content.path, pixels: pixels, animated: content.animated)) {
+        .task(id: content.load(pixels: pixels)) {
             await load()
         }
         // Off screen, its frames go (the cache may keep them); its task
@@ -369,13 +428,13 @@ private struct AlbumCell: View {
         }
     }
 
-    private var loaded: Bool { photo != nil || animation != nil }
+    private var loaded: Bool { still != nil || animation != nil }
 
     private var pixels: Int {
         AlbumBubble.cellPixels(ratio: content.ratio, cell: size, scale: displayScale)
     }
 
-    private var photoLayers: some View {
+    private var mediaLayers: some View {
         Color.surfaceAlt
             .overlay {
                 if let blur {
@@ -387,22 +446,23 @@ private struct AlbumCell: View {
                 if let animation {
                     AnimatedImageView(image: animation, play: moving, contentMode: .fill)
                         .transition(.opacity)
-                } else if let photo {
-                    Image(decorative: photo, scale: 1).resizable().interpolation(.medium).scaledToFill()
+                } else if let still {
+                    Image(decorative: still, scale: 1).resizable().interpolation(.medium).scaledToFill()
                         .transition(.opacity)
                 }
             }
             .barkingAnimation(Motion.feedback, value: loaded)
             .overlay {
                 if let animation, animation.frames.count > 1, !moving {
-                    Button { playing = true } label: {
-                        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.scrim, in: .circle)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Play"))
+                    Button { playing = true } label: { playCircle }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("Play"))
+                } else if content.plays, showsPlay, overflow == 0 {
+                    // The cell's own tap plays it; the bubble's "Play"
+                    // action is VoiceOver's way.
+                    playCircle
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .overlay {
@@ -418,6 +478,14 @@ private struct AlbumCell: View {
                         .padding(4)
                 }
             }
+    }
+
+    /// The 44 pt play button: white on the scrim's circle.
+    private var playCircle: some View {
+        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
+            .foregroundStyle(Color.white)
+            .frame(width: 44, height: 44)
+            .background(Color.scrim, in: .circle)
     }
 
     /// Moving now: on its own, or from its play button.
@@ -447,22 +515,28 @@ private struct AlbumCell: View {
     }
 
     private func load() async {
-        guard let path = content.path, content.kind == .photo else {
-            photo = nil
+        guard let path = content.posterPath ?? content.path, media else {
+            still = nil
             animation = nil
             return
         }
         let pixels = pixels
         // Not laid out yet: no size to decode for.
         guard pixels > 0 else { return }
-        if content.animated, let gif = await AttachmentImages.shared.animated(path: path, maxPixel: pixels,
+        if content.kind == .video {
+            // A poster that cannot be made yet (a head too short) keeps
+            // what shows; the file's readiness tries again.
+            guard let poster = await AttachmentImages.shared.poster(path: path, mime: content.mime, maxPixel: pixels),
+                  !Task.isCancelled else { return }
+            still = poster
+        } else if content.animated, let gif = await AttachmentImages.shared.animated(path: path, maxPixel: pixels,
                                                                               maxBytes: AlbumBubble.cellAnimatedBytes) {
             guard !Task.isCancelled else { return }
             animation = gif
-            photo = nil
-        } else if let still = await AttachmentImages.shared.image(path: path, maxPixel: pixels) {
+            still = nil
+        } else if let image = await AttachmentImages.shared.image(path: path, maxPixel: pixels) {
             guard !Task.isCancelled else { return }
-            photo = still
+            still = image
             animation = nil
         }
     }
@@ -521,7 +595,15 @@ private struct AlbumOverlay: View {
     @ViewBuilder private var content: some View {
         let strings = Bundle.strings(for: locale)
         switch phase {
-        case .preparing:
+        case .preparing(let progress?):
+            // A video compresses: its ring, its cancel, how far it is.
+            VStack(spacing: Space.s2) {
+                Ring(fraction: progress) {
+                    circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                }
+                onScrim(Self.preparing(progress, bundle: strings, locale: locale))
+            }
+        case .preparing(nil):
             VStack(spacing: Space.s2) {
                 ProgressView().controlSize(.regular).tint(Color.white)
                     .frame(width: Self.circle, height: Self.circle)
@@ -606,16 +688,17 @@ private struct AlbumOverlay: View {
     }
 
     /// "Tap to download · 48 MB": the words in the words' font, the size in
-    /// Fira (data).
+    /// Fira (data), each set from its own part of the label (#134).
     static func tapToDownload(_ phase: AlbumPhase, bundle: Bundle, locale: Locale) -> Text {
-        guard case .toDownload(let total) = phase, let label = phase.label(bundle: bundle, locale: locale)
-        else { return Text(verbatim: "") }
-        var styled = AttributedString(label)
-        styled.font = words
-        if let range = styled.range(of: ByteText.size(total, bundle: bundle, locale: locale)) {
-            styled[range].font = .bMeta
-        }
-        return Text(styled)
+        guard case .toDownload(let total) = phase else { return Text(verbatim: "") }
+        let size = Text(verbatim: ByteText.size(total, bundle: bundle, locale: locale)).font(.bMeta)
+        return Text("Tap to download · \(size)", bundle: bundle).font(words)
+    }
+
+    /// "Preparing · 42%": the word in the words' font, the percent in Fira.
+    static func preparing(_ progress: Double, bundle: Bundle, locale: Locale) -> Text {
+        let percent = Text(verbatim: DurationText.percent(progress, locale: locale)).font(.bMeta)
+        return Text("Preparing · \(percent)", bundle: bundle).font(words)
     }
 
     /// A 44 pt white symbol button, for the 48 pt circle.
@@ -712,6 +795,29 @@ enum AlbumPreviewPhotos {
         }
     }
 
+    /// A 62 s video in `phase` at `path` (its file once here, its head while
+    /// it downloads), between `items`' photos.
+    static func video(_ index: Int, phase: AttachmentPhase, path: String?, size: UInt64 = 9_800_000,
+                      done: UInt64 = 0) -> AttachmentInfo {
+        let hasFile = phase == .ready || phase == .sent || phase == .uploading
+        var info = AttachmentInfo(index: UInt8(index), kind: .video, rawKind: 2, phase: phase, size: size,
+                                  doneBytes: done, mime: "video/mp4", width: 1280, height: 720, durationMs: 62_000,
+                                  waveform: nil, fileName: nil,
+                                  blurhash: BlurHash.encode(image(index + 3, width: 64, height: 36)),
+                                  path: hasFile ? path : nil, holders: 3, expiresAt: 0, erasedAt: nil,
+                                  originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
+        if phase == .downloading { info.headPath = path }
+        return info
+    }
+
+    /// `count` items, a video every other one from the first.
+    static func mixed(_ count: Int, phase: AttachmentPhase, video path: String?, size: UInt64 = 2_411_725,
+                      done: UInt64 = 0) -> [AttachmentInfo] {
+        items(count, phase: phase, size: size, done: done).enumerated().map { index, photo in
+            index % 2 == 0 ? video(index, phase: phase, path: path, size: size, done: done) : photo
+        }
+    }
+
     private static func image(_ index: Int, width: Int, height: Int) -> CGImage {
         let hues: [CGFloat] = [0.02, 0.58, 0.33, 0.12, 0.75, 0.9, 0.45]
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -744,7 +850,8 @@ private struct AlbumPreviewRow: View {
 
     var body: some View {
         AlbumBubble(items: items, preparing: nil, caption: caption, outgoing: outgoing,
-                    phase: .of(items, preparing: false), askOutcome: askOutcome, onOpen: { _ in }, onAction: { _ in })
+                    phase: .of(items, preparing: false), askOutcome: askOutcome, onOpen: { _ in }, onPlay: { _ in },
+                    onAction: { _ in })
             .bubbleRow(outgoing: outgoing)
     }
 }
@@ -757,11 +864,61 @@ private struct AlbumPreviewRow: View {
     }
 }
 
+#if BARKING_DEV
+/// The previews' sample video, written once (3 s, 1280 x 720, MP4).
+private struct AlbumPreviewVideo<Content: View>: View {
+    @ViewBuilder let content: (String?) -> Content
+    @State private var path: String?
+
+    var body: some View {
+        content(path).task {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("album-preview.mp4")
+            if !FileManager.default.fileExists(atPath: url.path) {
+                var options = SampleVideo.Options()
+                options.fileType = .mp4
+                options.faststart = true
+                try? await SampleVideo.write(options, to: url)
+            }
+            path = url.path
+        }
+    }
+}
+
+#Preview("Album videos") {
+    AlbumPreviewVideo { path in
+        PreviewMatrix {
+            AlbumPreviewRow(items: [AlbumPreviewPhotos.video(0, phase: .ready, path: path)])
+            AlbumPreviewRow(items: [AlbumPreviewPhotos.video(0, phase: .sent, path: path)], outgoing: true,
+                            caption: "Plage")
+            AlbumPreviewRow(items: [AlbumPreviewPhotos.video(0, phase: .downloading, path: path, done: 3_000_000)])
+            AlbumPreviewRow(items: [AlbumPreviewPhotos.video(0, phase: .toDownload, path: path)])
+            AlbumPreviewRow(items: [AlbumPreviewPhotos.video(0, phase: .uploading, path: path, done: 4_000_000)],
+                            outgoing: true)
+            AlbumBubble(items: [], preparing: [LocalItem(id: UUID(), kind: .video, width: 1280, height: 720,
+                                                         blurhash: nil, durationMs: 62_000, progress: 0.42),
+                                               LocalItem(id: UUID(), kind: .photo, width: 1200, height: 1600,
+                                                         blurhash: nil, durationMs: nil, progress: nil)],
+                        caption: "", outgoing: true, phase: .preparing(progress: 0.42), onOpen: { _ in },
+                        onPlay: { _ in }, onAction: { _ in })
+                .bubbleRow(outgoing: true)
+            AlbumPreviewRow(items: AlbumPreviewPhotos.mixed(3, phase: .ready, video: path))
+            AlbumPreviewRow(items: AlbumPreviewPhotos.mixed(3, phase: .failed, video: path), outgoing: true)
+            AlbumPreviewRow(items: AlbumPreviewPhotos.mixed(3, phase: .expired, video: path))
+            AlbumPreviewRow(items: AlbumPreviewPhotos.mixed(7, phase: .ready, video: path), caption: "Sept")
+            AlbumPreviewRow(items: AlbumPreviewPhotos.mixed(7, phase: .toDownload, video: path, size: 7 << 20))
+            AlbumPreviewRow(items: AlbumPreviewPhotos.mixed(2, phase: .ready, video: path)
+                            + [AlbumPreviewPhotos.video(2, phase: .unavailable, path: path)])
+        }
+    }
+}
+#endif
+
 #Preview("Album states") {
     PreviewMatrix {
         AlbumBubble(items: [], preparing: [LocalItem(id: UUID(), kind: .photo, width: 1600, height: 1200, blurhash: nil,
                                                      durationMs: nil, progress: nil)],
-                    caption: "", outgoing: true, phase: .preparing(progress: nil), onOpen: { _ in }, onAction: { _ in })
+                    caption: "", outgoing: true, phase: .preparing(progress: nil), onOpen: { _ in }, onPlay: { _ in },
+                    onAction: { _ in })
             .bubbleRow(outgoing: true)
         AlbumPreviewRow(items: AlbumPreviewPhotos.items(3, phase: .uploading, size: 48 << 20, done: 12 << 20),
                         outgoing: true)

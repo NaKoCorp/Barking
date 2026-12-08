@@ -94,6 +94,54 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.map(\.id), [9], "the core's row, read again, replaces the local one")
     }
 
+    /// My album with a video compressing at 40 % and a photo: its local row
+    /// is "Preparing" at 40 %, its cells the video then the photo at their
+    /// probed sizes. Cancelling it drops it from the sender: the row goes,
+    /// and the core is never asked.
+    func testLocalVideoAlbumShowsProgressAndCancels() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let videos = FakeVideos(held: true)
+        videos.durationMs = 20_000
+        videos.progress = [0.4]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
+                                      prepareVideo: videos.prepare, isActive: FakeActive().read,
+                                      background: { _, _ in {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let movie = UUID()
+        let photo = UUID()
+        sender.enqueue(FakeVideos.movie("clip"), id: movie, size: CGSize(width: 1920, height: 1080))
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: photo, size: CGSize(width: 4000, height: 3000))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 items: [PreviewItem(id: movie, kind: .video, size: CGSize(width: 1920, height: 1080),
+                                                     source: nil, state: .preparing(progress: 0)),
+                                         PreviewItem(id: photo, kind: .photo, size: CGSize(width: 4000, height: 3000),
+                                                     source: nil, state: .preparing(progress: nil))],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.first?.phase == .preparing(progress: 0.4) }
+        let row = m.items.first { $0.preparing != nil }
+        XCTAssertEqual(row?.phase, .preparing(progress: 0.4))
+        XCTAssertEqual(row?.preparing?.map(\.kind), [.video, .photo])
+        XCTAssertEqual(row?.preparing?.map(\.width), [1280, 4000], "the video at its probed size")
+        XCTAssertEqual(row?.preparing?.map(\.height), [720, 3000])
+        XCTAssertEqual(row?.preparing?.first?.durationMs, 20_000)
+        XCTAssertEqual(row?.preparing?.first?.blurhash, "LEHV6nWB2yk8pyo0adR*.7kCMdnj")
+        XCTAssertNil(row?.preparing?.last?.progress)
+        guard let local = row?.id else { return XCTFail("no local row") }
+        await m.cancelTransfer(local)
+        await poll { m.items.isEmpty }
+        XCTAssertTrue(m.items.isEmpty, "the row goes")
+        XCTAssertTrue(sender.pending(for: "b").isEmpty)
+        XCTAssertTrue(d.attachmentCalls.isEmpty, "nothing was in the core")
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+        videos.releaseAll()
+        preparations.releaseAll()
+        await sender.settle()
+    }
+
     /// My album the core took keeps its bubble while the core's row is
     /// read, and that row then takes the bubble's place and identity: no
     /// gap, no jump (final review M5).

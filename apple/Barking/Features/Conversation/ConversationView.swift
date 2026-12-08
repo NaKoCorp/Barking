@@ -769,7 +769,11 @@ struct ConversationView: View {
             .albumDoubleTap(album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
             .accessibilityActions {
                 if let album {
-                    if case .open(let index)? = album.doubleTap { Button("Open") { openPhoto(item, index) } }
+                    switch album.doubleTap {
+                    case .open(let index)?: Button("Open") { openPhoto(item, index) }
+                    case .play(let index)?: Button("Play") { playVideo(item, index) }
+                    default: EmptyView()
+                    }
                     ForEach(album.actions, id: \.self) { action in
                         Button(Self.albumActionName(action)) { albumAction(item, action) }
                     }
@@ -805,7 +809,8 @@ struct ConversationView: View {
             AlbumBubble(items: item.attachments, preparing: item.preparing, caption: item.text,
                         outgoing: item.outgoing, phase: phase, quote: quote, highlighted: highlighted,
                         askOutcome: model.askOutcome(item.id), onQuote: onQuote,
-                        onOpen: { openPhoto(item, $0) }, onAction: { albumAction(item, $0) })
+                        onOpen: { openPhoto(item, $0) }, onPlay: { playVideo(item, $0) },
+                        onAction: { albumAction(item, $0) })
         } else if let media = item.gif, !item.needsUpdate {
             MediaBubble(media: media, outgoing: item.outgoing, state: gifLoads.state(item.id),
                         providerName: gifs.provider?.name ?? "", quote: quote, highlighted: highlighted,
@@ -889,11 +894,13 @@ struct ConversationView: View {
     static func spokenAlbum(_ item: ConversationModel.Item, bundle: Bundle = .main,
                             locale: Locale = .current) -> String? {
         guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
-        guard item.preparing == nil else {
-            // Not in the core yet: its photos, being prepared, and the caption.
+        if let preparing = item.preparing {
+            // Not in the core yet: its items, their preparation (a video's
+            // progress), and the caption.
             let kinds = item.attachmentText(caption: "", bundle: bundle, locale: locale)
-            return [kinds, String(localized: "preparing", bundle: bundle, locale: locale), item.text]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+            let state = AlbumPhase.state(phase, count: preparing.count, mixed: Set(preparing.map(\.kind)).count > 1,
+                                         outgoing: true, bundle: bundle, locale: locale)
+            return [kinds, state, item.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         }
         return AlbumPhase.spoken(item.attachments, phase: phase, caption: item.text, outgoing: item.outgoing,
                                  bundle: bundle, locale: locale)
@@ -920,12 +927,16 @@ struct ConversationView: View {
     }
 
     private func albumDoubleTap(_ item: ConversationModel.Item, _ tap: AlbumBubble.DoubleTap) {
-        if case .open(let index) = tap {
-            openPhoto(item, index)
-        } else if let action = tap.action {
-            albumAction(item, action)
+        switch tap {
+        case .open(let index): openPhoto(item, index)
+        case .play(let index): playVideo(item, index)
+        case .download, .retry, .askAgain: if let action = tap.action { albumAction(item, action) }
         }
     }
+
+    /// A video of the album, tapped (or its "Play" action): it plays full
+    /// screen once the player is wired; until then nothing plays.
+    private func playVideo(_ item: ConversationModel.Item, _ index: Int) {}
 
     /// A photo of the album, tapped: the album full screen at that photo
     /// (spec partie H "Plein écran"). Under Reduce Motion the cover does

@@ -5,12 +5,23 @@ import XCTest
 /// What an album's bubble does on a tap, on VoiceOver's double-tap and in
 /// its actions, phase by phase; how large a cell's photo is decoded; what
 /// VoiceOver says of it.
+@MainActor
 final class AlbumBubbleTests: XCTestCase {
     private func item(_ phase: AttachmentPhase, path: String? = nil) -> AttachmentInfo {
         AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: phase, size: 1 << 20, doneBytes: 0,
                        mime: "image/jpeg", width: 400, height: 300, durationMs: nil, waveform: nil,
                        fileName: nil, blurhash: nil, path: path, holders: 3, expiresAt: 0, erasedAt: nil,
                        originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
+    }
+
+    private func video(_ phase: AttachmentPhase, path: String? = nil, head: String? = nil) -> AttachmentInfo {
+        var info = AttachmentInfo(index: 0, kind: .video, rawKind: 2, phase: phase, size: 9 << 20, doneBytes: 0,
+                                  mime: "video/mp4", width: 1280, height: 720, durationMs: 62_000, waveform: nil,
+                                  fileName: nil, blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj", path: path, holders: 3,
+                                  expiresAt: 0, erasedAt: nil, originalBytes: nil, stripped: 0, auto: false,
+                                  asksLeft: 3)
+        info.headPath = head
+        return info
     }
 
     private func localPhoto(_ width: UInt16, _ height: UInt16) -> LocalItem {
@@ -58,7 +69,6 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertEqual(AlbumBubble.cellPixels(ratio: .nan, cell: CGSize(width: 10, height: 10), scale: 3), 0)
     }
 
-    @MainActor
     func testSpokenAlbum() {
         let en = Locale(identifier: "en")
         let strings = Bundle.strings(for: en)
@@ -78,7 +88,6 @@ final class AlbumBubbleTests: XCTestCase {
     /// My album still uploading has no delivery record yet: it is not said
     /// "Sent from another of your devices", only its time; one synced from
     /// another device (to download) still is.
-    @MainActor
     func testSpokenAlbumNotUploadedIsNotSentElsewhere() {
         let en = Locale(identifier: "en")
         let strings = Bundle.strings(for: en)
@@ -108,7 +117,6 @@ final class AlbumBubbleTests: XCTestCase {
     /// that failed with my file here) asks as for a message still on this
     /// iPhone, never "sent from another of your devices"; one synced from
     /// another device still is.
-    @MainActor
     func testDeleteConfirmationOfAnAlbumNotSentYet() {
         let at = Date(timeIntervalSince1970: 1_700_000_000)
         let uploading = ConversationModel.Item(id: 1, outgoing: true, text: "Plage", at: at,
@@ -124,5 +132,90 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertEqual(DeleteConfirmation(synced), .sentElsewhere)
         let theirs = ConversationModel.Item(id: 4, outgoing: false, text: "", at: at, attachments: [item(.ready)])
         XCTAssertEqual(DeleteConfirmation(theirs), .receivedMessage)
+    }
+
+    // MARK: Video cells
+
+    /// While it downloads, a video's poster comes from its head; it cannot
+    /// open yet. Ready, it plays, and its load key changes even when the
+    /// file is the same, so a poster that failed on the head is tried again.
+    func testVideoCellPosterFromHeadThenPlaysOnceReady() throws {
+        let downloading = AlbumBubble.cells(items: [video(.downloading, head: "/f/v")], preparing: nil,
+                                            phase: .downloading(done: 1, total: 2))
+        let head = try XCTUnwrap(downloading.first)
+        XCTAssertEqual(head.posterPath, "/f/v")
+        XCTAssertEqual(head.mime, "video/mp4")
+        XCTAssertEqual(head.durationMs, 62_000)
+        XCTAssertFalse(head.opens)
+        XCTAssertFalse(head.plays)
+        XCTAssertFalse(head.ready)
+        let ready = try XCTUnwrap(AlbumBubble.cells(items: [video(.ready, path: "/f/v", head: nil)], preparing: nil,
+                                                    phase: .ready).first)
+        XCTAssertEqual(ready.posterPath, "/f/v")
+        XCTAssertTrue(ready.opens)
+        XCTAssertTrue(ready.plays)
+        XCTAssertTrue(ready.ready)
+        XCTAssertNotEqual(head.load(pixels: 300), ready.load(pixels: 300), "readiness is in the load key")
+        XCTAssertEqual(ready.load(pixels: 300).path, "/f/v")
+        XCTAssertEqual(AlbumBubble.doubleTap(items: [video(.ready, path: "/f/v")], preparing: nil, phase: .ready,
+                                             askOutcome: nil), .play(0))
+    }
+
+    /// Not downloaded: no poster yet, and a tap downloads it.
+    func testVideoToDownloadHasNoPosterAndDownloads() throws {
+        let phase = AlbumPhase.toDownload(total: 9 << 20)
+        let cell = try XCTUnwrap(AlbumBubble.cells(items: [video(.toDownload)], preparing: nil, phase: phase).first)
+        XCTAssertNil(cell.posterPath)
+        XCTAssertFalse(cell.plays)
+        XCTAssertEqual(AlbumBubble.tapAction(phase, askOutcome: nil), .download)
+    }
+
+    /// Seven items, photos and videos: four cells, the fourth "+3", where no
+    /// badge shows.
+    func testMixedAlbumOverflowCellHasNoBadge() {
+        let items = (0..<7).map { $0 % 2 == 0 ? video(.ready, path: "/f/\($0)") : item(.ready, path: "/p/\($0)") }
+        let cells = AlbumBubble.cells(items: items, preparing: nil, phase: .ready)
+        XCTAssertEqual(AlbumBubble.shown(cells).count, 4)
+        XCTAssertEqual(AlbumBubble.overflow(cells), 3)
+        XCTAssertEqual(cells[3].kind, .photo)
+        let videoFourth = [item(.ready), item(.ready), item(.ready), video(.ready, path: "/f/v"), item(.ready)]
+        let fourth = AlbumBubble.cells(items: videoFourth, preparing: nil, phase: .ready)
+        XCTAssertFalse(AlbumBubble.showsBadge(fourth[3], overflow: AlbumBubble.overflow(fourth)), "under +1")
+        XCTAssertTrue(AlbumBubble.showsBadge(fourth[3], overflow: 0))
+        XCTAssertFalse(AlbumBubble.showsBadge(fourth[0], overflow: 0), "a photo has none")
+    }
+
+    /// My album of a video and a photo reads "2 items", not "2 photos" (F26).
+    func testLocalMixedAlbumReadsItems() {
+        let local = ConversationModel.Item(
+            id: -1, outgoing: true, text: "", at: .now,
+            preparing: [LocalItem(id: UUID(), kind: .video, width: 1280, height: 720, blurhash: nil,
+                                  durationMs: 20_000, progress: 0.4),
+                        localPhoto(4, 3)])
+        XCTAssertEqual(local.attachmentText(bundle: Bundle.strings(for: Locale(identifier: "en")),
+                                            locale: Locale(identifier: "en")), "2 items")
+        XCTAssertEqual(local.attachmentText(bundle: Bundle.strings(for: Locale(identifier: "fr")),
+                                            locale: Locale(identifier: "fr")), "2 éléments")
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(ConversationView.spokenAlbum(local, bundle: Bundle.strings(for: en), locale: en),
+                       "2 items, preparing, 40%")
+    }
+
+    /// While a video compresses, cancel is offered as a named action; a
+    /// photos-only preparation cannot be cancelled.
+    func testPreparingActions() {
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: 0.4), askOutcome: nil), [.cancel])
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: nil), askOutcome: nil), [])
+        XCTAssertNil(AlbumBubble.tapAction(.preparing(progress: 0.4), askOutcome: nil), "a tap never cancels")
+        XCTAssertNil(AlbumBubble.doubleTap(items: [], preparing: [localPhoto(4, 3)], phase: .preparing(progress: 0.4),
+                                           askOutcome: nil))
+    }
+
+    func testPlayHint() {
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(String(localized: "Double-tap to play the video", bundle: Bundle.strings(for: en), locale: en),
+                       "Double-tap to play the video")
+        XCTAssertEqual(AlbumBubble.DoubleTap.play(2).hint, "Double-tap to play the video")
+        XCTAssertNil(AlbumBubble.DoubleTap.play(2).action)
     }
 }

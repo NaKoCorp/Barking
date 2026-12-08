@@ -124,8 +124,9 @@ enum AlbumPhase: Equatable {
         return NotificationContent.attachmentText(preview, caption: caption, bundle: NotificationContent.strings(for: locale))
     }
 
-    private static func state(_ phase: AlbumPhase, count: Int, mixed: Bool, outgoing: Bool, bundle: Bundle,
-                              locale: Locale) -> String {
+    /// The state as VoiceOver says it: "preparing, 42%", "sent", ….
+    static func state(_ phase: AlbumPhase, count: Int, mixed: Bool, outgoing: Bool, bundle: Bundle,
+                      locale: Locale) -> String {
         switch phase {
         case .preparing(nil): String(localized: "preparing", bundle: bundle, locale: locale)
         case .preparing(let progress?):
