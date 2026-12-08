@@ -94,6 +94,44 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.map(\.id), [9], "the core's row, read again, replaces the local one")
     }
 
+    /// My file being prepared shows as a local row with its name and size
+    /// from its peek; once prepared, from its copy.
+    func testLocalFileItem() async throws {
+        let d = FakeDevice()
+        let files = FakeFiles(held: true, name: "Rapport final.pdf", bytes: 2_411_000)
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, preparePhoto: FakePreparations().prepare,
+                                      prepareFile: files.prepare, isActive: FakeActive().read,
+                                      background: { _, _ in {} }, continued: ContinuedCompression(submit: { _, _, _ in }))
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let preview = SendPreviewModel(sender: sender, peek: { _ in FilePeek(name: "Rapport.pdf", bytes: 2_411_725) })
+        preview.add(document: URL(fileURLWithPath: "/tmp/Rapport.pdf"))
+        XCTAssertTrue(m.sendAlbum(preview))
+        await poll { m.items.contains { $0.preparing != nil } }
+        let item = try XCTUnwrap(m.items.first { $0.preparing != nil }?.preparing?.first)
+        XCTAssertEqual(item.kind, .file)
+        XCTAssertEqual(item.fileName, "Rapport.pdf")
+        XCTAssertEqual(item.bytes, 2_411_725)
+        XCTAssertEqual(item.width, 0)
+        XCTAssertNil(item.blurhash)
+
+        let ready = PreviewItem(id: UUID(), kind: .file, size: .zero, source: nil,
+                                state: .ready(.file(PreparedFile(url: URL(fileURLWithPath: "/tmp/x"),
+                                                                 fileName: "Rapport final.pdf",
+                                                                 mime: "application/pdf", bytes: 2_411_000))),
+                                file: FilePeek(name: "Rapport.pdf", bytes: 2_411_725))
+        let local = ConversationModel.localItem(ready)
+        XCTAssertEqual(local.fileName, "Rapport final.pdf")
+        XCTAssertEqual(local.bytes, 2_411_000)
+        XCTAssertNil(ConversationModel.localItem(PreviewItem(id: UUID(), kind: .photo, size: .zero, source: nil,
+                                                             state: .preparing(progress: nil))).fileName)
+        files.release()
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.first?.items.first?.kind, .file)
+    }
+
     /// My album with a video compressing at 40 % and a photo: its local row
     /// is "Preparing" at 40 %, its cells the video then the photo at their
     /// probed sizes. Cancelling it drops it from the sender: the row goes,

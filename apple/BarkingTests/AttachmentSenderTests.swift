@@ -12,17 +12,17 @@ final class AttachmentSenderTests: XCTestCase {
     }
 
     private func make(_ device: FakeDevice = FakeDevice(), _ preparations: FakePreparations,
-                      videos: FakeVideos = FakeVideos(), active: FakeActive = FakeActive(),
-                      background: FakeBackground? = nil) -> AttachmentSender {
+                      videos: FakeVideos = FakeVideos(), files: FakeFiles = FakeFiles(),
+                      active: FakeActive = FakeActive(), background: FakeBackground? = nil) -> AttachmentSender {
         let core = CoreService(device: device, runner: DirectRunner())
         guard let background else {
             return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
-                                    prepareVideo: videos.prepare, isActive: active.read, background: { _, _ in {} },
-                                    continued: ContinuedCompression(submit: { _, _, _ in }))
+                                    prepareVideo: videos.prepare, prepareFile: files.prepare, isActive: active.read,
+                                    background: { _, _ in {} }, continued: ContinuedCompression(submit: { _, _, _ in }))
         }
         return AttachmentSender(core: core, preparePhoto: preparations.prepare, probeVideo: videos.probe,
-                                prepareVideo: videos.prepare, isActive: active.read, background: background.begin,
-                                continued: ContinuedCompression(submit: { _, _, _ in }))
+                                prepareVideo: videos.prepare, prepareFile: files.prepare, isActive: active.read,
+                                background: background.begin, continued: ContinuedCompression(submit: { _, _, _ in }))
     }
 
     private func album(_ ids: [UUID], kinds: [AttachmentKind]? = nil, caption: String = "", replyTo: Int64? = nil,
@@ -351,7 +351,7 @@ final class AttachmentSenderTests: XCTestCase {
         sender.enqueue(.movie(copy), id: ids[1], size: .zero)
         sender.enqueue(source("last"), id: ids[2], size: .zero)
         await sender.settle()
-        XCTAssertEqual(sender.state(of: ids[1]), .failed(.tooLarge))
+        XCTAssertEqual(sender.state(of: ids[1]), .failed(.tooLarge(.video)))
         XCTAssertEqual(sender.probe(of: ids[1])?.tooLarge, true)
         XCTAssertTrue(videos.started.isEmpty, "never compressed")
         XCTAssertEqual(background.begun, 0, "no compression, no background task")
@@ -387,7 +387,7 @@ final class AttachmentSenderTests: XCTestCase {
         for (id, name) in zip(ids, ["big", "full", "odd"]) { sender.enqueue(FakeVideos.movie(name), id: id, size: .zero) }
         await sender.settle()
         XCTAssertEqual(ids.map { sender.state(of: $0) },
-                       [.failed(.tooLarge), .failed(.noSpace), .failed(.unreadable(.video))])
+                       [.failed(.tooLarge(.video)), .failed(.noSpace(.video)), .failed(.unreadable(.video))])
     }
 
     /// iOS took the encoder back: never failed, back at the front at 0,
@@ -710,10 +710,10 @@ final class AttachmentSenderTests: XCTestCase {
         sender.send(album([id], kinds: [.video]))
         await sender.settle()
         XCTAssertTrue(d.attachmentSends.isEmpty)
-        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.tooLarge))
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.tooLarge(.video)))
         let m = ConversationModel(contact: "b", core: core, sender: sender)
         await m.onAppear()
-        XCTAssertEqual(m.notice, .notPrepared(.tooLarge))
+        XCTAssertEqual(m.notice, .notPrepared(.tooLarge(.video)))
         let english = Locale(identifier: "en")
         XCTAssertEqual(m.notice?.text(bundle: .strings(for: english), locale: english),
                        "This video is over 200 MB, even compressed")
@@ -750,6 +750,140 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertTrue(sender.pending(for: "b").isEmpty, "the core has it")
     }
 
+    // MARK: Files
+
+    /// A file outside our container, as the document picker hands it.
+    private func usersFile() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "user-docs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "Rapport.pdf")
+        try Data("%PDF-1.4 user".utf8).write(to: file)
+        return file
+    }
+
+    /// A file is one item, sent as is: kind `.file`, its name, nothing
+    /// stripped, with the caption and the message answered.
+    func testFileSendsAsOneItem() async {
+        let d = FakeDevice()
+        let files = FakeFiles()
+        let sender = make(d, FakePreparations(), files: files)
+        let id = UUID()
+        sender.enqueue(.document(URL(fileURLWithPath: "/tmp/Rapport.pdf")), id: id, size: .zero)
+        XCTAssertEqual(sender.state(of: id), .preparing(progress: nil))
+        sender.send(album([id], kinds: [.file], caption: "Voici", replyTo: 7))
+        await sender.settle()
+        XCTAssertEqual(files.calls, 1)
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        let send = d.attachmentSends.first
+        XCTAssertEqual(send?.items.count, 1)
+        let item = send?.items.first
+        XCTAssertEqual(item?.kind, .file)
+        XCTAssertEqual(item?.fileName, "Rapport.pdf")
+        XCTAssertEqual(item?.mime, "application/pdf")
+        XCTAssertEqual(item?.stripped, 0)
+        XCTAssertEqual(item?.originalBytes, 2_411_725)
+        XCTAssertNil(item?.blurhash)
+        XCTAssertEqual(item?.path, files.outputs.first?.path)
+        XCTAssertEqual(send?.caption, "Voici")
+        XCTAssertEqual(send?.replyTo, 7)
+    }
+
+    /// Each refusal of the preparation in a file's words; anything else
+    /// reads as unreadable. A video's words are unchanged.
+    func testFileFailures() async {
+        let english = Locale(identifier: "en")
+        let cases: [(any Error, PreparationFailure, String)] = [
+            (FilePreparationError.tooLarge, .tooLarge(.file), "This file is over 200 MB"),
+            (FilePreparationError.noSpace, .noSpace(.file), "Not enough space for this file"),
+            (FilePreparationError.unreadable, .unreadable(.file), "Couldn’t read this file"),
+            (CocoaError(.fileReadNoPermission), .unreadable(.file), "Couldn’t read this file"),
+        ]
+        for (error, failure, message) in cases {
+            let files = FakeFiles()
+            files.error = error
+            let sender = make(FakeDevice(), FakePreparations(), files: files)
+            let id = UUID()
+            sender.enqueue(.document(URL(fileURLWithPath: "/tmp/Rapport.pdf")), id: id, size: .zero)
+            await sender.settle()
+            XCTAssertEqual(sender.state(of: id), .failed(failure), "\(error)")
+            XCTAssertEqual(failure.message(bundle: .strings(for: english), locale: english), message)
+        }
+        XCTAssertEqual(PreparationFailure.tooLarge(.video).message(bundle: .strings(for: english), locale: english),
+                       "This video is over 200 MB, even compressed")
+    }
+
+    /// A cancelled preparation is a discard, never a failure: nothing is
+    /// said, and an album left empty goes without a word.
+    func testCancelledFileIsNotAFailure() async {
+        let d = FakeDevice()
+        let files = FakeFiles()
+        files.error = CancellationError()
+        let sender = make(d, FakePreparations(), files: files)
+        let id = UUID()
+        sender.enqueue(.document(URL(fileURLWithPath: "/tmp/Rapport.pdf")), id: id, size: .zero)
+        sender.send(album([id], kinds: [.file]))
+        await sender.settle()
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertNil(sender.failure(for: "b"))
+        XCTAssertTrue(sender.pending(for: "b").isEmpty)
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+    }
+
+    /// The user's file is never removed (Review Focus 2): discarded before
+    /// its preparation starts, while it copies, and once it is ready.
+    func testDiscardNeverDeletesUsersFile() async throws {
+        let picked = try usersFile()
+        let original = try Data(contentsOf: picked)
+
+        let before = make(FakeDevice(), FakePreparations(), files: FakeFiles(real: true))
+        let first = UUID()
+        before.enqueue(.document(picked), id: first, size: .zero)
+        before.discard(first)
+        await before.settle()
+        XCTAssertNil(before.state(of: first))
+        XCTAssertEqual(try Data(contentsOf: picked), original, "discarded before")
+
+        let held = FakeFiles(held: true, real: true)
+        let during = make(FakeDevice(), FakePreparations(), files: held)
+        let second = UUID()
+        during.enqueue(.document(picked), id: second, size: .zero)
+        await poll { held.calls == 1 }
+        during.discard(second)
+        held.release()
+        await during.settle()
+        XCTAssertNil(during.state(of: second))
+        XCTAssertEqual(try Data(contentsOf: picked), original, "discarded during")
+
+        let after = make(FakeDevice(), FakePreparations(), files: FakeFiles(real: true))
+        let third = UUID()
+        after.enqueue(.document(picked), id: third, size: .zero)
+        await after.settle()
+        guard case .ready(.file(let file))? = after.state(of: third) else { return XCTFail("not prepared") }
+        XCTAssertNotEqual(file.url.standardizedFileURL, picked.standardizedFileURL)
+        after.discard(third)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path), "its copy is removed")
+        XCTAssertEqual(try Data(contentsOf: picked), original, "discarded once ready")
+        AttachmentSender.removePickedCopy(.document(picked))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: picked.path), "never a picked copy")
+    }
+
+    /// Discarded while it copies: the copy finishing after it is removed,
+    /// and the item is forgotten.
+    func testDiscardWhileCopyingRemovesOutput() async {
+        let files = FakeFiles(held: true)
+        let sender = make(FakeDevice(), FakePreparations(), files: files)
+        let id = UUID()
+        sender.enqueue(.document(URL(fileURLWithPath: "/tmp/Rapport.pdf")), id: id, size: .zero)
+        await poll { files.calls == 1 }
+        sender.discard(id)
+        files.release()
+        await sender.settle()
+        XCTAssertEqual(files.outputs.count, 1, "the copy finished")
+        for output in files.outputs { XCTAssertFalse(FileManager.default.fileExists(atPath: output.path)) }
+        XCTAssertNil(sender.state(of: id))
+    }
+
     /// Each reason in its words: a photo keeps C's, whatever went wrong.
     func testFailureMessages() {
         let english = Locale(identifier: "en")
@@ -757,9 +891,12 @@ final class AttachmentSenderTests: XCTestCase {
         let cases: [(PreparationFailure, String, String)] = [
             (.unreadable(.photo), "Couldn’t prepare this photo", "Impossible de préparer cette photo"),
             (.unreadable(.video), "Couldn’t prepare this video", "Impossible de préparer cette vidéo"),
-            (.tooLarge, "This video is over 200 MB, even compressed", "Cette vidéo dépasse 200 Mo, même compressée"),
-            (.noSpace, "Not enough space to prepare this video", "Pas assez d’espace pour préparer cette vidéo"),
+            (.tooLarge(.video), "This video is over 200 MB, even compressed", "Cette vidéo dépasse 200 Mo, même compressée"),
+            (.noSpace(.video), "Not enough space to prepare this video", "Pas assez d’espace pour préparer cette vidéo"),
             (.unreadable(.voice), "Couldn’t record the voice message", "Impossible d’enregistrer le message vocal"),
+            (.unreadable(.file), "Couldn’t read this file", "Impossible de lire ce fichier"),
+            (.tooLarge(.file), "This file is over 200 MB", "Ce fichier dépasse 200 Mo"),
+            (.noSpace(.file), "Not enough space for this file", "Pas assez d’espace pour ce fichier"),
         ]
         for (failure, en, fr) in cases {
             XCTAssertEqual(failure.message(bundle: .strings(for: english), locale: english), en)

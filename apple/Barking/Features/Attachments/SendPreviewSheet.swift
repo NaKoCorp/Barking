@@ -6,7 +6,9 @@ import SwiftUI
 /// envoi"), full screen on `surface`: the item shown large (a video's
 /// poster, its compression and its meta line under it), the row of
 /// thumbnails (remove one, add up to 10), then the caption field and the
-/// send button where the composer has them, with its banners.
+/// send button where the composer has them, with its banners. In file mode,
+/// the file's card takes the large item's place, "The file is sent as is"
+/// sits above the caption, and there is no row of thumbnails.
 struct SendPreviewSheet: View {
     @Bindable var preview: SendPreviewModel
     @Bindable var model: ConversationModel
@@ -24,15 +26,27 @@ struct SendPreviewSheet: View {
         let items = preview.items
         VStack(spacing: 0) {
             topBar(count: items.count)
-            large(items)
-            if items.contains(where: { $0.kind == .video }) { metaLine(items) }
-            if preview.someNotLoaded {
-                Text("Some photos couldn’t be loaded").font(BarkingFont.sans(.footnote, size: 13))
-                    .foregroundStyle(Color.warnFg)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Space.s4).padding(.top, Space.s2)
+            if preview.holdsFile, let file = items.first {
+                FilePreviewCard(item: file)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, Space.s4)
+                Text("The file is sent as is").font(.attachmentWords)
+                    .foregroundStyle(Color.fgMuted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, Space.s4).padding(.bottom, Space.s3)
+                    .accessibilityIdentifier("preview.asIs")
+            } else {
+                large(items)
+                if items.contains(where: { $0.kind == .video }) { metaLine(items) }
+                if preview.someNotLoaded {
+                    Text("Some photos couldn’t be loaded").font(BarkingFont.sans(.footnote, size: 13))
+                        .foregroundStyle(Color.warnFg)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Space.s4).padding(.top, Space.s2)
+                }
+                thumbnails(items)
             }
-            thumbnails(items)
             composer
         }
         .background(Color.surface)
@@ -52,10 +66,13 @@ struct SendPreviewSheet: View {
 
     // MARK: Top bar
 
+    /// The close button, and the count of items but in file mode (P9).
     private func topBar(count: Int) -> some View {
         ZStack {
-            Text(verbatim: "\(count) / \(SendPreviewModel.maxItems)")
-                .font(.bMeta).foregroundStyle(Color.fgMuted)
+            if !preview.holdsFile {
+                Text(verbatim: "\(count) / \(SendPreviewModel.maxItems)")
+                    .font(.bMeta).foregroundStyle(Color.fgMuted)
+            }
             HStack {
                 Button(action: onClose) {
                     Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
@@ -225,8 +242,8 @@ struct PreviewPicture: Equatable {
         switch item.state {
         case .ready(.photo(let photo)): (url, mime, blurhash) = (photo.url, nil, photo.blurhash)
         case .ready(.video(let video)): (url, mime, blurhash) = (video.url, video.mime, video.blurhash)
-        // Never in the sheet: a voice has no picture.
-        case .ready(.voice): (url, mime, blurhash) = (nil, nil, nil)
+        // Never in the sheet: a voice and a file have no picture.
+        case .ready(.voice), .ready(.file): (url, mime, blurhash) = (nil, nil, nil)
         case .preparing where item.kind == .video:
             (url, mime, blurhash) = (item.source, item.source.map(VideoPreparer.mime(of:)), item.probe?.blurhash)
         case .preparing, .failed:
@@ -420,6 +437,103 @@ private struct PreviewThumbnail: View {
         if let still = await picture.image(maxPixel: Int((side * displayScale).rounded(.up))) { image = still }
     }
 }
+
+/// A file in the place of the large item (plan partie F, Decisions "preview
+/// sheet, file mode"): its type's symbol in a 72 pt `surfaceAlt` square,
+/// its name on three lines at most, cut in the middle, then its extension
+/// and size in Fira. While it is copied, C's short ring takes the square
+/// (after 300 ms, no flash); a failure says why in `warnFg`.
+struct FilePreviewCard: View {
+    let item: PreviewItem
+    @State private var spinner = false
+    @Environment(\.locale) private var locale
+
+    static let square: CGFloat = 72
+
+    var body: some View {
+        let strings = Bundle.strings(for: locale)
+        let name = SendPreviewModel.fileName(of: item)
+        let meta = SendPreviewModel.fileMeta(of: item, bundle: strings, locale: locale)
+        VStack(spacing: Space.s3) {
+            typeSquare(name: name)
+            Text(verbatim: name ?? String(localized: "File", bundle: strings, locale: locale))
+                .font(.bBodyLarge).foregroundStyle(Color.fg)
+                .lineLimit(3).truncationMode(.middle)
+                .multilineTextAlignment(.center)
+            if let meta {
+                Text(meta.styled).foregroundStyle(Color.fgMuted)
+                    .multilineTextAlignment(.center)
+            }
+            if case .failed(let reason) = item.state {
+                Text(reason.message(bundle: strings, locale: locale))
+                    .font(.bBodySmall).foregroundStyle(Color.warnFg)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("preview.fileFailure")
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("File, \(name ?? String(localized: "File", bundle: strings, locale: locale))"))
+        .accessibilityValue(Text(verbatim: [meta?.text, item.spokenState(bundle: strings, locale: locale)]
+            .compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityIdentifier("preview.file")
+    }
+
+    private func typeSquare(name: String?) -> some View {
+        let preparing = if case .preparing = item.state { true } else { false }
+        return ZStack {
+            Image(systemName: FileType.symbol(name: name, mime: FilePreparer.mime(forName: name)))
+                .font(.bSymbol(28, weight: .semibold, maximum: 40))
+                .foregroundStyle(Color.fgMuted)
+                .opacity(preparing && spinner ? 0 : 1)
+            if preparing && spinner { ProgressView().tint(Color.fgMuted) }
+        }
+        .frame(width: Self.square, height: Self.square)
+        .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.card))
+        .task(id: preparing) {
+            guard preparing else {
+                spinner = false
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { spinner = true }
+        }
+    }
+}
+
+#if DEBUG
+/// The file card in its three states, with the line under it.
+private struct FilePreviewSample: View {
+    let state: PreviewItem.State
+    let bytes: UInt64
+
+    var body: some View {
+        VStack(spacing: Space.s3) {
+            FilePreviewCard(item: PreviewItem(id: UUID(), kind: .file, size: .zero, source: nil, state: state,
+                                              file: FilePeek(name: "Rapport annuel 2026, version finale relue.pdf",
+                                                             bytes: bytes)))
+            Text("The file is sent as is").font(.attachmentWords).foregroundStyle(Color.fgMuted)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+#Preview("File, preparing") {
+    PreviewMatrix { FilePreviewSample(state: .preparing(progress: nil), bytes: 2_411_725) }
+}
+
+#Preview("File, ready") {
+    PreviewMatrix {
+        FilePreviewSample(state: .ready(.file(PreparedFile(url: URL(fileURLWithPath: "/tmp/x"),
+                                                           fileName: "Rapport annuel 2026, version finale relue.pdf",
+                                                           mime: "application/pdf", bytes: 2_411_725))),
+                          bytes: 2_411_725)
+    }
+}
+
+#Preview("File, too large") {
+    PreviewMatrix { FilePreviewSample(state: .failed(.tooLarge(.file)), bytes: 314_572_800) }
+}
+#endif
 
 /// Where a thumbnail's remove control sits: a 44 pt target centred near the
 /// tile's top-trailing corner (4 pt in), aligned top-trailing then shifted

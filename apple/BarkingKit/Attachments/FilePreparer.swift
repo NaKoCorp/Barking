@@ -27,6 +27,13 @@ public struct PreparedFile: Sendable, Equatable {
     /// The copy's size.
     public let bytes: UInt64
 
+    public init(url: URL, fileName: String?, mime: String, bytes: UInt64) {
+        self.url = url
+        self.fileName = fileName
+        self.mime = mime
+        self.bytes = bytes
+    }
+
     /// What `sendAttachments` takes. Sent as is: nothing stripped.
     public var input: AttachmentInput {
         AttachmentInput(path: url.path, kind: .file, mime: mime, width: 0, height: 0,

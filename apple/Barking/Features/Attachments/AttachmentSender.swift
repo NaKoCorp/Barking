@@ -6,23 +6,28 @@ import Synchronization
 import UIKit
 
 /// What an item of the preview sheet comes from: a picked photo file or
-/// movie (copied into `SharedPaths.preparing`), or the camera's photo.
+/// movie (copied into `SharedPaths.preparing`), the camera's photo, or a
+/// document picked in place (the user's own file, never ours to remove).
 /// `@unchecked`: the camera's metadata is a `[String: Any]` read once by the
 /// preparation and never written after the capture.
 enum PreviewSource: @unchecked Sendable {
     case file(URL)
     case camera(UIImage, metadata: [String: Any]?)
     case movie(URL)
+    case document(URL)
 
     var kind: AttachmentKind {
-        if case .movie = self { return .video }
-        return .photo
+        switch self {
+        case .movie: .video
+        case .document: .file
+        case .file, .camera: .photo
+        }
     }
 
     /// The file it comes from; nil for the camera's photo.
     var url: URL? {
         switch self {
-        case .file(let file), .movie(let file): file
+        case .file(let file), .movie(let file), .document(let file): file
         case .camera: nil
         }
     }
@@ -34,12 +39,14 @@ enum PreparedItem: Sendable, Equatable {
     case photo(PreparedPhoto)
     case video(PreparedVideo)
     case voice(PreparedVoice)
+    case file(PreparedFile)
 
     var input: AttachmentInput {
         switch self {
         case .photo(let photo): photo.input
         case .video(let video): video.input
         case .voice(let voice): voice.input
+        case .file(let file): file.input
         }
     }
 
@@ -48,15 +55,16 @@ enum PreparedItem: Sendable, Equatable {
         case .photo(let photo): photo.url
         case .video(let video): video.url
         case .voice(let voice): voice.url
+        case .file(let file): file.url
         }
     }
 
-    /// Nil for a voice: it has no picture.
+    /// Nil for a voice and a file: they have no picture.
     var blurhash: String? {
         switch self {
         case .photo(let photo): photo.blurhash
         case .video(let video): video.blurhash
-        case .voice: nil
+        case .voice, .file: nil
         }
     }
 
@@ -65,6 +73,7 @@ enum PreparedItem: Sendable, Equatable {
         case .photo: .photo
         case .video: .video
         case .voice: .voice
+        case .file: .file
         }
     }
 }
@@ -74,18 +83,22 @@ enum PreparationFailure: Equatable {
     /// Its source could not be read or written as that kind (a photo's
     /// every error reads so, F32).
     case unreadable(AttachmentKind)
-    /// A video over 200 MiB, by its estimate or once compressed.
-    case tooLarge
-    /// No room to write a video's compressed file.
-    case noSpace
+    /// Over 200 MiB: a video by its estimate or once compressed, a file
+    /// by its size.
+    case tooLarge(AttachmentKind)
+    /// No room to write a video's compressed file or a file's copy.
+    case noSpace(AttachmentKind)
 
     /// What the preview and the conversation say of it.
     func message(bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch self {
         case .unreadable(.video): String(localized: "Couldn’t prepare this video", bundle: bundle, locale: locale)
         case .unreadable(.voice): String(localized: "Couldn’t record the voice message", bundle: bundle, locale: locale)
+        case .unreadable(.file): String(localized: "Couldn’t read this file", bundle: bundle, locale: locale)
         case .unreadable: String(localized: "Couldn’t prepare this photo", bundle: bundle, locale: locale)
+        case .tooLarge(.file): String(localized: "This file is over 200 MB", bundle: bundle, locale: locale)
         case .tooLarge: String(localized: "This video is over 200 MB, even compressed", bundle: bundle, locale: locale)
+        case .noSpace(.file): String(localized: "Not enough space for this file", bundle: bundle, locale: locale)
         case .noSpace: String(localized: "Not enough space to prepare this video", bundle: bundle, locale: locale)
         }
     }
@@ -96,7 +109,8 @@ enum PreparationFailure: Equatable {
 /// bubble in "Preparing" already has its final ratio), the picked or filmed
 /// file it comes from (nil for a camera photo: what the preview draws a
 /// video's poster from until its output exists, F12), its preparation and,
-/// for a video, its probe.
+/// for a video, its probe; for a file, what its peek read (its name and
+/// size, before any copy).
 struct PreviewItem: Identifiable, Equatable {
     let id: UUID
     let kind: AttachmentKind
@@ -104,6 +118,8 @@ struct PreviewItem: Identifiable, Equatable {
     let source: URL?
     var state: State
     var probe: VideoProbe?
+    /// A `var` with a default, so the memberwise init keeps it (P9).
+    var file: FilePeek? = nil
 
     enum State: Equatable {
         /// Being prepared: a video's compression progress (0 while it
@@ -160,7 +176,8 @@ final class ActiveFlag: Sendable {
 /// task of its own, so that leaving the conversation or locking the screen
 /// does not stop it. On iOS 26, an album sent while its video compresses
 /// also asks for continued processing (`ContinuedCompression`), whose expiry
-/// interrupts that compression the same way.
+/// interrupts that compression the same way. A file is copied as is,
+/// outside both lanes, at once (plan partie F, Decisions "send shape").
 @MainActor @Observable
 final class AttachmentSender {
     /// Photo preparations running at once.
@@ -194,6 +211,7 @@ final class AttachmentSender {
     @ObservationIgnored private let preparePhoto: @Sendable (PreviewSource) throws -> PreparedPhoto
     @ObservationIgnored private let probeVideo: @Sendable (URL) async throws -> VideoProbe
     @ObservationIgnored private let prepareVideo: VideoPreparation
+    @ObservationIgnored private let prepareFile: @Sendable (URL) async throws -> PreparedFile
     /// Begins a background task of a name (`sendTask`, `compressTask`).
     @ObservationIgnored private let background: @MainActor (_ name: String,
                                                             _ onExpire: @escaping @MainActor () -> Void)
@@ -237,6 +255,8 @@ final class AttachmentSender {
     /// Items given up while being probed or prepared: what they leave is
     /// removed when that ends.
     @ObservationIgnored private var discarded: Set<UUID> = []
+    /// Documents being copied, by item id.
+    @ObservationIgnored private var copyingFiles: Set<UUID> = []
     /// Albums whose core call has started.
     @ObservationIgnored private var delivering: Set<UUID> = []
     /// The end of each album's background task.
@@ -259,14 +279,17 @@ final class AttachmentSender {
              case .file(let url): try PhotoPreparer.prepare(fileAt: url, into: SharedPaths.preparing)
              case .camera(let image, let metadata):
                  try PhotoPreparer.prepare(cameraImage: image, metadata: metadata, into: SharedPaths.preparing)
-             // Never here: a movie goes to the video lane.
-             case .movie: throw PhotoPreparationError.unreadable
+             // Never here: a movie goes to the video lane, a document is copied.
+             case .movie, .document: throw PhotoPreparationError.unreadable
              }
          },
          probeVideo: @escaping @Sendable (URL) async throws -> VideoProbe = VideoPreparer.probe,
          prepareVideo: @escaping VideoPreparation = { source, probe, isActive, progress in
              try await VideoPreparer.prepare(source, probe: probe, into: SharedPaths.preparing,
                                              isActive: isActive, progress: progress)
+         },
+         prepareFile: @escaping @Sendable (URL) async throws -> PreparedFile = {
+             try await FilePreparer.prepare($0, into: SharedPaths.preparing)
          },
          isActive: (@Sendable () -> Bool)? = nil,
          background: @escaping @MainActor (_ name: String, _ onExpire: @escaping @MainActor () -> Void)
@@ -276,6 +299,7 @@ final class AttachmentSender {
         self.preparePhoto = preparePhoto
         self.probeVideo = probeVideo
         self.prepareVideo = prepareVideo
+        self.prepareFile = prepareFile
         self.background = background
         self.continued = continued
         let flag = ActiveFlag(UIApplication.shared.applicationState == .active)
@@ -301,13 +325,18 @@ final class AttachmentSender {
     // MARK: Preparation
 
     /// Queues the preparation of `source` as item `id`: a photo in the
-    /// photo lane; a movie is probed at once, then waits for the video lane.
+    /// photo lane; a movie is probed at once, then waits for the video lane;
+    /// a document is copied at once, outside both.
     func enqueue(_ source: PreviewSource, id: UUID, size: CGSize) {
         guard states[id] == nil else { return }
-        if case .movie(let url) = source {
+        switch source {
+        case .movie(let url):
             states[id] = .preparing(progress: 0)
             startProbe(id, url)
-        } else {
+        case .document(let url):
+            states[id] = .preparing(progress: nil)
+            startFile(id, url)
+        case .file, .camera:
             states[id] = .preparing(progress: nil)
             photoQueue.append((id, source))
             pumpPhotos()
@@ -322,7 +351,8 @@ final class AttachmentSender {
     /// Gives up item `id` (removed from the sheet, the sheet closed, its
     /// album cancelled): a waiting one never starts, a running compression
     /// is cancelled, what a running one leaves is removed when it ends, a
-    /// ready one's file is removed now.
+    /// ready one's file is removed now. A document's copy is cancelled, and
+    /// removed if it ends anyway; the user's file itself is never touched.
     func discard(_ id: UUID) {
         if let at = photoQueue.firstIndex(where: { $0.id == id }) {
             let source = photoQueue.remove(at: at).source
@@ -341,7 +371,7 @@ final class AttachmentSender {
         switch states[id] {
         case .preparing?:
             discarded.insert(id)
-            if videoRuns[id] != nil { inFlight[id]?.cancel() }
+            if videoRuns[id] != nil || copyingFiles.contains(id) { inFlight[id]?.cancel() }
         case .ready(let item)?: try? FileManager.default.removeItem(at: item.url)
         case .failed?, nil: break
         }
@@ -403,6 +433,54 @@ final class AttachmentSender {
         pumpPhotos()
     }
 
+    /// Copies document `url` as item `id`, at once.
+    private func startFile(_ id: UUID, _ url: URL) {
+        copyingFiles.insert(id)
+        let prepareFile = self.prepareFile
+        inFlight[id] = Task {
+            let result: Result<PreparedFile, any Error>
+            do {
+                result = .success(try await prepareFile(url))
+            } catch {
+                result = .failure(error)
+            }
+            self.copied(id, result)
+        }
+    }
+
+    /// A document's copy ended. Discarded meanwhile, its copy is removed;
+    /// cancelled, it is a discard and says nothing (P6); otherwise ready or
+    /// failed for its reason.
+    private func copied(_ id: UUID, _ result: Result<PreparedFile, any Error>) {
+        copyingFiles.remove(id)
+        inFlight[id] = nil
+        if discarded.remove(id) != nil {
+            if case .success(let file) = result { try? FileManager.default.removeItem(at: file.url) }
+        } else {
+            switch result {
+            case .success(let file): states[id] = .ready(.file(file))
+            case .failure(let error):
+                if let reason = Self.failure(ofFile: error) {
+                    fail(id, reason)
+                } else {
+                    dropDiscarded(id)
+                }
+            }
+        }
+        advance()
+    }
+
+    /// What a document's preparation error says of it: nil when it was
+    /// cancelled, which is never a failure.
+    nonisolated static func failure(ofFile error: any Error) -> PreparationFailure? {
+        if error is CancellationError { return nil }
+        switch error as? FilePreparationError {
+        case .tooLarge?: return .tooLarge(.file)
+        case .noSpace?: return .noSpace(.file)
+        case .unreadable?, nil: return .unreadable(.file)
+        }
+    }
+
     private func startProbe(_ id: UUID, _ url: URL) {
         let probeVideo = self.probeVideo
         inFlight[id] = Task {
@@ -429,7 +507,7 @@ final class AttachmentSender {
             probes[id] = probe
             if probe.tooLarge {
                 Self.removePickedCopy(.movie(url))
-                fail(id, .tooLarge)
+                fail(id, .tooLarge(.video))
             } else {
                 videoQueue.append(VideoJob(id: id, source: url, probe: probe))
                 pumpVideos()
@@ -574,15 +652,17 @@ final class AttachmentSender {
         if interrupted || error is CancellationError { return nil }
         switch error as? VideoPreparationError {
         case .interrupted?: return nil
-        case .tooLarge?: return .tooLarge
-        case .noSpace?: return .noSpace
+        case .tooLarge?: return .tooLarge(.video)
+        case .noSpace?: return .noSpace(.video)
         case .unreadable?, .writeFailed?, nil: return .unreadable(.video)
         }
     }
 
     /// A picked file or movie lives in `SharedPaths.preparing` only for its
-    /// preparation (pre-flight F24); any other file is not ours to remove.
+    /// preparation (pre-flight F24); any other file is not ours to remove,
+    /// and a document never is: it is the user's own file, opened in place.
     nonisolated static func removePickedCopy(_ source: PreviewSource) {
+        if case .document = source { return }
         guard let url = source.url, PickedImage.isCopy(url) else { return }
         try? FileManager.default.removeItem(at: url)
     }
@@ -706,6 +786,16 @@ final class AttachmentSender {
         guard let album = albums.first(where: { $0.id == id }), !delivering.contains(id) else { return }
         for item in album.items { discard(item.id) }
         drop(id, failure: nil)
+    }
+
+    /// Item `id` was cancelled without a discard: it leaves its album
+    /// without a word, and an album left empty goes, saying nothing.
+    private func dropDiscarded(_ id: UUID) {
+        forget(id)
+        for index in albums.indices.reversed() where albums[index].items.contains(where: { $0.id == id }) {
+            albums[index].items.removeAll { $0.id == id }
+            if albums[index].items.isEmpty { drop(albums[index].id, failure: nil) }
+        }
     }
 
     /// Item `id` failed: it leaves its album, and an album left empty goes.
