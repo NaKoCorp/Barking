@@ -230,8 +230,9 @@ final class FakeVideos: @unchecked Sendable {
 
 /// A stand-in for `FilePreparer.prepare` in `AttachmentSender`: it counts
 /// its calls, waits until released when held, then throws `error` if set,
-/// runs the real preparation when `real`, or else writes a 3-byte output of
-/// its own in the temporary directory and returns it as `name`, `bytes`.
+/// runs the real preparation when `real`, or else writes a 3-byte output in
+/// a folder of its own (removed with the fake) and returns it as `name`,
+/// `bytes`.
 final class FakeFiles: @unchecked Sendable {
     private let lock = NSLock()
     private var held: Bool
@@ -242,12 +243,20 @@ final class FakeFiles: @unchecked Sendable {
     let name: String
     let bytes: UInt64
     let real: Bool
+    /// Where the fake outputs go: this fake's own folder, removed with it,
+    /// so no test leaves its copies in the temporary directory.
+    private let dir = FileManager.default.temporaryDirectory.appending(path: "FakeFiles-\(UUID().uuidString)",
+                                                                       directoryHint: .isDirectory)
 
     init(held: Bool = false, name: String = "Rapport.pdf", bytes: UInt64 = 2_411_725, real: Bool = false) {
         self.held = held
         self.name = name
         self.bytes = bytes
         self.real = real
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: dir)
     }
 
     var calls: Int { lock.withLock { _calls } }
@@ -284,7 +293,8 @@ final class FakeFiles: @unchecked Sendable {
         }
         if let error { throw error }
         if real { return try await FilePreparer.prepare(picked, into: try SharedPaths.preparing) }
-        let output = FileManager.default.temporaryDirectory.appending(path: "file-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let output = dir.appending(path: "file-\(UUID().uuidString)")
         try Data([1, 2, 3]).write(to: output)
         lock.withLock { _outputs.append(output) }
         return PreparedFile(url: output, fileName: name, mime: FilePreparer.mime(forName: name), bytes: bytes)
