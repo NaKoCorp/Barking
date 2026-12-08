@@ -448,9 +448,11 @@ final class AttachmentSender {
         }
     }
 
-    /// A document's copy ended. Discarded meanwhile, its copy is removed;
-    /// cancelled, it is a discard and says nothing (P6); otherwise ready or
-    /// failed for its reason.
+    /// A document's copy ended. Discarded meanwhile (we cancelled it, P6),
+    /// its copy is removed and nothing is said; otherwise ready or failed
+    /// for its reason. A cancel we did not ask for (the system's, an
+    /// iCloud download stopped from Files) is a failure, never a silent
+    /// drop: the item may be in an album already sent.
     private func copied(_ id: UUID, _ result: Result<PreparedFile, any Error>) {
         copyingFiles.remove(id)
         inFlight[id] = nil
@@ -459,21 +461,15 @@ final class AttachmentSender {
         } else {
             switch result {
             case .success(let file): states[id] = .ready(.file(file))
-            case .failure(let error):
-                if let reason = Self.failure(ofFile: error) {
-                    fail(id, reason)
-                } else {
-                    dropDiscarded(id)
-                }
+            case .failure(let error): fail(id, Self.failure(ofFile: error))
             }
         }
         advance()
     }
 
-    /// What a document's preparation error says of it: nil when it was
-    /// cancelled, which is never a failure.
-    nonisolated static func failure(ofFile error: any Error) -> PreparationFailure? {
-        if error is CancellationError { return nil }
+    /// What a document's preparation error says of it; anything unnamed
+    /// (a system cancel included) reads as unreadable.
+    nonisolated static func failure(ofFile error: any Error) -> PreparationFailure {
         switch error as? FilePreparationError {
         case .tooLarge?: return .tooLarge(.file)
         case .noSpace?: return .noSpace(.file)
@@ -786,16 +782,6 @@ final class AttachmentSender {
         guard let album = albums.first(where: { $0.id == id }), !delivering.contains(id) else { return }
         for item in album.items { discard(item.id) }
         drop(id, failure: nil)
-    }
-
-    /// Item `id` was cancelled without a discard: it leaves its album
-    /// without a word, and an album left empty goes, saying nothing.
-    private func dropDiscarded(_ id: UUID) {
-        forget(id)
-        for index in albums.indices.reversed() where albums[index].items.contains(where: { $0.id == id }) {
-            albums[index].items.removeAll { $0.id == id }
-            if albums[index].items.isEmpty { drop(albums[index].id, failure: nil) }
-        }
     }
 
     /// Item `id` failed: it leaves its album, and an album left empty goes.

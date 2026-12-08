@@ -813,9 +813,11 @@ final class AttachmentSenderTests: XCTestCase {
                        "This video is over 200 MB, even compressed")
     }
 
-    /// A cancelled preparation is a discard, never a failure: nothing is
-    /// said, and an album left empty goes without a word.
-    func testCancelledFileIsNotAFailure() async {
+    /// A copy the system cancelled (not a discard: an iCloud download
+    /// stopped from Files) after Send is a failure, said on the row, never
+    /// a silent drop (F4-1). Our own cancel stays silent
+    /// (`testDiscardWhileCopyingRemovesOutput`).
+    func testSystemCancelledFileFails() async {
         let d = FakeDevice()
         let files = FakeFiles()
         files.error = CancellationError()
@@ -824,8 +826,7 @@ final class AttachmentSenderTests: XCTestCase {
         sender.enqueue(.document(URL(fileURLWithPath: "/tmp/Rapport.pdf")), id: id, size: .zero)
         sender.send(album([id], kinds: [.file]))
         await sender.settle()
-        XCTAssertNil(sender.state(of: id))
-        XCTAssertNil(sender.failure(for: "b"))
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared(.unreadable(.file)))
         XCTAssertTrue(sender.pending(for: "b").isEmpty)
         XCTAssertTrue(d.attachmentSends.isEmpty)
     }
@@ -844,6 +845,10 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertNil(before.state(of: first))
         XCTAssertEqual(try Data(contentsOf: picked), original, "discarded before")
 
+        // "During" for the sender: its copy task has started. The fake is
+        // held before the real preparation, so the discard lands before
+        // any byte is copied; a cancel in the middle of the copy itself is
+        // `FilePreparerTests.testCancelStopsCopy` (Task 3).
         let held = FakeFiles(held: true, real: true)
         let during = make(FakeDevice(), FakePreparations(), files: held)
         let second = UUID()
