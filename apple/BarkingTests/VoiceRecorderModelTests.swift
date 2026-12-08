@@ -529,6 +529,31 @@ final class VoiceRecorderModelTests: XCTestCase {
         XCTAssertEqual(idle, [true, false])
     }
 
+    /// The screen went without `leave()` (fix 1): the model's deinit stops
+    /// the recording into a draft and gives the idle timer back.
+    func testDeinitWhileLockedKeepsDraft() async throws {
+        var model: VoiceRecorderModel? = makeModel()
+        await model?.toggle()
+        engine.ms = 2500
+        weak let gone = model
+        model = nil
+        XCTAssertNil(gone)
+        XCTAssertEqual(VoiceDraftStore(dir: { self.draftDir }).draft(for: "alice")?.durationMs, 2500)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(idle, [true, false])
+    }
+
+    /// A failure is said until the next press, or until the conversation
+    /// shows again (fix 1).
+    func testNoticeClearsOnReappear() async throws {
+        let model = makeModel()
+        engine.startError = VoiceRecorderError.refused
+        await model.pressBegan()
+        XCTAssertNotNil(model.notice)
+        model.restoreDraft()
+        XCTAssertNil(model.notice)
+    }
+
     func testDraftSurvivesRelaunch() async throws {
         var first: VoiceRecorderModel? = makeModel()
         await first?.pressBegan()

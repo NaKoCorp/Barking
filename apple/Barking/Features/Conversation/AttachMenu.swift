@@ -82,16 +82,26 @@ struct ComposerTrailingControl: View {
         self.onSend = onSend
     }
 
-    private enum Shown: Equatable { case send, mic, voiceSend }
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    enum Shown: Equatable { case send, mic, voiceSend }
 
     /// Holding keeps the microphone under the finger, whatever the field.
-    private var shown: Shown {
-        guard let recorder else { return .send }
-        switch recorder.phase {
+    /// With VoiceOver, locked keeps it too, as "Stop recording": the
+    /// focused element stays and nothing is read into the open microphone.
+    static func shown(phase: VoiceRecorderModel.Phase?, mode: ComposerTrailing.Mode,
+                      voiceOver: Bool) -> Shown {
+        guard let phase else { return .send }
+        switch phase {
         case .holding: return .mic
-        case .locked, .review: return .voiceSend
+        case .locked: return voiceOver ? .mic : .voiceSend
+        case .review: return .voiceSend
         case .idle, .denied: return mode == .voice ? .mic : .send
         }
+    }
+
+    private var shown: Shown {
+        Self.shown(phase: recorder?.phase, mode: mode, voiceOver: voiceOver || UITestFlags.voiceOver)
     }
 
     var body: some View {

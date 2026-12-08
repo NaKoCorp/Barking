@@ -21,10 +21,11 @@ struct WaveformView: View {
     /// Under this width, 64 bars of 1 pt and their 63 gaps overflow.
     static let fullWidth: CGFloat = 127
 
-    /// `max(1, floor((width − 63) / 64))`, the width at most 192 pt.
-    static func barWidth(available: CGFloat) -> CGFloat {
+    /// `max(1, floor((width − (bars − 1)) / bars))`, the width at most
+    /// 192 pt: `(width − 63) / 64` for 64 bars.
+    static func barWidth(available: CGFloat, bars: Int = count) -> CGFloat {
         let width = min(available, maxWidth)
-        return max(1, ((width - CGFloat(count - 1)) / CGFloat(count)).rounded(.down))
+        return max(1, ((width - CGFloat(bars - 1)) / CGFloat(bars)).rounded(.down))
     }
 
     /// 64, or 32 below 127 pt.
@@ -47,17 +48,17 @@ struct WaveformView: View {
     var body: some View {
         Canvas { context, size in
             let n = Self.bars(available: size.width)
-            let bar = n == Self.count
-                ? Self.barWidth(available: size.width)
-                : max(1, ((min(size.width, Self.maxWidth) - CGFloat(n - 1)) / CGFloat(n)).rounded(.down))
+            let bar = Self.barWidth(available: size.width, bars: n)
             let slots = Self.slots(values, bars: n)
             let playedUpTo = Int((min(max(progress, 0), 1) * Double(n)).rounded())
+            // Laid out from the right edge: too narrow, the oldest values
+            // are the ones cut, and the live meter grows from the right.
             for (i, value) in slots.enumerated() {
                 guard let value else { continue }
                 let height = 2 + CGFloat(value) / 15 * 22
-                let rect = CGRect(x: CGFloat(i) * (bar + 1), y: (size.height - height) / 2,
-                                  width: bar, height: height)
-                guard rect.maxX <= size.width else { break }
+                let x = size.width - CGFloat(n - i) * (bar + 1) + 1
+                guard x >= 0 else { continue }
+                let rect = CGRect(x: x, y: (size.height - height) / 2, width: bar, height: height)
                 context.fill(Path(roundedRect: rect, cornerRadius: bar / 2),
                              with: .color(i < playedUpTo ? played : rest))
             }

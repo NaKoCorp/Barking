@@ -107,8 +107,12 @@ final class VoiceRecorderModel {
         }
     }
 
-    deinit {
+    /// The safety net when the screen went without `leave()`: a recording
+    /// still open stops into a review draft, the microphone and the idle
+    /// timer let go.
+    isolated deinit {
         for observer in observers { center.removeObserver(observer) }
+        leave()
     }
 
     // MARK: Gesture
@@ -116,6 +120,8 @@ final class VoiceRecorderModel {
     /// Touch-down on the microphone.
     func pressBegan() async {
         guard phase == .idle, starting == nil else { return }
+        // An earlier failure is said until the next try.
+        notice = nil
         switch access() {
         case .ask:
             // The system prompt is the explanation; this press records nothing.
@@ -180,6 +186,7 @@ final class VoiceRecorderModel {
         switch phase {
         case .idle:
             guard starting == nil else { return }
+            notice = nil
             switch access() {
             case .ask: await ask()
             case .denied: phase = .denied
@@ -245,6 +252,8 @@ final class VoiceRecorderModel {
 
     /// On appear: the contact's draft comes back in review.
     func restoreDraft() {
+        // Back on screen: an earlier failure is no longer news.
+        if phase == .idle, starting == nil { notice = nil }
         guard phase == .idle, starting == nil,
               let draft = drafts.draft(for: contact, excluding: sending)
         else { return }

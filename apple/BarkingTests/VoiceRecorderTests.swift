@@ -228,6 +228,25 @@ final class VoiceRecorderTests: XCTestCase {
         XCTAssertEqual(focus.holder, .voice, "a stale token lets nothing go")
     }
 
+    /// The safety net (fix 1): an engine that goes while recording stops
+    /// its recorder and lets the session go.
+    func testDeinitStopsAndLetsGo() async throws {
+        let focus = AudioFocus { _ in }
+        var made: FakeRecorder?
+        var engine: AudioRecorderEngine? = AudioRecorderEngine(focus: focus, onPreempted: {}) { url, settings in
+            let recorder = try FakeRecorder(url: url, settings: settings, session: SessionState())
+            made = recorder
+            return recorder
+        }
+        try await engine?.start(to: dir.appending(path: "rec.m4a"))
+        XCTAssertEqual(focus.holder, .recording)
+        weak let gone = engine
+        engine = nil
+        XCTAssertNil(gone)
+        XCTAssertEqual(made?.stopCalls, 1)
+        XCTAssertNil(focus.holder)
+    }
+
     /// Nothing written: `stop` gives nil and lets the focus go.
     func testStopWithoutFileIsNil() async throws {
         let focus = AudioFocus { _ in }

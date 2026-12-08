@@ -44,9 +44,11 @@ private final class RecorderLink {
 }
 
 /// Where VoiceOver goes as the recording changes (plan Decisions
-/// "VoiceOver"): to the stop once started, to "Listen again" once stopped.
+/// "VoiceOver"): to "Listen again" once stopped. While recording it stays
+/// on the microphone, which becomes "Stop recording": nothing is read into
+/// the open microphone.
 enum VoiceComposerFocus: Hashable {
-    case stop, listen
+    case listen
 }
 
 extension VoicePlayer {
@@ -77,6 +79,8 @@ struct VoiceMicControl: View {
     var body: some View {
         Group {
             if voiceOver || UITestFlags.voiceOver {
+                // The button's own activation is the one path: one
+                // double-tap, one `toggle`.
                 Button(action: toggle) { circle }
                     .buttonStyle(.plain)
             } else {
@@ -84,10 +88,11 @@ struct VoiceMicControl: View {
                     .contentShape(.circle)
                     .gesture(press)
                     .accessibilityAddTraits(.isButton)
+                    // Voice Control, Switch Control, Full Keyboard Access.
+                    .accessibilityAction(.default, toggle)
             }
         }
         .accessibilityLabel(recorder.phase == .locked ? Text("Stop recording") : Text("Record a voice message"))
-        .accessibilityAction(.default, toggle)
         .accessibilityIdentifier("composer.mic")
         .onChange(of: touching) { _, down in
             // The system cancelled the gesture (no `onEnded`): that is no
@@ -101,7 +106,9 @@ struct VoiceMicControl: View {
     }
 
     private var circle: some View {
-        Image(systemName: "mic").font(.bSymbol(17, weight: .semibold, maximum: 26))
+        // Locked (the VoiceOver path keeps it then): the stop.
+        Image(systemName: recorder.phase == .locked ? "stop.fill" : "mic")
+            .font(.bSymbol(17, weight: .semibold, maximum: 26))
             .foregroundStyle(Color.white)
             .frame(width: 44, height: 44)
             .background(Color.accentFill, in: .circle)
@@ -163,7 +170,7 @@ struct VoiceComposerRow: View {
     var body: some View {
         switch recorder.phase {
         case .holding: VoiceRecordingRow(recorder: recorder)
-        case .locked: VoiceLockedRow(recorder: recorder, focus: focus)
+        case .locked: VoiceLockedRow(recorder: recorder)
         case .review(let draft): VoiceReviewRow(recorder: recorder, draft: draft, focus: focus)
         case .idle, .denied: EmptyView()
         }
@@ -202,7 +209,6 @@ struct VoiceRecordingRow: View {
 /// Locked: `[trash]  ● 0:12 ▁▃▅  [stop]`, the send in the right circle.
 struct VoiceLockedRow: View {
     let recorder: VoiceRecorderModel
-    let focus: AccessibilityFocusState<VoiceComposerFocus?>.Binding
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -226,7 +232,6 @@ struct VoiceLockedRow: View {
             VoiceRowButton(symbol: "stop.fill", label: Text("Stop recording"), color: .fg, id: "voice.stop") {
                 recorder.stopToReview()
             }
-            .accessibilityFocused(focus, equals: .stop)
         }
     }
 }
@@ -356,10 +361,12 @@ private struct VoiceClock: View {
 struct RecordingDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
+    /// 8 pt at the default size, growing with the clock beside it.
+    @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 8
 
     var body: some View {
         Circle().fill(Color.danger)
-            .frame(width: 8, height: 8)
+            .frame(width: size, height: size)
             .opacity(dim ? 0.4 : 1)
             .onAppear { pulse(!reduceMotion) }
             .onChange(of: reduceMotion) { _, reduced in pulse(!reduced) }

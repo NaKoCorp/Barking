@@ -85,6 +85,17 @@ final class AudioRecorderEngine: NSObject, VoiceRecorderEngine {
         self.makeRecorder = makeRecorder
     }
 
+    /// The safety net when the model went without `stop`: the recorder
+    /// ends (its file stays for the draft store's own sweep) and the
+    /// session goes back.
+    isolated deinit {
+        if let recorder {
+            recorder.delegate = nil
+            if recorder.isRecording { recorder.stop() }
+        }
+        if let token { focus.release(token) }
+    }
+
     func start(to url: URL) async throws {
         generation += 1
         let current = generation

@@ -407,11 +407,12 @@ struct ConversationView: View {
                 // stop either way: `onAppear` turns them on again, and a
                 // conversation popped under its cover must not keep them.
                 model.onDisappear(underCover: presentsCover)
-                // Left (popped, another tab, the tabs gone at a wipe): a
-                // recording stops into a review draft, the microphone and
-                // the idle timer let go. The background is the model's own
-                // (`RecordingStop`).
-                if !presentsCover { recorder?.leave() }
+                // Gone (popped, even under one of its covers, another tab,
+                // the tabs gone at a wipe): a recording stops into a review
+                // draft, the microphone and the idle timer let go. iOS 26
+                // does not call this under a cover. The background is the
+                // model's own (`RecordingStop`).
+                recorder?.leave()
                 syncLoop?.conversationOpen = false
                 draftSave?.cancel()
                 Task { await model.saveDraft() }
@@ -1373,11 +1374,8 @@ struct ComposerView: View {
         }
         .onChange(of: recorder?.phase) { _, now in
             guard voiceOver || UITestFlags.voiceOver else { return }
-            switch now {
-            case .locked: voiceFocus = .stop
-            case .review: voiceFocus = .listen
-            default: break
-            }
+            // Only once the microphone is closed: nothing is read into it.
+            if case .review = now { voiceFocus = .listen }
         }
         .alert(Text("Barking can’t use the microphone. Allow it in Settings."), isPresented: micDenied) {
             Button("Open Settings") {

@@ -9,6 +9,8 @@ final class WaveformViewTests: XCTestCase {
         XCTAssertEqual(WaveformView.barWidth(available: 192), 2, "floored from 2.016")
         XCTAssertEqual(WaveformView.barWidth(available: 100), 1, "never under 1 pt")
         XCTAssertEqual(WaveformView.barWidth(available: 400), 2, "the width stops at 192 pt")
+        XCTAssertEqual(WaveformView.barWidth(available: 100, bars: 32), 2, "floor((100 − 31) / 32)")
+        XCTAssertEqual(WaveformView.barWidth(available: 40, bars: 32), 1)
     }
 
     func testBarCount() {
