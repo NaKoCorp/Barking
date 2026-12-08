@@ -95,9 +95,9 @@ struct ConversationView: View {
     @Environment(AudioFocus.self) private var audioFocus: AudioFocus?
     /// Plays the voice bubbles, app-wide (nil in previews).
     @Environment(VoicePlayer.self) private var player: VoicePlayer?
-    /// The message whose file the opener could not open (P12); Task 7's
-    /// `FileOpener.failed` takes its place.
-    @State private var fileOpenFailure: Int64?
+    /// Opens a lone file: Quick Look, or the share sheet for web content
+    /// (partie F); its `failed` puts the error under that bubble only.
+    @State private var fileOpener = FileOpener()
     /// The voice recording of this conversation (partie E), made at the
     /// first appearance, once the audio owner can be read.
     @State private var recorder: VoiceRecorderModel?
@@ -324,6 +324,7 @@ struct ConversationView: View {
                           capturing: $capturing, cameraDenied: $cameraDenied,
                           cameraRestricted: $cameraRestricted) { captured($0) }
             .fileSources(picking: $pickingFile) { picked($0) }
+            .fileOpener(fileOpener)
             // However it goes (closed, sent, swiped away): what was not
             // handed to the sender is given up, and a pick still loading
             // finds the model closed. Not on the sheet's own disappearance:
@@ -559,17 +560,20 @@ struct ConversationView: View {
     }
 
     /// A full-screen cover of this conversation is up, or going up: the
-    /// preview sheet, the camera, the viewer or a video's player.
+    /// preview sheet, the camera, the viewer, a video's player, or a file's
+    /// Quick Look or share sheet.
     private var presentsCover: Bool {
         Self.presentsCover(preview: preview != nil, viewing: viewing != nil, capturing: capturing,
-                           playing: playing != nil)
+                           playing: playing != nil, opening: fileOpener.preview != nil || fileOpener.share != nil)
     }
 
-    /// The player counts (pre-flight F3): presented through UIKit, it can
-    /// make this view disappear, and leaving would drop the delay and the
-    /// changes that close it when its ephemeral is erased.
-    static func presentsCover(preview: Bool, viewing: Bool, capturing: Bool, playing: Bool) -> Bool {
-        preview || viewing || capturing || playing
+    /// The player counts (pre-flight F3), and so do Quick Look and the
+    /// share sheet (partie F, P15): presented over this view, they can make
+    /// it disappear, and leaving would drop the delay and the changes that
+    /// close them when their ephemeral is erased.
+    static func presentsCover(preview: Bool, viewing: Bool, capturing: Bool, playing: Bool,
+                              opening: Bool) -> Bool {
+        preview || viewing || capturing || playing || opening
     }
 
     private var previewShown: Binding<Bool> {
@@ -1130,14 +1134,23 @@ struct ConversationView: View {
         }
     }
 
-    /// Opens the row's file: Quick Look, or the share sheet for web content.
-    /// Task 7's `FileOpener` plugs in here; until then it does nothing.
-    private func openFile(_ item: ConversationModel.Item) {}
+    /// Opens the row's lone file, once it is here: Quick Look, or the share
+    /// sheet for web content (`FileType.isWeb`, as its icon says). It
+    /// closes by itself when the message or the file goes.
+    private func openFile(_ item: ConversationModel.Item) {
+        guard let info = FileBubble.lone(attachments: item.attachments, preparing: item.preparing)?.info
+        else { return }
+        fileOpener.open(info, messageId: item.id)
+        fileOpener.closeWhenGone(in: model)
+    }
 
     /// The opener failed on this message's file: "Couldn’t open this file"
     /// under its meta only (P12).
     private func fileOpenFailed(_ item: ConversationModel.Item) -> Bool {
-        fileOpenFailure == item.id
+        guard let failed = fileOpener.failed,
+              let info = FileBubble.lone(attachments: item.attachments, preparing: item.preparing)?.info
+        else { return false }
+        return failed == (item.id, info.index)
     }
 
     /// VoiceOver's swipe up or down on the current voice: ±5 s.

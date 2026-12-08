@@ -411,7 +411,7 @@ final class ConversationModelTests: XCTestCase {
         await m.observeChanges()
         m.ttl = 300
         m.onDisappear(underCover: ConversationView.presentsCover(preview: false, viewing: false, capturing: false,
-                                                                 playing: true))
+                                                                 playing: true, opening: false))
         XCTAssertEqual(m.ttl, 300, "the player is not leaving")
         d.messageList = ["b": []]
         try await core.cancelAttachment(4, index: 0, contact: "b")
