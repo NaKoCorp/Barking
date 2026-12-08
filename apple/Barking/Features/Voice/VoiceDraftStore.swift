@@ -51,10 +51,13 @@ final class VoiceDraftStore {
         self.dir = dir
     }
 
-    /// Moves `recording` in as the contact's draft, replacing an older one.
-    func save(recording: URL, contact: String, durationMs: UInt32) throws -> VoiceDraft {
+    /// Moves `recording` in as the contact's draft, replacing an older one
+    /// unless its id is in `keeping` (a draft being sent, or one whose send
+    /// failed and that has not come back yet).
+    func save(recording: URL, contact: String, durationMs: UInt32,
+              keeping: Set<UUID> = []) throws -> VoiceDraft {
         let folder = try dir()
-        let older = drafts(in: folder).filter { $0.contact == contact }
+        let older = drafts(in: folder).filter { $0.contact == contact && !keeping.contains($0.id) }
         let id = UUID()
         let made = VoiceDraft(id: id, contact: contact, durationMs: durationMs,
                               file: Self.recording(id, in: folder))
@@ -69,10 +72,11 @@ final class VoiceDraftStore {
         return made
     }
 
-    /// The contact's draft, the newest when several were left.
-    func draft(for contact: String) -> VoiceDraft? {
+    /// The contact's draft, the newest when several were left, leaving out
+    /// the ids in `excluding` (drafts being sent).
+    func draft(for contact: String, excluding: Set<UUID> = []) -> VoiceDraft? {
         guard let folder = try? dir() else { return nil }
-        return drafts(in: folder).first { $0.contact == contact }
+        return drafts(in: folder).first { $0.contact == contact && !excluding.contains($0.id) }
     }
 
     func remove(_ id: UUID) {

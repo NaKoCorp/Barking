@@ -43,13 +43,12 @@ final class VoiceRecorderModel {
     @ObservationIgnored private let send: @MainActor (VoiceDraft) async -> Bool
     @ObservationIgnored private let idleTimer: @MainActor (Bool) -> Void
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
+    @ObservationIgnored private let haptic: @MainActor (Haptic) -> Void
     @ObservationIgnored private let center: NotificationCenter
     @ObservationIgnored nonisolated(unsafe) private var observers: [any NSObjectProtocol] = []
 
     /// A start waiting for the session (F5), and what ended it meanwhile.
     private struct Starting {
-        let id: UUID
-        let url: URL
         let locked: Bool
         var ended: Ending?
     }
@@ -68,6 +67,14 @@ final class VoiceRecorderModel {
     @ObservationIgnored private var recording: URL?
     @ObservationIgnored private var meter: Task<Void, Never>?
     @ObservationIgnored private var hintRun = 0
+    /// Drafts whose `send` has not returned: never shown again nor replaced
+    /// meanwhile.
+    @ObservationIgnored private var sending: Set<UUID> = []
+    /// Drafts whose send was refused while another recording or draft was
+    /// on screen: kept on disk, not replaced, until they come back.
+    @ObservationIgnored private var refused: Set<UUID> = []
+    /// The microphone prompt is up: another press asks nothing more.
+    @ObservationIgnored private var asking = false
 
     init(contact: String, engine: VoiceRecorderEngine, drafts: VoiceDraftStore,
          access: @escaping () -> MicAccess = MicAccess.current,
@@ -76,7 +83,8 @@ final class VoiceRecorderModel {
          send: @escaping @MainActor (VoiceDraft) async -> Bool,
          notifications: NotificationCenter = .default,
          idleTimer: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 },
-         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+         haptic: @escaping @MainActor (Haptic) -> Void = { $0.play() }) {
         self.contact = contact
         self.engine = engine
         self.drafts = drafts
@@ -86,6 +94,7 @@ final class VoiceRecorderModel {
         self.send = send
         self.idleTimer = idleTimer
         self.sleep = sleep
+        self.haptic = haptic
         self.center = notifications
         engine.onFinished = { [weak self] in self?.interrupted() }
         // F7d: parsed on `.main` into a Bool, then on the main actor.
@@ -110,7 +119,7 @@ final class VoiceRecorderModel {
         switch access() {
         case .ask:
             // The system prompt is the explanation; this press records nothing.
-            _ = await request()
+            await ask()
         case .denied:
             phase = .denied
         case .allowed:
@@ -127,20 +136,20 @@ final class VoiceRecorderModel {
             waiting.ended = .cancelled
             starting = waiting
             _ = engine.stop()
-            Haptic.voiceCancel.play()
+            haptic(.voiceCancel)
             return
         }
         guard phase == .holding else { return }
         if left {
             discard()
-            Haptic.voiceCancel.play()
+            haptic(.voiceCancel)
             return
         }
         cancelOffset = min(0, translation.width)
         if -translation.height > Self.lockDistance {
             cancelOffset = 0
             phase = .locked
-            Haptic.voiceLock.play()
+            haptic(.voiceLock)
         }
     }
 
@@ -172,7 +181,7 @@ final class VoiceRecorderModel {
         case .idle:
             guard starting == nil else { return }
             switch access() {
-            case .ask: _ = await request()
+            case .ask: await ask()
             case .denied: phase = .denied
             case .allowed: await start(locked: true)
             }
@@ -181,6 +190,13 @@ final class VoiceRecorderModel {
         default:
             return
         }
+    }
+
+    private func ask() async {
+        guard !asking else { return }
+        asking = true
+        _ = await request()
+        asking = false
     }
 
     func stopToReview() {
@@ -209,9 +225,11 @@ final class VoiceRecorderModel {
             drafts.remove(draft.id)
             phase = .idle
             elapsedMs = 0
+            // A draft whose send was refused meanwhile comes back.
+            restoreDraft()
         case .locked:
             discard()
-            Haptic.voiceCancel.play()
+            haptic(.voiceCancel)
         default:
             return
         }
@@ -227,7 +245,10 @@ final class VoiceRecorderModel {
 
     /// On appear: the contact's draft comes back in review.
     func restoreDraft() {
-        guard phase == .idle, starting == nil, let draft = drafts.draft(for: contact) else { return }
+        guard phase == .idle, starting == nil,
+              let draft = drafts.draft(for: contact, excluding: sending)
+        else { return }
+        refused.remove(draft.id)
         phase = .review(draft)
         elapsedMs = draft.durationMs
     }
@@ -275,8 +296,7 @@ final class VoiceRecorderModel {
             failed()
             return
         }
-        let id = UUID()
-        starting = Starting(id: id, url: url, locked: locked)
+        starting = Starting(locked: locked)
         var thrown = false
         do {
             try await engine.start(to: url)
@@ -295,12 +315,15 @@ final class VoiceRecorderModel {
             return
         }
         recording = url
+        // A hint from an earlier short press goes.
+        hintRun += 1
+        hintShown = false
         elapsedMs = 0
         levels = []
         cancelOffset = 0
         phase = locked ? .locked : .holding
         idleTimer(true)
-        Haptic.voiceStart.play()
+        haptic(.voiceStart)
         startMeter()
     }
 
@@ -325,7 +348,8 @@ final class VoiceRecorderModel {
             return nil
         }
         do {
-            let draft = try drafts.save(recording: written, contact: contact, durationMs: ms)
+            let draft = try drafts.save(recording: written, contact: contact, durationMs: ms,
+                                        keeping: sending.union(refused))
             elapsedMs = ms
             return draft
         } catch {
@@ -349,19 +373,23 @@ final class VoiceRecorderModel {
         elapsedMs = 0
     }
 
-    /// Back to idle at once; the draft goes once `send` has it, and comes
-    /// back in review if it was refused (F14).
+    /// Back to idle at once; the draft goes once `send` has it (F14).
+    /// Meanwhile it is neither shown again nor replaced by a newer draft.
+    /// Refused, it comes back in review, at once when nothing else is on
+    /// screen, else once that is sent or deleted.
     private func deliver(_ draft: VoiceDraft) {
         phase = .idle
         elapsedMs = 0
+        sending.insert(draft.id)
         let store = drafts, send = self.send
         Task { [weak self] in
-            if await send(draft) {
-                store.remove(draft.id)
-            } else if let self, self.phase == .idle, self.starting == nil {
-                self.phase = .review(draft)
-                self.elapsedMs = draft.durationMs
-            }
+            let sent = await send(draft)
+            if sent { store.remove(draft.id) }
+            guard let self else { return }
+            self.sending.remove(draft.id)
+            if !sent { self.refused.insert(draft.id) }
+            // The refused draft, or one refused earlier.
+            self.restoreDraft()
         }
     }
 

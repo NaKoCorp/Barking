@@ -51,6 +51,16 @@ final class VoiceDraftStoreTests: XCTestCase {
         XCTAssertEqual(files.count, 4)
     }
 
+    /// A draft being sent is not replaced by a newer one of its contact.
+    func testSaveKeepsTheIdsGiven() throws {
+        let first = try store().save(recording: try recording(), contact: "alice", durationMs: 1000)
+        let second = try store().save(recording: try recording(), contact: "alice", durationMs: 2000,
+                                      keeping: [first.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.file.path))
+        XCTAssertEqual(store().draft(for: "alice"), second)
+        XCTAssertEqual(store().draft(for: "alice", excluding: [second.id]), first)
+    }
+
     func testRemove() throws {
         let draft = try store().save(recording: try recording(), contact: "alice", durationMs: 1000)
         store().remove(draft.id)
@@ -103,6 +113,14 @@ final class VoiceDraftStoreTests: XCTestCase {
         let url = try SharedPaths.voiceDrafts
         XCTAssertEqual(url.lastPathComponent, "voice-drafts")
         XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        // The simulator has no data protection and reports no class; a
+        // device reports the one `protect` set.
+        let protection = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey] as? FileProtectionType
+        #if targetEnvironment(simulator)
+        XCTAssertTrue(protection == nil || protection == .completeUntilFirstUserAuthentication)
+        #else
+        XCTAssertEqual(protection, .completeUntilFirstUserAuthentication)
+        #endif
         try SharedPaths.clearPreparing()
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "clearPreparing never touches it")
     }
