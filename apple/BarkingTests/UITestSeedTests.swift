@@ -270,7 +270,7 @@ final class UITestSeedTests: XCTestCase {
     /// The UI tests' picked file: a one-page PDF outside the container,
     /// named as the seed's cleaned name.
     func testSamplePDFIsAPDF() throws {
-        let url = UITestFiles.samplePDF()
+        let url = try UITestFiles.samplePDF()
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(url.lastPathComponent, UITestFiles.name)
         let container = try SharedPaths.container.standardizedFileURL.path

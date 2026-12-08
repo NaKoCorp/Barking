@@ -47,17 +47,17 @@ enum UITestFiles {
 
     /// Writes the PDF to `<tmp>/ui-pick/<name>` (again each time) and
     /// returns its URL.
-    static func samplePDF() -> URL {
+    static func samplePDF() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appending(path: "ui-pick")
         let url = dir.appending(path: name)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let data = UIGraphicsPDFRenderer(bounds: page).pdfData { context in
             context.beginPage()
             ("Rapport annuel 2026" as NSString).draw(at: CGPoint(x: 72, y: 72),
                                                      withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
         }
-        try? data.write(to: url, options: .atomic)
+        try data.write(to: url, options: .atomic)
         return url
     }
 }
@@ -169,12 +169,6 @@ enum UITestSeed {
                                        replyTo: nil, ttlSecs: nil)
     }
 
-    /// The written video's outcome, handed from the writer's task to the
-    /// main thread waiting on it.
-    private final class Written: @unchecked Sendable {
-        var error: Swift.Error?
-    }
-
     /// The length of the `voice` scenario's voice.
     static let voiceDurationMs: UInt32 = 3000
 
@@ -206,36 +200,32 @@ enum UITestSeed {
                                        ttlSecs: nil)
     }
 
-    /// The prepared file, handed from the preparer's task to the main
-    /// thread waiting on it.
-    private final class PreparedSample: @unchecked Sendable {
-        var result: Result<PreparedFile, Swift.Error>?
+    /// A task's outcome, handed from the task to the main thread waiting
+    /// on it. The semaphore orders the write before the read.
+    private final class Box<T: Sendable>: @unchecked Sendable {
+        var result: Result<T, Swift.Error>?
     }
 
-    /// Copies the sample PDF into `dir`. The main thread waits:
-    /// `FilePreparer` coordinates on a private queue and never needs it
-    /// (F24, pre-flight P6).
-    private static func samplePDF(in dir: URL) throws -> PreparedFile {
-        let picked = UITestFiles.samplePDF()
-        let prepared = PreparedSample()
+    /// Runs `work` on a detached task and blocks until it ends, with its
+    /// value or its error. Only for work that never needs the main thread
+    /// (F24): `apply` runs before the first screen.
+    private static func waitFor<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) throws -> T {
+        let box = Box<T>()
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            do {
-                prepared.result = .success(try await FilePreparer.prepare(picked, into: dir))
-            } catch {
-                prepared.result = .failure(error)
-            }
+            do { box.result = .success(try await work()) } catch { box.result = .failure(error) }
             done.signal()
         }
         done.wait()
-        guard let result = prepared.result else { throw FilePreparationError.unreadable }
+        guard let result = box.result else { throw CancellationError() }
         return try result.get()
     }
 
-    /// The prepared voice, handed from the preparer's task to the main
-    /// thread waiting on it.
-    private final class Prepared: @unchecked Sendable {
-        var result: Result<PreparedVoice, Swift.Error>?
+    /// Copies the sample PDF into `dir`. `FilePreparer` coordinates on a
+    /// private queue and never needs the main thread (F24, pre-flight P6).
+    private static func samplePDF(in dir: URL) throws -> PreparedFile {
+        let picked = try UITestFiles.samplePDF()
+        return try waitFor { try await FilePreparer.prepare(picked, into: dir) }
     }
 
     /// Writes the scenario's tone to a scratch file and prepares it into
@@ -247,20 +237,10 @@ enum UITestSeed {
             .appendingPathComponent("\(UUID().uuidString).\(VoiceFormat.fileExtension)")
         defer { try? FileManager.default.removeItem(at: recording) }
         let seconds = Double(voiceDurationMs) / 1000
-        let prepared = Prepared()
-        let done = DispatchSemaphore(value: 0)
-        Task.detached {
-            do {
-                try SampleVoice.write(seconds: seconds, to: recording)
-                prepared.result = .success(try await VoicePreparer.prepare(recording, into: dir))
-            } catch {
-                prepared.result = .failure(error)
-            }
-            done.signal()
+        return try waitFor {
+            try SampleVoice.write(seconds: seconds, to: recording)
+            return try await VoicePreparer.prepare(recording, into: dir)
         }
-        done.wait()
-        guard let result = prepared.result else { throw VoicePreparationError.unreadable }
-        return try result.get()
     }
 
     /// Writes the scenario's video into `dir` and describes it as the app
@@ -272,14 +252,7 @@ enum UITestSeed {
         options.seconds = Double(videoDurationMs) / 1000
         options.fileType = .mp4
         options.faststart = true
-        let written = Written()
-        let done = DispatchSemaphore(value: 0)
-        Task.detached { [options] in
-            do { try await SampleVideo.write(options, to: url) } catch { written.error = error }
-            done.signal()
-        }
-        done.wait()
-        if let error = written.error { throw error }
+        try waitFor { [options] in try await SampleVideo.write(options, to: url) }
         let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64 ?? 0
         // The BlurHash of the poster frame, as a prepared video's: the
         // colour of the second the poster is taken at.

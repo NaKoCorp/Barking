@@ -26,7 +26,9 @@ private struct FileSourcesModifier: ViewModifier {
             .onChange(of: picking) { _, now in
                 guard now, UITestFlags.pickFile else { return }
                 picking = false
-                onPicked(UITestFiles.samplePDF())
+                // A sample that could not be written is no pick, as a
+                // failed system pick.
+                if let url = try? UITestFiles.samplePDF() { onPicked(url) }
             }
             #endif
     }
