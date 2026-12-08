@@ -23,9 +23,13 @@ enum DurationText {
 
     /// "42%", "42 %": the whole percent done, rounded down.
     static func percent(_ fraction: Double, locale: Locale) -> String {
+        (Double(wholePercent(fraction)) / 100).formatted(.percent.precision(.fractionLength(0)).locale(locale))
+    }
+
+    /// The whole percent done, 0 to 100, rounded down: 100 only once done.
+    static func wholePercent(_ fraction: Double) -> Int {
         // 0.29 × 100 is 28.999…: a hair over before rounding down.
-        let whole = (min(max(fraction, 0), 1) * 100 + 1e-9).rounded(.down)
-        return (whole / 100).formatted(.percent.precision(.fractionLength(0)).locale(locale))
+        Int((min(max(fraction, 0), 1) * 100 + 1e-9).rounded(.down))
     }
 }
 

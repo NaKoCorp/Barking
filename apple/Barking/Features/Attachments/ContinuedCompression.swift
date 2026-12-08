@@ -98,7 +98,8 @@ final class ContinuedCompression {
 
     private func mirror(_ album: UUID) {
         guard let entry = albums[album], let shown = entry.task else { return }
-        let done = Int64((min(max(entry.progress(), 0), 1) * 100).rounded())
+        // Rounded down, as the bubble says it: never 100 before it is done.
+        let done = Int64(DurationText.wholePercent(entry.progress()))
         // Never lowered: an interrupted video starts again at 0.
         guard done > shown.progress.completedUnitCount else { return }
         shown.progress.completedUnitCount = done
@@ -114,7 +115,7 @@ final class ContinuedCompression {
     }
 
     nonisolated static func percent(_ fraction: Double) -> String {
-        fraction.formatted(.percent.precision(.fractionLength(0)))
+        DurationText.percent(fraction, locale: .current)
     }
 
     // MARK: System

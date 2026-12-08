@@ -585,16 +585,19 @@ final class AttachmentSender {
     /// The albums of `contact` not in the core yet, each item with its
     /// preparation and probe now.
     func pending(for contact: String) -> [PendingAlbum] {
-        albums.filter { $0.contact == contact }.map { album in
-            var album = album
-            album.items = album.items.map { item in
-                var item = item
-                item.state = states[item.id] ?? .failed(.unreadable(item.kind))
-                item.probe = probes[item.id]
-                return item
-            }
-            return album
+        albums.filter { $0.contact == contact }.map(current)
+    }
+
+    /// Album `album` with each item's preparation and probe now.
+    private func current(_ album: PendingAlbum) -> PendingAlbum {
+        var album = album
+        album.items = album.items.map { item in
+            var item = item
+            item.state = states[item.id] ?? .failed(.unreadable(item.kind))
+            item.probe = probes[item.id]
+            return item
         }
+        return album
     }
 
     /// Why the last album of `contact` was dropped, if one was.
@@ -645,18 +648,13 @@ final class AttachmentSender {
                         onExpiry: { [weak self] in self?.interruptCompressions(of: albumId) })
     }
 
-    /// The fraction of album `albumId`'s videos compressed.
+    /// The fraction of album `albumId`'s videos compressed, as its bubble
+    /// says it: weighted by duration, a failed video left out.
     private func compressionProgress(of albumId: UUID) -> Double {
         guard let album = albums.first(where: { $0.id == albumId }) else { return 0 }
-        let fractions: [Double] = album.items.filter { $0.kind == .video }.map { item in
-            switch states[item.id] {
-            case .preparing(let progress)?: progress ?? 0
-            case .ready?: 1
-            case .failed?, nil: 0
-            }
-        }
-        guard !fractions.isEmpty else { return 0 }
-        return fractions.reduce(0, +) / Double(fractions.count)
+        let items = current(album).items.map(ConversationModel.localItem)
+        guard case .preparing(let progress?) = AlbumPhase.preparing(items) else { return 0 }
+        return progress
     }
 
     /// iOS took album `albumId`'s continued time back: its compression

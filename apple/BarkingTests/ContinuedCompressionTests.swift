@@ -251,6 +251,56 @@ final class ContinuedCompressionTests: XCTestCase {
         XCTAssertEqual(videos.started, ["f.mov"], "never restarted")
         XCTAssertEqual(d.attachmentSends.count, 1)
     }
+
+    /// The system's percent agrees with the bubble's: rounded down, so it
+    /// never says 100 % before the compression is done (final review M1).
+    func testProgressRoundsDown() async {
+        let submit = FakeSubmit()
+        let continued = ContinuedCompression(submit: submit.submit)
+        let album = UUID()
+        let fraction = Fraction()
+        fraction.value = 0.996
+        continued.begin(album: album, progress: { fraction.value }, onExpiry: {})
+        guard let task = submit.tasks.first else { return XCTFail("not launched") }
+        XCTAssertEqual(task.progress.completedUnitCount, 99, "never 100 early")
+        XCTAssertEqual(task.subtitles.last, DurationText.percent(0.996, locale: .current))
+        continued.end(album: album, success: true)
+
+        let other = UUID()
+        let exact = Fraction()
+        exact.value = 0.29
+        continued.begin(album: other, progress: { exact.value }, onExpiry: {})
+        XCTAssertEqual(submit.tasks.last?.progress.completedUnitCount, 29, "0.29 × 100 is not 28")
+        continued.end(album: other, success: true)
+    }
+
+    /// The album's progress is the bubble's: its videos weighted by their
+    /// duration (final review M1).
+    func testProgressWeightedByDuration() async {
+        let submit = FakeSubmit()
+        let videos = FakeVideos(held: true)
+        videos.progress = [0.5]
+        let sender = make(FakeDevice(), submit, videos: videos)
+        let short = UUID()
+        let long = UUID()
+        videos.durationMs = 1000
+        sender.enqueue(FakeVideos.movie("s1"), id: short, size: .zero)
+        await poll { sender.probe(of: short) != nil }
+        videos.durationMs = 3000
+        sender.enqueue(FakeVideos.movie("l3"), id: long, size: .zero)
+        await poll { sender.probe(of: long) != nil && sender.state(of: short) == .preparing(progress: 0.5) }
+        XCTAssertEqual(sender.state(of: long), .preparing(progress: 0), "one video at a time")
+        sender.send(album([short, long], kinds: [.video, .video]))
+        guard let task = submit.tasks.first else { return XCTFail("not launched") }
+        // (1 s × 0.5 + 3 s × 0) / 4 s, not (0.5 + 0) / 2.
+        XCTAssertEqual(task.progress.completedUnitCount, 12)
+        guard let pending = sender.pending(for: "b").first,
+              case .preparing(let shown?) = AlbumPhase.preparing(pending.items.map(ConversationModel.localItem))
+        else { return XCTFail("no bubble progress") }
+        XCTAssertEqual(task.subtitles.last, DurationText.percent(shown, locale: .current))
+        videos.releaseAll()
+        await sender.settle()
+    }
 }
 
 /// The fraction a test gives as an album's progress.
