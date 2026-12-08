@@ -38,6 +38,39 @@ final class ConversationModel {
         /// The GIF this message is (its `text` then reads "GIF"); nil for a
         /// text. Its media is never here: the bubble holds it while shown.
         var gif: MediaInfo?
+        /// The photos (and other attachments) of this message, in album
+        /// order; its `text` is then their caption (spec partie C).
+        var attachments: [AttachmentInfo] = []
+        /// My album while its photos are prepared, before the core has them:
+        /// their sizes reserve the bubble at its final shape at once.
+        var preparing: [LocalPhoto]?
+        /// The local row this core row took over (my album, once the core
+        /// had it): its bubble keeps that place and identity on screen.
+        var shownAs: Int64?
+
+        /// The bubble's identity in the list: the local row's for the core
+        /// row that replaced it, so the hand-over moves nothing.
+        var rowKey: Int64 { shownAs ?? id }
+
+        /// The album's one state; nil for a message without attachments.
+        var phase: AlbumPhase? {
+            if preparing != nil { return .preparing }
+            return attachments.isEmpty ? nil : AlbumPhase.of(attachments, preparing: false)
+        }
+
+        /// What a list, a quote or a banner shows of an album: "3 photos ·
+        /// Plage" (`caption`: its own by default); nil for a message without
+        /// attachments.
+        func attachmentText(caption: String? = nil, bundle: Bundle = .main, locale: Locale = .current) -> String? {
+            let kinds: [AttachmentKind] = preparing.map { $0.map { _ in .photo } }
+                // A kind this version does not know reads as a file, as the chats list does.
+                ?? attachments.map { $0.kind ?? .file }
+            guard let first = kinds.first else { return nil }
+            let preview = AttachmentPreview(kind: first, count: UInt8(clamping: kinds.count),
+                                            mixed: Set(kinds).count > 1)
+            return NotificationContent.attachmentText(preview, caption: caption ?? text,
+                                                      bundle: NotificationContent.strings(for: locale))
+        }
 
         /// Seconds left before it disappears at `now`: the whole delay while
         /// unseen (the countdown has not started), else until `expireAt`.
@@ -57,11 +90,23 @@ final class ConversationModel {
 
         /// Copy is not offered on an ephemeral (the pasteboard would keep
         /// its text after the message is erased), nor on a GIF (its text is
-        /// only the word "GIF").
-        var canCopy: Bool { canReplyOrReact && ttl == nil && gif == nil }
+        /// only the word "GIF"), nor on an album without a caption (an
+        /// album's copy is its caption).
+        var canCopy: Bool {
+            canReplyOrReact && ttl == nil && gif == nil && (attachments.isEmpty || !text.isEmpty)
+        }
 
         /// The state under the bubble; nil shows the time only.
         var state: DeliveryState? { outgoing ? delivery?.state : nil }
+
+        /// My album not sent yet: its photos preparing, uploading, or an
+        /// upload that failed (my file still here). The core records its
+        /// delivery when it seals it, so no record here does not mean it
+        /// was sent from another of my devices.
+        var awaitsUpload: Bool {
+            guard outgoing, delivery == nil else { return false }
+            return preparing != nil || AlbumPhase.awaitsUpload(attachments)
+        }
     }
 
     /// What the banner above the messages says.
@@ -85,6 +130,10 @@ final class ConversationModel {
         case contactRemoved
         /// "Resend" of the pending invitation failed (not "too soon").
         case inviteFailed
+        /// No photo of an album sent could be prepared: nothing went.
+        case photoNotPrepared
+        /// None of the photos picked could be handed over by the system.
+        case photosNotLoaded
         /// My card no longer fits in an invitation: a resend cannot help.
         case inviteTooLarge
 
@@ -114,6 +163,10 @@ final class ConversationModel {
                 String(localized: "Not sent. Try again in a moment.", bundle: bundle, locale: locale)
             case .inviteTooLarge:
                 String(localized: "Your card is too large for an invitation", bundle: bundle, locale: locale)
+            case .photoNotPrepared:
+                String(localized: "Couldn’t prepare this photo", bundle: bundle, locale: locale)
+            case .photosNotLoaded:
+                String(localized: "Couldn’t load the photos", bundle: bundle, locale: locale)
             }
         }
     }
@@ -129,6 +182,20 @@ final class ConversationModel {
 
     let contact: String
     private let core: CoreService
+    /// Prepares and sends albums for the whole app; nil where none is
+    /// wired (most tests).
+    private let sender: AttachmentSender?
+    /// The local row of each album of mine the sender holds: its id here
+    /// (negative) and when it was sent.
+    @ObservationIgnored private var localAlbums: [UUID: (id: Int64, at: Date)] = [:]
+    /// My albums the core took, by message id, whose local row stays until a
+    /// read shows the core's row (final review M5): the row, and the reads
+    /// started by then (one started later without the row means it is gone).
+    @ObservationIgnored private var handingOver: [Int64: (row: Item, after: Int)] = [:]
+    /// The local row each of my albums' core rows took over (`Item.shownAs`).
+    @ObservationIgnored private var replaced: [Int64: Int64] = [:]
+    /// Reads of the messages started (`reload`).
+    @ObservationIgnored private var reads = 0
     private(set) var items: [Item] = []
     /// The history was read once: no message then means an empty
     /// conversation, not one still loading.
@@ -166,7 +233,17 @@ final class ConversationModel {
     private var retrying: Set<Int64> = []
     /// Rows whose manual reaction resend is running.
     private var retryingReaction: Set<Int64> = []
-    private var visible = false
+    /// The conversation is open: from `onAppear` until it is left. A
+    /// full-screen cover it presents itself (the preview, the camera, the
+    /// viewer) does not leave it (`onDisappear(underCover:)`).
+    private(set) var visible = false
+    /// One of the conversation's own covers is up: it stays open (its
+    /// delay, reply, changes and expiry timer go on), but nothing under the
+    /// cover is seen, read or announced.
+    private(set) var underCover = false
+    /// The core's changes, read from `observeChanges` until the
+    /// conversation is left.
+    @ObservationIgnored private var changesTask: Task<Void, Never>?
     private(set) var sendError: String?
     /// Said to VoiceOver when it appears: the banner itself is not focused.
     private(set) var notice: Notice? {
@@ -235,11 +312,15 @@ final class ConversationModel {
     /// wait this long rather than spin.
     static let pastDueWait: Duration = .seconds(1)
 
-    init(contact: String, core: CoreService) {
+    init(contact: String, core: CoreService, sender: AttachmentSender? = nil) {
         self.contact = contact
         self.core = core
+        self.sender = sender
         seen = SeenTracker()
         seen.report = { [weak self] ids in await self?.markSeen(ids) ?? false }
+        // The sender is watched from `onAppear`, not here: SwiftUI builds a
+        // model at each `ConversationView.init` and keeps only the first,
+        // and one thrown away must not take a failure (final review M6).
     }
 
     /// The banner above the field while replying: who is quoted and the
@@ -250,8 +331,10 @@ final class ConversationModel {
     /// override, not only the device's).
     func replyBanner(bundle: Bundle = .main, locale: Locale = .current) -> (name: String, excerpt: String)? {
         guard let item = replyingTo else { return nil }
-        // A media reads as its kind, in the language asked for.
-        let text = item.gif.map { MediaKind.previewName($0.kind, bundle: bundle, locale: locale) } ?? item.text
+        // A media reads as its kind, an album as its photos and caption, in
+        // the language asked for.
+        let text = item.gif.map { MediaKind.previewName($0.kind, bundle: bundle, locale: locale) }
+            ?? item.attachmentText(bundle: bundle, locale: locale) ?? item.text
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return (item.outgoing ? String(localized: "You", bundle: bundle, locale: locale) : name,
                 String(line.prefix(Self.bannerChars)))
@@ -276,6 +359,10 @@ final class ConversationModel {
         // asked for (the core's excerpt is its English word).
         if quote.excerpt != nil, let id = quote.id, let kind = mediaKinds[id] {
             quote.excerpt = MediaKind.previewName(kind, bundle: bundle, locale: locale)
+        } else if quote.excerpt != nil, let id = quote.id,
+                  let album = items.first(where: { $0.id == id })?.attachmentText(bundle: bundle, locale: locale) {
+            // An album shown here reads as its photos and caption, as the banner.
+            quote.excerpt = album
         }
         return QuoteLine(quote: quote,
                          author: quote.authorIsMe ? String(localized: "You", bundle: bundle, locale: locale) : name)
@@ -413,6 +500,9 @@ final class ConversationModel {
 
     func onAppear() async {
         visible = true
+        underCover = false
+        observeSender()
+        takeSenderFailure()
         removed = ((try? await core.removed()) ?? nil) != nil
         await loadDraft()
         await reload()
@@ -461,8 +551,42 @@ final class ConversationModel {
         if (try? await core.setDraft(contact, text: text)) != nil { lastSaved = text }
     }
 
-    func onDisappear() {
+    /// Reads the core's changes until the conversation is left; a second
+    /// call while they are read does nothing. Not tied to the view's own
+    /// task, which SwiftUI ends under a cover: an album erased or deleted
+    /// meanwhile must still leave (and close its viewer). A `.transfers`
+    /// tick is not waited for, so that ticks never pile up behind it.
+    func observeChanges() async {
+        guard changesTask == nil else { return }
+        let changes = await core.changes
+        guard changesTask == nil, visible else { return }
+        changesTask = Task { [weak self] in
+            for await change in changes {
+                guard let self else { return }
+                if change == .transfers {
+                    Task { await self.handle(change) }
+                } else {
+                    await self.handle(change)
+                }
+            }
+        }
+    }
+
+    /// The view went away. `underCover`: one of the conversation's own
+    /// full-screen covers took the screen (final review C1): the delay, the
+    /// reply, the changes and the expiry timer stay; only what is seen
+    /// stops until it comes back. Otherwise the conversation was left.
+    func onDisappear(underCover: Bool = false) {
+        guard !underCover else {
+            // The bubbles stay as they were: back from the cover, the
+            // reload reports what is still on screen.
+            self.underCover = true
+            return
+        }
         visible = false
+        self.underCover = false
+        changesTask?.cancel()
+        changesTask = nil
         ttl = nil
         onScreen = []
         visibleBubbles = []
@@ -494,7 +618,7 @@ final class ConversationModel {
     /// Hands the ephemerals on screen, not seen yet, to the tracker: only
     /// with the conversation shown, the app active and its lock down.
     private func reportSeen() {
-        guard visible, active, !covered else { return }
+        guard visible, active, !covered, !underCover else { return }
         let ids = items.filter { $0.awaitsSeen && visibleBubbles.contains($0.id) }.map(\.id)
         if !ids.isEmpty { seen.saw(ids) }
     }
@@ -556,6 +680,9 @@ final class ConversationModel {
             await refreshContact()
             await refreshAwaiting()
         case .expired(let ids) where items.contains(where: { ids.contains($0.id) }): await reload()
+        // Published every 250 ms while a transfer run goes: one read at a
+        // time, never a queue of them (final review M4).
+        case .transfers: await transferTicks.run { await refreshTransfers() }
         default: break
         }
     }
@@ -572,11 +699,14 @@ final class ConversationModel {
 
     func reload() async {
         await refreshContact()
-        let messages = (try? await core.messages(with: contact)) ?? []
-        show(messages)
+        reads += 1
+        let started = reads
+        let messages = try? await core.messages(with: contact)
+        // A failed read says nothing of what the core holds.
+        show(messages ?? [], read: messages == nil ? nil : started)
         await refreshAwaiting()
         // What arrives while the conversation is on screen is read.
-        if visible, let last = items.last(where: { !$0.outgoing }) {
+        if visible, !underCover, let last = items.last(where: { !$0.outgoing }) {
             try? await core.markRead(contact, upTo: last.id)
         }
         reportSeen()
@@ -594,8 +724,20 @@ final class ConversationModel {
 
     /// The core's rows become the bubbles, with the send in progress, if
     /// its row is not there yet. No core call: a send shows its row at once.
-    private func show(_ messages: [Message]) {
+    /// `read`: the number of the `reload` read these rows come from.
+    private func show(_ messages: [Message], read: Int? = nil) {
         loaded = true
+        _ = noteAlbumsLeft()
+        // My albums the core took: their core row takes the local row's
+        // place; a read started after the hand-over without it says it is gone.
+        for (id, entry) in handingOver {
+            if messages.contains(where: { $0.id == id }) {
+                takeOver(id, from: entry.row.id)
+                handingOver[id] = nil
+            } else if let read, read > entry.after {
+                handingOver[id] = nil
+            }
+        }
         // A failed message with a later sent copy was retried the old way
         // (before Lot M, a new row): hide it, even after reopening.
         let resent = messages.filter { $0.failed && $0.outgoing }.filter { f in
@@ -614,8 +756,8 @@ final class ConversationModel {
                  at: Date(timeIntervalSince1970: TimeInterval($0.at)), delivery: $0.delivery,
                  quote: $0.replyTo, reactions: $0.reactions, needsUpdate: $0.needsUpdate,
                  myReactionState: $0.myReactionState, ttl: $0.ttlSecs, seenAt: $0.seenAt, expireAt: $0.expireAt,
-                 gif: Self.bubbleMedia($0))
-        } + [shownAtSend].compactMap { $0 }
+                 gif: Self.bubbleMedia($0), attachments: $0.attachments, shownAs: replaced[$0.id])
+        } + [shownAtSend].compactMap { $0 } + handingOverRows + localAlbumRows()
         // The row being answered left (deleted): nothing to answer any more.
         if let target = replyingTo, !items.contains(where: { $0.id == target.id }) { replyingTo = nil }
     }
@@ -646,7 +788,7 @@ final class ConversationModel {
             items[i].delivery = u.delivery
             items[i].myReactionState = u.myReactionState
             let after = items[i].state
-            guard visible, onScreen.contains(u.messageId), after != before else { continue }
+            guard visible, !underCover, onScreen.contains(u.messageId), after != before else { continue }
             if after == .received { received += 1 }
             if after == .notDelivered { notDelivered += 1 }
         }
@@ -655,7 +797,228 @@ final class ConversationModel {
         flushAnnouncements()
     }
 
-    func bubbleAppeared(_ id: Int64) { onScreen.insert(id) }
+    // MARK: Attachments (spec partie C; plan, Decisions "album actions")
+
+    /// The `.transfers` ticks read the albums once at a time.
+    @ObservationIgnored private let transferTicks = CoalescedRefresh()
+
+    /// Reads again the attachments of the rows on screen whose album can
+    /// still move on its own (one core call each), patched in place. A row
+    /// off screen is read when it appears (`bubbleAppeared`): a thread of
+    /// many albums to download costs nothing at each tick.
+    func refreshTransfers() async {
+        for id in items.filter({ onScreen.contains($0.id) && movingAlbum($0) }).map(\.id) {
+            await refreshAttachments(id)
+        }
+    }
+
+    private func movingAlbum(_ item: Item) -> Bool { item.phase?.moves == true && !item.local }
+
+    /// Patches the row only when its attachments changed: an unchanged
+    /// read redraws nothing. My album that stops waiting for its upload was
+    /// sealed: its delivery, recorded then, is read at once (final review
+    /// M3), not at the next `.delivery`.
+    private func refreshAttachments(_ id: Int64) async {
+        guard let fresh = try? await core.attachments(of: id),
+              let i = items.firstIndex(where: { $0.id == id }),
+              items[i].attachments != fresh else { return }
+        let waited = items[i].awaitsUpload
+        items[i].attachments = fresh
+        if waited, !items[i].awaitsUpload { await refresh([id]) }
+    }
+
+    private func attachments(of id: Int64) -> [AttachmentInfo] {
+        items.first { $0.id == id }?.attachments ?? []
+    }
+
+    /// "Tap to download": every item still to download.
+    func download(_ id: Int64) async {
+        let indices = attachments(of: id).filter { $0.phase == .toDownload }.map(\.index)
+        guard !indices.isEmpty else { return }
+        for index in indices { try? await core.downloadAttachment(id, index: index) }
+        await refreshAttachments(id)
+    }
+
+    /// The ring's cancel. Uploading: the first uploading item, for which
+    /// the core erases the message not sealed yet (nothing was sent), so the
+    /// conversation reloads. Downloading: each downloading item.
+    func cancelTransfer(_ id: Int64) async {
+        let album = attachments(of: id)
+        if let first = album.first(where: { $0.phase == .uploading }) {
+            try? await core.cancelAttachment(id, index: first.index, contact: contact)
+            await reload()
+            return
+        }
+        let downloading = album.filter { $0.phase == .downloading }.map(\.index)
+        guard !downloading.isEmpty else { return }
+        for index in downloading { try? await core.cancelAttachment(id, index: index, contact: contact) }
+        await refreshAttachments(id)
+    }
+
+    /// "Retry": the failed transfers of the message.
+    func retryTransfer(_ id: Int64) async {
+        try? await core.retryAttachment(id)
+        await refreshAttachments(id)
+    }
+
+    /// What the last "Ask again" of each row got, for its bubble to say.
+    private var askOutcomes: [Int64: AskOutcome] = [:]
+
+    func askOutcome(_ id: Int64) -> AskOutcome? { askOutcomes[id] }
+
+    /// "Ask again" for each expired item. The outcome the bubble shows is
+    /// the first refusal, else `sent`; nil when the core failed.
+    @discardableResult
+    func askAgain(_ id: Int64) async -> AskOutcome? {
+        let indices = attachments(of: id).filter { $0.phase == .expired }.map(\.index)
+        var outcomes: [AskOutcome] = []
+        for index in indices {
+            if let outcome = try? await core.askAgain(id, index: index) { outcomes.append(outcome) }
+        }
+        guard !outcomes.isEmpty else { return nil }
+        let outcome = outcomes.first { $0 != .sent } ?? .sent
+        askOutcomes[id] = outcome
+        return outcome
+    }
+
+    // MARK: Albums being sent (plan, Decisions "preparation runs in the app")
+
+    /// Hands the preview's album to the sender, to the message being
+    /// answered and with the delay set, both then dropped as after a text.
+    /// Its bubble shows at once, in "Preparing". False when nothing went.
+    @discardableResult
+    func sendAlbum(_ preview: SendPreviewModel) -> Bool {
+        guard let sender, !removed, preview.canSend else { return false }
+        sender.send(preview.album(contact: contact, replyTo: replyingTo?.id, ttlSecs: ttl))
+        replyingTo = nil
+        ttl = nil
+        return true
+    }
+
+    /// None of the photos picked could be loaded: said in the banner.
+    func photosNotLoaded() { notice = .photosNotLoaded }
+
+    /// Watches the sender: each change of its state rebuilds the local
+    /// album rows (re-armed after each change, since an observation fires
+    /// once). Armed once: a second `onAppear` adds no other observer.
+    private func observeSender() {
+        guard let sender, !observingSender else { return }
+        observingSender = true
+        let contact = contact
+        withObservationTracking {
+            _ = sender.pending(for: contact)
+            _ = sender.failure(for: contact)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.observingSender = false
+                await self?.senderChanged()
+            }
+        }
+    }
+
+    /// An observation of the sender is armed.
+    @ObservationIgnored private var observingSender = false
+
+    private func senderChanged() async {
+        observeSender()
+        takeSenderFailure()
+        let left = noteAlbumsLeft()
+        items = items.filter { $0.preparing == nil } + handingOverRows + localAlbumRows()
+        // The core's row (or nothing) replaces what left.
+        if left { await reload() }
+    }
+
+    /// My albums that left the sender since the rows were built. One the
+    /// core took keeps its local row until the core's row shows, which then
+    /// takes its place (final review M5); a dropped one goes. True when one left.
+    private func noteAlbumsLeft() -> Bool {
+        guard let sender else { return false }
+        let pending = Set(sender.pending(for: contact).map(\.id))
+        var left = false
+        for (album, local) in localAlbums where !pending.contains(album) {
+            left = true
+            localAlbums[album] = nil
+            guard let id = sender.takeDelivered(album),
+                  let row = items.first(where: { $0.id == local.id }) else { continue }
+            if let shown = items.firstIndex(where: { $0.id == id }) {
+                takeOver(id, from: local.id)
+                items[shown].shownAs = local.id
+            } else {
+                handingOver[id] = (row, reads)
+            }
+        }
+        return left
+    }
+
+    /// The core's row `id` takes the local row `local`'s place. It keeps
+    /// that row's view (`rowKey`), whose `onAppear` does not fire again:
+    /// on screen as the local row was, so the ticks keep reading it.
+    private func takeOver(_ id: Int64, from local: Int64) {
+        replaced[id] = local
+        if onScreen.remove(local) != nil { onScreen.insert(id) }
+    }
+
+    /// The local rows of my albums the core took, oldest first.
+    private var handingOverRows: [Item] {
+        handingOver.values.map(\.row).sorted { $0.id > $1.id }
+    }
+
+    /// The identity in the list of the row `id` (`Item.rowKey`).
+    func rowKey(of id: Int64) -> Int64 { items.first { $0.id == id }?.rowKey ?? id }
+
+    /// A dropped album of this conversation is said here once.
+    private func takeSenderFailure() {
+        guard let sender, let failure = sender.failure(for: contact) else { return }
+        sender.clearFailure(for: contact)
+        switch failure {
+        case .notPrepared: notice = .photoNotPrepared
+        case .notSent: sendError = "Not sent. Try again in a moment."
+        }
+    }
+
+    /// My albums the sender holds, as rows at their final size.
+    private func localAlbumRows() -> [Item] {
+        guard let sender else { return [] }
+        let pending = sender.pending(for: contact)
+        localAlbums = localAlbums.filter { entry in pending.contains { $0.id == entry.key } }
+        return pending.map { album in
+            let local = localAlbums[album.id] ?? {
+                let entry = (id: nextLocalId, at: now())
+                nextLocalId -= 1
+                localAlbums[album.id] = entry
+                return entry
+            }()
+            let photos = album.photos.map { photo in
+                let (width, height) = Self.pixels(photo.size)
+                var blurhash: String?
+                if case .ready(let prepared) = photo.state { blurhash = prepared.blurhash }
+                return LocalPhoto(id: photo.id, width: width, height: height, blurhash: blurhash)
+            }
+            return Item(id: local.id, outgoing: true, text: album.caption, at: local.at,
+                        delivery: Delivery(state: .pending, sealedAt: UInt64(local.at.timeIntervalSince1970),
+                                           depositedAt: nil, receivedAt: nil, expiredAt: nil, devices: 0,
+                                           devicesReceived: 0, devicesLeft: 0, devicesPending: 0),
+                        local: true, ttl: album.ttlSecs, preparing: photos)
+        }
+    }
+
+    /// A source size as a reference's width and height: within 16 bits,
+    /// its ratio kept.
+    static func pixels(_ size: CGSize) -> (UInt16, UInt16) {
+        guard size.width >= 1, size.height >= 1 else { return (0, 0) }
+        let scale = min(1, Double(UInt16.max) / max(size.width, size.height))
+        return (UInt16(max(1, (size.width * scale).rounded())), UInt16(max(1, (size.height * scale).rounded())))
+    }
+
+    /// Reads of an album that came on screen (tests wait for them).
+    @ObservationIgnored private(set) var appearRefresh: Task<Void, Never>?
+
+    func bubbleAppeared(_ id: Int64) {
+        onScreen.insert(id)
+        // Its transfers moved while it was off screen.
+        guard let item = items.first(where: { $0.id == id }), movingAlbum(item) else { return }
+        appearRefresh = Task { [weak self] in await self?.refreshAttachments(id) }
+    }
     func bubbleDisappeared(_ id: Int64) { onScreen.remove(id) }
 
     /// Says what waits, if the last announcement is 3 s old; otherwise
@@ -930,6 +1293,36 @@ final class ConversationModel {
             shown.remove(a.id)
         }
         return shown
+    }
+}
+
+/// A photo of my album while it is prepared (plan, Decisions "preparation
+/// runs in the app"): its pixel size, so the bubble takes its final shape
+/// at once, and its BlurHash once known.
+struct LocalPhoto: Equatable, Identifiable {
+    let id: UUID
+    let width: UInt16
+    let height: UInt16
+    let blurhash: String?
+}
+
+/// One refresh at a time for the `.transfers` ticks (every 250 ms while a
+/// run goes, plan "change event"): a tick that comes while one runs asks
+/// for one more after it, so the last state is always read, and ticks never
+/// queue up behind a slow read (final review M4).
+@MainActor
+final class CoalescedRefresh {
+    private var running = false
+    private var again = false
+
+    func run(_ body: () async -> Void) async {
+        guard !running else { again = true; return }
+        running = true
+        defer { running = false }
+        repeat {
+            again = false
+            await body()
+        } while again
     }
 }
 

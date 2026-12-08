@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The only holder of the `Device` (spec iOS messaging §4.1). Calls go one at
 /// a time through the runner, syncs are never concurrent, and every
@@ -39,6 +40,13 @@ public actor CoreService {
     /// meanwhile, another run follows (a run reads the network as it starts).
     private var transfersRunning = false
     private var transfersAgain = false
+    /// Interval of the `.transfers` published while a run goes (plan,
+    /// "change event"); one more follows the run's end.
+    public static let transferTick: Duration = .milliseconds(250)
+    /// The run the ticker publishes for: a ticker left asleep from an
+    /// earlier run never publishes for the next one.
+    private var transferRun = 0
+    private var transferTicker: Task<Void, Never>?
 
     /// `sleep` waits out the delivery window (tests open it by hand).
     /// `network`: the app's monitor (`NetworkKindMonitor`), see `network`.
@@ -118,24 +126,41 @@ public actor CoreService {
     /// One device call, never retried: syncs (the core skips what needs the
     /// root while it is locked, and a sync must never raise a prompt) and
     /// the root's own calls.
-    private func rawCall<T: Sendable>(_ name: String, _ body: @escaping @Sendable (any DeviceHandle) throws -> T) async throws -> T {
+    /// `onExpire`: what stops the call if the background time ends first.
+    private func rawCall<T: Sendable>(_ name: String, onExpire: (@Sendable () -> Void)? = nil,
+                                      _ body: @escaping @Sendable (any DeviceHandle) throws -> T) async throws -> T {
         if closed { throw CancellationError() }
         let device = self.device
         running += 1
         defer { running -= 1 }
-        return try await runner.run(name) { try body(device) }
+        guard let onExpire else { return try await runner.run(name) { try body(device) } }
+        return try await runner.run(name, onExpire: onExpire) { try body(device) }
     }
 
     /// Stops using the device before its files are erased (reset of a device
-    /// removed from its account): new calls and syncs are refused, then this
-    /// waits for the sync and the calls in flight.
+    /// removed from its account): new calls, syncs and transfer runs are
+    /// refused, a run going is stopped (within one 64 KiB piece; its jobs
+    /// resume at the next run, nothing failed), then this waits for the sync
+    /// and the calls in flight.
     public func close() async {
         closed = true
+        // `closed` first: from here no run starts (`startTransfers`,
+        // `rawCall`), so the stop below cannot be lost to a run beginning
+        // after it, except one already past `rawCall`'s check: the wait
+        // below stops that one again.
+        device.stopAttachmentTransfers()
+        transferTicker?.cancel()
+        transferTicker = nil
         network?.cancel()
         deliveryFlush?.cancel()
         pendingDelivery = [:]
         if let inFlight { _ = await inFlight.value }
-        while running > 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        while running > 0 {
+            // A run that began after the stop above cleared it (the run's
+            // start does): stop it again. Memory only, never the lock.
+            if transfersRunning { device.stopAttachmentTransfers() }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     // MARK: Root protection (security review M4)
@@ -678,24 +703,115 @@ public actor CoreService {
     }
 
     /// One run at a time; a request during a run gives one more after it.
-    /// The app's core only (`network`), never after `close`.
+    /// The app's core only (`network`), never after `close`: every run
+    /// starts here, checked on this actor, so none begins once `close` set
+    /// `closed`.
     private func startTransfers(deadlineMs: UInt64) {
         guard network != nil, !closed else { return }
         guard !transfersRunning else { transfersAgain = true; return }
         transfersRunning = true
+        transferRun += 1
+        startTicker(run: transferRun)
         Task { await runTransfers(deadlineMs: deadlineMs) }
     }
 
     /// Messages whose attachments are all up are sealed by the run: they
     /// leave with a sync at once rather than the next timer.
     private func runTransfers(deadlineMs: UInt64) async {
-        let summary = try? await rawCall("transfers") { try $0.runAttachmentTransfers(deadlineMs: deadlineMs) }
+        // The background time running out stops the run within one piece
+        // (memory only, never the lock): no chunk is written under the
+        // database lock while the app is suspended (final review R1). Its
+        // jobs resume at the next run.
+        let device = self.device
+        let expired = OSAllocatedUnfairLock(initialState: false)
+        let summary = try? await rawCall("transfers", onExpire: {
+            expired.withLock { $0 = true }
+            device.stopAttachmentTransfers()
+        }) {
+            try $0.runAttachmentTransfers(deadlineMs: deadlineMs)
+        }
+        // Out of background time: no new run until the next sync (the
+        // return to the foreground starts one), which would get no time.
+        if expired.withLock({ $0 }) { transfersAgain = false }
         transfersRunning = false
+        transferTicker?.cancel()
+        transferTicker = nil
+        if !closed { publish(.transfers) }
         if (summary?.sealed ?? 0) > 0 { Task { _ = await self.sync(reason: .afterSend) } }
         if transfersAgain {
             transfersAgain = false
             networkChanged()
         }
+    }
+
+    /// Publishes `.transfers` every `transferTick` (through `sleep`) while
+    /// run `run` goes.
+    private func startTicker(run: Int) {
+        transferTicker?.cancel()
+        let sleep = self.sleep, interval = Self.transferTick
+        transferTicker = Task { [weak self] in
+            while true {
+                await sleep(interval)
+                guard !Task.isCancelled, let self, await self.tick(run: run) else { return }
+            }
+        }
+    }
+
+    /// One tick of run `run`; `false` once it is over.
+    private func tick(run: Int) -> Bool {
+        guard transfersRunning, transferRun == run, !closed else { return false }
+        publish(.transfers)
+        return true
+    }
+
+    // MARK: Attachments (spec partie C)
+
+    /// Sends `items` (prepared files, moved into the attachment directory)
+    /// with `caption` to `contact`; `replyTo` and `ttlSecs` as `send`. The
+    /// message shows at once, `Pending`, its attachments `Uploading`; a run
+    /// starts with the app's work budget and seals it once they are up.
+    /// Returns its `Message.id`.
+    public func sendAttachments(_ items: [AttachmentInput], to contact: String, caption: String,
+                                replyTo: Int64? = nil, ttlSecs: UInt32? = nil) async throws -> Int64 {
+        let ids = try await call("send-attachments") {
+            try $0.sendAttachments(contacts: [contact], items: items, caption: caption,
+                                   replyTo: replyTo, ttlSecs: ttlSecs)
+        }
+        guard let id = ids.first else { throw BarkingError.InvalidInput(detail: "no message") }
+        publish(.messages(contact: contact))
+        publish(.contacts)
+        startTransfers(deadlineMs: Budget.appWorkMs - Budget.shutdownMs)
+        return id
+    }
+    /// The attachments of message `messageId`, in album order, with the
+    /// progress of a run going now. A read.
+    public func attachments(of messageId: Int64) async throws -> [AttachmentInfo] {
+        try await call("attachments") { try $0.attachments(messageId: messageId) }
+    }
+    /// "Toucher pour télécharger": the attachment downloads in a run started now.
+    public func downloadAttachment(_ messageId: Int64, index: UInt8) async throws {
+        try await call("attachment-download") { try $0.downloadAttachment(messageId: messageId, index: index) }
+        startTransfers(deadlineMs: Budget.appWorkMs - Budget.shutdownMs)
+    }
+    /// Cancels a transfer of the conversation with `contact`: a download
+    /// stops; an upload not sealed yet erases its message (nothing was
+    /// sent), so the conversation and the chat list reload.
+    public func cancelAttachment(_ messageId: Int64, index: UInt8, contact: String) async throws {
+        try await call("attachment-cancel") { try $0.cancelAttachment(messageId: messageId, index: index) }
+        publish(.messages(contact: contact))
+        // The erased message may have been the chat list's last one.
+        publish(.contacts)
+    }
+    /// "Réessayer": the failed transfers of the message, in a run started now.
+    public func retryAttachment(_ messageId: Int64) async throws {
+        try await call("attachment-retry") { try $0.retryAttachment(messageId: messageId) }
+        startTransfers(deadlineMs: Budget.appWorkMs - Budget.shutdownMs)
+    }
+    /// "Demander à nouveau": the ask leaves with a sync started at once.
+    public func askAgain(_ messageId: Int64, index: UInt8) async throws -> AskOutcome {
+        let outcome = try await call("attachment-ask") { try $0.askAttachmentAgain(messageId: messageId, index: index) }
+        Task { _ = await self.sync(reason: .afterSend) }
+        return outcome
     }
 
     public func nodes() async throws -> [NodeInfo] { try await call("nodes") { try $0.nodes() } }

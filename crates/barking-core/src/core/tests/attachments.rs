@@ -23,7 +23,7 @@ fn largest(kind: MediaKind) -> MediaRef {
         })
         .collect();
     let mut a = AttachmentRef {
-        key: [0xff; 32],
+        key: FileKey([0xff; 32]),
         chunks: chunk_count(padded),
         padded_size: padded,
         size,
@@ -106,6 +106,46 @@ fn album_of_ten_with_max_caption_fits_tier_l() {
             assert_eq!(packet.tier, Tier::L, "{content:?}");
         }
     }
+}
+
+/// The wire bytes of a reference did not change when its key became a
+/// [`FileKey`]: a mirror struct with a plain `[u8; 32]` encodes the same.
+#[test]
+fn reference_wire_bytes_unchanged() {
+    #[derive(serde::Serialize)]
+    struct Mirror {
+        key: [u8; 32],
+        chunks: u16,
+        padded_size: u64,
+        size: u64,
+        mime: String,
+        duration_ms: Option<u32>,
+        waveform: Option<[u8; 32]>,
+        file_name: Option<String>,
+        blurhash: Option<String>,
+        holders: Vec<HolderNode>,
+        expires_at: u64,
+    }
+    let MediaSource::Attachment(a) = largest(MediaKind::Photo).source else {
+        panic!("attachment source expected")
+    };
+    let mirror = Mirror {
+        key: a.key.0,
+        chunks: a.chunks,
+        padded_size: a.padded_size,
+        size: a.size,
+        mime: a.mime.clone(),
+        duration_ms: a.duration_ms,
+        waveform: a.waveform,
+        file_name: a.file_name.clone(),
+        blurhash: a.blurhash.clone(),
+        holders: a.holders.clone(),
+        expires_at: a.expires_at,
+    };
+    assert_eq!(
+        postcard::to_allocvec(&*a).unwrap(),
+        postcard::to_allocvec(&mirror).unwrap()
+    );
 }
 
 // --- Task 7: sending, sealing once uploaded.
@@ -568,7 +608,7 @@ fn each_send_draws_its_own_key() {
         let MediaSource::Attachment(r) = m.source else {
             panic!()
         };
-        FileKey(r.key).0
+        r.key.0
     };
     assert_ne!(key(&keys[0]), key(&keys[1]));
 }
@@ -679,7 +719,7 @@ fn received_stub(
     let media = MediaRef {
         kind: kind.as_u8(),
         source: MediaSource::Attachment(Box::new(AttachmentRef {
-            key: key.0,
+            key: key.clone(),
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
@@ -1390,7 +1430,7 @@ fn received_photo(seed: u8, holders: Vec<HolderNode>, expires_at: u64) -> MediaR
     MediaRef {
         kind: MediaKind::Photo.as_u8(),
         source: MediaSource::Attachment(Box::new(AttachmentRef {
-            key: [seed; 32],
+            key: FileKey([seed; 32]),
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
@@ -1563,7 +1603,7 @@ fn history_import_marks_unavailable() {
             let MediaSource::Attachment(a) = r.source else {
                 panic!("attachment source expected")
             };
-            assert_eq!(a.key, [0; 32]);
+            assert_eq!(a.key, FileKey::zero());
             assert!(a.holders.is_empty());
         }
         assert_eq!(senders(&n), vec![(Some(sender.0.to_vec()), None); 3]);

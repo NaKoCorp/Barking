@@ -75,6 +75,95 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertEqual(t.quoteText(bundle: fr.bundle, locale: fr.locale), "On se voit au marché à 18 h")
     }
 
+    // MARK: Transfer signature (partie C)
+
+    private func photoInfo(outgoing: Bool) -> AttachmentInfo {
+        AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: outgoing ? .sent : .ready, size: 2_411_725,
+                       doneBytes: 2_411_725, mime: "image/jpeg", width: 400, height: 300, durationMs: nil,
+                       waveform: nil, fileName: nil, blurhash: nil, path: nil, holders: 3,
+                       expiresAt: 1_797_246_000, erasedAt: nil, originalBytes: outgoing ? 4_299_161 : nil,
+                       stripped: outgoing ? 5 : 0, auto: false, asksLeft: 3)
+    }
+
+    /// The details of a photo say its signature; mine add what was removed and
+    /// the compression; a message without attachment has no such section.
+    func testTransferSectionOfAPhoto() async throws {
+        let fr = try lang("fr")
+        let paris = TimeZone(identifier: "Europe/Paris")!
+        let now = Date(timeIntervalSince1970: 1_796_634_000)
+
+        let sent = FakeDevice()
+        let m = make(sent)
+        sent.messageList["a"] = [Message(id: 7, outgoing: true, body: "", at: t0, delivery: .state(.pending),
+                                         attachments: [photoInfo(outgoing: true)])]
+        await m.load()
+        let mine = try XCTUnwrap(m.transferSection(now: now, bundle: fr.bundle, locale: fr.locale, timeZone: paris))
+        XCTAssertEqual(mine.title, "Photo")
+        XCTAssertEqual(mine.lines.map(\.text), ["2,3 Mo · 3 nœuds · expire le 14/12", "Retiré : GPS, date",
+                                                "4,1 Mo avant compression, 2,3 Mo envoyés"])
+        XCTAssertEqual(mine.lines.first?.spoken, "2,3 mégaoctets, 3 nœuds, expire le 14 décembre")
+
+        let got = FakeDevice()
+        let r = make(got, outgoing: false)
+        got.messageList["a"] = [Message(id: 7, outgoing: false, body: "", at: t0,
+                                        attachments: [photoInfo(outgoing: false)])]
+        await r.load()
+        let theirs = try XCTUnwrap(r.transferSection(now: now, bundle: fr.bundle, locale: fr.locale, timeZone: paris))
+        XCTAssertEqual(theirs.lines.map(\.text), ["2,3 Mo · 3 nœuds · expire le 14/12"], "nothing of the sender's work")
+
+        let plain = make(FakeDevice())
+        await plain.load()
+        XCTAssertNil(plain.transferSection(now: now, bundle: fr.bundle, locale: fr.locale, timeZone: paris))
+    }
+
+    /// My album still uploading, or whose upload failed with my file here,
+    /// has no delivery yet: the sheet does not say it was sent from another
+    /// device, and deleting it asks as for a message still here. Once the
+    /// core has its delivery, the sheet shows it.
+    func testAlbumNotSentYetIsNotSentElsewhere() async throws {
+        func photo(_ phase: AttachmentPhase) -> AttachmentInfo {
+            AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: phase, size: 2_411_725, doneBytes: 1_000,
+                           mime: "image/jpeg", width: 400, height: 300, durationMs: nil, waveform: nil,
+                           fileName: nil, blurhash: nil, path: "/p/a.jpg", holders: 0, expiresAt: 0,
+                           erasedAt: nil, originalBytes: 4_299_161, stripped: 5, auto: false, asksLeft: 3)
+        }
+        for phase in [AttachmentPhase.uploading, .failed] {
+            let d = FakeDevice()
+            let m = make(d)
+            d.messageList["a"] = [Message(id: 7, outgoing: true, body: "Plage", at: t0, attachments: [photo(phase)])]
+            await m.load()
+            XCTAssertEqual(m.content, .sending, "\(phase)")
+            XCTAssertEqual(m.confirmation, .pending, "\(phase)")
+            XCTAssertFalse(m.canRetry, "\(phase)")
+            XCTAssertNotNil(m.transferSection(), "\(phase)")
+            d.messageDeliveries[7] = sheet(delivery(.pending, pending: 1))
+            await m.handle(.transfers)
+            XCTAssertEqual(m.content, .sent, "\(phase): sealed, its delivery shows")
+        }
+    }
+
+    /// My album uploading: ticks that come while the sheet reads do not
+    /// queue a full read each (final review M4).
+    func testTransferTicksDoNotPileUp() async {
+        let d = FakeDevice()
+        let m = make(d)
+        let info = AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: .uploading, size: 2_411_725,
+                                  doneBytes: 1_000, mime: "image/jpeg", width: 400, height: 300, durationMs: nil,
+                                  waveform: nil, fileName: nil, blurhash: nil, path: "/p/a.jpg", holders: 0,
+                                  expiresAt: 0, erasedAt: nil, originalBytes: nil, stripped: 0, auto: false,
+                                  asksLeft: 3)
+        d.messageList["a"] = [Message(id: 7, outgoing: true, body: "Plage", at: t0, attachments: [info])]
+        await m.load()
+        XCTAssertEqual(m.content, .sending)
+        let before = d.messagesCalls
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 { group.addTask { await m.handle(.transfers) } }
+        }
+        let reads = d.messagesCalls - before
+        XCTAssertGreaterThanOrEqual(reads, 1)
+        XCTAssertLessThanOrEqual(reads, 2, "one read for the ticks, and one after them")
+    }
+
     // MARK: Timeline
 
     /// §6.4 point 3: one timeline per state, the §7.2 texts.

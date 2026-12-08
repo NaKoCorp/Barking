@@ -63,6 +63,229 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(m.items.map(\.id), [3, 5])
     }
 
+    /// An album handed to the sender shows at once as a local row at its
+    /// final size, in "Preparing"; once the core has it, the row leaves and
+    /// the messages are read again (Review Focus 3).
+    func testSenderAlbumShowsThenReloads() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let id = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: CGSize(width: 4000, height: 3000))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: id, size: CGSize(width: 4000, height: 3000), state: .preparing)],
+                                 caption: "Plage", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.contains { $0.preparing != nil } }
+        let row = m.items.first { $0.preparing != nil }
+        XCTAssertEqual(row?.preparing?.map(\.width), [4000])
+        XCTAssertEqual(row?.preparing?.map(\.height), [3000])
+        XCTAssertEqual(row?.phase, .preparing)
+        XCTAssertEqual(row?.text, "Plage")
+        XCTAssertEqual(row?.local, true)
+        d.messageList = ["b": [Message(id: 9, outgoing: true, body: "Plage", at: 1, delivery: .state(.pending))]]
+        preparations.releaseAll()
+        await sender.settle()
+        await poll { m.items.map(\.id) == [9] }
+        XCTAssertEqual(m.items.map(\.id), [9], "the core's row, read again, replaces the local one")
+    }
+
+    /// My album the core took keeps its bubble while the core's row is
+    /// read, and that row then takes the bubble's place and identity: no
+    /// gap, no jump (final review M5).
+    func testAlbumHandOverKeepsItsPlace() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let picked = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/h.jpg")), id: picked, size: CGSize(width: 400, height: 300))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: picked, size: CGSize(width: 400, height: 300), state: .preparing)],
+                                 caption: "Plage", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.contains { $0.preparing != nil } }
+        guard let local = m.items.first(where: { $0.preparing != nil })?.id else { return XCTFail("no local row") }
+        d.holdMessages = true
+        preparations.releaseAll()
+        await sender.settle()
+        await poll { d.messagesHeld >= 1 }
+        XCTAssertEqual(d.messagesHeld, 1, "the hand-over reads the messages")
+        XCTAssertEqual(m.items.map(\.id), [local], "the bubble stays while the core's row is read")
+        d.messageList = ["b": [Message(id: 1001, outgoing: true, body: "Plage", at: 1,
+                                       attachments: [photo(.uploading, size: 100, done: 10)])]]
+        d.holdMessages = false
+        await poll { m.items.map(\.id) == [1001] }
+        XCTAssertEqual(m.items.map(\.id), [1001], "the core's row replaces it")
+        XCTAssertEqual(m.items.first?.rowKey, local, "in the bubble's place")
+        await m.reload()
+        XCTAssertEqual(m.items.first?.rowKey, local, "and keeps it")
+    }
+
+    /// The core's row keeps the local row's view (same `rowKey`), so its
+    /// bubble never appears again: it is on screen as the local row was,
+    /// and the ticks keep moving its progress.
+    func testAlbumHandedOverOnScreenKeepsMoving() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true)
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let picked = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/h.jpg")), id: picked, size: CGSize(width: 400, height: 300))
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: picked, size: CGSize(width: 400, height: 300), state: .preparing)],
+                                 caption: "Plage", replyTo: nil, ttlSecs: nil))
+        await poll { m.items.contains { $0.preparing != nil } }
+        guard let local = m.items.first(where: { $0.preparing != nil })?.id else { return XCTFail("no local row") }
+        m.bubbleAppeared(local)
+        d.messageList = ["b": [Message(id: 1001, outgoing: true, body: "Plage", at: 1,
+                                       attachments: [photo(.uploading, size: 100, done: 10)])]]
+        preparations.releaseAll()
+        await sender.settle()
+        await poll { m.items.map(\.id) == [1001] }
+        XCTAssertEqual(m.items.first?.rowKey, local)
+        d.attachmentList[1001] = [photo(.uploading, size: 100, done: 60)]
+        await m.handle(.transfers)
+        XCTAssertEqual(m.items.first?.attachments.first?.doneBytes, 60, "the tick reads the handed-over album")
+    }
+
+    /// An album none of whose photos could be prepared is said in the banner.
+    func testSenderFailureIsSaid() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations()
+        preparations.failing = ["a.jpg"]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        let id = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await sender.settle()
+        await poll { m.notice != nil }
+        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertNil(sender.failure(for: "b"), "said once")
+    }
+
+    /// A model the view builds and throws away (each `ConversationView.init`)
+    /// takes nothing from the sender: the failure waits for the
+    /// conversation on screen, which says it once (final review M6).
+    func testOnlyTheConversationOnScreenTakesTheFailure() async {
+        let d = FakeDevice()
+        let preparations = FakePreparations()
+        preparations.failing = ["a.jpg"]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: preparations.prepare, background: { {} })
+        let id = UUID()
+        sender.enqueue(.file(URL(fileURLWithPath: "/tmp/a.jpg")), id: id, size: .zero)
+        sender.send(PendingAlbum(id: UUID(), contact: "b",
+                                 photos: [PreviewItem(id: id, size: .zero, state: .preparing)],
+                                 caption: "", replyTo: nil, ttlSecs: nil))
+        await sender.settle()
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared)
+        let thrownAway = ConversationModel(contact: "b", core: core, sender: sender)
+        XCTAssertNil(thrownAway.notice)
+        XCTAssertEqual(sender.failure(for: "b"), .notPrepared, "a model never shown took the failure")
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        XCTAssertEqual(m.notice, .photoNotPrepared)
+        XCTAssertNil(sender.failure(for: "b"), "said once")
+    }
+
+    /// The reply and the delay set apply to the album, then are dropped.
+    func testSendAlbumTakesReplyAndDelay() async {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        m.startReply(4)
+        m.ttl = 300
+        let preview = SendPreviewModel(sender: sender)
+        preview.add([URL(fileURLWithPath: "/tmp/b.jpg")])
+        XCTAssertTrue(m.sendAlbum(preview))
+        XCTAssertNil(m.replyingTo)
+        XCTAssertNil(m.ttl)
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.first?.replyTo, 4)
+        XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 300)
+    }
+
+    /// The preview sheet is a cover of the conversation: going under it and
+    /// back keeps the delay and the reply chosen before, and the album takes
+    /// both (final review C1).
+    func testCoverKeepsDelayAndReplyForTheAlbum() async {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let sender = AttachmentSender(core: core, prepare: FakePreparations().prepare, background: { {} })
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let m = ConversationModel(contact: "b", core: core, sender: sender)
+        await m.onAppear()
+        m.startReply(4)
+        m.ttl = 3600
+        m.onDisappear(underCover: true)
+        XCTAssertEqual(m.ttl, 3600, "a cover is not leaving")
+        XCTAssertEqual(m.replyingTo?.id, 4)
+        XCTAssertTrue(m.visible, "a pick finishing under the cover still reaches the sheet")
+        let preview = SendPreviewModel(sender: sender)
+        preview.add([URL(fileURLWithPath: "/tmp/c.jpg")])
+        XCTAssertTrue(m.sendAlbum(preview), "sent from the sheet, still under the cover")
+        await m.onAppear()
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.first?.ttlSecs, 3600)
+        XCTAssertEqual(d.attachmentSends.first?.replyTo, 4)
+    }
+
+    /// Back from the viewer, the delay is still set for the next text; the
+    /// conversation really left drops it.
+    func testCoverKeepsTheDelayLeavingDropsIt() async {
+        let d = FakeDevice()
+        let m = make(d)
+        await m.onAppear()
+        m.ttl = 300
+        m.onDisappear(underCover: true)
+        await m.onAppear()
+        XCTAssertEqual(m.ttl, 300)
+        m.onDisappear()
+        XCTAssertNil(m.ttl)
+        XCTAssertFalse(m.visible)
+    }
+
+    /// Under a cover the conversation still follows the core: a message
+    /// deleted elsewhere leaves (final review C1, I2); once left, nothing.
+    func testChangesAreReadUnderACoverNotOnceLeft() async throws {
+        let d = FakeDevice()
+        d.messageList = ["b": [Message(id: 4, outgoing: false, body: "hi", at: 1)]]
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let m = ConversationModel(contact: "b", core: core)
+        await m.onAppear()
+        await m.observeChanges()
+        m.onDisappear(underCover: true)
+        d.messageList = ["b": []]
+        try await core.cancelAttachment(4, index: 0, contact: "b")
+        await poll { m.items.isEmpty }
+        XCTAssertTrue(m.items.isEmpty, "the deletion reached the conversation under its cover")
+        m.onDisappear()
+        let reads = d.messagesCalls
+        try await core.cancelAttachment(4, index: 0, contact: "b")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(d.messagesCalls, reads, "a conversation left reads nothing")
+    }
+
     func testFailedSendTakesItsBubbleBack() async {
         let d = FakeDevice()
         d.sendError = BarkingError.Locked
@@ -1230,8 +1453,201 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertTrue(m2.offersResend)
     }
 
+    // MARK: Attachments (partie C)
+
+    private func photo(_ phase: AttachmentPhase, index: UInt8 = 0, size: UInt64 = 1_000,
+                       done: UInt64 = 0) -> AttachmentInfo {
+        AttachmentInfo(index: index, kind: .photo, rawKind: 1, phase: phase, size: size, doneBytes: done,
+                       mime: "image/jpeg", width: 400, height: 300, durationMs: nil, waveform: nil,
+                       fileName: nil, blurhash: nil, path: nil, holders: 3, expiresAt: 0, erasedAt: nil,
+                       originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
+    }
+
+    private func album(_ id: Int64, outgoing: Bool = false, caption: String = "",
+                       _ items: [AttachmentInfo]) -> Message {
+        Message(id: id, outgoing: outgoing, body: caption, at: UInt64(id), attachments: items)
+    }
+
+    /// The bubble's size and state come with the row, before anything is
+    /// downloaded; the caption is the row's text.
+    func testAttachmentsShownWithReservedPhase() async {
+        let items = (0..<3).map { photo(.toDownload, index: UInt8($0)) }
+        let (_, m) = await loaded([album(5, caption: "Plage", items)])
+        XCTAssertEqual(m.items[0].attachments, items)
+        XCTAssertEqual(m.items[0].phase, .toDownload(total: 3_000))
+        XCTAssertEqual(m.items[0].text, "Plage")
+        XCTAssertNil(m.items[0].preparing)
+        let (_, plain) = await loaded([Message(id: 6, outgoing: false, body: "hi", at: 1)])
+        XCTAssertNil(plain.items[0].phase, "a text has no album state")
+    }
+
+    /// A transfers change reads the attachments of the rows on screen that
+    /// can still move, nothing else, and no full reload.
+    func testTransfersRefreshesMovingRowsOnly() async {
+        let uploading = [photo(.uploading, size: 100, done: 10)]
+        let (d, m) = await loaded([album(5, outgoing: true, uploading), album(6, [photo(.ready)])])
+        d.attachmentList[5] = uploading
+        m.bubbleAppeared(5)
+        m.bubbleAppeared(6)
+        await m.appearRefresh?.value
+        XCTAssertEqual(d.attachmentReads, [5], "the ready album is not read on appearing")
+        let reloads = d.messagesCalls
+        XCTAssertEqual(m.items[0].phase, .uploading(done: 10, total: 100))
+        d.attachmentList[5] = [photo(.ready, size: 100, done: 100)]
+        // Sealed: the core recorded its delivery.
+        d.deliveryUpdates[5] = DeliveryUpdate(messageId: 5, delivery: .state(.pending), removed: false)
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5, 5])
+        XCTAssertEqual(m.items[0].phase, .ready)
+        XCTAssertEqual(m.items[1].phase, .ready)
+        XCTAssertEqual(d.messagesCalls, reloads, "patched in place")
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5, 5], "nothing moves any more")
+    }
+
+    /// My album sealed by the run stops waiting for its upload: its
+    /// delivery is read at once, not at the next `.delivery`, so that the
+    /// bubble never reads as sent from another device (final review M3).
+    func testSealedAlbumReadsItsDelivery() async {
+        let uploading = [photo(.uploading, size: 100, done: 10)]
+        let (d, m) = await loaded([album(5, outgoing: true, uploading)])
+        d.attachmentList[5] = uploading
+        m.bubbleAppeared(5)
+        await m.appearRefresh?.value
+        XCTAssertTrue(m.items[0].awaitsUpload)
+        d.attachmentList[5] = [photo(.sent, size: 100, done: 100)]
+        d.deliveryUpdates[5] = DeliveryUpdate(messageId: 5, delivery: .state(.pending), removed: false)
+        await m.handle(.transfers)
+        XCTAssertEqual(m.items[0].delivery, .state(.pending), "the sealed album's delivery is read")
+        XCTAssertFalse(m.items[0].awaitsUpload)
+    }
+
+    /// Ticks that come while a read runs do not queue a read each: one
+    /// more follows it, which reads the last state (final review M4).
+    func testTransferTicksDoNotPileUp() async {
+        let uploading = [photo(.uploading, size: 100, done: 10)]
+        let (d, m) = await loaded([album(5, outgoing: true, uploading)])
+        d.attachmentList[5] = uploading
+        m.bubbleAppeared(5)
+        await m.appearRefresh?.value
+        let before = d.attachmentReads.count
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 { group.addTask { await m.handle(.transfers) } }
+        }
+        let reads = d.attachmentReads.count - before
+        XCTAssertGreaterThanOrEqual(reads, 1)
+        XCTAssertLessThanOrEqual(reads, 2, "one read for the ticks, and one after them")
+    }
+
+    /// Albums off screen are not read at each tick: one is read when it
+    /// appears. An unchanged read changes no row.
+    func testTransfersPollOnlyRowsOnScreen() async {
+        let waiting = [photo(.toDownload)]
+        let (d, m) = await loaded([album(5, waiting), album(6, waiting), album(7, waiting)])
+        for id: Int64 in [5, 6, 7] { d.attachmentList[id] = waiting }
+        m.bubbleAppeared(5)
+        await m.appearRefresh?.value
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5, 5], "6 and 7 are off screen")
+        m.bubbleAppeared(6)
+        await m.appearRefresh?.value
+        XCTAssertEqual(d.attachmentReads, [5, 5, 6], "read as it appears")
+        m.bubbleDisappeared(5)
+        let changed = LockedFlag()
+        withObservationTracking { _ = m.items } onChange: { changed.set() }
+        await m.handle(.transfers)
+        XCTAssertEqual(d.attachmentReads, [5, 5, 6, 6])
+        XCTAssertFalse(changed.value, "the same attachments: the rows are left alone")
+    }
+
+    /// Cancel during an upload not sealed yet: the core erases the message
+    /// (nothing was sent), so the conversation reloads without it.
+    func testCancelUnsealedUploadReloads() async {
+        let (d, m) = await loaded([album(5, outgoing: true, [photo(.sent), photo(.uploading, index: 1),
+                                                             photo(.uploading, index: 2)])])
+        d.messageList["b"] = []
+        await m.cancelTransfer(5)
+        XCTAssertEqual(d.attachmentCalls, ["cancel:5:1"], "the first uploading index only")
+        XCTAssertTrue(m.items.isEmpty)
+    }
+
+    /// Cancel during a download stops each downloading item.
+    func testCancelDownloadStopsEachDownloadingItem() async {
+        let (d, m) = await loaded([album(5, [photo(.downloading, index: 0), photo(.ready, index: 1),
+                                             photo(.downloading, index: 2)])])
+        d.attachmentList[5] = [photo(.toDownload, index: 0), photo(.ready, index: 1), photo(.toDownload, index: 2)]
+        await m.cancelTransfer(5)
+        XCTAssertEqual(d.attachmentCalls, ["cancel:5:0", "cancel:5:2"])
+        XCTAssertEqual(m.items[0].phase, .toDownload(total: 2_000))
+    }
+
+    /// "Tap to download" asks the core for every item still to download,
+    /// then shows what it answers.
+    func testDownloadCallsCore() async {
+        let (d, m) = await loaded([album(5, [photo(.toDownload, index: 0), photo(.ready, index: 1),
+                                             photo(.toDownload, index: 2)])])
+        d.attachmentList[5] = [photo(.downloading, index: 0), photo(.ready, index: 1),
+                               photo(.downloading, index: 2)]
+        await m.download(5)
+        XCTAssertEqual(d.attachmentCalls, ["download:5:0", "download:5:2"])
+        XCTAssertEqual(m.items[0].phase, .downloading(done: 0, total: 2_000))
+    }
+
+    func testRetryCallsCore() async {
+        let (d, m) = await loaded([album(5, outgoing: true, [photo(.failed)])])
+        d.attachmentList[5] = [photo(.uploading)]
+        await m.retryTransfer(5)
+        XCTAssertEqual(d.attachmentCalls, ["retry:5"])
+        XCTAssertEqual(m.items[0].phase, .uploading(done: 0, total: 1_000))
+    }
+
+    /// "Ask again" on each expired item; "too soon" is kept for the bubble.
+    func testAskAgainTooSoonSurfaces() async {
+        let (d, m) = await loaded([album(5, [photo(.expired, index: 0), photo(.ready, index: 1),
+                                             photo(.expired, index: 2)])])
+        d.askOutcome = .tooSoon
+        let outcome = await m.askAgain(5)
+        XCTAssertEqual(outcome, .tooSoon)
+        XCTAssertEqual(m.askOutcome(5), .tooSoon)
+        XCTAssertEqual(d.attachmentCalls, ["ask:5:0", "ask:5:2"])
+    }
+
+    /// The quote and the reply banner of a photo message say what it is,
+    /// and its caption, in the language asked for.
+    func testQuoteOfPhotoMessage() async {
+        let en = (bundle: Bundle.strings(for: Locale(identifier: "en")), locale: Locale(identifier: "en"))
+        let fr = (bundle: Bundle.strings(for: Locale(identifier: "fr")), locale: Locale(identifier: "fr"))
+        let three = (0..<3).map { photo(.ready, index: UInt8($0)) }
+        let (_, m) = await loaded([
+            album(5, three),
+            album(6, caption: "Plage", three),
+            Message(id: 7, outgoing: true, body: "ok", at: 7, replyTo: Quote(id: 6, authorIsMe: false, excerpt: "Plage")),
+        ])
+        m.startReply(5)
+        XCTAssertEqual(m.replyBanner(bundle: en.bundle, locale: en.locale)?.excerpt, "3 photos")
+        m.startReply(6)
+        XCTAssertEqual(m.replyBanner(bundle: en.bundle, locale: en.locale)?.excerpt, "3 photos · Plage")
+        XCTAssertEqual(m.replyBanner(bundle: fr.bundle, locale: fr.locale)?.excerpt, "3 photos · Plage")
+        XCTAssertEqual(m.quoteLine(for: m.items[2], bundle: en.bundle, locale: en.locale)?.excerpt, "3 photos · Plage")
+    }
+
+    /// Copy copies the caption; an album without one has nothing to copy.
+    func testCopyOfAnAlbumIsItsCaption() async {
+        let (_, m) = await loaded([album(5, [photo(.ready)]), album(6, caption: "Plage", [photo(.ready)])])
+        XCTAssertFalse(m.items[0].canCopy)
+        XCTAssertTrue(m.items[1].canCopy)
+    }
+
     private func bundle(_ code: String) throws -> (bundle: Bundle, locale: Locale) {
         let path = try XCTUnwrap(Bundle.main.path(forResource: code, ofType: "lproj"))
         return (try XCTUnwrap(Bundle(path: path)), Locale(identifier: code))
     }
+}
+
+/// A flag set from an observation's change callback.
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func set() { lock.withLock { on = true } }
+    var value: Bool { lock.withLock { on } }
 }

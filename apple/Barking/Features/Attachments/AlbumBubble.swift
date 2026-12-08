@@ -1,0 +1,747 @@
+import BarkingKit
+import SwiftUI
+
+/// What the album's controls ask of the conversation (plan, Decisions
+/// "album actions").
+enum AlbumAction: Equatable {
+    case download, cancel, retry, askAgain
+}
+
+/// An album in the conversation (spec partie H, "Bulles"): the grid of
+/// `AlbumLayout` edge to edge in the bubble, each cell its BlurHash then its
+/// photo, one transfer overlay for the whole album, the caption under it.
+/// The bubble takes its final size from the items' width and height before
+/// anything loads, so nothing in the thread moves when a photo arrives.
+/// VoiceOver reads it from the conversation's row (`AlbumPhase.spoken`):
+/// the grid, its overlay and the caption are hidden here.
+struct AlbumBubble: View {
+    let items: [AttachmentInfo]
+    /// My album while its photos are prepared: their sizes and BlurHash.
+    let preparing: [LocalPhoto]?
+    let caption: String
+    let outgoing: Bool
+    let phase: AlbumPhase
+    var quote: QuoteLine?
+    var highlighted = false
+    /// What the last "Ask again" got.
+    var askOutcome: AskOutcome?
+    var onQuote: () -> Void = {}
+    /// A cell showing its photo was tapped: its position in `items`.
+    let onOpen: (Int) -> Void
+    let onAction: (AlbumAction) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = Bubble.shape(outgoing: outgoing)
+        let cells = Self.cells(items: items, preparing: preparing, phase: phase)
+        AlbumColumn(ratios: cells.map(\.ratio)) {
+            if let quote {
+                quoteView(quote).padding(8)
+            }
+            grid(cells)
+                .layoutValue(key: AlbumGridKey.self, value: true)
+            if !caption.isEmpty {
+                // `body-large`, the chat text's role, as a text bubble.
+                Text(caption).font(.bBodyLarge)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(outgoing ? Color.white : Color.fg)
+        .background(outgoing ? Color.accentFill : Color.surfaceCard, in: shape)
+        .clipShape(shape)
+        .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
+        .overlay {
+            shape.stroke(outgoing ? Color.fg : Color.accent, lineWidth: 3).opacity(highlighted ? 1 : 0)
+                .animation(highlighted ? nil : Motion.gated(Bubble.highlightFade, reduceMotion: reduceMotion),
+                           value: highlighted)
+                .allowsHitTesting(false)
+        }
+        .contentShape(.contextMenuPreview, shape)
+    }
+
+    private func quoteView(_ quote: QuoteLine) -> some View {
+        Group {
+            if quote.available {
+                QuoteView(line: quote, outgoing: outgoing).onTapGesture(perform: onQuote)
+            } else {
+                QuoteView(line: quote, outgoing: outgoing)
+            }
+        }
+    }
+
+    /// The cells (four at most, the fourth with "+N"), then the album's one
+    /// overlay centred on them.
+    private func grid(_ cells: [AlbumCellContent]) -> some View {
+        let count = cells.count
+        let overflow = max(0, count - 4)
+        let tapAction = Self.tapAction(phase, askOutcome: askOutcome)
+        return AlbumGrid(ratios: cells.map(\.ratio)) {
+            ForEach(Array(cells.prefix(4).enumerated()), id: \.offset) { index, cell in
+                AlbumCell(content: cell, corners: AlbumLayout.corners(index: index, count: count),
+                          overflow: index == 3 ? overflow : 0, faded: phase == .unavailable) {
+                    if cell.opens {
+                        onOpen(index)
+                    } else if let tapAction {
+                        onAction(tapAction)
+                    }
+                }
+            }
+        }
+        // Photos are edge to edge: the 2 pt gaps show the neutral card.
+        .background(Color.surfaceCard)
+        .overlay {
+            AlbumOverlay(phase: phase, askOutcome: askOutcome, onAction: onAction)
+                .padding(8)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+extension AlbumBubble {
+    /// What one cell shows.
+    struct CellContent: Equatable {
+        /// nil: a kind this version does not know.
+        let kind: AttachmentKind?
+        let width: UInt16
+        let height: UInt16
+        let blurhash: String?
+        /// The file shown: a ready photo, or my own sent one while kept.
+        let path: String?
+        let animated: Bool
+        /// Unavailable among others: dimmed, with "No longer available".
+        let dimmed: Bool
+
+        var ratio: CGFloat { AlbumLayout.ratio(width: width, height: height) }
+        /// A tap opens it: a photo whose file is here.
+        var opens: Bool { kind == .photo && path != nil && !dimmed }
+    }
+
+    /// The cells of an album: the photos being prepared, or the items.
+    static func cells(items: [AttachmentInfo], preparing: [LocalPhoto]?, phase: AlbumPhase) -> [CellContent] {
+        if let preparing {
+            return preparing.map {
+                CellContent(kind: .photo, width: $0.width, height: $0.height, blurhash: $0.blurhash, path: nil,
+                            animated: false, dimmed: false)
+            }
+        }
+        return items.map { info in
+            let dimmed = AlbumPhase.cellDimmed(info, in: phase)
+            return CellContent(kind: info.kind, width: info.width, height: info.height, blurhash: info.blurhash,
+                               path: info.phase == .unavailable ? nil : info.path,
+                               animated: info.mime == "image/gif", dimmed: dimmed)
+        }
+    }
+
+    /// What a tap on a cell without its photo does: the overlay's action,
+    /// never a cancel (that one has its own button).
+    static func tapAction(_ phase: AlbumPhase, askOutcome: AskOutcome?) -> AlbumAction? {
+        switch phase {
+        case .toDownload: .download
+        case .failed: .retry
+        case .expired(let asksLeft) where canAsk(asksLeft: asksLeft, outcome: askOutcome): .askAgain
+        default: nil
+        }
+    }
+
+    /// "Ask again" is offered: asks are left and none was made here yet.
+    static func canAsk(asksLeft: UInt8, outcome: AskOutcome?) -> Bool {
+        asksLeft > 0 && outcome == nil
+    }
+
+    /// What VoiceOver's double-tap does on the bubble, and its hint (pre-
+    /// flight F20): a ready album opens its first photo; an album to
+    /// download, retry or ask again does it. Never a cancel: a running
+    /// transfer is stopped only by its named action.
+    enum DoubleTap: Equatable {
+        case open(Int)
+        case download, retry, askAgain
+
+        var hint: LocalizedStringKey {
+            switch self {
+            case .open: "Double-tap to open the photo"
+            case .download: "Double-tap to download"
+            case .retry: "Double-tap to retry"
+            case .askAgain: "Double-tap to ask again"
+            }
+        }
+
+        /// The album action it runs; nil for opening a photo.
+        var action: AlbumAction? {
+            switch self {
+            case .open: nil
+            case .download: .download
+            case .retry: .retry
+            case .askAgain: .askAgain
+            }
+        }
+    }
+
+    static func doubleTap(items: [AttachmentInfo], preparing: [LocalPhoto]?, phase: AlbumPhase,
+                          askOutcome: AskOutcome?) -> DoubleTap? {
+        if phase == .ready {
+            return cells(items: items, preparing: preparing, phase: phase).firstIndex(where: \.opens).map(DoubleTap.open)
+        }
+        return switch tapAction(phase, askOutcome: askOutcome) {
+        case .download?: .download
+        case .retry?: .retry
+        case .askAgain?: .askAgain
+        case .cancel?, nil: nil
+        }
+    }
+
+    /// An animated GIF's frames in one cell, at most: several cells stay
+    /// well within the images' cache (the viewer has the full budget).
+    static let cellAnimatedBytes = 16 << 20
+
+    /// Pixels of the photo's long side for it to fill a cell of `cell`
+    /// points sharply, within the prepared photo's 2048; 0 before layout.
+    static func cellPixels(ratio: CGFloat, cell: CGSize, scale: CGFloat) -> Int {
+        guard cell.width > 0, cell.height > 0, ratio > 0, ratio.isFinite else { return 0 }
+        // The photo as `ratio x 1`, scaled to cover the cell.
+        let cover = max(cell.width / ratio, cell.height)
+        let long = cover * max(ratio, 1) * scale
+        return min(Int(long.rounded(.up)), PhotoPreparer.maxSide)
+    }
+
+    /// The actions VoiceOver offers on the bubble, as the phase allows.
+    static func actions(_ phase: AlbumPhase, askOutcome: AskOutcome?) -> [AlbumAction] {
+        switch phase {
+        case .uploading, .downloading: [.cancel]
+        case .toDownload: [.download]
+        case .failed: [.retry]
+        case .expired(let asksLeft): canAsk(asksLeft: asksLeft, outcome: askOutcome) ? [.askAgain] : []
+        case .preparing, .ready, .unavailable: []
+        }
+    }
+
+    /// The bubble's state for UI tests (`albumBubble.<name>`).
+    static func identifier(_ phase: AlbumPhase) -> String {
+        let name = switch phase {
+        case .preparing: "preparing"
+        case .uploading: "uploading"
+        case .downloading: "downloading"
+        case .failed: "failed"
+        case .toDownload: "toDownload"
+        case .expired: "expired"
+        case .ready: "ready"
+        case .unavailable: "unavailable"
+        }
+        return "albumBubble.\(name)"
+    }
+}
+
+typealias AlbumCellContent = AlbumBubble.CellContent
+
+// MARK: Layout
+
+/// Marks the grid among the bubble's parts.
+private struct AlbumGridKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// The bubble's parts stacked at the grid's width: the quote and the
+/// caption wrap within it, so the bubble is exactly as wide as its photos
+/// (for 2 or more, a point narrower than offered on an odd width).
+private struct AlbumColumn: Layout {
+    let ratios: [CGFloat]
+
+    private func grid(_ width: CGFloat?) -> AlbumLayout {
+        AlbumLayout.make(ratios: ratios, width: min(width ?? AlbumLayout.maxWidth, AlbumLayout.maxWidth))
+    }
+
+    private func heights(_ subviews: Subviews, grid: AlbumLayout) -> [CGFloat] {
+        subviews.map {
+            $0[AlbumGridKey.self] ? grid.size.height
+                : $0.sizeThatFits(ProposedViewSize(width: grid.size.width, height: nil)).height
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let layout = grid(proposal.width)
+        return CGSize(width: layout.size.width, height: heights(subviews, grid: layout).reduce(0, +))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        // The grid's own width gives the same grid again.
+        let layout = grid(bounds.width)
+        var y = bounds.minY
+        for (subview, height) in zip(subviews, heights(subviews, grid: layout)) {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: layout.size.width, height: height))
+            y += height
+        }
+    }
+}
+
+/// The cells at `AlbumLayout`'s frames.
+private struct AlbumGrid: Layout {
+    let ratios: [CGFloat]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        AlbumLayout.make(ratios: ratios, width: min(proposal.width ?? AlbumLayout.maxWidth, AlbumLayout.maxWidth)).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = AlbumLayout.make(ratios: ratios, width: bounds.width)
+        for (index, subview) in subviews.enumerated() {
+            guard index < layout.frames.count else {
+                subview.place(at: bounds.origin, proposal: .zero)
+                continue
+            }
+            let frame = layout.frames[index]
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
+                          proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
+// MARK: A cell
+
+/// One cell: its BlurHash, then its photo crossfading in once the file is
+/// here (an animated GIF moves unless Reduce Motion or animated images are
+/// off). A video, voice message or file shows a neutral tile until their
+/// parts (plan, Decisions "other kinds before D-F").
+private struct AlbumCell: View {
+    let content: AlbumCellContent
+    let corners: RectangleCornerRadii
+    /// "+N" over this cell, 0 for none.
+    let overflow: Int
+    /// The whole album is unavailable: its blur shows at half.
+    let faded: Bool
+    let tap: () -> Void
+
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityPlayAnimatedImages) private var playAnimatedImages
+    @Environment(\.locale) private var locale
+    @State private var size: CGSize = .zero
+    @State private var blur: CGImage?
+    @State private var photo: CGImage?
+    @State private var animation: AnimatedImage?
+    /// A still GIF started by its play button.
+    @State private var playing = false
+
+    private struct Load: Equatable {
+        let path: String?
+        let pixels: Int
+        let animated: Bool
+    }
+
+    var body: some View {
+        let shape = UnevenRoundedRectangle(cornerRadii: corners)
+        Group {
+            if content.kind == .photo {
+                photoLayers
+            } else {
+                tile
+            }
+        }
+        .overlay {
+            if overflow > 0 {
+                Color.black.opacity(0.45)
+                    .overlay {
+                        Text(verbatim: "+\(overflow)")
+                            .font(BarkingFont.mono(.title2, size: 22, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                    }
+            }
+        }
+        .clipShape(shape)
+        .contentShape(shape)
+        .onTapGesture(perform: tap)
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
+        .task(id: content.blurhash) {
+            guard let hash = content.blurhash else { blur = nil; return }
+            let image = await AttachmentImages.shared.blur(hash)
+            if !Task.isCancelled { blur = image }
+        }
+        .task(id: Load(path: content.path, pixels: pixels, animated: content.animated)) {
+            await load()
+        }
+        // Off screen, its frames go (the cache may keep them); its task
+        // loads them again when it comes back.
+        .onDisappear {
+            playing = false
+            animation = nil
+        }
+    }
+
+    private var loaded: Bool { photo != nil || animation != nil }
+
+    private var pixels: Int {
+        AlbumBubble.cellPixels(ratio: content.ratio, cell: size, scale: displayScale)
+    }
+
+    private var photoLayers: some View {
+        Color.surfaceAlt
+            .overlay {
+                if let blur {
+                    Image(decorative: blur, scale: 1).resizable().interpolation(.medium).scaledToFill()
+                        .opacity(faded || content.dimmed ? 0.5 : 1)
+                }
+            }
+            .overlay {
+                if let animation {
+                    AnimatedImageView(image: animation, play: moving, contentMode: .fill)
+                        .transition(.opacity)
+                } else if let photo {
+                    Image(decorative: photo, scale: 1).resizable().interpolation(.medium).scaledToFill()
+                        .transition(.opacity)
+                }
+            }
+            .barkingAnimation(Motion.feedback, value: loaded)
+            .overlay {
+                if let animation, animation.frames.count > 1, !moving {
+                    Button { playing = true } label: {
+                        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.black.opacity(0.45), in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Play"))
+                }
+            }
+            .overlay {
+                if content.dimmed {
+                    Text("No longer available").font(BarkingFont.sans(.footnote, size: 13))
+                        .foregroundStyle(Color.white)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                        .lineLimit(2).multilineTextAlignment(.center)
+                        // A small cell at the largest sizes: smaller rather than cut.
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.chip))
+                        .padding(4)
+                }
+            }
+    }
+
+    /// Moving now: on its own, or from its play button.
+    private var moving: Bool { (!reduceMotion && playAnimatedImages) || playing }
+
+    /// A kind this part does not show yet: its symbol and its name.
+    private var tile: some View {
+        let kind = content.kind ?? .file
+        let symbol = switch kind {
+        case .video: "video"
+        case .voice: "waveform"
+        case .photo, .file: "doc"
+        }
+        let name = NotificationContent.attachmentText(AttachmentPreview(kind: kind, count: 1, mixed: false),
+                                                      caption: "", bundle: NotificationContent.strings(for: locale))
+        return Color.surfaceAlt
+            .overlay {
+                VStack(spacing: Space.s1) {
+                    Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    Text(verbatim: name).font(.bBodySmall)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                        .lineLimit(2).multilineTextAlignment(.center)
+                }
+                .foregroundStyle(Color.fgMuted)
+                .padding(8)
+            }
+    }
+
+    private func load() async {
+        guard let path = content.path, content.kind == .photo else {
+            photo = nil
+            animation = nil
+            return
+        }
+        let pixels = pixels
+        // Not laid out yet: no size to decode for.
+        guard pixels > 0 else { return }
+        if content.animated, let gif = await AttachmentImages.shared.animated(path: path, maxPixel: pixels,
+                                                                              maxBytes: AlbumBubble.cellAnimatedBytes) {
+            guard !Task.isCancelled else { return }
+            animation = gif
+            photo = nil
+        } else if let still = await AttachmentImages.shared.image(path: path, maxPixel: pixels) {
+            guard !Task.isCancelled else { return }
+            photo = still
+            animation = nil
+        }
+    }
+}
+
+// MARK: The overlay
+
+/// The album's one state, centred on the grid: a ring with its cancel and
+/// the amounts, or a capsule saying what to do. Text and controls on a
+/// photo sit in white on the media scrim.
+private struct AlbumOverlay: View {
+    let phase: AlbumPhase
+    let askOutcome: AskOutcome?
+    let onAction: (AlbumAction) -> Void
+
+    @Environment(\.locale) private var locale
+    /// The preparing spinner, after 300 ms only (no flash).
+    @State private var spinner = false
+
+    private static let scrim = Color.black.opacity(0.45)
+    private static let circle: CGFloat = 48
+
+    /// Which overlay shows: a change of it fades, a change of the amounts
+    /// does not.
+    private var step: Int {
+        switch phase {
+        case .preparing: 0
+        case .uploading: 1
+        case .downloading: 2
+        case .failed: 3
+        case .toDownload: 4
+        case .expired: 5
+        case .ready: 6
+        case .unavailable: 7
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            content
+                .id(step)
+                .transition(.opacity)
+        }
+        .barkingAnimation(Motion.feedback, value: step)
+        .task(id: phase == .preparing) {
+            spinner = false
+            guard phase == .preparing else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { spinner = true }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        let strings = Bundle.strings(for: locale)
+        switch phase {
+        case .preparing:
+            VStack(spacing: Space.s2) {
+                ProgressView().controlSize(.regular).tint(Color.white)
+                    .frame(width: Self.circle, height: Self.circle)
+                    .background(Self.scrim, in: .circle)
+                    .opacity(spinner ? 1 : 0)
+                onScrim(Text("Preparing").font(Self.words))
+            }
+        case .uploading(let done, let total), .downloading(let done, let total):
+            VStack(spacing: Space.s2) {
+                Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0) {
+                    circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                }
+                onScrim(Text(verbatim: ByteText.progress(done: done, total: total, bundle: strings, locale: locale))
+                    .font(.bMeta))
+            }
+        case .toDownload:
+            VStack(spacing: Space.s2) {
+                circleButton("arrow.down", label: "Download") { onAction(.download) }
+                    .frame(width: Self.circle, height: Self.circle)
+                    .background(Self.scrim, in: .circle)
+                onScrim(Self.tapToDownload(phase, bundle: strings, locale: locale))
+            }
+        case .failed:
+            Button { onAction(.retry) } label: {
+                HStack(spacing: Space.s1) {
+                    Image(systemName: "arrow.clockwise")
+                    Text("Retry")
+                }
+                .font(Self.words)
+                .foregroundStyle(Color.warnFg)
+                .capsuleText()
+                .frame(minHeight: 44)
+                .padding(.horizontal, 8)
+                .background(Color.warnBg, in: RoundedRectangle(cornerRadius: Radius.chip))
+                .overlay(RoundedRectangle(cornerRadius: Radius.chip).stroke(Color.warnBorder, lineWidth: 1))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        case .expired(let asksLeft):
+            VStack(spacing: 0) {
+                Text("Expired").font(Self.words).foregroundStyle(Color.fgMuted)
+                if AlbumBubble.canAsk(asksLeft: asksLeft, outcome: askOutcome) {
+                    Button { onAction(.askAgain) } label: {
+                        Text("Ask again").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
+                            .foregroundStyle(Color.accent)
+                            .frame(minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(Self.asked(askOutcome, asksLeft: asksLeft)).font(Self.words).foregroundStyle(Color.fgMuted)
+                }
+            }
+            .capsuleText()
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Color.surfaceCard, in: RoundedRectangle(cornerRadius: Radius.chip))
+        case .unavailable:
+            Text("No longer available").font(Self.words).foregroundStyle(Color.fgMuted)
+                .capsuleText()
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.surfaceCard, in: RoundedRectangle(cornerRadius: Radius.chip))
+                // Not a button: a tap goes through to the cell.
+                .allowsHitTesting(false)
+        case .ready:
+            EmptyView()
+        }
+    }
+
+    /// Words on a capsule (not data: those are in Fira).
+    private static var words: Font { BarkingFont.sans(.footnote, size: 13) }
+
+    /// Why "Ask again" is not offered: asked already (today, or 3 times).
+    static func asked(_ outcome: AskOutcome?, asksLeft: UInt8) -> LocalizedStringKey {
+        if outcome == .noAsksLeft || asksLeft == 0 { return "Asked 3 times already" }
+        return "Already asked today"
+    }
+
+    /// A text in white on the scrim, in its capsule. Not a button: a tap
+    /// goes through to the cell under it.
+    private func onScrim(_ text: some View) -> some View {
+        text.foregroundStyle(Color.white)
+            .capsuleText()
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Self.scrim, in: RoundedRectangle(cornerRadius: Radius.chip))
+            .allowsHitTesting(false)
+    }
+
+    /// "Tap to download · 48 MB": the words in the words' font, the size in
+    /// Fira (data).
+    static func tapToDownload(_ phase: AlbumPhase, bundle: Bundle, locale: Locale) -> Text {
+        guard case .toDownload(let total) = phase, let label = phase.label(bundle: bundle, locale: locale)
+        else { return Text(verbatim: "") }
+        var styled = AttributedString(label)
+        styled.font = words
+        if let range = styled.range(of: ByteText.size(total, bundle: bundle, locale: locale)) {
+            styled[range].font = .bMeta
+        }
+        return Text(styled)
+    }
+
+    /// A 44 pt white symbol button, for the 48 pt circle.
+    private func circleButton(_ symbol: String, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+                .foregroundStyle(Color.white)
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
+    }
+}
+
+/// The determinate ring (spec partie H): 2 pt white over a white 0.3
+/// track, on the 48 pt scrim, around its button. Its progress moves with
+/// `Motion.feedback`, not under Reduce Motion.
+private struct Ring<Center: View>: View {
+    let fraction: Double
+    @ViewBuilder let center: () -> Center
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.black.opacity(0.45))
+            Circle().inset(by: 1).stroke(Color.white.opacity(0.3), lineWidth: 2)
+            Circle().inset(by: 1).trim(from: 0, to: fraction)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .barkingAnimation(Motion.feedback, value: fraction)
+            center()
+        }
+        .frame(width: 48, height: 48)
+    }
+}
+
+private extension View {
+    /// An overlay label on a photo: two lines at most, centred, its text
+    /// size capped at `accessibility2`.
+    func capsuleText() -> some View {
+        dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+    }
+}
+
+#if DEBUG
+/// Generated photos for the previews: no core, no network.
+enum AlbumPreviewPhotos {
+    /// `count` JPEGs of distinct flat colours with a diagonal, written to
+    /// the temporary directory, as `phase` items.
+    static func items(_ count: Int, phase: AttachmentPhase, size: UInt64 = 2_411_725,
+                      done: UInt64 = 0) -> [AttachmentInfo] {
+        (0..<count).map { index in
+            let (w, h): (Int, Int) = index % 3 == 0 ? (1600, 1200) : (index % 3 == 1 ? (1080, 1440) : (1200, 1200))
+            let path = write(index, width: w / 4, height: h / 4)
+            let hash = path == nil ? nil : BlurHash.encode(image(index, width: 64, height: 64 * h / w))
+            let hasFile = phase == .ready || phase == .sent || phase == .uploading
+            return AttachmentInfo(index: UInt8(index), kind: .photo, rawKind: 1, phase: phase, size: size,
+                                  doneBytes: done, mime: "image/jpeg", width: UInt16(w), height: UInt16(h),
+                                  durationMs: nil, waveform: nil, fileName: nil, blurhash: hash,
+                                  path: hasFile ? path : nil, holders: 3, expiresAt: 0, erasedAt: nil,
+                                  originalBytes: nil, stripped: 0, auto: false, asksLeft: 3)
+        }
+    }
+
+    private static func image(_ index: Int, width: Int, height: Int) -> CGImage {
+        let hues: [CGFloat] = [0.02, 0.58, 0.33, 0.12, 0.75, 0.9, 0.45]
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let hue = hues[index % hues.count]
+        context.setFillColor(UIColor(hue: hue, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(UIColor(hue: hue, saturation: 0.7, brightness: 0.45, alpha: 1).cgColor)
+        context.move(to: .zero)
+        context.addLine(to: CGPoint(x: width, y: 0))
+        context.addLine(to: CGPoint(x: 0, y: height))
+        context.fillPath()
+        return context.makeImage()!
+    }
+
+    private static func write(_ index: Int, width: Int, height: Int) -> String? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("album-preview-\(index).jpg")
+        guard let data = UIImage(cgImage: image(index, width: width, height: height)).jpegData(compressionQuality: 0.8),
+              (try? data.write(to: url)) != nil else { return nil }
+        return url.path
+    }
+}
+
+private struct AlbumPreviewRow: View {
+    let items: [AttachmentInfo]
+    var outgoing = false
+    var caption = ""
+    var askOutcome: AskOutcome?
+
+    var body: some View {
+        AlbumBubble(items: items, preparing: nil, caption: caption, outgoing: outgoing,
+                    phase: .of(items, preparing: false), askOutcome: askOutcome, onOpen: { _ in }, onAction: { _ in })
+            .bubbleRow(outgoing: outgoing)
+    }
+}
+
+#Preview("Album sizes") {
+    PreviewMatrix {
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(1, phase: .ready))
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(3, phase: .sent), outgoing: true, caption: "Plage")
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(7, phase: .ready), caption: "Sept photos de la plage")
+    }
+}
+
+#Preview("Album states") {
+    PreviewMatrix {
+        AlbumBubble(items: [], preparing: [LocalPhoto(id: UUID(), width: 1600, height: 1200, blurhash: nil)],
+                    caption: "", outgoing: true, phase: .preparing, onOpen: { _ in }, onAction: { _ in })
+            .bubbleRow(outgoing: true)
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(3, phase: .uploading, size: 48 << 20, done: 12 << 20),
+                        outgoing: true)
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(1, phase: .downloading, size: 48 << 20, done: 30 << 20))
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(7, phase: .toDownload, size: 7 << 20))
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(3, phase: .failed), outgoing: true)
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(3, phase: .expired))
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(3, phase: .expired), askOutcome: .tooSoon)
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(1, phase: .unavailable))
+        AlbumPreviewRow(items: AlbumPreviewPhotos.items(2, phase: .ready) + AlbumPreviewPhotos.items(1, phase: .unavailable))
+    }
+}
+#endif

@@ -15,3 +15,6 @@
 
 /* Settings › Contacts backup */
 "Off (backup)" = "Off";
+
+/* Transfer signature in the message details (partie C). */
+"date (removed metadata)" = "date";

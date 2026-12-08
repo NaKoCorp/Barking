@@ -506,3 +506,94 @@ fn client_and_node_share_the_chunk_deadline() {
     // About 138 s for a full chunk: a slow phone is not cut early.
     assert!(client::chunk_timeout(MAX_CHUNK_BYTES) > Duration::from_secs(138));
 }
+
+/// Plan, "live byte progress": a put's body goes in pieces of
+/// `CHUNK_PIECE_BYTES`, each reported with the bytes of the chunk moved so
+/// far, the last one at its length.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_chunk_reports_pieces() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(4 * MIB + 16, 12);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let hook = |b: u64| {
+        seen.lock().unwrap().push(b);
+        true
+    };
+    let stored = s
+        .put_chunk_with(
+            [40; 32],
+            key.verifying_key().to_bytes(),
+            now() + 3_600,
+            &bytes,
+            &hook,
+        )
+        .await
+        .unwrap();
+    assert!(stored.is_ok(), "{stored:?}");
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.len() >= 64, "{} calls", seen.len());
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+    assert_eq!(seen.last().copied(), Some(bytes.len() as u64));
+    assert!(
+        seen.windows(2)
+            .all(|w| w[1] - w[0] <= client::CHUNK_PIECE_BYTES as u64)
+    );
+    assert_eq!(node.stored_chunks(), 1);
+
+    // A read reports its pieces the same way.
+    let seen = std::sync::Mutex::new(Vec::new());
+    let hook = |b: u64| {
+        seen.lock().unwrap().push(b);
+        true
+    };
+    let ChunkRead::Data { bytes: got, .. } = s.get_chunk_with([40; 32], &hook).await.unwrap()
+    else {
+        panic!("chunk not found");
+    };
+    assert!(got == bytes);
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.len() >= 64, "{} calls", seen.len());
+    assert!(seen.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(seen.last().copied(), Some(bytes.len() as u64));
+    node.stop().await;
+}
+
+/// A hook answering `false` stops the put within a piece: the stream is
+/// reset, the call is `Cancelled` and the node stores nothing; a read
+/// stopped the same way is `Cancelled` too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_chunk_hook_false_cancels() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(4 * MIB + 16, 13);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let hook = |_| calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 < 3;
+    let r = s
+        .put_chunk_with(
+            [41; 32],
+            key.verifying_key().to_bytes(),
+            now() + 3_600,
+            &bytes,
+            &hook,
+        )
+        .await;
+    assert!(matches!(r, Err(ClientError::Cancelled)), "{r:?}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+    wait_temp_files(&node, 0).await;
+    assert_eq!(node.stored_chunks(), 0);
+
+    // The session still works; a read stopped at its first piece.
+    put(&mut s, 42, &key, &data(MIB, 14)).await.unwrap();
+    let r = s.get_chunk_with([42; 32], &|b| b == 0).await;
+    assert!(matches!(r, Err(ClientError::Cancelled)), "{r:?}");
+    let ChunkRead::Data { bytes: got, .. } = read(&s, 42).await else {
+        panic!("chunk not found");
+    };
+    assert!(got == data(MIB, 14));
+    node.stop().await;
+}
