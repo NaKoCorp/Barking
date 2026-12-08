@@ -1025,7 +1025,8 @@ final class ConversationModel {
     /// One item of my album being prepared, as its cell shows it: a video
     /// at its probed size with the probe's BlurHash and duration, and its
     /// compression's progress (0 while it waits, 1 once ready, nil once
-    /// failed); a photo at its source size, its BlurHash once prepared.
+    /// failed) and size estimate; a photo at its source size, its BlurHash
+    /// once prepared.
     static func localItem(_ item: PreviewItem) -> LocalItem {
         var (width, height) = pixels(item.size)
         var blurhash: String?
@@ -1044,7 +1045,8 @@ final class ConversationModel {
         case .failed: nil
         }
         return LocalItem(id: item.id, kind: .video, width: width, height: height, blurhash: blurhash,
-                         durationMs: item.probe?.durationMs, progress: progress)
+                         durationMs: item.probe?.durationMs, progress: progress,
+                         estimatedBytes: item.probe?.estimatedBytes)
     }
 
     /// A source size as a reference's width and height: within 16 bits,
@@ -1354,6 +1356,9 @@ struct LocalItem: Equatable, Identifiable {
     let blurhash: String?
     let durationMs: UInt32?
     let progress: Double?
+    /// A video's compressed size as its probe estimates it; nil for a
+    /// photo and for a video not probed yet.
+    var estimatedBytes: UInt64? = nil
 }
 
 /// One refresh at a time for the `.transfers` ticks (every 250 ms while a

@@ -187,6 +187,32 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertFalse(AlbumBubble.showsBadge(fourth[0], overflow: 0, ready: true), "a photo has none")
     }
 
+    /// My one video being prepared reads as a received one does: its kind,
+    /// duration and size (the probe's estimate), then its state (Task 9 M2).
+    func testLocalSingleVideoSpeaksDurationAndSize() {
+        let video = ConversationModel.Item(
+            id: -1, outgoing: true, text: "Plage", at: .now,
+            preparing: [LocalItem(id: UUID(), kind: .video, width: 1280, height: 720, blurhash: nil,
+                                  durationMs: 62_000, progress: 0.4, estimatedBytes: 10_276_044)])
+        for (lang, kind, about, state) in [("en", "Video", "about 9.8 MB", "preparing, 40%"),
+                                           ("fr", "Vidéo", "environ 9,8 Mo", "préparation, 40")] {
+            let locale = Locale(identifier: lang)
+            let said = ConversationView.spokenAlbum(video, bundle: Bundle.strings(for: locale), locale: locale) ?? ""
+            let duration = DurationText.spoken(ms: 62_000, locale: locale)
+            XCTAssertTrue(said.normalisingSpaces.hasPrefix("\(kind), \(duration.normalisingSpaces), \(about), \(state)"),
+                          said)
+            XCTAssertTrue(said.hasSuffix(", Plage"), said)
+        }
+        // Not probed yet: no duration nor size to say.
+        let unprobed = ConversationModel.Item(
+            id: -2, outgoing: true, text: "", at: .now,
+            preparing: [LocalItem(id: UUID(), kind: .video, width: 0, height: 0, blurhash: nil,
+                                  durationMs: nil, progress: 0)])
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(ConversationView.spokenAlbum(unprobed, bundle: Bundle.strings(for: en), locale: en),
+                       "Video, preparing, 0%")
+    }
+
     /// My album of a video and a photo reads "2 items", not "2 photos" (F26).
     func testLocalMixedAlbumReadsItems() {
         let local = ConversationModel.Item(
@@ -216,5 +242,12 @@ final class AlbumBubbleTests: XCTestCase {
     func testPlayHint() {
         XCTAssertEqual(AlbumBubble.DoubleTap.play(2).hint, "Double-tap to play the video")
         XCTAssertNil(AlbumBubble.DoubleTap.play(2).action)
+    }
+}
+
+private extension String {
+    /// French puts no-break spaces in numbers and before "%": plain ones here.
+    var normalisingSpaces: String {
+        replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{202F}", with: " ")
     }
 }

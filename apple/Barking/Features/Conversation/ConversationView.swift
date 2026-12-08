@@ -910,12 +910,21 @@ struct ConversationView: View {
                             locale: Locale = .current) -> String? {
         guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
         if let preparing = item.preparing {
-            // Not in the core yet: its items, their preparation (a video's
-            // progress), and the caption.
-            let kinds = item.attachmentText(caption: "", bundle: bundle, locale: locale)
-            let state = AlbumPhase.state(phase, count: preparing.count, mixed: Set(preparing.map(\.kind)).count > 1,
-                                         outgoing: true, bundle: bundle, locale: locale)
-            return [kinds, state, item.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+            // Not in the core yet: its items (one video with its duration
+            // and estimated size, as a received one), their preparation (a
+            // video's progress), and the caption.
+            var parts = [item.attachmentText(caption: "", bundle: bundle, locale: locale)]
+            if preparing.count == 1, let only = preparing.first, only.kind == .video {
+                parts.append(only.durationMs.map { DurationText.spoken(ms: $0, locale: locale) })
+                parts.append(only.estimatedBytes.map {
+                    String(localized: "about \(ByteText.size($0, bundle: bundle, locale: locale))",
+                           bundle: bundle, locale: locale)
+                })
+            }
+            parts.append(AlbumPhase.state(phase, count: preparing.count, mixed: Set(preparing.map(\.kind)).count > 1,
+                                          outgoing: true, bundle: bundle, locale: locale))
+            parts.append(item.text)
+            return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         }
         return AlbumPhase.spoken(item.attachments, phase: phase, caption: item.text, outgoing: item.outgoing,
                                  bundle: bundle, locale: locale)

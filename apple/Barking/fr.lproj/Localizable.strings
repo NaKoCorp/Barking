@@ -1010,6 +1010,7 @@
 "Remove video %lld" = "Retirer la vidéo %lld";
 "Couldn’t save the video" = "Impossible d’enregistrer la vidéo";
 "Preparing a video" = "Préparation d’une vidéo";
+"about %@" = "environ %@";
 
 /* The composer's "+" menu and its sources (partie C). */
 "Attach" = "Joindre";

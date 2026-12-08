@@ -128,6 +128,8 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(row?.preparing?.map(\.width), [1280, 4000], "the video at its probed size")
         XCTAssertEqual(row?.preparing?.map(\.height), [720, 3000])
         XCTAssertEqual(row?.preparing?.first?.durationMs, 20_000)
+        XCTAssertEqual(row?.preparing?.first?.estimatedBytes, 500_000, "the probe's estimate")
+        XCTAssertNil(row?.preparing?.last?.estimatedBytes, "a photo has none")
         XCTAssertEqual(row?.preparing?.first?.blurhash, "LEHV6nWB2yk8pyo0adR*.7kCMdnj")
         XCTAssertNil(row?.preparing?.last?.progress)
         guard let local = row?.id else { return XCTFail("no local row") }
