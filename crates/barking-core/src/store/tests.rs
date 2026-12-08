@@ -720,6 +720,20 @@ fn old_schema_store_refused() {
         .unwrap();
     assert_eq!(postcard::from_bytes::<u32>(&v).unwrap(), 11);
 
+    // v13 (main since partie B, without `played_at`): refused, erased by
+    // the app.
+    let (_d13, path, store) = open_tmp();
+    store.put_meta("schema_version", &13u32).unwrap();
+    drop(store);
+    assert_eq!(
+        Store::open(&path, &KEY).err(),
+        Some(CoreError::IncompatibleStore)
+    );
+    assert_eq!(
+        Store::open_read(&path, &KEY).err(),
+        Some(CoreError::IncompatibleStore)
+    );
+
     let dir = tempdir().unwrap();
     let path = dir.path().join("unversioned.sqlite");
     raw_conn(&path)
@@ -1265,10 +1279,10 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 }
 
 #[test]
-fn fresh_database_is_v13() {
+fn fresh_database_is_v14() {
     let (_d, path, store) = open_tmp();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(13));
-    assert_eq!(schema::SCHEMA_VERSION, 13);
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(14));
+    assert_eq!(schema::SCHEMA_VERSION, 14);
     for t in V10_TABLES {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1303,22 +1317,23 @@ fn fresh_database_is_v13() {
             .unwrap();
         assert!(present, "{table}.{column}");
     }
-    // Reopened: nothing to do, still v13.
+    // Reopened: nothing to do, still v14.
     drop(store);
     let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(13));
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(14));
 }
 
-/// Partie B adds its tables to v13 (no version bump): each takes a row.
+/// Partie B's tables (v13) and partie E's `played_at` (v14): each takes a
+/// row.
 #[test]
-fn attachment_tables_exist_in_v13() {
+fn attachment_tables_exist_in_v14() {
     let (_d, _p, store) = open_tmp();
-    assert_eq!(schema::SCHEMA_VERSION, 13);
+    assert_eq!(schema::SCHEMA_VERSION, 14);
     let conn = store.conn();
     conn.execute(
         "INSERT INTO attachments(wire_id, direction, sender_fp, ref, delete_key, \
-         state, file, plain_hash, done, original_bytes, stripped, created_at) \
-         VALUES (?1, 0, NULL, ?2, ?3, ?4, 'ab/file', ?5, NULL, 9000, 3, 10)",
+         state, file, plain_hash, done, original_bytes, stripped, played_at, created_at) \
+         VALUES (?1, 0, NULL, ?2, ?3, ?4, 'ab/file', ?5, NULL, 9000, 3, NULL, 10)",
         params![
             [1u8; 16].as_slice(),
             b"ref".as_slice(),

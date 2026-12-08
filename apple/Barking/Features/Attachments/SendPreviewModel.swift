@@ -191,7 +191,7 @@ final class SendPreviewModel {
             return VideoMeta(text: String(localized: "\(clock) · about \(size) once compressed", bundle: bundle,
                                           locale: locale),
                              figures: [clock, size])
-        case .ready(.photo), .failed:
+        case .ready(.photo), .ready(.voice), .failed:
             return item.probe.map {
                 let clock = DurationText.clock(ms: $0.durationMs)
                 return VideoMeta(text: clock, figures: [clock])

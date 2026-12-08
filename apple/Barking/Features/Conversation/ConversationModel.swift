@@ -188,6 +188,9 @@ final class ConversationModel {
     /// Prepares and sends albums for the whole app; nil where none is
     /// wired (most tests).
     private let sender: AttachmentSender?
+    /// The voice drafts, pruned of contacts that are gone when the
+    /// conversation loads; nil where none is wired (most tests).
+    @ObservationIgnored private let voiceDrafts: VoiceDraftStore?
     /// The local row of each album of mine the sender holds: its id here
     /// (negative) and when it was sent.
     @ObservationIgnored private var localAlbums: [UUID: (id: Int64, at: Date)] = [:]
@@ -317,10 +320,11 @@ final class ConversationModel {
     /// wait this long rather than spin.
     static let pastDueWait: Duration = .seconds(1)
 
-    init(contact: String, core: CoreService, sender: AttachmentSender? = nil) {
+    init(contact: String, core: CoreService, sender: AttachmentSender? = nil, voiceDrafts: VoiceDraftStore? = nil) {
         self.contact = contact
         self.core = core
         self.sender = sender
+        self.voiceDrafts = voiceDrafts
         seen = SeenTracker()
         seen.report = { [weak self] ids in await self?.markSeen(ids) ?? false }
         // The sender is watched from `onAppear`, not here: SwiftUI builds a
@@ -510,6 +514,7 @@ final class ConversationModel {
         takeSenderFailure()
         removed = ((try? await core.removed()) ?? nil) != nil
         await loadDraft()
+        await pruneVoiceDrafts()
         await reload()
         let changes = (try? await core.keyChanges(since: 0)) ?? []
         keyChanged = !verified && changes.contains { $0.contact == contact }
@@ -539,6 +544,12 @@ final class ConversationModel {
               let stored = (try? await core.draft(contact)) ?? nil else { return }
         lastSaved = stored
         if draft.isEmpty { draft = stored }
+    }
+
+    /// No voice draft outlives its contact (plan Decisions "drafts"). The
+    /// app also prunes at each `.contacts` change (final review R2).
+    private func pruneVoiceDrafts() async {
+        await voiceDrafts?.prune(using: core)
     }
 
     /// Keeps the draft in the core. Silent: a draft too long for a message,
@@ -920,6 +931,34 @@ final class ConversationModel {
         return true
     }
 
+    /// Sends a voice draft (plan Decisions "drafts", pre-flight F14): its
+    /// recording is cloned into the preparation folder and measured, then
+    /// handed to the sender, to the message being answered and with the
+    /// delay set, both then dropped as after a text. True once the sender
+    /// has it: the caller removes the draft then, and a later refusal of
+    /// the core is said as an album's and loses the voice. A recording that
+    /// cannot be read says so and keeps the draft (false).
+    func sendVoice(_ draft: VoiceDraft) async -> Bool {
+        guard let sender else { return false }
+        guard !removed else {
+            sendError = Self.deviceRemovedText
+            return false
+        }
+        let voice: PreparedVoice
+        do {
+            voice = try await VoicePreparer.prepare(draft.file, into: try SharedPaths.preparing)
+        } catch is CancellationError {
+            return false
+        } catch {
+            notice = .notPrepared(.unreadable(.voice))
+            return false
+        }
+        sender.sendVoice(voice, contact: contact, replyTo: replyingTo?.id, ttlSecs: ttl)
+        replyingTo = nil
+        ttl = nil
+        return true
+    }
+
     /// None of the photos picked could be loaded: said in the banner.
     func photosNotLoaded() { notice = .photosNotLoaded }
 
@@ -1032,11 +1071,17 @@ final class ConversationModel {
     /// at its probed size with the probe's BlurHash and duration, and its
     /// compression's progress (0 while it waits, 1 once ready, nil once
     /// failed) and size estimate; a photo at its source size, its BlurHash
-    /// once prepared.
+    /// once prepared; a voice with its duration and waveform, no size.
     static func localItem(_ item: PreviewItem) -> LocalItem {
         var (width, height) = pixels(item.size)
         var blurhash: String?
         if case .ready(let prepared) = item.state { blurhash = prepared.blurhash }
+        if item.kind == .voice {
+            var voice: PreparedVoice?
+            if case .ready(.voice(let ready)) = item.state { voice = ready }
+            return LocalItem(id: item.id, kind: .voice, width: 0, height: 0, blurhash: nil,
+                             durationMs: voice?.durationMs, progress: nil, waveform: voice?.waveform)
+        }
         guard item.kind == .video else {
             return LocalItem(id: item.id, kind: item.kind, width: width, height: height, blurhash: blurhash,
                              durationMs: nil, progress: nil)
@@ -1365,6 +1410,8 @@ struct LocalItem: Equatable, Identifiable {
     /// A video's compressed size as its probe estimates it; nil for a
     /// photo and for a video not probed yet.
     var estimatedBytes: UInt64? = nil
+    /// A voice's 32-byte waveform (`VoiceWaveform.pack`); nil otherwise.
+    var waveform: Data? = nil
 }
 
 /// One refresh at a time for the `.transfers` ticks (every 250 ms while a

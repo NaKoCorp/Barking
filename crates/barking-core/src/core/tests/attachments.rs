@@ -4032,3 +4032,339 @@ fn reupload_logged_at_its_resend() {
     );
     assert_eq!(stored_again(&p.a), 1);
 }
+
+// --- Partie E, Task 1: played marker and the next unplayed voice.
+
+/// A received message stored as receiving would: in the conversation with
+/// `contact`, at `at`, expiring at `expire_at` (ephemeral) or not; with one
+/// attachment of `kind` sent by `sender`, in `state`, when `kind` is
+/// given, a text otherwise. Returns its message row.
+#[allow(clippy::too_many_arguments)]
+fn received_at(
+    c: &mut Core,
+    contact: Fingerprint,
+    sender: Fingerprint,
+    kind: Option<MediaKind>,
+    state: AttachmentState,
+    at: u64,
+    expire_at: Option<u64>,
+    seed: u8,
+) -> i64 {
+    let key = FileKey([seed; 32]);
+    let size = 10_240;
+    let padded = padded_size(size);
+    let media = kind.map(|kind| MediaRef {
+        kind: kind.as_u8(),
+        source: MediaSource::Attachment(Box::new(AttachmentRef {
+            key: key.clone(),
+            chunks: chunk_count(padded),
+            padded_size: padded,
+            size,
+            mime: "audio/mp4".into(),
+            duration_ms: Some(42_000),
+            waveform: Some([0x5a; 32]),
+            file_name: None,
+            blurhash: None,
+            holders: vec![holder(1), holder(2)],
+            expires_at: NOW + LIFETIME_SECS,
+        })),
+        width: 0,
+        height: 0,
+    });
+    c.store
+        .transaction(|tx| {
+            tx.insert_message_row(&MessageInsert {
+                contact_fp: contact,
+                direction: Direction::In,
+                body: if media.is_some() {
+                    String::new()
+                } else {
+                    "hi".into()
+                },
+                status: MessageStatus::Received,
+                at,
+                message_id: MessageId([seed; 16]),
+                wire_id: Some([seed; 16]),
+                reply_to: None,
+                reply_ref: None,
+                placeholder: false,
+                ttl_secs: expire_at.map(|_| 60),
+                seen_at: None,
+                expire_at,
+                media: None,
+            })?;
+            let row: i64 = tx
+                .conn()
+                .query_row(
+                    "SELECT id FROM messages WHERE message_id = ?1",
+                    [[seed; 16].as_slice()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if let Some(media) = &media {
+                tx.conn()
+                    .execute(
+                        "INSERT INTO attachments(wire_id, direction, sender_fp, ref, state, \
+                         created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        rusqlite::params![
+                            crate::attachment::crypto::wire_id(&key).as_slice(),
+                            Direction::In as i64,
+                            sender.0.as_slice(),
+                            postcard::to_allocvec(media).unwrap(),
+                            state as i64,
+                            NOW as i64,
+                        ],
+                    )
+                    .unwrap();
+                let attachment = tx.conn().last_insert_rowid();
+                tx.conn()
+                    .execute(
+                        "INSERT INTO message_attachments(message_row, idx, attachment) \
+                         VALUES (?1, 0, ?2)",
+                        [row, attachment],
+                    )
+                    .unwrap();
+            }
+            Ok(row)
+        })
+        .unwrap()
+}
+
+/// A voice `from` a contact, in its conversation, in `state`, at `at`.
+fn voice_from(c: &mut Core, from: Fingerprint, state: AttachmentState, at: u64, seed: u8) -> i64 {
+    received_at(c, from, from, Some(MediaKind::Voice), state, at, None, seed)
+}
+
+fn unplayed(c: &Core, row: i64) -> bool {
+    c.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0].unplayed
+}
+
+/// A received voice is unplayed until its first play, here; only a
+/// contact's voice, never mine nor a copy of mine, nor a photo, nor one
+/// unavailable; only a Ready one is marked.
+#[test]
+fn voice_unplayed_until_marked() {
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let (me, bob) = (a.fingerprint(), b.fingerprint());
+    let voice = Some(MediaKind::Voice);
+    let ready = voice_from(&mut a, bob, AttachmentState::Downloaded, NOW, 0x61);
+    let view = &a.attachment_views(ready, NOW, NetKind::Wifi).unwrap()[0];
+    assert_eq!(view.phase, AttachmentPhase::Ready);
+    assert!(view.unplayed);
+    assert_eq!(a.mark_voice_played(ready, 0, 100), Ok(true));
+    assert!(!unplayed(&a, ready));
+    assert_eq!(a.mark_voice_played(ready, 0, 200), Ok(false));
+    assert_eq!(
+        count(
+            &a,
+            "SELECT played_at FROM attachments WHERE played_at IS NOT NULL"
+        ),
+        100,
+        "the first play is kept"
+    );
+
+    // Not Ready: unplayed, and stays so.
+    let announced = voice_from(&mut a, bob, AttachmentState::Announced, NOW, 0x62);
+    assert!(unplayed(&a, announced));
+    assert_eq!(a.mark_voice_played(announced, 0, 100), Ok(false));
+    assert!(unplayed(&a, announced));
+
+    // A copy of mine, received from another device of mine.
+    let copy = received_at(
+        &mut a,
+        bob,
+        me,
+        voice,
+        AttachmentState::Downloaded,
+        NOW,
+        None,
+        0x63,
+    );
+    assert!(!unplayed(&a, copy));
+    assert_eq!(a.mark_voice_played(copy, 0, 100), Ok(false));
+
+    // My own voice.
+    let src = prepared(dir.path(), "mine.m4a", 10_240);
+    let input = AttachmentInput {
+        kind: MediaKind::Voice,
+        mime: "audio/mp4".into(),
+        width: 0,
+        height: 0,
+        duration_ms: Some(42_000),
+        waveform: Some([0x5a; 32]),
+        blurhash: None,
+        ..photo(src)
+    };
+    let mine = a
+        .send_attachments(&[bob], vec![input], "", None, None, NOW, &mut rng)
+        .unwrap()[0];
+    assert!(!unplayed(&a, mine));
+    assert_eq!(a.mark_voice_played(mine, 0, 100), Ok(false));
+
+    // A photo; a voice no longer available.
+    let photo_row = received_at(
+        &mut a,
+        bob,
+        bob,
+        Some(MediaKind::Photo),
+        AttachmentState::Downloaded,
+        NOW,
+        None,
+        0x64,
+    );
+    assert!(!unplayed(&a, photo_row));
+    assert_eq!(a.mark_voice_played(photo_row, 0, 100), Ok(false));
+    let gone = voice_from(&mut a, bob, AttachmentState::Unavailable, NOW, 0x65);
+    assert!(!unplayed(&a, gone));
+
+    assert!(matches!(
+        a.mark_voice_played(ready, 3, 100),
+        Err(CoreError::Malformed(_))
+    ));
+    assert_eq!(
+        a.mark_voice_played(9999, 0, 100),
+        Err(CoreError::MessageNotFound)
+    );
+}
+
+/// The next unplayed voice follows the conversation's order (`at`, then
+/// row), skips what is played or not Ready, a text, another contact's and
+/// an ephemeral due (F1).
+#[test]
+fn next_unplayed_voice_skips_played_and_not_ready() {
+    let (_dir, a, _t, mut b, _v1, _rng) = alice_tablet_bob();
+    let (_dc, carol) = befriend(&mut b, "Carol", 0x77);
+    let (alice, carol) = (a.fingerprint(), carol.fingerprint());
+    let voice = Some(MediaKind::Voice);
+    let ready = AttachmentState::Downloaded;
+    let ra = voice_from(&mut b, alice, ready, NOW + 1, 0x71);
+    let _rb = received_at(&mut b, alice, alice, None, ready, NOW + 2, None, 0x72);
+    let _rc = voice_from(&mut b, alice, AttachmentState::Downloading, NOW + 3, 0x73);
+    let rd = voice_from(&mut b, alice, ready, NOW + 4, 0x74);
+    let re = voice_from(&mut b, alice, ready, NOW + 5, 0x75);
+    let next = |b: &Core, after: i64, now: u64| {
+        b.next_unplayed_voice(&alice, after, now, NetKind::Wifi)
+            .unwrap()
+    };
+    assert_eq!(next(&b, ra, NOW + 5), Some(rd));
+    assert_eq!(next(&b, 0, NOW + 5), Some(ra));
+    assert_eq!(next(&b, re, NOW + 5), None);
+
+    // Another contact's voice, later: never in Alice's chain.
+    let carols = voice_from(&mut b, carol, ready, NOW + 6, 0x76);
+    assert_eq!(next(&b, re, NOW + 6), None);
+    assert_eq!(
+        b.next_unplayed_voice(&carol, 0, NOW + 6, NetKind::Wifi)
+            .unwrap(),
+        Some(carols)
+    );
+
+    // Stored after e, dated between a and d: played between them.
+    let rf = voice_from(&mut b, alice, ready, NOW + 2, 0x78);
+    assert!(rf > re);
+    assert_eq!(next(&b, ra, NOW + 6), Some(rf));
+    assert_eq!(next(&b, rf, NOW + 6), Some(rd));
+
+    // Played: skipped.
+    assert_eq!(b.mark_voice_played(rf, 0, NOW + 6), Ok(true));
+    assert_eq!(b.mark_voice_played(rd, 0, NOW + 6), Ok(true));
+    assert_eq!(next(&b, ra, NOW + 6), Some(re));
+    assert_eq!(next(&b, re, NOW + 6), None);
+
+    // An ephemeral voice: in the chain until it is due.
+    let rg = received_at(
+        &mut b,
+        alice,
+        alice,
+        voice,
+        ready,
+        NOW + 7,
+        Some(NOW + 10),
+        0x79,
+    );
+    assert_eq!(next(&b, re, NOW + 9), Some(rg));
+    assert_eq!(next(&b, re, NOW + 10), None);
+}
+
+/// The chain's order on a tie: two voices at the same `at` follow their
+/// rows; an `after` no longer stored starts from the beginning (T1).
+#[test]
+fn next_unplayed_voice_ties_and_missing_after() {
+    let (_dir, a, _t, mut b, _v1, _rng) = alice_tablet_bob();
+    let alice = a.fingerprint();
+    let ready = AttachmentState::Downloaded;
+    let first = voice_from(&mut b, alice, ready, NOW + 3, 0x91);
+    let second = voice_from(&mut b, alice, ready, NOW + 3, 0x92);
+    assert!(second > first);
+    let next = |b: &Core, after: i64| {
+        b.next_unplayed_voice(&alice, after, NOW + 5, NetKind::Wifi)
+            .unwrap()
+    };
+    assert_eq!(next(&b, first), Some(second));
+    assert_eq!(next(&b, second), None);
+    // A row that is not (or no longer) stored: from the start.
+    assert_eq!(next(&b, 999_999), Some(first));
+}
+
+/// A copy of my own voice, received from another device of mine, is never
+/// in the chain, even unplayed and Ready in the SQL's sense (T1).
+#[test]
+fn next_unplayed_voice_skips_copies_of_mine() {
+    let (_dir, a, _t, mut b, _v1, _rng) = alice_tablet_bob();
+    let (alice, me) = (a.fingerprint(), b.fingerprint());
+    let ready = AttachmentState::Downloaded;
+    let _copy = received_at(
+        &mut b,
+        alice,
+        me,
+        Some(MediaKind::Voice),
+        ready,
+        NOW + 1,
+        None,
+        0x93,
+    );
+    let theirs = voice_from(&mut b, alice, ready, NOW + 2, 0x94);
+    assert_eq!(
+        b.next_unplayed_voice(&alice, 0, NOW + 5, NetKind::Wifi)
+            .unwrap(),
+        Some(theirs)
+    );
+}
+
+/// No played marker outlives its message (F2): deleted, or an ephemeral
+/// expired, its attachment row goes with it.
+#[test]
+fn played_marker_erased_with_message() {
+    let (_dir, a, _t, mut b, _v1, mut rng) = alice_tablet_bob();
+    let alice = a.fingerprint();
+    let voice = Some(MediaKind::Voice);
+    let ready = AttachmentState::Downloaded;
+    let row = voice_from(&mut b, alice, ready, NOW, 0x81);
+    assert_eq!(b.mark_voice_played(row, 0, NOW), Ok(true));
+    assert_eq!(
+        count(
+            &b,
+            "SELECT count(*) FROM attachments WHERE played_at IS NOT NULL"
+        ),
+        1
+    );
+    b.delete_messages(&[row], LATER, &mut rng).unwrap();
+    b.sweep_attachment_files(LATER).unwrap();
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
+
+    let row = received_at(
+        &mut b,
+        alice,
+        alice,
+        voice,
+        ready,
+        NOW,
+        Some(NOW + 60),
+        0x82,
+    );
+    assert_eq!(b.mark_voice_played(row, 0, NOW), Ok(true));
+    assert_eq!(b.expire_ephemeral(NOW + 61).unwrap(), vec![row]);
+    b.sweep_attachment_files(NOW + 61).unwrap();
+    assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
+}

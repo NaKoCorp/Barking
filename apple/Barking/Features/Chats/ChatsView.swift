@@ -15,6 +15,8 @@ struct ChatsView: View {
     @Environment(AppRouter.self) private var router
     /// The app's one album sender, handed to each conversation (nil in previews).
     @Environment(AttachmentSender.self) private var sender: AttachmentSender?
+    /// The app's voice drafts, handed to each conversation (nil in previews).
+    @Environment(VoiceDraftStore.self) private var voiceDrafts: VoiceDraftStore?
     @State private var model: ChatsModel
     @State private var adding = false
     /// The "New message" picker is open.
@@ -118,7 +120,7 @@ struct ChatsView: View {
                 switch route {
                 case .conversation(let contact):
                     ConversationView(core: core, contact: contact, focus: focus?.contact == contact ? focus?.id : nil,
-                                     sender: sender)
+                                     sender: sender, voiceDrafts: voiceDrafts)
                 case .request(let fp):
                     RequestView(core: core, fingerprint: fp) { openAccepted($0) }
                 case .invitations:

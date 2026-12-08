@@ -161,12 +161,13 @@ final class MediaUITests: XCTestCase {
         XCTAssertEqual(button.label, "GIFs and stickers")
         XCTAssertTrue(button.isHittable)
         XCTAssertFalse(app.buttons["composer.gif"].exists, "the GIF button is still there")
-        // In the field's capsule: after the text, before the send button,
-        // on the field's line; a 44 pt target that leaves the field's height.
+        // In the field's capsule: after the text, before the right circle
+        // (the microphone while the field is empty), on the field's line; a
+        // 44 pt target that leaves the field's height.
         let field = app.textFields["Message"]
-        let send = app.buttons["Send"]
+        let circle = app.buttons["composer.mic"]
         XCTAssertGreaterThanOrEqual(button.frame.minX, field.frame.maxX - 1, "over the text")
-        XCTAssertLessThanOrEqual(button.frame.maxX, send.frame.minX, "over the send button")
+        XCTAssertLessThanOrEqual(button.frame.maxX, circle.frame.minX, "over the microphone")
         XCTAssertEqual(button.frame.height, 44, accuracy: 1)
         XCTAssertEqual(button.frame.midY, field.frame.midY, accuracy: 4, "not on the field's line")
         // Typing keeps it.

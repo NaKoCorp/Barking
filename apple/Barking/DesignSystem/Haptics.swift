@@ -6,8 +6,10 @@ import UIKit
 /// - `error`: quiz wrong, PDF password refused.
 /// - `send`: a message leaves the composer.
 /// - `holdCompleted`: a hold-to-confirm reached its end.
+/// - `voiceStart`, `voiceLock`, `voiceCancel`: a voice recording starts, is
+///   locked hands free, is cancelled (spec partie H; its send is `send`).
 enum Haptic: CaseIterable {
-    case success, error, send, holdCompleted
+    case success, error, send, holdCompleted, voiceStart, voiceLock, voiceCancel
 
     /// For `.sensoryFeedback`, where a state of the view drives it.
     var feedback: SensoryFeedback {
@@ -16,6 +18,9 @@ enum Haptic: CaseIterable {
         case .error: .error
         case .send: .impact(weight: .light)
         case .holdCompleted: .warning
+        case .voiceStart: .impact(weight: .medium)
+        case .voiceLock: .impact(weight: .light)
+        case .voiceCancel: .warning
         }
     }
 
@@ -28,6 +33,9 @@ enum Haptic: CaseIterable {
         case .error: UINotificationFeedbackGenerator().notificationOccurred(.error)
         case .send: UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .holdCompleted: UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case .voiceStart: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .voiceLock: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .voiceCancel: UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
     }
 }

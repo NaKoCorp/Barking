@@ -591,9 +591,8 @@ final class MediaBubbleStateTests: XCTestCase {
     /// A clip loading, or failing, leaves the sound with the clip that has
     /// it (perhaps tapped on): nothing claimed, no session touched.
     func testLoadingOrFailingClipLeavesTheSoundAlone() {
-        let audio = ClipAudio()
         var sessions = 0
-        audio.session = { _ in sessions += 1 }
+        let audio = ClipAudio(focus: AudioFocus { _ in sessions += 1 })
         audio.turnOn(1, explicit: true)
         for state: MediaLoad in [.loading, .failed, .cannotLoad, .gone, .tapToLoad] {
             if MediaBubble.startsWithSound(kind: .clip, state: state, autoSound: true, still: false) {

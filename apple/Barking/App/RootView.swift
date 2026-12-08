@@ -7,6 +7,13 @@ struct RootView: View {
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
     @Environment(\.scenePhase) private var phase
+    /// The app's one audio owner, for what `MainTabView` makes in its
+    /// `init`, which cannot read the environment.
+    let focus: AudioFocus
+
+    init(focus: AudioFocus) {
+        self.focus = focus
+    }
 
     var body: some View {
         content
@@ -28,7 +35,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch router.state {
         case .onboarding: OnboardingFlow()
-        case .ready(let core): MainTabView(core: core)
+        case .ready(let core): MainTabView(core: core, focus: focus)
         case .linking(let core): NavigationStack { LinkFromExistingView(resume: core) }
         case .failed: OpenFailedView()
         case .unreadable: UnreadableDataView()
@@ -43,6 +50,8 @@ struct RootView: View {
 struct MainTabView: View {
     enum Tabs { case chats, contacts, network, settings }
     let core: CoreService
+    /// The app's one audio owner.
+    let focus: AudioFocus
     @State private var tab = Tabs.chats
     /// Syncs while the app is in front (spec iOS messaging §4.2).
     @State private var loop: SyncLoop
@@ -53,6 +62,16 @@ struct MainTabView: View {
     /// Prepares and sends albums: app-level, so that leaving a conversation
     /// does not stop them (plan, Decisions "preparation runs in the app").
     @State private var sender: AttachmentSender
+    /// Plays voice messages, one at a time, app-wide. It lives with its
+    /// core: a player that outlived it would play an erased file (F16).
+    @State private var player: VoicePlayer
+    /// The voice drafts, one owner for every conversation: a draft being
+    /// sent from one screen is neither shown again nor replaced by another
+    /// (final review I1).
+    @State private var voiceDrafts = VoiceDraftStore()
+    /// The lock screen's Now Playing and remote commands for that player;
+    /// the player clears it when it lets the session go (stop, Wipe).
+    @State private var nowPlaying: NowPlaying
     @Environment(AppRouter.self) private var router
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
@@ -64,12 +83,19 @@ struct MainTabView: View {
         let covered: Bool
     }
 
-    init(core: CoreService) {
+    init(core: CoreService, focus: AudioFocus) {
         self.core = core
+        self.focus = focus
         _loop = State(initialValue: SyncLoop(core: core))
         _expiry = State(initialValue: ExpiryTimer(core: core))
         _avatars = State(initialValue: AvatarStore(core: core))
         _sender = State(initialValue: AttachmentSender(core: core))
+        let holder = VoicePlayerHolder()
+        let shown = NowPlaying(handler: .driving(holder))
+        let made = VoicePlayer(core: core, focus: focus, nowPlaying: shown)
+        holder.player = made
+        _nowPlaying = State(initialValue: shown)
+        _player = State(initialValue: made)
     }
 
     var body: some View {
@@ -91,6 +117,10 @@ struct MainTabView: View {
         .environment(\.syncLoop, loop)
         .environment(avatars)
         .environment(sender)
+        .environment(player)
+        .environment(voiceDrafts)
+        // A wipe stops the voice before its files go.
+        .onAppear { router.player = player }
         .onChange(of: phase, initial: true) { _, now in
             loop.scenePhaseChanged(to: now)
             // At launch and each return: what fell due meanwhile goes (the
@@ -103,8 +133,11 @@ struct MainTabView: View {
             for await change in await core.changes {
                 switch change {
                 case .expired, .network, .messages: await expiry.arm()
-                // A contact deleted or added again: its avatar went with it.
-                case .contacts: await avatars.reload()
+                // A contact deleted or added again: its avatar went with
+                // it, and a removed contact's voice drafts go (R2).
+                case .contacts:
+                    await avatars.reload()
+                    await voiceDrafts.prune(using: core)
                 default: break
                 }
             }
@@ -123,6 +156,8 @@ struct MainTabView: View {
         .onDisappear {
             loop.stop()
             expiry.stop()
+            player.stop()
+            nowPlaying.clear()
         }
     }
 }

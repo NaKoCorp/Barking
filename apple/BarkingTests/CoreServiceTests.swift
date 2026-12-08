@@ -417,6 +417,24 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertTrue(ok, "\(seen.all)")
     }
 
+    /// The voice calls reach the device and publish nothing: the bubble
+    /// reads the player's `playedNow`.
+    func testVoiceCallsPublishNothing() async throws {
+        let d = FakeDevice()
+        d.nextUnplayed = [7: 9]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let seen = Seen(await core.changes)
+        let marked = try await core.markVoicePlayed(7, index: 0)
+        XCTAssertTrue(marked)
+        let next = try await core.nextUnplayedVoice(contact: "FP1", after: 7)
+        XCTAssertEqual(next, 9)
+        let end = try await core.nextUnplayedVoice(contact: "FP1", after: 9)
+        XCTAssertNil(end)
+        XCTAssertEqual(d.voiceCalls, ["played:7:0", "next:FP1:7", "next:FP1:9"])
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(seen.all, [])
+    }
+
     /// "Demander à nouveau" gives the core's answer and syncs at once.
     func testAskAgainSyncs() async throws {
         let d = FakeDevice()

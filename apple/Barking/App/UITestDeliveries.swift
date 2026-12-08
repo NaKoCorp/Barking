@@ -966,6 +966,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome {
         try device.askAttachmentAgain(messageId: messageId, index: index)
     }
+    func markVoicePlayed(messageId: Int64, index: UInt8) throws -> Bool {
+        try device.markVoicePlayed(messageId: messageId, index: index)
+    }
+    func nextUnplayedVoice(contact: String, after: Int64) throws -> Int64? {
+        try device.nextUnplayedVoice(contact: contact, after: after)
+    }
     func mediaProviderFor(kind: MediaKindInfo) -> MediaProviderInfo { device.mediaProviderFor(kind: kind) }
     func mediaProviders() -> [MediaProviderInfo] { device.mediaProviders() }
     func mediaSettings() throws -> MediaSettingsInfo { try device.mediaSettings() }

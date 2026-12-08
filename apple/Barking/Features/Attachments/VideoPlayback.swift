@@ -2,7 +2,6 @@ import AVFoundation
 import AVKit
 import BarkingKit
 import Observation
-import OSLog
 import UIKit
 
 /// A video, played full screen by the system player (plan Decisions "tap to
@@ -19,7 +18,12 @@ enum VideoPlayback {
     /// Closed while it was still sliding up: it goes once shown instead of
     /// playing (an erasure during the presentation is not lost).
     private static var closesOnceShown = false
-    nonisolated private static let log = Logger(subsystem: "barking", category: "video-playback")
+    /// The app's one audio owner, set at launch: a video is heard with the
+    /// ring switch off, and its sound mutes a clip's. Nil in tests that do
+    /// not watch it.
+    static var focus: AudioFocus?
+    /// The video's turn with `focus`, while it is up.
+    private static var token: AudioFocus.Token?
 
     /// The player for the file at `url`, paused. Only a file that is
     /// complete here is given (a `path`, never a `headPath`); its MIME goes
@@ -56,7 +60,8 @@ enum VideoPlayback {
             VideoPlayback.showing = nil
             VideoPlayback.shown = nil
             VideoPlayback.closesOnceShown = false
-            VideoPlayback.session(active: false)
+            if let token = VideoPlayback.token { VideoPlayback.focus?.release(token) }
+            VideoPlayback.token = nil
             onClose()
         }
         closesOnceShown = false
@@ -75,7 +80,8 @@ enum VideoPlayback {
         }
         showing = messageId
         shown = controller
-        session(active: true)
+        // Pre-empted, it pauses rather than play under another's sound.
+        token = focus?.take(.video) { VideoPlayback.shown?.player?.pause() }
     }
 
     /// Closes the player of `messageId` (its message was deleted, or an
@@ -156,31 +162,6 @@ enum VideoPlayback {
         // while it goes.
         return top.isBeingDismissed ? nil : top
     }
-
-    /// `.playback` while a video is up; let go at the end, so that music
-    /// the video interrupted resumes. Off the main thread, in order:
-    /// `setActive` blocks for a moment (as `ClipAudio` does).
-    private static func session(active: Bool) {
-        sessionQueue.async { applySession(active: active) }
-    }
-
-    nonisolated private static func applySession(active: Bool) {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            if active {
-                try session.setCategory(.playback, mode: .moviePlayback)
-                try session.setActive(true)
-            } else {
-                try session.setCategory(.ambient, mode: .default)
-                try session.setActive(false, options: .notifyOthersOnDeactivation)
-            }
-        } catch {
-            // The code only: an audio session error names no file.
-            log.error("audio session not \(active ? "taken" : "let go", privacy: .public): \((error as NSError).code, privacy: .public)")
-        }
-    }
-
-    nonisolated private static let sessionQueue = DispatchQueue(label: "barking.video.session", qos: .userInitiated)
 }
 
 /// The system player, told when it goes: dismissed itself, or with a screen

@@ -243,6 +243,9 @@ pub struct AttachmentInfo {
     /// playback, saving or sharing.
     #[uniffi(default = None)]
     pub head_path: Option<String>,
+    /// A voice received from a contact, not played on this device yet.
+    #[uniffi(default = false)]
+    pub unplayed: bool,
 }
 
 /// No path, no file name.
@@ -283,6 +286,7 @@ impl From<AttachmentView> for AttachmentInfo {
             auto: v.auto,
             asks_left: v.asks_left,
             head_path: v.head_path.map(|p| p.to_string_lossy().into_owned()),
+            unplayed: v.unplayed,
         }
     }
 }
@@ -1001,6 +1005,33 @@ impl Device {
             })
         })
     }
+
+    /// Attachment `index` of the received message `message_id` was played
+    /// for the first time: a contact's voice, `Ready`, is no longer
+    /// `unplayed`. Returns whether it was marked now (`false` once played,
+    /// not ready, mine, or not a voice). Stays on this device.
+    /// `MessageNotFound`; `InvalidInput` for no such attachment.
+    pub fn mark_voice_played(&self, message_id: i64, index: u8) -> Result<bool, BarkingError> {
+        guard(|| self.with_core(|core| Ok(core.mark_voice_played(message_id, index, now())?)))
+    }
+
+    /// The message of `contact` to play after `after` (0: from the
+    /// start), in the conversation's order: the next whose only attachment
+    /// is a voice `unplayed` and `Ready`; `None` at the end.
+    /// `NotFound` for an unknown contact.
+    pub fn next_unplayed_voice(
+        &self,
+        contact: String,
+        after: i64,
+    ) -> Result<Option<i64>, BarkingError> {
+        guard(|| {
+            let net = self.network();
+            self.with_core_read(|core| {
+                let fp = core.resolve(&contact)?;
+                Ok(core.next_unplayed_voice(&fp, after, now(), net)?)
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1033,6 +1064,7 @@ mod tests {
             auto: false,
             asks_left: 0,
             head_path: None,
+            unplayed: false,
         }
     }
 

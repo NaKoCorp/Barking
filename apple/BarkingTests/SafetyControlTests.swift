@@ -166,6 +166,11 @@ final class SafetyControlTests: XCTestCase {
         XCTAssertEqual(Haptic.error.feedback, .error)
         XCTAssertEqual(Haptic.send.feedback, .impact(weight: .light))
         XCTAssertEqual(Haptic.holdCompleted.feedback, .warning)
+        // Voice (plan Decisions "haptics"): start medium, lock light,
+        // cancel warning. The whole map is here, in one place (T4).
+        XCTAssertEqual(Haptic.voiceStart.feedback, .impact(weight: .medium))
+        XCTAssertEqual(Haptic.voiceLock.feedback, .impact(weight: .light))
+        XCTAssertEqual(Haptic.voiceCancel.feedback, .warning)
     }
 }
 

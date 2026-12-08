@@ -11,12 +11,12 @@ enum TransferLine {
     private static let comma = ", "
 
     /// The section's title in the details: "Photo", "3 photos", "Video",
-    /// "2 items" for photos and videos, in the kit's words (pre-flight F21);
-    /// "Attachments" for any other kind.
+    /// "2 items" for photos and videos, "Voice message" for a voice alone,
+    /// in the kit's words (pre-flight F21); "Attachments" for anything else.
     static func title(_ items: [AttachmentInfo], bundle: Bundle = .main, locale: Locale = .current) -> String {
         let kinds = items.compactMap(\.kind)
         guard let first = kinds.first, kinds.count == items.count,
-              kinds.allSatisfy({ $0 == .photo || $0 == .video }) else {
+              kinds == [.voice] || kinds.allSatisfy({ $0 == .photo || $0 == .video }) else {
             return String(localized: "Attachments", bundle: bundle, locale: locale)
         }
         let preview = AttachmentPreview(kind: first, count: UInt8(clamping: kinds.count), mixed: Set(kinds).count > 1)

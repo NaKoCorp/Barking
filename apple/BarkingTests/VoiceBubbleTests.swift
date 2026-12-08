@@ -1,0 +1,274 @@
+import BarkingKit
+import XCTest
+@testable import Barking
+
+/// The voice bubble (plan Task 11; Review Focus 4): what it shows in each
+/// phase, the reference a modified client may send, and what VoiceOver
+/// says (pre-flight F18: the pure `VoiceBubble.spoken`, never a view).
+@MainActor
+final class VoiceBubbleTests: XCTestCase {
+    private let fr = Locale(identifier: "fr")
+    private let en = Locale(identifier: "en")
+    private var defaults: UserDefaults!
+    private var suite = ""
+
+    override func setUp() async throws {
+        suite = "test.\(UUID())"
+        defaults = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    // MARK: Helpers
+
+    private func bundle(_ lang: String) throws -> Bundle {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: lang, ofType: "lproj"))
+        return try XCTUnwrap(Bundle(path: path))
+    }
+
+    /// French puts a no-break space between a number and its unit.
+    private func plain(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{202F}", with: " ")
+    }
+
+    private func player(_ engine: SilentEngine = SilentEngine()) -> VoicePlayer {
+        let core = CoreService(device: FakeDevice(), runner: DirectRunner())
+        return VoicePlayer(core: core, focus: AudioFocus { _ in }, engine: { engine }, defaults: defaults,
+                           notifications: NotificationCenter())
+    }
+
+    private func voice(_ phase: AttachmentPhase, path: String? = "/tmp/voice.m4a", unplayed: Bool = false,
+                       durationMs: UInt32? = 42_000, waveform: Data? = Data(repeating: 0x5A, count: 32),
+                       mime: String = "audio/mp4", size: UInt64 = 64_000, done: UInt64 = 0,
+                       asksLeft: UInt8 = 3) -> AttachmentInfo {
+        AttachmentInfo(index: 0, kind: .voice, rawKind: 3, phase: phase, size: size, doneBytes: done, mime: mime,
+                       width: 0, height: 0, durationMs: durationMs, waveform: waveform, fileName: nil,
+                       blurhash: nil, path: path, holders: 3, expiresAt: 0, erasedAt: nil, originalBytes: nil,
+                       stripped: 0, auto: true, asksLeft: asksLeft, unplayed: unplayed)
+    }
+
+    private func content(_ info: AttachmentInfo, outgoing: Bool = false, player: VoicePlayer? = nil)
+        -> VoiceBubbleContent {
+        VoiceBubble.content(info: info, local: nil, phase: AlbumPhase.of([info], preparing: false),
+                            player: player, key: VoiceKey(messageId: 7, index: info.index), outgoing: outgoing)
+    }
+
+    // MARK: Tests
+
+    func testReadyReceivedShowsDot() async throws {
+        let p = player()
+        let info = voice(.ready, unplayed: true)
+        XCTAssertEqual(content(info, player: p), .play(durationMs: 42_000, unplayed: true))
+
+        let track = try XCTUnwrap(VoiceBubble.track(info: info, messageId: 7, contact: "b", outgoing: false))
+        await p.toggle(track)
+        XCTAssertTrue(p.playedNow.contains(VoiceKey(messageId: 7, index: 0)))
+        XCTAssertEqual(content(info, player: p), .play(durationMs: 42_000, unplayed: false),
+                       "the dot goes at the first play")
+    }
+
+    func testOutgoingNeverDotted() {
+        // Even a voice the core would call unplayed: mine is never dotted.
+        XCTAssertEqual(content(voice(.sent, unplayed: true), outgoing: true, player: player()),
+                       .play(durationMs: 42_000, unplayed: false))
+        XCTAssertEqual(content(voice(.sent), outgoing: true), .play(durationMs: 42_000, unplayed: false))
+    }
+
+    func testTransferStates() {
+        XCTAssertEqual(content(voice(.downloading, path: nil, done: 12_000)),
+                       .transfer(.downloading(done: 12_000, total: 64_000)))
+        // F17: my uploading voice has its file, yet shows the ring and cancel.
+        XCTAssertEqual(content(voice(.uploading, done: 8_000), outgoing: true),
+                       .transfer(.uploading(done: 8_000, total: 64_000)))
+        let toDownload = content(voice(.toDownload, path: nil))
+        XCTAssertEqual(toDownload, .transfer(.toDownload(total: 64_000)))
+        XCTAssertEqual(VoiceBubble.defaultAction(toDownload, askOutcome: nil), .album(.download))
+        XCTAssertEqual(VoiceBubble.tapAction(toDownload, askOutcome: nil), .download)
+        XCTAssertEqual(content(voice(.failed, path: nil)), .failed)
+        XCTAssertEqual(VoiceBubble.tapAction(.failed, askOutcome: nil), .retry)
+        XCTAssertEqual(content(voice(.expired, path: nil, asksLeft: 2)), .expired(asksLeft: 2))
+        XCTAssertEqual(VoiceBubble.tapAction(.expired(asksLeft: 2), askOutcome: nil), .askAgain)
+        XCTAssertNil(VoiceBubble.tapAction(.expired(asksLeft: 2), askOutcome: .tooSoon))
+        XCTAssertEqual(content(voice(.unavailable, path: nil)), .unavailable)
+        // Sent, but my file is no longer here: nothing to play.
+        XCTAssertEqual(content(voice(.sent, path: nil), outgoing: true), .unavailable)
+
+        let local = LocalItem(id: UUID(), kind: .voice, width: 0, height: 0, blurhash: nil, durationMs: 5_000,
+                              progress: nil, waveform: Data(repeating: 0x12, count: 32))
+        XCTAssertEqual(VoiceBubble.content(info: nil, local: local, phase: .preparing(progress: nil), player: nil,
+                                           key: nil, outgoing: true), .preparing)
+    }
+
+    func testLoneVoiceOnly() {
+        let local = LocalItem(id: UUID(), kind: .voice, width: 0, height: 0, blurhash: nil, durationMs: 5_000,
+                              progress: nil)
+        XCTAssertEqual(VoiceBubble.lone(attachments: [], preparing: [local])?.local, local)
+        XCTAssertEqual(VoiceBubble.lone(attachments: [voice(.ready)], preparing: nil)?.info, voice(.ready))
+        // A voice among photos (a modified client) keeps D's tile in the album.
+        let photo = AlbumPreviewPhotos.items(1, phase: .ready)[0]
+        XCTAssertNil(VoiceBubble.lone(attachments: [photo, voice(.ready)], preparing: nil))
+        XCTAssertNil(VoiceBubble.lone(attachments: [photo], preparing: nil))
+        XCTAssertNil(VoiceBubble.lone(attachments: [], preparing: nil))
+    }
+
+    /// Review Focus 4: a modified client's reference.
+    func testHostileReferenceDraws() throws {
+        XCTAssertEqual(VoiceBubble.values(voice(.ready, waveform: nil), nil), [UInt8](repeating: 0, count: 64))
+        XCTAssertEqual(VoiceBubble.values(voice(.ready, waveform: Data(repeating: 0xFF, count: 31)), nil),
+                       [UInt8](repeating: 0, count: 64))
+        XCTAssertEqual(VoiceBubble.values(voice(.ready), nil).prefix(2), [5, 10])
+        XCTAssertEqual(content(voice(.ready, durationMs: nil)), .play(durationMs: nil, unplayed: false))
+        XCTAssertEqual(VoiceBubble.shown(durationMs: 90_000, fileMs: 4_000), 4_000)
+        XCTAssertEqual(VoiceBubble.shown(durationMs: 90_000, fileMs: nil), 90_000)
+        XCTAssertNil(VoiceBubble.shown(durationMs: nil, fileMs: nil))
+
+        // The MIME is never used for playback: its path plays as it is.
+        let html = voice(.ready, path: "/tmp/v.m4a", mime: "text/html")
+        XCTAssertEqual(content(html), .play(durationMs: 42_000, unplayed: false))
+        let track = try XCTUnwrap(VoiceBubble.track(info: html, messageId: 7, contact: "b", outgoing: false))
+        XCTAssertEqual(track.url, URL(fileURLWithPath: "/tmp/v.m4a"))
+        XCTAssertEqual(track.key, VoiceKey(messageId: 7, index: 0))
+        XCTAssertTrue(track.incoming)
+        XCTAssertNil(VoiceBubble.track(info: voice(.downloading, path: nil), messageId: 7, contact: "b",
+                                       outgoing: false))
+    }
+
+    /// A file that is not audio: the bubble says so; a tap starts it again.
+    func testPlayFailureShown() async throws {
+        let engine = SilentEngine()
+        engine.refuses = true
+        let p = player(engine)
+        let info = voice(.ready)
+        let key = VoiceKey(messageId: 7, index: 0)
+        let track = try XCTUnwrap(VoiceBubble.track(info: info, messageId: 7, contact: "b", outgoing: false))
+        XCTAssertFalse(VoiceBubble.playFailed(player: p, key: key))
+        await p.toggle(track)
+        XCTAssertTrue(VoiceBubble.playFailed(player: p, key: key))
+        XCTAssertFalse(VoiceBubble.playFailed(player: p, key: VoiceKey(messageId: 8, index: 0)))
+        engine.refuses = false
+        await p.toggle(track)
+        XCTAssertFalse(VoiceBubble.playFailed(player: p, key: key))
+        XCTAssertTrue(VoiceBubble.isCurrent(player: p, key: key))
+    }
+
+    /// The finger's place on the waveform (shown while it scrubs, then
+    /// sought); only a sideways drag scrubs, a vertical one scrolls.
+    func testSeekFollowsTheFinger() {
+        XCTAssertEqual(VoiceBubble.seekFraction(x: 96, width: 192), 0.5)
+        XCTAssertEqual(VoiceBubble.seekFraction(x: -10, width: 192), 0)
+        XCTAssertEqual(VoiceBubble.seekFraction(x: 500, width: 192), 1)
+        XCTAssertEqual(VoiceBubble.seekFraction(x: 50, width: 0), 0)
+        XCTAssertEqual(VoiceBubble.seekMs(fraction: 0.5, durationMs: 60_000), 30_000)
+        XCTAssertEqual(VoiceBubble.seekMs(fraction: 1.2, durationMs: 60_000), 60_000)
+        XCTAssertTrue(VoiceBubble.scrubs(CGSize(width: 20, height: 5)))
+        XCTAssertTrue(VoiceBubble.scrubs(CGSize(width: -20, height: 5)))
+        XCTAssertFalse(VoiceBubble.scrubs(CGSize(width: 5, height: 30)))
+        XCTAssertFalse(VoiceBubble.scrubs(CGSize(width: 10, height: -10)))
+        // T11: classified as a scrub on the way, it commits even though it
+        // ended vertical; a drag never classified does not.
+        let start = CGPoint(x: 30, y: 12)
+        XCTAssertTrue(VoiceBubble.commits(CGSize(width: 5, height: 40), start: start, scrubStart: start))
+        XCTAssertFalse(VoiceBubble.commits(CGSize(width: 5, height: 40), start: start, scrubStart: nil))
+        XCTAssertFalse(VoiceBubble.commits(CGSize(width: 5, height: 40), start: start,
+                                           scrubStart: CGPoint(x: 31, y: 12)), "an earlier, cancelled drag")
+        XCTAssertTrue(VoiceBubble.commits(CGSize(width: 40, height: 5), start: start, scrubStart: nil))
+        XCTAssertEqual(VoiceBubble.adjusted(positionMs: 3_000, by: -5_000, durationMs: 60_000), 0)
+        XCTAssertEqual(VoiceBubble.adjusted(positionMs: 58_000, by: 5_000, durationMs: 60_000), 60_000)
+        XCTAssertEqual(VoiceBubble.adjusted(positionMs: 10_000, by: 5_000, durationMs: 60_000), 15_000)
+    }
+
+    /// F18 and F22: the label speaks the duration in words.
+    func testSpokenLabel() throws {
+        let fb = try bundle("fr"), eb = try bundle("en")
+        let unplayed = VoiceBubbleContent.play(durationMs: 42_000, unplayed: true)
+        let idle = VoiceBubble.spoken(content: unplayed, durationMs: 42_000, current: false, playing: false,
+                                      positionMs: 0, rate: .normal, bundle: fb, locale: fr)
+        XCTAssertEqual(idle.label, VoiceText.spokenLabel(durationMs: 42_000, unplayed: true, bundle: fb, locale: fr))
+        XCTAssertEqual(plain(idle.label), "Message vocal, 42 secondes, non écouté")
+        XCTAssertEqual(idle.value, "")
+        XCTAssertEqual(idle.actions, ["Lire"], "no speed off the current voice")
+
+        let playing = VoiceBubble.spoken(content: .play(durationMs: 42_000, unplayed: false), durationMs: 42_000,
+                                         current: true, playing: true, positionMs: 3_000, rate: .fast,
+                                         bundle: fb, locale: fr)
+        XCTAssertEqual(playing.value, "en lecture")
+        XCTAssertEqual(playing.actions, ["Pause", "Vitesse 1,5×"])
+
+        let paused = VoiceBubble.spoken(content: .play(durationMs: 42_000, unplayed: false), durationMs: 42_000,
+                                        current: true, playing: false, positionMs: 12_000, rate: .normal,
+                                        bundle: fb, locale: fr)
+        XCTAssertEqual(plain(paused.value), "en pause, 12 secondes")
+        XCTAssertTrue(paused.actions.contains("Vitesse 1×"))
+        XCTAssertFalse(paused.actions.contains("Annuler"))
+
+        let english = VoiceBubble.spoken(content: .play(durationMs: 42_000, unplayed: false), durationMs: 42_000,
+                                         current: true, playing: true, positionMs: 0, rate: .fast, bundle: eb,
+                                         locale: en)
+        XCTAssertEqual(plain(english.label), "Voice message, 42 seconds")
+        XCTAssertEqual(english.actions, ["Pause", "Speed 1.5×"])
+
+        // "Annuler" only for a transfer.
+        let uploading = VoiceBubble.spoken(content: .transfer(.uploading(done: 12 << 10, total: 48 << 10)),
+                                           durationMs: 42_000, current: false, playing: false, positionMs: 0,
+                                           rate: .normal, bundle: fb, locale: fr)
+        XCTAssertEqual(uploading.actions, ["Annuler"])
+        XCTAssertEqual(plain(uploading.label), "Message vocal, 42 secondes")
+        XCTAssertTrue(uploading.value.hasPrefix("envoi, "))
+        let toDownload = VoiceBubble.spoken(content: .transfer(.toDownload(total: 48 << 10)), durationMs: 42_000,
+                                            current: false, playing: false, positionMs: 0, rate: .normal,
+                                            bundle: fb, locale: fr)
+        XCTAssertEqual(toDownload.actions, ["Télécharger"])
+        XCTAssertEqual(toDownload.value, "à télécharger")
+        for other: VoiceBubbleContent in [.failed, .expired(asksLeft: 2), .unavailable, .preparing] {
+            let spoken = VoiceBubble.spoken(content: other, durationMs: 42_000, current: false, playing: false,
+                                            positionMs: 0, rate: .normal, bundle: fb, locale: fr)
+            XCTAssertFalse(spoken.actions.contains("Annuler"), "\(other)")
+            XCTAssertFalse(spoken.value.isEmpty, "\(other)")
+        }
+        XCTAssertEqual(VoiceBubble.spoken(content: .failed, durationMs: nil, current: false, playing: false,
+                                          positionMs: 0, rate: .normal, bundle: fb, locale: fr).actions,
+                       ["Réessayer"])
+        XCTAssertEqual(VoiceBubble.spoken(content: .expired(asksLeft: 2), durationMs: nil, current: false,
+                                          playing: false, positionMs: 0, rate: .normal, bundle: fb,
+                                          locale: fr).actions, ["Demander à nouveau"])
+        XCTAssertEqual(VoiceBubble.spoken(content: .expired(asksLeft: 2), durationMs: nil, current: false,
+                                          playing: false, positionMs: 0, rate: .normal, askOutcome: .tooSoon,
+                                          bundle: fb, locale: fr).actions, [])
+    }
+
+    /// What VoiceOver's double-tap does, and says it does.
+    func testDefaultAction() {
+        XCTAssertEqual(VoiceBubble.defaultAction(.play(durationMs: 1, unplayed: true), askOutcome: nil), .toggle)
+        XCTAssertNil(VoiceBubble.defaultAction(.transfer(.uploading(done: 1, total: 2)), askOutcome: nil),
+                     "a cancel is a named action only")
+        XCTAssertEqual(VoiceBubble.defaultAction(.failed, askOutcome: nil), .album(.retry))
+        XCTAssertNil(VoiceBubble.defaultAction(.unavailable, askOutcome: nil))
+        XCTAssertNil(VoiceBubble.defaultAction(.preparing, askOutcome: nil))
+        XCTAssertEqual(VoiceBubble.identifier(.play(durationMs: nil, unplayed: false)), "voiceBubble.play")
+        XCTAssertEqual(VoiceBubble.identifier(.transfer(.uploading(done: 0, total: 1))), "voiceBubble.uploading")
+    }
+}
+
+/// An engine that plays nothing; it can refuse a file, as for one that is
+/// not audio.
+@MainActor
+private final class SilentEngine: VoicePlaybackEngine {
+    var onEnded: (@MainActor () -> Void)?
+    var onFailed: (@MainActor () -> Void)?
+    var refuses = false
+    private(set) var positionMs: UInt32 = 0
+
+    struct NotAudio: Error {}
+
+    func load(_ url: URL) throws -> UInt32 {
+        guard !refuses else { throw NotAudio() }
+        return 42_000
+    }
+
+    func play(rate: Float) -> Bool { true }
+    func pause() {}
+    func seek(toMs ms: UInt32) { positionMs = ms }
+    func stop() {}
+}
