@@ -140,6 +140,9 @@ enum VideoPlayback {
         controller.player = AVPlayer(playerItem: AVPlayerItem(asset: VideoPoster.asset(url: url, mime: mime)))
         controller.allowsPictureInPicturePlayback = false
         controller.updatesNowPlayingInfoCenter = false
+        // No Visual Look Up on a paused frame: nothing of the video can be
+        // lifted, copied or shared from it (an ephemeral one included).
+        controller.allowsVideoFrameAnalysis = false
         controller.modalPresentationStyle = .fullScreen
         return controller
     }

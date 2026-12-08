@@ -30,6 +30,9 @@ final class VideoPlaybackTests: XCTestCase {
         XCTAssertNotEqual(player.timeControlStatus, .playing)
         XCTAssertFalse(controller.allowsPictureInPicturePlayback)
         XCTAssertFalse(controller.updatesNowPlayingInfoCenter)
+        // A paused frame cannot be lifted, copied or shared through Visual
+        // Look Up (an ephemeral video's included).
+        XCTAssertFalse(controller.allowsVideoFrameAnalysis)
         XCTAssertEqual(controller.modalPresentationStyle, .fullScreen)
         let asset = try XCTUnwrap(player.currentItem?.asset as? AVURLAsset)
         XCTAssertEqual(asset.url, fixture)
