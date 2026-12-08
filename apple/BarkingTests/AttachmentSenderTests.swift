@@ -432,6 +432,29 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertEqual(background.begun, background.ended)
     }
 
+    /// The app goes inactive before the restart's pause is over: nothing
+    /// starts in the background; the return to the foreground starts it.
+    func testRestartWaitsWhenTheAppWentInactive() async throws {
+        let d = FakeDevice()
+        let videos = FakeVideos()
+        videos.failures = ["w.mov": [VideoPreparationError.interrupted]]
+        let active = FakeActive()
+        let sender = make(d, FakePreparations(), videos: videos, active: active)
+        sender.restartDelay = .milliseconds(150)
+        let id = UUID()
+        sender.enqueue(FakeVideos.movie("w"), id: id, size: .zero)
+        sender.send(album([id], kinds: [.video]))
+        for _ in 0..<200 where videos.started.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        active.value = false
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(videos.started, ["w.mov"], "no restart while inactive")
+        active.value = true
+        sender.resumeInterrupted()
+        await sender.settle()
+        XCTAssertEqual(videos.started, ["w.mov", "w.mov"])
+        XCTAssertEqual(d.attachmentSends.count, 1)
+    }
+
     /// Interrupted over and over while active: three restarts, then the
     /// video fails as unreadable, said by the conversation; never stuck.
     func testInterruptedRepeatedlyWhileActiveFails() async {
@@ -564,10 +587,12 @@ final class AttachmentSenderTests: XCTestCase {
         let (first, next) = (try pickedMovie(), try pickedMovie())
         let ids = [UUID(), UUID()]
         sender.enqueue(.movie(first), id: ids[0], size: .zero)
-        sender.enqueue(.movie(next), id: ids[1], size: .zero)
         let pending = album([ids[0]], kinds: [.video])
         sender.send(pending)
         await poll { videos.started == [first.lastPathComponent] }
+        // Queued behind the running one (probes end in any order).
+        sender.enqueue(.movie(next), id: ids[1], size: .zero)
+        await poll { sender.state(of: ids[1]) != nil }
         sender.cancel(album: pending.id)
         await poll { videos.started.count == 2 }
         XCTAssertEqual(videos.started, [first.lastPathComponent, next.lastPathComponent])

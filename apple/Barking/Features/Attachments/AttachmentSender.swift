@@ -316,6 +316,7 @@ final class AttachmentSender {
         }
         if let at = videoQueue.firstIndex(where: { $0.id == id }) {
             let job = videoQueue.remove(at: at)
+            inFlight[id]?.cancel()  // its restart timer, if any
             forget(id)
             Self.removePickedCopy(.movie(job.source))
             pumpVideos()
@@ -334,7 +335,10 @@ final class AttachmentSender {
     /// Starts again the compressions interrupted (the app is active again).
     func resumeInterrupted() {
         restarts = [:]
-        for index in videoQueue.indices { videoQueue[index].paused = false }
+        for index in videoQueue.indices {
+            videoQueue[index].paused = false
+            inFlight[videoQueue[index].id]?.cancel()  // restart timers
+        }
         pumpVideos()
     }
 
@@ -434,6 +438,7 @@ final class AttachmentSender {
         let run = UUID()
         videoRuns[id] = run
         states[id] = .preparing(progress: 0)
+        inFlight[id]?.cancel()  // a restart timer still sleeping
         compressionEnds[id] = background(Self.compressTask) { [weak self] in self?.expire(id, run: run) }
         let prepareVideo = self.prepareVideo
         let isActive = self.isActive
@@ -513,7 +518,7 @@ final class AttachmentSender {
             let delay = restartDelay
             inFlight[id] = Task {
                 try? await Task.sleep(for: delay)
-                self.restart(id)
+                self.restart(id, cancelled: Task.isCancelled)
             }
         }
         states[id] = .preparing(progress: 0)
@@ -523,9 +528,13 @@ final class AttachmentSender {
     }
 
     /// Video `id`'s pause after an interruption in the foreground is over.
-    private func restart(_ id: UUID) {
+    /// A cancelled timer (the video given up, started by a return to the
+    /// foreground) or an app gone inactive meanwhile restarts nothing: an
+    /// inactive app's video waits for `didBecomeActive`.
+    private func restart(_ id: UUID, cancelled: Bool) {
         // A return to the foreground may have started it meanwhile.
         if videoRuns[id] == nil { inFlight[id] = nil }
+        guard !cancelled, isActive() else { return }
         if let at = videoQueue.firstIndex(where: { $0.id == id }) { videoQueue[at].paused = false }
         pumpVideos()
     }
