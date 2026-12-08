@@ -607,6 +607,8 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func cancelAttachment(messageId: Int64, index: UInt8) throws { throw Never() }
     func retryAttachment(messageId: Int64) throws { throw Never() }
     func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome { throw Never() }
+    func markVoicePlayed(messageId: Int64, index: UInt8) throws -> Bool { throw Never() }
+    func nextUnplayedVoice(contact: String, after: Int64) throws -> Int64? { throw Never() }
 }
 #endif
 

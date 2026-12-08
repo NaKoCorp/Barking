@@ -1018,6 +1018,19 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         lock.withLock { _attachmentCalls.append("ask:\(messageId):\(index)") }
         return askOutcome
     }
+    /// Voice calls, as `"played:7:0"` and `"next:b:7"`, in order.
+    private var _voiceCalls: [String] = []
+    var voiceCalls: [String] { lock.withLock { _voiceCalls } }
+    /// What `nextUnplayedVoice` answers, by `after`.
+    var nextUnplayed: [Int64: Int64] = [:]
+    func markVoicePlayed(messageId: Int64, index: UInt8) throws -> Bool {
+        lock.withLock { _voiceCalls.append("played:\(messageId):\(index)") }
+        return true
+    }
+    func nextUnplayedVoice(contact: String, after: Int64) throws -> Int64? {
+        lock.withLock { _voiceCalls.append("next:\(contact):\(after)") }
+        return nextUnplayed[after]
+    }
     func configureMedia(klipyKey: String?) { lock.withLock { _klipyKeys.append(klipyKey) } }
     /// The provider of a kind, when it is not `gifProviderInfo`.
     var kindProviders: [MediaKindInfo: MediaProviderInfo] = [:]

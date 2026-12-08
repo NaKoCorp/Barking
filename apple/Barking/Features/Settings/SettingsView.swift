@@ -290,18 +290,26 @@ struct DevicesView: View {
         }
         .confirmationDialog(Text(verbatim: Self.disconnectTitle(myName)), isPresented: $confirmingLeave,
                             titleVisibility: .visible) {
-            Button("Disconnect this device", role: .destructive) { Task { await model.disconnect() } }
+            Button("Disconnect this device", role: .destructive) {
+                // Erased at the end: the voice stops before its files go.
+                router.player?.stop()
+                Task { await model.disconnect() }
+            }
         } message: {
             Text("Your other devices will remove this one, then everything on this iPhone will be erased.")
         }
         .confirmationDialog("Erase", isPresented: $confirmingErase, titleVisibility: .visible) {
-            Button("Erase", role: .destructive) { Task { await model.disconnect() } }
+            Button("Erase", role: .destructive) {
+                router.player?.stop()
+                Task { await model.disconnect() }
+            }
         } message: {
             Text("Everything on this iPhone will be erased. Your contacts will not be told. To get your identity back, you will need the 24-word phrase.")
         }
         .confirmationDialog(Text(verbatim: ""), isPresented: present($successor),
                             titleVisibility: .hidden, presenting: successor) { d in
             Button("Hand over to \(d.name) and disconnect", role: .destructive) {
+                router.player?.stop()
                 Task { await model.handOver(to: d) }
             }
         } message: { d in

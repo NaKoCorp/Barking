@@ -62,6 +62,9 @@ struct MainTabView: View {
     /// Prepares and sends albums: app-level, so that leaving a conversation
     /// does not stop them (plan, Decisions "preparation runs in the app").
     @State private var sender: AttachmentSender
+    /// Plays voice messages, one at a time, app-wide. It lives with its
+    /// core: a player that outlived it would play an erased file (F16).
+    @State private var player: VoicePlayer
     @Environment(AppRouter.self) private var router
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
@@ -80,6 +83,7 @@ struct MainTabView: View {
         _expiry = State(initialValue: ExpiryTimer(core: core))
         _avatars = State(initialValue: AvatarStore(core: core))
         _sender = State(initialValue: AttachmentSender(core: core))
+        _player = State(initialValue: VoicePlayer(core: core, focus: focus))
     }
 
     var body: some View {
@@ -101,6 +105,9 @@ struct MainTabView: View {
         .environment(\.syncLoop, loop)
         .environment(avatars)
         .environment(sender)
+        .environment(player)
+        // A wipe stops the voice before its files go.
+        .onAppear { router.player = player }
         .onChange(of: phase, initial: true) { _, now in
             loop.scenePhaseChanged(to: now)
             // At launch and each return: what fell due meanwhile goes (the
@@ -133,6 +140,7 @@ struct MainTabView: View {
         .onDisappear {
             loop.stop()
             expiry.stop()
+            player.stop()
         }
     }
 }

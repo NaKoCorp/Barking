@@ -814,6 +814,18 @@ public actor CoreService {
         return outcome
     }
 
+    /// A received voice was played for the first time: it stays on this
+    /// device and publishes nothing (the bubble reads the player's
+    /// `playedNow`). True when it was marked now.
+    public func markVoicePlayed(_ messageId: Int64, index: UInt8) async throws -> Bool {
+        try await call("voice-played") { try $0.markVoicePlayed(messageId: messageId, index: index) }
+    }
+    /// The next voice of `contact` to play after message `after`: unplayed,
+    /// `Ready`, alone in its message; nil at the end. A read.
+    public func nextUnplayedVoice(contact: String, after: Int64) async throws -> Int64? {
+        try await call("voice-next") { try $0.nextUnplayedVoice(contact: contact, after: after) }
+    }
+
     public func nodes() async throws -> [NodeInfo] { try await call("nodes") { try $0.nodes() } }
     public func addNode(id: String, addr: String) async throws {
         try await call("node") { try $0.addNode(id: id, addr: addr) }
