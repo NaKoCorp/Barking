@@ -37,7 +37,7 @@ protocol VoicePlaybackEngine: AnyObject {
     var onEnded: (@MainActor () -> Void)? { get set }
 }
 
-/// The lock screen's Now Playing (Task 9 makes the real one).
+/// The lock screen's Now Playing (`NowPlaying`).
 @MainActor
 protocol NowPlayingUpdating: AnyObject {
     func show(durationMs: UInt32?, positionMs: UInt32, rate: Double, playing: Bool)
@@ -234,6 +234,11 @@ final class VoicePlayer {
         await start(track)
     }
 
+    /// The lock screen's and the headphones' play/pause.
+    func togglePlaying() async {
+        if playing { pause() } else { await resume() }
+    }
+
     /// Moves the current voice; to its end, it stops there without the next.
     func seek(toMs ms: UInt32) {
         guard current != nil, let engine = engineIfMade else { return }
@@ -299,7 +304,8 @@ final class VoicePlayer {
         await play(run: run, track: track)
     }
 
-    private func resume() async {
+    /// Resumes the current voice (also the lock screen's play).
+    func resume() async {
         guard current != nil else { return }
         generation += 1
         let run = generation
@@ -327,7 +333,8 @@ final class VoicePlayer {
         }
     }
 
-    private func pause() {
+    /// Pauses, keeping the session so the lock screen can resume it.
+    func pause() {
         guard playing else { return }
         generation += 1
         playing = false

@@ -65,6 +65,9 @@ struct MainTabView: View {
     /// Plays voice messages, one at a time, app-wide. It lives with its
     /// core: a player that outlived it would play an erased file (F16).
     @State private var player: VoicePlayer
+    /// The lock screen's Now Playing and remote commands for that player;
+    /// the player clears it when it lets the session go (stop, Wipe).
+    @State private var nowPlaying: NowPlaying
     @Environment(AppRouter.self) private var router
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
@@ -83,7 +86,12 @@ struct MainTabView: View {
         _expiry = State(initialValue: ExpiryTimer(core: core))
         _avatars = State(initialValue: AvatarStore(core: core))
         _sender = State(initialValue: AttachmentSender(core: core))
-        _player = State(initialValue: VoicePlayer(core: core, focus: focus))
+        let holder = VoicePlayerHolder()
+        let shown = NowPlaying(handler: .driving(holder))
+        let made = VoicePlayer(core: core, focus: focus, nowPlaying: shown)
+        holder.player = made
+        _nowPlaying = State(initialValue: shown)
+        _player = State(initialValue: made)
     }
 
     var body: some View {
@@ -141,6 +149,7 @@ struct MainTabView: View {
             loop.stop()
             expiry.stop()
             player.stop()
+            nowPlaying.clear()
         }
     }
 }
