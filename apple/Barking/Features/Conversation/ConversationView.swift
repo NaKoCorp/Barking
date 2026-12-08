@@ -965,9 +965,13 @@ struct ConversationView: View {
         playing = messageId
         VideoPlayback.present(url: URL(fileURLWithPath: path), mime: mime, messageId: messageId) {
             playing = nil
+            // The viewer under it goes with it when its message is gone: the
+            // covered view's `onChange` of the items may not have run.
+            if let shown = viewing?.messageId, !model.items.map(\.id).contains(shown) {
+                closeViewer(animated: false)
+            }
         }
-        // Deleted, or an ephemeral erased, while it plays: it closes (and
-        // then the viewer under it, from `onChange` of the items).
+        // Deleted, or an ephemeral erased, while it plays: it closes.
         VideoPlayback.closeWhenGone(messageId: messageId, in: model) { $0.items.map(\.id) }
     }
 
