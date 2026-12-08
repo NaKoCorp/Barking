@@ -445,7 +445,7 @@ final class AttachmentSender {
         videoRuns[id] = run
         states[id] = .preparing(progress: 0)
         inFlight[id]?.cancel()  // a restart timer still sleeping
-        compressionEnds[id] = background(Self.compressTask) { [weak self] in self?.expire(id, run: run) }
+        compressionEnds[id] = background(Self.compressTask) { [weak self] in self?.compressTaskExpired(id, run: run) }
         let prepareVideo = self.prepareVideo
         let isActive = self.isActive
         let progress: @Sendable (Double) -> Void = { value in
@@ -469,6 +469,18 @@ final class AttachmentSender {
 
     /// iOS took the background time of run `run` back: it is cancelled, and
     /// `compressed` puts it back in the lane.
+    /// The UIKit background time of run `run` ran out. A continued task
+    /// carrying its album keeps it going: only that task's expiry
+    /// interrupts it. Otherwise it is interrupted.
+    private func compressTaskExpired(_ id: UUID, run: UUID) {
+        guard videoRuns[id] == run else { return }
+        let carried = albums.contains { album in
+            album.items.contains { $0.id == id } && continued.carries(album: album.id)
+        }
+        guard carried else { return expire(id, run: run) }
+        compressionEnds.removeValue(forKey: id)?()
+    }
+
     private func expire(_ id: UUID, run: UUID) {
         guard videoRuns[id] == run else { return }
         expired.insert(id)
@@ -645,9 +657,11 @@ final class AttachmentSender {
     }
 
     /// iOS took album `albumId`'s continued time back: its compression
-    /// under way is interrupted, as a background task's expiry does.
+    /// under way is interrupted, as a background task's expiry does. While
+    /// the app is active (the user stopped it in the system's UI), it
+    /// carries on in the foreground.
     private func interruptCompressions(of albumId: UUID) {
-        guard let album = albums.first(where: { $0.id == albumId }) else { return }
+        guard !isActive(), let album = albums.first(where: { $0.id == albumId }) else { return }
         for item in album.items {
             if let run = videoRuns[item.id] { expire(item.id, run: run) }
         }

@@ -67,6 +67,10 @@ final class ContinuedCompression {
         }
     }
 
+    /// Whether iOS launched album `album`'s task and it still runs: the
+    /// compression is then carried by it.
+    func carries(album: UUID) -> Bool { albums[album]?.task != nil }
+
     /// Album `album` reached the core (`success`) or was dropped: its task
     /// ends, once.
     func end(album: UUID, success: Bool) {
@@ -83,8 +87,8 @@ final class ContinuedCompression {
         entry.task = started
         entry.mirror = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.tick)
-                guard !Task.isCancelled, let self else { return }
+                do { try await Task.sleep(for: Self.tick) } catch { return }
+                guard let self else { return }
                 self.mirror(album)
             }
         }
@@ -95,7 +99,8 @@ final class ContinuedCompression {
     private func mirror(_ album: UUID) {
         guard let entry = albums[album], let shown = entry.task else { return }
         let done = Int64((min(max(entry.progress(), 0), 1) * 100).rounded())
-        guard done != shown.progress.completedUnitCount else { return }
+        // Never lowered: an interrupted video starts again at 0.
+        guard done > shown.progress.completedUnitCount else { return }
         shown.progress.completedUnitCount = done
         shown.show(subtitle: Self.percent(Double(done) / 100))
     }

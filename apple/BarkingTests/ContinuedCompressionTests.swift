@@ -9,10 +9,11 @@ import XCTest
 final class ContinuedCompressionTests: XCTestCase {
     private func make(_ device: FakeDevice, _ submit: FakeSubmit, videos: FakeVideos = FakeVideos(),
                       preparations: FakePreparations = FakePreparations(),
-                      active: FakeActive = FakeActive()) -> AttachmentSender {
+                      active: FakeActive = FakeActive(),
+                      background: FakeBackground = FakeBackground()) -> AttachmentSender {
         AttachmentSender(core: CoreService(device: device, runner: DirectRunner()),
                          preparePhoto: preparations.prepare, probeVideo: videos.probe, prepareVideo: videos.prepare,
-                         isActive: active.read, background: { _, _ in {} },
+                         isActive: active.read, background: background.begin,
                          continued: ContinuedCompression(submit: submit.submit))
     }
 
@@ -73,6 +74,12 @@ final class ContinuedCompressionTests: XCTestCase {
         await poll { task.progress.completedUnitCount == 42 }
         XCTAssertEqual(task.progress.completedUnitCount, 42)
         XCTAssertEqual(task.subtitles.last, 0.42.formatted(.percent.precision(.fractionLength(0))))
+        // The system's progress never goes back (an interrupted video
+        // starts again at 0).
+        fraction.value = 0.1
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(task.progress.completedUnitCount, 42, "never lowered")
+        XCTAssertEqual(task.subtitles.count, 1)
         continued.end(album: album, success: true)
         fraction.value = 0.9
         try? await Task.sleep(for: .milliseconds(400))
@@ -156,6 +163,93 @@ final class ContinuedCompressionTests: XCTestCase {
         await sender.settle()
         XCTAssertEqual(d.attachmentSends.count, 1)
         XCTAssertNil(sender.failure(for: "b"))
+    }
+
+    /// iOS launches the task after its album ended: it is completed at
+    /// once, a failure, and only once.
+    func testLateLaunchCompletedAtOnce() {
+        let submit = FakeSubmit()
+        submit.deferred = true
+        let continued = ContinuedCompression(submit: submit.submit)
+        let album = UUID()
+        continued.begin(album: album, progress: { 0.5 }, onExpiry: { XCTFail("no expiry") })
+        XCTAssertTrue(submit.tasks.isEmpty, "not launched yet")
+        continued.end(album: album, success: true)
+        let late = submit.launchDeferred()
+        XCTAssertEqual(late?.completions, [false])
+        XCTAssertNil(late?.expirationHandler)
+        continued.end(album: album, success: true)
+        XCTAssertEqual(late?.completions, [false], "completed once")
+    }
+
+    /// While the continued task carries the compression, the UIKit
+    /// background task's expiry only ends that task: the compression goes
+    /// on. Without one (refused), it still interrupts.
+    func testCompressTaskExpiryLeavesACarriedCompression() async {
+        let submit = FakeSubmit()
+        let videos = FakeVideos(held: true)
+        let active = FakeActive()
+        let background = FakeBackground()
+        let sender = make(FakeDevice(), submit, videos: videos, active: active, background: background)
+        let movie = UUID()
+        sender.enqueue(FakeVideos.movie("k"), id: movie, size: .zero)
+        await poll { videos.running == 1 }
+        sender.send(album([movie], kinds: [.video]))
+        XCTAssertEqual(background.names, ["compress-video", "send-attachments"])
+        active.value = false
+        background.expiries[0]()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(videos.running, 1, "still compressing")
+        XCTAssertEqual(videos.cancelled, 0)
+        XCTAssertEqual(background.ended, 1, "the UIKit task ended")
+        XCTAssertEqual(submit.tasks.first?.completions, [])
+        videos.releaseAll()
+        await sender.settle()
+        XCTAssertEqual(videos.started, ["k.mov"])
+        XCTAssertEqual(submit.tasks.first?.completions, [true])
+
+        let refused = FakeSubmit()
+        refused.refusing = true
+        let videos2 = FakeVideos(held: true)
+        let active2 = FakeActive()
+        let background2 = FakeBackground()
+        let sender2 = make(FakeDevice(), refused, videos: videos2, active: active2, background: background2)
+        let other = UUID()
+        sender2.enqueue(FakeVideos.movie("r"), id: other, size: .zero)
+        await poll { videos2.running == 1 }
+        sender2.send(album([other], kinds: [.video]))
+        active2.value = false
+        background2.expiries[0]()
+        await poll { videos2.cancelled == 1 }
+        XCTAssertEqual(videos2.cancelled, 1, "interrupted as before")
+        await poll { sender2.state(of: other) == .preparing(progress: 0) }
+        XCTAssertEqual(sender2.state(of: other), .preparing(progress: 0))
+        sender2.cancel(album: sender2.pending(for: "b")[0].id)
+        await sender2.settle()
+    }
+
+    /// The continued task ends while the app is active (the user stopped
+    /// it in the system's UI): the compression carries on in the
+    /// foreground, not restarted.
+    func testExpiryWhileActiveKeepsCompressing() async {
+        let d = FakeDevice()
+        let submit = FakeSubmit()
+        let videos = FakeVideos(held: true)
+        let sender = make(d, submit, videos: videos)
+        let movie = UUID()
+        sender.enqueue(FakeVideos.movie("f"), id: movie, size: .zero)
+        await poll { videos.running == 1 }
+        sender.send(album([movie], kinds: [.video]))
+        guard let task = submit.tasks.first else { return XCTFail("not launched") }
+        task.expirationHandler?()
+        XCTAssertEqual(task.completions, [false])
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(videos.cancelled, 0)
+        XCTAssertEqual(videos.running, 1)
+        videos.releaseAll()
+        await sender.settle()
+        XCTAssertEqual(videos.started, ["f.mov"], "never restarted")
+        XCTAssertEqual(d.attachmentSends.count, 1)
     }
 }
 
