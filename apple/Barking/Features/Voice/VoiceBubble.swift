@@ -239,7 +239,8 @@ struct VoiceBubble: View {
                             // is under 3:1 (#6640AF in light, #B9A6E0 in dark).
                             played: outgoing ? Color.white : Color.accent,
                             // Controller Q6: `fgMuted` on `accentFill` fails contrast.
-                            rest: outgoing ? Color.white.opacity(0.45) : Color.fgMuted)
+                            // Incoming rest at 45 % too: `accent` vs full `fgMuted` is 1.12:1 in dark.
+                            rest: outgoing ? Color.white.opacity(0.45) : Color.fgMuted.opacity(0.45))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { waveWidth = $0 }
             .contentShape(.rect)
             // On the current voice, a tap moves it there…
