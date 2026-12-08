@@ -656,6 +656,8 @@ private final class Compression: @unchecked Sendable {
 
     private func finish() {
         finishing = true
+        // The test's cancellation lands before `finishWriting` can end.
+        if case .cancelledWhileFinishing = fault { cancelWhenFinished = true }
         writer.finishWriting { [self] in
             queue.async {
                 if self.cancelWhenFinished {
@@ -665,7 +667,6 @@ private final class Compression: @unchecked Sendable {
                 }
             }
         }
-        if case .cancelledWhileFinishing = fault { cancel() }
     }
 
     /// The fraction done at `time`, at most every 250 ms, never going back
