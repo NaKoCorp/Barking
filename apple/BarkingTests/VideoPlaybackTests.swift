@@ -55,24 +55,58 @@ final class VideoPlaybackTests: XCTestCase {
     /// is watched, and only while that player is up.
     @MainActor
     func testClosesWhenMessageGoesUnderThePlayer() async {
-        let thread = Thread(ids: [11, 12], showing: 12)
-        VideoPlayback.closeWhenGone(messageId: 12, ids: { thread.ids }, showing: { thread.showing },
-                                    close: { thread.closed.append($0) })
-        thread.ids = [11, 12, 13]
+        let watched = Watched(ids: [11, 12])
+        let player = Player(showing: 12)
+        VideoPlayback.closeWhenGone(messageId: 12, in: watched, ids: { $0.ids }, showing: { player.showing },
+                                    close: { player.closed.append($0) })
+        watched.ids = [11, 12, 13]
         await settle()
-        XCTAssertEqual(thread.closed, [], "still there")
-        thread.ids = [11, 13]
+        XCTAssertEqual(player.closed, [], "still there")
+        watched.ids = [11, 13]
         await settle()
-        XCTAssertEqual(thread.closed, [12])
+        XCTAssertEqual(player.closed, [12])
 
         // Closed meanwhile (Done): nothing more is watched.
-        let other = Thread(ids: [12], showing: 12)
-        VideoPlayback.closeWhenGone(messageId: 12, ids: { other.ids }, showing: { other.showing },
-                                    close: { other.closed.append($0) })
-        other.showing = nil
+        let other = Watched(ids: [12])
+        let done = Player(showing: 12)
+        VideoPlayback.closeWhenGone(messageId: 12, in: other, ids: { $0.ids }, showing: { done.showing },
+                                    close: { done.closed.append($0) })
+        done.showing = nil
         other.ids = []
         await settle()
-        XCTAssertEqual(other.closed, [])
+        XCTAssertEqual(done.closed, [])
+    }
+
+    /// The watch does not keep the conversation's model alive (fix I2).
+    @MainActor
+    func testWatchLetsTheModelGo() async {
+        var watched: Watched? = Watched(ids: [12])
+        let observed = Weakly(watched)
+        let player = Player(showing: 12)
+        VideoPlayback.closeWhenGone(messageId: 12, in: watched!, ids: { $0.ids }, showing: { player.showing },
+                                    close: { player.closed.append($0) })
+        player.showing = nil
+        watched = nil
+        await settle()
+        XCTAssertNil(observed.object, "the model went with its conversation")
+        XCTAssertEqual(player.closed, [])
+    }
+
+    /// UIKit refuses the presentation (nothing to present from, or a screen
+    /// not in a window): nothing is left showing and the conversation's
+    /// cover ends (fix I1).
+    @MainActor
+    func testRefusedPresentationRollsBack() {
+        var closes = 0
+        let detached = PlayerController()
+        VideoPlayback.present(detached, from: UIViewController(), messageId: 7) { closes += 1 }
+        XCTAssertNil(detached.presentingViewController)
+        XCTAssertNil(VideoPlayback.showing)
+        XCTAssertEqual(closes, 1)
+
+        VideoPlayback.present(PlayerController(), from: nil, messageId: 8) { closes += 1 }
+        XCTAssertNil(VideoPlayback.showing)
+        XCTAssertEqual(closes, 2)
     }
 
     /// F3: a player up keeps the conversation under a cover, as the preview
@@ -103,15 +137,26 @@ final class VideoPlaybackTests: XCTestCase {
     }
 }
 
-/// A conversation's messages and its player, as `closeWhenGone` sees them.
+/// A conversation's model, as `closeWhenGone` watches it.
 @MainActor @Observable
-private final class Thread {
+private final class Watched {
     var ids: [Int64]
+
+    init(ids: [Int64]) { self.ids = ids }
+}
+
+/// The player's side of a watch: up or not, and what was closed.
+@MainActor
+private final class Player {
     var showing: Int64?
     var closed: [Int64] = []
 
-    init(ids: [Int64], showing: Int64?) {
-        self.ids = ids
-        self.showing = showing
-    }
+    init(showing: Int64?) { self.showing = showing }
+}
+
+/// Holds an object without keeping it.
+private final class Weakly<Object: AnyObject> {
+    weak var object: Object?
+
+    init(_ object: Object?) { self.object = object }
 }

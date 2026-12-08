@@ -959,7 +959,7 @@ struct ConversationView: View {
             playing = nil
         }
         // Deleted, or an ephemeral erased, while it plays: it closes.
-        VideoPlayback.closeWhenGone(messageId: item.id) { [model] in model.items.map(\.id) }
+        VideoPlayback.closeWhenGone(messageId: item.id, in: model) { $0.items.map(\.id) }
     }
 
     /// A photo of the album, tapped: the album full screen at that photo
