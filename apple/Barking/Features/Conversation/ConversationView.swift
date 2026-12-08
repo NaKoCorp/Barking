@@ -1295,6 +1295,8 @@ struct ComposerView: View {
     /// VoiceOver goes to the stop once recording, to "Listen again" once
     /// stopped (plan Decisions "VoiceOver").
     @AccessibilityFocusState private var voiceFocus: VoiceComposerFocus?
+    /// The row's height with the field, kept by the voice rows (B1).
+    @State private var restingHeight: CGFloat = 0
 
     /// The field's capsule: its padding, which the media icon's 44 pt
     /// target overlaps instead of growing the field.
@@ -1358,6 +1360,14 @@ struct ComposerView: View {
                 }
             }
             .barkingAnimation(Motion.feedback, value: recorder?.phase)
+            // The voice rows keep the field's height (final review B1): a
+            // composer a few points shorter grew the messages' view, and in
+            // a short conversation the bottom anchor then slid the messages
+            // under the composer until the field came back.
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                if !recording { restingHeight = height }
+            }
+            .frame(minHeight: recording ? restingHeight : nil, alignment: .bottom)
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.surfaceCard)
