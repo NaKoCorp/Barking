@@ -197,6 +197,9 @@ final class FilePreparerTests: XCTestCase {
         let picked = try file("slow.pdf", count: 3000)
         let started = expectation(description: "copy started")
         let release = DispatchSemaphore(value: 0)
+        // Whatever fails below, the held copy never blocks its queue for
+        // good (a second signal is harmless).
+        defer { release.signal() }
         let task = Task { [dir] in
             try await FilePreparer.prepare(picked, into: dir!) { from, to in
                 try FileManager.default.copyItem(at: from, to: to)

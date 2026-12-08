@@ -34,6 +34,12 @@ final class FileTypeTests: XCTestCase {
         for name in ["a.html", "a.htm", "a.xhtml", "a.svg", "a.xml", "a.webarchive"] {
             XCTAssertTrue(FileType.isWebContent(name), name)
         }
+        // The extension's case never hides web content (F2).
+        for name in ["A.HTML", "x.SVG", "a.Xml"] {
+            XCTAssertTrue(FileType.isWebContent(name), name)
+            XCTAssertTrue(FileType.isWeb(name: name, mime: "application/octet-stream"), name)
+            XCTAssertEqual(FileType.symbol(name: name, mime: "application/octet-stream"), code, name)
+        }
         for name in ["a.pdf", "a.txt", "a.zip", "html", "a"] {
             XCTAssertFalse(FileType.isWebContent(name), name)
         }
