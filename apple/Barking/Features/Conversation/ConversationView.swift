@@ -323,7 +323,7 @@ struct ConversationView: View {
                           remaining: preview?.remaining ?? SendPreviewModel.maxItems,
                           capturing: $capturing, cameraDenied: $cameraDenied,
                           cameraRestricted: $cameraRestricted) { captured($0) }
-            .fileSources(picking: $pickingFile) { picked($0) }
+            .fileSources(picking: $pickingFile) { url in Task { await picked(url) } }
             .fileOpener(fileOpener)
             // However it goes (closed, sent, swiped away): what was not
             // handed to the sender is given up, and a pick still loading
@@ -545,7 +545,17 @@ struct ConversationView: View {
 
     /// A picked document goes alone to a preview sheet of its own; the
     /// send is the album's.
-    private func picked(_ document: URL) {
+    private func picked(_ document: URL) async {
+        // The system picker may still be going away: a cover presented
+        // meanwhile gets no safe area and is built twice (as a photo pick).
+        await PresentedScreens.settled()
+        // Left meanwhile: no sheet will show it. Nothing to give up: the
+        // document is read in place and not copied yet.
+        guard model.visible else { return }
+        // Safe: the "+" menu that opened the picker is the composer's, under
+        // the cover, so no preview sheet is up here; one would be closed
+        // empty-handed only if a pick raced a cover, and its items are then
+        // given up as a closed sheet's are.
         closePreview()
         let preview = SendPreviewModel(sender: sender)
         preview.add(document: document)
