@@ -145,6 +145,13 @@ final class FakeVideos: @unchecked Sendable {
 
     func releaseAll() { lock.withLock { held = false } }
 
+    /// Probes wait while this holds.
+    var probesHeld: Bool {
+        get { lock.withLock { _probesHeld } }
+        set { lock.withLock { _probesHeld = newValue } }
+    }
+    private var _probesHeld = false
+
     /// A movie of `name` in the temporary directory (never read).
     static func movie(_ name: String) -> PreviewSource {
         .movie(FileManager.default.temporaryDirectory.appending(path: "\(name).mov"))
@@ -159,6 +166,7 @@ final class FakeVideos: @unchecked Sendable {
     var probe: @Sendable (URL) async throws -> VideoProbe {
         { [self] movie in
             let key = movie.lastPathComponent
+            while probesHeld { try await Task.sleep(for: .milliseconds(2)) }
             if unreadable.contains(key) { throw VideoPreparationError.unreadable }
             let big = tooLarge.contains(key)
             return VideoProbe(durationMs: 3000, width: 1280, height: 720,

@@ -546,6 +546,96 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertNil(sender.probe(of: id))
     }
 
+    /// A movie picked into the preparation folder, as the picker copies it.
+    private func pickedMovie() throws -> URL {
+        let original = FileManager.default.temporaryDirectory.appending(path: "orig-\(UUID().uuidString).mov")
+        try Data([1, 2, 3]).write(to: original)
+        addTeardownBlock { try? FileManager.default.removeItem(at: original) }
+        let copy = try PickedImage.copy(original, into: try SharedPaths.preparing)
+        addTeardownBlock { try? FileManager.default.removeItem(at: copy) }
+        return copy
+    }
+
+    /// Its album cancelled while it compresses: its copy goes, and the next
+    /// video starts.
+    func testCancelRunningVideoRemovesCopyAndStartsNext() async throws {
+        let videos = FakeVideos(held: true)
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos)
+        let (first, next) = (try pickedMovie(), try pickedMovie())
+        let ids = [UUID(), UUID()]
+        sender.enqueue(.movie(first), id: ids[0], size: .zero)
+        sender.enqueue(.movie(next), id: ids[1], size: .zero)
+        let pending = album([ids[0]], kinds: [.video])
+        sender.send(pending)
+        await poll { videos.started == [first.lastPathComponent] }
+        sender.cancel(album: pending.id)
+        await poll { videos.started.count == 2 }
+        XCTAssertEqual(videos.started, [first.lastPathComponent, next.lastPathComponent])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        XCTAssertNil(sender.state(of: ids[0]))
+        videos.releaseAll()
+        await sender.settle()
+        guard case .ready? = sender.state(of: ids[1]) else { return XCTFail("the next one not ready") }
+    }
+
+    /// Discarded while it waits in the lane: its copy goes at once and it
+    /// never starts.
+    func testDiscardQueuedVideoRemovesCopy() async throws {
+        let videos = FakeVideos(held: true)
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos)
+        let (first, queued) = (try pickedMovie(), try pickedMovie())
+        let ids = [UUID(), UUID()]
+        sender.enqueue(.movie(first), id: ids[0], size: .zero)
+        sender.enqueue(.movie(queued), id: ids[1], size: .zero)
+        await poll { videos.running == 1 && sender.probe(of: ids[1]) != nil }
+        sender.discard(ids[1])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queued.path))
+        XCTAssertNil(sender.state(of: ids[1]))
+        videos.releaseAll()
+        await sender.settle()
+        XCTAssertEqual(videos.started, [first.lastPathComponent])
+    }
+
+    /// Discarded while paused at the front after an interruption: its copy
+    /// goes, and the video behind it starts.
+    func testDiscardPausedVideoRemovesCopyAndStartsNext() async throws {
+        let videos = FakeVideos()
+        let active = FakeActive()
+        active.value = false
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos, active: active)
+        let (paused, next) = (try pickedMovie(), try pickedMovie())
+        videos.failures = [paused.lastPathComponent: [VideoPreparationError.interrupted]]
+        let ids = [UUID(), UUID()]
+        sender.enqueue(.movie(paused), id: ids[0], size: .zero)
+        await sender.settle()
+        sender.enqueue(.movie(next), id: ids[1], size: .zero)
+        await sender.settle()
+        XCTAssertEqual(videos.started, [paused.lastPathComponent], "behind the paused one")
+        sender.discard(ids[0])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paused.path))
+        await sender.settle()
+        XCTAssertEqual(videos.started, [paused.lastPathComponent, next.lastPathComponent])
+        guard case .ready? = sender.state(of: ids[1]) else { return XCTFail("the next one not ready") }
+    }
+
+    /// Discarded while its probe runs: its copy goes once the probe ends,
+    /// and nothing is compressed.
+    func testDiscardWhileProbingRemovesCopy() async throws {
+        let videos = FakeVideos()
+        videos.probesHeld = true
+        let sender = make(FakeDevice(), FakePreparations(), videos: videos)
+        let movie = try pickedMovie()
+        let id = UUID()
+        sender.enqueue(.movie(movie), id: id, size: .zero)
+        sender.discard(id)
+        videos.probesHeld = false
+        await sender.settle()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: movie.path))
+        XCTAssertNil(sender.state(of: id))
+        XCTAssertNil(sender.probe(of: id))
+        XCTAssertTrue(videos.started.isEmpty)
+    }
+
     /// The conversation that sent it goes mid-compression: the album still
     /// reaches the core, as a video with its duration.
     func testLeavingConversationKeepsCompressing() async {
