@@ -1313,7 +1313,7 @@ struct ComposerView: View {
         VStack(alignment: .trailing, spacing: 4) {
             ComposerBanners(model: model)
             if let notice = recorder?.notice, !recording {
-                Text(verbatim: notice).font(.footnote).foregroundStyle(Color.danger)
+                Text(verbatim: notice.text(bundle: .strings(for: locale), locale: locale)).font(.footnote).foregroundStyle(Color.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.showsCounter, !recording {

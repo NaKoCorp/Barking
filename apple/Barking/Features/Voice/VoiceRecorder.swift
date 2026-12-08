@@ -142,10 +142,13 @@ final class AudioRecorderEngine: NSObject, VoiceRecorderEngine {
         recorder = nil
         url = nil
         letGo()
-        guard let written,
-              let size = try? FileManager.default.attributesOfItem(atPath: written.path)[.size] as? NSNumber,
-              size.int64Value > 0
-        else { return nil }
+        guard let written else { return nil }
+        let size = try? FileManager.default.attributesOfItem(atPath: written.path)[.size] as? NSNumber
+        guard let size, size.int64Value > 0 else {
+            // Nothing recorded: an empty file is not left behind (T5).
+            try? FileManager.default.removeItem(at: written)
+            return nil
+        }
         return written
     }
 
@@ -173,8 +176,12 @@ final class AudioRecorderEngine: NSObject, VoiceRecorderEngine {
     /// After the hop: only the current recorder, not stopped by us.
     /// The cap only when it ended successfully (`record(forDuration:)`
     /// reached 30:00); an encoding error keeps what the recorder still says.
-    private func finished(_ id: ObjectIdentifier, successfully: Bool) {
-        guard let recorder, ObjectIdentifier(recorder) == id, finishedMs == nil else { return }
+    /// A `didFinish` from a recorder still recording is not its end (T5);
+    /// an encoding error always is.
+    private func finished(_ id: ObjectIdentifier, successfully: Bool, error: Bool = false) {
+        guard let recorder, ObjectIdentifier(recorder) == id, finishedMs == nil,
+              error || !recorder.isRecording
+        else { return }
         finishedMs = successfully ? VoiceFormat.maxDurationMs : Self.ms(recorder.currentTime)
         onFinished?()
     }
@@ -196,7 +203,7 @@ extension AudioRecorderEngine: AVAudioRecorderDelegate {
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: (any Error)?) {
         let id = ObjectIdentifier(recorder)
-        Task { @MainActor in self.finished(id, successfully: false) }
+        Task { @MainActor in self.finished(id, successfully: false, error: true) }
     }
 }
 

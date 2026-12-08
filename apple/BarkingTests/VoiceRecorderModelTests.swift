@@ -200,7 +200,7 @@ final class VoiceRecorderModelTests: XCTestCase {
         engine.startError = VoiceRecorderError.refused
         await model.pressBegan()
         XCTAssertEqual(model.phase, .idle)
-        XCTAssertEqual(model.notice, "Couldn’t record the voice message")
+        XCTAssertEqual(model.notice, .notRecorded)
         XCTAssertTrue(scratchFiles.isEmpty, "no file left")
         XCTAssertTrue(idle.isEmpty)
         // The next start clears it.
@@ -219,7 +219,7 @@ final class VoiceRecorderModelTests: XCTestCase {
         engine.startError = VoiceRecorderError.stopped
         await model.pressBegan()
         XCTAssertEqual(model.phase, .idle)
-        XCTAssertEqual(model.notice, "Couldn’t record the voice message")
+        XCTAssertEqual(model.notice, .notRecorded)
         XCTAssertEqual(engine.starts, 1)
         XCTAssertTrue(scratchFiles.isEmpty)
         XCTAssertTrue(draftFiles.isEmpty)
@@ -510,6 +510,50 @@ final class VoiceRecorderModelTests: XCTestCase {
         let third = makeModel(drafts: store)
         XCTAssertEqual(third.restoreDraftResult(), a)
         XCTAssertEqual(sent.count, 1, "sent once")
+    }
+
+    /// Final review 3: the notice is worded in the screen's language.
+    func testNoticeWordedInLocale() throws {
+        let fr = Locale(identifier: "fr")
+        XCTAssertEqual(VoiceRecorderModel.Notice.notRecorded.text(bundle: .strings(for: fr), locale: fr),
+                       "Impossible d’enregistrer le message vocal")
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(VoiceRecorderModel.Notice.notRecorded.text(bundle: .strings(for: en), locale: en),
+                       "Couldn’t record the voice message")
+    }
+
+    /// T6: a draft refused while a recording was on screen comes back at
+    /// once when that recording is discarded or too short.
+    func testRefusedDraftReturnsAfterDiscardOrShortStop() async throws {
+        for ending in ["cancel", "short"] {
+            let gate = HintGate()
+            sendGate = gate
+            sendResult = false
+            sent = []
+            let dir = draftDir!
+            let store = VoiceDraftStore(dir: { dir })
+            let model = makeModel(drafts: store)
+            await model.pressBegan()
+            engine.ms = 2000
+            model.pressEnded()
+            try await waitUntil { sent.count == 1 }
+            let refused = try XCTUnwrap(sent.first)
+            await model.pressBegan()
+            XCTAssertEqual(model.phase, .holding)
+            let refusals = store.refusals
+            gate.open()
+            try await waitUntil { store.refusals > refusals }
+            XCTAssertEqual(model.phase, .holding, "the recording on screen stays")
+            if ending == "cancel" {
+                model.dragChanged(CGSize(width: -200, height: 0))
+            } else {
+                engine.ms = 300
+                model.pressEnded()
+            }
+            XCTAssertEqual(model.phase, .review(refused), ending)
+            store.remove(refused.id)
+            model.deleteDraft()
+        }
     }
 
     // MARK: Stopped by something else

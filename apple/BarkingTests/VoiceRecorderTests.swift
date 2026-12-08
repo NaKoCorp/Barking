@@ -253,9 +253,64 @@ final class VoiceRecorderTests: XCTestCase {
         let engine = AudioRecorderEngine(focus: focus, onPreempted: {}) { url, settings in
             try FakeRecorder(url: url, settings: settings, session: SessionState())
         }
-        try await engine.start(to: dir.appending(path: "rec.m4a"))
+        let url = dir.appending(path: "rec.m4a")
+        try await engine.start(to: url)
+        // The recorder made the file and wrote nothing in it (T5).
+        FileManager.default.createFile(atPath: url.path, contents: Data())
         XCTAssertNil(engine.stop())
         XCTAssertNil(focus.holder)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "the empty file goes")
+    }
+
+    /// T5: another role takes the session while the start waits for it:
+    /// the start throws, records nothing, and the other role keeps it.
+    func testPreemptedDuringStartRecordsNothing() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        var shut = true
+        let focus = AudioFocus { _ in
+            guard shut else { return }
+            shut = false
+            AudioFocus.queue.async { gate.wait() }
+        }
+        var preempted = 0
+        var made: FakeRecorder?
+        let engine = AudioRecorderEngine(focus: focus, onPreempted: { preempted += 1 }) { url, settings in
+            let recorder = try FakeRecorder(url: url, settings: settings, session: SessionState())
+            made = recorder
+            return recorder
+        }
+        let started = Task { try await engine.start(to: self.dir.appending(path: "rec.m4a")) }
+        try await waitUntil { focus.holder == .recording }
+        _ = focus.take(.voice) {}
+        XCTAssertEqual(preempted, 1)
+        gate.signal()
+        do {
+            try await started.value
+            XCTFail("a pre-empted start must throw")
+        } catch {
+            XCTAssertEqual(error as? VoiceRecorderError, .stopped)
+        }
+        XCTAssertNil(made)
+        XCTAssertEqual(focus.holder, .voice)
+    }
+
+    /// T5: a `didFinish` while the recorder still records is not its end.
+    func testFinishWhileRecordingIsIgnored() async throws {
+        var made: FakeRecorder?
+        let engine = AudioRecorderEngine(focus: AudioFocus { _ in }, onPreempted: {}) { url, settings in
+            let recorder = try FakeRecorder(url: url, settings: settings, session: SessionState())
+            made = recorder
+            return recorder
+        }
+        try await engine.start(to: dir.appending(path: "rec.m4a"))
+        let ignored = expectation(description: "ignored")
+        ignored.isInverted = true
+        engine.onFinished = { ignored.fulfill() }
+        let recorder = try XCTUnwrap(made)
+        recorder.active = true
+        engine.audioRecorderDidFinishRecording(recorder, successfully: true)
+        await fulfillment(of: [ignored], timeout: 0.5)
     }
 
     /// F7b: the recorder finishing by itself (the 30-min cap) calls

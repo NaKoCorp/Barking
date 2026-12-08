@@ -16,6 +16,20 @@ final class VoiceRecorderModel {
         case idle, holding, locked, review(VoiceDraft), denied
     }
 
+    /// What the composer says after a recording that failed, worded by the
+    /// composer in the screen's language (final review 3).
+    enum Notice: Equatable {
+        /// "Couldn’t record the voice message".
+        case notRecorded
+
+        func text(bundle: Bundle = .main, locale: Locale = .current) -> String {
+            switch self {
+            case .notRecorded:
+                String(localized: "Couldn’t record the voice message", bundle: bundle, locale: locale)
+            }
+        }
+    }
+
     static let minimumMs: UInt32 = 500
     static let lockDistance: CGFloat = 64
     static let cancelDistance: CGFloat = 120
@@ -30,8 +44,8 @@ final class VoiceRecorderModel {
     private(set) var hintShown = false
     /// The finger's x translation while holding, 0 or less.
     private(set) var cancelOffset: CGFloat = 0
-    /// "Couldn’t record the voice message" after a start that failed.
-    private(set) var notice: String?
+    /// After a start (or a save) that failed.
+    private(set) var notice: Notice?
 
     let contact: String
 
@@ -349,6 +363,8 @@ final class VoiceRecorderModel {
             if let written { remove(written) }
             phase = .idle
             elapsedMs = 0
+            // A draft refused meanwhile comes back at once (T6).
+            restoreDraft()
             return nil
         }
         do {
@@ -361,7 +377,7 @@ final class VoiceRecorderModel {
             remove(written)
             phase = .idle
             elapsedMs = 0
-            notice = Self.failure
+            notice = .notRecorded
             return nil
         }
     }
@@ -375,6 +391,8 @@ final class VoiceRecorderModel {
         if let written { remove(written) }
         phase = .idle
         elapsedMs = 0
+        // A draft refused meanwhile comes back at once (T6).
+        restoreDraft()
     }
 
     /// Back to idle at once; the draft goes once `send` has it (F14).
@@ -405,7 +423,7 @@ final class VoiceRecorderModel {
 
     private func failed() {
         phase = .idle
-        notice = Self.failure
+        notice = .notRecorded
     }
 
     private func remove(_ url: URL) {
@@ -442,6 +460,5 @@ final class VoiceRecorderModel {
         if levels.count > Self.levelCount { levels.removeFirst(levels.count - Self.levelCount) }
     }
 
-    private static var failure: String { String(localized: "Couldn’t record the voice message") }
     private static let log = Logger(subsystem: "barking", category: "voice-model")
 }
