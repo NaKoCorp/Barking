@@ -541,7 +541,7 @@ private struct AlbumCell: View {
 /// The album's one state, centred on the grid: a ring with its cancel and
 /// the amounts, or a capsule saying what to do. Text and controls on a
 /// photo sit in white on the media scrim.
-private struct AlbumOverlay: View {
+struct AlbumOverlay: View {
     let phase: AlbumPhase
     let askOutcome: AskOutcome?
     let onAction: (AlbumAction) -> Void

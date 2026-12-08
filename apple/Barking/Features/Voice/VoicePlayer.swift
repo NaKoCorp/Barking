@@ -187,8 +187,9 @@ final class VoicePlayer {
     /// Changes at each start, pause, seek to the end and stop: an await
     /// that finds it changed was overtaken.
     @ObservationIgnored private var generation = 0
-    /// The loaded file's own duration (a modified client's reference may lie).
-    @ObservationIgnored private var loadedMs: UInt32 = 0
+    /// The loaded file's own duration (a modified client's reference may
+    /// lie); 0 when nothing is loaded. The bubble shows it once loaded.
+    private(set) var loadedMs: UInt32 = 0
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var watch: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var observers: [any NSObjectProtocol] = []

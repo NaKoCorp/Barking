@@ -91,6 +91,8 @@ struct ConversationView: View {
     /// The app's one audio owner: the recorder takes it (nil in previews,
     /// which then have no microphone).
     @Environment(AudioFocus.self) private var audioFocus: AudioFocus?
+    /// Plays the voice bubbles, app-wide (nil in previews).
+    @Environment(VoicePlayer.self) private var player: VoicePlayer?
     /// The voice recording of this conversation (partie E), made at the
     /// first appearance, once the audio owner can be read.
     @State private var recorder: VoiceRecorderModel?
@@ -776,10 +778,14 @@ struct ConversationView: View {
         let acts = item.canReplyOrReact
         let strings = Bundle.strings(for: locale)
         let gifState = gifLoads.state(item.id)
+        // A lone voice is read and driven as a voice; any other album as an album.
+        let voice = voiceParts(item, strings: strings)
         // An album's own taps open its photos or run its transfer: never the sheet.
-        let album = albumParts(item)
+        let album = voice == nil ? albumParts(item) : nil
         return bubbleContent(item, strings: strings)
-            .onTapGesture { if saved, item.gif == nil, album == nil { sheetOf = SheetTarget(id: item.id) } }
+            .onTapGesture {
+                if saved, item.gif == nil, album == nil, voice == nil { sheetOf = SheetTarget(id: item.id) }
+            }
             .swipeToReply(enabled: acts, outgoing: item.outgoing) { model.startReply(item.id) }
             .contextMenu {
                 if acts {
@@ -808,12 +814,21 @@ struct ConversationView: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, strings: strings)))
-            .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved, album: album))
+            .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, voice: voice, strings: strings)))
+            .accessibilityHint(voice.map { parts in parts.hint.map { Text($0) } ?? Text(verbatim: "") }
+                               ?? bubbleHint(item, gif: gifState, saved: saved, album: album))
             .accessibilityIdentifier(item.gif != nil ? MediaBubble.identifier(gifState)
-                                        : album.map { AlbumBubble.identifier($0.phase) } ?? "")
-            .albumDoubleTap(album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
+                                        : voice.map { VoiceBubble.identifier($0.content) }
+                                        ?? album.map { AlbumBubble.identifier($0.phase) } ?? "")
+            .albumDoubleTap(voice.map { parts in { if let action = parts.doubleTap { voiceAction(item, parts, action) } } }
+                            ?? album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
+            .voiceAdjustable(voice?.current == true ? { step in voiceAdjust(by: step) } : nil)
             .accessibilityActions {
+                if let voice {
+                    ForEach(Array(zip(voice.actions, voice.names)), id: \.1) { action, name in
+                        Button(name) { voiceAction(item, voice, action) }
+                    }
+                }
                 if let album {
                     switch album.doubleTap {
                     case .open(let index)?: Button("Open") { openPhoto(item, index) }
@@ -851,7 +866,13 @@ struct ConversationView: View {
         let quote = model.quoteLine(for: item, bundle: strings, locale: locale)
         let highlighted = model.highlighted == item.id
         let onQuote = { if let quote = item.quote { scrollTarget = model.jump(to: quote) } }
-        if let phase = item.phase, !item.needsUpdate, item.gif == nil {
+        if let phase = item.phase, !item.needsUpdate, item.gif == nil,
+           let voice = VoiceBubble.lone(attachments: item.attachments, preparing: item.preparing) {
+            VoiceBubble(info: voice.info, local: voice.local, messageId: item.id, contact: model.contact,
+                        outgoing: item.outgoing, phase: phase, caption: item.text, quote: quote,
+                        highlighted: highlighted, askOutcome: model.askOutcome(item.id), onQuote: onQuote,
+                        onAction: { albumAction(item, $0) })
+        } else if let phase = item.phase, !item.needsUpdate, item.gif == nil {
             AlbumBubble(items: item.attachments, preparing: item.preparing, caption: item.text,
                         outgoing: item.outgoing, phase: phase, quote: quote, highlighted: highlighted,
                         askOutcome: model.askOutcome(item.id), onQuote: onQuote,
@@ -904,9 +925,12 @@ struct ConversationView: View {
 
     /// The bubble's value: a media's caption first (what is shown), then the
     /// time and state as for any bubble.
-    private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, strings: Bundle) -> String {
+    private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, voice: VoiceParts?,
+                             strings: Bundle) -> String {
         let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
                                locale: locale)
+        // A voice: its playback or transfer, its caption, then the time and state.
+        if let voice { return [voice.value, item.text, base].filter { !$0.isEmpty }.joined(separator: ", ") }
         if let album = Self.spokenAlbum(item, bundle: strings, locale: locale) { return "\(album), \(base)" }
         guard let media = item.gif,
               let caption = MediaBubble.caption(gif, kind: MediaKind(info: media),
@@ -959,6 +983,68 @@ struct ConversationView: View {
         }
         return AlbumPhase.spoken(item.attachments, phase: phase, caption: item.text, outgoing: item.outgoing,
                                  bundle: bundle, locale: locale)
+    }
+
+    // MARK: Voices (partie E)
+
+    /// What the row's lone voice offers VoiceOver (`VoiceBubble.spoken`);
+    /// nil for any other message. The bubble gives the label.
+    private struct VoiceParts {
+        let info: AttachmentInfo?
+        let content: VoiceBubbleContent
+        let current: Bool
+        let playing: Bool
+        let value: String
+        let hint: LocalizedStringKey?
+        let doubleTap: VoiceBubble.Action?
+        let actions: [VoiceBubble.Action]
+        let names: [String]
+    }
+
+    private func voiceParts(_ item: ConversationModel.Item, strings: Bundle) -> VoiceParts? {
+        guard let phase = item.phase, !item.needsUpdate, item.gif == nil,
+              let lone = VoiceBubble.lone(attachments: item.attachments, preparing: item.preparing)
+        else { return nil }
+        let key = VoiceBubble.key(lone.info, messageId: item.id)
+        let content = VoiceBubble.content(info: lone.info, local: lone.local, phase: phase, player: player, key: key,
+                                          outgoing: item.outgoing)
+        let current = VoiceBubble.isCurrent(player: player, key: key)
+        let playing = current && player?.playing == true
+        let outcome = model.askOutcome(item.id)
+        // The position only once paused: while playing the value is "playing",
+        // and the row is not redrawn at every tick.
+        let spoken = VoiceBubble.spoken(content: content, durationMs: nil, current: current, playing: playing,
+                                        positionMs: current && !playing ? player?.positionMs ?? 0 : 0,
+                                        rate: player?.rate ?? .normal, askOutcome: outcome, bundle: strings,
+                                        locale: locale)
+        // A play failure is said first, as the bubble shows it under the waveform.
+        let failure = VoiceBubble.playFailed(player: player, key: key)
+            ? String(localized: "Couldn’t play this voice message", bundle: strings, locale: locale) : ""
+        return VoiceParts(info: lone.info, content: content, current: current, playing: playing,
+                          value: [failure, spoken.value].filter { !$0.isEmpty }.joined(separator: ", "), hint: VoiceBubble.hint(content, askOutcome: outcome),
+                          doubleTap: VoiceBubble.defaultAction(content, askOutcome: outcome),
+                          actions: VoiceBubble.actions(content, current: current, askOutcome: outcome),
+                          names: spoken.actions)
+    }
+
+    private func voiceAction(_ item: ConversationModel.Item, _ parts: VoiceParts, _ action: VoiceBubble.Action) {
+        switch action {
+        case .toggle:
+            guard let player, let info = parts.info,
+                  let track = VoiceBubble.track(info: info, messageId: item.id, contact: model.contact,
+                                                outgoing: item.outgoing)
+            else { return }
+            // Async: the player waits for the session (pre-flight F5).
+            Task { await player.toggle(track) }
+        case .speed: player?.cycleRate()
+        case .album(let album): albumAction(item, album)
+        }
+    }
+
+    /// VoiceOver's swipe up or down on the current voice: ±5 s.
+    private func voiceAdjust(by step: Int64) {
+        guard let player, player.current != nil else { return }
+        player.seek(toMs: VoiceBubble.adjusted(positionMs: player.positionMs, by: step, durationMs: player.loadedMs))
     }
 
     static func albumActionName(_ action: AlbumAction) -> LocalizedStringKey {
@@ -1455,8 +1541,32 @@ extension View {
         modifier(AlbumDoubleTap(action: action))
     }
 
+    /// VoiceOver's adjustment on the current voice (±5 s); nil leaves the
+    /// bubble without it.
+    fileprivate func voiceAdjustable(_ adjust: ((Int64) -> Void)?) -> some View {
+        modifier(VoiceAdjustable(adjust: adjust))
+    }
+
     fileprivate func swipeToReply(enabled: Bool, outgoing: Bool, reply: @escaping () -> Void) -> some View {
         modifier(SwipeToReply(enabled: enabled, outgoing: outgoing, reply: reply))
+    }
+}
+
+private struct VoiceAdjustable: ViewModifier {
+    let adjust: ((Int64) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let adjust {
+            content.accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: adjust(5_000)
+                case .decrement: adjust(-5_000)
+                @unknown default: break
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 
