@@ -7,6 +7,13 @@ struct RootView: View {
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
     @Environment(\.scenePhase) private var phase
+    /// The app's one audio owner, for what `MainTabView` makes in its
+    /// `init`, which cannot read the environment.
+    let focus: AudioFocus
+
+    init(focus: AudioFocus) {
+        self.focus = focus
+    }
 
     var body: some View {
         content
@@ -28,7 +35,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch router.state {
         case .onboarding: OnboardingFlow()
-        case .ready(let core): MainTabView(core: core)
+        case .ready(let core): MainTabView(core: core, focus: focus)
         case .linking(let core): NavigationStack { LinkFromExistingView(resume: core) }
         case .failed: OpenFailedView()
         case .unreadable: UnreadableDataView()
@@ -43,6 +50,8 @@ struct RootView: View {
 struct MainTabView: View {
     enum Tabs { case chats, contacts, network, settings }
     let core: CoreService
+    /// The app's one audio owner.
+    let focus: AudioFocus
     @State private var tab = Tabs.chats
     /// Syncs while the app is in front (spec iOS messaging §4.2).
     @State private var loop: SyncLoop
@@ -64,8 +73,9 @@ struct MainTabView: View {
         let covered: Bool
     }
 
-    init(core: CoreService) {
+    init(core: CoreService, focus: AudioFocus) {
         self.core = core
+        self.focus = focus
         _loop = State(initialValue: SyncLoop(core: core))
         _expiry = State(initialValue: ExpiryTimer(core: core))
         _avatars = State(initialValue: AvatarStore(core: core))

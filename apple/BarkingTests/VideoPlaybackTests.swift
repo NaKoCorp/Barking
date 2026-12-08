@@ -100,6 +100,10 @@ final class VideoPlaybackTests: XCTestCase {
     /// cover ends (fix I1).
     @MainActor
     func testRefusedPresentationRollsBack() {
+        var applied: [AudioFocus.Role?] = []
+        let focus = AudioFocus { applied.append($0) }
+        VideoPlayback.focus = focus
+        defer { VideoPlayback.focus = nil }
         var closes = 0
         let detached = PlayerController()
         VideoPlayback.present(detached, from: UIViewController(), messageId: 7) { closes += 1 }
@@ -110,6 +114,9 @@ final class VideoPlaybackTests: XCTestCase {
         VideoPlayback.present(PlayerController(), from: nil, messageId: 8) { closes += 1 }
         XCTAssertNil(VideoPlayback.showing)
         XCTAssertEqual(closes, 2)
+        // Nothing was shown: the session was never taken.
+        XCTAssertNil(focus.holder)
+        XCTAssertEqual(applied, [])
     }
 
     /// F3: a player up keeps the conversation under a cover, as the preview
