@@ -80,7 +80,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Confirm it’s you before a sensitive action</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record sound with the videos you film.</string>
+	<string>Record voice messages and the sound of the videos you film.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save the photos and videos you receive to your library.</string>
 	<key>UIAppFonts</key>

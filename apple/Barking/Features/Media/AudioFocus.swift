@@ -115,6 +115,8 @@ final class AudioFocus {
         }
     }
 
-    nonisolated private static let queue = DispatchQueue(label: "barking.audio.session", qos: .userInitiated)
+    /// Internal, not private: a test's `apply` enqueues on it to stand for
+    /// a session change that takes a moment (pre-flight F5).
+    nonisolated static let queue = DispatchQueue(label: "barking.audio.session", qos: .userInitiated)
     nonisolated private static let log = Logger(subsystem: "barking", category: "audio-focus")
 }
