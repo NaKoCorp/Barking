@@ -88,6 +88,16 @@ struct ConversationView: View {
     @State private var gifLoads: MediaLoads
     /// Which clip has sound, app-wide (spec §7.1).
     @Environment(ClipAudio.self) private var clipAudio: ClipAudio?
+    /// The app's one audio owner: the recorder takes it (nil in previews,
+    /// which then have no microphone).
+    @Environment(AudioFocus.self) private var audioFocus: AudioFocus?
+    /// Plays the voice bubbles, app-wide (nil in previews).
+    @Environment(VoicePlayer.self) private var player: VoicePlayer?
+    /// The voice recording of this conversation (partie E), made at the
+    /// first appearance, once the audio owner can be read.
+    @State private var recorder: VoiceRecorderModel?
+    /// The voice drafts, the app's, shared by the recorder and the model.
+    @State private var voiceDrafts: VoiceDraftStore
 
     private enum GifSheet: Identifiable {
         /// The warning, the picker, or Settings › Media (from
@@ -96,14 +106,18 @@ struct ConversationView: View {
         var id: Self { self }
     }
 
-    /// `sender` is the app's; without one (previews), a sender of this
-    /// screen only, whose sends stop when it goes.
-    init(core: CoreService, contact: String, focus: Int64? = nil, sender: AttachmentSender? = nil) {
+    /// `sender` and `voiceDrafts` are the app's; without them (previews),
+    /// ones of this screen only, whose sends stop when it goes.
+    init(core: CoreService, contact: String, focus: Int64? = nil, sender: AttachmentSender? = nil,
+         voiceDrafts: VoiceDraftStore? = nil) {
         self.core = core
         self.focus = focus
         let sender = sender ?? AttachmentSender(core: core)
         _sender = State(initialValue: sender)
-        _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender))
+        let drafts = voiceDrafts ?? VoiceDraftStore()
+        _voiceDrafts = State(initialValue: drafts)
+        _model = State(initialValue: ConversationModel(contact: contact, core: core, sender: sender,
+                                                       voiceDrafts: drafts))
         _gifs = State(initialValue: MediaSettingsModel(core: core))
         _gifLoads = State(initialValue: MediaLoads(core: core))
     }
@@ -136,7 +150,7 @@ struct ConversationView: View {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
             ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
-                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil)
+                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil, recorder: recorder)
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -383,7 +397,13 @@ struct ConversationView: View {
     private func lifecycle(_ view: some View) -> some View {
         view
             .onChange(of: locale, initial: true) { _, new in model.language = (Bundle.strings(for: new), new) }
-            .onAppear { syncLoop?.conversationOpen = true }
+            .onAppear {
+                syncLoop?.conversationOpen = true
+                prepareRecorder()
+            }
+            // A voice refused while this screen shows: it comes back here,
+            // whichever screen sent it (final review I1).
+            .onChange(of: voiceDrafts.refusals) { recorder?.restoreDraft() }
             .onDisappear {
                 // One of its own covers is not leaving the conversation: the
                 // delay, the reply and the changes go on (iOS 26 does not call
@@ -391,6 +411,12 @@ struct ConversationView: View {
                 // stop either way: `onAppear` turns them on again, and a
                 // conversation popped under its cover must not keep them.
                 model.onDisappear(underCover: presentsCover)
+                // Gone (popped, even under one of its covers, another tab,
+                // the tabs gone at a wipe): a recording stops into a review
+                // draft, the microphone and the idle timer let go. iOS 26
+                // does not call this under a cover. The background is the
+                // model's own (`RecordingStop`).
+                recorder?.leave()
                 syncLoop?.conversationOpen = false
                 draftSave?.cancel()
                 Task { await model.saveDraft() }
@@ -428,6 +454,18 @@ struct ConversationView: View {
             .onReceive(NotificationCenter.default.publisher(for: GifNetworkPath.changed)) { _ in
                 gifLoads.pathChanged()
             }
+    }
+
+    /// Makes the recorder once, then brings back this contact's voice
+    /// draft, if one was left (leaving, a call, a kill).
+    private func prepareRecorder() {
+        if recorder == nil, let audioFocus {
+            let conversation = model
+            recorder = .make(contact: conversation.contact, focus: audioFocus, drafts: voiceDrafts) { draft in
+                await conversation.sendVoice(draft)
+            }
+        }
+        recorder?.restoreDraft()
     }
 
     /// The field's media icon: the media sheet on its last tab, on or off; a tab
@@ -745,11 +783,19 @@ struct ConversationView: View {
         let acts = item.canReplyOrReact
         let strings = Bundle.strings(for: locale)
         let gifState = gifLoads.state(item.id)
+        // A lone voice is read and driven as a voice; any other album as an album.
+        let voice = voiceParts(item, strings: strings)
         // An album's own taps open its photos or run its transfer: never the sheet.
-        let album = albumParts(item)
+        let album = voice == nil ? albumParts(item) : nil
         return bubbleContent(item, strings: strings)
-            .onTapGesture { if saved, item.gif == nil, album == nil { sheetOf = SheetTarget(id: item.id) } }
-            .swipeToReply(enabled: acts, outgoing: item.outgoing) { model.startReply(item.id) }
+            .onTapGesture {
+                if saved, item.gif == nil, album == nil, voice == nil { sheetOf = SheetTarget(id: item.id) }
+            }
+            // The current voice's waveform scrubs sideways: no swipe to reply
+            // there (the menu's "Reply" stays).
+            .swipeToReply(enabled: acts && voice?.current != true, outgoing: item.outgoing) {
+                model.startReply(item.id)
+            }
             .contextMenu {
                 if acts {
                     emojiRow(item)
@@ -777,12 +823,21 @@ struct ConversationView: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, strings: strings)))
-            .accessibilityHint(bubbleHint(item, gif: gifState, saved: saved, album: album))
+            .accessibilityValue(Text(verbatim: spokenValue(item, gif: gifState, voice: voice, strings: strings)))
+            .accessibilityHint(voice.map { parts in parts.hint.map { Text($0) } ?? Text(verbatim: "") }
+                               ?? bubbleHint(item, gif: gifState, saved: saved, album: album))
             .accessibilityIdentifier(item.gif != nil ? MediaBubble.identifier(gifState)
-                                        : album.map { AlbumBubble.identifier($0.phase) } ?? "")
-            .albumDoubleTap(album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
+                                        : voice.map { VoiceBubble.identifier($0.content) }
+                                        ?? album.map { AlbumBubble.identifier($0.phase) } ?? "")
+            .albumDoubleTap(voice.map { parts in { if let action = parts.doubleTap { voiceAction(item, parts, action) } } }
+                            ?? album.map { parts in { if let tap = parts.doubleTap { albumDoubleTap(item, tap) } } })
+            .voiceAdjustable(voice?.current == true ? { step in voiceAdjust(by: step) } : nil)
             .accessibilityActions {
+                if let voice {
+                    ForEach(Array(zip(voice.actions, voice.names)), id: \.1) { action, name in
+                        Button(name) { voiceAction(item, voice, action) }
+                    }
+                }
                 if let album {
                     switch album.doubleTap {
                     case .open(let index)?: Button("Open") { openPhoto(item, index) }
@@ -820,7 +875,13 @@ struct ConversationView: View {
         let quote = model.quoteLine(for: item, bundle: strings, locale: locale)
         let highlighted = model.highlighted == item.id
         let onQuote = { if let quote = item.quote { scrollTarget = model.jump(to: quote) } }
-        if let phase = item.phase, !item.needsUpdate, item.gif == nil {
+        if let phase = item.phase, !item.needsUpdate, item.gif == nil,
+           let voice = VoiceBubble.lone(attachments: item.attachments, preparing: item.preparing) {
+            VoiceBubble(info: voice.info, local: voice.local, messageId: item.id, contact: model.contact,
+                        outgoing: item.outgoing, phase: phase, caption: item.text, quote: quote,
+                        highlighted: highlighted, askOutcome: model.askOutcome(item.id), onQuote: onQuote,
+                        onAction: { albumAction(item, $0) })
+        } else if let phase = item.phase, !item.needsUpdate, item.gif == nil {
             AlbumBubble(items: item.attachments, preparing: item.preparing, caption: item.text,
                         outgoing: item.outgoing, phase: phase, quote: quote, highlighted: highlighted,
                         askOutcome: model.askOutcome(item.id), onQuote: onQuote,
@@ -873,9 +934,12 @@ struct ConversationView: View {
 
     /// The bubble's value: a media's caption first (what is shown), then the
     /// time and state as for any bubble.
-    private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, strings: Bundle) -> String {
+    private func spokenValue(_ item: ConversationModel.Item, gif: MediaLoad?, voice: VoiceParts?,
+                             strings: Bundle) -> String {
         let base = Self.spoken(item, awaitingAcceptance: model.awaitingAcceptance, now: .now, bundle: strings,
                                locale: locale)
+        // A voice: its playback or transfer, its caption, then the time and state.
+        if let voice { return [voice.value, item.text, base].filter { !$0.isEmpty }.joined(separator: ", ") }
         if let album = Self.spokenAlbum(item, bundle: strings, locale: locale) { return "\(album), \(base)" }
         guard let media = item.gif,
               let caption = MediaBubble.caption(gif, kind: MediaKind(info: media),
@@ -928,6 +992,68 @@ struct ConversationView: View {
         }
         return AlbumPhase.spoken(item.attachments, phase: phase, caption: item.text, outgoing: item.outgoing,
                                  bundle: bundle, locale: locale)
+    }
+
+    // MARK: Voices (partie E)
+
+    /// What the row's lone voice offers VoiceOver (`VoiceBubble.spoken`);
+    /// nil for any other message. The bubble gives the label.
+    private struct VoiceParts {
+        let info: AttachmentInfo?
+        let content: VoiceBubbleContent
+        let current: Bool
+        let playing: Bool
+        let value: String
+        let hint: LocalizedStringKey?
+        let doubleTap: VoiceBubble.Action?
+        let actions: [VoiceBubble.Action]
+        let names: [String]
+    }
+
+    private func voiceParts(_ item: ConversationModel.Item, strings: Bundle) -> VoiceParts? {
+        guard let phase = item.phase, !item.needsUpdate, item.gif == nil,
+              let lone = VoiceBubble.lone(attachments: item.attachments, preparing: item.preparing)
+        else { return nil }
+        let key = VoiceBubble.key(lone.info, messageId: item.id)
+        let content = VoiceBubble.content(info: lone.info, local: lone.local, phase: phase, player: player, key: key,
+                                          outgoing: item.outgoing)
+        let current = VoiceBubble.isCurrent(player: player, key: key)
+        let playing = current && player?.playing == true
+        let outcome = model.askOutcome(item.id)
+        // The position only once paused: while playing the value is "playing",
+        // and the row is not redrawn at every tick.
+        let spoken = VoiceBubble.spoken(content: content, durationMs: nil, current: current, playing: playing,
+                                        positionMs: current && !playing ? player?.positionMs ?? 0 : 0,
+                                        rate: player?.rate ?? .normal, askOutcome: outcome, bundle: strings,
+                                        locale: locale)
+        // A play failure is said first, as the bubble shows it under the waveform.
+        let failure = VoiceBubble.playFailed(player: player, key: key)
+            ? String(localized: "Couldn’t play this voice message", bundle: strings, locale: locale) : ""
+        let value = [failure, spoken.value].filter { !$0.isEmpty }.joined(separator: ", ")
+        return VoiceParts(info: lone.info, content: content, current: current, playing: playing, value: value, hint: VoiceBubble.hint(content, askOutcome: outcome),
+                          doubleTap: VoiceBubble.defaultAction(content, askOutcome: outcome),
+                          actions: VoiceBubble.actions(content, current: current, askOutcome: outcome),
+                          names: spoken.actions)
+    }
+
+    private func voiceAction(_ item: ConversationModel.Item, _ parts: VoiceParts, _ action: VoiceBubble.Action) {
+        switch action {
+        case .toggle:
+            guard let player, let info = parts.info,
+                  let track = VoiceBubble.track(info: info, messageId: item.id, contact: model.contact,
+                                                outgoing: item.outgoing)
+            else { return }
+            // Async: the player waits for the session (pre-flight F5).
+            Task { await player.toggle(track) }
+        case .speed: player?.cycleRate()
+        case .album(let album): albumAction(item, album)
+        }
+    }
+
+    /// VoiceOver's swipe up or down on the current voice: ±5 s.
+    private func voiceAdjust(by step: Int64) {
+        guard let player, player.current != nil else { return }
+        player.seek(toMs: VoiceBubble.adjusted(positionMs: player.positionMs, by: step, durationMs: player.loadedMs))
     }
 
     static func albumActionName(_ action: AlbumAction) -> LocalizedStringKey {
@@ -1160,8 +1286,17 @@ struct ComposerView: View {
     var onPhotos: () -> Void = {}
     /// The "+" menu's camera row; nil hides it (no camera).
     var onCamera: (() -> Void)?
+    /// The conversation's voice recording (partie E); nil: no microphone.
+    var recorder: VoiceRecorderModel?
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.openURL) private var openURL
+    /// VoiceOver goes to the stop once recording, to "Listen again" once
+    /// stopped (plan Decisions "VoiceOver").
+    @AccessibilityFocusState private var voiceFocus: VoiceComposerFocus?
+    /// The row's height with the field, kept by the voice rows (B1).
+    @State private var restingHeight: CGFloat = 0
 
     /// The field's capsule: its padding, which the media icon's 44 pt
     /// target overlaps instead of growing the field.
@@ -1173,34 +1308,105 @@ struct ComposerView: View {
         static let target: CGFloat = 44
     }
 
+    /// A voice row is in the field's place.
+    private var recording: Bool { recorder?.showsRow ?? false }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             ComposerBanners(model: model)
-            if model.showsCounter {
+            if let notice = recorder?.notice, !recording {
+                Text(verbatim: notice.text(bundle: .strings(for: locale), locale: locale)).font(.footnote).foregroundStyle(Color.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if model.showsCounter, !recording {
                 Text(verbatim: "\(model.byteCount) / \(ConversationModel.maxBytes)")
                     .font(BarkingFont.mono(.caption2, size: 11))
                     .foregroundStyle(model.byteCount > ConversationModel.maxBytes ? Color.danger : Color.fgSoft)
             }
             // The "+" and the right circle sit on the field's last line, as
-            // the media icon does.
+            // the media icon does. While recording, a row of 44 pt takes the
+            // place of the "+" and the field; the right circle stays put
+            // (its identity too: the hold's gesture lives on it).
             HStack(alignment: .bottom, spacing: 8) {
-                AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera)
-                    .padding(.bottom, sideLift)
-                field
+                if let recorder, recording {
+                    VoiceComposerRow(recorder: recorder, focus: $voiceFocus)
+                        .transition(.opacity)
+                } else {
+                    AttachMenu(model: model, onPhotos: onPhotos, onCamera: onCamera)
+                        .padding(.bottom, sideLift)
+                        .transition(.opacity)
+                    field.transition(.opacity)
+                }
                 ComposerTrailingControl(
                     mode: ComposerTrailing.mode(draftEmpty: model.draft.isEmpty,
                                                 voiceAvailable: ComposerTrailing.voiceAvailable),
-                    canSend: model.canSend
+                    canSend: model.canSend,
+                    recorder: recorder
                 ) {
                     Haptic.send.play()
                     Task { await model.send() }
                 }
-                .padding(.bottom, sideLift)
+                .padding(.bottom, recording ? 0 : sideLift)
+                // Above the circle: hung from a line of no height at its top.
+                .overlay(alignment: .top) {
+                    Color.clear.frame(height: 0).overlay(alignment: .bottom) {
+                        if recorder?.phase == .holding {
+                            VoiceLockAffordance()
+                                .fixedSize()
+                                .padding(.bottom, 12)
+                                .transition(.opacity)
+                        }
+                    }
+                }
             }
+            .barkingAnimation(Motion.feedback, value: recorder?.phase)
+            // The voice rows keep the field's height (final review B1): a
+            // composer a few points shorter grew the messages' view, and in
+            // a short conversation the bottom anchor then slid the messages
+            // under the composer until the field came back.
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                if !recording { restingHeight = height }
+            }
+            .frame(minHeight: recording ? restingHeight : nil, alignment: .bottom)
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.surfaceCard)
         .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
+        // Above the microphone, over the messages, for 2 s.
+        .overlay(alignment: .top) {
+            Color.clear.frame(height: 0).overlay(alignment: .bottomTrailing) {
+                if recorder?.hintShown == true {
+                    VoiceHint()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16).padding(.bottom, 4)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .barkingAnimation(Motion.feedback, value: recorder?.hintShown)
+        .onChange(of: recorder?.hintShown ?? false) { _, shown in
+            guard shown else { return }
+            let bundle = Bundle.strings(for: locale)
+            AccessibilityNotification.Announcement(String(localized: "Hold to record", bundle: bundle, locale: locale)).post()
+        }
+        .onChange(of: recorder?.phase) { _, now in
+            guard voiceOver || UITestFlags.voiceOver else { return }
+            // Only once the microphone is closed: nothing is read into it.
+            if case .review = now { voiceFocus = .listen }
+        }
+        .alert(Text("Barking can’t use the microphone. Allow it in Settings."), isPresented: micDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    /// A press while the microphone is refused shows the alert.
+    private var micDenied: Binding<Bool> {
+        Binding(get: { recorder?.phase == .denied },
+                set: { shown in if !shown { recorder?.deniedShown() } })
     }
 
     /// How far above the field's bottom a 44 pt control beside it sits so
@@ -1351,8 +1557,32 @@ extension View {
         modifier(AlbumDoubleTap(action: action))
     }
 
+    /// VoiceOver's adjustment on the current voice (±5 s); nil leaves the
+    /// bubble without it.
+    fileprivate func voiceAdjustable(_ adjust: ((Int64) -> Void)?) -> some View {
+        modifier(VoiceAdjustable(adjust: adjust))
+    }
+
     fileprivate func swipeToReply(enabled: Bool, outgoing: Bool, reply: @escaping () -> Void) -> some View {
         modifier(SwipeToReply(enabled: enabled, outgoing: outgoing, reply: reply))
+    }
+}
+
+private struct VoiceAdjustable: ViewModifier {
+    let adjust: ((Int64) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let adjust {
+            content.accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: adjust(5_000)
+                case .decrement: adjust(-5_000)
+                @unknown default: break
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 

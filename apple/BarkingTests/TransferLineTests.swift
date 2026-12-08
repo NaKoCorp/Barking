@@ -126,9 +126,17 @@ final class TransferLineTests: XCTestCase {
         let en = try bundle("en"), eloc = Locale(identifier: "en")
         XCTAssertEqual(TransferLine.title([video(), video()], bundle: en, locale: eloc), "2 videos")
         XCTAssertEqual(TransferLine.title([photo(), video()], bundle: en, locale: eloc), "2 items")
+    }
+
+    /// Task 4: a voice is a "Voice message" in the kit's words.
+    func testSectionTitleForAVoice() throws {
         var voice = photo()
         voice.kind = .voice
-        XCTAssertEqual(TransferLine.title([voice], bundle: fr, locale: loc), "Pièces jointes")
+        voice.mime = "audio/mp4"
+        XCTAssertEqual(TransferLine.title([voice], bundle: try bundle("fr"), locale: Locale(identifier: "fr")), "Message vocal")
+        XCTAssertEqual(TransferLine.title([voice], bundle: try bundle("en"), locale: Locale(identifier: "en")), "Voice message")
+        XCTAssertEqual(TransferLine.title([voice, photo()], bundle: try bundle("fr"), locale: Locale(identifier: "fr")),
+                       "Pièces jointes", "a voice in a mixed album (a modified client)")
     }
 
     private func video() -> AttachmentInfo {

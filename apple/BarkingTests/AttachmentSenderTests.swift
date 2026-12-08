@@ -300,15 +300,19 @@ final class AttachmentSenderTests: XCTestCase {
         for (id, name) in zip(photos, ["a", "b", "c"]) { sender.enqueue(source(name), id: id, size: .zero) }
         await poll { videos.running == 1 && preparations.running == 2 }
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(videos.started, ["v1.mov"])
+        // The two probes run at once: the first to return takes the lane
+        // (the cause of the old flake, which expected v1 every time).
+        XCTAssertEqual(videos.started.count, 1)
+        let first = videos.started.first == "v2.mov" ? 1 : 0
         XCTAssertEqual(preparations.running, 2)
-        XCTAssertEqual(sender.state(of: movies[1]), .preparing(progress: 0), "waits in the video lane")
+        XCTAssertEqual(sender.state(of: movies[1 - first]), .preparing(progress: 0), "waits in the video lane")
         videos.releaseAll()
         preparations.releaseAll()
         await sender.settle()
         XCTAssertEqual(videos.peak, 1)
         XCTAssertEqual(preparations.peak, 2)
-        XCTAssertEqual(videos.started, ["v1.mov", "v2.mov"])
+        XCTAssertEqual(Set(videos.started), ["v1.mov", "v2.mov"])
+        XCTAssertEqual(videos.started.count, 2)
         for id in movies + photos {
             guard case .ready? = sender.state(of: id) else { return XCTFail("\(id) not ready") }
         }
@@ -715,6 +719,37 @@ final class AttachmentSenderTests: XCTestCase {
                        "This video is over 200 MB, even compressed")
     }
 
+    /// A recorded voice is prepared already: it goes to the core at once,
+    /// alone, without a caption, never through the video lane, inside a
+    /// background task, and no failure is said (pre-flight F13).
+    func testVoiceGoesStraightToCore() async {
+        let d = FakeDevice()
+        let videos = FakeVideos()
+        let background = FakeBackground()
+        let sender = make(d, FakePreparations(), videos: videos, background: background)
+        let voice = PreparedVoice(url: FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).m4a"),
+                                  durationMs: 3000, waveform: Data(repeating: 0x5A, count: 32), bytes: 12_000)
+        let id = sender.sendVoice(voice, contact: "b", replyTo: nil, ttlSecs: nil)
+        await sender.settle()
+        XCTAssertEqual(d.attachmentSends.count, 1)
+        let send = d.attachmentSends.first
+        XCTAssertEqual(send?.items.count, 1)
+        let item = send?.items.first
+        XCTAssertEqual(item?.kind, .voice)
+        XCTAssertEqual(item?.mime, "audio/mp4")
+        XCTAssertEqual(item?.durationMs, 3000)
+        XCTAssertEqual(item?.waveform?.count, 32)
+        XCTAssertNil(item?.blurhash)
+        XCTAssertEqual(send?.caption, "")
+        XCTAssertEqual(send?.contacts, ["b"])
+        XCTAssertTrue(videos.started.isEmpty, "never the video lane")
+        XCTAssertNil(sender.probe(of: id), "never probed")
+        XCTAssertEqual(background.begun, 1)
+        XCTAssertEqual(background.ended, 1)
+        XCTAssertNil(sender.failure(for: "b"))
+        XCTAssertTrue(sender.pending(for: "b").isEmpty, "the core has it")
+    }
+
     /// Each reason in its words: a photo keeps C's, whatever went wrong.
     func testFailureMessages() {
         let english = Locale(identifier: "en")
@@ -724,6 +759,7 @@ final class AttachmentSenderTests: XCTestCase {
             (.unreadable(.video), "Couldn’t prepare this video", "Impossible de préparer cette vidéo"),
             (.tooLarge, "This video is over 200 MB, even compressed", "Cette vidéo dépasse 200 Mo, même compressée"),
             (.noSpace, "Not enough space to prepare this video", "Pas assez d’espace pour préparer cette vidéo"),
+            (.unreadable(.voice), "Couldn’t record the voice message", "Impossible d’enregistrer le message vocal"),
         ]
         for (failure, en, fr) in cases {
             XCTAssertEqual(failure.message(bundle: .strings(for: english), locale: english), en)

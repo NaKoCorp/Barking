@@ -798,3 +798,85 @@ async fn preview_in_new_message_and_chats() {
     .unwrap();
     stop_all(nodes).await;
 }
+
+/// Spec partie E: two voices go end to end and download by themselves even
+/// in Low Data Mode (spec B); the first is unplayed until marked, then the
+/// chain goes to the second. The sender's own voices are never unplayed.
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_end_to_end_played_and_chained() {
+    let nodes = nodes_with(|_| {}).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        // Incompressible (xorshift64), one seed per voice.
+        let mut sent = Vec::new();
+        for n in 0..2u64 {
+            let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ ((n + 1) << 40);
+            let bytes: Vec<u8> = (0..10 << 10)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 24) as u8
+                })
+                .collect();
+            let path = src.path().join(format!("voice{n}.m4a"));
+            std::fs::write(&path, &bytes).unwrap();
+            let mut it = item(&path, AttachmentKind::Voice, bytes.len());
+            it.width = 0;
+            it.height = 0;
+            it.duration_ms = Some(42_000);
+            it.waveform = Some(vec![0x5a; 32]);
+            let rows = alice
+                .send_attachments(vec![fb.clone()], vec![it], String::new(), None, None)
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            sent.push(rows[0]);
+        }
+        let up = alice.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((up.sealed, up.failed), (2, 0), "{up:?}");
+        assert!(alice.sync(DEADLINE_MS).unwrap().network_up);
+        for row in &sent {
+            assert!(
+                !alice.attachments(*row).unwrap()[0].unplayed,
+                "my own voice"
+            );
+        }
+
+        bob.set_network(NetworkKind::Constrained);
+        bob.sync(DEADLINE_MS).unwrap();
+        let received: Vec<i64> = bob
+            .messages_with(fa.clone())
+            .unwrap()
+            .into_iter()
+            .filter(|m| !m.outgoing)
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(received.len(), 2);
+        let (m1, m2) = (received[0], received[1]);
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((down.downloaded, down.failed), (2, 0), "{down:?}");
+
+        let first = &bob.attachments(m1).unwrap()[0];
+        assert_eq!(first.kind, Some(AttachmentKind::Voice));
+        assert_eq!(first.phase, AttachmentPhase::Ready);
+        assert!(first.unplayed);
+        assert_eq!(first.waveform, Some(vec![0x5a; 32]));
+        assert_eq!(first.duration_ms, Some(42_000));
+
+        assert_eq!(bob.next_unplayed_voice(fa.clone(), 0).unwrap(), Some(m1));
+        assert!(bob.mark_voice_played(m1, 0).unwrap());
+        assert!(!bob.attachments(m1).unwrap()[0].unplayed);
+        assert!(!bob.mark_voice_played(m1, 0).unwrap(), "once");
+        assert_eq!(bob.next_unplayed_voice(fa.clone(), m1).unwrap(), Some(m2));
+        assert_eq!(bob.next_unplayed_voice(fa, m2).unwrap(), None);
+        for row in &sent {
+            assert!(!alice.attachments(*row).unwrap()[0].unplayed);
+        }
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}

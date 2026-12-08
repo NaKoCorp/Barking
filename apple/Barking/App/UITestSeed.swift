@@ -12,6 +12,25 @@ enum UITestFlags {
     static var noAnimations: Bool {
         ProcessInfo.processInfo.arguments.contains("-BarkingUITestNoAnimations")
     }
+
+    /// `-BarkingUITestFakeMic`: the conversation records with `FakeMicEngine`,
+    /// access granted, so no simulator microphone is needed.
+    static var fakeMic: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestFakeMic")
+    }
+
+    /// `-BarkingUITestSlowMic`, with `-BarkingUITestFakeMic`: the fake
+    /// microphone's clock runs ten times slower, so a short press stays
+    /// under the 500 ms minimum however slow the runner is (final review 6).
+    static var slowMic: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestSlowMic")
+    }
+
+    /// `-BarkingUITestVoiceOver`: the microphone takes the VoiceOver path (a
+    /// button with two taps) without VoiceOver running.
+    static var voiceOver: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestVoiceOver")
+    }
 }
 
 /// An identity made at launch, so a UI test starts on the chats instead of
@@ -42,6 +61,7 @@ enum UITestSeed {
         case "history": try history(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "album": try album(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "video": try video(card: value(of: "-BarkingUITestSeedCard", in: arguments))
+        case "voice": try voice(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         default: throw Error.unknownScenario(scenario)
         }
     }
@@ -125,6 +145,51 @@ enum UITestSeed {
         var error: Swift.Error?
     }
 
+    /// The length of the `voice` scenario's voice.
+    static let voiceDurationMs: UInt32 = 3000
+
+    /// `ready`, then a 3 s `SampleVoice` to Sam, prepared by `VoicePreparer`
+    /// as the app prepares a recording. UI tests have no network: it stays
+    /// `Uploading`, so its upload state and Cancel show (pre-flight F17).
+    private static func voice(card: String?) throws {
+        let (device, sam) = try ready(card: card)
+        guard let sam else { throw Error.missingCard("voice") }
+        let voice = try sampleVoice(in: SharedPaths.preparing)
+        _ = try device.sendAttachments(contacts: [sam], items: [voice.input], caption: "", replyTo: nil,
+                                       ttlSecs: nil)
+    }
+
+    /// The prepared voice, handed from the preparer's task to the main
+    /// thread waiting on it.
+    private final class Prepared: @unchecked Sendable {
+        var result: Result<PreparedVoice, Swift.Error>?
+    }
+
+    /// Writes the scenario's tone to a scratch file and prepares it into
+    /// `dir`. The main thread waits: `SampleVoice`, `VoicePreparer` and
+    /// `VoiceWaveform` are nonisolated and never need it (F24). The
+    /// scratch recording goes once prepared, as the app's draft does.
+    private static func sampleVoice(in dir: URL) throws -> PreparedVoice {
+        let recording = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID().uuidString).\(VoiceFormat.fileExtension)")
+        defer { try? FileManager.default.removeItem(at: recording) }
+        let seconds = Double(voiceDurationMs) / 1000
+        let prepared = Prepared()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            do {
+                try SampleVoice.write(seconds: seconds, to: recording)
+                prepared.result = .success(try await VoicePreparer.prepare(recording, into: dir))
+            } catch {
+                prepared.result = .failure(error)
+            }
+            done.signal()
+        }
+        done.wait()
+        guard let result = prepared.result else { throw VoicePreparationError.unreadable }
+        return try result.get()
+    }
+
     /// Writes the scenario's video into `dir` and describes it as the app
     /// sends a prepared one. The main thread waits for the writer, which
     /// never needs it: `apply` runs before the first screen.
@@ -176,5 +241,7 @@ enum UITestSeed {
 /// Release has no UI test flags: nothing is turned off by one.
 enum UITestFlags {
     static var noAnimations: Bool { false }
+    static var fakeMic: Bool { false }
+    static var voiceOver: Bool { false }
 }
 #endif

@@ -541,7 +541,7 @@ private struct AlbumCell: View {
 /// The album's one state, centred on the grid: a ring with its cancel and
 /// the amounts, or a capsule saying what to do. Text and controls on a
 /// photo sit in white on the media scrim.
-private struct AlbumOverlay: View {
+struct AlbumOverlay: View {
     let phase: AlbumPhase
     let askOutcome: AskOutcome?
     let onAction: (AlbumAction) -> Void
@@ -730,6 +730,8 @@ struct PlayButton: View {
 /// Motion. The one ring of the bubbles and the preview (F13).
 struct Ring<Center: View>: View {
     let fraction: Double
+    /// 48 on a photo; a voice bubble's 44 pt control slot takes 44.
+    var diameter: CGFloat = 48
     @ViewBuilder let center: () -> Center
 
     var body: some View {
@@ -742,7 +744,7 @@ struct Ring<Center: View>: View {
                 .barkingAnimation(Motion.feedback, value: fraction)
             center()
         }
-        .frame(width: 48, height: 48)
+        .frame(width: diameter, height: diameter)
     }
 }
 

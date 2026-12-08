@@ -59,6 +59,9 @@ final class AppRouter {
 
     /// Reloaded whenever the data is erased: the lock goes with it.
     weak var lock: LockController?
+    /// The voice player of the core shown now: stopped before a wipe
+    /// erases its files (pre-flight F16).
+    @ObservationIgnored weak var player: VoicePlayer?
 
     init(start: State) { state = start }
 
@@ -196,6 +199,7 @@ final class AppRouter {
     /// The one erase: the core stops, the wipe runs, then the welcome
     /// screen. Throws if the wipe could not finish (the caller stays put).
     func eraseAndRestart(wipe: (CoreService?) async throws -> Void = { try await Wipe.run(closing: $0) }) async throws {
+        player?.stop()
         try await wipe(core)
         restartOnboarding()
     }

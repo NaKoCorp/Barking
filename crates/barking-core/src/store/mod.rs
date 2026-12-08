@@ -3543,7 +3543,7 @@ fn summary_from_agg(
 /// The condition, on `messages m`, that a row is shown at the date bound
 /// to parameter `?{index}`: not ephemeral, or not due yet. A due row is
 /// hidden before the sweep erases it (`core::ephemeral`).
-fn live_sql(index: usize) -> String {
+pub(crate) fn live_sql(index: usize) -> String {
     format!("(m.expire_at IS NULL OR m.expire_at > ?{index})")
 }
 

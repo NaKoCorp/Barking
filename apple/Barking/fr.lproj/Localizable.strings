@@ -1057,3 +1057,20 @@
 "%@ megabytes" = "%@ mégaoctets";
 "received, removed from the nodes" = "reçu, supprimé des nœuds";
 "removed from the nodes" = "supprimé des nœuds";
+
+/* Voice messages (partie E): the composer's microphone, the recording and review rows, the bubble. "Voice message", "Delete", "Cancel" and "Open Settings" are above. */
+"Hold to record" = "Maintiens pour enregistrer";
+"‹ Slide to cancel" = "‹ Glisse pour annuler";
+"Record a voice message" = "Enregistrer un message vocal";
+"Stop recording" = "Arrêter l’enregistrement";
+"Listen again" = "Réécouter";
+"Pause" = "Pause";
+"not played" = "non écouté";
+"playing" = "en lecture";
+"paused, %@" = "en pause, %@";
+"Speed %@" = "Vitesse %@";
+"Double-tap to listen" = "Touche deux fois pour écouter";
+"Recording" = "Enregistrement";
+"Barking can’t use the microphone. Allow it in Settings." = "Barking ne peut pas utiliser le micro. Autorise-le dans Réglages.";
+"Couldn’t record the voice message" = "Impossible d’enregistrer le message vocal";
+"Couldn’t play this voice message" = "Impossible de lire ce message vocal";

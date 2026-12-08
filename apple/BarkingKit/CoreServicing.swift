@@ -192,6 +192,14 @@ public protocol DeviceHandle: AnyObject, Sendable {
     /// "Demander à nouveau" on an expired received attachment: once a day,
     /// 3 times at most.
     func askAttachmentAgain(messageId: Int64, index: UInt8) throws -> AskOutcome
+    /// A contact's voice was played for the first time on this device: no
+    /// longer `unplayed`. False when nothing changed (played already, mine,
+    /// not ready, not a voice).
+    func markVoicePlayed(messageId: Int64, index: UInt8) throws -> Bool
+    /// The message of `contact` after `after` whose only attachment is a
+    /// voice `unplayed` and `Ready`, in the conversation's order; nil at
+    /// the end.
+    func nextUnplayedVoice(contact: String, after: Int64) throws -> Int64?
 }
 
 extension Device: DeviceHandle {}

@@ -1,4 +1,4 @@
-//! SQL storage schema (v13), created whole in a new database.
+//! SQL storage schema (v14), created whole in a new database.
 //!
 //! Blank slate (spec PQ "Contraintes"): there is no migration. A database
 //! written by an earlier version (a lower `schema_version`, or tables
@@ -7,7 +7,7 @@
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// The whole schema.
 ///
@@ -101,7 +101,9 @@ pub const SCHEMA_VERSION: u32 = 13;
 ///   removed) for the log, `asks`/`asked_at` the "ask again" requests
 ///   sent, `progress_at` the last chunk accepted or received,
 ///   `reupload_at` the start of a re-upload, `erased_at` every holder
-///   erased; `message_attachments` links a message row to its attachments
+///   erased, `played_at` (v14, spec partie E) the first play here of a
+///   voice received from a contact (never synchronized, gone with the
+///   row); `message_attachments` links a message row to its attachments
 ///   in album order (`idx`); `attachment_holders` the nodes holding one
 ///   (full node id, a socket address, `done` the bitmap of the chunks they
 ///   accepted, `expires_at` the smallest expiry they returned,
@@ -358,6 +360,7 @@ CREATE TABLE attachments (
     progress_at INTEGER,
     reupload_at INTEGER,
     erased_at INTEGER,
+    played_at INTEGER,
     created_at INTEGER NOT NULL,
     UNIQUE (direction, sender_fp, wire_id)
 );
