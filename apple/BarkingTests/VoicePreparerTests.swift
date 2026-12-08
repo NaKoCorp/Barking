@@ -163,8 +163,10 @@ final class VoicePreparerTests: XCTestCase {
         XCTAssertEqual(items.compactMap(\.commonKey).filter { commonKeys.contains($0) }, [])
         // Nothing else either, but the encoder's gapless playback info
         // (priming and padding frames): the fixture writes no item of its own.
+        // An item without an identifier counts too (T3).
         let gapless = AVMetadataIdentifier(rawValue: "itlk/com.apple.iTunes.iTunSMPB")
-        XCTAssertEqual(items.compactMap(\.identifier).filter { $0 != gapless }, [])
+        let others = items.filter { $0.identifier != gapless }
+        XCTAssertEqual(others.map { $0.identifier?.rawValue ?? "<no identifier>" }, [])
 
         XCTAssertEqual(tracks.count, 1)
         XCTAssertEqual(tracks.first?.mediaType, .audio)
@@ -196,6 +198,90 @@ final class VoicePreparerTests: XCTestCase {
             XCTAssertEqual(error as? VoicePreparationError, .unreadable)
         }
         XCTAssertEqual(try outContents(), [])
+    }
+
+    /// Final review I2: the recorder's clock (creation and modification
+    /// times in `mvhd`, `tkhd`, `mdhd`) is zeroed; the size stays.
+    func testHeaderTimesZeroed() async throws {
+        let source = try VoiceFixture.write(seconds: 2, to: dir)
+        let before = try MovieTimes.read(source)
+        XCTAssertEqual(before.count, 6, "mvhd, tkhd and mdhd, two times each")
+        XCTAssertTrue(before.contains { $0 != 0 }, "the writer sets its clock: \(before)")
+        let voice = try await VoicePreparer.prepare(source, into: out)
+        XCTAssertEqual(try MovieTimes.read(voice.url), [0, 0, 0, 0, 0, 0])
+        let sizes = try [source, voice.url].map {
+            try FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? NSNumber
+        }
+        XCTAssertEqual(sizes[0], sizes[1])
+        XCTAssertEqual(try MovieTimes.read(source), before, "the recording itself is left as it is")
+    }
+
+    /// A version-1 (64-bit) movie is zeroed too, in place.
+    func testHeaderTimesVersionOne() throws {
+        let url = dir.appending(path: "v1.mp4")
+        try Self.movie(version: 1).write(to: url)
+        XCTAssertEqual(try MovieTimes.read(url), [1, 2, 3, 4, 5, 6])
+        try MovieTimes.zero(url)
+        XCTAssertEqual(try MovieTimes.read(url), [0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(try Data(contentsOf: url).count, Self.movie(version: 1).count)
+    }
+
+    /// A truncated or malformed file is refused, never sent with its times,
+    /// and nothing is left behind.
+    func testMalformedHeadersRefused() async throws {
+        let source = try VoiceFixture.write(seconds: 2, to: dir)
+        let whole = try Data(contentsOf: source)
+        // Cut inside its `moov`.
+        let movie = try XCTUnwrap(whole.firstRange(of: Data("moov".utf8))).lowerBound
+        var cases: [Data] = [
+            whole.prefix(movie + 64),
+            Self.movie(version: 2),
+            Self.movie(version: 0).prefix(Self.movie(version: 0).count - 3),
+        ]
+        // A box that says it runs past its parent.
+        var overrun = Self.movie(version: 0)
+        overrun[overrun.count - 28 - 3] = 0xFF
+        cases.append(overrun)
+        for (index, data) in cases.enumerated() {
+            let url = dir.appending(path: "bad-\(index).m4a")
+            try data.write(to: url)
+            XCTAssertThrowsError(try MovieTimes.zero(url), "case \(index)")
+            do {
+                _ = try await VoicePreparer.prepare(url, into: out)
+                XCTFail("case \(index) is prepared")
+            } catch {
+                XCTAssertEqual(error as? VoicePreparationError, .unreadable, "case \(index)")
+            }
+            XCTAssertEqual(try outContents(), [], "case \(index)")
+        }
+    }
+
+    /// `ftyp`, then `moov` › `mvhd`, `trak` › (`tkhd`, `mdia` › `mdhd`),
+    /// whose times are 1…6.
+    private static func movie(version: UInt8) -> Data {
+        func box(_ type: String, _ body: Data) -> Data {
+            var data = Data()
+            withUnsafeBytes(of: UInt32(8 + body.count).bigEndian) { data.append(contentsOf: $0) }
+            data.append(contentsOf: Array(type.utf8))
+            data.append(body)
+            return data
+        }
+        func header(_ times: (UInt64, UInt64), tail: Int) -> Data {
+            var data = Data([version, 0, 0, 0])
+            if version == 1 {
+                withUnsafeBytes(of: times.0.bigEndian) { data.append(contentsOf: $0) }
+                withUnsafeBytes(of: times.1.bigEndian) { data.append(contentsOf: $0) }
+            } else {
+                withUnsafeBytes(of: UInt32(times.0).bigEndian) { data.append(contentsOf: $0) }
+                withUnsafeBytes(of: UInt32(times.1).bigEndian) { data.append(contentsOf: $0) }
+            }
+            data.append(Data(count: tail))
+            return data
+        }
+        let mdia = box("mdia", box("mdhd", header((5, 6), tail: 12)))
+        let trak = box("trak", box("tkhd", header((3, 4), tail: 60)) + mdia)
+        let moov = box("moov", box("mvhd", header((1, 2), tail: 80)) + trak)
+        return box("ftyp", Data("M4A \0\0\0\0".utf8)) + moov
     }
 
     /// A small JPEG in `dir`.

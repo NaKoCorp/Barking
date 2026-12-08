@@ -156,7 +156,8 @@ public enum VoicePreparer {
     public static let minimumMs: UInt32 = 500
 
     /// Clones (or copies) `recording` to `<dir>/<UUID>.m4a`, readable until
-    /// the first unlock after a restart, then reads its duration (clamped to
+    /// the first unlock after a restart, zeroes the times in its headers
+    /// (`MovieTimes`), then reads its duration (clamped to
     /// `VoiceFormat.maxDurationMs`) and its waveform. The recording itself
     /// stays. Throws `.empty` under 500 ms and `.unreadable` for anything
     /// that is not audio; nothing is left in `dir` on any throw.
@@ -169,6 +170,14 @@ public enum VoicePreparer {
             try FileManager.default.copyItem(at: recording, to: url)
             try FileManager.default.setAttributes(
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+        } catch {
+            throw VoicePreparationError.unreadable
+        }
+        // The recording's clock goes (final review I2): its headers carry
+        // when it was made, to the second. A file whose headers cannot be
+        // walked is refused rather than sent with them.
+        do {
+            try MovieTimes.zero(url)
         } catch {
             throw VoicePreparationError.unreadable
         }
@@ -195,9 +204,14 @@ public enum VoicePreparer {
         guard duration.isNumeric, duration.seconds.isFinite, duration.seconds >= 0 else {
             throw VoicePreparationError.unreadable
         }
-        let milliseconds = (duration.seconds * 1000).rounded()
-        guard milliseconds >= Double(minimumMs) else { throw VoicePreparationError.empty }
-        let durationMs = UInt32(min(milliseconds, Double(VoiceFormat.maxDurationMs)))
+        // Compared before rounding: 499.6 ms is under the minimum (T3).
+        let exact = duration.seconds * 1000
+        guard exact >= Double(minimumMs) else { throw VoicePreparationError.empty }
+        // A file longer than 30 min comes only from outside the recorder,
+        // which stops at the cap. Its duration is clamped for the core,
+        // while the waveform spans the whole file: the bars then run a
+        // little ahead of the clock, which is harmless (T3).
+        let durationMs = UInt32(min(exact.rounded(), Double(VoiceFormat.maxDurationMs)))
         let waveform = VoiceWaveform.pack(try await VoiceWaveform.compute(url))
         let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
         guard let bytes = size?.uint64Value else { throw VoicePreparationError.unreadable }
