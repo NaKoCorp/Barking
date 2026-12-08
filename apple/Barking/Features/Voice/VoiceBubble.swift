@@ -49,6 +49,10 @@ struct VoiceBubble: View {
     /// Where the finger is while it scrubs the current voice (0…1); the
     /// voice moves there when it lifts.
     @GestureState private var scrub: Double?
+    /// Where the drag classified as a scrub started: it commits on its end
+    /// even if it drifted vertical (T11). A cancelled drag's start never
+    /// matches the next drag's.
+    @State private var scrubStart: CGPoint?
     /// The preparing ring shows after 300 ms only (C's short ring).
     @State private var spinner = false
 
@@ -254,8 +258,15 @@ struct VoiceBubble: View {
                     guard state != nil || Self.scrubs(drag.translation) else { return }
                     state = Self.seekFraction(x: drag.location.x, width: waveWidth)
                 }
+                .onChanged { drag in
+                    if scrubStart != drag.startLocation, Self.scrubs(drag.translation) {
+                        scrubStart = drag.startLocation
+                    }
+                }
                 .onEnded { drag in
-                    guard Self.scrubs(drag.translation) else { return }
+                    let commits = Self.commits(drag.translation, start: drag.startLocation, scrubStart: scrubStart)
+                    scrubStart = nil
+                    guard commits else { return }
                     seek(to: Self.seekFraction(x: drag.location.x, width: waveWidth))
                 }, including: mask)
     }
@@ -421,6 +432,13 @@ extension VoiceBubble {
     /// it is the list's scroll.
     static func scrubs(_ translation: CGSize) -> Bool {
         abs(translation.width) > abs(translation.height)
+    }
+
+    /// A drag ends in a seek when it was classified as a scrub on the way
+    /// (`scrubStart` is its start), wherever it ended, or when it ends
+    /// sideways (T11).
+    static func commits(_ translation: CGSize, start: CGPoint, scrubStart: CGPoint?) -> Bool {
+        scrubStart == start || scrubs(translation)
     }
 
     /// VoiceOver's adjustment: `by` ms from `positionMs`, within the voice.

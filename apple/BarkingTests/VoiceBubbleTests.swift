@@ -166,6 +166,14 @@ final class VoiceBubbleTests: XCTestCase {
         XCTAssertTrue(VoiceBubble.scrubs(CGSize(width: -20, height: 5)))
         XCTAssertFalse(VoiceBubble.scrubs(CGSize(width: 5, height: 30)))
         XCTAssertFalse(VoiceBubble.scrubs(CGSize(width: 10, height: -10)))
+        // T11: classified as a scrub on the way, it commits even though it
+        // ended vertical; a drag never classified does not.
+        let start = CGPoint(x: 30, y: 12)
+        XCTAssertTrue(VoiceBubble.commits(CGSize(width: 5, height: 40), start: start, scrubStart: start))
+        XCTAssertFalse(VoiceBubble.commits(CGSize(width: 5, height: 40), start: start, scrubStart: nil))
+        XCTAssertFalse(VoiceBubble.commits(CGSize(width: 5, height: 40), start: start,
+                                           scrubStart: CGPoint(x: 31, y: 12)), "an earlier, cancelled drag")
+        XCTAssertTrue(VoiceBubble.commits(CGSize(width: 40, height: 5), start: start, scrubStart: nil))
         XCTAssertEqual(VoiceBubble.adjusted(positionMs: 3_000, by: -5_000, durationMs: 60_000), 0)
         XCTAssertEqual(VoiceBubble.adjusted(positionMs: 58_000, by: 5_000, durationMs: 60_000), 60_000)
         XCTAssertEqual(VoiceBubble.adjusted(positionMs: 10_000, by: 5_000, durationMs: 60_000), 15_000)
