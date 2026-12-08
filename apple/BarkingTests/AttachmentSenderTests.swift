@@ -300,15 +300,19 @@ final class AttachmentSenderTests: XCTestCase {
         for (id, name) in zip(photos, ["a", "b", "c"]) { sender.enqueue(source(name), id: id, size: .zero) }
         await poll { videos.running == 1 && preparations.running == 2 }
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(videos.started, ["v1.mov"])
+        // The two probes run at once: the first to return takes the lane
+        // (the cause of the old flake, which expected v1 every time).
+        XCTAssertEqual(videos.started.count, 1)
+        let first = videos.started.first == "v2.mov" ? 1 : 0
         XCTAssertEqual(preparations.running, 2)
-        XCTAssertEqual(sender.state(of: movies[1]), .preparing(progress: 0), "waits in the video lane")
+        XCTAssertEqual(sender.state(of: movies[1 - first]), .preparing(progress: 0), "waits in the video lane")
         videos.releaseAll()
         preparations.releaseAll()
         await sender.settle()
         XCTAssertEqual(videos.peak, 1)
         XCTAssertEqual(preparations.peak, 2)
-        XCTAssertEqual(videos.started, ["v1.mov", "v2.mov"])
+        XCTAssertEqual(Set(videos.started), ["v1.mov", "v2.mov"])
+        XCTAssertEqual(videos.started.count, 2)
         for id in movies + photos {
             guard case .ready? = sender.state(of: id) else { return XCTFail("\(id) not ready") }
         }
