@@ -161,8 +161,8 @@ struct PhotoViewer<Details: View>: View {
                     }
                 }
                 .accessibilityActions {
-                    if index < model.pages.count - 1 { Button("Next photo") { turn(1) } }
-                    if index > 0 { Button("Previous photo") { turn(-1) } }
+                    if let next = model.turnName(from: index, by: 1) { Button(next) { turn(1) } }
+                    if let previous = model.turnName(from: index, by: -1) { Button(previous) { turn(-1) } }
                 }
                 .tag(index)
             }
@@ -561,9 +561,7 @@ private struct ShareButton: View {
         let image = thumbnail ?? Image(systemName: page.kind == .video ? "video" : "photo")
         guard page.kind == .video else { return SharePreview(Text("Photo"), image: image) }
         // The kit's word, as the bubble and the notification say it.
-        let video = NotificationContent.attachmentText(AttachmentPreview(kind: .video, count: 1, mixed: false),
-                                                       caption: "", bundle: NotificationContent.strings(for: locale))
-        return SharePreview(Text(verbatim: video), image: image)
+        return SharePreview(Text(verbatim: AttachmentKind.video.oneItemName(locale: locale)), image: image)
     }
 
     var body: some View {

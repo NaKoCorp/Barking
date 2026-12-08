@@ -1011,6 +1011,8 @@
 "Couldn’t save the video" = "Impossible d’enregistrer la vidéo";
 "Preparing a video" = "Préparation d’une vidéo";
 "about %@" = "environ %@";
+"Next video" = "Vidéo suivante";
+"Previous video" = "Vidéo précédente";
 
 /* The composer's "+" menu and its sources (partie C). */
 "Attach" = "Joindre";

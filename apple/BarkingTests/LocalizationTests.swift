@@ -250,6 +250,8 @@ final class LocalizationTests: XCTestCase {
             "Preparing · %@": "Préparation · %@",
             "preparing, %@": "préparation, %@",
             "about %@": "environ %@",
+            "Next video": "Vidéo suivante",
+            "Previous video": "Vidéo précédente",
         ]
         for (key, value) in expected {
             XCTAssertEqual(fr[key] as? String, value, key)

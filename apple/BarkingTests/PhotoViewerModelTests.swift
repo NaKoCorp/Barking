@@ -95,6 +95,26 @@ final class PhotoViewerModelTests: XCTestCase {
         XCTAssertEqual(one.spokenLabel(page: 0), "Video")
     }
 
+    /// The paging actions name the page they turn to: "Next video" toward
+    /// a video, "Previous photo" back to a photo; none past either end.
+    func testPagingActionsNameTheirPage() {
+        let model = PhotoViewerModel(item: item([info(0, .ready, path: "/p/a"), video(1, .ready, path: "/p/b"),
+                                                 info(2, .ready, path: "/p/c")]),
+                                     start: 0, senderName: "Ana")
+        let en = Locale(identifier: "en"), fr = Locale(identifier: "fr")
+        model.language = (Bundle.strings(for: en), en)
+        XCTAssertEqual(model.turnName(from: 0, by: 1), "Next video")
+        XCTAssertNil(model.turnName(from: 0, by: -1), "nothing before the first page")
+        XCTAssertEqual(model.turnName(from: 1, by: 1), "Next photo")
+        XCTAssertEqual(model.turnName(from: 1, by: -1), "Previous photo")
+        XCTAssertEqual(model.turnName(from: 2, by: -1), "Previous video")
+        XCTAssertNil(model.turnName(from: 2, by: 1), "nothing after the last page")
+        model.language = (Bundle.strings(for: fr), fr)
+        XCTAssertEqual(model.turnName(from: 0, by: 1), "Vidéo suivante")
+        XCTAssertEqual(model.turnName(from: 2, by: -1), "Vidéo précédente")
+        XCTAssertEqual(model.turnName(from: 1, by: 1), "Photo suivante")
+    }
+
     /// Under VoiceOver the bars never hide: no control is ever out of reach.
     func testBarsStayUnderVoiceOver() {
         let model = PhotoViewerModel(item: album(3), start: 0, senderName: "Ana")

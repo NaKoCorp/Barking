@@ -132,13 +132,26 @@ final class PhotoViewerModel: Identifiable {
         guard pages.count > 1 else {
             guard video else { return String(localized: "Photo", bundle: language.bundle, locale: language.locale) }
             // The kit's word, as the bubble's tile and the notification say it.
-            return NotificationContent.attachmentText(AttachmentPreview(kind: .video, count: 1, mixed: false),
-                                                      caption: "",
-                                                      bundle: NotificationContent.strings(for: language.locale))
+            return AttachmentKind.video.oneItemName(locale: language.locale)
         }
         return video
             ? String(localized: "Video \(page + 1) of \(pages.count)", bundle: language.bundle, locale: language.locale)
             : String(localized: "Photo \(page + 1) of \(pages.count)", bundle: language.bundle, locale: language.locale)
+    }
+
+    /// The VoiceOver action that turns `step` pages from `page`, named
+    /// after the page it lands on ("Next video", "Previous photo"); nil
+    /// past either end.
+    func turnName(from page: Int, by step: Int) -> String? {
+        let target = page + step
+        guard step != 0, pages.indices.contains(target) else { return nil }
+        let (bundle, locale) = language
+        return switch (pages[target].kind == .video, step > 0) {
+        case (true, true): String(localized: "Next video", bundle: bundle, locale: locale)
+        case (true, false): String(localized: "Previous video", bundle: bundle, locale: locale)
+        case (false, true): String(localized: "Next photo", bundle: bundle, locale: locale)
+        case (false, false): String(localized: "Previous photo", bundle: bundle, locale: locale)
+        }
     }
 
     func next() { current = min(current + 1, max(pages.count - 1, 0)) }
