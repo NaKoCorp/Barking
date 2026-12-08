@@ -27,7 +27,8 @@ protocol VoicePlaybackEngine: AnyObject {
     /// Opens `url` from its start; its duration in ms. Throws for a file
     /// that is not audio.
     func load(_ url: URL) throws -> UInt32
-    func play(rate: Float)
+    /// Plays from where it is; false when the file would not play.
+    @discardableResult func play(rate: Float) -> Bool
     func pause()
     func seek(toMs: UInt32)
     /// Lets the file go; no `onEnded` follows.
@@ -35,6 +36,8 @@ protocol VoicePlaybackEngine: AnyObject {
     var positionMs: UInt32 { get }
     /// The file played to its end by itself.
     var onEnded: (@MainActor () -> Void)? { get set }
+    /// The file stopped decoding: a failure, not an end (T8).
+    var onFailed: (@MainActor () -> Void)? { get set }
 }
 
 /// The lock screen's Now Playing (`NowPlaying`).
@@ -48,6 +51,7 @@ protocol NowPlayingUpdating: AnyObject {
 @MainActor
 final class AudioPlayerEngine: NSObject, VoicePlaybackEngine {
     var onEnded: (@MainActor () -> Void)?
+    var onFailed: (@MainActor () -> Void)?
 
     private var player: AVAudioPlayer?
     /// Changes at each load, play, pause, seek and stop; `playedAt` is its
@@ -67,12 +71,12 @@ final class AudioPlayerEngine: NSObject, VoicePlaybackEngine {
         return Self.ms(made.duration)
     }
 
-    func play(rate: Float) {
-        guard let player else { return }
+    @discardableResult func play(rate: Float) -> Bool {
+        guard let player else { return false }
         generation += 1
         playedAt = generation
         player.rate = rate
-        player.play()
+        return player.play()
     }
 
     func pause() {
@@ -106,6 +110,13 @@ final class AudioPlayerEngine: NSObject, VoicePlaybackEngine {
         onEnded?()
     }
 
+    /// After the hop: only the current player, whatever it was doing.
+    fileprivate func decodeFailed(_ id: ObjectIdentifier) {
+        guard let player, ObjectIdentifier(player) == id else { return }
+        generation += 1
+        onFailed?()
+    }
+
     private static func ms(_ seconds: TimeInterval) -> UInt32 {
         guard seconds.isFinite else { return 0 }
         return UInt32(min(max(0, seconds * 1000).rounded(), Double(UInt32.max)))
@@ -120,10 +131,10 @@ extension AudioPlayerEngine: AVAudioPlayerDelegate {
         Task { @MainActor in self.finished(id) }
     }
 
-    /// A file that stops decoding ends there.
+    /// A file that stops decoding fails there: no chain to the next (T8).
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
         let id = ObjectIdentifier(player)
-        Task { @MainActor in self.finished(id) }
+        Task { @MainActor in self.decodeFailed(id) }
     }
 }
 
@@ -187,6 +198,8 @@ final class VoicePlayer {
     /// Changes at each start, pause, seek to the end and stop: an await
     /// that finds it changed was overtaken.
     @ObservationIgnored private var generation = 0
+    /// A voice ended and the next unplayed one is being looked up.
+    @ObservationIgnored private var chaining = false
     /// The loaded file's own duration (a modified client's reference may
     /// lie); 0 when nothing is loaded. The bubble shows it once loaded.
     private(set) var loadedMs: UInt32 = 0
@@ -235,8 +248,10 @@ final class VoicePlayer {
         await start(track)
     }
 
-    /// The lock screen's and the headphones' play/pause.
+    /// The lock screen's and the headphones' play/pause. Nothing while the
+    /// next voice is being looked up (T9): the ended one is not resumed.
     func togglePlaying() async {
+        guard !chaining else { return }
         if playing { pause() } else { await resume() }
     }
 
@@ -263,6 +278,7 @@ final class VoicePlayer {
     /// Nothing plays any more and the session goes back.
     func stop() {
         generation += 1
+        chaining = false
         stopTicker()
         engineIfMade?.stop()
         current = nil
@@ -278,6 +294,7 @@ final class VoicePlayer {
         if let engineIfMade { return engineIfMade }
         let made = makeEngine()
         made.onEnded = { [weak self] in self?.ended() }
+        made.onFailed = { [weak self] in self?.decodeFailed() }
         engineIfMade = made
         return made
     }
@@ -285,6 +302,7 @@ final class VoicePlayer {
     private func start(_ track: VoiceTrack) async {
         generation += 1
         let run = generation
+        chaining = false
         stopTicker()
         engineIfMade?.stop()
         playing = false
@@ -305,9 +323,10 @@ final class VoicePlayer {
         await play(run: run, track: track)
     }
 
-    /// Resumes the current voice (also the lock screen's play).
+    /// Resumes the current voice (also the lock screen's play): not while
+    /// it plays, nor while the next one is being looked up (T9).
     func resume() async {
-        guard current != nil else { return }
+        guard current != nil, !playing, !chaining else { return }
         generation += 1
         let run = generation
         takeFocus()
@@ -322,7 +341,10 @@ final class VoicePlayer {
         // Stopped, paused or replaced meanwhile; or another role took the
         // session, which paused it.
         guard run == generation, token != nil else { return }
-        engine.play(rate: Float(rate.rawValue))
+        guard engine.play(rate: Float(rate.rawValue)) else {
+            Self.log.error("voice not played")
+            return fail(track)
+        }
         playing = true
         startTicker()
         showNowPlaying()
@@ -350,6 +372,13 @@ final class VoicePlayer {
         failed = track.key
     }
 
+    /// The file stopped decoding while it played: said, and nothing chains.
+    private func decodeFailed() {
+        guard let track = current else { return }
+        Self.log.error("voice not decoded")
+        fail(track)
+    }
+
     /// A received voice that ended chains to the next unplayed one of its
     /// contact, keeping the session; anything else stops.
     private func ended() {
@@ -359,7 +388,10 @@ final class VoicePlayer {
         playing = false
         stopTicker()
         positionMs = loadedMs
+        // The lock screen stops its clock at once, before the lookup (T9).
+        showNowPlaying()
         guard track.incoming, let key = track.key, let contact = track.contact else { return stop() }
+        chaining = true
         Task { await self.chain(after: key, contact: contact, run: run) }
     }
 
@@ -372,6 +404,7 @@ final class VoicePlayer {
             next = nil
         }
         guard run == generation else { return }
+        chaining = false
         guard let next else { return stop() }
         await start(next)
     }
@@ -396,8 +429,9 @@ final class VoicePlayer {
         token = focus.take(.voice) { [weak self] in self?.preempted(run) }
     }
 
-    /// Recording, a video or a tapped clip took the session: pause.
-    private func preempted(_ run: Int) {
+    /// Recording, a video or a tapped clip took the session: pause. Only
+    /// for the take `run`; internal so a test can send a stale one.
+    func preempted(_ run: Int) {
         guard run == focusRun, token != nil else { return }
         token = nil
         nowPlaying?.clear()
@@ -456,16 +490,22 @@ final class VoicePlayer {
         case .expired(let ids) where ids.contains(key.messageId):
             stop()
         case .messages(let contact) where contact == track.contact:
-            // Gone: no voice with a file at that index any more. My own
-            // voice is `Uploading` or `Sent`, never `Ready`, and stays
-            // (pre-flight F15).
-            let items = try? await core.attachments(of: key.messageId)
-            let kept = items?.contains { $0.index == key.index && $0.kind == .voice && $0.path != nil } ?? false
-            guard current == track, !kept else { return }
-            stop()
+            await stopIfGone(track, key: key)
+        // A contact removed or blocked takes its messages (final review R1).
+        case .contacts:
+            await stopIfGone(track, key: key)
         default:
             break
         }
+    }
+
+    /// Gone: no voice with a file at that index any more. My own voice is
+    /// `Uploading` or `Sent`, never `Ready`, and stays (pre-flight F15).
+    private func stopIfGone(_ track: VoiceTrack, key: VoiceKey) async {
+        let items = try? await core.attachments(of: key.messageId)
+        let kept = items?.contains { $0.index == key.index && $0.kind == .voice && $0.path != nil } ?? false
+        guard current == track, !kept else { return }
+        stop()
     }
 
     private static let log = Logger(subsystem: "barking", category: "voice-player")

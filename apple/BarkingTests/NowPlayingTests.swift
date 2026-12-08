@@ -143,10 +143,11 @@ private final class RecordingNowPlaying: NowPlayingUpdating {
 @MainActor
 private final class SilentEngine: VoicePlaybackEngine {
     var onEnded: (@MainActor () -> Void)?
+    var onFailed: (@MainActor () -> Void)?
     private(set) var positionMs: UInt32 = 0
 
     func load(_ url: URL) throws -> UInt32 { 60_000 }
-    func play(rate: Float) {}
+    func play(rate: Float) -> Bool { true }
     func pause() {}
     func seek(toMs ms: UInt32) { positionMs = ms }
     func stop() {}

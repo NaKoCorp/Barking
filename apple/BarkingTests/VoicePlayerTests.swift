@@ -227,12 +227,10 @@ final class VoicePlayerTests: XCTestCase {
         XCTAssertEqual(player.current?.key?.messageId, 3)
         XCTAssertTrue(player.playing)
 
-        // Another contact's reload changes nothing.
-        d.attachmentList[3] = []
-        let reads = d.attachmentReads.count
+        // Another contact's reload: its message still there, it plays on.
+        // (The `.contacts` that comes with it re-reads it: R1.)
         try? await core.cancelAttachment(9, index: 0, contact: "c")
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(d.attachmentReads.count, reads)
         XCTAssertTrue(player.playing)
     }
 
@@ -306,6 +304,107 @@ final class VoicePlayerTests: XCTestCase {
         XCTAssertEqual(log.last, "nil")
         XCTAssertEqual(d.voiceCalls, [])
         XCTAssertEqual(engine.rates, [])
+    }
+
+    /// T8: an engine that will not play fails the voice, as a file that
+    /// is not audio; nothing is marked.
+    func testPlayRefusedFails() async {
+        let d = FakeDevice()
+        let engine = FakeEngine { [weak self] in self?.log.append($0) }
+        engine.playRefuses = true
+        let (player, _, focus) = make(d, engine: engine)
+        await player.toggle(track(1))
+        XCTAssertEqual(player.failed, VoiceKey(messageId: 1, index: 0))
+        XCTAssertFalse(player.playing)
+        XCTAssertNil(focus.holder)
+        XCTAssertEqual(d.voiceCalls, [])
+    }
+
+    /// T8: a decode error is a failure, not an end: said, and nothing chains.
+    func testDecodeErrorFailsWithoutChain() async {
+        let d = FakeDevice()
+        d.nextUnplayed = [1: 2]
+        d.attachmentList[2] = [voice(.ready, path: "/tmp/v2.m4a", unplayed: true)]
+        let (player, engine, focus) = make(d)
+        await player.toggle(track(1))
+        engine.decodeError()
+        XCTAssertEqual(player.failed, VoiceKey(messageId: 1, index: 0))
+        XCTAssertNil(player.current)
+        XCTAssertNil(focus.holder)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(d.voiceCalls.contains { $0.hasPrefix("next") })
+    }
+
+    /// T8: an `onPreempted` from an earlier take of the session changes
+    /// nothing in a later playing.
+    func testStalePreemptionIgnored() async {
+        let (player, engine, focus) = make()
+        await player.toggle(track(1))
+        // Take 1 is pre-empted by a video, which then lets go.
+        let video = focus.take(.video) {}
+        XCTAssertEqual(engine.pauses, 1)
+        if let video { focus.release(video) }
+        // Take 2.
+        await player.toggle(track(1))
+        XCTAssertTrue(player.playing)
+        // Take 1's callback, late: nothing.
+        player.preempted(1)
+        XCTAssertTrue(player.playing)
+        XCTAssertEqual(engine.pauses, 1)
+        XCTAssertEqual(focus.holder, .voice)
+    }
+
+    /// Final review R1: a removed or blocked contact takes its messages; a
+    /// `.contacts` change stops the voice whose message went.
+    func testContactsChangeStopsGoneVoice() async {
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none),
+                         Contact(fingerprint: "c", alias: "cid", displayName: "Cid", verified: false, inviteLine: .none)]
+        d.attachmentList[1] = [voice(.ready, path: "/tmp/v1.m4a")]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let engine = FakeEngine { [weak self] in self?.log.append($0) }
+        let player = VoicePlayer(core: core, focus: focus(), engine: { engine }, defaults: defaults,
+                                 notifications: center)
+        await player.toggle(track(1))
+        // A contacts change that keeps the message: it plays on.
+        try? await core.blockContact("c")
+        await waitUntil({ d.attachmentReads.contains(1) })
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(player.playing)
+        // The contact goes with its messages: the voice stops.
+        d.attachmentList[1] = []
+        try? await core.removeContact("b")
+        await waitUntil({ player.current == nil }, "stopped")
+        XCTAssertEqual(log.last, "nil")
+    }
+
+    /// T9: an end shows the lock screen paused at once; while the next is
+    /// looked up, the remote play and toggle do nothing.
+    func testEndShowsPausedAndIgnoresRemoteWhileChaining() async {
+        let d = FakeDevice()
+        d.nextUnplayed = [1: 2]
+        d.attachmentList[2] = [voice(.ready, path: "/tmp/v2.m4a", unplayed: true)]
+        let shown = RecordingShows()
+        let core = CoreService(device: d, runner: DirectRunner())
+        let engine = FakeEngine { [weak self] in self?.log.append($0) }
+        let player = VoicePlayer(core: core, focus: focus(), engine: { engine }, defaults: defaults,
+                                 notifications: center, nowPlaying: shown)
+        await player.toggle(track(1))
+        engine.end()
+        XCTAssertEqual(shown.last?.playing, false, "paused on the lock screen before the lookup")
+        let rates = engine.rates.count
+        await player.togglePlaying()
+        await player.resume()
+        XCTAssertEqual(engine.rates.count, rates, "the ended voice is not resumed")
+        await waitUntil({ player.current?.key?.messageId == 2 && player.playing })
+    }
+
+    /// T9: `resume` while playing plays nothing more.
+    func testResumeWhilePlayingDoesNothing() async {
+        let (player, engine, _) = make()
+        await player.toggle(track(1))
+        await player.resume()
+        XCTAssertEqual(engine.rates.count, 1)
     }
 
     func testSeekAndPosition() async {
@@ -396,7 +495,10 @@ final class VoicePlayerTests: XCTestCase {
 @MainActor
 private final class FakeEngine: VoicePlaybackEngine {
     var onEnded: (@MainActor () -> Void)?
+    var onFailed: (@MainActor () -> Void)?
     var refuses = false
+    /// `play` answers false, as `AVAudioPlayer.play()` may.
+    var playRefuses = false
     private(set) var loads = 0
     private(set) var rates: [Float] = []
     private(set) var pauses = 0
@@ -418,9 +520,10 @@ private final class FakeEngine: VoicePlaybackEngine {
         return 60_000
     }
 
-    func play(rate: Float) {
+    @discardableResult func play(rate: Float) -> Bool {
         note("play:\(rate)")
         rates.append(rate)
+        return !playRefuses
     }
 
     func pause() {
@@ -443,4 +546,22 @@ private final class FakeEngine: VoicePlaybackEngine {
         positionMs = 60_000
         onEnded?()
     }
+
+    /// The file stopped decoding.
+    func decodeError() {
+        onFailed?()
+    }
+}
+
+/// The lock screen's states, in order.
+@MainActor
+private final class RecordingShows: NowPlayingUpdating {
+    private(set) var all: [(positionMs: UInt32, playing: Bool)] = []
+    var last: (positionMs: UInt32, playing: Bool)? { all.last }
+
+    func show(durationMs: UInt32?, positionMs: UInt32, rate: Double, playing: Bool) {
+        all.append((positionMs, playing))
+    }
+
+    func clear() {}
 }

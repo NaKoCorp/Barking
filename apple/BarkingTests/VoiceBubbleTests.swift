@@ -248,6 +248,7 @@ final class VoiceBubbleTests: XCTestCase {
 @MainActor
 private final class SilentEngine: VoicePlaybackEngine {
     var onEnded: (@MainActor () -> Void)?
+    var onFailed: (@MainActor () -> Void)?
     var refuses = false
     private(set) var positionMs: UInt32 = 0
 
@@ -258,7 +259,7 @@ private final class SilentEngine: VoicePlaybackEngine {
         return 42_000
     }
 
-    func play(rate: Float) {}
+    func play(rate: Float) -> Bool { true }
     func pause() {}
     func seek(toMs ms: UInt32) { positionMs = ms }
     func stop() {}
