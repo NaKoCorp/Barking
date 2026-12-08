@@ -43,10 +43,13 @@ final class ConversationModel {
         var attachments: [AttachmentInfo] = []
         /// My album while its photos are prepared, before the core has them:
         /// their sizes reserve the bubble at its final shape at once.
-        var preparing: [LocalPhoto]?
+        var preparing: [LocalItem]?
         /// The local row this core row took over (my album, once the core
         /// had it): its bubble keeps that place and identity on screen.
         var shownAs: Int64?
+        /// My album handed to the core, its row not read yet: nothing is
+        /// left to cancel, and no compression's progress to show.
+        var handedOver = false
 
         /// The bubble's identity in the list: the local row's for the core
         /// row that replaced it, so the hand-over moves nothing.
@@ -54,7 +57,7 @@ final class ConversationModel {
 
         /// The album's one state; nil for a message without attachments.
         var phase: AlbumPhase? {
-            if preparing != nil { return .preparing }
+            if let preparing { return handedOver ? .preparing(progress: nil) : AlbumPhase.preparing(preparing) }
             return attachments.isEmpty ? nil : AlbumPhase.of(attachments, preparing: false)
         }
 
@@ -62,7 +65,7 @@ final class ConversationModel {
         /// Plage" (`caption`: its own by default); nil for a message without
         /// attachments.
         func attachmentText(caption: String? = nil, bundle: Bundle = .main, locale: Locale = .current) -> String? {
-            let kinds: [AttachmentKind] = preparing.map { $0.map { _ in .photo } }
+            let kinds: [AttachmentKind] = preparing?.map(\.kind)
                 // A kind this version does not know reads as a file, as the chats list does.
                 ?? attachments.map { $0.kind ?? .file }
             guard let first = kinds.first else { return nil }
@@ -130,8 +133,9 @@ final class ConversationModel {
         case contactRemoved
         /// "Resend" of the pending invitation failed (not "too soon").
         case inviteFailed
-        /// No photo of an album sent could be prepared: nothing went.
-        case photoNotPrepared
+        /// No item of an album sent could be prepared: nothing went. Says
+        /// the reason of the last one.
+        case notPrepared(PreparationFailure)
         /// None of the photos picked could be handed over by the system.
         case photosNotLoaded
         /// My card no longer fits in an invitation: a resend cannot help.
@@ -163,8 +167,7 @@ final class ConversationModel {
                 String(localized: "Not sent. Try again in a moment.", bundle: bundle, locale: locale)
             case .inviteTooLarge:
                 String(localized: "Your card is too large for an invitation", bundle: bundle, locale: locale)
-            case .photoNotPrepared:
-                String(localized: "Couldn’t prepare this photo", bundle: bundle, locale: locale)
+            case .notPrepared(let reason): reason.message(bundle: bundle, locale: locale)
             case .photosNotLoaded:
                 String(localized: "Couldn’t load the photos", bundle: bundle, locale: locale)
             }
@@ -304,6 +307,8 @@ final class ConversationModel {
         get { seen.sleep }
         set { seen.sleep = newValue }
     }
+    /// Drops the pictures decoded from files whose message is gone.
+    var evictImages: @Sendable ([String]) async -> Void = { await AttachmentImages.shared.evict(paths: $0) }
     /// How the expiry timer waits (tests end the wait by hand).
     var expirySleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Sleeps until the next ephemeral is due, then erases it; one at a time.
@@ -702,6 +707,11 @@ final class ConversationModel {
         reads += 1
         let started = reads
         let messages = try? await core.messages(with: contact)
+        // Erased, expired or deleted rows take their pictures out of the cache.
+        if let messages {
+            let gone = goneFiles(after: messages)
+            if !gone.isEmpty { await evictImages(gone) }
+        }
         // A failed read says nothing of what the core holds.
         show(messages ?? [], read: messages == nil ? nil : started)
         await refreshAwaiting()
@@ -711,6 +721,16 @@ final class ConversationModel {
         }
         reportSeen()
         await armExpiry()
+    }
+
+    /// The files of the rows that `messages` no longer holds, and that no
+    /// row still shown points to.
+    private func goneFiles(after messages: [Message]) -> [String] {
+        let kept = Set(messages.map(\.id))
+        let files: (AttachmentInfo) -> [String] = { [$0.path, $0.headPath].compactMap { $0 } }
+        let still = Set(messages.flatMap { $0.attachments.flatMap(files) })
+        let before = items.filter { !kept.contains($0.id) }
+        return Set(before.flatMap { $0.attachments.flatMap(files) }).subtracting(still).sorted()
     }
 
     /// What a row's media bubble shows: the message's media, or for a media
@@ -839,10 +859,15 @@ final class ConversationModel {
         await refreshAttachments(id)
     }
 
-    /// The ring's cancel. Uploading: the first uploading item, for which
+    /// The ring's cancel. Preparing: my album leaves the sender (nothing
+    /// went to the core). Uploading: the first uploading item, for which
     /// the core erases the message not sealed yet (nothing was sent), so the
     /// conversation reloads. Downloading: each downloading item.
     func cancelTransfer(_ id: Int64) async {
+        if let local = localAlbums.first(where: { $0.value.id == id })?.key {
+            sender?.cancel(album: local)
+            return
+        }
         let album = attachments(of: id)
         if let first = album.first(where: { $0.phase == .uploading }) {
             try? await core.cancelAttachment(id, index: first.index, contact: contact)
@@ -898,6 +923,10 @@ final class ConversationModel {
     /// None of the photos picked could be loaded: said in the banner.
     func photosNotLoaded() { notice = .photosNotLoaded }
 
+    /// The camera's movie could not be copied before the camera removed
+    /// it: said in the banner, as a video that could not be prepared.
+    func cameraVideoNotKept() { notice = .notPrepared(.unreadable(.video)) }
+
     /// Watches the sender: each change of its state rebuilds the local
     /// album rows (re-armed after each change, since an observation fires
     /// once). Armed once: a second `onAppear` adds no other observer.
@@ -944,6 +973,8 @@ final class ConversationModel {
                 takeOver(id, from: local.id)
                 items[shown].shownAs = local.id
             } else {
+                var row = row
+                row.handedOver = true
                 handingOver[id] = (row, reads)
             }
         }
@@ -971,7 +1002,7 @@ final class ConversationModel {
         guard let sender, let failure = sender.failure(for: contact) else { return }
         sender.clearFailure(for: contact)
         switch failure {
-        case .notPrepared: notice = .photoNotPrepared
+        case .notPrepared(let reason): notice = .notPrepared(reason)
         case .notSent: sendError = "Not sent. Try again in a moment."
         }
     }
@@ -988,18 +1019,40 @@ final class ConversationModel {
                 localAlbums[album.id] = entry
                 return entry
             }()
-            let photos = album.photos.map { photo in
-                let (width, height) = Self.pixels(photo.size)
-                var blurhash: String?
-                if case .ready(let prepared) = photo.state { blurhash = prepared.blurhash }
-                return LocalPhoto(id: photo.id, width: width, height: height, blurhash: blurhash)
-            }
             return Item(id: local.id, outgoing: true, text: album.caption, at: local.at,
                         delivery: Delivery(state: .pending, sealedAt: UInt64(local.at.timeIntervalSince1970),
                                            depositedAt: nil, receivedAt: nil, expiredAt: nil, devices: 0,
                                            devicesReceived: 0, devicesLeft: 0, devicesPending: 0),
-                        local: true, ttl: album.ttlSecs, preparing: photos)
+                        local: true, ttl: album.ttlSecs, preparing: album.items.map(Self.localItem),
+                        handedOver: album.handedOver)
         }
+    }
+
+    /// One item of my album being prepared, as its cell shows it: a video
+    /// at its probed size with the probe's BlurHash and duration, and its
+    /// compression's progress (0 while it waits, 1 once ready, nil once
+    /// failed) and size estimate; a photo at its source size, its BlurHash
+    /// once prepared.
+    static func localItem(_ item: PreviewItem) -> LocalItem {
+        var (width, height) = pixels(item.size)
+        var blurhash: String?
+        if case .ready(let prepared) = item.state { blurhash = prepared.blurhash }
+        guard item.kind == .video else {
+            return LocalItem(id: item.id, kind: item.kind, width: width, height: height, blurhash: blurhash,
+                             durationMs: nil, progress: nil)
+        }
+        if let probe = item.probe {
+            (width, height) = (probe.width, probe.height)
+            blurhash = blurhash ?? probe.blurhash
+        }
+        let progress: Double? = switch item.state {
+        case .preparing(let progress): progress ?? 0
+        case .ready: 1
+        case .failed: nil
+        }
+        return LocalItem(id: item.id, kind: .video, width: width, height: height, blurhash: blurhash,
+                         durationMs: item.probe?.durationMs, progress: progress,
+                         estimatedBytes: item.probe?.estimatedBytes)
     }
 
     /// A source size as a reference's width and height: within 16 bits,
@@ -1296,14 +1349,22 @@ final class ConversationModel {
     }
 }
 
-/// A photo of my album while it is prepared (plan, Decisions "preparation
+/// An item of my album while it is prepared (plan, Decisions "preparation
 /// runs in the app"): its pixel size, so the bubble takes its final shape
-/// at once, and its BlurHash once known.
-struct LocalPhoto: Equatable, Identifiable {
+/// at once, and its BlurHash once known. A video also has its duration and
+/// its compression's progress: 1 once ready, nil if it failed; a photo's
+/// progress is nil.
+struct LocalItem: Equatable, Identifiable {
     let id: UUID
+    let kind: AttachmentKind
     let width: UInt16
     let height: UInt16
     let blurhash: String?
+    let durationMs: UInt32?
+    let progress: Double?
+    /// A video's compressed size as its probe estimates it; nil for a
+    /// photo and for a video not probed yet.
+    var estimatedBytes: UInt64? = nil
 }
 
 /// One refresh at a time for the `.transfers` ticks (every 250 ms while a

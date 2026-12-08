@@ -5,27 +5,44 @@ import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A received photo handed to the share sheet (spec partie C, plan
-/// Decisions "share"): a temporary copy named `Barking <date>.<jpg|gif>`,
-/// never the internal attachments path and never a name from the message.
-/// The copy is the received file as is (already stripped by the sender):
-/// nothing is added to it. It lives in `SharedPaths.preparing`, in a folder
-/// of its own, and goes when the viewer closes (`removeCopies`) or at the
-/// next launch.
+/// A received photo or video handed to the share sheet (spec partie C and
+/// D, plan Decisions "share"): a temporary copy named
+/// `Barking <date>.<jpg|gif|mp4|mov>`, never the internal attachments path
+/// and never a name from the message. The copy is the received file as is
+/// (already stripped by the sender): nothing is added to it. It lives in
+/// `SharedPaths.preparing`, in a folder of its own, and goes when the
+/// viewer closes (`removeCopies`) or at the next launch.
 struct ExportedPhoto: Transferable {
     let source: URL
+    /// `image/jpeg`, `image/gif`, `video/mp4` or `video/quicktime` (the
+    /// viewer's page allowlists it); any other exports nothing. Each
+    /// representation goes by the exact MIME, so that a video never goes
+    /// out as a JPEG (F22).
     let mime: String
     let date: Date
+
+    /// Each exported MIME's extension.
+    private static let extensions = [
+        "image/jpeg": "jpg", "image/gif": "gif", "video/mp4": "mp4", "video/quicktime": "mov",
+    ]
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .jpeg) { photo in
             try SentTransferredFile(photo.copy(), allowAccessingOriginalFile: false)
         }
-        .exportingCondition { $0.mime != "image/gif" }
+        .exportingCondition { $0.mime == "image/jpeg" }
         FileRepresentation(exportedContentType: .gif) { photo in
             try SentTransferredFile(photo.copy(), allowAccessingOriginalFile: false)
         }
         .exportingCondition { $0.mime == "image/gif" }
+        FileRepresentation(exportedContentType: .mpeg4Movie) { video in
+            try SentTransferredFile(video.copy(), allowAccessingOriginalFile: false)
+        }
+        .exportingCondition { $0.mime == "video/mp4" }
+        FileRepresentation(exportedContentType: .quickTimeMovie) { video in
+            try SentTransferredFile(video.copy(), allowAccessingOriginalFile: false)
+        }
+        .exportingCondition { $0.mime == "video/quicktime" }
     }
 
     /// `Barking 2026-12-07 14.03.09.jpg`, in the POSIX locale (no colon:
@@ -36,7 +53,7 @@ struct ExportedPhoto: Transferable {
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        return "Barking \(formatter.string(from: date)).\(mime == "image/gif" ? "gif" : "jpg")"
+        return "Barking \(formatter.string(from: date)).\(extensions[mime] ?? "jpg")"
     }
 
     /// Folders of the copies made since the viewer opened.
@@ -51,8 +68,8 @@ struct ExportedPhoto: Transferable {
     }
 
     /// The temporary copy, in a folder of its own so that two shares in the
-    /// same second never collide.
-    private func copy() throws -> URL {
+    /// same second never collide. Internal for tests.
+    func copy() throws -> URL {
         let folder = try SharedPaths.preparing.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Self.copies.add(folder)
@@ -67,8 +84,8 @@ struct ExportedPhoto: Transferable {
     }
 }
 
-/// Saving a received photo to the library (spec partie C): add-only
-/// permission, asked at the first save, never read access.
+/// Saving a received photo or video to the library (spec partie C and D):
+/// add-only permission, asked at the first save, never read access.
 enum PhotoSaver {
     enum Outcome: Equatable { case saved, denied, failed }
 
@@ -90,16 +107,28 @@ enum PhotoSaver {
     }
 
     /// Photos refuses the stored file (PHPhotosErrorDomain 3302): it has
-    /// no extension, whatever type it is given. A copy named `.jpg` or
-    /// `.gif` goes in instead (`withLibraryCopy`).
+    /// no extension, whatever type it is given. A copy named `.jpg`,
+    /// `.gif`, `.mp4` or `.mov` goes in instead (`withLibraryCopy`).
     static func addToLibrary(fileAt url: URL, mime: String) async throws {
+        let (resourceType, type) = resource(mime: mime)
         try await withLibraryCopy(of: url, mime: mime) { copy in
             let options = PHAssetResourceCreationOptions()
-            options.uniformTypeIdentifier = (mime == "image/gif" ? UTType.gif : UTType.jpeg).identifier
+            options.uniformTypeIdentifier = type.identifier
             options.shouldMoveFile = true
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: copy, options: options)
+                PHAssetCreationRequest.forAsset().addResource(with: resourceType, fileURL: copy, options: options)
             }
+        }
+    }
+
+    /// The library resource for `mime`: a video of its type, a GIF, or
+    /// else a JPEG.
+    static func resource(mime: String) -> (PHAssetResourceType, UTType) {
+        switch mime {
+        case "video/mp4": (.video, .mpeg4Movie)
+        case "video/quicktime": (.video, .quickTimeMovie)
+        case "image/gif": (.photo, .gif)
+        default: (.photo, .jpeg)
         }
     }
 
@@ -120,5 +149,12 @@ enum PhotoSaver {
     }
 
     /// The copy's name: its extension is what Photos checks.
-    static func libraryName(mime: String) -> String { mime == "image/gif" ? "Photo.gif" : "Photo.jpg" }
+    static func libraryName(mime: String) -> String {
+        switch mime {
+        case "video/mp4": "Video.mp4"
+        case "video/quicktime": "Video.mov"
+        case "image/gif": "Photo.gif"
+        default: "Photo.jpg"
+        }
+    }
 }

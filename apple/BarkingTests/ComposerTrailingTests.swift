@@ -49,13 +49,13 @@ final class PickedImageTests: XCTestCase {
     }
 }
 
-/// The camera row: allowed opens the camera, not yet asked asks, refused or
-/// restricted leads to Settings (plan Decisions: never a dead tap).
+/// The camera row: allowed opens the camera, not yet asked asks, refused
+/// leads to Settings (plan Decisions: never a dead tap); restricted is in
+/// `PickedMediaTests`.
 final class CameraAccessTests: XCTestCase {
     func testStatuses() {
         XCTAssertEqual(CameraAccess.of(.authorized), .allowed)
         XCTAssertEqual(CameraAccess.of(.notDetermined), .ask)
         XCTAssertEqual(CameraAccess.of(.denied), .denied)
-        XCTAssertEqual(CameraAccess.of(.restricted), .denied)
     }
 }

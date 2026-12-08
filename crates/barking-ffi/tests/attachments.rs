@@ -319,6 +319,112 @@ async fn video_on_cellular_waits_for_tap() {
     stop_all(nodes).await;
 }
 
+/// Spec partie D: a video goes end to end; while it downloads, its file
+/// shows as `head_path` once the first chunk is in (a poster frame's
+/// bytes), then `path` once `Ready`.
+#[tokio::test(flavor = "multi_thread")]
+async fn video_end_to_end_with_early_head() {
+    // A 28-character BlurHash.
+    const BLURHASH: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    const CHUNK: usize = 4 << 20;
+    // 1 MiB/s per chunk stream: chunks 0 and 1 come in parallel from the
+    // two holders, chunk 2 after them, about 4 s with the head shown.
+    let nodes = nodes_with(|spec| spec.chunk_rate = Some(1 << 20)).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        let src = tempfile::tempdir().unwrap();
+        // Incompressible (xorshift64).
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let bytes: Vec<u8> = (0..9 << 20)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect();
+        let path = src.path().join("clip.mp4");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut it = item(&path, AttachmentKind::Video, bytes.len());
+        it.width = 1280;
+        it.height = 720;
+        it.duration_ms = Some(62_000);
+        it.blurhash = Some(BLURHASH.into());
+        let row = alice
+            .send_attachments(vec![fb.clone()], vec![it], String::new(), None, None)
+            .unwrap()[0];
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(120), "never sealed");
+            let up = alice.run_attachment_transfers(60_000).unwrap();
+            assert_eq!(up.failed, 0, "{up:?}");
+            if up.sealed == 1 {
+                break;
+            }
+        }
+        assert!(alice.sync(DEADLINE_MS).unwrap().network_up);
+
+        bob.set_network(NetworkKind::Cellular);
+        bob.sync(DEADLINE_MS).unwrap();
+        let got = last_received(&bob, &fa);
+        let shown = &got.attachments[0];
+        assert_eq!(shown.phase, AttachmentPhase::ToDownload);
+        assert_eq!(shown.kind, Some(AttachmentKind::Video));
+        assert!(!shown.auto, "a video waits for Wi-Fi");
+        assert_eq!(shown.head_path, None);
+
+        bob.set_network(NetworkKind::Wifi);
+        let runner = Arc::clone(&bob);
+        let run = std::thread::spawn(move || runner.run_attachment_transfers(120_000));
+        let mut heads = 0;
+        let start = Instant::now();
+        while !run.is_finished() {
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "the download never ended"
+            );
+            match bob.attachments(got.id) {
+                Ok(v) => {
+                    if let Some(head) = &v[0].head_path {
+                        assert_eq!(v[0].phase, AttachmentPhase::Downloading);
+                        assert!(v[0].path.is_none());
+                        let file = std::fs::read(head).unwrap();
+                        assert!(file.len() >= CHUNK, "{} bytes", file.len());
+                        assert!(file[..CHUNK] == bytes[..CHUNK], "the first chunk");
+                        heads += 1;
+                    }
+                }
+                // The run records a chunk at that moment.
+                Err(BarkingError::Locked) => {}
+                Err(e) => panic!("{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let down = run.join().unwrap().unwrap();
+        assert_eq!((down.downloaded, down.failed), (1, 0), "{down:?}");
+        assert!(heads > 0, "the head never showed while downloading");
+        let ready = &bob.attachments(got.id).unwrap()[0];
+        assert_eq!(ready.phase, AttachmentPhase::Ready);
+        assert_eq!(ready.head_path, None);
+        assert_eq!(ready.duration_ms, Some(62_000));
+        assert_eq!((ready.width, ready.height), (1280, 720));
+        assert_eq!(ready.blurhash.as_deref(), Some(BLURHASH));
+        let file = ready.path.clone().expect("the downloaded file");
+        assert!(std::fs::read(file).unwrap() == bytes);
+
+        bob.sync(DEADLINE_MS).unwrap();
+        alice.sync(DEADLINE_MS).unwrap();
+        let erase = alice.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(erase.erased, 1, "{erase:?}");
+        assert!(alice.attachments(row).unwrap()[0].erased_at.is_some());
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
 /// The progress of an upload running in the background shows in
 /// `attachments`: growing, never above the size.
 #[tokio::test(flavor = "multi_thread")]

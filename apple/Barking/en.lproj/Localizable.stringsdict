@@ -1041,7 +1041,7 @@
 			<string>sent</string>
 		</dict>
 	</dict>
-	<key>%lld photos</key>
+	<key>downloaded items (%lld)</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
 		<string>%#@n@</string>
@@ -1052,9 +1052,41 @@
 			<key>NSStringFormatValueTypeKey</key>
 			<string>lld</string>
 			<key>one</key>
-			<string>%lld photo</string>
+			<string>downloaded</string>
 			<key>other</key>
-			<string>%lld photos</string>
+			<string>downloaded</string>
+		</dict>
+	</dict>
+	<key>sent items (%lld)</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>sent</string>
+			<key>other</key>
+			<string>sent</string>
+		</dict>
+	</dict>
+	<key>expired items (%lld)</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>expired</string>
+			<key>other</key>
+			<string>expired</string>
 		</dict>
 	</dict>
 	<key>%lld kilobytes</key>

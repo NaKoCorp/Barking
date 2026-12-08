@@ -996,6 +996,24 @@
 "Double-tap to retry" = "Touche deux fois pour réessayer";
 "Double-tap to ask again" = "Touche deux fois pour demander à nouveau";
 
+/* Videos (partie D): the compression's progress, refusals, playing, the viewer. Video kind words are BarkingKit's. */
+"Preparing · %@" = "Préparation · %@";
+"preparing, %@" = "préparation, %@";
+"This video is over 200 MB, even compressed" = "Cette vidéo dépasse 200 Mo, même compressée";
+"Not enough space to prepare this video" = "Pas assez d’espace pour préparer cette vidéo";
+"Couldn’t prepare this video" = "Impossible de préparer cette vidéo";
+"%@ · about %@ once compressed" = "%1$@ · environ %2$@ une fois compressée";
+"Add photos or videos" = "Ajouter des photos ou des vidéos";
+"Double-tap to play the video" = "Touche deux fois pour lire la vidéo";
+"Video %lld of %lld" = "Vidéo %1$lld sur %2$lld";
+"Video, selected" = "Vidéo sélectionnée";
+"Remove video %lld" = "Retirer la vidéo %lld";
+"Couldn’t save the video" = "Impossible d’enregistrer la vidéo";
+"Preparing a video" = "Préparation d’une vidéo";
+"about %@" = "environ %@";
+"Next video" = "Vidéo suivante";
+"Previous video" = "Vidéo précédente";
+
 /* The composer's "+" menu and its sources (partie C). */
 "Attach" = "Joindre";
 "Photos" = "Photos";
@@ -1004,6 +1022,7 @@
 "Voice message" = "Message vocal";
 "Barking can’t use the camera. Allow it in Settings." = "Barking ne peut pas utiliser l’appareil photo. Autorise-le dans Réglages.";
 "Open Settings" = "Ouvrir Réglages";
+"The camera isn’t available on this device." = "La caméra n’est pas disponible sur cet appareil.";
 
 /* The preview before an album is sent, and its sender (partie C). */
 "Couldn’t prepare this photo" = "Impossible de préparer cette photo";

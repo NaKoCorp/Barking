@@ -47,7 +47,7 @@ public enum PhotoPreparer {
     public static let maxSide = 2048
     public static let quality = 0.8
     /// An animated GIF is sent as is (no resize): at most the attachment limit.
-    static let maxAnimatedBytes: UInt64 = 200 * 1024 * 1024
+    static let maxAnimatedBytes = VideoPreparer.maxBytes
     /// An animated GIF's canvas is decoded whole for each frame: a few-MB
     /// file can declare 65535 x 65535, so a larger canvas is refused first.
     static let maxAnimatedPixels = 50_000_000

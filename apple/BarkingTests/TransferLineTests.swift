@@ -116,4 +116,26 @@ final class TransferLineTests: XCTestCase {
         XCTAssertEqual(TransferLine.title([photo(), photo()], bundle: en, locale: Locale(identifier: "en")), "2 photos")
         XCTAssertEqual(TransferLine.title([photo(), photo(), photo()], bundle: fr, locale: Locale(identifier: "fr")), "3 photos")
     }
+
+    /// F21: the kit's words for videos and mixed albums.
+    func testSectionTitleForVideos() throws {
+        let fr = try bundle("fr"), loc = Locale(identifier: "fr")
+        XCTAssertEqual(TransferLine.title([video()], bundle: fr, locale: loc), "Vidéo")
+        XCTAssertEqual(TransferLine.title([video(), video()], bundle: fr, locale: loc), "2 vidéos")
+        XCTAssertEqual(TransferLine.title([photo(), video()], bundle: fr, locale: loc), "2 éléments")
+        let en = try bundle("en"), eloc = Locale(identifier: "en")
+        XCTAssertEqual(TransferLine.title([video(), video()], bundle: en, locale: eloc), "2 videos")
+        XCTAssertEqual(TransferLine.title([photo(), video()], bundle: en, locale: eloc), "2 items")
+        var voice = photo()
+        voice.kind = .voice
+        XCTAssertEqual(TransferLine.title([voice], bundle: fr, locale: loc), "Pièces jointes")
+    }
+
+    private func video() -> AttachmentInfo {
+        var info = photo()
+        info.kind = .video
+        info.mime = "video/mp4"
+        info.durationMs = 3_000
+        return info
+    }
 }

@@ -966,8 +966,31 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var attachmentCalls: [String] { lock.withLock { _attachmentCalls } }
     var attachmentList: [Int64: [AttachmentInfo]] = [:]
     var askOutcome = AskOutcome.sent
+    /// A send waits in the fake while set (5 s at most), as the core's lock
+    /// held by a sync makes it wait.
+    var holdSends: Bool {
+        get { sendsGate.withLock { _holdSends } }
+        set {
+            sendsGate.lock()
+            _holdSends = newValue
+            sendsGate.broadcast()
+            sendsGate.unlock()
+        }
+    }
+    private let sendsGate = NSCondition()
+    private var _holdSends = false
+    private var _sendsHeld = 0
+    /// Sends that reached the hold.
+    var sendsHeld: Int { sendsGate.withLock { _sendsHeld } }
     func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
                          replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64] {
+        sendsGate.lock()
+        if _holdSends {
+            _sendsHeld += 1
+            let limit = Date().addingTimeInterval(5)
+            while _holdSends, sendsGate.wait(until: limit) {}
+        }
+        sendsGate.unlock()
         if let sendError { throw sendError }
         return lock.withLock {
             _attachmentSends.append(AttachmentSend(contacts: contacts, items: items, caption: caption,

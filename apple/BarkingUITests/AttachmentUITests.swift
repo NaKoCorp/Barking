@@ -1,9 +1,10 @@
 import XCTest
 
-/// Photos in the conversation (spec partie C, partie H "Barre de saisie",
-/// "Bulles"): the composer's "+" menu, which took over the hourglass, and
-/// the `album` seed, five photos captioned "Plage" sent to Sam and still
-/// uploading (UI tests have no network).
+/// Photos and videos in the conversation (spec partie C and D, partie H
+/// "Barre de saisie", "Bulles"): the composer's "+" menu, which took over
+/// the hourglass; the `album` seed, five photos captioned "Plage" sent to
+/// Sam and still uploading (UI tests have no network); the `video` seed,
+/// two of those photos and a 3 s video.
 @MainActor
 final class AttachmentUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
@@ -151,6 +152,131 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 10),
                       "the viewer stayed open on a deleted album")
         XCTAssertTrue(album(app, "ready").waitForNonExistence(timeout: 5), "the album is still in the thread")
+    }
+
+    /// The viewer up, the app goes to the background and comes back: once
+    /// the viewer is swiped away, the album is still in the thread (C-D-T11).
+    func testViewerBackFromBackgroundKeepsTheAlbum() {
+        let app = openSentAlbum()
+        openViewer(app)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "the app did not go to the background")
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "the app did not come back")
+        let page = app.descendants(matching: .any)["viewer.page.0"]
+        XCTAssertTrue(page.waitForExistence(timeout: 5), "the viewer did not stay")
+        XCTAssertTrue(page.waitUntilStill(), "the page did not settle")
+        page.swipeDown(velocity: .fast)
+        XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 5), "a swipe down did not close")
+        XCTAssertTrue(album(app, "ready").waitForExistence(timeout: 5), "the album left the thread")
+        XCTAssertTrue(album(app, "ready").isHittable, "the album is not on screen")
+    }
+
+    // MARK: Videos (spec partie D, `video` seed: two photos and a 3 s video, uploading)
+
+    /// The `video` seed's conversation, its mixed album uploading.
+    private func openMixedAlbum(extra: [String] = []) -> (XCUIApplication, XCUIElement) {
+        let app = XCUIApplication.seeded("video", extra: extra)
+        app.launch()
+        app.tabBars.buttons["Chats"].tap()
+        openChat(app, "Sam")
+        let bubble = album(app, "uploading")
+        XCTAssertTrue(bubble.waitForExistence(timeout: 10), "no uploading album")
+        return (app, bubble)
+    }
+
+    /// The system player's close button ("Close", "Done" on earlier
+    /// systems), not the viewer's.
+    private func playerClose(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "(label == %@ OR label == %@) AND identifier != %@",
+                                         "Close", "Done", "viewer.close")).firstMatch
+    }
+
+    /// The system player's video.
+    private func playerVideo(_ app: XCUIApplication) -> XCUIElement {
+        app.otherElements.matching(NSPredicate(format: "label == %@", "Video")).firstMatch
+    }
+
+    /// Waits for the system player, then closes it with its own button.
+    /// Its controls hide after a while: a tap above the video (away from
+    /// its Play/Pause) shows them again.
+    private func closePlayer(_ app: XCUIApplication) {
+        let video = playerVideo(app)
+        XCTAssertTrue(video.waitForExistence(timeout: 10), "the video did not play full screen")
+        let close = playerClose(app)
+        for _ in 1...3 where !(close.exists && close.isHittable) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+            _ = close.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(close.isHittable, "the player has no Close")
+        close.tap()
+        XCTAssertTrue(video.waitForNonExistence(timeout: 5), "the player did not close")
+    }
+
+    func testSeededMixedAlbumShowsDuration() {
+        let (app, bubble) = openMixedAlbum()
+        XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@",
+                                                                            "albumBubble.")).count, 1)
+        // One element: its items, its upload and its caption are its value.
+        let said = value(bubble)
+        XCTAssertTrue(said.contains("3 items"), said)
+        XCTAssertTrue(said.contains("uploading"), said)
+        XCTAssertTrue(said.contains("Plage"), said)
+        // The duration badge is drawn, never a VoiceOver element of its own
+        // (hidden under the upload's overlay anyway).
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "0:03"))
+                        .firstMatch.exists, "the duration is an element of its own")
+        // The upload can be cancelled: the ring's Cancel, inside the bubble
+        // (its named action is AlbumBubbleTests': XCUITest lists none).
+        XCTAssertTrue(bubble.buttons["Cancel"].exists, "no Cancel on the uploading album")
+    }
+
+    /// The video cell (the third, bottom right of one wide over two) plays
+    /// full screen while the album uploads; the album is where it was after.
+    func testVideoCellPlaysFullScreen() {
+        let (app, bubble) = openMixedAlbum()
+        let before = bubble.frame
+        // The grid is as tall as it is wide; its second row's right cell, by
+        // its own frame, away from the overlay at the grid's centre (F28).
+        let side = before.width
+        bubble.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: side * 0.8, dy: side * 0.85))
+            .tap()
+        closePlayer(app)
+        XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout: 5), "the conversation is not back")
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5), "the album is not uploading any more")
+        XCTAssertEqual(bubble.frame, before, "the album moved")
+    }
+
+    /// The viewer pages from a photo to the video: its page offers Play, no
+    /// zoom (a double tap neither zooms nor plays), and a swipe down closes.
+    func testViewerPagesToVideo() {
+        let (app, bubble) = openMixedAlbum()
+        // The first photo: the wide top cell, above the overlay.
+        bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        XCTAssertTrue(app.buttons["viewer.close"].waitForExistence(timeout: 5), "the viewer did not open")
+        XCTAssertEqual(title(app), "1 of 3")
+        for page in 0..<2 {
+            let shown = app.descendants(matching: .any)["viewer.page.\(page)"]
+            XCTAssertTrue(shown.waitUntilStill(), "page \(page) did not settle")
+            shown.swipeLeft()
+        }
+        let titleElement = app.descendants(matching: .any)["viewer.title"]
+        XCTAssertTrue(titleElement.waitUntil({ $0.label == "3 of 3" }), "not on the video: \(title(app))")
+        let page = app.descendants(matching: .any)["viewer.page.2"]
+        XCTAssertTrue(page.waitUntilStill(), "the video page did not settle")
+        let play = app.buttons["viewer.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "no Play on the video page")
+        XCTAssertEqual(play.label, "Play")
+        let at = play.frame
+        // Away from Play, which a tap runs.
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).doubleTap()
+        XCTAssertFalse(playerVideo(app).waitForExistence(timeout: 2), "a double tap played the video")
+        XCTAssertEqual(title(app), "3 of 3")
+        XCTAssertEqual(play.frame, at, "a double tap zoomed the video page")
+        page.swipeDown(velocity: .fast)
+        XCTAssertTrue(app.buttons["viewer.close"].waitForNonExistence(timeout: 5), "a swipe down did not close")
+        XCTAssertTrue(bubble.exists)
     }
 
     func testViewerSaveAsksOnceAndReplyLandsInComposer() {
