@@ -238,9 +238,9 @@ pub struct AttachmentInfo {
     pub auto: bool,
     /// "Demander à nouveau" left.
     pub asks_left: u8,
-    /// A received video's file while it downloads, once its first chunk
-    /// is written: enough for a poster frame, never for playback, saving
-    /// or sharing.
+    /// A received video's file until it is Ready (a downloading video
+    /// whose first chunk is on disk): enough for a poster frame, never for
+    /// playback, saving or sharing.
     #[uniffi(default = None)]
     pub head_path: Option<String>,
 }

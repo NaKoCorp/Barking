@@ -118,8 +118,9 @@ extension AlbumBubble {
         let blurhash: String?
         /// The file: a ready photo or video, or my own sent one while kept.
         let path: String?
-        /// Where a video's poster is drawn from: its file, else its head
-        /// while it downloads (a picture only, never played).
+        /// Where a video's poster is drawn from: its file, else, until it
+        /// is Ready, its head (a downloading video whose first chunk is on
+        /// disk; a picture only, never played).
         let posterPath: String?
         let mime: String
         /// A video's length; nil hides its badge.
