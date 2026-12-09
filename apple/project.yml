@@ -202,6 +202,7 @@ targets:
       - path: Barking/DesignSystem/Components/Containers.swift
       - path: Barking/DesignSystem/Components/InitialAvatar.swift
       - path: Barking/DesignSystem/Components/RemoveBadge.swift
+      - path: Barking/Features/Files/FileType.swift
       - path: Barking/DesignSystem/Colors.xcassets
       - path: Barking/DesignSystem/Marks.xcassets
       - path: Barking/DesignSystem/Fonts/FiraCode-Regular.ttf

@@ -1579,6 +1579,7 @@ final class LocalizationTests: XCTestCase {
             "No conversations yet": "Aucune conversation pour l’instant",
             "No results": "Aucun résultat",
             "Remove": "Retirer",
+            "%lld of %lld max": "%1$lld sur %2$lld max",
         ]
         for (key, value) in expected {
             XCTAssertNotNil(en[key], "English key missing: \(key)")

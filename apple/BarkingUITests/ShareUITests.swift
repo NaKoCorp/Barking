@@ -97,4 +97,33 @@ final class ShareUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Recent"].exists, "no Recent section")
         XCTAssertFalse(app.staticTexts["Barking is locked"].exists)
     }
+
+    /// H-V8: the chips row is reserved from the start, so choosing a
+    /// recipient moves nothing under the finger.
+    func testChoosingRecipientMovesNothing() {
+        let app = XCUIApplication.seeded(extra: ["-BarkingUITestShareSheet"])
+        app.launch()
+        waitForRecents(app)
+        let recent = app.staticTexts["Recent"]
+        XCTAssertTrue(recent.waitUntilStill(), "the list does not settle")
+        let before = recent.frame
+        let first = targets(app).firstMatch
+        first.tap()
+        XCTAssertTrue(first.waitUntil({ $0.isSelected }, timeout: 5), "the first row is not selected")
+        XCTAssertTrue(app.buttons["share.chip"].waitForExistence(timeout: 5), "no chip")
+        XCTAssertTrue(recent.waitUntilStill(), "the list does not settle")
+        XCTAssertEqual(recent.frame, before, "choosing a recipient moved the list")
+    }
+
+    /// H-V9: a file's tile names its type, the extension under its symbol
+    /// (« PDF »); its VoiceOver label stays « File, name ».
+    func testFileTileShowsExtension() {
+        let app = XCUIApplication.seeded(extra: ["-BarkingUITestShareSheet"])
+        app.launch()
+        waitForRecents(app)
+        let tile = labelled(app, "label == %@", "File, Rapport annuel 2026.pdf").firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 10), "no PDF item")
+        XCTAssertTrue(tile.waitUntil({ $0.identifier.contains("PDF") }, timeout: 5),
+                      "the PDF tile shows no « PDF »: \(tile.identifier)")
+    }
 }

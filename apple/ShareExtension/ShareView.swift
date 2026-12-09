@@ -156,8 +156,8 @@ private struct ShareTopBar: View {
 
 // MARK: - Items
 
-/// The shared items as 72 pt tiles, the `n / 10` count, the overflow hint
-/// and why a failed item cannot go.
+/// The shared items as `Thumb.share` tiles, the « 2 of 10 max » count, the
+/// overflow hint and why a failed item cannot go.
 private struct ShareItemsRow: View {
     let model: ShareModel
 
@@ -169,7 +169,7 @@ private struct ShareItemsRow: View {
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack {
                 Spacer()
-                Text(verbatim: "\(items.count) / \(ShareIntake.maxItems)")
+                Text(verbatim: model.countText())
                     .font(.bMeta)
                     .foregroundStyle(Color.fgMuted)
                     .accessibilityHidden(true)
@@ -181,8 +181,11 @@ private struct ShareItemsRow: View {
                                       onRemove: { model.remove(item: item) })
                     }
                 }
-                // Room for the remove buttons above the tiles.
-                .padding(.top, Space.s1)
+                // Room for a failed tile's remove badge, which reaches past
+                // the tile's top and trailing edges (`RemoveTarget`): kept
+                // whether or not one shows, so that nothing moves.
+                .padding(.top, Space.s3)
+                .padding(.trailing, Space.s2)
             }
             if model.overflow {
                 Text("Up to 10 items").font(.bBodySmall).foregroundStyle(Color.fgMuted)
@@ -202,66 +205,84 @@ private struct ShareErrorLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-            Image(systemName: "exclamationmark.triangle").font(.bSymbol(13, relativeTo: .footnote))
+            Image(systemName: "exclamationmark.triangle").font(.bSymbol(13, weight: .semibold, maximum: 20))
                 .accessibilityHidden(true)
             Text(text).font(.bBodySmall).fixedSize(horizontal: false, vertical: true)
         }
-        .foregroundStyle(Color.danger)
+        // A failure is a warning, as everywhere in the attachments (H-V10).
+        .foregroundStyle(Color.warnFg)
     }
 }
 
-/// One item: its thumbnail (a photo or a video), a `surfaceAlt` square with
-/// its symbol (a file, or before the thumbnail), a spinner while copying,
-/// and for a failed item the reason's glyph and a remove ×.
+/// One item: its thumbnail (a photo or a video), or a `surfaceAlt` square
+/// with its symbol: a file's is the bubble's (`FileType.symbol`), with its
+/// extension in Fira under it (« PDF », H-V9). A spinner while copying,
+/// shown after 300 ms only (no flash); for a failed item the warning glyph,
+/// a `warnBorder` and the shared `RemoveBadge` (H-V10, H-V18).
 private struct ShareItemTile: View {
-    static let side: CGFloat = 72
+    static let side = Thumb.share
 
     let item: SharedItem
     let position: Int
     let count: Int
     let onRemove: () -> Void
     @State private var thumbnail: UIImage?
+    /// The copy has run 300 ms: its spinner shows.
+    @State private var spinner = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.tile)
+        let copying = item.state == .copying
         ZStack {
             Color.surfaceAlt
             if let thumbnail {
                 Image(uiImage: thumbnail).resizable().scaledToFill()
-            } else {
-                Image(systemName: symbol)
-                    .font(.bSymbol(22, maximum: 28))
-                    .foregroundStyle(failed ? Color.danger : Color.fgMuted)
+            } else if !(copying && spinner) {
+                VStack(spacing: Space.s1) {
+                    Image(systemName: symbol)
+                        .font(.bSymbol(22, weight: .semibold, maximum: 28))
+                        .foregroundStyle(failed ? Color.warnFg : Color.fgMuted)
+                    if let tag {
+                        Text(verbatim: tag)
+                            .font(.bTag)
+                            .foregroundStyle(Color.fgMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            // The tile is a fixed 72 pt: the tag scales up
+                            // to the largest non-accessibility size only.
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }
+                }
+                .padding(.horizontal, Space.s1)
             }
-            if item.state == .copying {
-                ProgressView()
+            if copying && spinner {
+                ProgressView().tint(Color.fgMuted)
             }
         }
         .frame(width: Self.side, height: Self.side)
         .clipShape(shape)
-        .overlay { shape.strokeBorder(failed ? Color.danger : Color.border, lineWidth: 1) }
+        .overlay { shape.strokeBorder(failed ? Color.warnBorder : Color.border, lineWidth: 1) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(value)
+        // The tag the tile shows, for the UI tests (VoiceOver hears the name).
+        .accessibilityIdentifier(tag.map { "share.item.\($0)" } ?? "share.item")
         .overlay(alignment: .topTrailing) {
             if failed {
-                Button(action: onRemove) {
-                    Image(systemName: "xmark")
-                        .font(.bSymbol(11, relativeTo: .caption, weight: .bold, maximum: 14))
-                        .foregroundStyle(Color.surface)
-                        .frame(width: 22, height: 22)
-                        .background(Color.fg, in: .circle)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .offset(x: 11, y: -11)
-                .accessibilityLabel(Text("Remove \(name)"))
-                .accessibilityIdentifier("share.removeItem")
+                RemoveBadge(label: String(localized: "Remove \(name)"), action: onRemove)
+                    .offset(RemoveTarget.offset)
+                    .accessibilityIdentifier("share.removeItem")
             }
         }
-        .padding(.trailing, failed ? Space.s2 : 0)
         .task(id: item.state) { thumbnail = await Self.thumbnail(for: item) }
+        .task(id: copying) {
+            guard copying else {
+                spinner = false
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { spinner = true }
+        }
     }
 
     private var failed: Bool {
@@ -273,8 +294,15 @@ private struct ShareItemTile: View {
         return switch item.kind {
         case .photo: "photo"
         case .video: "video"
-        case .file, .voice: "doc"
+        case .file, .voice: FileType.symbol(name: item.fileName, mime: item.mime)
         }
+    }
+
+    /// A file's extension, uppercased (« PDF »); nil for a photo, a video,
+    /// a failed item, or a name with no extension (the symbol alone).
+    private var tag: String? {
+        guard !failed, item.kind == .file || item.kind == .voice else { return nil }
+        return FileType.extensionLabel(item.fileName)
     }
 
     /// "Photo 1 of 3", "Video 2 of 3", "File, name": the tile's label, and
@@ -374,7 +402,8 @@ private struct ShareRecipients: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s2) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Color.fgSoft).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    .foregroundStyle(Color.fgSoft).accessibilityHidden(true)
                 TextField(text: $model.query, prompt: Text("Search").foregroundStyle(Color.fgSoft)) { Text("Search") }
                     .font(.bBody)
                     .foregroundStyle(Color.fg)
@@ -388,7 +417,12 @@ private struct ShareRecipients: View {
             .background(Color.field, in: .rect(cornerRadius: Radius.field))
 
             let chosen = model.chosen.compactMap { fp in model.targets.first { $0.contact.fingerprint == fp } }
-            if !chosen.isEmpty {
+            if chosen.isEmpty {
+                // The chips row's height is kept from the start (H-V8): the
+                // first choice moves nothing under the finger. A chip's own
+                // look, hidden: it follows Dynamic Type as a chip does.
+                ShareChipLabel(name: "M").hidden()
+            } else {
                 FlowLayout(spacing: Space.s2) {
                     ForEach(chosen, id: \.contact.fingerprint) { target in
                         ShareChip(target: target) { model.toggle(target.contact.fingerprint) }
@@ -459,7 +493,7 @@ private struct ShareTargetRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.bSymbol(24, maximum: 32))
+                    .font(.bSymbol(24, weight: .semibold, maximum: 32))
                     .foregroundStyle(selected ? Color.accent : Color.fgSoft)
                     .accessibilityHidden(true)
             }
@@ -484,21 +518,31 @@ private struct ShareChip: View {
     var body: some View {
         let name = ShareModel.name(of: target)
         Button(action: onRemove) {
-            HStack(spacing: Space.s2) {
-                Text(verbatim: name).font(.bBodySmall).foregroundStyle(Color.fg).lineLimit(1)
-                Image(systemName: "xmark")
-                    .font(.bSymbol(11, relativeTo: .caption, weight: .semibold, maximum: 16))
-                    .foregroundStyle(Color.fgMuted)
-            }
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s2)
-            .background(Color.wash, in: .rect(cornerRadius: Radius.chip))
-            .frame(minHeight: 44)
-            .contentShape(.rect)
+            ShareChipLabel(name: name)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Remove \(name)"))
         .accessibilityIdentifier("share.chip")
+    }
+}
+
+/// A chip's look: the name and its inline ×, at least 44 pt high. Also the
+/// hidden spacer that keeps the chips row's height while none is chosen.
+private struct ShareChipLabel: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: Space.s2) {
+            Text(verbatim: name).font(.bBodySmall).foregroundStyle(Color.fg).lineLimit(1)
+            Image(systemName: "xmark")
+                .font(.bSymbol(13, weight: .semibold, maximum: 20))
+                .foregroundStyle(Color.fgMuted)
+        }
+        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s2)
+        .background(Color.wash, in: .rect(cornerRadius: Radius.chip))
+        .frame(minHeight: 44)
+        .contentShape(.rect)
     }
 }
 
