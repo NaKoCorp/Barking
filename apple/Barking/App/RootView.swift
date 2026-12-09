@@ -72,6 +72,10 @@ struct MainTabView: View {
     /// The lock screen's Now Playing and remote commands for that player;
     /// the player clears it when it lets the session go (stop, Wipe).
     @State private var nowPlaying: NowPlaying
+    #if BARKING_DEV
+    /// `-BarkingUITestShareSheet`: the share sheet over the chats.
+    @State private var testShare = UITestFlags.shareSheet
+    #endif
     @Environment(AppRouter.self) private var router
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
@@ -121,6 +125,14 @@ struct MainTabView: View {
         .environment(voiceDrafts)
         // A wipe stops the voice before its files go.
         .onAppear { router.player = player }
+        #if BARKING_DEV
+        .fullScreenCover(isPresented: $testShare) {
+            UITestShareSheet(core: core) { _ in
+                testShare = false
+                router.prepareQueued()
+            }
+        }
+        #endif
         .onChange(of: phase, initial: true) { _, now in
             loop.scenePhaseChanged(to: now)
             // At launch and each return: what fell due meanwhile goes (the
@@ -151,6 +163,23 @@ struct MainTabView: View {
         }
         .onChange(of: phase) { _, now in
             if now == .background { Task { await root.backgrounded(core) } }
+        }
+        // What a share queued (partie G): prepared each time the app comes
+        // to the front; left for the processing task when it goes.
+        .onChange(of: phase, initial: true) { _, now in
+            switch now {
+            case .active: router.prepareQueued()
+            case .background:
+                // A run going now would be suspended mid-item: it stops, and
+                // the processing task takes the batch over.
+                let preparer = router.queuedPreparer()
+                Task {
+                    await preparer?.stop()
+                    let left = (try? await core.queuedBatches())?.isEmpty == false
+                    BackgroundPrepare.submitIfNeeded(pending: left)
+                }
+            default: break
+            }
         }
         // The core goes (a reset, a removed device): its syncs go with it.
         .onDisappear {

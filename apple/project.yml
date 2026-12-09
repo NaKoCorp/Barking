@@ -59,7 +59,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         # The generated bindings predate strict concurrency checks.
         SWIFT_STRICT_CONCURRENCY: minimal
-        # Linked into the notification extension.
+        # Linked into the notification and share extensions.
         APPLICATION_EXTENSION_API_ONLY: YES
 
   Barking:
@@ -70,9 +70,15 @@ targets:
       # license text are bundled as resources with the rest of this folder; the
       # notification extension does not include them.
       - Barking
+      # The share sheet, also shown in the app by the DEV hook
+      # `-BarkingUITestShareSheet` (partie G).
+      - path: ShareExtension/ShareModel.swift
+      - path: ShareExtension/ShareView.swift
+      - path: ShareExtension/ShareLockView.swift
     dependencies:
       - target: BarkingKit
       - target: NotificationService
+      - target: ShareExtension
     entitlements:
       path: Barking/Barking.entitlements
       properties:
@@ -107,8 +113,8 @@ targets:
         BarkingBootstrapNodes: $(BARKING_BOOTSTRAP_NODES)
         # Klipy API key for GIFs (empty: GIFs unavailable); set in Local.xcconfig, never committed.
         BarkingKlipyKey: $(BARKING_KLIPY_KEY)
-        UIBackgroundModes: [remote-notification, fetch, audio]
-        BGTaskSchedulerPermittedIdentifiers: [com.nakocorp.barking.refresh, com.nakocorp.barking.compress.*]
+        UIBackgroundModes: [remote-notification, fetch, audio, processing]
+        BGTaskSchedulerPermittedIdentifiers: [com.nakocorp.barking.refresh, com.nakocorp.barking.compress.*, com.nakocorp.barking.prepare]
         UIAppFonts: [FiraCode-Regular.ttf, FiraCode-Medium.ttf, FiraCode-SemiBold.ttf]
         NSCameraUsageDescription: Take photos and videos to send, and scan a contact's or a relay's Barking code.
         # Voice messages (spec partie E) and the sound of a filmed video
@@ -172,6 +178,68 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nakocorp.barking.NotificationService
         TARGETED_DEVICE_FAMILY: "1"
+
+  # The share sheet's "Barking" (spec partie G). It only queues: the app
+  # prepares, uploads and syncs (scripts/check.sh guard). It compiles the
+  # design system files it uses; none of them may call UIApplication.shared
+  # (APPLICATION_EXTENSION_API_ONLY). NavigationAppearance.swift and
+  # Components/Chat.swift do, and stay app-only.
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ShareExtension
+      - path: Barking/DesignSystem/Theme.swift
+      - path: Barking/DesignSystem/Typography.swift
+      - path: Barking/DesignSystem/Motion.swift
+      - path: Barking/DesignSystem/Haptics.swift
+      - path: Barking/DesignSystem/Previews.swift
+      - path: Barking/DesignSystem/Components/Buttons.swift
+      - path: Barking/DesignSystem/Components/Text.swift
+      - path: Barking/DesignSystem/Components/Fields.swift
+      - path: Barking/DesignSystem/Components/ListHeader.swift
+      - path: Barking/DesignSystem/Components/LockTile.swift
+      - path: Barking/DesignSystem/Components/Containers.swift
+      - path: Barking/DesignSystem/Components/InitialAvatar.swift
+      - path: Barking/DesignSystem/Colors.xcassets
+      - path: Barking/DesignSystem/Marks.xcassets
+      - path: Barking/DesignSystem/Fonts/FiraCode-Regular.ttf
+      - path: Barking/DesignSystem/Fonts/FiraCode-Medium.ttf
+      - path: Barking/DesignSystem/Fonts/FiraCode-SemiBold.ttf
+    dependencies:
+      - target: BarkingKit
+        embed: false
+    entitlements:
+      path: ShareExtension/ShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups: [$(BARKING_APP_GROUP)]
+        keychain-access-groups: [$(BARKING_KEYCHAIN_GROUP)]
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Barking
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        BarkingAppGroup: $(BARKING_APP_GROUP)
+        BarkingKeychainGroup: $(BARKING_KEYCHAIN_GROUP)
+        NSFaceIDUsageDescription: Confirm it’s you to share with Barking
+        UIAppFonts: [FiraCode-Regular.ttf, FiraCode-Medium.ttf, FiraCode-SemiBold.ttf]
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 100
+              NSExtensionActivationSupportsMovieWithMaxCount: 100
+              NSExtensionActivationSupportsFileWithMaxCount: 100
+              NSExtensionActivationSupportsWebURLWithMaxCount: 100
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nakocorp.barking.Share
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: accent
 
   BarkingTests:
     type: bundle.unit-test

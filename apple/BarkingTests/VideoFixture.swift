@@ -18,6 +18,8 @@ enum VideoFixture {
         var metadata = true
         var timedLocation = true
         var faststart = false
+        /// `.mov` or `.mp4` (the file's extension follows it).
+        var fileType = AVFileType.mov
     }
 
     static let location = "+48.8566+002.3522+035.000/"
@@ -28,14 +30,14 @@ enum VideoFixture {
 
     enum FixtureError: Error { case timedLocation }
 
-    /// Writes `<dir>/<UUID>.mov` and returns its URL.
+    /// Writes `<dir>/<UUID>.mov` (`.mp4`) and returns its URL.
     static func write(_ options: Options = .init(), to dir: URL) async throws -> URL {
-        let url = dir.appending(path: "\(UUID().uuidString).mov")
+        let url = dir.appending(path: "\(UUID().uuidString).\(options.fileType == .mp4 ? "mp4" : "mov")")
         let sample = SampleVideo.Options(size: options.size, seconds: options.seconds, fps: options.fps,
                                          transform: options.transform, audio: options.audio,
                                          channels: options.channels, noise: options.noise,
                                          pattern: options.pattern,
-                                         faststart: options.faststart, fileType: .mov)
+                                         faststart: options.faststart, fileType: options.fileType)
         try await SampleVideo.write(sample, to: url) { writer in
             if options.metadata {
                 writer.metadata = [

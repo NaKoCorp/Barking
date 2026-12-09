@@ -1017,7 +1017,7 @@ struct ConversationView: View {
             phase: phase,
             doubleTap: AlbumBubble.doubleTap(items: item.attachments, preparing: item.preparing, phase: phase,
                                              askOutcome: outcome),
-            actions: AlbumBubble.actions(phase, askOutcome: outcome))
+            actions: AlbumBubble.actions(phase, askOutcome: outcome, queued: AlbumPhase.queued(item.attachments)))
     }
 
     /// What VoiceOver says of an album first (`AlbumPhase.spoken`); nil for

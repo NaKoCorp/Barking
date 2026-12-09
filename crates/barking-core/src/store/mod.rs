@@ -87,6 +87,9 @@ pub enum AttachmentState {
     /// No chunk accepted for `UPLOAD_GIVE_UP_SECS`: waits for a manual
     /// retry.
     UploadFailed = 3,
+    /// Mine, shared from the extension, its raw source not prepared yet
+    /// (`core::share_queue`): never uploaded, given up, swept nor resent.
+    Queued = 4,
     /// Reference received, nothing downloaded.
     Announced = 10,
     Downloading = 11,
@@ -97,7 +100,9 @@ pub enum AttachmentState {
     /// Every holder answered `NotFound` past the reference's expiry.
     Expired = 14,
     /// No holder in the reference, or a device linked after the send or a
-    /// history import: never downloaded.
+    /// history import: never downloaded. Mine (`Direction::Out`): an item
+    /// of a share the app could not prepare (`core::share_queue`), withheld
+    /// from its message.
     Unavailable = 15,
 }
 
@@ -108,6 +113,7 @@ impl AttachmentState {
             1 => Ok(Self::Uploaded),
             2 => Ok(Self::Reuploading),
             3 => Ok(Self::UploadFailed),
+            4 => Ok(Self::Queued),
             10 => Ok(Self::Announced),
             11 => Ok(Self::Downloading),
             12 => Ok(Self::Downloaded),
@@ -932,13 +938,15 @@ impl Store {
         Ok(store)
     }
 
-    /// A new (empty) database gets the whole schema. Any other must be at
-    /// `SCHEMA_VERSION` (`check_version`): nothing is migrated (blank slate,
-    /// spec PQ "Contraintes"). Nothing is written to a refused database.
+    /// A new (empty) database gets the whole schema. A v14 one is migrated
+    /// (`schema::migrate_14`). Any other must be at `SCHEMA_VERSION`
+    /// (`check_version`): nothing older is migrated (blank slate, spec PQ
+    /// "Contraintes"). Nothing is written to a refused database.
     ///
-    /// The schema is created under `BEGIN IMMEDIATE`, emptiness checked
-    /// again inside: two first openings at once (the app and its extension)
-    /// create it once, the second one then checks the version.
+    /// The schema is created, or migrated, under `BEGIN IMMEDIATE`, the
+    /// emptiness or the version checked again inside: two first openings
+    /// at once (the app and its extension) create or migrate it once, the
+    /// second one then checks the version.
     fn apply_schema(&self) -> Result<()> {
         if self.object_count()? == 0 {
             let tx = rusqlite::Transaction::new_unchecked(
@@ -953,8 +961,38 @@ impl Store {
                 schema::create(&tx).map_err(map_err)?;
             }
             tx.commit().map_err(map_err)?;
+        } else if self.has_meta()?
+            && self.get_meta::<u32>("schema_version")? == Some(schema::MIGRATED_FROM)
+        {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )
+            .map_err(map_err)?;
+            let version: Option<Vec<u8>> = tx
+                .query_row("SELECT v FROM meta WHERE k = 'schema_version'", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(map_err)?;
+            let version = version.and_then(|v| postcard::from_bytes::<u32>(&v).ok());
+            if version == Some(schema::MIGRATED_FROM) {
+                schema::migrate_14(&tx).map_err(map_err)?;
+            }
+            tx.commit().map_err(map_err)?;
         }
         self.check_version()
+    }
+
+    /// The database holds the `meta` table.
+    fn has_meta(&self) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(map_err)
     }
 
     /// Objects (tables, indexes) in the database: 0 for a new one.
@@ -967,19 +1005,13 @@ impl Store {
     /// Checks the schema version of a database that holds objects.
     /// `IncompatibleStore` only when an earlier version is positively shown:
     /// no `meta` table, no `schema_version` row, or a version below
-    /// `SCHEMA_VERSION`. A newer version is `Store`; any read error (busy,
-    /// I/O, an undecodable version) is returned as it is, never taken for an
-    /// old database: the app erases an incompatible one.
+    /// `SCHEMA_VERSION` other than `MIGRATED_FROM`. A newer version is
+    /// `Store`, and so is a v14 one (`open_read` before the writer migrated
+    /// it: never erased); any read error (busy, I/O, an undecodable version)
+    /// is returned as it is, never taken for an old database: the app
+    /// erases an incompatible one.
     fn check_version(&self) -> Result<()> {
-        let has_meta: bool = self
-            .conn
-            .query_row(
-                "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_err)?;
-        if !has_meta {
+        if !self.has_meta()? {
             return Err(CoreError::IncompatibleStore);
         }
         match self.get_meta::<u32>("schema_version")? {
@@ -987,6 +1019,9 @@ impl Store {
             Some(v) if v > schema::SCHEMA_VERSION => Err(CoreError::Store(
                 "database newer than this version of Barking".into(),
             )),
+            Some(schema::MIGRATED_FROM) => {
+                Err(CoreError::Store("database schema not current".into()))
+            }
             Some(_) | None => Err(CoreError::IncompatibleStore),
         }
     }

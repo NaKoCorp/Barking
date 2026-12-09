@@ -100,6 +100,11 @@ pub enum CoreError {
     /// text names the operation, never the path). Added last.
     #[error("attachment file error: {0}")]
     File(&'static str),
+    /// A queued share batch that is gone (`Core::complete_queued`): every
+    /// message of it erased or stranded, or the batch already completed.
+    /// Added last.
+    #[error("not found")]
+    NotFound,
 }
 
 impl From<barking_packet::PacketError> for CoreError {

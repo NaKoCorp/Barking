@@ -193,9 +193,10 @@ public enum VideoPreparer {
     /// Duration, output size, estimate, the poster frame's BlurHash and
     /// what the source carried, in a few milliseconds and outside any
     /// queue. Throws `.unreadable` when the source has no video track or no
-    /// duration.
-    public static func probe(_ source: URL) async throws -> VideoProbe {
-        let mime = mime(of: source)
+    /// duration. `mime`: what a source without an extension (a queued
+    /// share) is, as `mime(of:given:)` takes it.
+    public static func probe(_ source: URL, mime given: String? = nil) async throws -> VideoProbe {
+        let mime = mime(of: source, given: given)
         let asset = VideoPoster.asset(url: source, mime: mime)
         do {
             let tracks = try await asset.load(.tracks)
@@ -234,9 +235,12 @@ public enum VideoPreparer {
     }
 
     /// A picked source keeps its extension: `.mov`, `.mp4`, `.m4v`. What
-    /// the source is read as, by the probe and the preview's poster.
-    public static func mime(of source: URL) -> String {
-        UTType(filenameExtension: source.pathExtension)?.preferredMIMEType ?? "video/mp4"
+    /// the source is read as, by the probe and the preview's poster. A
+    /// queued share's source has none: the MIME `given` with it, once
+    /// `VideoPoster` allowlists it, wins.
+    public static func mime(of source: URL, given: String? = nil) -> String {
+        if let given, VideoPoster.mimes.contains(given) { return given }
+        return UTType(filenameExtension: source.pathExtension)?.preferredMIMEType ?? "video/mp4"
     }
 
     /// The first enabled track of `type`, else its first track: the one the
@@ -281,11 +285,11 @@ extension VideoPreparer {
     /// while `isActive()` is false is `.interrupted`, never a failure. Task
     /// cancellation stops both at once. Nothing is left in `dir` on any
     /// throw.
-    public static func prepare(_ source: URL, probe: VideoProbe, into dir: URL,
+    public static func prepare(_ source: URL, mime: String? = nil, probe: VideoProbe, into dir: URL,
                                freeBytes: (URL) -> UInt64? = VideoPreparer.freeBytes,
                                isActive: @Sendable () -> Bool = { true },
                                progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedVideo {
-        try await prepare(source, probe: probe, into: dir, freeBytes: freeBytes, isActive: isActive,
+        try await prepare(source, mime: mime, probe: probe, into: dir, freeBytes: freeBytes, isActive: isActive,
                           fault: nil, progress: progress)
     }
 
@@ -331,7 +335,7 @@ extension VideoPreparer {
 
     /// `prepare`, with a writer failure injected and the output's limit
     /// lowered (tests only, F34).
-    static func prepare(_ source: URL, probe: VideoProbe, into dir: URL,
+    static func prepare(_ source: URL, mime: String? = nil, probe: VideoProbe, into dir: URL,
                         freeBytes: (URL) -> UInt64? = VideoPreparer.freeBytes,
                         isActive: @Sendable () -> Bool = { true }, fault: Fault?,
                         maxOutputBytes: UInt64 = VideoPreparer.maxBytes,
@@ -342,7 +346,7 @@ extension VideoPreparer {
 
         let setup: Compression.Setup
         do {
-            setup = try await compressionSetup(source, probe: probe)
+            setup = try await compressionSetup(source, mime: mime, probe: probe)
         } catch let error as CancellationError {
             throw error
         } catch {
@@ -398,10 +402,11 @@ extension VideoPreparer {
     /// video track and first audio track (no timed metadata track can pass),
     /// and the video composition that fits the frame upright into the
     /// output size, in BT.709.
-    private static func compressionSetup(_ source: URL, probe: VideoProbe) async throws -> Compression.Setup {
+    private static func compressionSetup(_ source: URL, mime given: String?,
+                                         probe: VideoProbe) async throws -> Compression.Setup {
         let size = (try FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.uint64Value
         guard let originalBytes = size else { throw VideoPreparationError.unreadable }
-        let asset = VideoPoster.asset(url: source, mime: mime(of: source))
+        let asset = VideoPoster.asset(url: source, mime: mime(of: source, given: given))
         let tracks = try await asset.load(.tracks)
         guard let video = try await firstTrack(.video, of: tracks) else { throw VideoPreparationError.unreadable }
         let (natural, transform, sourceRate, videoRange) = try await video.load(

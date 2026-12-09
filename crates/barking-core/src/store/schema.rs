@@ -1,13 +1,18 @@
-//! SQL storage schema (v14), created whole in a new database.
+//! SQL storage schema (v15), created whole in a new database.
 //!
-//! Blank slate (spec PQ "Contraintes"): there is no migration. A database
-//! written by an earlier version (a lower `schema_version`, or tables
-//! without a version) is refused with `CoreError::IncompatibleStore`, and
-//! the app erases it and starts onboarding again.
+//! Blank slate (spec PQ "Contraintes") up to v14: a database written by a
+//! version before v14 (a lower `schema_version`, or tables without a
+//! version) is refused with `CoreError::IncompatibleStore`, and the app
+//! erases it and starts onboarding again. A v14 database is migrated to
+//! v15 (`migrate_14`, the share queue: plan partie G, "the queue lives in
+//! the core").
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
+
+/// The one earlier version migrated (`migrate_14`) rather than refused.
+pub const MIGRATED_FROM: u32 = 14;
 
 /// The whole schema.
 ///
@@ -114,6 +119,12 @@ pub const SCHEMA_VERSION: u32 = 14;
 ///   (`count`, the last at `last_at`, `owed` while not answered yet).
 ///   `meta('attachment_reupload_day')` holds `(day, bytes)`, the re-upload
 ///   budget spent on a UTC day.
+/// - Share queue (v15, spec partie G; `core::share_queue`):
+///   `share_batches` one per `queue_attachments` call (`id` never reused,
+///   `AUTOINCREMENT`: a stale batch id never lands on a newer batch);
+///   `attachments.batch` names the batch of a queued attachment
+///   (`AttachmentState::Queued`, its `file` the raw source), NULL
+///   otherwise.
 const SCHEMA: &str = "
 CREATE TABLE meta (
     k TEXT PRIMARY KEY NOT NULL,
@@ -362,8 +373,10 @@ CREATE TABLE attachments (
     erased_at INTEGER,
     played_at INTEGER,
     created_at INTEGER NOT NULL,
+    batch INTEGER,
     UNIQUE (direction, sender_fp, wire_id)
 );
+CREATE INDEX attachments_batch ON attachments(batch) WHERE batch IS NOT NULL;
 CREATE TABLE message_attachments (
     message_row INTEGER NOT NULL,
     idx INTEGER NOT NULL,
@@ -397,14 +410,42 @@ CREATE TABLE attachment_asks (
 );
 ";
 
+/// The share queue (v15): created with the schema, or added by
+/// `migrate_14`.
+const SHARE_QUEUE: &str = "
+CREATE TABLE share_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL
+);
+";
+
 /// Creates the whole schema in an empty database and sets its
 /// `schema_version`. The caller holds the transaction (`Store::open`:
 /// `BEGIN IMMEDIATE`, emptiness checked inside).
 pub fn create(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(SHARE_QUEUE)?;
     let version = postcard::to_allocvec(&SCHEMA_VERSION).unwrap_or_default();
     conn.execute(
         "INSERT INTO meta(k, v) VALUES ('schema_version', ?1)",
+        params![version],
+    )?;
+    Ok(())
+}
+
+/// Migrates a v14 database to v15: the share queue (`SHARE_QUEUE`,
+/// `attachments.batch` and its index). Nothing else changes, every row is
+/// kept. The caller holds the transaction (`Store::open`: `BEGIN
+/// IMMEDIATE`, the version checked again inside).
+pub fn migrate_14(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE attachments ADD COLUMN batch INTEGER; \
+         CREATE INDEX attachments_batch ON attachments(batch) WHERE batch IS NOT NULL;",
+    )?;
+    conn.execute_batch(SHARE_QUEUE)?;
+    let version = postcard::to_allocvec(&SCHEMA_VERSION).unwrap_or_default();
+    conn.execute(
+        "UPDATE meta SET v = ?1 WHERE k = 'schema_version'",
         params![version],
     )?;
     Ok(())

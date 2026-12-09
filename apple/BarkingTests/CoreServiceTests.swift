@@ -365,6 +365,42 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertTrue(requested.allSatisfy { $0 == CoreService.transferTick }, "\(requested)")
     }
 
+    /// A queued batch completed (partie G): the core gets the entries, the
+    /// bubbles reload, and a run starts as after a send; none prepared, no
+    /// run.
+    func testCompleteQueuedPublishesAndRuns() async throws {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
+        let seen = Seen(await core.changes)
+        let left = try await core.completeQueued(7, items: [photo(), nil])
+        XCTAssertEqual(left, [7])
+        XCTAssertEqual(d.completions.map(\.batch), [7])
+        XCTAssertEqual(d.completions.first?.items, [photo(), nil])
+        let ok = await seen.eventually { $0.contains(.transfers) && $0.contains(.contacts) }
+        XCTAssertTrue(ok, "\(seen.all)")
+        await eventually { d.transferDeadlines.count == 1 }
+        XCTAssertEqual(d.transferDeadlines, [Budget.appWorkMs - Budget.shutdownMs])
+        _ = try await core.completeQueued(8, items: [nil])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(d.transferDeadlines.count, 1, "nothing to upload")
+    }
+
+    /// A share queued: each recipient's conversation and the chat list reload.
+    func testQueueAttachmentsPublishes() async throws {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
+        let seen = Seen(await core.changes)
+        let input = QueuedInput(path: "/s/0", kind: .photo, fileName: nil, mime: "image/jpeg")
+        let ids = try await core.queueAttachments([input], to: ["FP1", "FP2"], caption: "")
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertEqual(d.queueCalls.first?.contacts, ["FP1", "FP2"])
+        let ok = await seen.eventually {
+            $0.contains(.messages(contact: "FP1")) && $0.contains(.messages(contact: "FP2")) && $0.contains(.contacts)
+        }
+        XCTAssertTrue(ok, "\(seen.all)")
+        XCTAssertTrue(d.transferDeadlines.isEmpty, "the app prepares it first")
+    }
+
     /// An album: the core gets the items and the caption, the conversation
     /// and the chat list reload, and a run starts with the app's budget.
     func testSendAttachmentsPublishesAndRuns() async throws {

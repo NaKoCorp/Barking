@@ -1003,6 +1003,48 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             return contacts.map { _ in nextSentId += 1; return nextSentId }
         }
     }
+    // The share queue (partie G): a plain record of the calls.
+    private var _queuedBatches: [QueuedBatch] = []
+    /// What `queuedBatches` returns.
+    var queuedBatchList: [QueuedBatch] {
+        get { lock.withLock { _queuedBatches } }
+        set { lock.withLock { _queuedBatches = newValue } }
+    }
+    private var _completions: [(batch: Int64, items: [AttachmentInput?])] = []
+    /// The `completeQueued` calls, in order.
+    var completions: [(batch: Int64, items: [AttachmentInput?])] { lock.withLock { _completions } }
+    private var _queueCalls: [(contacts: [String], items: [QueuedInput], caption: String)] = []
+    /// The `queueAttachments` calls, in order.
+    var queueCalls: [(contacts: [String], items: [QueuedInput], caption: String)] { lock.withLock { _queueCalls } }
+    /// Thrown by `completeQueued` when set.
+    var completeError: Error? {
+        get { lock.withLock { _completeError } }
+        set { lock.withLock { _completeError = newValue } }
+    }
+    private var _completeError: Error?
+    /// What `shareTargets` returns.
+    var shareTargetList: [ShareTarget] {
+        get { lock.withLock { _shareTargets } }
+        set { lock.withLock { _shareTargets = newValue } }
+    }
+    private var _shareTargets: [ShareTarget] = []
+    func queueAttachments(contacts: [String], items: [QueuedInput], caption: String) throws -> [Int64] {
+        if let sendError { throw sendError }
+        return lock.withLock {
+            _queueCalls.append((contacts, items, caption))
+            return contacts.map { _ in nextSentId += 1; return nextSentId }
+        }
+    }
+    func queuedBatches() throws -> [QueuedBatch] { lock.withLock { _queuedBatches } }
+    func completeQueued(batch: Int64, items: [AttachmentInput?]) throws -> [Int64] {
+        if let error = lock.withLock({ _completeError }) { throw error }
+        return lock.withLock {
+            _completions.append((batch, items))
+            _queuedBatches.removeAll { $0.batch == batch }
+            return items.contains { $0 != nil } ? [batch] : []
+        }
+    }
+    func shareTargets() throws -> [ShareTarget] { lock.withLock { _shareTargets } }
     private var _attachmentReads: [Int64] = []
     /// The messages `attachments` was read for, in order.
     var attachmentReads: [Int64] { lock.withLock { _attachmentReads } }

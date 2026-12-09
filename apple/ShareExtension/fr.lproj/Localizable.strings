@@ -1,0 +1,32 @@
+/* L’extension de partage (spec partie G, décision « copy »), en « tu ». */
+"Barking" = "Barking";
+"Send" = "Envoyer";
+"Cancel" = "Annuler";
+"Search" = "Rechercher";
+"Recent" = "Récents";
+"Add a caption" = "Ajoute une légende";
+"Message" = "Message";
+"Up to 5 recipients" = "5 destinataires au plus";
+"Up to 10 items" = "10 éléments au plus";
+"This item is over 200 MB" = "Cet élément dépasse 200 Mo";
+"Couldn’t read this item" = "Impossible de lire cet élément";
+"Too long" = "Trop long";
+"Barking is busy. Try again in a moment." = "Barking est occupé. Réessaie dans un instant.";
+"Barking is locked" = "Barking est verrouillé";
+"Unlock" = "Déverrouiller";
+"Unlock Barking to share" = "Déverrouille Barking pour partager";
+"Open Barking to get started" = "Ouvre Barking pour commencer";
+"Close" = "Fermer";
+"No conversations yet" = "Aucune conversation pour l’instant";
+"No results" = "Aucun résultat";
+"Remove" = "Retirer";
+"In progress" = "En cours";
+/* Les libellés VoiceOver des éléments et les pastilles. */
+"Photo %lld of %lld" = "Photo %1$lld sur %2$lld";
+"Video %lld of %lld" = "Vidéo %1$lld sur %2$lld";
+"File, %@" = "Fichier, %@";
+"File" = "Fichier";
+"Remove %@" = "Retirer %@";
+/* L’action du bandeau « occupé » après une lecture des destinataires manquée. */
+"Try again" = "Réessayer";
+"Load the conversations again" = "Recharge les conversations";
