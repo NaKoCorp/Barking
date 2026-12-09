@@ -16,6 +16,7 @@ struct ConversationView: View {
     /// Told while this conversation is on screen: syncs every 15 s.
     @Environment(\.syncLoop) private var syncLoop
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The app's language: notices and quotes follow it, not only the device's.
     @Environment(\.locale) private var locale
@@ -247,6 +248,18 @@ struct ConversationView: View {
         }
     }
 
+    /// Held at the bottom: brought back to the last message, then again
+    /// once a running animation (the keyboard's, a trait change's) is over,
+    /// as a scroll asked during it may be dropped.
+    private func repinIfPinned(_ proxy: ScrollViewProxy) {
+        guard pinned, scrollTarget == nil, let last = model.items.last?.rowKey else { return }
+        proxy.scrollTo(last, anchor: .bottom)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard scrollTarget == nil, model.items.last?.rowKey == last else { return }
+            proxy.scrollTo(last, anchor: .bottom)
+        }
+    }
+
     /// Key changed or not verified, then the invitation, then a notice:
     /// those of one place (`scrollsWithThread`).
     private func banners(inThread: Bool) -> some View {
@@ -340,16 +353,14 @@ struct ConversationView: View {
             .onScrollGeometryChange(for: CGFloat.self) { g in
                 g.containerSize.height
             } action: { old, new in
-                guard new < old, pinned, scrollTarget == nil,
-                      let last = model.items.last?.rowKey else { return }
-                proxy.scrollTo(last, anchor: .bottom)
-                // Again once the keyboard's animation is over: a scroll
-                // asked during it may be dropped.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    guard scrollTarget == nil, model.items.last?.rowKey == last else { return }
-                    proxy.scrollTo(last, anchor: .bottom)
-                }
+                guard new < old else { return }
+                repinIfPinned(proxy)
             }
+            // Light ↔ dark or a text size change while held at the bottom:
+            // the lazy stack measures its rows again and the anchor alone
+            // left the last bubble under the composer.
+            .onChange(of: colorScheme) { _, _ in repinIfPinned(proxy) }
+            .onChange(of: dynamicTypeSize) { _, _ in repinIfPinned(proxy) }
             // A message I send while reading higher up: brought into
             // view. At the bottom the anchor already shows it, and a
             // received message never moves what I am reading.
