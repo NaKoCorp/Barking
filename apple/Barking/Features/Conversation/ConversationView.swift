@@ -135,8 +135,9 @@ struct ConversationView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            // At accessibility sizes they are the thread's first rows instead.
-            if !Self.bannersScroll(dynamicTypeSize) { bannerArea }
+            // At accessibility sizes only key changed and a notice stay
+            // here; the others are the thread's first rows.
+            bannerArea
             // A system line like the day separators, not a banner: the root
             // key did not change (§7.7).
             if let line = model.deviceChangedText {
@@ -186,7 +187,30 @@ struct ConversationView: View {
         size.isAccessibilitySize
     }
 
-    /// The banners whole, below accessibility sizes: when they no longer fit half
+    /// The conversation's banners, for where each one goes.
+    enum BannerKind: CaseIterable {
+        case keyChanged, unverified, pendingInvite, noInvitation, notice
+    }
+
+    /// Only the persistent, non-urgent ones scroll with the thread at
+    /// accessibility sizes (not verified, the invitation). A failure notice
+    /// must be seen where the user is, at the bottom of the thread, and a
+    /// key change is a security warning that can come mid-session: both
+    /// stay pinned above the thread at every size.
+    static func scrollsWithThread(_ kind: BannerKind, at size: DynamicTypeSize) -> Bool {
+        guard bannersScroll(size) else { return false }
+        switch kind {
+        case .unverified, .pendingInvite, .noInvitation: return true
+        case .keyChanged, .notice: return false
+        }
+    }
+
+    /// Which banners a place shows: above the thread, or in it.
+    private func shows(_ kind: BannerKind, inThread: Bool) -> Bool {
+        Self.scrollsWithThread(kind, at: dynamicTypeSize) == inThread
+    }
+
+    /// The pinned banners whole (all of them below accessibility sizes): when they no longer fit half
     /// the screen (two or three stacked at accessibility sizes), they
     /// scroll in that half rather than cut their words, and every action
     /// stays within reach (invitations/rescue §11.1, AX5).
@@ -201,11 +225,11 @@ struct ConversationView: View {
         let cap = contentHeight > 0 ? contentHeight / 2 : .infinity
         return Group {
             if bannersHeight <= cap {
-                banners
+                banners(inThread: false)
             } else {
                 // Says it scrolls: the indicator stays and flashes on arrival,
                 // and a hairline closes the half so a cut line reads as more.
-                ScrollView { banners.padding(.bottom, 8) }
+                ScrollView { banners(inThread: false).padding(.bottom, 8) }
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollIndicators(.visible)
                     .scrollIndicatorsFlash(onAppear: true)
@@ -215,7 +239,7 @@ struct ConversationView: View {
             }
         }
         .background(alignment: .top) {
-            banners
+            banners(inThread: false)
                 .fixedSize(horizontal: false, vertical: true)
                 .hidden()
                 .accessibilityHidden(true)
@@ -223,14 +247,17 @@ struct ConversationView: View {
         }
     }
 
-    /// Key changed or not verified, then the invitation, then a notice.
-    private var banners: some View {
+    /// Key changed or not verified, then the invitation, then a notice:
+    /// those of one place (`scrollsWithThread`).
+    private func banners(inThread: Bool) -> some View {
         VStack(spacing: 0) {
             if model.keyChanged {
+                if shows(.keyChanged, inThread: inThread) {
                 Banner(kind: .danger, title: "\(model.name)'s key changed.",
                        message: "Compare your safety code again.")
                     .padding(.horizontal, 16).padding(.top, 8)
-            } else if model.showsUnverified {
+                }
+            } else if model.showsUnverified, shows(.unverified, inThread: inThread) {
                 Banner(kind: .warning, title: "\(model.name) is not verified.",
                        message: "Compare your safety code before sending anything sensitive.",
                        action: .init(label: "Verify now", hint: "Opens the safety code.") { verifying = true })
@@ -238,11 +265,13 @@ struct ConversationView: View {
                     .accessibilityIdentifier("conversation.unverified")
             }
             if model.showsPendingInvite {
-                pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
-            } else if model.showsNoInvitation {
+                if shows(.pendingInvite, inThread: inThread) {
+                    pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
+                }
+            } else if model.showsNoInvitation, shows(.noInvitation, inThread: inThread) {
                 noInvitationBanner.padding(.horizontal, 16).padding(.top, 8)
             }
-            if let notice = model.notice {
+            if let notice = model.notice, shows(.notice, inThread: inThread) {
                 noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
             }
         }
@@ -253,32 +282,36 @@ struct ConversationView: View {
             ScrollView {
                 let shown = ConversationModel.metaShown(model.items,
                                                         accessibilitySize: dynamicTypeSize.isAccessibilitySize)
-                // The same banners and actions, above the oldest message: the
-                // thread opens at its bottom, and they scroll away with it.
-                if Self.bannersScroll(dynamicTypeSize) {
-                    banners
-                    if model.loaded, model.items.isEmpty {
-                        EmptyConversation(name: model.name).padding(.top, Space.section)
-                    }
-                }
-                LazyVStack(spacing: 8) {
-                    ForEach(groupedByDay, id: \.day) { group in
-                        Text(verbatim: DayLabel.text(for: group.day))
-                            .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
-                            .padding(.top, 8)
-                        // By `rowKey`: my album's core row takes over its local
-                        // row in place.
-                        ForEach(group.items, id: \.rowKey) { item in
-                            row(item, showsMeta: shown.contains(item.id))
-                                .id(item.rowKey)
-                                // A cancelled message leaves (§6.3); at once under Reduce Motion.
-                                .transition(.asymmetric(insertion: .identity,
-                                                        removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing))))
+                // One stack, no spacing of its own: from the last banner to
+                // the first day label, the same gap as when pinned.
+                VStack(spacing: 0) {
+                    // The same banners and actions, above the oldest message: the
+                    // thread opens at its bottom, and they scroll away with it.
+                    if Self.bannersScroll(dynamicTypeSize) {
+                        banners(inThread: true)
+                        if model.loaded, model.items.isEmpty {
+                            EmptyConversation(name: model.name).padding(.top, Space.section)
                         }
                     }
+                    LazyVStack(spacing: 8) {
+                        ForEach(groupedByDay, id: \.day) { group in
+                            Text(verbatim: DayLabel.text(for: group.day))
+                                .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
+                                .padding(.top, 8)
+                            // By `rowKey`: my album's core row takes over its local
+                            // row in place.
+                            ForEach(group.items, id: \.rowKey) { item in
+                                row(item, showsMeta: shown.contains(item.id))
+                                    .id(item.rowKey)
+                                    // A cancelled message leaves (§6.3); at once under Reduce Motion.
+                                    .transition(.asymmetric(insertion: .identity,
+                                                            removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing))))
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.rowKey))
                 }
-                .padding(16)
-                .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.rowKey))
             }
             .accessibilityIdentifier("conversation.thread")
             // Held at the bottom: it opens there, and the keyboard or a

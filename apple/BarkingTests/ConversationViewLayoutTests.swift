@@ -14,4 +14,22 @@ final class ConversationViewLayoutTests: XCTestCase {
         XCTAssertTrue(ConversationView.bannersScroll(.accessibility3))
         XCTAssertTrue(ConversationView.bannersScroll(.accessibility5))
     }
+
+    /// Fix round 1 (controller ruling, review Important 1 / Minor 1): only
+    /// the persistent, non-urgent banners scroll with the thread. A failure
+    /// notice and "key changed" stay pinned above it at every size, where
+    /// the user is.
+    func testOnlyPersistentBannersScroll() {
+        typealias Kind = ConversationView.BannerKind
+        for size in [DynamicTypeSize.accessibility1, .accessibility3, .accessibility5] {
+            XCTAssertTrue(ConversationView.scrollsWithThread(.unverified, at: size))
+            XCTAssertTrue(ConversationView.scrollsWithThread(.pendingInvite, at: size))
+            XCTAssertTrue(ConversationView.scrollsWithThread(.noInvitation, at: size))
+            XCTAssertFalse(ConversationView.scrollsWithThread(.keyChanged, at: size))
+            XCTAssertFalse(ConversationView.scrollsWithThread(.notice, at: size))
+        }
+        for kind in Kind.allCases {
+            XCTAssertFalse(ConversationView.scrollsWithThread(kind, at: .xxxLarge), "\(kind) pinned below AX")
+        }
+    }
 }

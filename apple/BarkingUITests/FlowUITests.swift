@@ -423,6 +423,14 @@ final class AccessibilityUITests: XCTestCase {
         let window = app.windows.firstMatch.frame
         XCTAssertTrue(app.descendants(matching: .any)["conversation.unverified"].waitForExistence(timeout: 10),
                       "the unverified banner")
+        // H-V2: at accessibility sizes they are rows of the thread, not
+        // pinned above it in their own area.
+        let thread = app.scrollViews["conversation.thread"]
+        XCTAssertTrue(thread.descendants(matching: .any)["conversation.unverified"].exists,
+                      "the unverified banner is not in the thread")
+        XCTAssertTrue(thread.descendants(matching: .any)["conversation.pendingInvite"].exists,
+                      "the pending invitation is not in the thread")
+        XCTAssertFalse(app.scrollViews["conversation.banners"].exists, "a pinned banner area at AX5")
         // Just invited: Resend is off and says when it opens, in words.
         let waiting = app.buttons["Renvoyer"].firstMatch
         XCTAssertTrue(waiting.waitForExistence(timeout: 10), "the pending invitation's action")
@@ -450,19 +458,24 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertTrue(three.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Non envoyé. Réessaie dans un instant."))
             .firstMatch.waitForExistence(timeout: 5), "the failed resend's notice")
         XCTAssertTrue(three.descendants(matching: .any)["conversation.unverified"].exists, "still three banners")
+        // A failure notice stays pinned above the thread, where the user is.
+        let notice = three.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Non envoyé.")).firstMatch
+        XCTAssertFalse(three.scrollViews["conversation.thread"].staticTexts
+            .matching(NSPredicate(format: "label CONTAINS %@", "Non envoyé.")).firstMatch.exists,
+                       "the notice scrolls with the thread")
+        XCTAssertTrue(window.contains(notice.frame), "the notice is off screen: \(notice.frame)")
         reach(resend, in: three)
         XCTAssertTrue(window.contains(resend.frame), "Renvoyer cut with three banners: \(resend.frame)")
         XCTAssertTrue(resend.isHittable, "Renvoyer out of reach with three banners: \(resend.frame)")
         add(XCTAttachment(screenshot: three.screenshot()))
     }
 
-    /// Swipes the conversation's banners, the thread at accessibility sizes
-    /// (they are its first rows) or their own area when too tall below
-    /// them, until `element` is whole on screen and hittable.
+    /// Swipes the thread, whose first rows the invitation and unverified
+    /// banners are at accessibility sizes, until `element` is whole on
+    /// screen and hittable.
     private func reach(_ element: XCUIElement, in app: XCUIApplication) {
         let window = app.windows.firstMatch.frame
-        let banners = app.scrollViews["conversation.banners"]
-        let area = banners.exists ? banners : app.scrollViews["conversation.thread"]
+        let area = app.scrollViews["conversation.thread"]
         for _ in 0..<8 where !(element.isHittable && window.contains(element.frame)) {
             guard area.exists else { return }
             let up = element.frame.midY > area.frame.midY
