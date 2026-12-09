@@ -135,7 +135,8 @@ struct ConversationView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            bannerArea
+            // At accessibility sizes they are the thread's first rows instead.
+            if !Self.bannersScroll(dynamicTypeSize) { bannerArea }
             // A system line like the day separators, not a banner: the root
             // key did not change (§7.7).
             if let line = model.deviceChangedText {
@@ -149,7 +150,10 @@ struct ConversationView: View {
             }
             messages
                 .overlay {
-                    if model.loaded, model.items.isEmpty { EmptyConversation(name: model.name) }
+                    // With the banners in the thread, it is under them there.
+                    if model.loaded, model.items.isEmpty, !Self.bannersScroll(dynamicTypeSize) {
+                        EmptyConversation(name: model.name)
+                    }
                 }
             if let e = model.sendError {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
@@ -173,7 +177,16 @@ struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// The banners whole, at every text size: when they no longer fit half
+    /// The banners scroll with the thread, as its first rows, rather than
+    /// stay pinned above it (plan Decision "AX3 banners", H-V2): at AX3 two
+    /// of them took two thirds of the screen, and an album with its cancel
+    /// no longer fit in what was left. Below accessibility sizes they stay
+    /// pinned (`bannerArea`).
+    static func bannersScroll(_ size: DynamicTypeSize) -> Bool {
+        size.isAccessibilitySize
+    }
+
+    /// The banners whole, below accessibility sizes: when they no longer fit half
     /// the screen (two or three stacked at accessibility sizes), they
     /// scroll in that half rather than cut their words, and every action
     /// stays within reach (invitations/rescue §11.1, AX5).
@@ -240,6 +253,14 @@ struct ConversationView: View {
             ScrollView {
                 let shown = ConversationModel.metaShown(model.items,
                                                         accessibilitySize: dynamicTypeSize.isAccessibilitySize)
+                // The same banners and actions, above the oldest message: the
+                // thread opens at its bottom, and they scroll away with it.
+                if Self.bannersScroll(dynamicTypeSize) {
+                    banners
+                    if model.loaded, model.items.isEmpty {
+                        EmptyConversation(name: model.name).padding(.top, Space.section)
+                    }
+                }
                 LazyVStack(spacing: 8) {
                     ForEach(groupedByDay, id: \.day) { group in
                         Text(verbatim: DayLabel.text(for: group.day))
@@ -259,6 +280,7 @@ struct ConversationView: View {
                 .padding(16)
                 .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.rowKey))
             }
+            .accessibilityIdentifier("conversation.thread")
             // Held at the bottom: it opens there, and the keyboard or a
             // new bubble keeps the last message in view without a jump.
             .defaultScrollAnchor(.bottom)

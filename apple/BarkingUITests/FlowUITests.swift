@@ -427,8 +427,8 @@ final class AccessibilityUITests: XCTestCase {
         let waiting = app.buttons["Renvoyer"].firstMatch
         XCTAssertTrue(waiting.waitForExistence(timeout: 10), "the pending invitation's action")
         XCTAssertFalse(waiting.isEnabled)
-        // Too tall for half the screen, the banners scroll there: the action
-        // is a swipe away within them, never cut.
+        // At accessibility sizes the banners are the thread's first rows:
+        // the action is a swipe away within it, never cut.
         reach(waiting, in: app)
         XCTAssertTrue(window.contains(waiting.frame), "the dimmed label is cut: \(waiting.frame) in \(window)")
         // Wrapped over several lines, never truncated to one (44 pt is one).
@@ -456,11 +456,13 @@ final class AccessibilityUITests: XCTestCase {
         add(XCTAttachment(screenshot: three.screenshot()))
     }
 
-    /// Swipes the conversation's banner area (scrolling when they are too
-    /// tall) until `element` is whole on screen and hittable.
+    /// Swipes the conversation's banners, the thread at accessibility sizes
+    /// (they are its first rows) or their own area when too tall below
+    /// them, until `element` is whole on screen and hittable.
     private func reach(_ element: XCUIElement, in app: XCUIApplication) {
         let window = app.windows.firstMatch.frame
-        let area = app.scrollViews["conversation.banners"]
+        let banners = app.scrollViews["conversation.banners"]
+        let area = banners.exists ? banners : app.scrollViews["conversation.thread"]
         for _ in 0..<8 where !(element.isHittable && window.contains(element.frame)) {
             guard area.exists else { return }
             let up = element.frame.midY > area.frame.midY
