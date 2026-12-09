@@ -56,6 +56,22 @@ final class FileBubbleTests: XCTestCase {
         XCTAssertEqual(FileBubble.content(info: nil, local: local, phase: .preparing(progress: nil)), .preparing)
     }
 
+    /// A shared file the app has not prepared yet (partie G): "Preparing"
+    /// with its name, and the album's cancel as a named action (C-T10);
+    /// a tap does nothing.
+    func testQueuedFileCancels() throws {
+        let queued = file(.preparing, path: "/s/source")
+        XCTAssertEqual(content(queued), .queued)
+        XCTAssertEqual(FileBubble.actions(.queued, askOutcome: nil), [.album(.cancel)])
+        XCTAssertNil(FileBubble.defaultAction(.queued, askOutcome: nil))
+        XCTAssertEqual(FileBubble.name(info: queued, local: nil), "Rapport final.pdf")
+        let fr = try bundle("fr")
+        let spoken = FileBubble.spoken(content: .queued, name: "Rapport final.pdf", bytes: nil, outgoing: true,
+                                       webContent: false, bundle: fr, locale: Locale(identifier: "fr"))
+        XCTAssertEqual(spoken.value, String(localized: "preparing", bundle: fr, locale: Locale(identifier: "fr")))
+        XCTAssertEqual(FileBubble.identifier(.queued), "fileBubble.queued")
+    }
+
     func testLoneFileOnly() {
         let one = file(.ready)
         XCTAssertNotNil(FileBubble.lone(attachments: [one], preparing: nil))

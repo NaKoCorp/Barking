@@ -94,6 +94,49 @@ public enum SharedPaths {
         }
     }
 
+    /// The share extension's staging folder (spec partie G, plan
+    /// "staging"): each share copies its items into `<UUID>/<index>`, and
+    /// `queue_attachments` moves them out (same volume). Created on demand,
+    /// protected like `attachments`, out of backups. `clearPreparing` never
+    /// touches it; `clearStaleShareInbox` removes what a dead share left.
+    public static var shareInbox: URL {
+        get throws {
+            var url = shareInboxURL(in: try container)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try protect(url)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+            return url
+        }
+    }
+
+    static func shareInboxURL(in container: URL) -> URL {
+        container.appending(path: "share-inbox", directoryHint: .isDirectory)
+    }
+
+    /// Removes the share sessions whose folder was last modified more than
+    /// `seconds` before `now` (a share that died before it queued or
+    /// cancelled): called at launch. A recent one may belong to a share
+    /// still running, so it stays. Best effort.
+    public static func clearStaleShareInbox(olderThan seconds: TimeInterval, now: Date = .now) {
+        guard let container = try? container else { return }
+        clearStaleShareInbox(in: container, olderThan: seconds, now: now)
+    }
+
+    static func clearStaleShareInbox(in container: URL, olderThan seconds: TimeInterval, now: Date = .now) {
+        let fm = FileManager.default
+        let inbox = shareInboxURL(in: container)
+        guard let sessions = try? fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return }
+        let limit = now.addingTimeInterval(-seconds)
+        for session in sessions {
+            let modified = (try? session.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            guard let modified, modified < limit else { continue }
+            try? fm.removeItem(at: session)
+        }
+    }
+
     private static var preparingURL: URL {
         get throws { try container.appending(path: "attachments-prep", directoryHint: .isDirectory) }
     }

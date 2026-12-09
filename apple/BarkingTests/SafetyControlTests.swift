@@ -171,6 +171,8 @@ final class SafetyControlTests: XCTestCase {
         XCTAssertEqual(Haptic.voiceStart.feedback, .impact(weight: .medium))
         XCTAssertEqual(Haptic.voiceLock.feedback, .impact(weight: .light))
         XCTAssertEqual(Haptic.voiceCancel.feedback, .warning)
+        // A limit refuses a choice (a 6th recipient of a share).
+        XCTAssertEqual(Haptic.limit.feedback, .warning)
     }
 }
 

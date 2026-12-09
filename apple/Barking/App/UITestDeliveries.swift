@@ -943,6 +943,14 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func attachments(messageId: Int64) throws -> [AttachmentInfo] {
         sent(try device.attachments(messageId: messageId))
     }
+    func queueAttachments(contacts: [String], items: [QueuedInput], caption: String) throws -> [Int64] {
+        try device.queueAttachments(contacts: contacts, items: items, caption: caption)
+    }
+    func queuedBatches() throws -> [QueuedBatch] { try device.queuedBatches() }
+    func completeQueued(batch: Int64, items: [AttachmentInput?]) throws -> [Int64] {
+        try device.completeQueued(batch: batch, items: items)
+    }
+    func shareTargets() throws -> [ShareTarget] { try device.shareTargets() }
 
     /// `-BarkingUITestAlbumSent`: an upload reads as done, on two nodes.
     private func sent(_ items: [AttachmentInfo]) -> [AttachmentInfo] {

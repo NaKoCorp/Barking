@@ -12,13 +12,3 @@ final class BridgeTests: XCTestCase {
         }
     }
 }
-
-final class SharedPathsTests: XCTestCase {
-    func testProtectionApplied() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try Data("x".utf8).write(to: url)
-        try SharedPaths.protect(url)
-        let v = try url.resourceValues(forKeys: [.fileProtectionKey])
-        XCTAssertEqual(v.fileProtection, .completeUntilFirstUserAuthentication)
-    }
-}

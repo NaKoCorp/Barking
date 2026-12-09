@@ -135,6 +135,39 @@ final class BackgroundRefreshTests: XCTestCase {
         XCTAssertTrue(posted.isEmpty)
     }
 
+    /// Within its deadline, the refresh prepares what a share queued
+    /// (partie G); a batch left undone asks for the processing task.
+    func testRunPreparesQueuedSharesWithinItsDeadline() async {
+        let (core, _) = service([])
+        let deadline = ContinuousClock.now + .seconds(20)
+        var given: [ContinuousClock.Instant] = []
+        var pending: [Bool] = []
+        let ok = await BackgroundRefresh.run(service: core, locked: false, push: push(.authorized),
+                                             deadline: deadline,
+                                             prepare: { given.append($0); return .left },
+                                             pending: { pending.append($0) }) { _ in }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(given, [deadline])
+        XCTAssertEqual(pending, [true])
+    }
+
+    func testRunWithEverythingPreparedAsksNothing() async {
+        let (core, _) = service([])
+        var pending: [Bool] = []
+        _ = await BackgroundRefresh.run(service: core, locked: false, push: push(.authorized),
+                                        prepare: { _ in .done },
+                                        pending: { pending.append($0) }) { _ in }
+        XCTAssertTrue(pending.isEmpty)
+    }
+
+    /// The processing task prepares without the network: nothing it does needs one.
+    func testPrepareRequestNeedsNoNetwork() {
+        let request = BackgroundPrepare.request()
+        XCTAssertEqual(request.identifier, "com.nakocorp.barking.prepare")
+        XCTAssertFalse(request.requiresNetworkConnectivity)
+        XCTAssertFalse(request.requiresExternalPower)
+    }
+
     func testOnceCompletionCompletesExactlyOnce() {
         final class Calls: @unchecked Sendable {
             let lock = NSLock(); var values: [Bool] = []

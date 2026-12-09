@@ -2,7 +2,7 @@ import Foundation
 
 /// The FFI `Device` calls the app uses: the real `Device` conforms, tests
 /// use a fake.
-public protocol DeviceHandle: AnyObject, Sendable {
+public protocol DeviceHandle: ShareDevice {
     func fingerprint() throws -> String
     func displayName() throws -> String
     func setDisplayName(name: String) throws
@@ -183,6 +183,20 @@ public protocol DeviceHandle: AnyObject, Sendable {
     /// The attachments of a message, in album order, with the progress of
     /// a run going now; empty for a message without any.
     func attachments(messageId: Int64) throws -> [AttachmentInfo]
+    /// Queues `items` (1 to 10 sources the share extension staged, moved
+    /// into the attachment directory) with `caption` to each of `contacts`:
+    /// one row per contact, in their order, its attachments `Preparing`
+    /// until the app prepares them (spec partie G).
+    func queueAttachments(contacts: [String], items: [QueuedInput], caption: String) throws -> [Int64]
+    /// The queued batches the app has to prepare, oldest first (dead ones
+    /// dropped first). The app's device only.
+    func queuedBatches() throws -> [QueuedBatch]
+    /// Completes a queued batch with what the app prepared, one entry per
+    /// item in album order (`nil`: not prepared, never sent). `NotFound`
+    /// when the batch is gone. Returns the messages still waiting for it.
+    func completeQueued(batch: Int64, items: [AttachmentInput?]) throws -> [Int64]
+    /// The contacts a share may go to, the most recent first.
+    func shareTargets() throws -> [ShareTarget]
     /// "Toucher pour télécharger": downloads at the next run, whatever the network.
     func downloadAttachment(messageId: Int64, index: UInt8) throws
     /// Stops a download, or erases a message whose upload is not sealed yet.

@@ -833,6 +833,40 @@ fn first_openings_at_once_create_the_schema_once() {
     );
 }
 
+/// A v14 database (before the share queue) is migrated, not refused, its
+/// rows kept; several openings at once migrate it once.
+#[test]
+fn v14_is_migrated_once() {
+    let (_d, path, store) = open_tmp();
+    store.put_meta("hello", &vec![1u8]).unwrap();
+    store
+        .conn()
+        .execute_batch(
+            "DROP INDEX attachments_batch; \
+             ALTER TABLE attachments DROP COLUMN batch; \
+             DROP TABLE share_batches;",
+        )
+        .unwrap();
+    store.put_meta("schema_version", &14u32).unwrap();
+    drop(store);
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || Store::open(&path, &KEY).map(|_| ()))
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap().unwrap();
+    }
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(
+        store.get_meta::<u32>("schema_version").unwrap(),
+        Some(schema::SCHEMA_VERSION)
+    );
+    assert_eq!(store.get_meta::<Vec<u8>>("hello").unwrap(), Some(vec![1u8]));
+    assert!(table_exists(store.conn(), "share_batches"));
+}
+
 fn raw_conn(path: &std::path::Path) -> Connection {
     let conn = Connection::open(path).unwrap();
     let hex = data_encoding::HEXLOWER.encode(&KEY);
@@ -1279,10 +1313,10 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 }
 
 #[test]
-fn fresh_database_is_v14() {
+fn fresh_database_is_v15() {
     let (_d, path, store) = open_tmp();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(14));
-    assert_eq!(schema::SCHEMA_VERSION, 14);
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(15));
+    assert_eq!(schema::SCHEMA_VERSION, 15);
     for t in V10_TABLES {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1291,6 +1325,7 @@ fn fresh_database_is_v14() {
         "deferred_bundles",
         "bundle_sends",
         "rescue_copies",
+        "share_batches",
     ] {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1306,6 +1341,7 @@ fn fresh_database_is_v14() {
         ("rescue_held", "sealer"),
         ("outbox", "deposit_tried_at"),
         ("messages", "media"),
+        ("attachments", "batch"),
     ] {
         let present: bool = store
             .conn()
@@ -1317,18 +1353,18 @@ fn fresh_database_is_v14() {
             .unwrap();
         assert!(present, "{table}.{column}");
     }
-    // Reopened: nothing to do, still v14.
+    // Reopened: nothing to do, still v15.
     drop(store);
     let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(14));
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(15));
 }
 
-/// Partie B's tables (v13) and partie E's `played_at` (v14): each takes a
-/// row.
+/// Partie B's tables (v13), partie E's `played_at` (v14) and the share
+/// queue (v15): each takes a row.
 #[test]
-fn attachment_tables_exist_in_v14() {
+fn attachment_tables_exist_in_v15() {
     let (_d, _p, store) = open_tmp();
-    assert_eq!(schema::SCHEMA_VERSION, 14);
+    assert_eq!(schema::SCHEMA_VERSION, 15);
     let conn = store.conn();
     conn.execute(
         "INSERT INTO attachments(wire_id, direction, sender_fp, ref, delete_key, \
@@ -1397,22 +1433,30 @@ fn attachment_tables_exist_in_v14() {
         params![attachment, [5u8; 32].as_slice()],
     )
     .unwrap();
+    conn.execute("INSERT INTO share_batches(created_at) VALUES (30)", [])
+        .unwrap();
+    conn.execute(
+        "UPDATE attachments SET batch = ?2 WHERE id = ?1",
+        params![attachment, conn.last_insert_rowid()],
+    )
+    .unwrap();
     for (table, rows) in [
         ("attachments", 2),
         ("message_attachments", 1),
         ("attachment_holders", 1),
         ("attachment_expected", 1),
         ("attachment_asks", 1),
+        ("share_batches", 1),
     ] {
         let n: i64 = conn
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, rows, "{table}");
     }
-    for v in [0, 1, 2, 3, 10, 11, 12, 13, 14, 15] {
+    for v in [0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 15] {
         assert_eq!(AttachmentState::from_i64(v).unwrap() as i64, v);
     }
-    assert!(AttachmentState::from_i64(4).is_err());
+    assert!(AttachmentState::from_i64(5).is_err());
 }
 
 /// A message waiting for its attachments to upload keeps that state.

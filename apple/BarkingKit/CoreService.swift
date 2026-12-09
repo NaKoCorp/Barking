@@ -783,6 +783,42 @@ public actor CoreService {
         startTransfers(deadlineMs: Budget.appWorkMs - Budget.shutdownMs)
         return id
     }
+
+    // MARK: Share queue (spec partie G)
+
+    /// Queues `items` (sources the share extension staged, moved into the
+    /// attachment directory) with `caption` to each of `contacts`: one
+    /// message each, shown at once with its items "Préparation" until the
+    /// app prepares them. Returns the messages, in the order of `contacts`.
+    public func queueAttachments(_ items: [QueuedInput], to contacts: [String], caption: String) async throws -> [Int64] {
+        let ids = try await call("queue-attachments") {
+            try $0.queueAttachments(contacts: contacts, items: items, caption: caption)
+        }
+        for contact in Set(contacts) { publish(.messages(contact: contact)) }
+        publish(.contacts)
+        return ids
+    }
+    /// The queued batches to prepare, oldest first. The app only.
+    public func queuedBatches() async throws -> [QueuedBatch] {
+        try await call("queued-batches") { try $0.queuedBatches() }
+    }
+    /// Completes queued `batch` with what the app prepared (`nil`: an item
+    /// not prepared). The messages continue as a send: a run starts with
+    /// the app's work budget, as after `sendAttachments`. `NotFound` when
+    /// the batch is gone. Returns the messages still waiting for it.
+    public func completeQueued(_ batch: Int64, items: [AttachmentInput?]) async throws -> [Int64] {
+        let ids = try await call("complete-queued") { try $0.completeQueued(batch: batch, items: items) }
+        // The bubbles leave "Préparation" (or become "Plus disponible").
+        publish(.transfers)
+        publish(.contacts)
+        if !ids.isEmpty { startTransfers(deadlineMs: Budget.appWorkMs - Budget.shutdownMs) }
+        return ids
+    }
+    /// The contacts a share may go to: not blocked, the most recent first.
+    public func shareTargets() async throws -> [ShareTarget] {
+        try await call("share-targets") { try $0.shareTargets() }
+    }
+
     /// The attachments of message `messageId`, in album order, with the
     /// progress of a run going now. A read.
     public func attachments(of messageId: Int64) async throws -> [AttachmentInfo] {

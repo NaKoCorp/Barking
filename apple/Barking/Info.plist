@@ -6,6 +6,7 @@
 	<array>
 		<string>com.nakocorp.barking.refresh</string>
 		<string>com.nakocorp.barking.compress.*</string>
+		<string>com.nakocorp.barking.prepare</string>
 	</array>
 	<key>BarkingApnsEnvironment</key>
 	<string>$(BARKING_APS_ENVIRONMENT)</string>
@@ -94,6 +95,7 @@
 		<string>remote-notification</string>
 		<string>fetch</string>
 		<string>audio</string>
+		<string>processing</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
