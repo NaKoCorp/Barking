@@ -90,13 +90,22 @@ public enum VideoPreparer {
         return UInt32(seconds) * 1000
     }
 
+    /// A track's displayed size, unscaled: the bounding box of its
+    /// `naturalSize` through its `preferredTransform`, whole pixels. The
+    /// one definition for `outputSize` and the share extension's queued
+    /// item, so the two ratios agree.
+    static func shownSize(natural: CGSize, transform: CGAffineTransform) -> CGSize {
+        let shown = CGRect(origin: .zero, size: natural).applying(transform)
+        return CGSize(width: abs(shown.width).rounded(), height: abs(shown.height).rounded())
+    }
+
     /// The source's displayed size (its `preferredTransform` applied),
     /// scaled to fit inside `maxLong` x `maxShort` without upscaling, both
     /// sides rounded down to an even number.
     static func outputSize(natural: CGSize, transform: CGAffineTransform) -> CGSize {
-        let shown = CGRect(origin: .zero, size: natural).applying(transform)
-        let width = abs(shown.width).rounded()
-        let height = abs(shown.height).rounded()
+        let shown = shownSize(natural: natural, transform: transform)
+        let width = shown.width
+        let height = shown.height
         let long = max(width, height)
         let short = min(width, height)
         // The scale as a ratio of whole numbers, so 1080 × 1280 / 1920 is 720 exactly.

@@ -473,7 +473,7 @@ struct MediaBubble: View {
 
     private func highlight(_ shape: some Shape, color: Color) -> some View {
         shape.stroke(color, lineWidth: 3).opacity(highlighted ? 1 : 0)
-            .animation(highlighted ? nil : Motion.gated(Bubble.highlightFade, reduceMotion: reduceMotion),
+            .animation(highlighted ? nil : Motion.gated(Motion.highlight, reduceMotion: reduceMotion),
                        value: highlighted)
             .allowsHitTesting(false)
     }
@@ -500,10 +500,7 @@ struct MediaBubble: View {
             .overlay {
                 if offersPlay(data) {
                     Button { playing = true } label: {
-                        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.black.opacity(0.45), in: .circle)
+                        PlayButton(diameter: 44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("Play"))
@@ -514,10 +511,10 @@ struct MediaBubble: View {
                 if let soundLabel {
                     Button(action: toggleSound) {
                         Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
-                            .font(.bSymbol(18, relativeTo: .body))
-                            .foregroundStyle(Color.white)
+                            .font(.bSymbol(17, weight: .semibold, maximum: 26))
+                            .foregroundStyle(Color.onMedia)
                             .frame(width: 36, height: 36)
-                            .background(Color.black.opacity(0.45), in: .circle)
+                            .background(Color.scrim, in: .circle)
                             .frame(width: 44, height: 44)
                             .contentShape(.rect)
                     }

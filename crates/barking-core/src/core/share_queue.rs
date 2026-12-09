@@ -72,6 +72,11 @@ pub struct QueuedInput {
     /// Its name (cleaned, `clean_file_name`).
     pub file_name: Option<String>,
     pub mime: String,
+    /// Its pixel size as the extension read it (orientation applied), 0
+    /// when unknown; shown by the `Preparing` bubble, so the prepared item
+    /// (same ratio) moves nothing. Not kept for a `File`.
+    pub width: u32,
+    pub height: u32,
 }
 
 impl fmt::Debug for QueuedInput {
@@ -79,6 +84,8 @@ impl fmt::Debug for QueuedInput {
         // No path, name nor MIME.
         f.debug_struct("QueuedInput")
             .field("kind", &self.kind)
+            .field("width", &self.width)
+            .field("height", &self.height)
             .finish_non_exhaustive()
     }
 }
@@ -376,6 +383,11 @@ fn stage<'a>(input: &'a QueuedInput, now: u64, rng: &mut impl CryptoRng) -> Resu
     let key = FileKey::generate(rng);
     let wire = wire_id(&key);
     let padded = padded_size(size);
+    let (width, height) = if input.kind == MediaKind::File {
+        (0, 0)
+    } else {
+        fit_u16(input.width, input.height)
+    };
     let media = MediaRef {
         kind: input.kind.as_u8(),
         source: MediaSource::Attachment(Box::new(AttachmentRef {
@@ -391,8 +403,8 @@ fn stage<'a>(input: &'a QueuedInput, now: u64, rng: &mut impl CryptoRng) -> Resu
             holders: Vec::new(),
             expires_at: now.saturating_add(LIFETIME_SECS),
         })),
-        width: 0,
-        height: 0,
+        width,
+        height,
     };
     Ok(Staged {
         input,
@@ -400,6 +412,23 @@ fn stage<'a>(input: &'a QueuedInput, now: u64, rng: &mut impl CryptoRng) -> Resu
         wire,
         media,
     })
+}
+
+/// `width` × `height` as a reference carries it: as given when both fit
+/// in a `u16`, else scaled down to fit, its ratio kept (a side never
+/// rounds to 0 unless it was 0).
+fn fit_u16(width: u32, height: u32) -> (u16, u16) {
+    let max = u64::from(u16::MAX);
+    let longest = u64::from(width.max(height)).max(max);
+    // `longest` is `max` when both fit: each side as given.
+    let scale = |side: u32| -> u16 {
+        if side == 0 {
+            return 0;
+        }
+        let scaled = u64::from(side) * max / longest;
+        u16::try_from(scaled.max(1)).unwrap_or(u16::MAX)
+    };
+    (scale(width), scale(height))
 }
 
 /// Inserts the queued row of `s` (`Queued`, in `batch`), its source at
@@ -630,6 +659,8 @@ mod tests {
             kind: MediaKind::File,
             mime: "application/x-tax".into(),
             file_name: Some("tax-return.pdf".into()),
+            width: 0,
+            height: 0,
         };
         let shown = format!("{input:?}");
         for hidden in ["secret", "tax", "holiday"] {

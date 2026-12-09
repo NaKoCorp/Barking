@@ -13,14 +13,21 @@ struct SendPreviewSheet: View {
     @Bindable var preview: SendPreviewModel
     @Bindable var model: ConversationModel
     let onClose: () -> Void
-    let onSend: () -> Void
+    /// Hands the album to the sender; true once it has it.
+    let onSend: () -> Bool
+    /// The album was sent: the cover goes, without giving anything up.
+    let onSent: () -> Void
 
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picking = false
     @State private var picked: [PhotosPickerItem] = []
-
-    private static let tile: CGFloat = 56
+    /// Under Reduce Motion the cover does not slide (`Motion.cover`): the
+    /// sheet fades in, and out when closed, as the viewer does (C#18).
+    @State private var faded = false
+    /// Closed or sent, fading out: nothing more is taken (no second send).
+    @State private var leaving = false
 
     var body: some View {
         let items = preview.items
@@ -50,6 +57,11 @@ struct SendPreviewSheet: View {
             composer
         }
         .background(Color.surface)
+        .opacity(reduceMotion && !faded ? 0 : 1)
+        .allowsHitTesting(!leaving)
+        // Clear only while it may fade: the cover's own ground would show.
+        .presentationBackground(reduceMotion ? Color.clear : Color.surface)
+        .onAppear { withAnimation(Motion.fade) { faded = true } }
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(preview.remaining, 1),
                       selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
                       preferredItemEncoding: .current)
@@ -66,26 +78,52 @@ struct SendPreviewSheet: View {
 
     // MARK: Top bar
 
-    /// The close button, and the count of items but in file mode (P9).
+    /// The close button, in the conversation's back-button shape (H-V17),
+    /// and the count of items, as a limit (H-V7), but in file mode (P9).
     private func topBar(count: Int) -> some View {
         ZStack {
             if !preview.holdsFile {
-                Text(verbatim: "\(count) / \(SendPreviewModel.maxItems)")
+                Text(verbatim: SelectionCount.text(count, of: SendPreviewModel.maxItems,
+                                                   bundle: Bundle.strings(for: locale), locale: locale))
                     .font(.bMeta).foregroundStyle(Color.fgMuted)
             }
             HStack {
-                Button(action: onClose) {
+                Button(action: close) {
                     Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
                         .foregroundStyle(Color.fg)
                         .frame(width: 44, height: 44)
-                        .contentShape(.rect)
+                        .background(Color.surfaceAlt, in: .circle)
+                        .contentShape(.circle)
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(Text("Close"))
                 .accessibilityIdentifier("preview.close")
                 Spacer()
             }
         }
-        .padding(.horizontal, Space.s2)
+        // The back button's inset: the close button sits where it does.
+        .padding(.horizontal, Space.s4)
+    }
+
+    /// Closed: at once, or under Reduce Motion once the sheet has faded out.
+    private func close() {
+        leave(then: onClose)
+    }
+
+    /// Sent: the album is handed over at once, and the sheet goes at once
+    /// too, without a fade even under Reduce Motion: handing it over empties
+    /// the preview, so a fade would show an empty sheet (« 0 sur 10 max »).
+    /// The cover itself goes without a slide there (`Motion.cover`).
+    private func send() {
+        guard !leaving, onSend() else { return }
+        leave(fading: false, then: onSent)
+    }
+
+    private func leave(fading: Bool = true, then done: @escaping () -> Void) {
+        guard !leaving else { return }
+        leaving = true
+        guard fading, reduceMotion, Motion.fade != nil else { return done() }
+        withAnimation(Motion.fade) { faded = false } completion: { done() }
     }
 
     // MARK: The item shown
@@ -146,7 +184,7 @@ struct SendPreviewSheet: View {
     private func thumbnail(_ item: PreviewItem, index: Int, count: Int) -> some View {
         let selected = index == preview.current
         return Button { preview.current = index } label: {
-            PreviewThumbnail(item: item, side: Self.tile)
+            PreviewThumbnail(item: item, side: Thumb.preview)
                 .overlay {
                     RoundedRectangle(cornerRadius: Radius.tile)
                         .strokeBorder(Color.accentFill, lineWidth: 2)
@@ -167,16 +205,13 @@ struct SendPreviewSheet: View {
             // Centred on the tile's corner and reaching outward, into the
             // row's padding and the gap: the tile's centre still selects.
             // The next tile, drawn above it, keeps its own corner.
-            Button { preview.remove(item.id) } label: {
-                Image(systemName: "xmark.circle.fill").font(.bSymbol(24, maximum: 24))
-                    .foregroundStyle(Color.fgMuted, Color.surfaceCard)
-                    .frame(width: RemoveTarget.side, height: RemoveTarget.side)
-                    .contentShape(.rect)
+            let strings = Bundle.strings(for: locale)
+            RemoveBadge(label: item.kind == .video
+                            ? String(localized: "Remove video \(index + 1)", bundle: strings, locale: locale)
+                            : String(localized: "Remove photo \(index + 1)", bundle: strings, locale: locale)) {
+                preview.remove(item.id)
             }
-            .buttonStyle(.plain)
             .offset(RemoveTarget.offset)
-            .accessibilityLabel(item.kind == .video ? Text("Remove video \(index + 1)")
-                                                    : Text("Remove photo \(index + 1)"))
         }
     }
 
@@ -184,7 +219,7 @@ struct SendPreviewSheet: View {
         Button { picking = true } label: {
             Image(systemName: "plus").font(.bSymbol(17, weight: .semibold, maximum: 26))
                 .foregroundStyle(Color.fgMuted)
-                .frame(width: Self.tile, height: Self.tile)
+                .frame(width: Thumb.preview, height: Thumb.preview)
                 .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.tile))
         }
         .buttonStyle(.plain)
@@ -205,12 +240,22 @@ struct SendPreviewSheet: View {
                     .foregroundStyle(preview.captionBytes > ConversationModel.maxBytes ? Color.danger : Color.fgSoft)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Add a caption", text: $preview.caption, axis: .vertical)
+                // The composer's "+" place (C#19): the field starts where
+                // the conversation's does. Not at accessibility sizes: there
+                // the field takes the whole width, and its placeholder is the
+                // short « Légende », as « Ajouter une légende » is cut even
+                // at the whole width (a placeholder never wraps).
+                let accessibility = dynamicType.isAccessibilitySize
+                if !accessibility {
+                    Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
+                }
+                let prompt: LocalizedStringKey = accessibility ? "Caption" : "Add a caption"
+                TextField(prompt, text: $preview.caption, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Color.surfaceAlt, in: .capsule)
                     .accessibilityIdentifier("preview.caption")
-                ComposerTrailingControl(mode: .send, canSend: preview.canSend && !model.removed, onSend: onSend)
+                ComposerTrailingControl(mode: .send, canSend: preview.canSend && !model.removed, onSend: send)
                     .padding(.bottom, sideLift)
                     .accessibilityIdentifier("preview.send")
             }
@@ -360,8 +405,9 @@ private struct PreviewLarge: View {
         VStack(spacing: Space.s2) {
             Image(systemName: "exclamationmark.triangle").font(.bSymbol(28, weight: .semibold, maximum: 40))
                 .foregroundStyle(Color.warnFg)
+            // As in file mode (H-V20): the reason in `warnFg`, as its symbol.
             Text(reason.message(bundle: Bundle.strings(for: locale), locale: locale))
-                .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                .font(.bBodySmall).foregroundStyle(Color.warnFg)
                 .multilineTextAlignment(.center)
         }
         .padding(Space.s4)
@@ -406,7 +452,7 @@ private struct PreviewThumbnail: View {
             .overlay {
                 if item.state.isFailed {
                     Image(systemName: "exclamationmark.triangle").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(image == nil ? Color.warnFg : Color.white)
+                        .foregroundStyle(image == nil ? Color.warnFg : Color.onMedia)
                         .frame(width: 32, height: 32)
                         .background(image == nil ? Color.clear : Color.scrim, in: .circle)
                 }
@@ -533,17 +579,3 @@ private struct FilePreviewSample: View {
     PreviewMatrix { FilePreviewSample(state: .failed(.tooLarge(.file)), bytes: 314_572_800) }
 }
 #endif
-
-/// Where a thumbnail's remove control sits: a 44 pt target centred near the
-/// tile's top-trailing corner (4 pt in), aligned top-trailing then shifted
-/// out, so that it never covers the tile's centre, and its 24 pt glyph
-/// stops at the next tile, 8 pt on (#134).
-enum RemoveTarget {
-    static let side: CGFloat = 44
-    static let offset = CGSize(width: side / 2 - 4, height: -(side / 2 - 4))
-
-    /// The target's frame over a tile of `tile` points at the origin.
-    static func frame(tile: CGFloat) -> CGRect {
-        CGRect(x: tile - side + offset.width, y: offset.height, width: side, height: side)
-    }
-}

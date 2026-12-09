@@ -45,6 +45,16 @@ extension Color {
     // UI review B3: the logo tile's 145° gradient (lock-screen samoyed).
     static let logoTileTop = Color("logoTileTop")
     static let logoTileBottom = Color("logoTileBottom")
+
+    // Partie H: what sits on a photo or a video, the same in both themes.
+    /// The scrim under text and controls on a photo or video: black at
+    /// 0.6, so `onMedia` on it over a white photo still reads at 4.5:1
+    /// (H-V1, pinned by `DesignSystemTests`). The one definition.
+    static let scrim = Color.black.opacity(0.6)
+    /// The light veil over a whole album grid under its overlay (black 0.25).
+    static let scrimSoft = Color.black.opacity(0.25)
+    /// Text and glyphs on the scrim, or on `accentFill`: white.
+    static let onMedia = Color.white
 }
 
 /// Corner radii of the design system.

@@ -43,6 +43,16 @@ final class ComposerTrailingTests: XCTestCase {
         XCTAssertEqual(AttachMenu.rows(hasCamera: true), [.photos, .camera, .file, .delays])
         XCTAssertEqual(AttachMenu.rows(hasCamera: false), [.photos, .file, .delays])
     }
+
+    /// H-V21, Review Focus 5: the microphone grows to 1.1 while it is
+    /// held, and not under Reduce Motion, without animations, or locked.
+    func testMicScaleGated() {
+        XCTAssertEqual(VoiceMicControl.scale(phase: .holding, reduceMotion: false, testsOff: false), 1.1)
+        XCTAssertEqual(VoiceMicControl.scale(phase: .holding, reduceMotion: true, testsOff: false), 1.0)
+        XCTAssertEqual(VoiceMicControl.scale(phase: .holding, reduceMotion: false, testsOff: true), 1.0)
+        XCTAssertEqual(VoiceMicControl.scale(phase: .locked, reduceMotion: false, testsOff: false), 1.0)
+        XCTAssertEqual(VoiceMicControl.scale(phase: .idle, reduceMotion: false, testsOff: false), 1.0)
+    }
 }
 
 /// A photo from the picker is copied into the preparation folder, under a

@@ -19,7 +19,16 @@ fn input(path: PathBuf, kind: MediaKind, file_name: Option<&str>, mime: &str) ->
         kind,
         file_name: file_name.map(str::to_owned),
         mime: mime.into(),
+        width: 0,
+        height: 0,
     }
+}
+
+/// `input` with its pixel size.
+fn sized(mut i: QueuedInput, width: u32, height: u32) -> QueuedInput {
+    i.width = width;
+    i.height = height;
+    i
 }
 
 /// Alice with an attachment directory, two contacts and a staging folder
@@ -173,6 +182,76 @@ fn queue_creates_preparing_messages() {
     assert_eq!(s.sources(rows[0]), s.sources(rows[1]));
     assert_eq!(entries(&s.att()), 2);
     assert!(staged.iter().all(|p| !p.exists()), "the staged files moved");
+}
+
+/// A queued photo or video shows its pixel size from the first
+/// "Préparation" bubble (C#1); a file stores none, whatever it is given; an
+/// oversize one keeps its ratio; the prepared size replaces it.
+#[test]
+fn queued_keeps_dimensions() {
+    let mut s = Setup::new();
+    let p = s.staged("IMG_1.HEIC", 3_000);
+    let f = s.staged("doc", 500);
+    let g = s.staged("doc2", 500);
+    let v = s.staged("MOV_1.MOV", 4_000);
+    let w = s.staged("PANO.JPG", 4_000);
+    let rows =
+        s.a.queue_attachments(
+            &[s.b],
+            vec![
+                sized(input(p, MediaKind::Photo, None, "image/heic"), 4032, 3024),
+                sized(
+                    input(f, MediaKind::File, Some("a.pdf"), "application/pdf"),
+                    0,
+                    0,
+                ),
+                sized(
+                    input(g, MediaKind::File, Some("b.pdf"), "application/pdf"),
+                    640,
+                    480,
+                ),
+                sized(
+                    input(v, MediaKind::Video, None, "video/quicktime"),
+                    1080,
+                    1920,
+                ),
+                sized(
+                    input(w, MediaKind::Photo, None, "image/jpeg"),
+                    131_070,
+                    1_000,
+                ),
+            ],
+            "",
+            NOW,
+            &mut s.rng,
+        )
+        .unwrap();
+    let sizes = |s: &Setup| -> Vec<(u16, u16)> {
+        s.views(rows[0])
+            .iter()
+            .map(|v| (v.width, v.height))
+            .collect()
+    };
+    assert!(
+        s.phases(rows[0])
+            .iter()
+            .all(|p| *p == AttachmentPhase::Preparing)
+    );
+    assert_eq!(
+        sizes(&s),
+        [(4032, 3024), (0, 0), (0, 0), (1080, 1920), (65_535, 500)]
+    );
+    let batch = s.a.queued_batches(NOW + 5).unwrap().remove(0);
+    let mut prep = prepared_photo(s.dir.path(), "prep.jpg");
+    (prep.width, prep.height) = (2048, 1536);
+    s.a.complete_queued(
+        batch.batch,
+        vec![Some(prep), None, None, None, None],
+        NOW + 10,
+        &mut s.rng,
+    )
+    .unwrap();
+    assert_eq!(sizes(&s)[0], (2048, 1536));
 }
 
 #[test]

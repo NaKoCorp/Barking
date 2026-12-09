@@ -273,17 +273,10 @@ final class SendPreviewModel {
         return size.uint64Value
     }
 
-    /// The file's pixel size as shown, orientation applied (5 to 8 turn it a
-    /// quarter); zero when ImageIO cannot read it (its preparation fails).
+    /// The file's pixel size as shown (`PhotoPreparer.shownPixelSize`:
+    /// primary image, orientation applied); zero when ImageIO cannot read it
+    /// (its preparation fails).
     nonisolated static func pixelSize(of url: URL) -> CGSize {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) > 0,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil)
-                as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue
-        else { return .zero }
-        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        PhotoPreparer.shownPixelSize(of: url) ?? .zero
     }
 }

@@ -34,7 +34,7 @@ enum DurationText {
 }
 
 /// A video's duration on its picture (plan Decisions "albums mixing photos
-/// and videos", F13): "1:02" in `.bTag`, white on a black 0.45 tag, 6 x 2
+/// and videos", F13): "1:02" in `.bTag`, `onMedia` on a scrim tag, 6 x 2
 /// padding, `inset` from the corner the caller aligns it to (4 pt on a
 /// preview thumbnail, 8 pt on a bubble's cell). Hidden from VoiceOver: the
 /// item says its duration.
@@ -45,7 +45,7 @@ struct DurationBadge: View {
     var body: some View {
         Text(verbatim: DurationText.clock(ms: ms))
             .font(.bTag).monospacedDigit()
-            .foregroundStyle(Color.white)
+            .foregroundStyle(Color.onMedia)
             .lineLimit(1).minimumScaleFactor(0.5)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .padding(.horizontal, 6).padding(.vertical, 2)

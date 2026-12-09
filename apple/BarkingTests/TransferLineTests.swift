@@ -103,9 +103,12 @@ final class TransferLineTests: XCTestCase {
     func testSizesBeforeAndAfterCompression() throws {
         let (fr, en) = (try bundle("fr"), try bundle("en"))
         XCTAssertEqual(TransferLine.sizes(original: 4_299_161, sent: 1_258_291, bundle: fr, locale: Locale(identifier: "fr")),
-                       "4,1 Mo avant compression, 1,2 Mo envoyés")
+                       "4,1 Mo avant compression · 1,2 Mo envoyés")
         XCTAssertEqual(TransferLine.sizes(original: 4_299_161, sent: 1_258_291, bundle: en, locale: Locale(identifier: "en")),
-                       "4.1 MB before compression, 1.2 MB sent")
+                       "4.1 MB before compression · 1.2 MB sent")
+        // H-V19: the signature's separator, as in the line above it.
+        XCTAssertEqual(TransferLine.sizes(original: 2_202_010, sent: 47_104, bundle: fr, locale: Locale(identifier: "fr")),
+                       "2,1 Mo avant compression · 46 Ko envoyés")
         XCTAssertEqual(TransferLine.spokenSizes(original: 4_299_161, sent: 1_258_291, bundle: fr, locale: Locale(identifier: "fr")),
                        "4,1 mégaoctets avant compression, 1,2 mégaoctets envoyés")
     }

@@ -241,7 +241,7 @@ struct SafetyCodeView: View {
         }
         // The tap is felt at once, before the record; success follows.
         .sensoryFeedback(Haptic.send.feedback, trigger: model.saving) { _, now in now != nil }
-        .animation(.easeOut(duration: 0.2), value: model.waitingForSync)
+        .barkingAnimation(Motion.feedback, value: model.waitingForSync)
     }
 }
 

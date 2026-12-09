@@ -1,4 +1,5 @@
 import BarkingKit
+import SwiftUI
 import XCTest
 @testable import Barking
 
@@ -248,6 +249,127 @@ final class VoiceBubbleTests: XCTestCase {
         XCTAssertNil(VoiceBubble.defaultAction(.preparing, askOutcome: nil))
         XCTAssertEqual(VoiceBubble.identifier(.play(durationMs: nil, unplayed: false)), "voiceBubble.play")
         XCTAssertEqual(VoiceBubble.identifier(.transfer(.uploading(done: 0, total: 1))), "voiceBubble.uploading")
+    }
+
+    /// C#2, Review Focus 4: a play failure takes the meta line's slot; no
+    /// row is added, so the bubble keeps its height.
+    func testVoiceErrorKeepsHeight() throws {
+        let ready = content(voice(.ready))
+        XCTAssertEqual(VoiceBubble.rows(ready, failed: false), [.waveform, .meta(.state)])
+        XCTAssertEqual(VoiceBubble.rows(ready, failed: true), [.waveform, .meta(.error)])
+        // Only a playable voice can fail to play; a transfer keeps its line.
+        XCTAssertEqual(VoiceBubble.rows(.failed, failed: true), [.waveform, .meta(.state)])
+        XCTAssertEqual(VoiceBubble.errorText(bundle: try bundle("fr"), locale: fr), "Lecture impossible")
+        XCTAssertEqual(VoiceBubble.errorText(bundle: try bundle("en"), locale: en), "Couldn’t play")
+    }
+
+    /// The bubble's laid-out height, 390 pt wide, at `size`.
+    private func height(_ info: AttachmentInfo, player: VoicePlayer, size: DynamicTypeSize,
+                        outgoing: Bool = false) -> CGFloat {
+        let bubble = VoiceBubble(info: info, local: nil, messageId: 7, contact: "b", outgoing: outgoing,
+                                 phase: AlbumPhase.of([info], preparing: false), caption: "", onAction: { _ in })
+            .environment(player)
+            .environment(\.dynamicTypeSize, size)
+            .environment(\.locale, fr)
+        let host = UIHostingController(rootView: bubble)
+        return host.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude)).height
+    }
+
+    /// Review Important 1 and the controller's rulings (C#2, C#7): rendered,
+    /// the bubble keeps its height when it starts playing (the dot goes, the
+    /// speed comes), at the default size and at AX3. At the default size,
+    /// a play failure and the transfer states keep it too; from AX1 they
+    /// wrap and may grow that one bubble (ruling (c)).
+    func testVoiceHeightSteadyWhenPlayed() async throws {
+        let unplayed = voice(.ready, unplayed: true)
+        let track = try XCTUnwrap(VoiceBubble.track(info: unplayed, messageId: 7, contact: "b", outgoing: false))
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            let p = player()
+            let before = height(unplayed, player: p, size: size)
+            // Incoming: to download, downloading, then ready.
+            let toDownload = height(voice(.toDownload, path: nil, size: 48 << 20), player: p, size: size)
+            let downloading = height(voice(.downloading, path: nil, size: 48 << 20, done: 12 << 20), player: p,
+                                     size: size)
+            if size == .large {
+                XCTAssertEqual(toDownload, before, accuracy: 0.5, "to download at \(size)")
+                XCTAssertEqual(downloading, before, accuracy: 0.5, "downloading at \(size)")
+            } else {
+                // Ruling (c): from AX1 the line wraps and may grow its bubble.
+                XCTAssertGreaterThanOrEqual(downloading, before, "the progress wraps, never cut, at \(size)")
+                XCTAssertGreaterThanOrEqual(toDownload, downloading, "to download wraps, never cut, at \(size)")
+            }
+            await p.toggle(track)
+            XCTAssertTrue(VoiceBubble.isCurrent(player: p, key: VoiceKey(messageId: 7, index: 0)))
+            XCTAssertEqual(height(unplayed, player: p, size: size), before, accuracy: 0.5, "playing at \(size)")
+            guard size == .large else { continue }
+            let engine = SilentEngine()
+            engine.refuses = true
+            let broken = player(engine)
+            await broken.toggle(track)
+            XCTAssertTrue(VoiceBubble.playFailed(player: broken, key: VoiceKey(messageId: 7, index: 0)))
+            XCTAssertEqual(height(unplayed, player: broken, size: size), before, accuracy: 0.5, "failed at \(size)")
+        }
+        // Mine: uploading, then sent.
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            let p = player()
+            let uploading = height(voice(.uploading, size: 48 << 10, done: 12 << 10), player: p, size: size,
+                                   outgoing: true)
+            let sent = height(voice(.sent), player: p, size: size, outgoing: true)
+            if size == .large {
+                XCTAssertEqual(uploading, sent, accuracy: 0.5, "uploading at \(size)")
+            } else {
+                // Ruling (c): from AX1 the transfer line wraps and may grow its bubble.
+                XCTAssertGreaterThanOrEqual(uploading, sent, "the progress wraps, never cut, at \(size)")
+            }
+        }
+        // Only an expired voice's two pieces stack, and only at AX sizes.
+        XCTAssertFalse(VoiceBubble.stacks(.play(durationMs: 1, unplayed: true), wraps: true))
+        XCTAssertTrue(VoiceBubble.stacks(.expired(asksLeft: 3), wraps: true))
+        XCTAssertFalse(VoiceBubble.stacks(.expired(asksLeft: 3), wraps: false))
+    }
+
+    /// Ruling (c): from AX1 a transfer line wraps instead of being cut.
+    /// At AX5, the largest size (stricter than the rendered tests' AX3),
+    /// every unbreakable piece of it (a word, a figure) fits its line on
+    /// its own, in the font it is drawn in, so wrapping never has to break
+    /// or truncate a word; the rendered tests show that it wraps.
+    /// Beside the control, « télécharger » did not (211 pt in 192).
+    func testTransferLinesUncutAtAX5() throws {
+        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+        let words = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits)
+        let fira = try XCTUnwrap(UIFont(name: "FiraCode-Regular", size: 12))
+        let figures = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: fira, compatibleWith: traits)
+        func widest(_ text: String, _ font: UIFont) -> CGFloat {
+            text.split(whereSeparator: \.isWhitespace)
+                .map { (String($0) as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        }
+        // From AX1 the meta line spans the bubble, under its control.
+        let voiceColumn = VoiceBubble.metaWidth(wraps: true)
+        let fileColumn = FileBubble.metaWidth(wraps: true)
+        for (lang, locale) in [("fr", fr), ("en", en)] {
+            let strings = try bundle(lang)
+            let progress = VoiceBubble.transferMeta(durationMs: 42_000, done: 12 << 20, total: 48 << 20,
+                                                    bundle: strings, locale: locale)
+            XCTAssertLessThanOrEqual(widest(progress, figures), voiceColumn, "\(lang) voice progress")
+            let file = "PDF · " + ByteText.progress(done: 12 << 20, total: 48 << 20, bundle: strings, locale: locale)
+            XCTAssertLessThanOrEqual(widest(file, figures), fileColumn, "\(lang) file progress")
+            let tap = String(localized: "Tap to download · %@", bundle: strings, locale: locale)
+            XCTAssertLessThanOrEqual(widest(tap, words), voiceColumn, "\(lang) tap to download")
+            XCTAssertLessThanOrEqual(widest(ByteText.size(48 << 20, bundle: strings, locale: locale), figures),
+                                     voiceColumn, "\(lang) size")
+        }
+    }
+
+    /// H-V14: while it goes up or down, the duration comes first, then the
+    /// progress, on one line.
+    func testUploadMetaShowsDuration() throws {
+        let strings = try bundle("fr")
+        XCTAssertEqual(plain(VoiceBubble.transferMeta(durationMs: 42_000, done: 12 << 10, total: 48 << 10,
+                                                      bundle: strings, locale: fr)), "0:42 · 12 / 48 Ko")
+        XCTAssertEqual(plain(VoiceBubble.transferMeta(durationMs: nil, done: 12 << 10, total: 48 << 10,
+                                                      bundle: strings, locale: fr)), "12 / 48 Ko")
+        XCTAssertEqual(VoiceBubble.transferMeta(durationMs: 3_000, done: 0, total: 45 << 10, bundle: try bundle("en"),
+                                                locale: en), "0:03 · 0 / 45 KB")
     }
 }
 

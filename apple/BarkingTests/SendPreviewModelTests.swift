@@ -454,6 +454,17 @@ final class SendPreviewModelTests: XCTestCase {
         }
     }
 
+    /// H-V7: the count says it is a limit, not a page (« 1 sur 10 max »).
+    func testSelectionCountReadsAsALimit() throws {
+        func bundle(_ lang: String) throws -> Bundle {
+            try XCTUnwrap(Bundle.main.path(forResource: lang, ofType: "lproj").flatMap(Bundle.init(path:)))
+        }
+        XCTAssertEqual(SelectionCount.text(1, of: SendPreviewModel.maxItems, bundle: try bundle("fr"),
+                                           locale: Locale(identifier: "fr")), "1 sur 10 max")
+        XCTAssertEqual(SelectionCount.text(3, of: 10, bundle: try bundle("en"), locale: Locale(identifier: "en")),
+                       "3 of 10 max")
+    }
+
     /// The remove control's 44 pt target sits on the tile's corner and
     /// reaches outward: a tap on the tile's centre selects it.
     func testRemoveTargetLeavesTheTileCentre() {
@@ -466,6 +477,32 @@ final class SendPreviewModelTests: XCTestCase {
         // The 24 pt glyph, centred in the target, stays clear of the next
         // tile 8 pt on (#134).
         XCTAssertLessThanOrEqual(frame.midX + 12, 56 + 8)
+    }
+
+    /// The preview reads a photo's size through the shared
+    /// `PhotoPreparer.shownPixelSize`: orientation applied, zero when
+    /// unreadable (Task 3 fix).
+    func testPixelSizeIsTheSharedReader() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "px-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let context = try XCTUnwrap(CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        let sideways = dir.appending(path: "a.jpg")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(sideways as CFURL,
+                                                                        UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()),
+                                   [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let garbage = dir.appending(path: "b")
+        try Data(repeating: 7, count: 64).write(to: garbage)
+
+        XCTAssertEqual(SendPreviewModel.pixelSize(of: sideways), CGSize(width: 200, height: 300))
+        XCTAssertEqual(SendPreviewModel.pixelSize(of: sideways), PhotoPreparer.shownPixelSize(of: sideways))
+        XCTAssertEqual(SendPreviewModel.pixelSize(of: garbage), .zero)
     }
 }
 

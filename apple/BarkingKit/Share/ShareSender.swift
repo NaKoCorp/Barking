@@ -118,7 +118,9 @@ public struct ShareSender: Sendable {
     private static func queuedInputs(_ items: [SharedItem]) throws -> [QueuedInput] {
         try items.map { item in
             guard case let .ready(url, _) = item.state else { throw ShareSendError.notReady }
-            return QueuedInput(path: url.path, kind: item.kind, fileName: item.fileName, mime: item.mime)
+            let (width, height) = item.queuedSize
+            return QueuedInput(path: url.path, kind: item.kind, fileName: item.fileName, mime: item.mime,
+                               width: width, height: height)
         }
     }
 }
