@@ -202,9 +202,11 @@ struct FileBubble: View {
             case .shortRing(cancel: true):
                 cancel { PreparingRing(diameter: Self.ring, style: Self.ringStyle) { cross } }
             case .shortRing(cancel: false):
+                // No disc: the ring turns around the type's glyph, which
+                // stays in view.
                 ZStack {
                     glyph(symbol)
-                    PreparingRing(diameter: Self.ring, style: Self.ringStyle)
+                    PreparingRing(diameter: Self.ring, style: Self.ringStyle, filled: false)
                 }
             case .retry:
                 Button { onAction(.retry) } label: {

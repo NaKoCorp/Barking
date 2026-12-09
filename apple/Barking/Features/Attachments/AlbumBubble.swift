@@ -879,10 +879,14 @@ extension Ring where Center == EmptyView {
 /// The short indeterminate ring of « Préparation » (spec partie H, C's
 /// short ring): `Ring`'s disc and track, and a quarter of progress turning
 /// on it. It shows after 300 ms only (no flash); a centre (a cancel) shows
-/// at once, on its disc. Under Reduce Motion the quarter stays still.
+/// at once, on its disc. Under Reduce Motion (and with tests' motion off)
+/// the quarter stays still at the top, the same in every screenshot.
 struct PreparingRing<Center: View>: View {
     var diameter: CGFloat = 48
     var style: RingStyle = .media
+    /// Its disc drawn. Not around a glyph it must leave visible (the
+    /// file's type, in its square).
+    var filled = true
     /// No centre: nothing at all shows before the 300 ms.
     var waits = false
     @ViewBuilder let center: () -> Center
@@ -897,13 +901,17 @@ struct PreparingRing<Center: View>: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(style.fill)
+            if filled {
+                Circle().fill(style.fill)
+            }
             if shown {
+                let still = reduceMotion || Motion.testsOff
                 Circle().inset(by: 1).stroke(style.track, lineWidth: 2)
-                TimelineView(.animation(paused: reduceMotion || Motion.testsOff)) { context in
+                // 30 frames a second are enough for one turn a second.
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { context in
                     Circle().inset(by: 1).trim(from: 0, to: 0.25)
                         .stroke(style.progress, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(Self.angle(at: context.date)))
+                        .rotationEffect(.degrees(still ? -90 : Self.angle(at: context.date)))
                 }
             }
             center().foregroundStyle(style.glyph)
@@ -919,8 +927,8 @@ struct PreparingRing<Center: View>: View {
 
 extension PreparingRing where Center == EmptyView {
     /// The ring alone: a preparation that cannot be cancelled there.
-    init(diameter: CGFloat = 48, style: RingStyle = .media) {
-        self.init(diameter: diameter, style: style, waits: true) { EmptyView() }
+    init(diameter: CGFloat = 48, style: RingStyle = .media, filled: Bool = true) {
+        self.init(diameter: diameter, style: style, filled: filled, waits: true) { EmptyView() }
     }
 }
 
