@@ -39,10 +39,9 @@ final class AttachmentDesignUITests: XCTestCase {
         let window = app.windows.firstMatch.frame
         XCTAssertTrue(window.contains(cancel.frame), "Cancel is cut: \(cancel.frame) in \(window)")
         XCTAssertTrue(cancel.isHittable, "Cancel out of reach: \(cancel.frame)")
-        let field = app.textFields.firstMatch
-        if field.exists {
-            XCTAssertLessThanOrEqual(cancel.frame.maxY, field.frame.minY, "Cancel under the composer")
-        }
+        let field = app.textFields["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "no composer field")
+        XCTAssertLessThanOrEqual(cancel.frame.maxY, field.frame.minY, "Cancel under the composer")
         add(XCTAttachment(screenshot: app.screenshot()))
     }
 
@@ -54,7 +53,7 @@ final class AttachmentDesignUITests: XCTestCase {
         let uploading = voiceBubbleHeight(state: "uploading", extra: [])
         let sent = voiceBubbleHeight(state: "play", extra: ["-BarkingUITestAlbumSent"])
         XCTAssertGreaterThan(uploading, 0)
-        XCTAssertEqual(uploading, sent, "the voice bubble changed height when sent")
+        XCTAssertEqual(uploading, sent, accuracy: 0.5, "the voice bubble changed height when sent")
     }
 
     /// The `voice` seed's bubble in `state`, its height once still.

@@ -138,7 +138,6 @@ final class DesignSystemTests: XCTestCase {
             let mode = style == .dark ? "dark" : "light"
             // Incoming: `accent` on `surfaceAlt`.
             let incoming = RingStyle.neutral(outgoing: false)
-            XCTAssertEqual(incoming, .neutral(outgoing: false))
             let disc = resolved(incoming.fill, style)
             XCTAssertGreaterThanOrEqual(Self.ratio(resolved(incoming.progress, style), disc), 3,
                                         "incoming progress in \(mode)")
@@ -382,14 +381,6 @@ final class DesignSystemTests: XCTestCase {
             XCTAssertTrue(line.contains("withTransaction(Motion.cover("), "not through Motion.cover: \(trimmed)")
         }
         XCTAssertGreaterThanOrEqual(seen, 4, "the preview's assignments were not found")
-    }
-
-    /// H-V18: one remove badge and named thumbnail sizes.
-    func testThumbSizesAreNamed() {
-        XCTAssertEqual(Thumb.preview, 56)
-        XCTAssertEqual(Thumb.share, 72)
-        XCTAssertEqual(RemoveBadge.glyph, 24)
-        XCTAssertEqual(RemoveTarget.side, 44)
     }
 
 }

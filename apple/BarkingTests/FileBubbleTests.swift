@@ -190,7 +190,7 @@ final class FileBubbleTests: XCTestCase {
         let downloading = content(file(.downloading, path: nil, done: 500))
         for state in [uploading, downloading] {
             XCTAssertEqual(FileBubble.slot(state), .ring)
-            XCTAssertEqual(FileBubble.ground(.ring), .square(radius: Radius.chip))
+            XCTAssertEqual(FileBubble.ground(FileBubble.slot(state)), .square(radius: Radius.chip))
         }
         XCTAssertEqual(FileBubble.ground(FileBubble.slot(.open)), .square(radius: Radius.chip))
         XCTAssertEqual(FileBubble.ground(.retry), .warn(radius: Radius.chip))

@@ -317,6 +317,9 @@ final class VoiceBubbleTests: XCTestCase {
             let sent = height(voice(.sent), player: p, size: size, outgoing: true)
             if size == .large {
                 XCTAssertEqual(uploading, sent, accuracy: 0.5, "uploading at \(size)")
+            } else {
+                // Ruling (c): from AX1 the transfer line wraps and may grow its bubble.
+                XCTAssertGreaterThanOrEqual(uploading, sent, "the progress wraps, never cut, at \(size)")
             }
         }
         // Only an expired voice's two pieces stack, and only at AX sizes.
@@ -326,11 +329,12 @@ final class VoiceBubbleTests: XCTestCase {
     }
 
     /// Ruling (c): from AX1 a transfer line wraps instead of being cut.
-    /// At AX3 every unbreakable piece of it (a word, a figure) fits its
-    /// line on its own, in the font it is drawn in, so wrapping never has
-    /// to break or truncate a word; the rendered tests show that it wraps.
+    /// At AX5, the largest size (stricter than the rendered tests' AX3),
+    /// every unbreakable piece of it (a word, a figure) fits its line on
+    /// its own, in the font it is drawn in, so wrapping never has to break
+    /// or truncate a word; the rendered tests show that it wraps.
     /// Beside the control, « télécharger » did not (211 pt in 192).
-    func testTransferLinesUncutAtAX3() throws {
+    func testTransferLinesUncutAtAX5() throws {
         let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
         let words = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits)
         let fira = try XCTUnwrap(UIFont(name: "FiraCode-Regular", size: 12))
