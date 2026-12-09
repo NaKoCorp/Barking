@@ -237,6 +237,48 @@ final class UITestSeedTests: XCTestCase {
         }
     }
 
+    // MARK: The file scenario (spec partie F, pre-flight P11)
+
+    /// One PDF prepared as the app prepares a picked file, its name given
+    /// with a bidi override: the core cleans it at send.
+    func testFileScenarioSendsOneCleanedFile() throws {
+        try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "file", "-BarkingUITestSeedCard", samCardForTests])
+        let device = try XCTUnwrap(DeviceFactory.openExisting(lockTimeoutMs: 1_000))
+        let sam = try XCTUnwrap(device.contacts().first?.fingerprint)
+        let messages = try device.messagesWith(contact: sam)
+        XCTAssertEqual(messages.count, 1)
+        let message = try XCTUnwrap(messages.first)
+        XCTAssertTrue(message.outgoing)
+        XCTAssertEqual(message.body, "")
+        let items = try device.attachments(messageId: message.id)
+        XCTAssertEqual(items.map(\.kind), [.file])
+        let file = try XCTUnwrap(items.first)
+        XCTAssertEqual(file.fileName, "Rapport annuel 2026.pdf")
+        XCTAssertEqual(file.fileName, UITestFiles.name)
+        XCTAssertEqual(file.mime, "application/pdf")
+        XCTAssertEqual(file.phase, .uploading)
+        let path = try XCTUnwrap(file.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+    }
+
+    func testFileWithoutCardThrows() {
+        XCTAssertThrowsError(try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "file"])) {
+            XCTAssertEqual($0 as? UITestSeed.Error, .missingCard("file"))
+        }
+    }
+
+    /// The UI tests' picked file: a one-page PDF outside the container,
+    /// named as the seed's cleaned name.
+    func testSamplePDFIsAPDF() throws {
+        let url = try UITestFiles.samplePDF()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(url.lastPathComponent, UITestFiles.name)
+        let container = try SharedPaths.container.standardizedFileURL.path
+        XCTAssertFalse(url.standardizedFileURL.path.hasPrefix(container), "inside the app group")
+        let pdf = try XCTUnwrap(CGPDFDocument(url as CFURL))
+        XCTAssertEqual(pdf.numberOfPages, 1)
+    }
+
     func testAlbumWithoutCardThrows() {
         XCTAssertThrowsError(try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "album"])) {
             XCTAssertEqual($0 as? UITestSeed.Error, .missingCard("album"))

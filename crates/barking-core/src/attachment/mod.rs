@@ -5,6 +5,9 @@
 
 pub mod crypto;
 pub mod files;
+pub mod name;
+
+pub use name::clean_file_name;
 
 use crate::media::MediaKind;
 

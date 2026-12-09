@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use super::jobs::{bytes_of, holder_rows, indices};
 use super::{AttachmentPhase, AttachmentView, Row, load_row};
-use crate::attachment::{DownloadPolicy, MAX_ASKS, MIN_HOLDERS, NetKind, download_policy};
+use crate::attachment::{
+    DownloadPolicy, MAX_ASKS, MIN_HOLDERS, NetKind, clean_file_name, download_policy,
+};
 use crate::core::Core;
 use crate::core::attachments::{attachment_of, has_bit, known, linked};
 use crate::identity::Fingerprint;
@@ -124,7 +126,7 @@ fn view(
         height,
         duration_ms: a.duration_ms,
         waveform: a.waveform,
-        file_name: a.file_name.clone(),
+        file_name: a.file_name.as_deref().and_then(clean_file_name),
         blurhash: a.blurhash.clone(),
         path,
         head_path,

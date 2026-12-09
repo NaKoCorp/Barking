@@ -139,6 +139,19 @@ final class TransferLineTests: XCTestCase {
                        "Pièces jointes", "a voice in a mixed album (a modified client)")
     }
 
+    /// Task 6 (partie F): a lone file is a "File" in the kit's words; a
+    /// file with anything else stays "Attachments".
+    func testTitleFile() throws {
+        var file = photo()
+        file.kind = .file
+        file.mime = "application/pdf"
+        file.fileName = "Rapport.pdf"
+        XCTAssertEqual(TransferLine.title([file], bundle: try bundle("en"), locale: Locale(identifier: "en")), "File")
+        XCTAssertEqual(TransferLine.title([file], bundle: try bundle("fr"), locale: Locale(identifier: "fr")), "Fichier")
+        XCTAssertEqual(TransferLine.title([file, photo()], bundle: try bundle("en"), locale: Locale(identifier: "en")),
+                       "Attachments")
+    }
+
     private func video() -> AttachmentInfo {
         var info = photo()
         info.kind = .video

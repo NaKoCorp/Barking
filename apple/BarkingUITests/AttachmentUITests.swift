@@ -27,6 +27,7 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(attach.waitForExistence(timeout: 5), "no + in the composer")
         attach.tap()
         XCTAssertTrue(app.buttons["Photos"].waitForExistence(timeout: 5), "no Photos row")
+        XCTAssertTrue(app.buttons["File"].exists, "no File row")
         let delays = app.buttons["Disappearing messages"]
         XCTAssertTrue(delays.exists, "no Disappearing messages row")
         delays.tap()

@@ -116,6 +116,38 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertNil(plain.transferSection(now: now, bundle: fr.bundle, locale: fr.locale, timeZone: paris))
     }
 
+    /// Task 6 (partie F): my file was sent as is, so its details say that in
+    /// place of the metadata and compression lines; a received one does not.
+    func testFileSentAsIs() async throws {
+        let en = try lang("en")
+        let paris = TimeZone(identifier: "Europe/Paris")!
+        let now = Date(timeIntervalSince1970: 1_796_634_000)
+        func file(outgoing: Bool) -> AttachmentInfo {
+            AttachmentInfo(index: 0, kind: .file, rawKind: 8, phase: outgoing ? .sent : .ready, size: 2_411_725,
+                           doneBytes: 2_411_725, mime: "application/pdf", width: 0, height: 0, durationMs: nil,
+                           waveform: nil, fileName: "Rapport.pdf", blurhash: nil, path: nil, holders: 3,
+                           expiresAt: 1_797_246_000, erasedAt: nil, originalBytes: outgoing ? 2_411_725 : nil,
+                           stripped: 0, auto: false, asksLeft: 3)
+        }
+        let sent = FakeDevice()
+        let m = make(sent)
+        sent.messageList["a"] = [Message(id: 7, outgoing: true, body: "", at: t0, delivery: .state(.pending),
+                                         attachments: [file(outgoing: true)])]
+        await m.load()
+        let mine = try XCTUnwrap(m.transferSection(now: now, bundle: en.bundle, locale: en.locale, timeZone: paris))
+        XCTAssertEqual(mine.title, "File")
+        XCTAssertEqual(mine.lines.map(\.text), ["2.3 MB · 3 nodes · expires 12/14", "Sent as is"])
+        XCTAssertEqual(mine.lines.last?.spoken, "Sent as is")
+
+        let got = FakeDevice()
+        let r = make(got, outgoing: false)
+        got.messageList["a"] = [Message(id: 7, outgoing: false, body: "", at: t0, attachments: [file(outgoing: false)])]
+        await r.load()
+        let theirs = try XCTUnwrap(r.transferSection(now: now, bundle: en.bundle, locale: en.locale, timeZone: paris))
+        XCTAssertFalse(theirs.lines.map(\.text).contains("Sent as is"))
+        XCTAssertEqual(theirs.lines.count, 1)
+    }
+
     /// My album still uploading, or whose upload failed with my file here,
     /// has no delivery yet: the sheet does not say it was sent from another
     /// device, and deleting it asks as for a message still here. Once the

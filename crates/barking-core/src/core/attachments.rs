@@ -23,6 +23,7 @@ use crate::attachment::crypto::{DeleteKey, FileKey, chunk_count, padded_size, wi
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{
     HOLDERS, LIFETIME_SECS, MAX_ALBUM, MAX_ATTACHMENT_BYTES, MAX_RECIPIENTS, MIN_HOLDERS,
+    clean_file_name,
 };
 use crate::content::{self, SeenEntry};
 use crate::envelope::MAX_TEXT_LEN;
@@ -630,8 +631,8 @@ pub(super) fn message_row(q: &impl Queries, message_id: crate::store::MessageId)
 }
 
 /// Checks `input` and draws its keys: a regular file of at most
-/// `MAX_ATTACHMENT_BYTES` (`TooLarge`), its reference valid
-/// (`content::check_attachment`).
+/// `MAX_ATTACHMENT_BYTES` (`TooLarge`), its file name cleaned
+/// (`clean_file_name`), its reference valid (`content::check_attachment`).
 fn prepare<'a>(
     input: &'a AttachmentInput,
     now: u64,
@@ -657,7 +658,13 @@ fn prepare<'a>(
             mime: input.mime.clone(),
             duration_ms: input.duration_ms,
             waveform: input.waveform,
-            file_name: input.file_name.clone(),
+            // A file's name is cleaned; on another kind it stays, to be
+            // refused.
+            file_name: if input.kind == MediaKind::File {
+                input.file_name.as_deref().and_then(clean_file_name)
+            } else {
+                input.file_name.clone()
+            },
             blurhash: input.blurhash.clone(),
             holders: Vec::new(),
             expires_at: now.saturating_add(LIFETIME_SECS),
