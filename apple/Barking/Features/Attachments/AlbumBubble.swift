@@ -116,12 +116,20 @@ struct AlbumBubble: View {
         .accessibilityHidden(true)
     }
 
-    /// Each video's duration at its cell's bottom trailing corner, laid out
-    /// as the cells are, above the grid's veil so it stays as readable.
+    /// Each video's duration at its cell's bottom trailing corner, and the
+    /// fourth cell's "+N" at its centre, laid out as the cells are, above
+    /// the grid's veil so they stay as readable as any text on a photo.
     private func badges(_ cells: [AlbumCellContent], overflow: Int) -> some View {
         AlbumGrid(ratios: cells.map(\.ratio)) {
             ForEach(Array(Self.shown(cells).enumerated()), id: \.offset) { index, cell in
-                Color.clear.overlay(alignment: .bottomTrailing) {
+                Color.clear.overlay {
+                    if index == 3, overflow > 0 {
+                        Text(verbatim: "+\(overflow)")
+                            .font(BarkingFont.mono(.title2, size: 22, weight: .semibold))
+                            .foregroundStyle(Color.onMedia)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
                     if Self.showsBadge(cell, overflow: index == 3 ? overflow : 0, phase: phase,
                                        accessibilitySize: dynamicTypeSize.isAccessibilitySize),
                        let ms = cell.durationMs {
@@ -467,15 +475,9 @@ private struct AlbumCell: View {
                 tile
             }
         }
+        // Its "+N" is drawn by the album, above the grid's veil (M3).
         .overlay {
-            if overflow > 0 {
-                Color.scrim
-                    .overlay {
-                        Text(verbatim: "+\(overflow)")
-                            .font(BarkingFont.mono(.title2, size: 22, weight: .semibold))
-                            .foregroundStyle(Color.onMedia)
-                    }
-            }
+            if overflow > 0 { Color.scrim }
         }
         .clipShape(shape)
         .contentShape(shape)
