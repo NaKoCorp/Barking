@@ -30,16 +30,23 @@ struct VideoMeta: Equatable {
 /// avant envoi"): the photos and videos chosen, in order, up to `maxItems`,
 /// the one shown large, the caption. It prepares nothing itself: each item
 /// goes to `AttachmentSender` as it is added, and its state and a video's
-/// probe are read from there.
+/// probe are read from there. In file mode (plan partie F, Decisions
+/// "preview sheet, file mode"), it holds one file and nothing else.
 @MainActor @Observable
 final class SendPreviewModel {
     /// Photos and videos in one send (`MAX_ALBUM`).
     static let maxItems = 10
 
     private let sender: AttachmentSender
+    /// What a picked document says of itself before any copy.
+    @ObservationIgnored private let peek: @Sendable (URL) -> FilePeek
     /// The items added, in order: their ids in the sender, kinds, source
-    /// sizes (zero for a movie: its probe gives it) and files.
-    private var entries: [(id: UUID, kind: AttachmentKind, size: CGSize, source: URL?)] = []
+    /// sizes (zero for a movie: its probe gives it), files and, for a
+    /// document, its peek.
+    private var entries: [(id: UUID, kind: AttachmentKind, size: CGSize, source: URL?, file: FilePeek?)] = []
+    /// Documents refused before any copy (over 200 MB by their peek): never
+    /// handed to the sender (P9).
+    private var refused: [UUID: PreparationFailure] = [:]
     /// The photo shown large: an index into `items`.
     var current = 0
     var caption = ""
@@ -52,8 +59,9 @@ final class SendPreviewModel {
     /// gives its files up).
     private(set) var closed = false
 
-    init(sender: AttachmentSender) {
+    init(sender: AttachmentSender, peek: @escaping @Sendable (URL) -> FilePeek = FilePreparer.peek) {
         self.sender = sender
+        self.peek = peek
     }
 
     /// The items, each with its preparation as the sender has it; a
@@ -64,21 +72,28 @@ final class SendPreviewModel {
             let size = $0.kind == .video
                 ? probe.map { CGSize(width: Int($0.width), height: Int($0.height)) } ?? .zero
                 : $0.size
-            return PreviewItem(id: $0.id, kind: $0.kind, size: size, source: $0.source,
-                               state: sender.state(of: $0.id) ?? .failed(.unreadable($0.kind)), probe: probe)
+            let state = refused[$0.id].map { .failed($0) }
+                ?? sender.state(of: $0.id) ?? .failed(.unreadable($0.kind))
+            return PreviewItem(id: $0.id, kind: $0.kind, size: size, source: $0.source, state: state, probe: probe,
+                               file: $0.file)
         }
     }
 
     var remaining: Int { Self.maxItems - entries.count }
-    var canAdd: Bool { remaining > 0 }
+    /// It holds a file: it goes alone, and the sheet shows it as a card.
+    var holdsFile: Bool { entries.contains { $0.kind == .file } }
+    var canAdd: Bool { remaining > 0 && !holdsFile }
     var captionBytes: Int { caption.utf8.count }
     var showsCounter: Bool { captionBytes >= ConversationModel.counterFrom }
     /// One item at least that can go, no video still waiting for its probe
-    /// (its bubble takes its size from it), and a caption that fits.
+    /// (its bubble takes its size from it), no file over 200 MB by its peek
+    /// (OQ5), and a caption that fits.
     var canSend: Bool {
         let items = items
         let unprobed = items.contains { $0.kind == .video && $0.probe == nil && !$0.state.isFailed }
-        return items.contains { !$0.state.isFailed } && !unprobed && captionBytes <= ConversationModel.maxBytes
+        let overLimit = items.contains { ($0.file?.bytes ?? 0) > FilePreparer.maxBytes }
+        return items.contains { !$0.state.isFailed } && !unprobed && !overLimit
+            && captionBytes <= ConversationModel.maxBytes
     }
 
     /// Adds picked files, in order, as many as there is room for: an image
@@ -119,9 +134,25 @@ final class SendPreviewModel {
         show(from: first)
     }
 
+    /// Adds a document picked in place, only into an empty, open sheet: it
+    /// then goes alone. Over 200 MB by its peek, it is failed at once and
+    /// never copied; otherwise the sender copies it.
+    func add(document url: URL) {
+        guard entries.isEmpty, !closed else { return }
+        let id = UUID()
+        let file = peek(url)
+        entries.append((id, .file, .zero, url, file))
+        if let bytes = file.bytes, bytes > FilePreparer.maxBytes {
+            refused[id] = .tooLarge(.file)
+        } else {
+            sender.enqueue(.document(url), id: id, size: .zero)
+        }
+        current = 0
+    }
+
     private func append(_ source: PreviewSource, size: CGSize) {
         let id = UUID()
-        entries.append((id, source.kind, size, source.url))
+        entries.append((id, source.kind, size, source.url, nil))
         sender.enqueue(source, id: id, size: size)
     }
 
@@ -136,6 +167,7 @@ final class SendPreviewModel {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries.remove(at: index)
         outputBytes[id] = nil
+        refused[id] = nil
         sender.discard(id)
         if index < current || (index == current && current > 0) { current -= 1 }
         current = min(max(0, current), max(0, entries.count - 1))
@@ -146,6 +178,7 @@ final class SendPreviewModel {
         closed = true
         for entry in entries { sender.discard(entry.id) }
         entries = []
+        refused = [:]
         outputBytes = [:]
         current = 0
     }
@@ -161,9 +194,41 @@ final class SendPreviewModel {
         for entry in entries where !album.items.contains(where: { $0.id == entry.id }) { sender.discard(entry.id) }
         closed = true
         entries = []
+        refused = [:]
         outputBytes = [:]
         current = 0
         return album
+    }
+
+    /// The line under a file's name (plan Decisions "preview sheet, file
+    /// mode"): "PDF · 2.3 MB", its extension and size as figures; the size
+    /// alone without an extension; the copy's size once it is made. Nil
+    /// for other kinds, and when neither is known.
+    func fileMeta(of item: PreviewItem, bundle: Bundle = .main, locale: Locale = .current) -> VideoMeta? {
+        Self.fileMeta(of: item, bundle: bundle, locale: locale)
+    }
+
+    /// `fileMeta(of:bundle:locale:)`, for the card that draws it.
+    nonisolated static func fileMeta(of item: PreviewItem, bundle: Bundle = .main,
+                                     locale: Locale = .current) -> VideoMeta? {
+        guard item.kind == .file else { return nil }
+        var name = item.file?.name
+        var bytes = item.file?.bytes
+        if case .ready(.file(let file)) = item.state {
+            name = file.fileName
+            bytes = file.bytes
+        }
+        let figures = [FileType.extensionLabel(name), bytes.map { ByteText.size($0, bundle: bundle, locale: locale) }]
+            .compactMap { $0 }
+        guard !figures.isEmpty else { return nil }
+        return VideoMeta(text: figures.joined(separator: " · "), figures: figures)
+    }
+
+    /// The name a file's card shows: its copy's once made, else its peek's;
+    /// nil when it has none (the card then says "File").
+    nonisolated static func fileName(of item: PreviewItem) -> String? {
+        if case .ready(.file(let file)) = item.state { return file.fileName }
+        return item.file?.name
     }
 
     /// The line under a video shown large (plan Decisions "preview sheet
@@ -191,7 +256,7 @@ final class SendPreviewModel {
             return VideoMeta(text: String(localized: "\(clock) · about \(size) once compressed", bundle: bundle,
                                           locale: locale),
                              figures: [clock, size])
-        case .ready(.photo), .ready(.voice), .failed:
+        case .ready(.photo), .ready(.voice), .ready(.file), .failed:
             return item.probe.map {
                 let clock = DurationText.clock(ms: $0.durationMs)
                 return VideoMeta(text: clock, figures: [clock])

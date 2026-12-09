@@ -880,3 +880,100 @@ async fn voice_end_to_end_played_and_chained() {
     .unwrap();
     stop_all(nodes).await;
 }
+
+/// Plan partie F, Review Focus 5: files end to end, Bob on cellular. A
+/// 2 MiB file downloads by itself and shows its cleaned name (never in the
+/// previews); a 12 MiB one waits for a touch; a 0-byte one arrives whole;
+/// in Low Data Mode a 2 MiB one waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_end_to_end_names_and_policy() {
+    const MIB: usize = 1 << 20;
+    let nodes = nodes_with(|_| {}).await;
+    let node = first_node(&nodes);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob, fb, fa) = parties(&da, &db, &node);
+        bob.set_network(NetworkKind::Cellular);
+        let src = tempfile::tempdir().unwrap();
+        let file = |name: &str, len: usize, seed: u8| {
+            let (path, bytes) = prepared(src.path(), name, len, seed);
+            let mut it = item(&path, AttachmentKind::File, len);
+            it.file_name = Some(format!("{name}\u{202E} 2026.pdf"));
+            (it, bytes)
+        };
+
+        // 2 MiB on cellular: downloads without a touch, its name cleaned.
+        let (it, bytes) = file("Notes", 2 * MIB, 3);
+        let (_, s) = send_and_deliver(&alice, &bob, &fb, vec![it], "");
+        assert_eq!(s.new_messages.len(), 1, "{s:?}");
+        assert!(!s.new_messages[0].text.contains("Notes"));
+        let got = last_received(&bob, &fa);
+        assert!(!got.body.contains("Notes"));
+        let a = &got.attachments[0];
+        assert_eq!(a.kind, Some(AttachmentKind::File));
+        assert_eq!(a.file_name.as_deref(), Some("Notes 2026.pdf"));
+        assert_eq!(a.mime, "application/pdf");
+        assert!(a.auto, "a file of 2 MiB downloads by itself on cellular");
+        let chats = bob.chat_summaries().unwrap();
+        let chat = chats.iter().find(|c| c.contact.fingerprint == fa).unwrap();
+        assert!(!chat.last.as_ref().unwrap().body.contains("Notes"));
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((down.downloaded, down.failed), (1, 0), "{down:?}");
+        let ready = bob.attachments(got.id).unwrap();
+        assert_eq!(ready[0].phase, AttachmentPhase::Ready);
+        assert_eq!(ready[0].file_name.as_deref(), Some("Notes 2026.pdf"));
+        assert!(std::fs::read(ready[0].path.clone().unwrap()).unwrap() == bytes);
+
+        // 12 MiB: waits for a touch, then downloads.
+        let (it, bytes) = file("Big", 12 * MIB, 4);
+        send_and_deliver(&alice, &bob, &fb, vec![it], "");
+        let got = last_received(&bob, &fa);
+        assert_eq!(got.attachments[0].phase, AttachmentPhase::ToDownload);
+        assert!(!got.attachments[0].auto);
+        let idle = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(idle.downloaded, 0, "{idle:?}");
+        assert_eq!(
+            bob.attachments(got.id).unwrap()[0].phase,
+            AttachmentPhase::ToDownload
+        );
+        bob.download_attachment(got.id, 0).unwrap();
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((down.downloaded, down.failed), (1, 0), "{down:?}");
+        let ready = bob.attachments(got.id).unwrap();
+        assert_eq!(ready[0].phase, AttachmentPhase::Ready);
+        assert!(std::fs::read(ready[0].path.clone().unwrap()).unwrap() == bytes);
+
+        // 0 bytes: sent, and whole at Bob's.
+        let (it, _) = file("Empty", 0, 5);
+        send_and_deliver(&alice, &bob, &fb, vec![it], "");
+        let got = last_received(&bob, &fa);
+        assert_eq!(got.attachments[0].size, 0);
+        let down = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!((down.downloaded, down.failed), (1, 0), "{down:?}");
+        let ready = bob.attachments(got.id).unwrap();
+        assert_eq!(ready[0].phase, AttachmentPhase::Ready);
+        assert_eq!(ready[0].size, 0);
+        assert!(
+            std::fs::read(ready[0].path.clone().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+
+        // Low Data Mode: 2 MiB waits.
+        bob.set_network(NetworkKind::Constrained);
+        let (it, _) = file("Low", 2 * MIB, 6);
+        send_and_deliver(&alice, &bob, &fb, vec![it], "");
+        let got = last_received(&bob, &fa);
+        assert_eq!(got.attachments[0].phase, AttachmentPhase::ToDownload);
+        assert!(!got.attachments[0].auto);
+        let idle = bob.run_attachment_transfers(DEADLINE_MS).unwrap();
+        assert_eq!(idle.downloaded, 0, "{idle:?}");
+        assert_eq!(
+            bob.attachments(got.id).unwrap()[0].phase,
+            AttachmentPhase::ToDownload
+        );
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}

@@ -1,0 +1,516 @@
+import BarkingKit
+import SwiftUI
+
+/// What a file bubble shows (plan partie F, Decisions "file bubble"): the
+/// transfer phases win, and a file opens only once it is `Ready` (or
+/// `Sent`, mine) with its file here (Open question 6: my uploading file
+/// shows the ring and cancel, and does not open).
+enum FileBubbleContent: Equatable {
+    /// The type square; a tap opens the file.
+    case open
+    /// Uploading, downloading or to download.
+    case transfer(AlbumPhase)
+    case failed
+    case expired(asksLeft: UInt8)
+    case unavailable
+    /// Mine, before the core has it.
+    case preparing
+}
+
+/// A message whose only attachment, or only local item, is a file (spec
+/// partie H "Fichier"): `[44 pt type square] 8 pt [name, two lines,
+/// truncated in the middle / EXT · size in mono]` in the usual bubble, the
+/// caption under it. The name is fixed for the message's life and the meta
+/// line has a fixed height per text size, so nothing moves between phases;
+/// "Couldn’t open this file" grows it under the meta. A file inside a
+/// mixed album keeps `AlbumBubble`'s `doc` tile.
+/// VoiceOver reads it as one element from the conversation's row: this
+/// view gives the label (`FileBubble.spoken`), the row its value, hint and
+/// actions.
+struct FileBubble: View {
+    let info: AttachmentInfo?
+    let local: LocalItem?
+    let outgoing: Bool
+    let phase: AlbumPhase
+    let caption: String
+    var quote: QuoteLine?
+    var highlighted = false
+    /// What the last "Ask again" got.
+    var askOutcome: AskOutcome?
+    /// The opener could not open this file (P12): the line under the meta.
+    var openFailed = false
+    var onQuote: () -> Void = {}
+    /// A tap on an openable file: Quick Look, or the share sheet for web
+    /// content (Task 7's `FileOpener`).
+    var onOpen: () -> Void = {}
+    let onAction: (AlbumAction) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.locale) private var locale
+    /// One line of meta at this text size: the same in every phase.
+    @ScaledMetric(relativeTo: .caption) private var metaHeight: CGFloat = 18
+    /// The preparing ring shows after 300 ms only (C's short ring).
+    @State private var spinner = false
+
+    /// The square, 8 pt, then the name and its line.
+    static let maxContentWidth: CGFloat = 44 + 8 + 212
+    private static let square: CGFloat = 44
+
+    var body: some View {
+        let shape = Bubble.shape(outgoing: outgoing)
+        VStack(alignment: .leading, spacing: 8) {
+            if let quote {
+                if quote.available {
+                    QuoteView(line: quote, outgoing: outgoing).onTapGesture(perform: onQuote)
+                } else {
+                    QuoteView(line: quote, outgoing: outgoing)
+                }
+            }
+            row
+            if !caption.isEmpty {
+                // `body-large`, the chat text's role; the row's value says it.
+                Text(caption).font(.bBodyLarge)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth: Self.maxContentWidth, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .foregroundStyle(outgoing ? Color.white : Color.fg)
+        .background(outgoing ? Color.accentFill : Color.surfaceCard, in: shape)
+        .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
+        .overlay {
+            shape.stroke(outgoing ? Color.fg : Color.accent, lineWidth: 3).opacity(highlighted ? 1 : 0)
+                .animation(highlighted ? nil : Motion.gated(Bubble.highlightFade, reduceMotion: reduceMotion),
+                           value: highlighted)
+                .allowsHitTesting(false)
+        }
+        .contentShape(.contextMenuPreview, shape)
+    }
+
+    // MARK: The row
+
+    private var content: FileBubbleContent { Self.content(info: info, local: local, phase: phase) }
+
+    /// From `accessibility1`, the meta line wraps under the name.
+    private var wraps: Bool { dynamicTypeSize >= .accessibility1 }
+
+    private var row: some View {
+        let content = content
+        let strings = Bundle.strings(for: locale)
+        let spoken = Self.spoken(content: content, name: Self.name(info: info, local: local),
+                                 bytes: Self.bytes(info: info, local: local), outgoing: outgoing,
+                                 webContent: Self.webContent(info: info, local: local), askOutcome: askOutcome,
+                                 bundle: strings, locale: locale)
+        return HStack(alignment: .top, spacing: 8) {
+            ZStack {
+                control(content)
+                    .id(Self.identifier(content))
+                    .transition(.opacity)
+            }
+            .frame(width: Self.square, height: Self.square)
+            .barkingAnimation(Motion.feedback, value: Self.identifier(content))
+            // One element: the row's actions stand for these controls.
+            .accessibilityHidden(true)
+            // The name never changes during a message's life and the meta
+            // has a fixed height: the phases do not move the bubble.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: Self.displayName(info: info, local: local, locale: locale))
+                    .font(.bBody)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                meta(content, strings: strings)
+                    .modifier(MetaLine(wraps: wraps, height: metaHeight))
+                // Shown on a failed open only, growing the bubble, as a
+                // voice's "Couldn’t play this voice message" does.
+                if openFailed {
+                    Text("Couldn’t open this file").font(.attachmentWords)
+                        .foregroundStyle(outgoing ? Color.white : Color.warnFg)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityHidden(true)
+        }
+        .opacity(content == .unavailable ? 0.5 : 1)
+        .contentShape(.rect)
+        .onTapGesture { tapped(content) }
+        .task(id: content == .preparing) {
+            spinner = false
+            guard content == .preparing else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { spinner = true }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken.label))
+    }
+
+    /// A tap on the bubble: open it, or its transfer's action; never a
+    /// cancel (that one has its own button).
+    private func tapped(_ content: FileBubbleContent) {
+        switch Self.defaultAction(content, askOutcome: askOutcome) {
+        case .open?: onOpen()
+        case .album(let action)?: onAction(action)
+        case nil: break
+        }
+    }
+
+    // MARK: The control slot
+
+    @ViewBuilder private func control(_ content: FileBubbleContent) -> some View {
+        switch content {
+        case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
+            Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0, diameter: Self.square) {
+                Button { onAction(.cancel) } label: {
+                    Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                        .foregroundStyle(Color.white)
+                        .frame(width: Self.square, height: Self.square)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Cancel"))
+            }
+        case .transfer:
+            Button { onAction(.download) } label: { typeSquare("arrow.down").contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Download"))
+        case .failed:
+            Button { onAction(.retry) } label: {
+                Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    .foregroundStyle(Color.warnFg)
+                    .frame(width: Self.square, height: Self.square)
+                    .background(Color.warnBg, in: RoundedRectangle(cornerRadius: Radius.chip))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.chip).stroke(Color.warnBorder, lineWidth: 1))
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Retry"))
+        case .preparing:
+            ZStack {
+                typeSquare(Self.symbol(info: info, local: local)).opacity(spinner ? 0 : 1)
+                if spinner { ProgressView().tint(Color.fgMuted) }
+            }
+        case .open:
+            typeSquare(Self.symbol(info: info, local: local))
+        case .expired, .unavailable:
+            // Nothing to open: the type stays, dimmed, where it always is.
+            typeSquare(Self.symbol(info: info, local: local)).opacity(0.4)
+        }
+    }
+
+    /// The 44 pt `surfaceAlt` square with a 17 pt symbol in `fgMuted`.
+    private func typeSquare(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+            .foregroundStyle(Color.fgMuted)
+            .frame(width: Self.square, height: Self.square)
+            .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.chip))
+    }
+
+    // MARK: The meta line
+
+    @ViewBuilder private func meta(_ content: FileBubbleContent, strings: Bundle) -> some View {
+        let muted = outgoing ? Color.white : Color.fgMuted
+        // From `accessibility1` the pieces stack: side by side, "Expired"
+        // broke as "Ex-/pired" beside "Ask again" (AX3). Every other state
+        // is one piece, and does not move.
+        let line = wraps ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                         : AnyLayout(HStackLayout(spacing: 6))
+        line {
+            switch content {
+            case .open:
+                let meta = Self.meta(info: info, local: local, bundle: strings, locale: locale)
+                Text(VideoMeta(text: meta.text, figures: meta.figures).styled)
+            case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
+                // The progress takes the size's place.
+                let progress = ByteText.progress(done: done, total: total, bundle: strings, locale: locale)
+                let figures = [FileType.extensionLabel(Self.name(info: info, local: local)), progress].compactMap { $0 }
+                Text(VideoMeta(text: figures.joined(separator: " · "), figures: figures).styled).monospacedDigit()
+            case .transfer(let transfer):
+                AlbumOverlay.tapToDownload(transfer, bundle: strings, locale: locale)
+            case .preparing:
+                Text("Preparing").font(.attachmentWords)
+            case .failed:
+                Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.white : Color.warnFg)
+            case .expired(let asksLeft):
+                Text("Expired").font(.attachmentWords)
+                if AlbumBubble.canAsk(asksLeft: asksLeft, outcome: askOutcome) {
+                    Button { onAction(.askAgain) } label: {
+                        Text("Ask again").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
+                            .foregroundStyle(outgoing ? Color.white : Color.accent)
+                            .frame(minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    // A 44 pt target that does not make the line taller.
+                    .padding(.vertical, -13)
+                } else {
+                    Text(AlbumOverlay.asked(askOutcome, asksLeft: asksLeft)).font(.attachmentWords)
+                }
+            case .unavailable:
+                Text("No longer available").font(.attachmentWords)
+            }
+        }
+        .foregroundStyle(muted)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A line under the name: one line of fixed height, or, from
+/// `accessibility1`, as many lines as it needs.
+private struct MetaLine: ViewModifier {
+    let wraps: Bool
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        if wraps {
+            content.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+        } else {
+            content.lineLimit(1).minimumScaleFactor(0.7).frame(height: height)
+        }
+    }
+}
+
+// MARK: The model (pure; tests read it)
+
+extension FileBubble {
+    /// The message's lone file: its local item while it is prepared, else
+    /// its one attachment. Nil when it is not a file alone.
+    static func lone(attachments: [AttachmentInfo], preparing: [LocalItem]?)
+        -> (info: AttachmentInfo?, local: LocalItem?)? {
+        if let preparing {
+            guard preparing.count == 1, let only = preparing.first, only.kind == .file else { return nil }
+            return (nil, only)
+        }
+        guard attachments.count == 1, let only = attachments.first, only.kind == .file else { return nil }
+        return (only, nil)
+    }
+
+    /// Transfer phases win; `.open` iff the album is ready (Ready, or Sent
+    /// for mine) and its file is here. Ready without a file is unavailable.
+    static func content(info: AttachmentInfo?, local: LocalItem?, phase: AlbumPhase) -> FileBubbleContent {
+        if local != nil { return .preparing }
+        switch phase {
+        case .preparing: return .preparing
+        case .uploading, .downloading, .toDownload: return .transfer(phase)
+        case .failed: return .failed
+        case .expired(let asksLeft): return .expired(asksLeft: asksLeft)
+        case .unavailable: return .unavailable
+        case .ready: return info?.path != nil ? .open : .unavailable
+        }
+    }
+
+    /// The file's name, cleaned again here (defence in depth); nil when it
+    /// has none or nothing is left of it.
+    static func name(info: AttachmentInfo?, local: LocalItem?) -> String? {
+        (info?.fileName ?? local?.fileName).flatMap(FileName.clean)
+    }
+
+    /// The received MIME (untrusted), or, for mine before the core has it,
+    /// the one its name gives.
+    static func mime(info: AttachmentInfo?, local: LocalItem?) -> String {
+        info?.mime ?? FilePreparer.mime(forName: local?.fileName)
+    }
+
+    /// The file's size: the reference's, or my copy's once known.
+    static func bytes(info: AttachmentInfo?, local: LocalItem?) -> UInt64? {
+        info?.size ?? local?.bytes
+    }
+
+    /// The name the bubble shows: the cleaned name, else the kit's "File"
+    /// (the kit's word in `locale`; no app bundle is read).
+    static func displayName(info: AttachmentInfo?, local: LocalItem?, locale: Locale = .current) -> String {
+        name(info: info, local: local) ?? AttachmentKind.file.oneItemName(locale: locale)
+    }
+
+    /// "PDF · 2.3 MB": the extension and the size, both figures (Fira);
+    /// either alone when the other is missing.
+    static func meta(info: AttachmentInfo?, local: LocalItem?, bundle: Bundle = .main,
+                     locale: Locale = .current) -> (text: String, figures: [String]) {
+        let figures = [FileType.extensionLabel(name(info: info, local: local)),
+                       bytes(info: info, local: local).map { ByteText.size($0, bundle: bundle, locale: locale) }]
+            .compactMap { $0 }
+        return (figures.joined(separator: " · "), figures)
+    }
+
+    /// Web content (its export extension or its MIME): a tap shares it.
+    static func webContent(info: AttachmentInfo?, local: LocalItem?) -> Bool {
+        FileType.isWeb(name: info?.fileName ?? local?.fileName, mime: mime(info: info, local: local))
+    }
+
+    /// The type square's symbol; web content always shows the code symbol,
+    /// so the icon says what a tap does.
+    static func symbol(info: AttachmentInfo?, local: LocalItem?) -> String {
+        if webContent(info: info, local: local) { return "chevron.left.forwardslash.chevron.right" }
+        return FileType.symbol(name: name(info: info, local: local), mime: mime(info: info, local: local))
+    }
+
+    /// What VoiceOver offers on the bubble.
+    enum Action: Hashable {
+        /// Quick Look, or the share sheet for web content.
+        case open
+        case album(AlbumAction)
+    }
+
+    /// The named actions: "Open" on an openable file; else the album's
+    /// transfer actions (cancel a named action only, C-T10).
+    static func actions(_ content: FileBubbleContent, askOutcome: AskOutcome?) -> [Action] {
+        switch content {
+        case .open: [.open]
+        case .transfer(let phase): AlbumBubble.actions(phase, askOutcome: askOutcome).map { .album($0) }
+        case .failed: [.album(.retry)]
+        case .expired(let asksLeft):
+            AlbumBubble.actions(.expired(asksLeft: asksLeft), askOutcome: askOutcome).map { .album($0) }
+        case .unavailable, .preparing: []
+        }
+    }
+
+    /// The bubble's tap and VoiceOver's double-tap: open, else download,
+    /// retry or ask again. Never a cancel.
+    static func defaultAction(_ content: FileBubbleContent, askOutcome: AskOutcome?) -> Action? {
+        switch content {
+        case .open: .open
+        case .transfer(let phase): AlbumBubble.tapAction(phase, askOutcome: askOutcome).map { .album($0) }
+        case .failed: .album(.retry)
+        case .expired(let asksLeft):
+            AlbumBubble.tapAction(.expired(asksLeft: asksLeft), askOutcome: askOutcome).map { .album($0) }
+        case .unavailable, .preparing: nil
+        }
+    }
+
+    /// An action's name, as VoiceOver says it.
+    static func actionName(_ action: Action, bundle: Bundle, locale: Locale) -> String {
+        switch action {
+        case .open: String(localized: "Open", bundle: bundle, locale: locale)
+        case .album(.download): String(localized: "Download", bundle: bundle, locale: locale)
+        case .album(.cancel): String(localized: "Cancel", bundle: bundle, locale: locale)
+        case .album(.retry): String(localized: "Retry", bundle: bundle, locale: locale)
+        case .album(.askAgain): String(localized: "Ask again", bundle: bundle, locale: locale)
+        }
+    }
+
+    /// What VoiceOver says of the bubble (plan Decisions "VoiceOver").
+    /// Label: "Fichier, Rapport final.pdf, 2,3 mégaoctets". Value: the state,
+    /// agreed with « fichier » in French ("téléchargé", "envoyé", "expiré").
+    /// Hint: what a double-tap does ("…partager le fichier" for web
+    /// content); nil when it does nothing. Actions: in the row's order.
+    static func spoken(content: FileBubbleContent, name: String?, bytes: UInt64?, outgoing: Bool,
+                       webContent: Bool, askOutcome: AskOutcome? = nil, bundle: Bundle,
+                       locale: Locale) -> (label: String, value: String, hint: String?, actions: [Action]) {
+        let kind = name.map { String(localized: "File, \($0)", bundle: bundle, locale: locale) }
+            ?? AttachmentKind.file.oneItemName(locale: locale)
+        let label = [kind, bytes.map { ByteText.spoken($0, bundle: bundle, locale: locale) }]
+            .compactMap { $0 }.joined(separator: ", ")
+        let value: String = switch content {
+        case .open: outgoing ? String(localized: "file.state.sent", bundle: bundle, locale: locale)
+            : String(localized: "file.state.downloaded", bundle: bundle, locale: locale)
+        case .transfer(let phase): state(phase, outgoing: outgoing, bundle: bundle, locale: locale)
+        case .failed: state(.failed, outgoing: outgoing, bundle: bundle, locale: locale)
+        case .expired: String(localized: "file.state.expired", bundle: bundle, locale: locale)
+        case .unavailable: state(.unavailable, outgoing: outgoing, bundle: bundle, locale: locale)
+        case .preparing: state(.preparing(progress: nil), outgoing: outgoing, bundle: bundle, locale: locale)
+        }
+        let hint: String? = switch defaultAction(content, askOutcome: askOutcome) {
+        case .open?: webContent ? String(localized: "Double-tap to share the file", bundle: bundle, locale: locale)
+            : String(localized: "Double-tap to open the file", bundle: bundle, locale: locale)
+        case .album(.download)?: String(localized: "Double-tap to download", bundle: bundle, locale: locale)
+        case .album(.retry)?: String(localized: "Double-tap to retry", bundle: bundle, locale: locale)
+        case .album(.askAgain)?: String(localized: "Double-tap to ask again", bundle: bundle, locale: locale)
+        // `defaultAction` never returns a cancel; the case only keeps the
+        // switch exhaustive over `Action`.
+        case .album(.cancel)?, nil: nil
+        }
+        return (label, value, hint, actions(content, askOutcome: askOutcome))
+    }
+
+    private static func state(_ phase: AlbumPhase, outgoing: Bool, bundle: Bundle, locale: Locale) -> String {
+        AlbumPhase.state(phase, count: 1, mixed: false, outgoing: outgoing, bundle: bundle, locale: locale)
+    }
+
+    /// The bubble's state for UI tests (`fileBubble.<name>`).
+    static func identifier(_ content: FileBubbleContent) -> String {
+        let name = switch content {
+        case .open: "open"
+        case .transfer(.uploading): "uploading"
+        case .transfer(.downloading): "downloading"
+        case .transfer: "toDownload"
+        case .failed: "failed"
+        case .expired: "expired"
+        case .unavailable: "unavailable"
+        case .preparing: "preparing"
+        }
+        return "fileBubble.\(name)"
+    }
+}
+
+#if DEBUG
+/// Files for the previews: no core, no file.
+enum FilePreviewItems {
+    static let long = "Compte rendu de la réunion du conseil d’administration du 14 décembre 2026, version finale.pdf"
+    /// What a modified client might send; the bubble cleans it again.
+    static let hostile = "Facture\u{202E}fdp.exe"
+
+    static func info(_ phase: AttachmentPhase, name: String? = "Rapport final.pdf", mime: String = "application/pdf",
+                     size: UInt64 = 2_411_725, done: UInt64 = 0, asksLeft: UInt8 = 3) -> AttachmentInfo {
+        let hasFile = phase == .ready || phase == .sent || phase == .uploading
+        return AttachmentInfo(index: 0, kind: .file, rawKind: 8, phase: phase, size: size, doneBytes: done,
+                              mime: mime, width: 0, height: 0, durationMs: nil, waveform: nil, fileName: name,
+                              blurhash: nil, path: hasFile ? "/tmp/preview-file" : nil, holders: 3, expiresAt: 0,
+                              erasedAt: nil, originalBytes: size, stripped: 0, auto: false, asksLeft: asksLeft)
+    }
+}
+
+private struct FilePreviewRow: View {
+    let info: AttachmentInfo?
+    var local: LocalItem?
+    var outgoing = false
+    var caption = ""
+    var openFailed = false
+
+    var body: some View {
+        FileBubble(info: info, local: local, outgoing: outgoing,
+                   phase: local != nil ? .preparing(progress: nil) : .of(info.map { [$0] } ?? [], preparing: false),
+                   caption: caption, openFailed: openFailed, onAction: { _ in })
+            .bubbleRow(outgoing: outgoing)
+    }
+}
+
+#Preview("File, incoming") {
+    PreviewMatrix {
+        FilePreviewRow(info: FilePreviewItems.info(.ready))
+        FilePreviewRow(info: FilePreviewItems.info(.ready, name: FilePreviewItems.long), caption: "Pour demain")
+        FilePreviewRow(info: FilePreviewItems.info(.ready, name: FilePreviewItems.hostile,
+                                                    mime: "application/octet-stream"))
+        FilePreviewRow(info: FilePreviewItems.info(.ready, name: "page.html", mime: "text/html"))
+        FilePreviewRow(info: FilePreviewItems.info(.toDownload, size: 12 << 20))
+        FilePreviewRow(info: FilePreviewItems.info(.downloading, size: 48 << 20, done: 12 << 20))
+        FilePreviewRow(info: FilePreviewItems.info(.failed))
+        FilePreviewRow(info: FilePreviewItems.info(.expired))
+        FilePreviewRow(info: FilePreviewItems.info(.unavailable))
+    }
+}
+
+#Preview("File, outgoing") {
+    PreviewMatrix {
+        FilePreviewRow(info: nil, local: LocalItem(id: UUID(), kind: .file, width: 0, height: 0, blurhash: nil,
+                                                   durationMs: nil, progress: nil, fileName: "Rapport final.pdf",
+                                                   bytes: 2_411_725), outgoing: true)
+        FilePreviewRow(info: FilePreviewItems.info(.uploading, size: 48 << 20, done: 12 << 20), outgoing: true)
+        FilePreviewRow(info: FilePreviewItems.info(.sent, name: FilePreviewItems.long), outgoing: true)
+        FilePreviewRow(info: FilePreviewItems.info(.sent, name: nil), outgoing: true)
+        FilePreviewRow(info: FilePreviewItems.info(.failed), outgoing: true)
+    }
+}
+
+#Preview("File, short name and couldn’t open") {
+    PreviewMatrix {
+        // One line of name, no blank space under the meta.
+        FilePreviewRow(info: FilePreviewItems.info(.ready, name: "a.pdf", size: 18_000))
+        FilePreviewRow(info: FilePreviewItems.info(.ready, name: "a.pdf", size: 18_000), openFailed: true)
+        FilePreviewRow(info: FilePreviewItems.info(.ready), openFailed: true)
+        FilePreviewRow(info: FilePreviewItems.info(.sent), outgoing: true, openFailed: true)
+    }
+}
+#endif

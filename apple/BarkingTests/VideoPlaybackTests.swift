@@ -124,12 +124,19 @@ final class VideoPlaybackTests: XCTestCase {
     /// sheet, the camera and the viewer do.
     @MainActor
     func testPlayerIsACover() {
-        XCTAssertTrue(ConversationView.presentsCover(preview: false, viewing: false, capturing: false, playing: true))
+        XCTAssertTrue(ConversationView.presentsCover(preview: false, viewing: false, capturing: false, playing: true,
+                                                     opening: false))
         XCTAssertFalse(ConversationView.presentsCover(preview: false, viewing: false, capturing: false,
-                                                      playing: false))
-        XCTAssertTrue(ConversationView.presentsCover(preview: true, viewing: false, capturing: false, playing: false))
-        XCTAssertTrue(ConversationView.presentsCover(preview: false, viewing: true, capturing: false, playing: false))
-        XCTAssertTrue(ConversationView.presentsCover(preview: false, viewing: false, capturing: true, playing: false))
+                                                      playing: false, opening: false))
+        XCTAssertTrue(ConversationView.presentsCover(preview: true, viewing: false, capturing: false, playing: false,
+                                                     opening: false))
+        XCTAssertTrue(ConversationView.presentsCover(preview: false, viewing: true, capturing: false, playing: false,
+                                                     opening: false))
+        XCTAssertTrue(ConversationView.presentsCover(preview: false, viewing: false, capturing: true, playing: false,
+                                                     opening: false))
+        // A file's Quick Look or share sheet (partie F, P15).
+        XCTAssertTrue(ConversationView.presentsCover(preview: false, viewing: false, capturing: false, playing: false,
+                                                     opening: true))
     }
 
     /// Lets the observation's tasks run.

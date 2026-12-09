@@ -18,3 +18,8 @@
 
 /* Transfer signature in the message details (partie C). */
 "date (removed metadata)" = "date";
+
+/* A file's state for VoiceOver (partie F): explicit keys, as French agrees them with « fichier ». */
+"file.state.downloaded" = "downloaded";
+"file.state.sent" = "sent";
+"file.state.expired" = "expired";

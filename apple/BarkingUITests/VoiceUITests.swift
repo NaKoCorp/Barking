@@ -160,10 +160,11 @@ final class VoiceUITests: XCTestCase {
         // and the ring's Cancel is no element of its own (one element per
         // bubble, spec H): it is tapped where the bubble draws its control
         // slot, and the voice goes.
-        bubble.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: Self.bubblePadding + Self.controlSide / 2, dy: bubble.frame.height / 2))
-            .tap()
-        XCTAssertTrue(bubble.waitForNonExistence(timeout: 10), "Cancel did not remove the voice")
+        bubble.tapControlSlot(padding: Self.bubblePadding, side: Self.controlSide, in: app)
+        let gone = bubble.waitForNonExistence(timeout: 10)
+        if !gone { print("SLOTTREE>>>\n\(app.debugDescription)\n<<<SLOTTREE") }
+        XCTAssertTrue(gone, "Cancel did not remove the voice")
+        XCTAssertFalse(app.buttons["Details"].exists, "the slot tap opened the message's menu")
         XCTAssertEqual(bubbles(app).count, 0)
         XCTAssertTrue(app.textFields["Message"].isHittable, "the conversation is not on screen")
     }

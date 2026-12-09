@@ -300,6 +300,38 @@ final class LocalizationTests: XCTestCase {
         for key in expected.keys { XCTAssertNil(en?[key], "English override for \(key)") }
     }
 
+    /// Files (plan partie F, Decisions "copy"): French in "tu", the gendered
+    /// state words under explicit keys in both languages (P20).
+    func testFileStrings() throws {
+        let fr = try XCTUnwrap(table("fr"))
+        let en = try XCTUnwrap(table("en"))
+        let expected: [String: String] = [
+            "File": "Fichier",
+            "The file is sent as is": "Le fichier est envoyé tel quel",
+            "Sent as is": "Envoyé tel quel",
+            "This file is over 200 MB": "Ce fichier dépasse 200 Mo",
+            "Not enough space for this file": "Pas assez d’espace pour ce fichier",
+            "Couldn’t read this file": "Impossible de lire ce fichier",
+            "Couldn’t open this file": "Impossible d’ouvrir ce fichier",
+            "File, %@": "Fichier, %@",
+            "Double-tap to open the file": "Touche deux fois pour ouvrir le fichier",
+            "Double-tap to share the file": "Touche deux fois pour partager le fichier",
+        ]
+        for (key, value) in expected {
+            XCTAssertEqual(fr[key] as? String, value, key)
+            XCTAssertNil(en[key], "English override for \(key)")
+        }
+        let states: [String: (String, String)] = [
+            "file.state.downloaded": ("downloaded", "téléchargé"),
+            "file.state.sent": ("sent", "envoyé"),
+            "file.state.expired": ("expired", "expiré"),
+        ]
+        for (key, (english, french)) in states {
+            XCTAssertEqual(en[key] as? String, english, key)
+            XCTAssertEqual(fr[key] as? String, french, key)
+        }
+    }
+
     /// Transparency › Wake-ups (spec iOS push §5.7) has French and a plural.
     func testWakeUpsStringsInFrench() throws {
         let fr = try XCTUnwrap(table("fr"))
