@@ -152,6 +152,19 @@ struct MainTabView: View {
         .onChange(of: phase) { _, now in
             if now == .background { Task { await root.backgrounded(core) } }
         }
+        // What a share queued (partie G): prepared each time the app comes
+        // to the front; left for the processing task when it goes.
+        .onChange(of: phase, initial: true) { _, now in
+            switch now {
+            case .active: router.prepareQueued()
+            case .background:
+                Task {
+                    let left = (try? await core.queuedBatches())?.isEmpty == false
+                    BackgroundPrepare.submitIfNeeded(pending: left)
+                }
+            default: break
+            }
+        }
         // The core goes (a reset, a removed device): its syncs go with it.
         .onDisappear {
             loop.stop()

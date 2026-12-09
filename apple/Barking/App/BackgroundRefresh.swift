@@ -34,10 +34,16 @@ enum BackgroundRefresh {
     /// while the app was suspended: push goes off before any subscription is
     /// renewed), syncs, then posts one notification for the new messages,
     /// reactions and invitations.
+    /// Then, until `deadline`, prepares what a share queued (`prepare`,
+    /// partie G); a batch left undone asks for the processing task
+    /// (`pending`, `BackgroundPrepare.submitIfNeeded`).
     /// `false` when there is no open core (no device, wipe pending, before
     /// first unlock: nothing is opened here) or the network was down.
     @MainActor
     static func run(service: CoreService?, locked: Bool, push: PushToken = .shared,
+                    deadline: ContinuousClock.Instant = .now + .milliseconds(Int(Budget.refreshSyncMs)),
+                    prepare: ((ContinuousClock.Instant) async -> QueuedRun)? = nil,
+                    pending: (Bool) -> Void = { BackgroundPrepare.submitIfNeeded(pending: $0) },
                     post: (UNNotificationRequest) async -> Void) async -> Bool {
         guard let service else { return false }
         await push.apply(to: service)
@@ -56,6 +62,7 @@ enum BackgroundRefresh {
             _ = NotificationContent.apply(summary, to: content, preview: preview, locked: locked)
             await post(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
+        if let prepare, !Task.isCancelled, await prepare(deadline) == .left { pending(true) }
         return outcome.networkUp
     }
 
@@ -87,7 +94,9 @@ enum BackgroundRefresh {
         nonisolated(unsafe) let bg = task
         let completion = OnceCompletion { bg.setTaskCompleted(success: $0) }
         let work = Task { @MainActor in
-            let ok = await run(service: AppRouter.current?.core, locked: AppLock.isLockedForExtension) {
+            let preparer = AppRouter.current?.queuedPreparer()
+            let ok = await run(service: AppRouter.current?.core, locked: AppLock.isLockedForExtension,
+                               prepare: { await preparer?.run(until: $0) ?? .done }) {
                 try? await UNUserNotificationCenter.current().add($0)
             }
             completion.finish(success: ok)

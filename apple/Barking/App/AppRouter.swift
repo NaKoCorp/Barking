@@ -62,6 +62,8 @@ final class AppRouter {
     /// The voice player of the core shown now: stopped before a wipe
     /// erases its files (pre-flight F16).
     @ObservationIgnored weak var player: VoicePlayer?
+    /// Prepares what a share queued (partie G), for the ready core.
+    @ObservationIgnored private var queued: (core: CoreService, preparer: QueuedPreparer)?
 
     init(start: State) { state = start }
 
@@ -110,11 +112,16 @@ final class AppRouter {
         if let i = args.firstIndex(of: "-BarkingUITestOpenCard"), i + 1 < args.count {
             router.pendingCardLink = args[i + 1]
         }
+        // After `clearPreparing` above: what a share queued is prepared now.
+        router.prepareQueued()
         return router
         #else
-        return AppRouter(start: initialState(
+        let router = AppRouter(start: initialState(
             opening: { try DeviceFactory.openExisting(lockTimeoutMs: Budget.appLockMs) },
             runner: AppCallRunner()))
+        // After `clearPreparing` above: what a share queued is prepared now.
+        router.prepareQueued()
+        return router
         #endif
     }
 
@@ -189,6 +196,7 @@ final class AppRouter {
             runner: AppCallRunner())
         // An older database erased on the way: the lock settings went with it.
         if case .onboarding = next { restartOnboarding() } else { state = next }
+        prepareQueued()
     }
 
     /// Back to the welcome screen after a wipe: the lock settings went with
@@ -215,12 +223,30 @@ final class AppRouter {
 
     func becomeReady(core: CoreService) {
         state = .ready(core)
+        prepareQueued()
         #if BARKING_DEV
         // End-to-end tests read this device's card from the shared container.
         if ProcessInfo.processInfo.arguments.contains("-BarkingUITestOpenCard") {
             Task { if let card = try? await core.myCard() { SharedPaths.devExport("dev-card.txt", card.text) } }
         }
         #endif
+    }
+
+    /// The preparer of the ready core's share queue (one per core: it is
+    /// single-flight); nil without a ready core.
+    func queuedPreparer() -> QueuedPreparer? {
+        guard case .ready(let core) = state else { return nil }
+        if let queued, queued.core === core { return queued.preparer }
+        let made = QueuedPreparer(core: core)
+        queued = (core, made)
+        return made
+    }
+
+    /// Prepares and completes the queued shares now (partie G): at launch
+    /// once the core is ready, and each time the app becomes active.
+    func prepareQueued() {
+        guard let preparer = queuedPreparer() else { return }
+        Task { _ = await preparer.run(until: nil) }
     }
 
     /// `barking://card#<card text>` keeps the card for the add-contact sheet;
