@@ -183,9 +183,10 @@ private struct ShareItemsRow: View {
                 }
                 // Room for a failed tile's remove badge, which reaches past
                 // the tile's top and trailing edges (`RemoveTarget`): kept
-                // whether or not one shows, so that nothing moves.
-                .padding(.top, Space.s3)
-                .padding(.trailing, Space.s2)
+                // whether or not one shows, so that nothing moves. Its whole
+                // overhang, so the scroll view never clips the 44 pt target.
+                .padding(.top, -RemoveTarget.offset.height)
+                .padding(.trailing, RemoveTarget.offset.width)
             }
             if model.overflow {
                 Text("Up to 10 items").font(.bBodySmall).foregroundStyle(Color.fgMuted)
