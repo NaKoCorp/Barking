@@ -239,8 +239,11 @@ struct SendPreviewSheet: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 // The composer's "+" place (C#19): the field starts where
-                // the conversation's does.
-                Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
+                // the conversation's does. Not at accessibility sizes: there
+                // « Ajouter une légende » needs the width to show whole.
+                if !dynamicType.isAccessibilitySize {
+                    Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
+                }
                 TextField("Add a caption", text: $preview.caption, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(.horizontal, 16).padding(.vertical, 12)
