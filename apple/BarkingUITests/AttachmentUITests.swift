@@ -101,11 +101,16 @@ final class AttachmentUITests: XCTestCase {
             XCTAssertTrue(app.buttons[id].isHittable, "\(id) is not reachable")
         }
         let page = app.descendants(matching: .any)["viewer.page.0"]
+        // A slow runner may still be laying the viewer out: a pinch then lands
+        // before the photo can take it (CI flake on PR #143).
+        XCTAssertTrue(page.waitUntilStill(), "the first page did not settle")
         page.pinch(withScale: 3, velocity: 2)
+        XCTAssertTrue(page.waitUntilStill(), "the zoom did not settle")
         page.swipeLeft()
         XCTAssertEqual(title(app), "1 of 5", "a swipe on a zoomed photo turned the page")
         // A double tap brings the photo back to its fitted size: paging again.
         page.doubleTap()
+        XCTAssertTrue(page.waitUntilStill(), "the photo did not settle back")
         page.swipeLeft()
         XCTAssertTrue(app.descendants(matching: .any)["viewer.title"].waitUntil({ $0.label == "2 of 5" }),
                       "the page did not turn: \(title(app))")
