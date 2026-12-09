@@ -223,10 +223,16 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(said.contains("3 items"), said)
         XCTAssertTrue(said.contains("uploading"), said)
         XCTAssertTrue(said.contains("Plage"), said)
-        // The duration badge is drawn, never a VoiceOver element of its own
-        // (hidden under the upload's overlay anyway).
-        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "0:03"))
-                        .firstMatch.exists, "the duration is an element of its own")
+        // The duration badge shows while uploading too (H-V3). It is drawn
+        // inside the bubble, never a VoiceOver element of its own: XCUITest
+        // lists the bubble's drawn text (its caption too) under the bubble,
+        // and nothing outside it says "0:03".
+        let duration = NSPredicate(format: "label == %@", "0:03")
+        XCTAssertTrue(bubble.descendants(matching: .any).matching(duration).firstMatch.exists,
+                      "no duration on the uploading video")
+        XCTAssertEqual(app.descendants(matching: .any).matching(duration).count,
+                       bubble.descendants(matching: .any).matching(duration).count,
+                       "the duration is an element of its own")
         // The upload can be cancelled: the ring's Cancel, inside the bubble
         // (its named action is AlbumBubbleTests': XCUITest lists none).
         XCTAssertTrue(bubble.buttons["Cancel"].exists, "no Cancel on the uploading album")
