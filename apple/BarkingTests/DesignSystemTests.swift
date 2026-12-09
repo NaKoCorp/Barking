@@ -177,6 +177,10 @@ final class DesignSystemTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(r, 3, "\(wave) rest on \(name) in \(mode): \(r)")
                 let played = Self.composite(resolved(wave.played, style), over: ground)
                 XCTAssertGreaterThanOrEqual(Self.ratio(played, ground), 3, "\(wave) played on \(name) in \(mode)")
+                // Controller ruling (review Important 2): the progress shows,
+                // the played part apart from the rest.
+                let apart = Self.ratio(played, rest)
+                XCTAssertGreaterThanOrEqual(apart, 1.5, "\(wave) played vs rest on \(name) in \(mode): \(apart)")
             }
             // The composer draws the incoming bubble's colours.
             XCTAssertEqual(resolved(WaveformStyle.neutral.rest, style),
@@ -184,6 +188,7 @@ final class DesignSystemTests: XCTestCase {
             XCTAssertEqual(resolved(WaveformStyle.neutral.played, style), resolved(.accent, style))
             XCTAssertEqual(resolved(WaveformStyle.bubble(outgoing: true).rest, style).cgColor.alpha, 0.6,
                            accuracy: 0.001)
+            XCTAssertEqual(resolved(WaveformStyle.neutral.rest, style).cgColor.alpha, 0.65, accuracy: 0.001)
         }
     }
 

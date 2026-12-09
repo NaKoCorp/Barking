@@ -1,4 +1,5 @@
 import BarkingKit
+import SwiftUI
 import XCTest
 @testable import Barking
 
@@ -201,6 +202,26 @@ final class FileBubbleTests: XCTestCase {
         XCTAssertEqual(FileBubble.slot(content(file(.preparing, path: "/s/source"))), .shortRing(cancel: true))
         XCTAssertEqual(FileBubble.slot(.preparing), .shortRing(cancel: false))
         XCTAssertEqual(FileBubble.ground(.shortRing(cancel: true)), .square(radius: Radius.chip))
+    }
+
+    /// Review Minor 4: rendered, a failed open does not change the
+    /// bubble's height, at the default size and at AX3.
+    @MainActor
+    func testFileHeightSteadyWhenOpenFails() {
+        func height(openFailed: Bool, size: DynamicTypeSize) -> CGFloat {
+            let info = file(.ready)
+            let bubble = FileBubble(info: info, local: nil, outgoing: false,
+                                    phase: AlbumPhase.of([info], preparing: false), caption: "",
+                                    openFailed: openFailed, onAction: { _ in })
+                .environment(\.dynamicTypeSize, size)
+                .environment(\.locale, fr)
+            return UIHostingController(rootView: bubble)
+                .sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            XCTAssertEqual(height(openFailed: true, size: size), height(openFailed: false, size: size), accuracy: 0.5,
+                           "\(size)")
+        }
     }
 
     /// C#3, Review Focus 4: "Couldn’t open this file" takes the meta line's

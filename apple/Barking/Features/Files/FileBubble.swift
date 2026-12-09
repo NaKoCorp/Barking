@@ -123,16 +123,19 @@ struct FileBubble: View {
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                // A failed open takes the meta slot (`rows`): the bubble
-                // keeps its height.
-                Group {
-                    if Self.rows(content, openFailed: openFailed).contains(.meta(.error)) {
-                        Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
-                            .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        meta(content, strings: strings)
-                    }
+                // A failed open takes the meta slot (`rows`). Both are
+                // always laid out, one hidden, so the slot is as tall as
+                // the taller: the bubble keeps its height, at AX sizes too.
+                let error = Self.rows(content, openFailed: openFailed).contains(.meta(.error))
+                ZStack(alignment: .topLeading) {
+                    meta(content, strings: strings)
+                        .opacity(error ? 0 : 1)
+                        .allowsHitTesting(!error)
+                    Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                        .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .opacity(error ? 1 : 0)
+                        .allowsHitTesting(false)
                 }
                 .modifier(MetaLine(wraps: wraps, height: metaHeight))
             }

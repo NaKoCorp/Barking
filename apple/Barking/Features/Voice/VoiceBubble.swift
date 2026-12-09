@@ -129,17 +129,22 @@ struct VoiceBubble: View {
             // One element: the row's actions stand for these controls.
             .accessibilityHidden(true)
             // Two rows in every phase (`rows`): the waveform and the meta
-            // slot, which says a play failure in place of the meta.
+            // slot, which says a play failure in place of the meta. Both
+            // are always laid out, one hidden, so the slot is as tall as
+            // the taller: at AX sizes, where the error wraps, a failure
+            // does not grow the bubble either.
             VStack(alignment: .leading, spacing: 2) {
                 waveform(content)
-                Group {
-                    if Self.rows(content, failed: failed).contains(.meta(.error)) {
-                        Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
-                            .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        meta(content, strings: strings)
-                    }
+                let error = Self.rows(content, failed: failed).contains(.meta(.error))
+                ZStack(alignment: .topLeading) {
+                    meta(content, strings: strings)
+                        .opacity(error ? 0 : 1)
+                        .allowsHitTesting(!error)
+                    Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                        .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .opacity(error ? 1 : 0)
+                        .allowsHitTesting(false)
                 }
                 .modifier(MetaLine(wraps: wraps, height: metaHeight))
             }
@@ -271,10 +276,11 @@ struct VoiceBubble: View {
 
     @ViewBuilder private func meta(_ content: VoiceBubbleContent, strings: Bundle) -> some View {
         let muted = outgoing ? Color.onMedia : Color.fgMuted
-        // From `accessibility1` the pieces stack, as a file's do: side by
-        // side, "Expired" and "Ask again" were cut (C#7).
-        let line = wraps ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                         : AnyLayout(HStackLayout(spacing: 6))
+        // From `accessibility1` an expired voice's two pieces stack: side
+        // by side, "Expired" and "Ask again" were cut (C#7). The play line
+        // (clock, dot, speed) stays one row, so playing moves nothing.
+        let line = Self.stacks(content, wraps: wraps) ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                                                      : AnyLayout(HStackLayout(spacing: 6))
         line {
             switch content {
             case .play(_, let unplayed):
@@ -426,6 +432,14 @@ extension VoiceBubble {
     static func rows(_ content: VoiceBubbleContent, failed: Bool) -> [Row] {
         let error = if case .play = content { failed } else { false }
         return [.waveform, .meta(error ? .error : .state)]
+    }
+
+    /// The meta's pieces stack (from `accessibility1`) only for an expired
+    /// voice, "Expired" over "Ask again". Every other state keeps one row:
+    /// the play line's dot and speed never add one (review Important 1).
+    static func stacks(_ content: VoiceBubbleContent, wraps: Bool) -> Bool {
+        guard wraps, case .expired = content else { return false }
+        return true
     }
 
     /// "Couldn’t play this voice message", in the meta slot.

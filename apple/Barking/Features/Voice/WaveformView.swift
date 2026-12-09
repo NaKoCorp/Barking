@@ -13,12 +13,21 @@ enum WaveformStyle: Equatable {
     /// `accent`, not `accentFill`: on the dark card `accentFill` is under
     /// 3:1 (C#12, accepted). `onMedia` on an outgoing bubble.
     var played: Color {
-        self == .bubble(outgoing: true) ? .onMedia : .accent
+        switch self {
+        case .bubble(outgoing: true): .onMedia
+        case .bubble(outgoing: false), .neutral: .accent
+        }
     }
 
-    /// `fgMuted` at full opacity; `onMedia` at 0.6 on `accentFill`.
+    /// `fgMuted` at 0.65 (controller ruling, review Important 2: at full
+    /// opacity the played part was 1.12:1 from it in dark); `onMedia` at
+    /// 0.6 on `accentFill`. Each ≥ 3:1 on its ground, and played ≥ 1.5:1
+    /// from rest.
     var rest: Color {
-        self == .bubble(outgoing: true) ? Color.onMedia.opacity(0.6) : .fgMuted
+        switch self {
+        case .bubble(outgoing: true): Color.onMedia.opacity(0.6)
+        case .bubble(outgoing: false), .neutral: Color.fgMuted.opacity(0.65)
+        }
     }
 }
 

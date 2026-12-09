@@ -114,7 +114,7 @@ struct VoiceMicControl: View {
         // Locked (the VoiceOver path keeps it then): the stop.
         Image(systemName: recorder.phase == .locked ? "stop.fill" : "mic")
             .font(.bSymbol(17, weight: .semibold, maximum: 26))
-            .foregroundStyle(Color.white)
+            .foregroundStyle(Color.onMedia)
             .frame(width: 44, height: 44)
             .background(Color.accentFill, in: .circle)
             .scaleEffect(Self.scale(phase: recorder.phase, reduceMotion: reduceMotion))
@@ -165,7 +165,7 @@ struct VoiceSendButton: View {
             recorder.sendNow()
         } label: {
             Image(systemName: "arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color.onMedia)
                 .frame(width: 44, height: 44)
                 .background(Color.accentFill, in: .circle)
         }
