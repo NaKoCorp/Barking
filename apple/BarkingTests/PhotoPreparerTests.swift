@@ -147,8 +147,6 @@ final class PhotoPreparerTests: XCTestCase {
 
     // MARK: Still images
 
-    /// Review Focus 2: a sideways photo with GPS, camera and dates comes out
-    /// with none of them, and says all three were removed.
     /// The shown size comes from the header: as stored, turned a quarter
     /// for EXIF 5 to 8, nil when unreadable (Task 3 fix: one reader for
     /// the composer and the share extension).
@@ -180,6 +178,8 @@ final class PhotoPreparerTests: XCTestCase {
         XCTAssertEqual(PhotoPreparer.shownPixelSize(of: url), CGSize(width: 30, height: 90))
     }
 
+    /// Review Focus 2: a sideways photo with GPS, camera and dates comes out
+    /// with none of them, and says all three were removed.
     func testStripsEveryMetadata() throws {
         let source = try taggedJPEG()
         let before = try properties(source)

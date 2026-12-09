@@ -253,9 +253,9 @@ struct ConversationView: View {
         VStack(spacing: 0) {
             if model.keyChanged {
                 if shows(.keyChanged, inThread: inThread) {
-                Banner(kind: .danger, title: "\(model.name)'s key changed.",
-                       message: "Compare your safety code again.")
-                    .padding(.horizontal, 16).padding(.top, 8)
+                    Banner(kind: .danger, title: "\(model.name)'s key changed.",
+                           message: "Compare your safety code again.")
+                        .padding(.horizontal, 16).padding(.top, 8)
                 }
             } else if model.showsUnverified, shows(.unverified, inThread: inThread) {
                 Banner(kind: .warning, title: "\(model.name) is not verified.",

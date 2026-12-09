@@ -432,8 +432,9 @@ extension VoiceBubble {
         return current.key == key
     }
 
-    /// The player could not play this voice: "Couldn’t play this voice
-    /// message" in the meta slot until a tap tries again.
+    /// The player could not play this voice: `errorText` (« Lecture
+    /// impossible ») in the meta slot until a tap tries again; VoiceOver
+    /// says the long form, « Impossible de lire ce message vocal ».
     @MainActor static func playFailed(player: VoicePlayer?, key: VoiceKey?) -> Bool {
         guard let key, let failed = player?.failed else { return false }
         return failed == key
