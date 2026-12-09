@@ -92,7 +92,7 @@ struct FileBubble: View {
         .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
         .overlay {
             shape.stroke(outgoing ? Color.fg : Color.accent, lineWidth: 3).opacity(highlighted ? 1 : 0)
-                .animation(highlighted ? nil : Motion.gated(Bubble.highlightFade, reduceMotion: reduceMotion),
+                .animation(highlighted ? nil : Motion.gated(Motion.highlight, reduceMotion: reduceMotion),
                            value: highlighted)
                 .allowsHitTesting(false)
         }

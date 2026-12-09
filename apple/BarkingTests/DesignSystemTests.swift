@@ -192,6 +192,113 @@ final class DesignSystemTests: XCTestCase {
         }
     }
 
+
+    // MARK: Motion (C#4, C#5, C#6, H-V23)
+
+    /// A curve spelled outside `Motion.swift`: a spring, `easeInOut`,
+    /// `linear`, a timed `easeOut`, or a named system curve.
+    nonisolated(unsafe) static let curve = try! NSRegularExpression(
+        pattern: #"\.(spring|easeInOut|easeIn|linear|interpolatingSpring|bouncy|snappy|smooth)\(|\.easeOut\(\s*duration\s*:|\.(bouncy|snappy|smooth)\b"#)
+    /// An animation set by hand (`withAnimation`, the `.animation` modifier;
+    /// not a `TimelineView(.animation(…))` schedule): it must go through
+    /// `Motion.gated` (dropped under Reduce Motion) or `Motion.fade`.
+    nonisolated(unsafe) static let animated = try! NSRegularExpression(pattern: #"\bwithAnimation\(|(?<![\w(])\.animation\("#)
+
+    /// The allowed exceptions, by file and the text of the line: the
+    /// recording dot's slow repeating pulse (the one pulse of the
+    /// constraints). Anything else uses a `Motion` token.
+    static let motionWhitelist: [(file: String, line: String)] = [
+        ("VoiceComposer.swift", "withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) { dim = true }"),
+    ]
+
+    /// The offences on one line: a curve, or an animation not gated.
+    static func motionViolations(in line: String) -> [String] {
+        let range = NSRange(line.startIndex..., in: line)
+        var found: [String] = []
+        if curve.firstMatch(in: line, range: range) != nil { found.append("curve") }
+        if animated.firstMatch(in: line, range: range) != nil,
+           !line.contains("Motion.gated(") && !line.contains("Motion.fade") && !line.contains("animation(nil") {
+            found.append("ungated")
+        }
+        return found
+    }
+
+    func testMotionFixtureCatchesEveryForm() {
+        for line in [".animation(.spring(response: 0.3), value: x)", "withAnimation(.easeInOut) { }",
+                     ".animation(.linear(duration: 1), value: x)", "Animation.interpolatingSpring(stiffness: 1, damping: 1)",
+                     "static let a: Animation = .easeOut(duration: 0.2)", "withAnimation(.bouncy) { }",
+                     "withAnimation(Motion.feedback) { shown = true }", ".animation(Motion.enter, value: x)"] {
+            XCTAssertFalse(Self.motionViolations(in: line).isEmpty, "not caught: \(line)")
+        }
+        for line in ["withAnimation(Motion.gated(Motion.feedback, reduceMotion: reduceMotion)) { }",
+                     ".animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: x)",
+                     "withAnimation(Motion.fade) { shown = true }", ".barkingAnimation(Motion.feedback, value: x)",
+                     "TimelineView(.animation(minimumInterval: 1 / 30, paused: paused)) { t in",
+                     ".animation(highlighted ? nil : Motion.gated(Motion.highlight, reduceMotion: r), value: h)",
+                     "Image(decorative: i, scale: 1).interpolation(.medium)"] {
+            XCTAssertEqual(Self.motionViolations(in: line), [], "false positive: \(line)")
+        }
+    }
+
+    /// One motion curve (spec partie H "Mouvement"): every animation of the
+    /// app and the share extension is a `Motion` token, gated by Reduce
+    /// Motion; the tokens live in `Motion.swift` alone.
+    func testMotionHasOneCurve() throws {
+        let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        var files: [(name: String, text: String)] = []
+        for dir in ["Barking", "ShareExtension"] {
+            let root = apple.appendingPathComponent(dir)
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else {
+                throw XCTSkip("sources not readable at \(root.path)")
+            }
+            files += try walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+                .map { ($0.lastPathComponent, try String(contentsOf: $0, encoding: .utf8)) }
+        }
+        XCTAssertTrue(files.contains { $0.name == "Motion.swift" }, "DesignSystem not scanned")
+        XCTAssertTrue(files.contains { $0.name == "ShareView.swift" }, "ShareExtension not scanned")
+        var whitelisted = Set<Int>()
+        for file in files where file.name != "Motion.swift" {
+            for (number, line) in file.text.components(separatedBy: "\n").enumerated() {
+                let found = Self.motionViolations(in: line)
+                guard !found.isEmpty else { continue }
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if let index = Self.motionWhitelist.firstIndex(where: { $0.file == file.name && $0.line == trimmed }) {
+                    whitelisted.insert(index)
+                    continue
+                }
+                XCTFail("\(file.name):\(number + 1): \(found.joined(separator: ", ")): \(trimmed)")
+            }
+        }
+        XCTAssertEqual(whitelisted.count, Self.motionWhitelist.count, "a whitelisted line is gone: drop it")
+    }
+
+    /// The tokens: one curve, 150 to 250 ms; the highlight's fade is the
+    /// one documented exception (1.5 s, still gated).
+    func testMotionTokens() {
+        XCTAssertEqual(Motion.enter, Animation.easeOut(duration: 0.25))
+        XCTAssertEqual(Motion.feedback, Animation.easeOut(duration: 0.18))
+        XCTAssertEqual(Motion.highlight, Animation.easeOut(duration: 1.5))
+        XCTAssertNil(Motion.gated(Motion.highlight, reduceMotion: true))
+    }
+
+    /// C#18: a full-screen cover (the viewer, the preview sheet) does not
+    /// slide under Reduce Motion: its transaction drops the animation and
+    /// the cover's content fades in instead.
+    func testPreviewCoverFadesUnderReduceMotion() {
+        XCTAssertTrue(Motion.cover(reduceMotion: true).disablesAnimations)
+        XCTAssertFalse(Motion.cover(reduceMotion: false).disablesAnimations)
+        // The fade itself is kept under Reduce Motion: it is not a motion.
+        XCTAssertNotNil(Motion.fade)
+    }
+
+    /// H-V18: one remove badge and named thumbnail sizes.
+    func testThumbSizesAreNamed() {
+        XCTAssertEqual(Thumb.preview, 56)
+        XCTAssertEqual(Thumb.share, 72)
+        XCTAssertEqual(RemoveBadge.glyph, 24)
+        XCTAssertEqual(RemoveTarget.side, 44)
+    }
+
 }
 
 final class RoosterTests: XCTestCase {

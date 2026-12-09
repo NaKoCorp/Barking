@@ -454,6 +454,17 @@ final class SendPreviewModelTests: XCTestCase {
         }
     }
 
+    /// H-V7: the count says it is a limit, not a page (« 1 sur 10 max »).
+    func testSelectionCountReadsAsALimit() throws {
+        func bundle(_ lang: String) throws -> Bundle {
+            try XCTUnwrap(Bundle.main.path(forResource: lang, ofType: "lproj").flatMap(Bundle.init(path:)))
+        }
+        XCTAssertEqual(SelectionCount.text(1, of: SendPreviewModel.maxItems, bundle: try bundle("fr"),
+                                           locale: Locale(identifier: "fr")), "1 sur 10 max")
+        XCTAssertEqual(SelectionCount.text(3, of: 10, bundle: try bundle("en"), locale: Locale(identifier: "en")),
+                       "3 of 10 max")
+    }
+
     /// The remove control's 44 pt target sits on the tile's corner and
     /// reaches outward: a tap on the tile's centre selects it.
     func testRemoveTargetLeavesTheTileCentre() {

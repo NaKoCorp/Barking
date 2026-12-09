@@ -1052,6 +1052,7 @@
 "device model" = "modèle de l’appareil";
 "date (removed metadata)" = "date";
 "%@ before compression, %@ sent" = "%1$@ avant compression, %2$@ envoyés";
+"%@ before compression · %@ sent" = "%1$@ avant compression · %2$@ envoyés";
 "Photo" = "Photo";
 "Attachments" = "Pièces jointes";
 "%@ megabytes" = "%@ mégaoctets";
@@ -1106,3 +1107,6 @@
 "No conversations yet" = "Aucune conversation pour l’instant";
 "No results" = "Aucun résultat";
 "Load the conversations again" = "Recharge les conversations";
+
+/* The preview and share sheets' count, a limit and not a page (partie H, H-V7). */
+"%lld of %lld max" = "%1$lld sur %2$lld max";

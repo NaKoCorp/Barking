@@ -332,7 +332,9 @@ struct ConversationView: View {
             .fullScreenCover(isPresented: previewShown, onDismiss: closePreview) {
                 if let preview {
                     SendPreviewSheet(preview: preview, model: model, onClose: closePreview) {
-                        if model.sendAlbum(preview) { self.preview = nil }
+                        if model.sendAlbum(preview) {
+                            withTransaction(Motion.cover(reduceMotion: reduceMotion)) { self.preview = nil }
+                        }
                     }
                 }
             }
@@ -559,14 +561,21 @@ struct ConversationView: View {
         closePreview()
         let preview = SendPreviewModel(sender: sender)
         preview.add(document: document)
-        self.preview = preview
+        show(preview)
     }
 
     /// Adds to the preview sheet, made when none is up.
     private func toPreview(_ add: (SendPreviewModel) -> Void) {
         let preview = self.preview ?? SendPreviewModel(sender: sender)
         add(preview)
-        self.preview = preview
+        show(preview)
+    }
+
+    /// The preview sheet goes up: sliding, or under Reduce Motion at once,
+    /// its content fading in (C#18), as the viewer does.
+    private func show(_ preview: SendPreviewModel) {
+        guard self.preview !== preview else { return }
+        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { self.preview = preview }
     }
 
     /// A full-screen cover of this conversation is up, or going up: the
@@ -590,10 +599,11 @@ struct ConversationView: View {
         Binding(get: { preview != nil }, set: { if !$0 { closePreview() } })
     }
 
-    /// Closed without sending: its photos are given up.
+    /// Closed without sending: its photos are given up. The sheet goes
+    /// down, or under Reduce Motion at once once it has faded out.
     private func closePreview() {
         preview?.discardAll()
-        preview = nil
+        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { preview = nil }
     }
 
     /// The GIF messages, in the conversation's order.
@@ -1232,9 +1242,7 @@ struct ConversationView: View {
         let sender = item.outgoing ? String(localized: "You", bundle: strings, locale: locale) : model.name
         let viewer = PhotoViewerModel(item: item, start: index, senderName: sender)
         guard !viewer.pages.isEmpty else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = reduceMotion || UITestFlags.noAnimations
-        withTransaction(transaction) { viewing = viewer }
+        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { viewing = viewer }
     }
 
     /// The viewer goes: sliding down, or at once once it has faded out.

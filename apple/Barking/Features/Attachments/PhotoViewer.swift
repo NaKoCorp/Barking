@@ -104,7 +104,7 @@ struct PhotoViewer<Details: View>: View {
         .onChange(of: locale, initial: true) { _, new in model.language = (Bundle.strings(for: new), new) }
         .onAppear {
             guard !shown else { return }
-            withAnimation(UITestFlags.noAnimations ? nil : Motion.feedback) { shown = true }
+            withAnimation(Motion.fade) { shown = true }
         }
     }
 
@@ -118,7 +118,7 @@ struct PhotoViewer<Details: View>: View {
             onClose(!reduceMotion)
             return
         }
-        withAnimation(Motion.feedback) {
+        withAnimation(Motion.fade) {
             shown = false
         } completion: {
             onClose(false)
@@ -245,7 +245,7 @@ struct PhotoViewer<Details: View>: View {
         .allowsHitTesting(barsShown)
         .accessibilityHidden(!barsShown)
         // A fade, Reduce Motion or not.
-        .animation(UITestFlags.noAnimations ? nil : Motion.feedback, value: barsShown)
+        .animation(Motion.fade, value: barsShown)
     }
 
     private var topBar: some View {

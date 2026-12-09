@@ -87,6 +87,8 @@ final class LocalizationTests: XCTestCase {
             "Remove photo %lld": "Retirer la photo %lld",
             "Disappearing messages, %@": "Messages éphémères, %@",
             "Close": "Fermer",
+            "%lld of %lld max": "%1$lld sur %2$lld max",
+            "%@ before compression · %@ sent": "%1$@ avant compression · %2$@ envoyés",
             "Remove": "Retirer",
             "Send": "Envoyer",
         ]

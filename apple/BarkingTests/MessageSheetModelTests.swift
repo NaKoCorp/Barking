@@ -100,7 +100,7 @@ final class MessageSheetModelTests: XCTestCase {
         let mine = try XCTUnwrap(m.transferSection(now: now, bundle: fr.bundle, locale: fr.locale, timeZone: paris))
         XCTAssertEqual(mine.title, "Photo")
         XCTAssertEqual(mine.lines.map(\.text), ["2,3 Mo · 3 nœuds · expire le 14/12", "Retiré : GPS, date",
-                                                "4,1 Mo avant compression, 2,3 Mo envoyés"])
+                                                "4,1 Mo avant compression · 2,3 Mo envoyés"])
         XCTAssertEqual(mine.lines.first?.spoken, "2,3 mégaoctets, 3 nœuds, expire le 14 décembre")
 
         let got = FakeDevice()

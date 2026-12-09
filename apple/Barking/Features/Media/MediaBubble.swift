@@ -473,7 +473,7 @@ struct MediaBubble: View {
 
     private func highlight(_ shape: some Shape, color: Color) -> some View {
         shape.stroke(color, lineWidth: 3).opacity(highlighted ? 1 : 0)
-            .animation(highlighted ? nil : Motion.gated(Bubble.highlightFade, reduceMotion: reduceMotion),
+            .animation(highlighted ? nil : Motion.gated(Motion.highlight, reduceMotion: reduceMotion),
                        value: highlighted)
             .allowsHitTesting(false)
     }

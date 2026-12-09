@@ -53,20 +53,20 @@ enum TransferLine {
         return String(localized: "Removed: \(list)", bundle: bundle, locale: locale)
     }
 
-    /// "4.1 MB before compression, 1.2 MB sent".
+    /// "4.1 MB before compression · 1.2 MB sent": the signature's
+    /// separator, as the line above it (H-V19).
     static func sizes(original: UInt64, sent: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        sizes(ByteText.size(original, bundle: bundle, locale: locale), ByteText.size(sent, bundle: bundle, locale: locale),
-              bundle: bundle, locale: locale)
+        let (before, after) = (ByteText.size(original, bundle: bundle, locale: locale),
+                               ByteText.size(sent, bundle: bundle, locale: locale))
+        return String(localized: "\(before) before compression · \(after) sent", bundle: bundle, locale: locale)
     }
 
-    /// `sizes` with the units spelled out, for VoiceOver.
+    /// `sizes` with the units spelled out, for VoiceOver, and a comma as
+    /// the spoken signature has.
     static func spokenSizes(original: UInt64, sent: UInt64, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        sizes(ByteText.spoken(original, bundle: bundle, locale: locale), ByteText.spoken(sent, bundle: bundle, locale: locale),
-              bundle: bundle, locale: locale)
-    }
-
-    private static func sizes(_ before: String, _ after: String, bundle: Bundle, locale: Locale) -> String {
-        String(localized: "\(before) before compression, \(after) sent", bundle: bundle, locale: locale)
+        let (before, after) = (ByteText.spoken(original, bundle: bundle, locale: locale),
+                               ByteText.spoken(sent, bundle: bundle, locale: locale))
+        return String(localized: "\(before) before compression, \(after) sent", bundle: bundle, locale: locale)
     }
 
     private static func line(_ items: [AttachmentInfo], outgoing: Bool, now: Date, spoken: Bool, bundle: Bundle,

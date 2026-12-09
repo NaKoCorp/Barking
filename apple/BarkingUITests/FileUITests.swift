@@ -85,8 +85,8 @@ final class FileUITests: XCTestCase {
         let card = app.descendants(matching: .any)["preview.file"]
         XCTAssertTrue(card.exists, "no file card")
         XCTAssertTrue(card.label.contains(Self.name), card.label)
-        // A file is never "n / 10": the photos' counter is hidden.
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "/ 10")).firstMatch.exists,
+        // A file is never "n of 10 max": the photos' counter is hidden.
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "10 max")).firstMatch.exists,
                        "the photos' counter shows over a file")
         let send = app.buttons["preview.send"]
         XCTAssertTrue(send.waitUntil({ $0.isEnabled }), "Send is not enabled")
