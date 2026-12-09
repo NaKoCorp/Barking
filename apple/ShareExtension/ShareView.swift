@@ -88,40 +88,69 @@ private struct ShareTopBar: View {
     let onSent: () -> Void
 
     var body: some View {
-        let state = ButtonState(enabled: model.canSend, isLoading: model.phase == .sending)
-        HStack(spacing: Space.s3) {
-            // Not while sending: the message may already be queued.
-            TextLink("Cancel", tint: model.phase == .sending ? .fgDisabled : .accent, action: onCancel)
-                .disabled(model.phase == .sending)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("share.cancel")
-            Spacer(minLength: Space.s2)
-            Text("Barking")
-                .font(.bNavTitle)
-                .foregroundStyle(Color.fg)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: Space.s2)
-            Button {
-                Task { if await model.send() { onSent() } }
-            } label: {
-                HStack(spacing: Space.s2) {
-                    if state == .loading {
-                        ProgressView().tint(.white).accessibilityHidden(true)
-                    }
-                    Text("Send")
-                }
+        // One line while the title fits whole; at the largest sizes (or a
+        // longer language) the title goes on its own line below the buttons.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s3) {
+                cancel
+                Spacer(minLength: Space.s2)
+                title
+                Spacer(minLength: Space.s2)
+                send
             }
-            .buttonStyle(BarkingButtonStyle(kind: .primary, state: state))
-            .fixedSize()
-            .disabled(!state.isInteractive)
-            .accessibilityValue(state == .loading ? Text("In progress") : Text(verbatim: ""))
-            .accessibilityIdentifier("share.send")
+            VStack(spacing: Space.s1) {
+                HStack(spacing: Space.s3) {
+                    cancel
+                    Spacer(minLength: Space.s2)
+                    send
+                }
+                title
+            }
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
         .background(Color.surfaceCard)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.border).frame(height: 1) }
+    }
+
+    private var state: ButtonState { ButtonState(enabled: model.canSend, isLoading: model.phase == .sending) }
+
+    private var cancel: some View {
+        // Not while sending: the message may already be queued.
+        TextLink("Cancel", tint: model.phase == .sending ? .fgDisabled : .accent, action: onCancel)
+            .disabled(model.phase == .sending)
+            // Never broken inside the word.
+            .fixedSize()
+            .frame(minWidth: 44, minHeight: 44)
+            .accessibilityIdentifier("share.cancel")
+    }
+
+    private var title: some View {
+        Text("Barking")
+            .font(.bNavTitle)
+            .foregroundStyle(Color.fg)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var send: some View {
+        let state = state
+        return Button {
+            Task { if await model.send() { onSent() } }
+        } label: {
+            HStack(spacing: Space.s2) {
+                if state == .loading {
+                    ProgressView().tint(.white).accessibilityHidden(true)
+                }
+                Text("Send")
+            }
+        }
+        .buttonStyle(BarkingButtonStyle(kind: .primary, state: state))
+        .fixedSize()
+        .disabled(!state.isInteractive)
+        .accessibilityValue(state == .loading ? Text("In progress") : Text(verbatim: ""))
+        .accessibilityIdentifier("share.send")
     }
 }
 
