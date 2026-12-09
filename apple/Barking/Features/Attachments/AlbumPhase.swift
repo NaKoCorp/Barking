@@ -120,8 +120,9 @@ enum AlbumPhase: Equatable {
         }
         // Photos and videos together are "items": French agrees with them.
         let mixed = Set(items.map { $0.kind ?? .file }).count > 1
-        if mixed { parts.append(contentsOf: mix(items, bundle: bundle, locale: locale)) }
-        let total = items.reduce(UInt64(0)) { $0 + $1.size }
+        if mixed { parts.append(contentsOf: mix(items.map(\.kind), bundle: bundle, locale: locale)) }
+        // What can still be had: an item no longer available is not counted.
+        let total = items.filter { $0.phase != .unavailable }.reduce(UInt64(0)) { $0 + $1.size }
         if total > 0 { parts.append(ByteText.spoken(total, bundle: bundle, locale: locale)) }
         parts.append(state(phase, count: items.count, mixed: mixed, outgoing: outgoing, bundle: bundle, locale: locale))
         let dimmed = items.filter { cellDimmed($0, in: phase) }.count
@@ -130,10 +131,11 @@ enum AlbumPhase: Equatable {
         return parts.joined(separator: ", ")
     }
 
-    /// A mixed album's photos and videos: "2 photos", "1 vidéo".
-    private static func mix(_ items: [AttachmentInfo], bundle: Bundle, locale: Locale) -> [String] {
-        let photos = items.filter { $0.kind == .photo }.count
-        let videos = items.filter { $0.kind == .video }.count
+    /// A mixed album's photos and videos, from its items' kinds: "2 photos",
+    /// "1 vidéo".
+    static func mix(_ kinds: [AttachmentKind?], bundle: Bundle, locale: Locale) -> [String] {
+        let photos = kinds.filter { $0 == .photo }.count
+        let videos = kinds.filter { $0 == .video }.count
         var parts: [String] = []
         if photos > 0 { parts.append(String(localized: "\(photos) photos", bundle: bundle, locale: locale)) }
         if videos > 0 { parts.append(String(localized: "\(videos) videos", bundle: bundle, locale: locale)) }

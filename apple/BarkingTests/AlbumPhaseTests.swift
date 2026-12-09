@@ -111,7 +111,7 @@ final class AlbumPhaseTests: XCTestCase {
 
     func testSpokenAlbum() throws {
         let three = [item(.ready), item(.ready), item(.unavailable)]
-        XCTAssertEqual(try spoken(three, caption: "Plage", "fr"), "3 photos, 3,0 mégaoctets, téléchargées, 1 plus disponible, Plage")
+        XCTAssertEqual(try spoken(three, caption: "Plage", "fr"), "3 photos, 2,0 mégaoctets, téléchargées, 1 plus disponible, Plage")
         XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "fr"), "Photo, 2,3 mégaoctets, téléchargée")
         XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "en"), "Photo, 2.3 megabytes, downloaded")
     }
@@ -123,9 +123,10 @@ final class AlbumPhaseTests: XCTestCase {
                        "2 photos, 3.3 megabytes, to download")
         XCTAssertEqual(try spoken([item(.failed)], "fr").hasSuffix("échec"), true)
         XCTAssertEqual(try spoken([item(.expired), item(.expired)], "fr"), "2 photos, 2,0 mégaoctets, expirées")
-        XCTAssertEqual(try spoken([item(.unavailable), item(.unavailable)], "en"), "2 photos, 2.0 megabytes, no longer available")
+        // Nothing left to have: no size is said (M8).
+        XCTAssertEqual(try spoken([item(.unavailable), item(.unavailable)], "en"), "2 photos, no longer available")
         XCTAssertEqual(try spoken([item(.ready), item(.unavailable), item(.unavailable)], "en"),
-                       "3 photos, 3.0 megabytes, downloaded, 2 no longer available")
+                       "3 photos, 1.0 megabytes, downloaded, 2 no longer available")
     }
 
     /// My own album, sent: "sent", never "downloaded".

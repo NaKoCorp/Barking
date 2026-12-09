@@ -306,7 +306,20 @@ final class AlbumBubbleTests: XCTestCase {
                                             locale: Locale(identifier: "fr")), "2 éléments")
         let en = Locale(identifier: "en")
         XCTAssertEqual(ConversationView.spokenAlbum(local, bundle: Bundle.strings(for: en), locale: en),
-                       "2 items, preparing, 40%")
+                       "2 items, 1 photo, 1 video, preparing, 40%")
+    }
+
+    /// My album of a video and a photo still prepared says its mix, as a
+    /// sent one does (M8); its total is unknown until prepared.
+    func testLocalMixedAlbumSaysItsMix() {
+        let local = ConversationModel.Item(
+            id: -1, outgoing: true, text: "", at: .now,
+            preparing: [LocalItem(id: UUID(), kind: .video, width: 1280, height: 720, blurhash: nil,
+                                  durationMs: 20_000, progress: 0.4),
+                        localPhoto(4, 3), localPhoto(3, 4)])
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(ConversationView.spokenAlbum(local, bundle: Bundle.strings(for: en), locale: en),
+                       "3 items, 2 photos, 1 video, preparing, 40%")
     }
 
     /// While a video compresses, cancel is offered as a named action; a
