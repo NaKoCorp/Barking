@@ -53,8 +53,6 @@ struct FileBubble: View {
     @Environment(\.locale) private var locale
     /// One line of meta at this text size: the same in every phase.
     @ScaledMetric(relativeTo: .caption) private var metaHeight: CGFloat = 18
-    /// The preparing ring shows after 300 ms only (C's short ring).
-    @State private var spinner = false
 
     /// The square, 8 pt, then the name and its line.
     static let maxContentWidth: CGFloat = 44 + 8 + 212
@@ -141,12 +139,6 @@ struct FileBubble: View {
         .opacity(content == .unavailable ? 0.5 : 1)
         .contentShape(.rect)
         .onTapGesture { tapped(content) }
-        .task(id: content == .preparing) {
-            spinner = false
-            guard content == .preparing else { return }
-            try? await Task.sleep(for: .milliseconds(300))
-            if !Task.isCancelled { spinner = true }
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: spoken.label))
     }
@@ -163,57 +155,82 @@ struct FileBubble: View {
 
     // MARK: The control slot
 
+    /// The slot is the type square in every state (H-V6): a ring sits
+    /// inside it, never replacing it with a circle.
     @ViewBuilder private func control(_ content: FileBubbleContent) -> some View {
-        switch content {
-        case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
-            Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0, diameter: Self.square) {
-                Button { onAction(.cancel) } label: {
-                    Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(Color.white)
+        let symbol = Self.symbol(info: info, local: local)
+        let slot = Self.slot(content)
+        Group {
+            switch slot {
+            case .type(let dimmed):
+                // Expired or unavailable: nothing to open; the type stays,
+                // dimmed, where it always is.
+                glyph(symbol).opacity(dimmed ? 0.4 : 1)
+            case .download:
+                Button { onAction(.download) } label: { glyph("arrow.down").contentShape(.rect) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Download"))
+            case .ring:
+                let fraction: Double = switch content {
+                case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
+                    total > 0 ? min(1, Double(done) / Double(total)) : 0
+                default: 0
+                }
+                cancel { Ring(fraction: fraction, diameter: Self.ring, style: Self.ringStyle) { cross } }
+            case .shortRing(cancel: true):
+                cancel { PreparingRing(diameter: Self.ring, style: Self.ringStyle) { cross } }
+            case .shortRing(cancel: false):
+                ZStack {
+                    glyph(symbol)
+                    PreparingRing(diameter: Self.ring, style: Self.ringStyle)
+                }
+            case .retry:
+                Button { onAction(.retry) } label: {
+                    Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                        .foregroundStyle(Color.warnFg)
                         .frame(width: Self.square, height: Self.square)
-                        .contentShape(.circle)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text("Cancel"))
+                .accessibilityLabel(Text("Retry"))
             }
-        case .transfer:
-            Button { onAction(.download) } label: { typeSquare("arrow.down").contentShape(.rect) }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Download"))
-        case .failed:
-            Button { onAction(.retry) } label: {
-                Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                    .foregroundStyle(Color.warnFg)
-                    .frame(width: Self.square, height: Self.square)
-                    .background(Color.warnBg, in: RoundedRectangle(cornerRadius: Radius.chip))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.chip).stroke(Color.warnBorder, lineWidth: 1))
-                    .contentShape(.rect)
+        }
+        .frame(width: Self.square, height: Self.square)
+        .background {
+            switch Self.ground(slot) {
+            case .square(let radius): RoundedRectangle(cornerRadius: radius).fill(Color.surfaceAlt)
+            case .warn(let radius):
+                RoundedRectangle(cornerRadius: radius).fill(Color.warnBg)
+                    .overlay(RoundedRectangle(cornerRadius: radius).stroke(Color.warnBorder, lineWidth: 1))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Retry"))
-        case .queued:
-            Button { onAction(.cancel) } label: { typeSquare("xmark").contentShape(.rect) }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Cancel"))
-        case .preparing:
-            ZStack {
-                typeSquare(Self.symbol(info: info, local: local)).opacity(spinner ? 0 : 1)
-                if spinner { ProgressView().tint(Color.fgMuted) }
-            }
-        case .open:
-            typeSquare(Self.symbol(info: info, local: local))
-        case .expired, .unavailable:
-            // Nothing to open: the type stays, dimmed, where it always is.
-            typeSquare(Self.symbol(info: info, local: local)).opacity(0.4)
         }
     }
 
-    /// The 44 pt `surfaceAlt` square with a 17 pt symbol in `fgMuted`.
-    private func typeSquare(_ symbol: String) -> some View {
+    /// The ring inside the square, 4 pt from its edges.
+    private static let ring: CGFloat = 36
+    /// The ring sits on the `surfaceAlt` square, never on the bubble's
+    /// fill: the incoming neutral style, in either direction.
+    private static let ringStyle = RingStyle.neutral(outgoing: false)
+
+    /// The cancel in the ring: a 17 pt `xmark`, the ring's glyph colour.
+    private var cross: some View {
+        Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
+    }
+
+    /// The whole 44 pt square cancels.
+    private func cancel(@ViewBuilder _ label: () -> some View) -> some View {
+        Button { onAction(.cancel) } label: {
+            label().frame(width: Self.square, height: Self.square).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Cancel"))
+    }
+
+    /// A 17 pt symbol in `fgMuted`, on the slot's square.
+    private func glyph(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
             .foregroundStyle(Color.fgMuted)
             .frame(width: Self.square, height: Self.square)
-            .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.chip))
     }
 
     // MARK: The meta line
@@ -436,6 +453,42 @@ extension FileBubble {
 
     private static func state(_ phase: AlbumPhase, outgoing: Bool, bundle: Bundle, locale: Locale) -> String {
         AlbumPhase.state(phase, count: 1, mixed: false, outgoing: outgoing, bundle: bundle, locale: locale)
+    }
+
+    /// What the type square holds.
+    enum Slot: Equatable {
+        /// The type's symbol; dimmed when nothing opens.
+        case type(dimmed: Bool)
+        case download
+        /// The determinate ring around a cancel.
+        case ring
+        /// The short indeterminate ring of « Préparation », around a cancel
+        /// for a shared file not prepared yet (C#14).
+        case shortRing(cancel: Bool)
+        case retry
+    }
+
+    /// What the square is drawn on: `surfaceAlt`, or the warning's ground.
+    enum Ground: Equatable {
+        case square(radius: CGFloat)
+        case warn(radius: CGFloat)
+    }
+
+    static func slot(_ content: FileBubbleContent) -> Slot {
+        switch content {
+        case .open: .type(dimmed: false)
+        case .expired, .unavailable: .type(dimmed: true)
+        case .transfer(.uploading), .transfer(.downloading): .ring
+        case .transfer: .download
+        case .preparing: .shortRing(cancel: false)
+        case .queued: .shortRing(cancel: true)
+        case .failed: .retry
+        }
+    }
+
+    /// A `Radius.chip` square in every state (H-V6).
+    static func ground(_ slot: Slot) -> Ground {
+        slot == .retry ? .warn(radius: Radius.chip) : .square(radius: Radius.chip)
     }
 
     /// The bubble's state for UI tests (`fileBubble.<name>`).

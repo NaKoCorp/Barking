@@ -181,4 +181,25 @@ final class FileBubbleTests: XCTestCase {
         XCTAssertEqual(FileBubble.identifier(.unavailable), "fileBubble.unavailable")
         XCTAssertEqual(FileBubble.identifier(.preparing), "fileBubble.preparing")
     }
+
+    /// H-V6: while a file goes up or down, its ring sits inside the type
+    /// square, which stays a `Radius.chip` square on `surfaceAlt`.
+    func testIconStaysSquareWhileTransferring() {
+        let uploading = content(file(.uploading, done: 1_000))
+        let downloading = content(file(.downloading, path: nil, done: 500))
+        for state in [uploading, downloading] {
+            XCTAssertEqual(FileBubble.slot(state), .ring)
+            XCTAssertEqual(FileBubble.ground(.ring), .square(radius: Radius.chip))
+        }
+        XCTAssertEqual(FileBubble.ground(FileBubble.slot(.open)), .square(radius: Radius.chip))
+        XCTAssertEqual(FileBubble.ground(.retry), .warn(radius: Radius.chip))
+    }
+
+    /// C#14: a shared file not prepared yet shows the short indeterminate
+    /// ring around its cancel; mine, before the core has it, the ring alone.
+    func testPreparingShowsShortRing() {
+        XCTAssertEqual(FileBubble.slot(content(file(.preparing, path: "/s/source"))), .shortRing(cancel: true))
+        XCTAssertEqual(FileBubble.slot(.preparing), .shortRing(cancel: false))
+        XCTAssertEqual(FileBubble.ground(.shortRing(cancel: true)), .square(radius: Radius.chip))
+    }
 }

@@ -280,6 +280,14 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertEqual(AlbumBubble.DoubleTap.play(2).hint, "Double-tap to play the video")
         XCTAssertNil(AlbumBubble.DoubleTap.play(2).action)
     }
+
+    /// C#8: the play glyph is semibold and capped, in its fixed circle.
+    func testPlayButtonSymbolSizes() {
+        XCTAssertEqual(PlayButton.symbol(diameter: 44).size, 18)
+        XCTAssertEqual(PlayButton.symbol(diameter: 44).maximum, 26)
+        XCTAssertEqual(PlayButton.symbol(diameter: 64).size, 26)
+        XCTAssertEqual(PlayButton.symbol(diameter: 64).maximum, 34)
+    }
 }
 
 private extension String {

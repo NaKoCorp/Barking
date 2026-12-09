@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Barking
@@ -102,6 +103,62 @@ final class DesignSystemTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Partie H: the scrim and the ring
+
+    /// `top` (with its alpha) laid over the opaque `ground`.
+    private static func composite(_ top: UIColor, over ground: UIColor) -> UIColor {
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        var (gr, gg, gb, ga): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        top.getRed(&r, green: &g, blue: &b, alpha: &a)
+        ground.getRed(&gr, green: &gg, blue: &gb, alpha: &ga)
+        return UIColor(red: r * a + gr * (1 - a), green: g * a + gg * (1 - a), blue: b * a + gb * (1 - a), alpha: 1)
+    }
+
+    private func resolved(_ color: Color, _ style: UIUserInterfaceStyle) -> UIColor {
+        UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+    }
+
+    /// H-V1: text on a photo sits on the scrim. Over the brightest photo
+    /// (pure white), `onMedia` on it still reads at 4.5:1.
+    func testScrimTextContrast() {
+        for style in styles {
+            let ground = Self.composite(resolved(.scrim, style), over: .white)
+            let r = Self.ratio(resolved(.onMedia, style), ground)
+            XCTAssertGreaterThanOrEqual(r, 4.5, "onMedia on scrim over white: \(r)")
+            XCTAssertEqual(resolved(.scrim, style).cgColor.alpha, 0.6, accuracy: 0.001)
+            XCTAssertEqual(resolved(.scrimSoft, style).cgColor.alpha, 0.25, accuracy: 0.001)
+        }
+    }
+
+    /// H-V6: the neutral ring of a voice or file bubble. Its progress and
+    /// glyph stand out from its disc (3:1, non-text) in both themes.
+    func testNeutralRingContrast() {
+        for style in styles {
+            let mode = style == .dark ? "dark" : "light"
+            // Incoming: `accent` on `surfaceAlt`.
+            let incoming = RingStyle.neutral(outgoing: false)
+            XCTAssertEqual(incoming, .neutral(outgoing: false))
+            let disc = resolved(incoming.fill, style)
+            XCTAssertGreaterThanOrEqual(Self.ratio(resolved(incoming.progress, style), disc), 3,
+                                        "incoming progress in \(mode)")
+            XCTAssertGreaterThanOrEqual(Self.ratio(color("accent", style), color("surfaceAlt", style)), 3,
+                                        "accent on surfaceAlt in \(mode)")
+            XCTAssertGreaterThanOrEqual(Self.ratio(resolved(incoming.glyph, style), disc), 3, "incoming glyph in \(mode)")
+            // Outgoing: `onMedia` on its disc, itself over `accentFill`.
+            let outgoing = RingStyle.neutral(outgoing: true)
+            let fill = color("accentFill", style)
+            XCTAssertGreaterThanOrEqual(Self.ratio(resolved(.onMedia, style), fill), 3, "onMedia on accentFill in \(mode)")
+            let outDisc = Self.composite(resolved(outgoing.fill, style), over: fill)
+            XCTAssertGreaterThanOrEqual(Self.ratio(resolved(outgoing.progress, style), outDisc), 3,
+                                        "outgoing progress in \(mode)")
+            XCTAssertGreaterThanOrEqual(Self.ratio(resolved(outgoing.glyph, style), outDisc), 3,
+                                        "outgoing glyph in \(mode)")
+            // The media ring is today's: on the scrim.
+            XCTAssertEqual(resolved(RingStyle.media.fill, style), resolved(.scrim, style))
+        }
+    }
+
 }
 
 final class RoosterTests: XCTestCase {

@@ -168,7 +168,7 @@ struct SendPreviewSheet: View {
             // row's padding and the gap: the tile's centre still selects.
             // The next tile, drawn above it, keeps its own corner.
             Button { preview.remove(item.id) } label: {
-                Image(systemName: "xmark.circle.fill").font(.bSymbol(24, maximum: 24))
+                Image(systemName: "xmark.circle.fill").font(.bSymbol(24, weight: .semibold, maximum: 24))
                     .foregroundStyle(Color.fgMuted, Color.surfaceCard)
                     .frame(width: RemoveTarget.side, height: RemoveTarget.side)
                     .contentShape(.rect)
@@ -406,7 +406,7 @@ private struct PreviewThumbnail: View {
             .overlay {
                 if item.state.isFailed {
                     Image(systemName: "exclamationmark.triangle").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(image == nil ? Color.warnFg : Color.white)
+                        .foregroundStyle(image == nil ? Color.warnFg : Color.onMedia)
                         .frame(width: 32, height: 32)
                         .background(image == nil ? Color.clear : Color.scrim, in: .circle)
                 }

@@ -53,8 +53,6 @@ struct VoiceBubble: View {
     /// even if it drifted vertical (T11). A cancelled drag's start never
     /// matches the next drag's.
     @State private var scrubStart: CGPoint?
-    /// The preparing ring shows after 300 ms only (C's short ring).
-    @State private var spinner = false
 
     /// The control, 8 pt, then the waveform at its widest.
     static let maxContentWidth: CGFloat = 44 + 8 + WaveformView.maxWidth
@@ -142,12 +140,6 @@ struct VoiceBubble: View {
         .opacity(content == .unavailable ? 0.5 : 1)
         .contentShape(.rect)
         .onTapGesture { tapped(content) }
-        .task(id: content == .preparing) {
-            spinner = false
-            guard content == .preparing else { return }
-            try? await Task.sleep(for: .milliseconds(300))
-            if !Task.isCancelled { spinner = true }
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: spoken.label))
     }
@@ -178,11 +170,12 @@ struct VoiceBubble: View {
             circleButton(playing ? "pause.fill" : "play.fill", label: playing ? "Pause" : "Play") { toggle() }
                 .disabled(player == nil)
         case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
-            // Sized to the 44 pt slot (an album's ring is 48 on its photo).
-            Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0, diameter: 44) {
+            // Sized to the 44 pt slot (an album's ring is 48 on its photo);
+            // neutral, on the bubble's own fill (H-V6).
+            Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0, diameter: 44,
+                 style: .neutral(outgoing: outgoing)) {
                 Button { onAction(.cancel) } label: {
                     Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(Color.white)
                         .frame(width: 44, height: 44)
                         .contentShape(.circle)
                 }
@@ -192,10 +185,7 @@ struct VoiceBubble: View {
         case .transfer:
             circleButton("arrow.down", label: "Download") { onAction(.download) }
         case .preparing:
-            ProgressView().controlSize(.regular).tint(Color.white)
-                .frame(width: 44, height: 44)
-                .background(Color.scrim, in: .circle)
-                .opacity(spinner ? 1 : 0)
+            PreparingRing(diameter: 44, style: .neutral(outgoing: outgoing))
         case .failed:
             Button { onAction(.retry) } label: {
                 Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
