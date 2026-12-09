@@ -19,7 +19,8 @@ enum VoiceBubbleContent: Equatable {
 /// A message whose only attachment, or only local item, is a voice (spec
 /// partie H "Vocal"): `[44 pt control] [waveform over (duration · dot ·
 /// speed)]` in the usual bubble, the caption under it. Its height is fixed
-/// per text size, so nothing moves between phases. A voice inside a mixed
+/// per text size, so nothing moves between phases: a play failure takes
+/// the meta line's slot (C#2). A voice inside a mixed
 /// album keeps D's tile in `AlbumBubble`.
 /// VoiceOver reads it as one element from the conversation's row: this
 /// view gives the label (`VoiceBubble.spoken`), the row its value, hint,
@@ -42,6 +43,7 @@ struct VoiceBubble: View {
 
     @Environment(VoicePlayer.self) private var player: VoicePlayer?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     /// The meta line's height at this text size: the same in every phase.
     @ScaledMetric(relativeTo: .caption) private var metaHeight: CGFloat = 18
@@ -78,7 +80,7 @@ struct VoiceBubble: View {
         .frame(maxWidth: Self.maxContentWidth, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .foregroundStyle(outgoing ? Color.white : Color.fg)
+        .foregroundStyle(outgoing ? Color.onMedia : Color.fg)
         .background(outgoing ? Color.accentFill : Color.surfaceCard, in: shape)
         .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
         .overlay {
@@ -101,6 +103,8 @@ struct VoiceBubble: View {
     private var current: Bool { Self.isCurrent(player: player, key: key) }
     private var playing: Bool { current && player?.playing == true }
     private var failed: Bool { Self.playFailed(player: player, key: key) }
+    /// From `accessibility1`, the meta line wraps (C#7), as a file's does.
+    private var wraps: Bool { dynamicTypeSize >= .accessibility1 }
 
     /// The file's duration once the player loaded it, else the reference's.
     private var durationMs: UInt32? {
@@ -124,16 +128,20 @@ struct VoiceBubble: View {
             .barkingAnimation(Motion.feedback, value: Self.identifier(content))
             // One element: the row's actions stand for these controls.
             .accessibilityHidden(true)
+            // Two rows in every phase (`rows`): the waveform and the meta
+            // slot, which says a play failure in place of the meta.
             VStack(alignment: .leading, spacing: 2) {
                 waveform(content)
-                meta(content, strings: strings)
-                    .frame(height: metaHeight)
-                if failed {
-                    Text("Couldn’t play this voice message").font(.attachmentWords)
-                        .foregroundStyle(outgoing ? Color.white : Color.warnFg)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if Self.rows(content, failed: failed).contains(.meta(.error)) {
+                        Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                            .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        meta(content, strings: strings)
+                    }
                 }
+                .modifier(MetaLine(wraps: wraps, height: metaHeight))
             }
             .accessibilityHidden(true)
         }
@@ -202,13 +210,13 @@ struct VoiceBubble: View {
         }
     }
 
-    /// `play.fill` and its kin: white on `accentFill` in an incoming
-    /// bubble, `accentFill` on white in an outgoing one.
+    /// `play.fill` and its kin: `onMedia` on `accentFill` in an incoming
+    /// bubble, `accentFill` on `onMedia` in an outgoing one.
     private func glyph(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
-            .foregroundStyle(outgoing ? Color.accentFill : Color.white)
+            .foregroundStyle(outgoing ? Color.accentFill : Color.onMedia)
             .frame(width: 44, height: 44)
-            .background(outgoing ? Color.white : Color.accentFill, in: .circle)
+            .background(outgoing ? Color.onMedia : Color.accentFill, in: .circle)
     }
 
     private func circleButton(_ symbol: String, label: LocalizedStringKey,
@@ -229,12 +237,7 @@ struct VoiceBubble: View {
         }()
         let mask: GestureMask = current ? .all : .subviews
         return WaveformView(values: Self.values(info, local), progress: progress,
-                            // `accent`, not `accentFill`: on the dark card `accentFill`
-                            // is under 3:1 (#6640AF in light, #B9A6E0 in dark).
-                            played: outgoing ? Color.white : Color.accent,
-                            // Controller Q6: `fgMuted` on `accentFill` fails contrast.
-                            // Incoming rest at 45 % too: `accent` vs full `fgMuted` is 1.12:1 in dark.
-                            rest: outgoing ? Color.white.opacity(0.45) : Color.fgMuted.opacity(0.45))
+                            style: .bubble(outgoing: outgoing))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { waveWidth = $0 }
             .contentShape(.rect)
             // On the current voice, a tap moves it there…
@@ -267,31 +270,37 @@ struct VoiceBubble: View {
     }
 
     @ViewBuilder private func meta(_ content: VoiceBubbleContent, strings: Bundle) -> some View {
-        let muted = outgoing ? Color.white : Color.fgMuted
-        HStack(spacing: 6) {
+        let muted = outgoing ? Color.onMedia : Color.fgMuted
+        // From `accessibility1` the pieces stack, as a file's do: side by
+        // side, "Expired" and "Ask again" were cut (C#7).
+        let line = wraps ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                         : AnyLayout(HStackLayout(spacing: 6))
+        line {
             switch content {
             case .play(_, let unplayed):
                 Text(verbatim: clock).font(.bMeta).monospacedDigit()
                 if unplayed {
-                    Circle().fill(outgoing ? Color.white : Color.accent).frame(width: 6, height: 6)
+                    Circle().fill(outgoing ? Color.onMedia : Color.accent).frame(width: 6, height: 6)
                 }
                 Spacer(minLength: 0)
                 if current, let player { speedButton(player, color: muted) }
             case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
-                Text(verbatim: ByteText.progress(done: done, total: total, bundle: strings, locale: locale))
+                // The duration first, so two voices going up differ (H-V14).
+                Text(verbatim: Self.transferMeta(durationMs: durationMs, done: done, total: total, bundle: strings,
+                                                 locale: locale))
                     .font(.bMeta).monospacedDigit()
             case .transfer(let transfer):
                 AlbumOverlay.tapToDownload(transfer, bundle: strings, locale: locale)
             case .preparing:
                 Text("Preparing").font(.attachmentWords)
             case .failed:
-                Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.white : Color.warnFg)
+                Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
             case .expired(let asksLeft):
                 Text("Expired").font(.attachmentWords)
                 if AlbumBubble.canAsk(asksLeft: asksLeft, outcome: askOutcome) {
                     Button { onAction(.askAgain) } label: {
                         Text("Ask again").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
-                            .foregroundStyle(outgoing ? Color.white : Color.accent)
+                            .foregroundStyle(outgoing ? Color.onMedia : Color.accent)
                             .frame(minHeight: 44)
                             .contentShape(.rect)
                     }
@@ -306,8 +315,6 @@ struct VoiceBubble: View {
             }
         }
         .foregroundStyle(muted)
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -401,10 +408,38 @@ extension VoiceBubble {
     }
 
     /// The player could not play this voice: "Couldn’t play this voice
-    /// message" under the waveform until a tap tries again.
+    /// message" in the meta slot until a tap tries again.
     @MainActor static func playFailed(player: VoicePlayer?, key: VoiceKey?) -> Bool {
         guard let key, let failed = player?.failed else { return false }
         return failed == key
+    }
+
+    /// A row of the column beside the control.
+    enum Row: Equatable {
+        case waveform
+        case meta(MetaSlot)
+    }
+
+    /// The column beside the control: the waveform and the meta slot in
+    /// every phase. A play failure (only a playable voice has one) takes
+    /// the meta slot; no row is added, so the bubble keeps its height (C#2).
+    static func rows(_ content: VoiceBubbleContent, failed: Bool) -> [Row] {
+        let error = if case .play = content { failed } else { false }
+        return [.waveform, .meta(error ? .error : .state)]
+    }
+
+    /// "Couldn’t play this voice message", in the meta slot.
+    static func errorText(bundle: Bundle, locale: Locale) -> String {
+        String(localized: "Couldn’t play this voice message", bundle: bundle, locale: locale)
+    }
+
+    /// The meta while it goes up or down: "0:42 · 12 / 48 KB", the
+    /// duration first (H-V14); the progress alone without a duration.
+    static func transferMeta(durationMs: UInt32?, done: UInt64, total: UInt64, bundle: Bundle,
+                             locale: Locale) -> String {
+        let progress = ByteText.progress(done: done, total: total, bundle: bundle, locale: locale)
+        guard let durationMs else { return progress }
+        return "\(DurationText.clock(ms: durationMs)) · \(progress)"
     }
 
     /// Where a finger at `x` on a waveform `width` wide is, 0…1.

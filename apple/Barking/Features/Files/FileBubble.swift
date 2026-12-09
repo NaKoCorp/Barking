@@ -25,7 +25,7 @@ enum FileBubbleContent: Equatable {
 /// truncated in the middle / EXT · size in mono]` in the usual bubble, the
 /// caption under it. The name is fixed for the message's life and the meta
 /// line has a fixed height per text size, so nothing moves between phases;
-/// "Couldn’t open this file" grows it under the meta. A file inside a
+/// "Couldn’t open this file" takes the meta line's slot (C#3). A file inside a
 /// mixed album keeps `AlbumBubble`'s `doc` tile.
 /// VoiceOver reads it as one element from the conversation's row: this
 /// view gives the label (`FileBubble.spoken`), the row its value, hint and
@@ -40,7 +40,7 @@ struct FileBubble: View {
     var highlighted = false
     /// What the last "Ask again" got.
     var askOutcome: AskOutcome?
-    /// The opener could not open this file (P12): the line under the meta.
+    /// The opener could not open this file (P12): said in the meta slot.
     var openFailed = false
     var onQuote: () -> Void = {}
     /// A tap on an openable file: Quick Look, or the share sheet for web
@@ -79,7 +79,7 @@ struct FileBubble: View {
         .frame(maxWidth: Self.maxContentWidth, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .foregroundStyle(outgoing ? Color.white : Color.fg)
+        .foregroundStyle(outgoing ? Color.onMedia : Color.fg)
         .background(outgoing ? Color.accentFill : Color.surfaceCard, in: shape)
         .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
         .overlay {
@@ -123,16 +123,18 @@ struct FileBubble: View {
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                meta(content, strings: strings)
-                    .modifier(MetaLine(wraps: wraps, height: metaHeight))
-                // Shown on a failed open only, growing the bubble, as a
-                // voice's "Couldn’t play this voice message" does.
-                if openFailed {
-                    Text("Couldn’t open this file").font(.attachmentWords)
-                        .foregroundStyle(outgoing ? Color.white : Color.warnFg)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                // A failed open takes the meta slot (`rows`): the bubble
+                // keeps its height.
+                Group {
+                    if Self.rows(content, openFailed: openFailed).contains(.meta(.error)) {
+                        Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                            .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        meta(content, strings: strings)
+                    }
                 }
+                .modifier(MetaLine(wraps: wraps, height: metaHeight))
             }
             .accessibilityHidden(true)
         }
@@ -236,7 +238,7 @@ struct FileBubble: View {
     // MARK: The meta line
 
     @ViewBuilder private func meta(_ content: FileBubbleContent, strings: Bundle) -> some View {
-        let muted = outgoing ? Color.white : Color.fgMuted
+        let muted = outgoing ? Color.onMedia : Color.fgMuted
         // From `accessibility1` the pieces stack: side by side, "Expired"
         // broke as "Ex-/pired" beside "Ask again" (AX3). Every other state
         // is one piece, and does not move.
@@ -257,13 +259,13 @@ struct FileBubble: View {
             case .preparing, .queued:
                 Text("Preparing").font(.attachmentWords)
             case .failed:
-                Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.white : Color.warnFg)
+                Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
             case .expired(let asksLeft):
                 Text("Expired").font(.attachmentWords)
                 if AlbumBubble.canAsk(asksLeft: asksLeft, outcome: askOutcome) {
                     Button { onAction(.askAgain) } label: {
                         Text("Ask again").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
-                            .foregroundStyle(outgoing ? Color.white : Color.accent)
+                            .foregroundStyle(outgoing ? Color.onMedia : Color.accent)
                             .frame(minHeight: 44)
                             .contentShape(.rect)
                     }
@@ -282,9 +284,16 @@ struct FileBubble: View {
     }
 }
 
-/// A line under the name: one line of fixed height, or, from
-/// `accessibility1`, as many lines as it needs.
-private struct MetaLine: ViewModifier {
+/// What the meta slot of a file or voice bubble says: its state's line, or
+/// the error that takes its place (C#2, C#3).
+enum MetaSlot: Equatable {
+    case state
+    case error
+}
+
+/// The meta line of a file or voice bubble: one line of fixed height, or,
+/// from `accessibility1`, as many lines as it needs (C#7).
+struct MetaLine: ViewModifier {
     let wraps: Bool
     let height: CGFloat
 
@@ -370,6 +379,24 @@ extension FileBubble {
     static func symbol(info: AttachmentInfo?, local: LocalItem?) -> String {
         if webContent(info: info, local: local) { return "chevron.left.forwardslash.chevron.right" }
         return FileType.symbol(name: name(info: info, local: local), mime: mime(info: info, local: local))
+    }
+
+    /// A row of the column beside the type square.
+    enum Row: Equatable {
+        case name
+        case meta(MetaSlot)
+    }
+
+    /// The column beside the square: the name and the meta slot in every
+    /// phase. A failed open (only an openable file has one) takes the meta
+    /// slot; no row is added, so the bubble keeps its height (C#3).
+    static func rows(_ content: FileBubbleContent, openFailed: Bool) -> [Row] {
+        [.name, .meta(content == .open && openFailed ? .error : .state)]
+    }
+
+    /// "Couldn’t open this file", in the meta slot.
+    static func errorText(bundle: Bundle, locale: Locale) -> String {
+        String(localized: "Couldn’t open this file", bundle: bundle, locale: locale)
     }
 
     /// What VoiceOver offers on the bubble.

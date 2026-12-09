@@ -159,6 +159,34 @@ final class DesignSystemTests: XCTestCase {
         }
     }
 
+    /// H-V4, H-V11: the waveform's unplayed part (non-text) reads at 3:1 on
+    /// its ground in both themes: the incoming card, the outgoing
+    /// `accentFill`, and the composer (its `surface`, and the row's
+    /// `surfaceAlt`). The played part too. One neutral style.
+    func testWaveformRestContrast() {
+        let cases: [(WaveformStyle, String)] = [
+            (.bubble(outgoing: false), "surfaceCard"), (.bubble(outgoing: true), "accentFill"),
+            (.neutral, "surface"), (.neutral, "surfaceAlt"),
+        ]
+        for style in styles {
+            let mode = style == .dark ? "dark" : "light"
+            for (wave, name) in cases {
+                let ground = color(name, style)
+                let rest = Self.composite(resolved(wave.rest, style), over: ground)
+                let r = Self.ratio(rest, ground)
+                XCTAssertGreaterThanOrEqual(r, 3, "\(wave) rest on \(name) in \(mode): \(r)")
+                let played = Self.composite(resolved(wave.played, style), over: ground)
+                XCTAssertGreaterThanOrEqual(Self.ratio(played, ground), 3, "\(wave) played on \(name) in \(mode)")
+            }
+            // The composer draws the incoming bubble's colours.
+            XCTAssertEqual(resolved(WaveformStyle.neutral.rest, style),
+                           resolved(WaveformStyle.bubble(outgoing: false).rest, style))
+            XCTAssertEqual(resolved(WaveformStyle.neutral.played, style), resolved(.accent, style))
+            XCTAssertEqual(resolved(WaveformStyle.bubble(outgoing: true).rest, style).cgColor.alpha, 0.6,
+                           accuracy: 0.001)
+        }
+    }
+
 }
 
 final class RoosterTests: XCTestCase {

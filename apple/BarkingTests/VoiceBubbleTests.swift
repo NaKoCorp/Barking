@@ -249,6 +249,30 @@ final class VoiceBubbleTests: XCTestCase {
         XCTAssertEqual(VoiceBubble.identifier(.play(durationMs: nil, unplayed: false)), "voiceBubble.play")
         XCTAssertEqual(VoiceBubble.identifier(.transfer(.uploading(done: 0, total: 1))), "voiceBubble.uploading")
     }
+
+    /// C#2, Review Focus 4: a play failure takes the meta line's slot; no
+    /// row is added, so the bubble keeps its height.
+    func testVoiceErrorKeepsHeight() throws {
+        let ready = content(voice(.ready))
+        XCTAssertEqual(VoiceBubble.rows(ready, failed: false), [.waveform, .meta(.state)])
+        XCTAssertEqual(VoiceBubble.rows(ready, failed: true), [.waveform, .meta(.error)])
+        // Only a playable voice can fail to play; a transfer keeps its line.
+        XCTAssertEqual(VoiceBubble.rows(.failed, failed: true), [.waveform, .meta(.state)])
+        XCTAssertEqual(VoiceBubble.errorText(bundle: try bundle("fr"), locale: fr), "Impossible de lire ce message vocal")
+        XCTAssertEqual(VoiceBubble.errorText(bundle: try bundle("en"), locale: en), "Couldn’t play this voice message")
+    }
+
+    /// H-V14: while it goes up or down, the duration comes first, then the
+    /// progress, on one line.
+    func testUploadMetaShowsDuration() throws {
+        let strings = try bundle("fr")
+        XCTAssertEqual(plain(VoiceBubble.transferMeta(durationMs: 42_000, done: 12 << 10, total: 48 << 10,
+                                                      bundle: strings, locale: fr)), "0:42 · 12 / 48 Ko")
+        XCTAssertEqual(plain(VoiceBubble.transferMeta(durationMs: nil, done: 12 << 10, total: 48 << 10,
+                                                      bundle: strings, locale: fr)), "12 / 48 Ko")
+        XCTAssertEqual(VoiceBubble.transferMeta(durationMs: 3_000, done: 0, total: 45 << 10, bundle: try bundle("en"),
+                                                locale: en), "0:03 · 0 / 45 KB")
+    }
 }
 
 /// An engine that plays nothing; it can refuse a file, as for one that is

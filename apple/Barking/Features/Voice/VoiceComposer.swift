@@ -74,6 +74,7 @@ extension VoicePlayer {
 struct VoiceMicControl: View {
     let recorder: VoiceRecorderModel
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The finger is down; reset by the system when the gesture ends or is
     /// cancelled.
     @GestureState private var touching = false
@@ -116,6 +117,16 @@ struct VoiceMicControl: View {
             .foregroundStyle(Color.white)
             .frame(width: 44, height: 44)
             .background(Color.accentFill, in: .circle)
+            .scaleEffect(Self.scale(phase: recorder.phase, reduceMotion: reduceMotion))
+            .barkingAnimation(Motion.feedback, value: recorder.phase == .holding)
+    }
+
+    /// The pressed state (H-V21): 1.1 while the finger holds it, 1.0
+    /// otherwise; never scaled under Reduce Motion or without animations.
+    /// Locked, the finger is gone: 1.0.
+    nonisolated static func scale(phase: VoiceRecorderModel.Phase, reduceMotion: Bool,
+                                  testsOff: Bool = Motion.testsOff) -> CGFloat {
+        phase == .holding && !reduceMotion && !testsOff ? 1.1 : 1
     }
 
     private var press: some Gesture {
@@ -225,7 +236,7 @@ struct VoiceLockedRow: View {
                 VoiceClock(ms: recorder.elapsedMs)
                 Spacer(minLength: 0)
                 // The last 48 meter values, right-aligned.
-                WaveformView(values: recorder.levels, progress: 0, played: .fgMuted, rest: .fgMuted)
+                WaveformView(values: recorder.levels, progress: 0, style: .neutral)
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -233,7 +244,8 @@ struct VoiceLockedRow: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("Recording"))
             .accessibilityValue(Text(verbatim: DurationText.spoken(ms: recorder.elapsedMs, locale: locale)))
-            VoiceRowButton(symbol: "stop.fill", label: Text("Stop recording"), color: .fg, id: "voice.stop") {
+            // Quiet, as the trash: only the send is filled (H-V12).
+            VoiceRowButton(symbol: "stop.fill", label: Text("Stop recording"), color: .fgMuted, id: "voice.stop") {
                 recorder.stopToReview()
             }
         }
@@ -304,8 +316,9 @@ struct VoiceReviewRow: View {
     }
 
     @ViewBuilder private var waveformAndDuration: some View {
+        // Next to ▶, as in a bubble (H-V11).
         let waveform = WaveformView(values: values.isEmpty ? Self.flat : values, progress: progress,
-                                    played: .accentFill, rest: .fgMuted)
+                                    style: .neutral, leading: true)
         let clock = Text(verbatim: duration).font(.bMeta).monospacedDigit().foregroundStyle(Color.fgMuted)
             .lineLimit(1)
             .accessibilityHidden(true)

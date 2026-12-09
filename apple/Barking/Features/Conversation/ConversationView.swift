@@ -1078,7 +1078,7 @@ struct ConversationView: View {
                                         positionMs: current && !playing ? player?.positionMs ?? 0 : 0,
                                         rate: player?.rate ?? .normal, askOutcome: outcome, bundle: strings,
                                         locale: locale)
-        // A play failure is said first, as the bubble shows it under the waveform.
+        // A play failure is said first, as the bubble shows it in its meta slot.
         let failure = VoiceBubble.playFailed(player: player, key: key)
             ? String(localized: "Couldn’t play this voice message", bundle: strings, locale: locale) : ""
         let value = [failure, spoken.value].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -1155,7 +1155,7 @@ struct ConversationView: View {
     }
 
     /// The opener failed on this message's file: "Couldn’t open this file"
-    /// under its meta only (P12).
+    /// in its meta slot only (P12, C#3).
     private func fileOpenFailed(_ item: ConversationModel.Item) -> Bool {
         guard let failed = fileOpener.failed,
               let info = FileBubble.lone(attachments: item.attachments, preparing: item.preparing)?.info

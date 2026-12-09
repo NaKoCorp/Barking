@@ -202,4 +202,16 @@ final class FileBubbleTests: XCTestCase {
         XCTAssertEqual(FileBubble.slot(.preparing), .shortRing(cancel: false))
         XCTAssertEqual(FileBubble.ground(.shortRing(cancel: true)), .square(radius: Radius.chip))
     }
+
+    /// C#3, Review Focus 4: "Couldn’t open this file" takes the meta line's
+    /// slot; no row is added, so the bubble keeps its height.
+    func testFileErrorKeepsHeight() throws {
+        let open = content(file(.ready))
+        XCTAssertEqual(open, .open)
+        XCTAssertEqual(FileBubble.rows(open, openFailed: false), [.name, .meta(.state)])
+        XCTAssertEqual(FileBubble.rows(open, openFailed: true), [.name, .meta(.error)])
+        XCTAssertEqual(FileBubble.rows(.failed, openFailed: true), [.name, .meta(.state)])
+        XCTAssertEqual(FileBubble.errorText(bundle: try bundle("fr"), locale: fr), "Impossible d’ouvrir ce fichier")
+        XCTAssertEqual(FileBubble.errorText(bundle: try bundle("en"), locale: en), "Couldn’t open this file")
+    }
 }
