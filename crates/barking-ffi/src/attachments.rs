@@ -152,7 +152,8 @@ pub struct AttachmentInput {
     pub duration_ms: Option<u32>,
     /// A voice message: 64 values of 4 bits, exactly 32 bytes.
     pub waveform: Option<Vec<u8>>,
-    /// A file (`File` only): at most 255 bytes, no control character.
+    /// A file (`File` only), cleaned by the core (control and bidi
+    /// characters removed, cut to 255 bytes).
     pub file_name: Option<String>,
     /// A photo or a video: at most 64 bytes.
     pub blurhash: Option<String>,
@@ -219,7 +220,9 @@ pub struct AttachmentInfo {
     pub duration_ms: Option<u32>,
     /// A voice message's 32 bytes (64 values of 4 bits).
     pub waveform: Option<Vec<u8>>,
-    /// A file's name, as its sender gave it: shown only, never a path.
+    /// A file's name as its sender gave it, cleaned by the core (control
+    /// and bidi characters removed, cut to 255 bytes): shown only, never a
+    /// path.
     pub file_name: Option<String>,
     pub blurhash: Option<String>,
     /// The local file: once `Ready`, or my own sent file while it is kept.

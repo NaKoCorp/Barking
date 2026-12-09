@@ -1074,3 +1074,19 @@
 "Barking can’t use the microphone. Allow it in Settings." = "Barking ne peut pas utiliser le micro. Autorise-le dans Réglages.";
 "Couldn’t record the voice message" = "Impossible d’enregistrer le message vocal";
 "Couldn’t play this voice message" = "Impossible de lire ce message vocal";
+
+/* Files (partie F): the preview sheet's file mode, the file bubble, its details and opening. */
+"File" = "Fichier";
+"The file is sent as is" = "Le fichier est envoyé tel quel";
+"Sent as is" = "Envoyé tel quel";
+"This file is over 200 MB" = "Ce fichier dépasse 200 Mo";
+"Not enough space for this file" = "Pas assez d’espace pour ce fichier";
+"Couldn’t read this file" = "Impossible de lire ce fichier";
+"Couldn’t open this file" = "Impossible d’ouvrir ce fichier";
+"File, %@" = "Fichier, %@";
+"Double-tap to open the file" = "Touche deux fois pour ouvrir le fichier";
+"Double-tap to share the file" = "Touche deux fois pour partager le fichier";
+/* A file's state for VoiceOver: French agrees with « fichier » (masculine), unlike the album's words. */
+"file.state.downloaded" = "téléchargé";
+"file.state.sent" = "envoyé";
+"file.state.expired" = "expiré";

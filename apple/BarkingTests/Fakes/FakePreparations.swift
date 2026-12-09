@@ -45,7 +45,7 @@ final class FakePreparations: @unchecked Sendable {
 
     static func key(_ source: PreviewSource) -> String {
         switch source {
-        case .file(let url), .movie(let url): url.lastPathComponent
+        case .file(let url), .movie(let url), .document(let url): url.lastPathComponent
         case .camera: "camera"
         }
     }
@@ -225,6 +225,79 @@ final class FakeVideos: @unchecked Sendable {
         return PreparedVideo(url: Self.output(key), mime: "video/mp4", width: probed.width, height: probed.height,
                              durationMs: probed.durationMs, blurhash: probed.blurhash, originalBytes: 1000,
                              stripped: probed.stripped)
+    }
+}
+
+/// A stand-in for `FilePreparer.prepare` in `AttachmentSender`: it counts
+/// its calls, waits until released when held, then throws `error` if set,
+/// runs the real preparation when `real`, or else writes a 3-byte output in
+/// a folder of its own (removed with the fake) and returns it as `name`,
+/// `bytes`.
+final class FakeFiles: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: Bool
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var _calls = 0
+    private var _outputs: [URL] = []
+    private var _error: (any Error)?
+    let name: String
+    let bytes: UInt64
+    let real: Bool
+    /// Where the fake outputs go: this fake's own folder, removed with it,
+    /// so no test leaves its copies in the temporary directory.
+    private let dir = FileManager.default.temporaryDirectory.appending(path: "FakeFiles-\(UUID().uuidString)",
+                                                                       directoryHint: .isDirectory)
+
+    init(held: Bool = false, name: String = "Rapport.pdf", bytes: UInt64 = 2_411_725, real: Bool = false) {
+        self.held = held
+        self.name = name
+        self.bytes = bytes
+        self.real = real
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    var calls: Int { lock.withLock { _calls } }
+    /// The outputs written, in order.
+    var outputs: [URL] { lock.withLock { _outputs } }
+    var error: (any Error)? {
+        get { lock.withLock { _error } }
+        set { lock.withLock { _error = newValue } }
+    }
+
+    /// The closure `AttachmentSender` takes.
+    var prepare: @Sendable (URL) async throws -> PreparedFile {
+        { [self] picked in try await run(picked) }
+    }
+
+    func release() {
+        let resumed = lock.withLock {
+            held = false
+            defer { waiting = [] }
+            return waiting
+        }
+        for continuation in resumed { continuation.resume() }
+    }
+
+    private func run(_ picked: URL) async throws -> PreparedFile {
+        lock.withLock { _calls += 1 }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let go = lock.withLock {
+                guard held else { return true }
+                waiting.append(continuation)
+                return false
+            }
+            if go { continuation.resume() }
+        }
+        if let error { throw error }
+        if real { return try await FilePreparer.prepare(picked, into: try SharedPaths.preparing) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let output = dir.appending(path: "file-\(UUID().uuidString)")
+        try Data([1, 2, 3]).write(to: output)
+        lock.withLock { _outputs.append(output) }
+        return PreparedFile(url: output, fileName: name, mime: FilePreparer.mime(forName: name), bytes: bytes)
     }
 }
 

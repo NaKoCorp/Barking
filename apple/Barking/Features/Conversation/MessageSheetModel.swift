@@ -96,7 +96,8 @@ final class MessageSheetModel {
     }
 
     /// The details' section for the message's attachments: the signature,
-    /// then (mine) what was removed and the compression. nil without any.
+    /// then (mine) what was removed and the compression, or "Sent as is"
+    /// for files alone. nil without any.
     struct TransferSection: Equatable {
         let title: String
         let lines: [TransferRow]
@@ -108,7 +109,11 @@ final class MessageSheetModel {
         var lines = [TransferRow(
             text: TransferLine.signature(attachments, outgoing: outgoing, now: now, bundle: bundle, locale: locale, timeZone: timeZone),
             spoken: TransferLine.spokenSignature(attachments, outgoing: outgoing, now: now, bundle: bundle, locale: locale, timeZone: timeZone))]
-        if outgoing {
+        if outgoing, attachments.allSatisfy({ $0.kind == .file }) {
+            // A file goes as is: nothing removed, nothing compressed (partie F).
+            let asIs = String(localized: "Sent as is", bundle: bundle, locale: locale)
+            lines.append(TransferRow(text: asIs, spoken: asIs))
+        } else if outgoing {
             // The union of what each file lost.
             if let removed = TransferLine.metadata(attachments.reduce(0) { $0 | $1.stripped }, bundle: bundle, locale: locale) {
                 lines.append(TransferRow(text: removed, spoken: removed))

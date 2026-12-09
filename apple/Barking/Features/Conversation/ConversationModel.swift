@@ -1071,11 +1071,21 @@ final class ConversationModel {
     /// at its probed size with the probe's BlurHash and duration, and its
     /// compression's progress (0 while it waits, 1 once ready, nil once
     /// failed) and size estimate; a photo at its source size, its BlurHash
-    /// once prepared; a voice with its duration and waveform, no size.
+    /// once prepared; a voice with its duration and waveform, no size; a
+    /// file with its name and size, its copy's once made, else its peek's.
     static func localItem(_ item: PreviewItem) -> LocalItem {
         var (width, height) = pixels(item.size)
         var blurhash: String?
         if case .ready(let prepared) = item.state { blurhash = prepared.blurhash }
+        if item.kind == .file {
+            var local = LocalItem(id: item.id, kind: .file, width: 0, height: 0, blurhash: nil, durationMs: nil,
+                                  progress: nil, fileName: item.file?.name, bytes: item.file?.bytes)
+            if case .ready(.file(let file)) = item.state {
+                local.fileName = file.fileName
+                local.bytes = file.bytes
+            }
+            return local
+        }
         if item.kind == .voice {
             var voice: PreparedVoice?
             if case .ready(.voice(let ready)) = item.state { voice = ready }
@@ -1412,6 +1422,10 @@ struct LocalItem: Equatable, Identifiable {
     var estimatedBytes: UInt64? = nil
     /// A voice's 32-byte waveform (`VoiceWaveform.pack`); nil otherwise.
     var waveform: Data? = nil
+    /// A file's cleaned name; nil otherwise, or when it has none.
+    var fileName: String? = nil
+    /// A file's size; nil otherwise, or while unknown.
+    var bytes: UInt64? = nil
 }
 
 /// One refresh at a time for the `.transfers` ticks (every 250 ms while a

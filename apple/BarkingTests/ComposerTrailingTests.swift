@@ -36,6 +36,13 @@ final class ComposerTrailingTests: XCTestCase {
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: true, voiceAvailable: ComposerTrailing.voiceAvailable), .voice)
         XCTAssertEqual(ComposerTrailing.mode(draftEmpty: false, voiceAvailable: ComposerTrailing.voiceAvailable), .send)
     }
+
+    /// The "+" menu's rows (spec partie H, pre-flight P10): File after the
+    /// camera, always shown; the camera only with one.
+    func testMenuRows() {
+        XCTAssertEqual(AttachMenu.rows(hasCamera: true), [.photos, .camera, .file, .delays])
+        XCTAssertEqual(AttachMenu.rows(hasCamera: false), [.photos, .file, .delays])
+    }
 }
 
 /// A photo from the picker is copied into the preparation folder, under a

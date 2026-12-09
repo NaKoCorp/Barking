@@ -4368,3 +4368,142 @@ fn played_marker_erased_with_message() {
     b.sweep_attachment_files(NOW + 61).unwrap();
     assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
 }
+
+// --- Partie F, Task 1: file names.
+
+/// `photo`, as a `File` named `name`.
+fn file_input(path: PathBuf, name: &str) -> AttachmentInput {
+    AttachmentInput {
+        kind: MediaKind::File,
+        mime: "application/pdf".into(),
+        width: 0,
+        height: 0,
+        file_name: Some(name.into()),
+        blurhash: None,
+        stripped: 0,
+        ..photo(path)
+    }
+}
+
+/// A file's name is cleaned before it is sent: bidi characters go, a long
+/// name is cut (no longer refused), a name of nothing but bidi characters
+/// is none.
+#[test]
+fn file_name_cleaned_at_send() {
+    let (dir, mut a, _t, b, _v1, mut rng) = alice_tablet_bob();
+    a.set_attachments_dir(dir.path().join("att"));
+    let bob = b.fingerprint();
+    let long = "a".repeat(300) + ".pdf";
+    for (n, (raw, want)) in [
+        ("a\u{202E}b.txt", Some("ab.txt".to_owned())),
+        (long.as_str(), Some("a".repeat(251) + ".pdf")),
+        ("\u{202E}", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = prepared(dir.path(), &format!("f{n}"), 1_000 + n);
+        let rows = a
+            .send_attachments(
+                &[bob],
+                vec![file_input(src, raw)],
+                "",
+                None,
+                None,
+                NOW,
+                &mut rng,
+            )
+            .unwrap();
+        let attachment = linked_attachments(&a, rows[0])[0];
+        assert_eq!(stored_ref(&a, attachment).file_name, want, "{raw:?}");
+        assert_eq!(
+            a.attachment_views(rows[0], NOW, NetKind::Wifi).unwrap()[0].file_name,
+            want,
+            "{raw:?}"
+        );
+    }
+    // A name on a photo is still refused.
+    let mut named = photo(prepared(dir.path(), "named.jpg", 1_000));
+    named.file_name = Some("p.jpg".into());
+    assert!(matches!(
+        a.send_attachments(&[bob], vec![named], "", None, None, NOW, &mut rng),
+        Err(CoreError::Malformed(_))
+    ));
+}
+
+/// A received file named `name`, its key from `seed`, on one holder.
+fn received_file(seed: u8, name: &str) -> MediaRef {
+    let mut media = received_photo(seed, vec![holder(1)], NOW + LIFETIME_SECS);
+    media.kind = MediaKind::File.as_u8();
+    let MediaSource::Attachment(a) = &mut media.source else {
+        unreachable!()
+    };
+    a.mime = "application/pdf".into();
+    a.file_name = Some(name.into());
+    media
+}
+
+/// Review Focus 1: a modified client sends names the core never would. A
+/// bidi override passes the wire check (Cf, not Cc) but the view shows the
+/// cleaned name; a name of bidi characters only shows none; a control
+/// character still refuses the reference, and so the message.
+#[test]
+fn hostile_file_name_cleaned_in_view() {
+    let (_dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let hostile = received_file(5, "Facture\u{202E}fdp.exe");
+    crate::content::check_attachment(&hostile).unwrap();
+    let body = ExtContent::Attachments {
+        items: vec![hostile, received_file(6, "\u{2066}\u{202E}")],
+        caption: CAPTION.into(),
+        reply_to: None,
+        ttl_secs: None,
+    }
+    .to_body();
+    let out = seal_body(
+        &mut a,
+        &send::Target::Contact(bob),
+        &body,
+        MessageId([0x95; 16]),
+        &mut rng,
+    );
+    assert!(matches!(
+        deliver(&mut b, &out[0].0, &mut rng),
+        ReceiveOutcome::Message { .. }
+    ));
+    let row = album_rows(&b, &alice)[0].id;
+    let names: Vec<_> = b
+        .attachment_views(row, NOW, NetKind::Wifi)
+        .unwrap()
+        .into_iter()
+        .map(|v| v.file_name)
+        .collect();
+    assert_eq!(names, vec![Some("Facturefdp.exe".to_owned()), None]);
+
+    // A newline in the name: the whole album is refused when decoded, as a
+    // receiver decodes it; the envelope will not even carry it.
+    let refused = received_file(7, "a\nb");
+    assert!(crate::content::check_attachment(&refused).is_err());
+    let body = ExtContent::Attachments {
+        items: vec![received_file(8, "ok.pdf"), refused],
+        caption: "refused".into(),
+        reply_to: None,
+        ttl_secs: None,
+    }
+    .to_body();
+    let Body::Ext { kind, data, .. } = &body else {
+        panic!("Ext expected")
+    };
+    assert!(matches!(
+        ExtContent::decode(*kind, data),
+        Err(CoreError::Malformed(_))
+    ));
+    let out = seal_body(
+        &mut a,
+        &send::Target::Contact(bob),
+        &body,
+        MessageId([0x96; 16]),
+        &mut rng,
+    );
+    assert!(out.is_empty());
+}

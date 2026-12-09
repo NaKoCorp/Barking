@@ -23,6 +23,16 @@ final class SendPreviewModelTests: XCTestCase {
         return (SendPreviewModel(sender: sender), sender)
     }
 
+    /// A preview whose files peek as `peek` and are prepared by `files`.
+    private func make(files: FakeFiles, peek: FilePeek) -> (SendPreviewModel, AttachmentSender) {
+        let videos = FakeVideos()
+        let sender = AttachmentSender(core: CoreService(device: FakeDevice(), runner: DirectRunner()),
+                                      preparePhoto: FakePreparations().prepare, probeVideo: videos.probe,
+                                      prepareVideo: videos.prepare, prepareFile: files.prepare,
+                                      isActive: { true }, background: { _, _ in {} })
+        return (SendPreviewModel(sender: sender, peek: { _ in peek }), sender)
+    }
+
     private func files(_ count: Int) -> [PickedFile] {
         (0..<count).map {
             .image(FileManager.default.temporaryDirectory.appending(path: "src-\($0)-\(UUID().uuidString).jpg"))
@@ -158,7 +168,7 @@ final class SendPreviewModelTests: XCTestCase {
         await sender.settle()
         let item = preview.items[1]
         XCTAssertTrue(item.state.isFailed)
-        XCTAssertEqual(item.state, .failed(.tooLarge))
+        XCTAssertEqual(item.state, .failed(.tooLarge(.video)))
         XCTAssertNotNil(item.probe?.blurhash, "what its tile draws, its copy removed")
         XCTAssertTrue(preview.canSend)
         XCTAssertEqual(preview.album(contact: "b", replyTo: nil, ttlSecs: nil).items.map(\.kind), [.photo])
@@ -196,7 +206,7 @@ final class SendPreviewModelTests: XCTestCase {
         let compressing = PreviewPicture(item)
         item.state = .preparing(progress: 0.8)
         XCTAssertEqual(PreviewPicture(item), compressing, "a tick does not restart the load")
-        item.state = .failed(.tooLarge)
+        item.state = .failed(.tooLarge(.video))
         XCTAssertNil(PreviewPicture(item).url)
         XCTAssertEqual(PreviewPicture(item).blurhash, probe.blurhash, "the failed tile still draws")
         let output = URL(fileURLWithPath: "/tmp/out.mp4")
@@ -214,7 +224,7 @@ final class SendPreviewModelTests: XCTestCase {
         var video = PreviewItem(id: UUID(), kind: .video, size: .zero, source: nil,
                                 state: .failed(.unreadable(.video)))
         XCTAssertEqual(video.spokenState(bundle: fr, locale: locale), "Impossible de préparer cette vidéo")
-        video.state = .failed(.tooLarge)
+        video.state = .failed(.tooLarge(.video))
         XCTAssertEqual(video.spokenState(bundle: fr, locale: locale), "Cette vidéo dépasse 200 Mo, même compressée")
         video.state = .preparing(progress: 0.42)
         XCTAssertEqual(video.spokenState(bundle: fr, locale: locale)?
@@ -225,6 +235,97 @@ final class SendPreviewModelTests: XCTestCase {
         XCTAssertEqual(PreviewItem(id: UUID(), kind: .photo, size: .zero, source: nil,
                                    state: .failed(.unreadable(.photo))).spokenState(bundle: fr, locale: locale),
                        "Impossible de préparer cette photo")
+    }
+
+    // MARK: Files
+
+    /// A file is alone in its sheet: nothing more is added, its card says
+    /// its type and size (binary, P8), and it can go once prepared.
+    func testFileMode() async throws {
+        let fake = FakeFiles(held: true)
+        let (preview, sender) = make(files: fake, peek: FilePeek(name: "Rapport.pdf", bytes: 2_411_725))
+        preview.add(document: URL(fileURLWithPath: "/tmp/Rapport.pdf"))
+        XCTAssertTrue(preview.holdsFile)
+        XCTAssertFalse(preview.canAdd)
+        XCTAssertEqual(preview.remaining, 9)
+        let item = try XCTUnwrap(preview.items.first)
+        XCTAssertEqual(item.kind, .file)
+        XCTAssertEqual(item.file, FilePeek(name: "Rapport.pdf", bytes: 2_411_725))
+        XCTAssertEqual(item.state, .preparing(progress: nil))
+        XCTAssertTrue(preview.canSend, "sent while copied, it waits for its copy as a photo does")
+
+        let english = Locale(identifier: "en")
+        let french = Locale(identifier: "fr")
+        let meta = preview.fileMeta(of: item, bundle: try bundle("en"), locale: english)
+        XCTAssertEqual(meta?.text, "PDF · 2.3 MB")
+        XCTAssertEqual(meta?.figures, ["PDF", "2.3 MB"])
+        XCTAssertEqual(preview.fileMeta(of: item, bundle: try bundle("fr"), locale: french)?.text
+            .replacingOccurrences(of: "\u{00A0}", with: " ").replacingOccurrences(of: "\u{202F}", with: " "),
+                       "PDF · 2,3 Mo")
+        XCTAssertNil(preview.meta(of: item), "not a video's line")
+
+        preview.add(files(1))
+        preview.add(document: URL(fileURLWithPath: "/tmp/Autre.pdf"))
+        XCTAssertEqual(preview.items.count, 1, "nothing more goes with a file")
+
+        fake.release()
+        await sender.settle()
+        guard case .ready(.file)? = preview.items.first?.state else { return XCTFail("not prepared") }
+        XCTAssertTrue(preview.canSend)
+
+        let failing = FakeFiles()
+        failing.error = FilePreparationError.unreadable
+        let (failed, failedSender) = make(files: failing, peek: FilePeek(name: "Rapport.pdf", bytes: 10))
+        failed.add(document: URL(fileURLWithPath: "/tmp/Rapport.pdf"))
+        await failedSender.settle()
+        XCTAssertEqual(failed.items.first?.state, .failed(.unreadable(.file)))
+        XCTAssertFalse(failed.canSend)
+    }
+
+    /// The meta line: the size alone without an extension, the extension
+    /// alone without a size; nothing for a photo.
+    func testFileMetaParts() throws {
+        let en = try bundle("en")
+        let english = Locale(identifier: "en")
+        let (preview, _) = make(files: FakeFiles(held: true), peek: FilePeek(name: "notes", bytes: 2_411_725))
+        var item = PreviewItem(id: UUID(), kind: .file, size: .zero, source: nil, state: .preparing(progress: nil),
+                               file: FilePeek(name: "notes", bytes: 2_411_725))
+        XCTAssertEqual(preview.fileMeta(of: item, bundle: en, locale: english), VideoMeta(text: "2.3 MB", figures: ["2.3 MB"]))
+        item.file = FilePeek(name: "scan.heic", bytes: nil)
+        XCTAssertEqual(preview.fileMeta(of: item, bundle: en, locale: english), VideoMeta(text: "HEIC", figures: ["HEIC"]))
+        item.state = .ready(.file(PreparedFile(url: URL(fileURLWithPath: "/tmp/x"), fileName: "scan.heic",
+                                               mime: "image/heic", bytes: 900)))
+        XCTAssertEqual(preview.fileMeta(of: item, bundle: en, locale: english)?.text, "HEIC · 1 KB",
+                       "once copied, the copy's size")
+        let photo = PreviewItem(id: UUID(), kind: .photo, size: .zero, source: nil, state: .preparing(progress: nil))
+        XCTAssertNil(preview.fileMeta(of: photo, bundle: en, locale: english))
+    }
+
+    /// Over 200 MB by its peek: failed at once, never prepared, and it
+    /// cannot go (OQ5, P9).
+    func testOverLimitFileCannotSend() async {
+        let fake = FakeFiles()
+        let (preview, sender) = make(files: fake, peek: FilePeek(name: "Film.mov", bytes: 209_715_201))
+        preview.add(document: URL(fileURLWithPath: "/tmp/Film.mov"))
+        XCTAssertFalse(preview.canSend)
+        XCTAssertEqual(preview.items.first?.state, .failed(.tooLarge(.file)))
+        XCTAssertTrue(preview.holdsFile)
+        await sender.settle()
+        XCTAssertEqual(fake.calls, 0, "never prepared")
+        XCTAssertFalse(preview.canSend)
+        preview.remove(preview.items[0].id)
+        XCTAssertFalse(preview.holdsFile)
+        XCTAssertTrue(preview.items.isEmpty)
+    }
+
+    /// Exactly 200 MB is prepared.
+    func testFileAtTheLimitIsPrepared() async {
+        let fake = FakeFiles()
+        let (preview, sender) = make(files: fake, peek: FilePeek(name: "Film.mov", bytes: 209_715_200))
+        preview.add(document: URL(fileURLWithPath: "/tmp/Film.mov"))
+        await sender.settle()
+        XCTAssertEqual(fake.calls, 1)
+        XCTAssertTrue(preview.canSend)
     }
 
     /// The camera's movie is a video of the preview.
