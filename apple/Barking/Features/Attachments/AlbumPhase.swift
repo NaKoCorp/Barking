@@ -4,8 +4,9 @@ import Foundation
 /// The one state an album's bubble shows (plan, Decisions "one transfer
 /// overlay per album"), whatever its items' own phases are.
 enum AlbumPhase: Equatable {
-    /// My album before the core has it; `progress` is its videos'
-    /// compression (nil when no video weighs).
+    /// My album before the core has it, or a shared album the app has not
+    /// prepared yet (an item `.preparing`, partie G); `progress` is its
+    /// videos' compression (nil when no video weighs).
     case preparing(progress: Double?)
     case uploading(done: UInt64, total: UInt64)
     case downloading(done: UInt64, total: UInt64)
@@ -17,12 +18,13 @@ enum AlbumPhase: Equatable {
     /// cell, not an album state.
     case unavailable
 
-    /// Precedence: preparing, uploading, downloading, failed, toDownload,
+    /// Precedence: preparing (mine, or any item `.preparing`), uploading, downloading, failed, toDownload,
     /// expired, ready, unavailable (all items). `Sent` counts as ready; the
     /// totals sum the items in the winning phase.
     static func of(_ items: [AttachmentInfo], preparing: Bool) -> AlbumPhase {
         if preparing { return .preparing(progress: nil) }
         func with(_ phases: AttachmentPhase...) -> [AttachmentInfo] { items.filter { phases.contains($0.phase) } }
+        if !with(.preparing).isEmpty { return .preparing(progress: nil) }
         let uploading = with(.uploading)
         if !uploading.isEmpty { return .uploading(done: sum(uploading, \.doneBytes), total: sum(uploading, \.size)) }
         let downloading = with(.downloading)
@@ -83,12 +85,12 @@ enum AlbumPhase: Equatable {
         }
     }
 
-    /// My album's items not sent yet: one uploading, or one whose upload
+    /// My album's items not sent yet: one queued (`.preparing`), one uploading, or one whose upload
     /// failed while my file is still here. The core records the delivery
     /// when it seals the album, so until then there is none (the bubble's
     /// meta, the delete confirmation and the message sheet ask this).
     static func awaitsUpload(_ items: [AttachmentInfo]) -> Bool {
-        items.contains { $0.phase == .uploading || ($0.phase == .failed && $0.path != nil) }
+        items.contains { $0.phase == .preparing || $0.phase == .uploading || ($0.phase == .failed && $0.path != nil) }
     }
 
     /// An unavailable item among others stays in the grid, dimmed.

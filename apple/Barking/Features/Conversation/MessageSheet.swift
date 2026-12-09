@@ -603,6 +603,10 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func sendAttachments(contacts: [String], items: [AttachmentInput], caption: String,
                          replyTo: Int64?, ttlSecs: UInt32?) throws -> [Int64] { throw Never() }
     func attachments(messageId: Int64) throws -> [AttachmentInfo] { [] }
+    func queueAttachments(contacts: [String], items: [QueuedInput], caption: String) throws -> [Int64] { throw Never() }
+    func queuedBatches() throws -> [QueuedBatch] { [] }
+    func completeQueued(batch: Int64, items: [AttachmentInput?]) throws -> [Int64] { throw Never() }
+    func shareTargets() throws -> [ShareTarget] { [] }
     func downloadAttachment(messageId: Int64, index: UInt8) throws { throw Never() }
     func cancelAttachment(messageId: Int64, index: UInt8) throws { throw Never() }
     func retryAttachment(messageId: Int64) throws { throw Never() }

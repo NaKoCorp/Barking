@@ -70,6 +70,8 @@ final class AppRouter {
     static func boot() -> AppRouter {
         // Photos left half prepared by the last run (spec partie C).
         try? SharedPaths.clearPreparing()
+        // Shares a dead extension left staged, never a running one's (partie G).
+        SharedPaths.clearStaleShareInbox(olderThan: 3600)
         // Still unfinished: the database stays closed, the erase screen shows.
         if let unfinished = afterResume({ try Wipe.resumeIfNeeded() }) { return AppRouter(start: unfinished) }
         #if BARKING_DEV

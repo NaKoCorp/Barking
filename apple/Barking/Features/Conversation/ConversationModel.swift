@@ -871,7 +871,7 @@ final class ConversationModel {
     }
 
     /// The ring's cancel. Preparing: my album leaves the sender (nothing
-    /// went to the core). Uploading: the first uploading item, for which
+    /// went to the core). Uploading or queued (partie G): the first such item, for which
     /// the core erases the message not sealed yet (nothing was sent), so the
     /// conversation reloads. Downloading: each downloading item.
     func cancelTransfer(_ id: Int64) async {
@@ -880,7 +880,8 @@ final class ConversationModel {
             return
         }
         let album = attachments(of: id)
-        if let first = album.first(where: { $0.phase == .uploading }) {
+        // A shared album not prepared yet (partie G) is erased the same way.
+        if let first = album.first(where: { $0.phase == .uploading || $0.phase == .preparing }) {
             try? await core.cancelAttachment(id, index: first.index, contact: contact)
             await reload()
             return

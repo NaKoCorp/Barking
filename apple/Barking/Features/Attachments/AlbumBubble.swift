@@ -128,6 +128,9 @@ extension AlbumBubble {
         let animated: Bool
         /// Unavailable among others: dimmed, with "No longer available".
         let dimmed: Bool
+        /// The longest side its picture is decoded at, whatever the cell's
+        /// size: a shared item's source before the app prepares it.
+        var maxPixel: Int?
 
         var ratio: CGFloat { AlbumLayout.ratio(width: width, height: height) }
         /// Its file is complete here.
@@ -140,8 +143,11 @@ extension AlbumBubble {
         /// What its picture loads from, at `pixels`. Readiness is part of
         /// it: a poster that failed on the head is tried again on the file.
         func load(pixels: Int) -> Load {
-            Load(path: posterPath ?? path, pixels: pixels, animated: animated, ready: ready)
+            Load(path: posterPath ?? path, pixels: capped(pixels), animated: animated, ready: ready)
         }
+
+        /// `pixels` within `maxPixel`.
+        func capped(_ pixels: Int) -> Int { maxPixel.map { min($0, pixels) } ?? pixels }
     }
 
     /// A cell's picture load (its task's identity).
@@ -161,6 +167,14 @@ extension AlbumBubble {
             }
         }
         return items.map { info in
+            if info.phase == .preparing {
+                // Shared, not prepared yet (partie G): a small picture of
+                // its source (a photo's, a video's first frame), never
+                // opened; the source is not what will be sent.
+                return CellContent(kind: info.kind, width: info.width, height: info.height, blurhash: nil, path: nil,
+                                   posterPath: info.path, mime: info.mime, durationMs: info.durationMs,
+                                   animated: false, dimmed: false, maxPixel: preparingPixels)
+            }
             let dimmed = AlbumPhase.cellDimmed(info, in: phase)
             let gone = info.phase == .unavailable
             return CellContent(kind: info.kind, width: info.width, height: info.height, blurhash: info.blurhash,
@@ -248,6 +262,10 @@ extension AlbumBubble {
     /// An animated GIF's frames in one cell, at most: several cells stay
     /// well within the images' cache (the viewer has the full budget).
     static let cellAnimatedBytes = 16 << 20
+
+    /// A shared item's picture before the app prepares it (partie G): its
+    /// source downsampled to this long side, never more.
+    static let preparingPixels = 240
 
     /// Pixels of the photo's long side for it to fill a cell of `cell`
     /// points sharply, within the prepared photo's 2048; 0 before layout.
@@ -434,7 +452,7 @@ private struct AlbumCell: View {
     private var loaded: Bool { still != nil || animation != nil }
 
     private var pixels: Int {
-        AlbumBubble.cellPixels(ratio: content.ratio, cell: size, scale: displayScale)
+        content.capped(AlbumBubble.cellPixels(ratio: content.ratio, cell: size, scale: displayScale))
     }
 
     private var mediaLayers: some View {

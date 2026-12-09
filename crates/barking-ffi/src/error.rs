@@ -220,7 +220,7 @@ impl From<CoreError> for BarkingError {
             | CoreError::TooLarge
             | CoreError::InvalidTtl
             | CoreError::InvalidPhrase => BarkingError::InvalidInput { detail },
-            CoreError::UnknownContact => BarkingError::NotFound,
+            CoreError::UnknownContact | CoreError::NotFound => BarkingError::NotFound,
             CoreError::StoreLocked | CoreError::Store(_) | CoreError::File(_) => {
                 BarkingError::Storage { detail }
             }
@@ -310,6 +310,16 @@ mod tests {
         assert!(matches!(
             BarkingError::from(CoreError::StaleCard),
             BarkingError::StaleCard
+        ));
+    }
+
+    /// Something gone (a queued batch completed or dropped) is `NotFound`
+    /// (it was `Internal`): the app's preparer drops its work.
+    #[test]
+    fn not_found_keeps_its_own_variant() {
+        assert!(matches!(
+            BarkingError::from(CoreError::NotFound),
+            BarkingError::NotFound
         ));
     }
 

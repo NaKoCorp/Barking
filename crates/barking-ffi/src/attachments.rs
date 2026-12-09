@@ -34,7 +34,7 @@ use barking_core::media::{HolderNode, MediaKind};
 use barking_core::{Core, CoreError};
 use barking_net::{NetState, QuicDialer, TransferOptions, TransferSink, run_transfers};
 
-use crate::device::{Device, NetworkKind, now};
+use crate::device::{Contact, Device, NetworkKind, contact_of, now};
 use crate::net::block_on;
 use crate::{BarkingError, guard};
 
@@ -202,6 +202,109 @@ impl TryFrom<AttachmentInput> for core_api::AttachmentInput {
             stripped: i.stripped,
         })
     }
+}
+
+/// An item the share extension staged, raw (spec partie G): moved into the
+/// attachment directory by `queue_attachments`, prepared by the app later.
+#[derive(Clone, uniffi::Record)]
+pub struct QueuedInput {
+    /// The staged copy, in the shared container.
+    pub path: String,
+    /// `Photo`, `Video` or `File` (a `Voice` is refused).
+    pub kind: AttachmentKind,
+    /// Its name, cleaned by the core (a file).
+    pub file_name: Option<String>,
+    /// Its type as the provider gave it; one a reference cannot carry
+    /// becomes `application/octet-stream`.
+    pub mime: String,
+}
+
+/// No path, no file name, no MIME type.
+impl fmt::Debug for QueuedInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueuedInput")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<QueuedInput> for core_api::QueuedInput {
+    fn from(i: QueuedInput) -> Self {
+        core_api::QueuedInput {
+            path: PathBuf::from(i.path),
+            kind: i.kind.into(),
+            file_name: i.file_name,
+            mime: i.mime,
+        }
+    }
+}
+
+/// A batch the app has to prepare (`queued_batches`).
+#[derive(Clone, uniffi::Record)]
+pub struct QueuedBatch {
+    /// What `complete_queued` takes.
+    pub batch: i64,
+    /// In album order.
+    pub items: Vec<QueuedItem>,
+}
+
+/// No batch id, no path, no file name.
+impl fmt::Debug for QueuedBatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueuedBatch")
+            .field("items", &self.items)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One item of a queued batch.
+#[derive(Clone, uniffi::Record)]
+pub struct QueuedItem {
+    /// Its place in the album.
+    pub index: u8,
+    /// The source, read-only: the app prepares from it, or gives it back
+    /// as the prepared file (a file sent as is).
+    pub path: String,
+    pub kind: AttachmentKind,
+    pub file_name: Option<String>,
+    pub mime: String,
+    /// The source's size.
+    pub bytes: u64,
+}
+
+/// No path, no file name, no MIME type.
+impl fmt::Debug for QueuedItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueuedItem")
+            .field("index", &self.index)
+            .field("kind", &self.kind)
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl QueuedItem {
+    /// The core's `item`; `None` for a kind that is no attachment (the
+    /// core never queues one).
+    fn of(item: core_api::QueuedItem) -> Option<Self> {
+        Some(QueuedItem {
+            index: item.index,
+            path: item.path.to_string_lossy().into_owned(),
+            kind: AttachmentKind::of(item.kind)?,
+            file_name: item.file_name,
+            mime: item.mime,
+            bytes: item.bytes,
+        })
+    }
+}
+
+/// A contact the share sheet offers (`share_targets`).
+#[derive(Debug, uniffi::Record)]
+pub struct ShareTarget {
+    pub contact: Contact,
+    /// Unix seconds of the newest message with the contact, either way;
+    /// `None` without any.
+    pub last_at: Option<u64>,
 }
 
 /// One attachment of a message, as its bubble shows it.
@@ -846,6 +949,99 @@ impl Device {
                     now(),
                     &mut rand::rng(),
                 )?)
+            })
+        })
+    }
+
+    /// Queues `items` (1 to 10 sources the share extension staged) with
+    /// `caption` for each of `contacts` (1 to 5, fingerprints or aliases):
+    /// one message per contact, returned in their order, shown `Pending`
+    /// with its attachments `Preparing` until the app prepares them
+    /// (`queued_batches`, `complete_queued`). The sources are moved into
+    /// the attachment directory. `InvalidInput` (a `Voice`, too many items
+    /// or recipients, a source over 200 MiB, a caption too long),
+    /// `NotFound` (a contact), `ContactBlocked`, `Storage` (a path that is
+    /// no file, no attachment directory): nothing queued, the sources left
+    /// where they are.
+    pub fn queue_attachments(
+        &self,
+        contacts: Vec<String>,
+        items: Vec<QueuedInput>,
+        caption: String,
+    ) -> Result<Vec<i64>, BarkingError> {
+        guard(|| {
+            let items = items.into_iter().map(core_api::QueuedInput::from).collect();
+            self.with_core(|core| {
+                let to = contacts
+                    .iter()
+                    .map(|c| core.resolve(c))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(core.queue_attachments(&to, items, &caption, now(), &mut rand::rng())?)
+            })
+        })
+    }
+
+    /// The batches the app has to prepare, oldest first. Batches whose
+    /// messages are all gone (cancelled, erased, their contact removed or
+    /// blocked) are dropped first, their sources removed. The app only.
+    pub fn queued_batches(&self) -> Result<Vec<QueuedBatch>, BarkingError> {
+        guard(|| {
+            self.with_core(|core| {
+                Ok(core
+                    .queued_batches(now())?
+                    .into_iter()
+                    .map(|b| QueuedBatch {
+                        batch: b.batch,
+                        items: b.items.into_iter().filter_map(QueuedItem::of).collect(),
+                    })
+                    .collect())
+            })
+        })
+    }
+
+    /// Completes the queued `batch` with what the app prepared, one entry
+    /// per item in album order: a prepared file (moved in, as
+    /// `send_attachments` takes it; a file sent as is may be its source),
+    /// or `None` for an item that could not be prepared (shown
+    /// `Unavailable`, never sent). The messages keep their ids and continue
+    /// as a send: the next `run_attachment_transfers` uploads them. With
+    /// none prepared, they become `NotDelivered`. Returns the messages still
+    /// waiting for the batch (none when nothing was prepared). `NotFound`
+    /// when the batch is gone; `InvalidInput` for a wrong number of items
+    /// or a prepared file the core refuses; `Storage` (no attachment
+    /// directory, a path that is no file): nothing changes, the prepared
+    /// files left where they are.
+    pub fn complete_queued(
+        &self,
+        batch: i64,
+        items: Vec<Option<AttachmentInput>>,
+    ) -> Result<Vec<i64>, BarkingError> {
+        guard(|| {
+            let items = items
+                .into_iter()
+                .map(|i| i.map(core_api::AttachmentInput::try_from).transpose())
+                .collect::<Result<Vec<_>, _>>()?;
+            self.with_core(|core| {
+                Ok(core.complete_queued(batch, items, now(), &mut rand::rng())?)
+            })
+        })
+    }
+
+    /// The contacts a share may go to: not blocked, the one with the newest
+    /// message (either way) first, those without any after, by name.
+    pub fn share_targets(&self) -> Result<Vec<ShareTarget>, BarkingError> {
+        guard(|| {
+            self.with_core_read(|core| {
+                let t = now();
+                core.share_targets()?
+                    .into_iter()
+                    .map(|target| {
+                        Ok(ShareTarget {
+                            contact: contact_of(core, target.contact, t)?,
+                            last_at: target.last_at,
+                        })
+                    })
+                    .collect()
             })
         })
     }
