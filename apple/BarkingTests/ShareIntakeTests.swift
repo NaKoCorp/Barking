@@ -272,6 +272,31 @@ final class ShareIntakeTests: XCTestCase {
         XCTAssertNil(copied[2].pixelSize)
     }
 
+    /// A shared HEIC whose primary image is not the first is queued with
+    /// the primary image's size (Task 3 fix: `PhotoPreparer.shownPixelSize`).
+    func testIntakeReadsThePrimaryImage() async throws {
+        let url = sources.appending(path: "multi.heic")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString,
+                                                                        2, nil))
+        for (index, (width, height)) in [(64, 32), (30, 90)].enumerated() {
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()),
+                                       [kCGImagePropertyPrimaryImage: index == 1] as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let intake = ShareIntake(session: session)
+        let heic = fileProvider(url, type: .heic)
+        let item = try XCTUnwrap(intake.load([heic]).items.first)
+
+        let copied = await intake.copy(item, from: heic)
+
+        XCTAssertEqual(copied.pixelSize, CGSize(width: 30, height: 90))
+    }
+
     /// A portrait video (its track turned a quarter) gives its shown size,
     /// the transform applied.
     func testIntakeReadsVideoPixelSize() async throws {

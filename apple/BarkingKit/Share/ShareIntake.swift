@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
-import ImageIO
 import os
 import UniformTypeIdentifiers
 
@@ -227,31 +226,17 @@ public final class ShareIntake: Sendable {
     // MARK: Pixel size
 
     /// The pixel size of the staged `url`, as shown (orientation applied):
-    /// a photo's from its header (`CGImageSource` properties, nothing
-    /// decoded), a video's from its first video track (`naturalSize`
-    /// through `preferredTransform`), read as `mime` (the copy has no
+    /// a photo's from its primary image's header
+    /// (`PhotoPreparer.shownPixelSize`), a video's from its first video
+    /// track (`VideoPreparer.shownSize`), read as `mime` (the copy has no
     /// extension; `VideoPoster`'s allowlist). Nil for a file, or when
     /// unreadable.
     static func pixelSize(of url: URL, kind: AttachmentKind, mime: String) async -> CGSize? {
         switch kind {
-        case .photo: imageSize(of: url)
+        case .photo: PhotoPreparer.shownPixelSize(of: url)
         case .video: await videoSize(of: url, mime: mime)
         case .file, .voice: nil
         }
-    }
-
-    private static func imageSize(of url: URL) -> CGSize? {
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
-              width > 0, height > 0
-        else { return nil }
-        // EXIF orientations 5 to 8 turn the picture a quarter.
-        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        return (5...8).contains(orientation) ? CGSize(width: height, height: width)
-                                             : CGSize(width: width, height: height)
     }
 
     private static func videoSize(of url: URL, mime: String) async -> CGSize? {
@@ -259,8 +244,7 @@ public final class ShareIntake: Sendable {
         do {
             guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
             let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
-            let shown = natural.applying(transform)
-            let size = CGSize(width: abs(shown.width).rounded(), height: abs(shown.height).rounded())
+            let size = VideoPreparer.shownSize(natural: natural, transform: transform)
             guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
             return size
         } catch {

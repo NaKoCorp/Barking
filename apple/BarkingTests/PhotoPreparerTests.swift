@@ -149,6 +149,37 @@ final class PhotoPreparerTests: XCTestCase {
 
     /// Review Focus 2: a sideways photo with GPS, camera and dates comes out
     /// with none of them, and says all three were removed.
+    /// The shown size comes from the header: as stored, turned a quarter
+    /// for EXIF 5 to 8, nil when unreadable (Task 3 fix: one reader for
+    /// the composer and the share extension).
+    func testShownPixelSize() throws {
+        XCTAssertEqual(PhotoPreparer.shownPixelSize(of: try write(try image(300, 200), type: .png)),
+                       CGSize(width: 300, height: 200))
+        let sideways = try write(try image(300, 200), type: .jpeg, properties: [kCGImagePropertyOrientation: 6])
+        XCTAssertEqual(PhotoPreparer.shownPixelSize(of: sideways), CGSize(width: 200, height: 300))
+        let mirrored = try write(try image(300, 200), type: .jpeg, properties: [kCGImagePropertyOrientation: 2])
+        XCTAssertEqual(PhotoPreparer.shownPixelSize(of: mirrored), CGSize(width: 300, height: 200))
+        let garbage = dir.appending(path: "garbage")
+        try Data(repeating: 7, count: 64).write(to: garbage)
+        XCTAssertNil(PhotoPreparer.shownPixelSize(of: garbage))
+    }
+
+    /// A HEIC whose primary image is not the first: the primary one's size
+    /// (64 x 32 first, 30 x 90 primary), as `prepare` outputs it.
+    func testShownPixelSizeReadsThePrimaryImage() throws {
+        let url = dir.appending(path: "multi.heic")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString,
+                                                                        2, nil))
+        CGImageDestinationAddImage(destination, try image(64, 32), nil)
+        CGImageDestinationAddImage(destination, try image(30, 90),
+                                   [kCGImagePropertyPrimaryImage: true] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetPrimaryImageIndex(source), 1, "fixture: the primary image is the second")
+
+        XCTAssertEqual(PhotoPreparer.shownPixelSize(of: url), CGSize(width: 30, height: 90))
+    }
+
     func testStripsEveryMetadata() throws {
         let source = try taggedJPEG()
         let before = try properties(source)

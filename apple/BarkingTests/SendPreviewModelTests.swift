@@ -467,6 +467,32 @@ final class SendPreviewModelTests: XCTestCase {
         // tile 8 pt on (#134).
         XCTAssertLessThanOrEqual(frame.midX + 12, 56 + 8)
     }
+
+    /// The preview reads a photo's size through the shared
+    /// `PhotoPreparer.shownPixelSize`: orientation applied, zero when
+    /// unreadable (Task 3 fix).
+    func testPixelSizeIsTheSharedReader() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "px-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let context = try XCTUnwrap(CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        let sideways = dir.appending(path: "a.jpg")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(sideways as CFURL,
+                                                                        UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()),
+                                   [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let garbage = dir.appending(path: "b")
+        try Data(repeating: 7, count: 64).write(to: garbage)
+
+        XCTAssertEqual(SendPreviewModel.pixelSize(of: sideways), CGSize(width: 200, height: 300))
+        XCTAssertEqual(SendPreviewModel.pixelSize(of: sideways), PhotoPreparer.shownPixelSize(of: sideways))
+        XCTAssertEqual(SendPreviewModel.pixelSize(of: garbage), .zero)
+    }
 }
 
 /// What the mixed picker and the camera hand over (spec partie D, plan
