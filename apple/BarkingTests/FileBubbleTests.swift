@@ -204,10 +204,9 @@ final class FileBubbleTests: XCTestCase {
         XCTAssertEqual(FileBubble.ground(.shortRing(cancel: true)), .square(radius: Radius.chip))
     }
 
-    /// Review Minor 4 and the controller's round-2 ruling: rendered, a
-    /// failed open keeps the bubble's height at the default size (from AX1
-    /// it may grow that one bubble), and the transfer states keep ready's
-    /// height at the default size and at AX3.
+    /// Review Minor 4 and the controller's rulings: rendered, at the
+    /// default size a failed open and the transfer states keep the
+    /// bubble's height; from AX1 they wrap and may grow it (ruling (c)).
     @MainActor
     func testFileHeightSteadyWhenOpenFails() {
         func height(_ given: AttachmentInfo? = nil, outgoing: Bool = false, openFailed: Bool = false,
@@ -228,10 +227,14 @@ final class FileBubbleTests: XCTestCase {
             let downloading = height(file(.downloading, path: nil, size: 48 << 20, done: 12 << 20), size: size)
             let uploading = height(file(.uploading, size: 48 << 20, done: 12 << 20), outgoing: true, size: size)
             let sent = height(file(.sent), outgoing: true, size: size)
-            XCTExpectFailure("AX3: a transfer line wraps where ready is one line (NEEDS_CONTEXT, Task 4 fix round 2)", enabled: size != .large, strict: true) {
+            if size == .large {
                 XCTAssertEqual(toDownload, ready, accuracy: 0.5, "to download at \(size)")
                 XCTAssertEqual(downloading, ready, accuracy: 0.5, "downloading at \(size)")
                 XCTAssertEqual(uploading, sent, accuracy: 0.5, "uploading at \(size)")
+            } else {
+                // Ruling (c): from AX1 the line wraps and may grow its bubble.
+                XCTAssertGreaterThanOrEqual(downloading, ready, "the progress wraps, never cut, at \(size)")
+                XCTAssertGreaterThanOrEqual(toDownload, downloading, "to download wraps, never cut, at \(size)")
             }
         }
     }

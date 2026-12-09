@@ -23,9 +23,11 @@ enum FileBubbleContent: Equatable {
 /// A message whose only attachment, or only local item, is a file (spec
 /// partie H "Fichier"): `[44 pt type square] 8 pt [name, two lines,
 /// truncated in the middle / EXT · size in mono]` in the usual bubble, the
-/// caption under it. The name is fixed for the message's life and the meta
-/// line has a fixed height per text size, so nothing moves between phases;
-/// "Couldn’t open this file" takes the meta line's slot (C#3). A file inside a
+/// caption under it. The name is fixed for the message's life and, below
+/// AX1, the meta line has a fixed height per text size, so nothing moves
+/// between phases; "Couldn’t open this file" takes the meta line's slot
+/// (C#3). From AX1 the meta wraps: a transfer line or the error may grow
+/// this one bubble (controller ruling (c)). A file inside a
 /// mixed album keeps `AlbumBubble`'s `doc` tile.
 /// VoiceOver reads it as one element from the conversation's row: this
 /// view gives the label (`FileBubble.spoken`), the row its value, hint and
@@ -51,11 +53,17 @@ struct FileBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
-    /// One line of meta at this text size: the same in every phase.
+    /// One line of meta at this text size below AX1: the same in every phase.
     @ScaledMetric(relativeTo: .caption) private var metaHeight: CGFloat = 18
 
     /// The square, 8 pt, then the name and its line.
     static let maxContentWidth: CGFloat = 44 + 8 + 212
+
+    /// The meta line's widest: under the name below AX1, under the square
+    /// (the bubble's whole width) from AX1.
+    static func metaWidth(wraps: Bool) -> CGFloat {
+        wraps ? maxContentWidth : maxContentWidth - square - 8
+    }
     private static let square: CGFloat = 44
 
     var body: some View {
@@ -105,46 +113,56 @@ struct FileBubble: View {
                                  bytes: Self.bytes(info: info, local: local), outgoing: outgoing,
                                  webContent: Self.webContent(info: info, local: local), askOutcome: askOutcome,
                                  bundle: strings, locale: locale)
-        return HStack(alignment: .top, spacing: 8) {
-            ZStack {
-                control(content)
-                    .id(Self.identifier(content))
-                    .transition(.opacity)
-            }
-            .frame(width: Self.square, height: Self.square)
-            .barkingAnimation(Motion.feedback, value: Self.identifier(content))
-            // One element: the row's actions stand for these controls.
-            .accessibilityHidden(true)
-            // The name never changes during a message's life and the meta
-            // has a fixed height: the phases do not move the bubble.
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: Self.displayName(info: info, local: local, locale: locale))
-                    .font(.bBody)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                // A failed open takes the meta slot (`rows`). Below AX1 the
-                // slot is one line of fixed height, the error included; from
-                // AX1 it takes what it shows, so a failed open (after a tap
-                // on this bubble) may grow this one bubble (controller ruling).
-                Group {
-                    if Self.rows(content, openFailed: openFailed).contains(.meta(.error)) {
-                        Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
-                            .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        meta(content, strings: strings)
-                    }
+        // The name never changes during a message's life and, below AX1,
+        // the meta slot (`rows`: a failed open takes it) is one line of
+        // fixed height under the name: the phases do not move the bubble.
+        // From AX1 the slot goes under the square, the bubble's whole width
+        // (`metaWidth`), and takes the lines it needs: a transfer line or a
+        // failed open may grow this one bubble (controller ruling (c)).
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 8) {
+                ZStack {
+                    control(content)
+                        .id(Self.identifier(content))
+                        .transition(.opacity)
                 }
-                .modifier(MetaLine(wraps: wraps, height: metaHeight))
+                .frame(width: Self.square, height: Self.square)
+                .barkingAnimation(Motion.feedback, value: Self.identifier(content))
+                // One element: the row's actions stand for these controls.
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: Self.displayName(info: info, local: local, locale: locale))
+                        .font(.bBody)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !wraps { metaSlot(content, strings: strings) }
+                }
+                .accessibilityHidden(true)
             }
-            .accessibilityHidden(true)
+            if wraps {
+                metaSlot(content, strings: strings).accessibilityHidden(true)
+            }
         }
         .opacity(content == .unavailable ? 0.5 : 1)
         .contentShape(.rect)
         .onTapGesture { tapped(content) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: spoken.label))
+    }
+
+    /// The meta line, or the failed open in its place, in `MetaLine`.
+    private func metaSlot(_ content: FileBubbleContent, strings: Bundle) -> some View {
+        Group {
+            if Self.rows(content, openFailed: openFailed).contains(.meta(.error)) {
+                Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                    .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                meta(content, strings: strings)
+            }
+        }
+        .modifier(MetaLine(wraps: wraps, height: metaHeight))
     }
 
     /// A tap on the bubble: open it, or its transfer's action; never a
@@ -243,7 +261,7 @@ struct FileBubble: View {
         let muted = outgoing ? Color.onMedia : Color.fgMuted
         // From `accessibility1` the pieces stack: side by side, "Expired"
         // broke as "Ex-/pired" beside "Ask again" (AX3). Every other state
-        // is one piece, and does not move.
+        // is one piece, wrapped by `MetaLine`.
         let line = wraps ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                          : AnyLayout(HStackLayout(spacing: 6))
         line {
@@ -391,7 +409,7 @@ extension FileBubble {
 
     /// The column beside the square: the name and the meta slot in every
     /// phase. A failed open (only an openable file has one) takes the meta
-    /// slot; no row is added, so the bubble keeps its height (C#3).
+    /// slot; no row is added, so below AX1 the bubble keeps its height (C#3).
     static func rows(_ content: FileBubbleContent, openFailed: Bool) -> [Row] {
         [.name, .meta(content == .open && openFailed ? .error : .state)]
     }

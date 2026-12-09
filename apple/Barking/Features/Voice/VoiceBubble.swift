@@ -18,9 +18,11 @@ enum VoiceBubbleContent: Equatable {
 
 /// A message whose only attachment, or only local item, is a voice (spec
 /// partie H "Vocal"): `[44 pt control] [waveform over (duration · dot ·
-/// speed)]` in the usual bubble, the caption under it. Its height is fixed
-/// per text size, so nothing moves between phases: a play failure takes
-/// the meta line's slot (C#2). A voice inside a mixed
+/// speed)]` in the usual bubble, the caption under it. Below AX1 its
+/// height is fixed per text size, so nothing moves between phases: a play
+/// failure takes the meta line's slot (C#2). From AX1 the meta line wraps
+/// (C#7): a transfer line or an error may grow this one bubble (controller
+/// ruling (c)); playing never does. A voice inside a mixed
 /// album keeps D's tile in `AlbumBubble`.
 /// VoiceOver reads it as one element from the conversation's row: this
 /// view gives the label (`VoiceBubble.spoken`), the row its value, hint,
@@ -45,7 +47,8 @@ struct VoiceBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
-    /// The meta line's height at this text size: the same in every phase.
+    /// The meta line's height at this text size below AX1: the same in
+    /// every phase.
     @ScaledMetric(relativeTo: .caption) private var metaHeight: CGFloat = 18
     @State private var waveWidth: CGFloat = 0
     /// Where the finger is while it scrubs the current voice (0…1); the
@@ -58,6 +61,12 @@ struct VoiceBubble: View {
 
     /// The control, 8 pt, then the waveform at its widest.
     static let maxContentWidth: CGFloat = 44 + 8 + WaveformView.maxWidth
+
+    /// The meta line's widest: beside the control below AX1, under it (the
+    /// bubble's whole width) from AX1.
+    static func metaWidth(wraps: Bool) -> CGFloat {
+        wraps ? maxContentWidth : maxContentWidth - 44 - 8
+    }
 
     var body: some View {
         let shape = Bubble.shape(outgoing: outgoing)
@@ -118,41 +127,53 @@ struct VoiceBubble: View {
         let spoken = Self.spoken(content: content, durationMs: durationMs, current: current, playing: playing,
                                  positionMs: 0, rate: player?.rate ?? .normal, askOutcome: askOutcome,
                                  bundle: strings, locale: locale)
-        return HStack(spacing: 8) {
-            ZStack {
-                control(content)
-                    .id(Self.identifier(content))
-                    .transition(.opacity)
-            }
-            .frame(width: 44, height: 44)
-            .barkingAnimation(Motion.feedback, value: Self.identifier(content))
-            // One element: the row's actions stand for these controls.
-            .accessibilityHidden(true)
-            // Two rows in every phase (`rows`): the waveform and the meta
-            // slot, which says a play failure in place of the meta. Below
-            // AX1 the slot is one line of fixed height, the error included;
-            // from AX1 it takes what it shows, so a failure (after a tap on
-            // this bubble) may grow this one bubble (controller ruling).
-            VStack(alignment: .leading, spacing: 2) {
-                waveform(content)
-                Group {
-                    if Self.rows(content, failed: failed).contains(.meta(.error)) {
-                        Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
-                            .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        meta(content, strings: strings)
-                    }
+        // Two rows in every phase (`rows`): the waveform and the meta slot,
+        // which says a play failure in place of the meta. Below AX1 the
+        // slot is one line of fixed height beside the control, the error
+        // included. From AX1 it goes under the control, the bubble's whole
+        // width (`metaWidth`), so a word like « télécharger » fits whole,
+        // and takes the lines it needs: a transfer line or a failure may
+        // grow this one bubble (controller ruling (c)).
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                ZStack {
+                    control(content)
+                        .id(Self.identifier(content))
+                        .transition(.opacity)
                 }
-                .modifier(MetaLine(wraps: wraps, height: metaHeight))
+                .frame(width: 44, height: 44)
+                .barkingAnimation(Motion.feedback, value: Self.identifier(content))
+                // One element: the row's actions stand for these controls.
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    waveform(content)
+                    if !wraps { metaSlot(content, strings: strings) }
+                }
+                .accessibilityHidden(true)
             }
-            .accessibilityHidden(true)
+            if wraps {
+                metaSlot(content, strings: strings).accessibilityHidden(true)
+            }
         }
         .opacity(content == .unavailable ? 0.5 : 1)
         .contentShape(.rect)
         .onTapGesture { tapped(content) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: spoken.label))
+    }
+
+    /// The meta line, or the play failure in its place, in `MetaLine`.
+    private func metaSlot(_ content: VoiceBubbleContent, strings: Bundle) -> some View {
+        Group {
+            if Self.rows(content, failed: failed).contains(.meta(.error)) {
+                Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                    .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                meta(content, strings: strings)
+            }
+        }
+        .modifier(MetaLine(wraps: wraps, height: metaHeight))
     }
 
     /// A tap on the bubble: its transfer's action, or, after a play failure,
@@ -426,7 +447,8 @@ extension VoiceBubble {
 
     /// The column beside the control: the waveform and the meta slot in
     /// every phase. A play failure (only a playable voice has one) takes
-    /// the meta slot; no row is added, so the bubble keeps its height (C#2).
+    /// the meta slot; no row is added, so below AX1 the bubble keeps its
+    /// height (C#2).
     static func rows(_ content: VoiceBubbleContent, failed: Bool) -> [Row] {
         let error = if case .play = content { failed } else { false }
         return [.waveform, .meta(error ? .error : .state)]
