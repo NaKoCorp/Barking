@@ -331,10 +331,9 @@ struct ConversationView: View {
             // SwiftUI rebuilds the cover's content once as it presents it.
             .fullScreenCover(isPresented: previewShown, onDismiss: closePreview) {
                 if let preview {
-                    SendPreviewSheet(preview: preview, model: model, onClose: closePreview) {
-                        if model.sendAlbum(preview) {
-                            withTransaction(Motion.cover(reduceMotion: reduceMotion)) { self.preview = nil }
-                        }
+                    SendPreviewSheet(preview: preview, model: model, onClose: closePreview,
+                                     onSend: { model.sendAlbum(preview) }) {
+                        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { self.preview = nil }
                     }
                 }
             }

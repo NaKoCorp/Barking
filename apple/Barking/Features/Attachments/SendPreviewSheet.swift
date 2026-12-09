@@ -13,7 +13,10 @@ struct SendPreviewSheet: View {
     @Bindable var preview: SendPreviewModel
     @Bindable var model: ConversationModel
     let onClose: () -> Void
-    let onSend: () -> Void
+    /// Hands the album to the sender; true once it has it.
+    let onSend: () -> Bool
+    /// The album was sent: the cover goes, without giving anything up.
+    let onSent: () -> Void
 
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -23,6 +26,8 @@ struct SendPreviewSheet: View {
     /// Under Reduce Motion the cover does not slide (`Motion.cover`): the
     /// sheet fades in, and out when closed, as the viewer does (C#18).
     @State private var faded = false
+    /// Closed or sent, fading out: nothing more is taken (no second send).
+    @State private var leaving = false
 
     var body: some View {
         let items = preview.items
@@ -53,6 +58,7 @@ struct SendPreviewSheet: View {
         }
         .background(Color.surface)
         .opacity(reduceMotion && !faded ? 0 : 1)
+        .allowsHitTesting(!leaving)
         // Clear only while it may fade: the cover's own ground would show.
         .presentationBackground(reduceMotion ? Color.clear : Color.surface)
         .onAppear { withAnimation(Motion.fade) { faded = true } }
@@ -101,8 +107,21 @@ struct SendPreviewSheet: View {
 
     /// Closed: at once, or under Reduce Motion once the sheet has faded out.
     private func close() {
-        guard reduceMotion, Motion.fade != nil else { return onClose() }
-        withAnimation(Motion.fade) { faded = false } completion: { onClose() }
+        leave(then: onClose)
+    }
+
+    /// Sent: the album is handed over at once; the sheet then goes as a
+    /// closed one does, fading out first under Reduce Motion.
+    private func send() {
+        guard !leaving, onSend() else { return }
+        leave(then: onSent)
+    }
+
+    private func leave(then done: @escaping () -> Void) {
+        guard !leaving else { return }
+        leaving = true
+        guard reduceMotion, Motion.fade != nil else { return done() }
+        withAnimation(Motion.fade) { faded = false } completion: { done() }
     }
 
     // MARK: The item shown
@@ -227,7 +246,7 @@ struct SendPreviewSheet: View {
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Color.surfaceAlt, in: .capsule)
                     .accessibilityIdentifier("preview.caption")
-                ComposerTrailingControl(mode: .send, canSend: preview.canSend && !model.removed, onSend: onSend)
+                ComposerTrailingControl(mode: .send, canSend: preview.canSend && !model.removed, onSend: send)
                     .padding(.bottom, sideLift)
                     .accessibilityIdentifier("preview.send")
             }
