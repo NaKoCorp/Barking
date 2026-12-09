@@ -72,6 +72,10 @@ struct MainTabView: View {
     /// The lock screen's Now Playing and remote commands for that player;
     /// the player clears it when it lets the session go (stop, Wipe).
     @State private var nowPlaying: NowPlaying
+    #if BARKING_DEV
+    /// `-BarkingUITestShareSheet`: the share sheet over the chats.
+    @State private var testShare = UITestFlags.shareSheet
+    #endif
     @Environment(AppRouter.self) private var router
     @Environment(LockController.self) private var lock
     @Environment(RootController.self) private var root
@@ -121,6 +125,14 @@ struct MainTabView: View {
         .environment(voiceDrafts)
         // A wipe stops the voice before its files go.
         .onAppear { router.player = player }
+        #if BARKING_DEV
+        .fullScreenCover(isPresented: $testShare) {
+            UITestShareSheet(core: core) { _ in
+                testShare = false
+                router.prepareQueued()
+            }
+        }
+        #endif
         .onChange(of: phase, initial: true) { _, now in
             loop.scenePhaseChanged(to: now)
             // At launch and each return: what fell due meanwhile goes (the

@@ -35,6 +35,18 @@ enum UITestFlags {
     static var pickFile: Bool {
         ProcessInfo.processInfo.arguments.contains("-BarkingUITestPickFile")
     }
+
+    /// `-BarkingUITestShareSheet`: the share sheet opens over the chats,
+    /// with `UITestShare.sampleItems()` (partie G).
+    static var shareSheet: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestShareSheet")
+    }
+
+    /// `-BarkingUITestShareLocked`, with `-BarkingUITestShareSheet`: the
+    /// sheet starts locked, and "Unlock" succeeds.
+    static var shareLocked: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestShareLocked")
+    }
 }
 
 /// The file the UI tests "pick" (`UITestFlags.pickFile`) and the `file`

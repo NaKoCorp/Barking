@@ -1090,3 +1090,16 @@
 "file.state.downloaded" = "téléchargé";
 "file.state.sent" = "envoyé";
 "file.state.expired" = "expiré";
+
+/* The share sheet, also shown in the app by a DEV hook (partie G); the extension has its own tables. */
+"Recent" = "Récents";
+"Up to 5 recipients" = "5 destinataires au plus";
+"Up to 10 items" = "10 éléments au plus";
+"This item is over 200 MB" = "Cet élément dépasse 200 Mo";
+"Couldn’t read this item" = "Impossible de lire cet élément";
+"Too long" = "Trop long";
+"Barking is busy. Try again in a moment." = "Barking est occupé. Réessaie dans un instant.";
+"Unlock Barking to share" = "Déverrouille Barking pour partager";
+"Open Barking to get started" = "Ouvre Barking pour commencer";
+"No conversations yet" = "Aucune conversation pour l’instant";
+"No results" = "Aucun résultat";

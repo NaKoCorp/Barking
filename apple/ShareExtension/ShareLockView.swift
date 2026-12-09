@@ -7,7 +7,8 @@ import SwiftUI
 /// extension never writes the lock's defaults: this unlock does not unlock
 /// the app.
 struct ShareLockView: View {
-    let onUnlocked: () -> Void
+    /// The owner check (`ShareModel.unlock`): on success the sheet loads.
+    let unlock: @MainActor () async -> Void
     let onCancel: () -> Void
     @State private var prompting = false
 
@@ -32,7 +33,7 @@ struct ShareLockView: View {
         guard !prompting else { return }
         prompting = true
         defer { prompting = false }
-        if await Owner.check(reason: String(localized: "Unlock Barking to share")) { onUnlocked() }
+        await unlock()
     }
 }
 

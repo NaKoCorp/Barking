@@ -70,6 +70,11 @@ targets:
       # license text are bundled as resources with the rest of this folder; the
       # notification extension does not include them.
       - Barking
+      # The share sheet, also shown in the app by the DEV hook
+      # `-BarkingUITestShareSheet` (partie G).
+      - path: ShareExtension/ShareModel.swift
+      - path: ShareExtension/ShareView.swift
+      - path: ShareExtension/ShareLockView.swift
     dependencies:
       - target: BarkingKit
       - target: NotificationService
@@ -194,6 +199,8 @@ targets:
       - path: Barking/DesignSystem/Components/Fields.swift
       - path: Barking/DesignSystem/Components/ListHeader.swift
       - path: Barking/DesignSystem/Components/LockTile.swift
+      - path: Barking/DesignSystem/Components/Containers.swift
+      - path: Barking/DesignSystem/Components/InitialAvatar.swift
       - path: Barking/DesignSystem/Colors.xcassets
       - path: Barking/DesignSystem/Marks.xcassets
       - path: Barking/DesignSystem/Fonts/FiraCode-Regular.ttf

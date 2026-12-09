@@ -22,3 +22,9 @@
 "Remove" = "Remove";
 /* The shared buttons' VoiceOver value while loading. */
 "In progress" = "In progress";
+/* The items' VoiceOver labels and the chips. */
+"Photo %lld of %lld" = "Photo %1$lld of %2$lld";
+"Video %lld of %lld" = "Video %1$lld of %2$lld";
+"File, %@" = "File, %@";
+"File" = "File";
+"Remove %@" = "Remove %@";

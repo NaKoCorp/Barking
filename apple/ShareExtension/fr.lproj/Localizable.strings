@@ -21,3 +21,9 @@
 "No results" = "Aucun résultat";
 "Remove" = "Retirer";
 "In progress" = "En cours";
+/* Les libellés VoiceOver des éléments et les pastilles. */
+"Photo %lld of %lld" = "Photo %1$lld sur %2$lld";
+"Video %lld of %lld" = "Vidéo %1$lld sur %2$lld";
+"File, %@" = "Fichier, %@";
+"File" = "Fichier";
+"Remove %@" = "Retirer %@";
