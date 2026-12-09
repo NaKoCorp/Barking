@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 /// `-BarkingUITestShareSheet` (partie G, ruling "UI-test hooks"): the share
 /// sheet shown in the app, fed by `sampleItems()` and driven by the seeded
 /// core. Send queues for real. `-BarkingUITestShareLocked`: it starts
-/// locked, and "Unlock" succeeds. Never compiled into Release.
+/// locked, its automatic owner check is refused and "Unlock" succeeds.
+/// Never compiled into Release.
 @MainActor
 enum UITestShare {
     /// The shared text: a web URL.
@@ -32,7 +33,7 @@ enum UITestShare {
         let inbox = (try? SharedPaths.shareInbox) ?? FileManager.default.temporaryDirectory
         return ShareModel(intake: ShareIntake(session: inbox.appending(path: UUID().uuidString)),
                           sender: CoreShareSender(core: core), targets: CoreShareTargets(core: core),
-                          gate: UITestFlags.shareLocked ? .locked : .open, owner: AlwaysOwner())
+                          gate: UITestFlags.shareLocked ? .locked : .open, owner: UnlockOwner())
     }
 }
 
@@ -70,9 +71,16 @@ private struct CoreShareTargets: ShareTargetsLoading {
     func targets() async throws -> [ShareTarget] { try await core.shareTargets() }
 }
 
-/// "Unlock" succeeds: no Face ID on the test runner.
-private struct AlwaysOwner: OwnerChecking {
-    func check(reason: String) async -> Bool { true }
+/// No Face ID on the test runner. The locked sheet asks at once as it
+/// shows: that first check is refused, as a cancelled Face ID, so the
+/// locked view stays; "Unlock" then succeeds.
+private actor UnlockOwner: OwnerChecking {
+    private var asked = false
+
+    func check(reason: String) async -> Bool {
+        defer { asked = true }
+        return asked
+    }
 }
 
 /// The sheet over the chats; it closes on Send or Cancel, then the app
