@@ -9,8 +9,19 @@ enum Motion {
     /// Something entering the screen: a banner, a result line.
     static let enter: Animation = .spring(response: 0.35, dampingFraction: 0.9)
 
+    /// `-BarkingUITestNoAnimations` (DEV builds): no animation anywhere.
+    /// Read here, not from the app's `UITestFlags`, so that the share
+    /// extension compiles this file too; `UITestFlags.noAnimations` reads it.
+    static var testsOff: Bool {
+        #if BARKING_DEV
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestNoAnimations")
+        #else
+        false
+        #endif
+    }
+
     static func gated(_ animation: Animation, reduceMotion: Bool) -> Animation? {
-        reduceMotion || UITestFlags.noAnimations ? nil : animation
+        reduceMotion || testsOff ? nil : animation
     }
 }
 

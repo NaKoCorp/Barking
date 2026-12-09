@@ -1538,4 +1538,56 @@ final class LocalizationTests: XCTestCase {
         }
         XCTAssertGreaterThan(checked, 400, "the list of keys shrank")
     }
+
+    /// The share extension has its own tables (spec partie G, ruling "copy"):
+    /// every English key has a French text, the ruling's table is there, and
+    /// its Face ID and display name are in both languages.
+    func testShareExtensionHasFrench() throws {
+        let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let ext = try XCTUnwrap(Bundle(url: plugins.appending(path: "ShareExtension.appex")), "ShareExtension.appex is embedded")
+        func table(_ lang: String, _ name: String) throws -> [String: String] {
+            let path = try XCTUnwrap(ext.path(forResource: name, ofType: "strings", inDirectory: nil, forLocalization: lang),
+                                     "\(lang).lproj/\(name).strings")
+            return try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String])
+        }
+        let en = try table("en", "Localizable")
+        let fr = try table("fr", "Localizable")
+        for key in en.keys {
+            XCTAssertFalse((fr[key] ?? "").isEmpty, "no French for \(key)")
+        }
+        let expected: [String: String] = [
+            "Barking": "Barking",
+            "Send": "Envoyer",
+            "Cancel": "Annuler",
+            "Search": "Rechercher",
+            "Recent": "Récents",
+            "Add a caption": "Ajoute une légende",
+            "Message": "Message",
+            "Up to 5 recipients": "5 destinataires au plus",
+            "Up to 10 items": "10 éléments au plus",
+            "This item is over 200 MB": "Cet élément dépasse 200 Mo",
+            "Couldn’t read this item": "Impossible de lire cet élément",
+            "Too long": "Trop long",
+            "Barking is busy. Try again in a moment.": "Barking est occupé. Réessaie dans un instant.",
+            "Barking is locked": "Barking est verrouillé",
+            "Unlock": "Déverrouiller",
+            "Unlock Barking to share": "Déverrouille Barking pour partager",
+            "Open Barking to get started": "Ouvre Barking pour commencer",
+            "Close": "Fermer",
+            "No conversations yet": "Aucune conversation pour l’instant",
+            "No results": "Aucun résultat",
+            "Remove": "Retirer",
+        ]
+        for (key, value) in expected {
+            XCTAssertNotNil(en[key], "English key missing: \(key)")
+            XCTAssertEqual(fr[key], value, key)
+        }
+        let enInfo = try table("en", "InfoPlist")
+        let frInfo = try table("fr", "InfoPlist")
+        XCTAssertEqual(enInfo["NSFaceIDUsageDescription"], "Confirm it’s you to share with Barking")
+        XCTAssertEqual(frInfo["NSFaceIDUsageDescription"], "Confirme que c’est toi pour partager avec Barking")
+        XCTAssertEqual(enInfo["CFBundleDisplayName"], "Barking")
+        XCTAssertEqual(frInfo["CFBundleDisplayName"], "Barking")
+        XCTAssertNotNil(ext.object(forInfoDictionaryKey: "NSFaceIDUsageDescription"))
+    }
 }

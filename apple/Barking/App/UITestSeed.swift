@@ -9,9 +9,7 @@ import UIKit
 enum UITestFlags {
     /// `-BarkingUITestNoAnimations`: no animation anywhere, so a test never
     /// waits for one to end.
-    static var noAnimations: Bool {
-        ProcessInfo.processInfo.arguments.contains("-BarkingUITestNoAnimations")
-    }
+    static var noAnimations: Bool { Motion.testsOff }
 
     /// `-BarkingUITestFakeMic`: the conversation records with `FakeMicEngine`,
     /// access granted, so no simulator microphone is needed.

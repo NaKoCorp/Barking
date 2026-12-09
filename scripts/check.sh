@@ -43,6 +43,13 @@ if grep -rn runAttachmentTransfers apple/NotificationService; then
   echo "error: the notification extension calls runAttachmentTransfers" >&2
   exit 1
 fi
+# The share extension only queues (spec partie G, ruling "opening the core in
+# the extension"): the app prepares, uploads, sweeps and syncs. Same rule:
+# the directory must exist.
+[ -d apple/ShareExtension ] || { echo "error: apple/ShareExtension is missing (update this check)" >&2; exit 1; }
+if grep -rnE 'maintainPrekeys|runAttachmentTransfers|refreshSync|sync\(reason:' apple/ShareExtension apple/BarkingKit/Share; then
+  echo "error: the share extension only queues; the app prepares, uploads and syncs" >&2; exit 1
+fi
 cargo clippy --all-targets --locked -- -D warnings
 # cargo-nextest runs the test binaries in parallel (cargo test runs them one
 # after the other); without it, fall back to the complete cargo test.

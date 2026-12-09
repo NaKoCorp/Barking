@@ -1,0 +1,24 @@
+/* The share extension (spec partie G, ruling "copy"). */
+"Barking" = "Barking";
+"Send" = "Send";
+"Cancel" = "Cancel";
+"Search" = "Search";
+"Recent" = "Recent";
+"Add a caption" = "Add a caption";
+"Message" = "Message";
+"Up to 5 recipients" = "Up to 5 recipients";
+"Up to 10 items" = "Up to 10 items";
+"This item is over 200 MB" = "This item is over 200 MB";
+"Couldn’t read this item" = "Couldn’t read this item";
+"Too long" = "Too long";
+"Barking is busy. Try again in a moment." = "Barking is busy. Try again in a moment.";
+"Barking is locked" = "Barking is locked";
+"Unlock" = "Unlock";
+"Unlock Barking to share" = "Unlock Barking to share";
+"Open Barking to get started" = "Open Barking to get started";
+"Close" = "Close";
+"No conversations yet" = "No conversations yet";
+"No results" = "No results";
+"Remove" = "Remove";
+/* The shared buttons' VoiceOver value while loading. */
+"In progress" = "In progress";
