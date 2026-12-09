@@ -81,6 +81,7 @@ final class LocalizationTests: XCTestCase {
             "Couldn’t load the photos": "Impossible de charger les photos",
             "Some photos couldn’t be loaded": "Certaines photos n’ont pas pu être chargées",
             "Add a caption": "Ajouter une légende",
+            "Caption": "Légende",
             "Add photos": "Ajouter des photos",
             "Photo %lld of %lld": "Photo %1$lld sur %2$lld",
             "Photo, selected": "Photo sélectionnée",

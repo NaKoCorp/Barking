@@ -242,11 +242,15 @@ struct SendPreviewSheet: View {
             HStack(alignment: .bottom, spacing: 8) {
                 // The composer's "+" place (C#19): the field starts where
                 // the conversation's does. Not at accessibility sizes: there
-                // « Ajouter une légende » needs the width to show whole.
-                if !dynamicType.isAccessibilitySize {
+                // the field takes the whole width, and its placeholder is the
+                // short « Légende », as « Ajouter une légende » is cut even
+                // at the whole width (a placeholder never wraps).
+                let accessibility = dynamicType.isAccessibilitySize
+                if !accessibility {
                     Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
                 }
-                TextField("Add a caption", text: $preview.caption, axis: .vertical)
+                let prompt: LocalizedStringKey = accessibility ? "Caption" : "Add a caption"
+                TextField(prompt, text: $preview.caption, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Color.surfaceAlt, in: .capsule)
