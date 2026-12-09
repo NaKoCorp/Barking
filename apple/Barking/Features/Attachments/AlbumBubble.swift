@@ -85,9 +85,8 @@ struct AlbumBubble: View {
         let tapAction = Self.tapAction(phase, askOutcome: askOutcome)
         return AlbumGrid(ratios: cells.map(\.ratio)) {
             ForEach(Array(Self.shown(cells).enumerated()), id: \.offset) { index, cell in
-                AlbumCell(content: cell, corners: AlbumLayout.corners(index: index, count: count),
-                          overflow: index == 3 ? overflow : 0, faded: phase == .unavailable,
-                          showsPlay: phase == .ready) {
+                AlbumCell(content: cell, corners: AlbumLayout.cornerRadii(for: index, count: count),
+                          overflow: index == 3 ? overflow : 0, phase: phase) {
                     if cell.plays {
                         onPlay(index)
                     } else if cell.opens {
@@ -98,13 +97,38 @@ struct AlbumBubble: View {
                 }
             }
         }
-        // Photos are edge to edge: the 2 pt gaps show the neutral card.
-        .background(Color.surfaceCard)
+        // Photos are edge to edge: the 2 pt gaps show the bubble's own fill
+        // (H-V16), so the photos read as laid in the bubble.
+        .background(Self.gapFill(outgoing: outgoing))
+        .overlay {
+            // One plane under the centred overlay (H-V5): the gaps fade.
+            if Self.veils(phase, cells: count) {
+                Color.scrimSoft.allowsHitTesting(false)
+            }
+        }
+        // The videos' durations over the veil, each in its cell's corner.
+        .overlay { badges(cells, overflow: overflow) }
         .overlay {
             AlbumOverlay(phase: phase, askOutcome: askOutcome, queued: AlbumPhase.queued(items), onAction: onAction)
                 .padding(8)
         }
         .accessibilityHidden(true)
+    }
+
+    /// Each video's duration at its cell's bottom trailing corner, laid out
+    /// as the cells are, above the grid's veil so it stays as readable.
+    private func badges(_ cells: [AlbumCellContent], overflow: Int) -> some View {
+        AlbumGrid(ratios: cells.map(\.ratio)) {
+            ForEach(Array(Self.shown(cells).enumerated()), id: \.offset) { index, cell in
+                Color.clear.overlay(alignment: .bottomTrailing) {
+                    if Self.showsBadge(cell, overflow: index == 3 ? overflow : 0, phase: phase),
+                       let ms = cell.durationMs {
+                        DurationBadge(ms: ms, inset: 8)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -191,11 +215,28 @@ extension AlbumBubble {
     /// The "+N" over the fourth cell; 0 for none.
     static func overflow(_ cells: [CellContent]) -> Int { max(0, cells.count - 4) }
 
-    /// A video cell shows its duration only on a ready album (no transfer
-    /// overlay to collide with at large text sizes, C-D-T9), unless "+N"
-    /// covers it or the item is no longer available.
-    static func showsBadge(_ cell: CellContent, overflow: Int, ready: Bool) -> Bool {
-        ready && cell.kind == .video && cell.durationMs != nil && overflow == 0 && !cell.dimmed
+    /// A video cell shows its duration whenever it is known, in every state
+    /// (H-V3: a recipient sees the length before downloading it), in its
+    /// corner away from the centred overlay; not under "+N", on a dimmed
+    /// cell, or on an album no longer available.
+    static func showsBadge(_ cell: CellContent, overflow: Int, phase: AlbumPhase) -> Bool {
+        cell.kind == .video && cell.durationMs != nil && overflow == 0 && !cell.dimmed && phase != .unavailable
+    }
+
+    /// The soft veil over the whole grid under the overlay (H-V5): while
+    /// the album is prepared, sent, offered or downloaded, a grid of two
+    /// cells or more reads as one plane and the overlay never sits on a gap.
+    static func veils(_ phase: AlbumPhase, cells: Int) -> Bool {
+        guard cells > 1 else { return false }
+        return switch phase {
+        case .preparing, .uploading, .downloading, .toDownload: true
+        case .failed, .expired, .ready, .unavailable: false
+        }
+    }
+
+    /// What the 2 pt gaps between cells show (H-V16): the bubble's fill.
+    static func gapFill(outgoing: Bool) -> Color {
+        outgoing ? .accentFill : .surfaceCard
     }
 
     /// What a tap on a cell without its photo does: the overlay's action,
@@ -378,20 +419,23 @@ private struct AlbumGrid: Layout {
 /// One cell: its BlurHash, then its photo or its video's poster
 /// crossfading in once the file (or a video's head) is here (an animated
 /// GIF moves unless Reduce Motion or animated images are off). A video
-/// carries its duration at the bottom trailing corner and, when it can
-/// play, a play button. A voice message or file shows a neutral tile until
+/// that can play carries a play button; its duration is drawn over the
+/// grid (`AlbumBubble.badges`). A voice message or file shows a neutral tile until
 /// their parts (plan, Decisions "other kinds before D-F").
 private struct AlbumCell: View {
     let content: AlbumCellContent
     let corners: RectangleCornerRadii
     /// "+N" over this cell, 0 for none.
     let overflow: Int
+    /// The album's state.
+    let phase: AlbumPhase
+    let tap: () -> Void
+
     /// The whole album is unavailable: its blur shows at half.
-    let faded: Bool
+    private var faded: Bool { phase == .unavailable }
     /// No transfer overlay covers the album: a video that plays shows its
     /// play button.
-    let showsPlay: Bool
-    let tap: () -> Void
+    private var showsPlay: Bool { phase == .ready }
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -414,11 +458,6 @@ private struct AlbumCell: View {
                 mediaLayers
             } else {
                 tile
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if AlbumBubble.showsBadge(content, overflow: overflow, ready: showsPlay), let ms = content.durationMs {
-                DurationBadge(ms: ms, inset: 8)
             }
         }
         .overlay {

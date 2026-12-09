@@ -1033,7 +1033,7 @@ struct ConversationView: View {
             if preparing.count == 1, let only = preparing.first, only.kind == .video {
                 parts.append(only.durationMs.map { DurationText.spoken(ms: $0, locale: locale) })
                 parts.append(only.estimatedBytes.map {
-                    String(localized: "about \(ByteText.size($0, bundle: bundle, locale: locale))",
+                    String(localized: "about \(ByteText.spoken($0, bundle: bundle, locale: locale))",
                            bundle: bundle, locale: locale)
                 })
             }

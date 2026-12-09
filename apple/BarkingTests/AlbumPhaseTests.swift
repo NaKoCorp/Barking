@@ -111,21 +111,21 @@ final class AlbumPhaseTests: XCTestCase {
 
     func testSpokenAlbum() throws {
         let three = [item(.ready), item(.ready), item(.unavailable)]
-        XCTAssertEqual(try spoken(three, caption: "Plage", "fr"), "3 photos, téléchargées, 1 plus disponible, Plage")
-        XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "fr"), "Photo, 2,3 Mo, téléchargée")
-        XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "en"), "Photo, 2.3 MB, downloaded")
+        XCTAssertEqual(try spoken(three, caption: "Plage", "fr"), "3 photos, 3,0 mégaoctets, téléchargées, 1 plus disponible, Plage")
+        XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "fr"), "Photo, 2,3 mégaoctets, téléchargée")
+        XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "en"), "Photo, 2.3 megabytes, downloaded")
     }
 
     func testSpokenStates() throws {
         XCTAssertEqual(try spoken([item(.uploading, size: 48 << 20, done: 12 << 20)], "fr"),
-                       "Photo, 48 Mo, envoi, 12 sur 48 Mo")
+                       "Photo, 48 mégaoctets, envoi, 12 sur 48 Mo")
         XCTAssertEqual(try spoken([item(.toDownload, size: 2_411_725), item(.toDownload)], "en"),
-                       "2 photos, to download")
+                       "2 photos, 3.3 megabytes, to download")
         XCTAssertEqual(try spoken([item(.failed)], "fr").hasSuffix("échec"), true)
-        XCTAssertEqual(try spoken([item(.expired), item(.expired)], "fr"), "2 photos, expirées")
-        XCTAssertEqual(try spoken([item(.unavailable), item(.unavailable)], "en"), "2 photos, no longer available")
+        XCTAssertEqual(try spoken([item(.expired), item(.expired)], "fr"), "2 photos, 2,0 mégaoctets, expirées")
+        XCTAssertEqual(try spoken([item(.unavailable), item(.unavailable)], "en"), "2 photos, 2.0 megabytes, no longer available")
         XCTAssertEqual(try spoken([item(.ready), item(.unavailable), item(.unavailable)], "en"),
-                       "3 photos, downloaded, 2 no longer available")
+                       "3 photos, 3.0 megabytes, downloaded, 2 no longer available")
     }
 
     /// My own album, sent: "sent", never "downloaded".
@@ -134,9 +134,9 @@ final class AlbumPhaseTests: XCTestCase {
             AlbumPhase.spoken(items, phase: .of(items, preparing: false), caption: "", outgoing: true,
                               bundle: try bundle(lang), locale: Locale(identifier: lang))
         }
-        XCTAssertEqual(try mine([item(.sent), item(.sent)], "fr"), "2 photos, envoyées")
-        XCTAssertEqual(try mine([item(.sent, size: 2_411_725)], "fr"), "Photo, 2,3 Mo, envoyée")
-        XCTAssertEqual(try mine([item(.sent), item(.ready)], "en"), "2 photos, sent")
+        XCTAssertEqual(try mine([item(.sent), item(.sent)], "fr"), "2 photos, 2,0 mégaoctets, envoyées")
+        XCTAssertEqual(try mine([item(.sent, size: 2_411_725)], "fr"), "Photo, 2,3 mégaoctets, envoyée")
+        XCTAssertEqual(try mine([item(.sent), item(.ready)], "en"), "2 photos, 2.0 megabytes, sent")
     }
 
     // MARK: Videos (plan, Task 5)
@@ -175,38 +175,57 @@ final class AlbumPhaseTests: XCTestCase {
         XCTAssertEqual(AlbumPhase.preparing(progress: 0.42).label(bundle: fr, locale: loc),
                        "Préparation · \(DurationText.percent(0.42, locale: loc))")
         XCTAssertEqual(AlbumPhase.spoken([item(.ready)], phase: .preparing(progress: 0.42), caption: "",
-                                         bundle: en, locale: eloc), "Photo, 1.0 MB, preparing, 42%")
+                                         bundle: en, locale: eloc), "Photo, 1.0 megabytes, preparing, 42%")
         XCTAssertEqual(AlbumPhase.spoken([item(.ready)], phase: .preparing(progress: 0.42), caption: "",
                                          bundle: fr, locale: loc),
-                       "Photo, 1,0 Mo, préparation, \(DurationText.percent(0.42, locale: loc))")
+                       "Photo, 1,0 mégaoctets, préparation, \(DurationText.percent(0.42, locale: loc))")
         XCTAssertEqual(AlbumPhase.spoken([item(.ready)], phase: .preparing(progress: nil), caption: "",
-                                       bundle: en, locale: eloc), "Photo, 1.0 MB, preparing")
+                                       bundle: en, locale: eloc), "Photo, 1.0 megabytes, preparing")
     }
 
     func testSpokenVideoSaysItsDuration() throws {
         let video = [item(.ready, size: 10_276_045, kind: .video, durationMs: 62_000)]
-        XCTAssertEqual(try spoken(video, "en"), "Video, 1 minute, 2 seconds, 9.8 MB, downloaded")
+        XCTAssertEqual(try spoken(video, "en"), "Video, 1 minute, 2 seconds, 9.8 megabytes, downloaded")
         let duration = DurationText.spoken(ms: 62_000, locale: Locale(identifier: "fr"))
-        XCTAssertEqual(try spoken(video, "fr"), "Vidéo, \(duration), 9,8 Mo, téléchargée")
-        XCTAssertEqual(try spoken([item(.ready, size: 10_276_045, kind: .video)], "en"), "Video, 9.8 MB, downloaded",
+        XCTAssertEqual(try spoken(video, "fr"), "Vidéo, \(duration), 9,8 mégaoctets, téléchargée")
+        XCTAssertEqual(try spoken([item(.ready, size: 10_276_045, kind: .video)], "en"), "Video, 9.8 megabytes, downloaded",
                        "no duration, no badge and nothing said")
         let two = [item(.ready, kind: .video, durationMs: 1_000), item(.ready, kind: .video, durationMs: 2_000)]
-        XCTAssertEqual(try spoken(two, "fr"), "2 vidéos, téléchargées")
+        XCTAssertEqual(try spoken(two, "fr"), "2 vidéos, 2,0 mégaoctets, téléchargées")
     }
 
     func testSpokenMixedAlbumSaysItems() throws {
         let mixed = [item(.ready), item(.ready, kind: .video, durationMs: 5_000), item(.ready)]
-        XCTAssertEqual(try spoken(mixed, "fr"), "3 éléments, téléchargés")
-        XCTAssertEqual(try spoken(mixed, "en"), "3 items, downloaded")
+        XCTAssertEqual(try spoken(mixed, "fr"), "3 éléments, 2 photos, 1 vidéo, 3,0 mégaoctets, téléchargés")
+        XCTAssertEqual(try spoken(mixed, "en"), "3 items, 2 photos, 1 video, 3.0 megabytes, downloaded")
         let sent = [item(.sent), item(.sent, kind: .video), item(.sent)]
         func mine(_ lang: String) throws -> String {
             AlbumPhase.spoken(sent, phase: .of(sent, preparing: false), caption: "", outgoing: true,
                               bundle: try bundle(lang), locale: Locale(identifier: lang))
         }
-        XCTAssertEqual(try mine("fr"), "3 éléments, envoyés")
-        XCTAssertEqual(try mine("en"), "3 items, sent")
+        XCTAssertEqual(try mine("fr"), "3 éléments, 2 photos, 1 vidéo, 3,0 mégaoctets, envoyés")
+        XCTAssertEqual(try mine("en"), "3 items, 2 photos, 1 video, 3.0 megabytes, sent")
         let expired = [item(.expired), item(.expired, kind: .video)]
-        XCTAssertEqual(try spoken(expired, "fr"), "2 éléments, expirés")
-        XCTAssertEqual(try spoken(expired, "en"), "2 items, expired")
+        XCTAssertEqual(try spoken(expired, "fr"), "2 éléments, 1 photo, 1 vidéo, 2,0 mégaoctets, expirés")
+        XCTAssertEqual(try spoken(expired, "en"), "2 items, 1 photo, 1 video, 2.0 megabytes, expired")
+    }
+
+    /// H-V13: an album says its count, its mix of photos and videos, its
+    /// total size (spelled out, `ByteText.spoken`), its state and its
+    /// caption; one item keeps its kind and its size.
+    func testAlbumSpokenLabel() throws {
+        let fr = try bundle("fr"), loc = Locale(identifier: "fr")
+        let mb = { (tenths: UInt64) in tenths * (1 << 20) / 10 }
+        let album = [item(.sent, size: mb(15)), item(.sent, size: mb(16), kind: .video, durationMs: 9_000),
+                     item(.sent, size: mb(15))]
+        XCTAssertEqual(AlbumPhase.spoken(album, phase: .of(album, preparing: false), caption: "Plage", outgoing: true,
+                                         bundle: fr, locale: loc),
+                       "3 éléments, 2 photos, 1 vidéo, 4,6 mégaoctets, envoyés, Plage")
+        XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "fr"), "Photo, 2,3 mégaoctets, téléchargée")
+        XCTAssertEqual(try spoken([item(.ready, size: 2_411_725)], "fr"),
+                       "Photo, \(ByteText.spoken(2_411_725, bundle: fr, locale: loc)), téléchargée", "ByteText.spoken")
+        // No size known: none said.
+        XCTAssertEqual(try spoken([item(.toDownload, size: 0), item(.toDownload, size: 0)], "fr"), "2 photos, à télécharger")
+        XCTAssertEqual(try spoken([item(.toDownload, size: 0)], "fr"), "Photo, à télécharger")
     }
 }

@@ -48,27 +48,30 @@ final class AlbumLayoutTests: XCTestCase {
         XCTAssertEqual(ten.frames.count, 4)
     }
 
-    func testCorners() {
-        let r = Radius.tag
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 1), RectangleCornerRadii())
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 2),
-                       RectangleCornerRadii(topLeading: 0, bottomLeading: 0, bottomTrailing: r, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 1, count: 2),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: 0))
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 3),
-                       RectangleCornerRadii(topLeading: 0, bottomLeading: r, bottomTrailing: r, topTrailing: 0))
-        XCTAssertEqual(AlbumLayout.corners(index: 1, count: 3),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: 0, bottomTrailing: r, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 2, count: 3),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 3, count: 4),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 10),
-                       RectangleCornerRadii(topLeading: 0, bottomLeading: r, bottomTrailing: r, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 1, count: 5),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: r, topTrailing: 0))
-        XCTAssertEqual(AlbumLayout.corners(index: 2, count: 5),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: 0, bottomTrailing: r, topTrailing: r))
+    /// H-V15: a corner on the grid's outer edge is square (the bubble's
+    /// clip draws the outer shape); only a corner facing a gap is rounded.
+    func testOuterCornersAreSquare() {
+        for count in 2...5 {
+            let layout = AlbumLayout.make(ratios: Array(repeating: 1, count: count), width: 280)
+            let outer = CGRect(origin: .zero, size: layout.size)
+            for (index, frame) in layout.frames.enumerated() {
+                let radii = AlbumLayout.cornerRadii(for: index, count: count)
+                let corners: [(CGPoint, CGFloat, String)] = [
+                    (CGPoint(x: frame.minX, y: frame.minY), radii.topLeading, "topLeading"),
+                    (CGPoint(x: frame.maxX, y: frame.minY), radii.topTrailing, "topTrailing"),
+                    (CGPoint(x: frame.minX, y: frame.maxY), radii.bottomLeading, "bottomLeading"),
+                    (CGPoint(x: frame.maxX, y: frame.maxY), radii.bottomTrailing, "bottomTrailing"),
+                ]
+                for (point, radius, name) in corners {
+                    let onEdge = point.x == outer.minX || point.x == outer.maxX
+                        || point.y == outer.minY || point.y == outer.maxY
+                    XCTAssertEqual(radius, onEdge ? 0 : Radius.tag, "\(count) items, cell \(index), \(name)")
+                }
+            }
+        }
+        XCTAssertEqual(AlbumLayout.cornerRadii(for: 0, count: 1), RectangleCornerRadii())
+        XCTAssertEqual(AlbumLayout.cornerRadii(for: 3, count: 10),
+                       RectangleCornerRadii(topLeading: Radius.tag, bottomLeading: 0, bottomTrailing: 0, topTrailing: 0))
     }
 
     func testNarrowWidth() {
@@ -120,6 +123,6 @@ final class AlbumLayoutTests: XCTestCase {
     }
 
     func testCornersForNoItems() {
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 0), RectangleCornerRadii())
+        XCTAssertEqual(AlbumLayout.cornerRadii(for: 0, count: 0), RectangleCornerRadii())
     }
 }

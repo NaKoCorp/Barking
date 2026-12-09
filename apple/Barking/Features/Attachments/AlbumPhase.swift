@@ -106,24 +106,38 @@ enum AlbumPhase: Equatable {
         info.phase == .unavailable && phase != .unavailable
     }
 
-    /// What VoiceOver says of the bubble: the kind (and, for one item, a
-    /// video's duration and the size), then the state always, then the
-    /// dimmed cells, then the caption. My own album, its photos here, reads
-    /// "sent", not "downloaded".
+    /// What VoiceOver says of the bubble (H-V13): the kind, then for one
+    /// item a video's duration and its size, for several their mix of
+    /// photos and videos (when both are there) and their total size; then
+    /// the state always, then the dimmed cells, then the caption. Sizes are
+    /// spelled out (`ByteText.spoken`); an unknown size (0) is not said.
+    /// My own album, its photos here, reads "sent", not "downloaded".
     static func spoken(_ items: [AttachmentInfo], phase: AlbumPhase, caption: String, outgoing: Bool = false,
                        bundle: Bundle = .main, locale: Locale = .current) -> String {
         var parts = [kinds(items, caption: "", locale: locale)]
-        if items.count == 1, let only = items.first {
-            if only.kind == .video, let ms = only.durationMs { parts.append(DurationText.spoken(ms: ms, locale: locale)) }
-            parts.append(ByteText.size(only.size, bundle: bundle, locale: locale))
+        if items.count == 1, let only = items.first, only.kind == .video, let ms = only.durationMs {
+            parts.append(DurationText.spoken(ms: ms, locale: locale))
         }
         // Photos and videos together are "items": French agrees with them.
         let mixed = Set(items.map { $0.kind ?? .file }).count > 1
+        if mixed { parts.append(contentsOf: mix(items, bundle: bundle, locale: locale)) }
+        let total = items.reduce(UInt64(0)) { $0 + $1.size }
+        if total > 0 { parts.append(ByteText.spoken(total, bundle: bundle, locale: locale)) }
         parts.append(state(phase, count: items.count, mixed: mixed, outgoing: outgoing, bundle: bundle, locale: locale))
         let dimmed = items.filter { cellDimmed($0, in: phase) }.count
         if dimmed > 0 { parts.append(String(localized: "\(dimmed) no longer available", bundle: bundle, locale: locale)) }
         if !caption.isEmpty { parts.append(caption) }
         return parts.joined(separator: ", ")
+    }
+
+    /// A mixed album's photos and videos: "2 photos", "1 vidéo".
+    private static func mix(_ items: [AttachmentInfo], bundle: Bundle, locale: Locale) -> [String] {
+        let photos = items.filter { $0.kind == .photo }.count
+        let videos = items.filter { $0.kind == .video }.count
+        var parts: [String] = []
+        if photos > 0 { parts.append(String(localized: "\(photos) photos", bundle: bundle, locale: locale)) }
+        if videos > 0 { parts.append(String(localized: "\(videos) videos", bundle: bundle, locale: locale)) }
+        return parts
     }
 
     private static func kinds(_ items: [AttachmentInfo], caption: String, locale: Locale) -> String {
