@@ -2,7 +2,7 @@ import Foundation
 
 /// The FFI `Device` calls the app uses: the real `Device` conforms, tests
 /// use a fake.
-public protocol DeviceHandle: AnyObject, Sendable {
+public protocol DeviceHandle: ShareDevice {
     func fingerprint() throws -> String
     func displayName() throws -> String
     func setDisplayName(name: String) throws
