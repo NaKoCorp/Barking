@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 @testable import Barking
+import BarkingKit
 
 /// The album's geometry (plan, Decisions "album geometry" and "nested radii").
 final class AlbumLayoutTests: XCTestCase {
@@ -48,27 +49,30 @@ final class AlbumLayoutTests: XCTestCase {
         XCTAssertEqual(ten.frames.count, 4)
     }
 
-    func testCorners() {
-        let r = Radius.tag
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 1), RectangleCornerRadii())
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 2),
-                       RectangleCornerRadii(topLeading: 0, bottomLeading: 0, bottomTrailing: r, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 1, count: 2),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: 0))
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 3),
-                       RectangleCornerRadii(topLeading: 0, bottomLeading: r, bottomTrailing: r, topTrailing: 0))
-        XCTAssertEqual(AlbumLayout.corners(index: 1, count: 3),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: 0, bottomTrailing: r, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 2, count: 3),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 3, count: 4),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 10),
-                       RectangleCornerRadii(topLeading: 0, bottomLeading: r, bottomTrailing: r, topTrailing: r))
-        XCTAssertEqual(AlbumLayout.corners(index: 1, count: 5),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: r, topTrailing: 0))
-        XCTAssertEqual(AlbumLayout.corners(index: 2, count: 5),
-                       RectangleCornerRadii(topLeading: r, bottomLeading: 0, bottomTrailing: r, topTrailing: r))
+    /// H-V15: a corner on the grid's outer edge is square (the bubble's
+    /// clip draws the outer shape); only a corner facing a gap is rounded.
+    func testOuterCornersAreSquare() {
+        for count in 2...5 {
+            let layout = AlbumLayout.make(ratios: Array(repeating: 1, count: count), width: 280)
+            let outer = CGRect(origin: .zero, size: layout.size)
+            for (index, frame) in layout.frames.enumerated() {
+                let radii = AlbumLayout.cornerRadii(for: index, count: count)
+                let corners: [(CGPoint, CGFloat, String)] = [
+                    (CGPoint(x: frame.minX, y: frame.minY), radii.topLeading, "topLeading"),
+                    (CGPoint(x: frame.maxX, y: frame.minY), radii.topTrailing, "topTrailing"),
+                    (CGPoint(x: frame.minX, y: frame.maxY), radii.bottomLeading, "bottomLeading"),
+                    (CGPoint(x: frame.maxX, y: frame.maxY), radii.bottomTrailing, "bottomTrailing"),
+                ]
+                for (point, radius, name) in corners {
+                    let onEdge = point.x == outer.minX || point.x == outer.maxX
+                        || point.y == outer.minY || point.y == outer.maxY
+                    XCTAssertEqual(radius, onEdge ? 0 : Radius.tag, "\(count) items, cell \(index), \(name)")
+                }
+            }
+        }
+        XCTAssertEqual(AlbumLayout.cornerRadii(for: 0, count: 1), RectangleCornerRadii())
+        XCTAssertEqual(AlbumLayout.cornerRadii(for: 3, count: 10),
+                       RectangleCornerRadii(topLeading: Radius.tag, bottomLeading: 0, bottomTrailing: 0, topTrailing: 0))
     }
 
     func testNarrowWidth() {
@@ -120,6 +124,30 @@ final class AlbumLayoutTests: XCTestCase {
     }
 
     func testCornersForNoItems() {
-        XCTAssertEqual(AlbumLayout.corners(index: 0, count: 0), RectangleCornerRadii())
+        XCTAssertEqual(AlbumLayout.cornerRadii(for: 0, count: 0), RectangleCornerRadii())
+    }
+
+    /// A shared photo not prepared yet (core `Preparing`) lays out with the
+    /// pixel size the extension read: as tall as the prepared photo that
+    /// replaces it (same ratio), so nothing moves (C#1, ruling "a shared
+    /// item keeps its size").
+    @MainActor
+    func testPreparingItemUsesQueuedRatio() {
+        func info(_ phase: AttachmentPhase, _ width: UInt16, _ height: UInt16) -> AttachmentInfo {
+            AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: phase, size: 1 << 20, doneBytes: 0,
+                           mime: "image/jpeg", width: width, height: height, durationMs: nil, waveform: nil,
+                           fileName: nil, blurhash: nil, path: "/x", holders: 0, expiresAt: 0, erasedAt: nil,
+                           originalBytes: nil, stripped: 0, auto: false, asksLeft: 0)
+        }
+        func height(_ item: AttachmentInfo, _ phase: AlbumPhase) -> CGFloat {
+            let cells = AlbumBubble.cells(items: [item], preparing: nil, phase: phase)
+            return AlbumLayout.make(ratios: cells.map(\.ratio), width: w).size.height
+        }
+        let preparing = height(info(.preparing, 4032, 3024), .preparing(progress: nil))
+        let ready = height(info(.uploading, 2048, 1536), .uploading(done: 0, total: 1 << 20))
+        XCTAssertEqual(preparing, 210, accuracy: 0.01)
+        XCTAssertEqual(preparing, ready, accuracy: 0.01)
+        // Unknown (0 x 0) stays square, as before.
+        XCTAssertEqual(height(info(.preparing, 0, 0), .preparing(progress: nil)), w, accuracy: 0.01)
     }
 }

@@ -81,12 +81,15 @@ final class LocalizationTests: XCTestCase {
             "Couldn’t load the photos": "Impossible de charger les photos",
             "Some photos couldn’t be loaded": "Certaines photos n’ont pas pu être chargées",
             "Add a caption": "Ajouter une légende",
+            "Caption": "Légende",
             "Add photos": "Ajouter des photos",
             "Photo %lld of %lld": "Photo %1$lld sur %2$lld",
             "Photo, selected": "Photo sélectionnée",
             "Remove photo %lld": "Retirer la photo %lld",
             "Disappearing messages, %@": "Messages éphémères, %@",
             "Close": "Fermer",
+            "%lld of %lld max": "%1$lld sur %2$lld max",
+            "%@ before compression · %@ sent": "%1$@ avant compression · %2$@ envoyés",
             "Remove": "Retirer",
             "Send": "Envoyer",
         ]
@@ -1577,6 +1580,7 @@ final class LocalizationTests: XCTestCase {
             "No conversations yet": "Aucune conversation pour l’instant",
             "No results": "Aucun résultat",
             "Remove": "Retirer",
+            "%lld of %lld max": "%1$lld sur %2$lld max",
         ]
         for (key, value) in expected {
             XCTAssertNotNil(en[key], "English key missing: \(key)")

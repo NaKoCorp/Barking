@@ -31,3 +31,5 @@
 /* The busy banner's action after a failed read of the recipients. */
 "Try again" = "Try again";
 "Load the conversations again" = "Load the conversations again";
+/* The items count, as a limit (H-V7). */
+"%lld of %lld max" = "%1$lld of %2$lld max";

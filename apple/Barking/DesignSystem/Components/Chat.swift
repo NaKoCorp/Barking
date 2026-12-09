@@ -191,9 +191,6 @@ struct Bubble: View {
             topTrailingRadius: Radius.panel)
     }
 
-    /// The outline's fade: 1.5 s out, at once in; none under Reduce Motion.
-    static let highlightFade: Animation = .easeOut(duration: 1.5)
-
     var body: some View {
         let shape = Self.shape(outgoing: outgoing)
         VStack(alignment: .leading, spacing: 8) {
@@ -214,7 +211,7 @@ struct Bubble: View {
         .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
         .overlay {
             shape.stroke(outgoing ? Color.fg : Color.accent, lineWidth: 3).opacity(highlighted ? 1 : 0)
-                .animation(highlighted ? nil : Motion.gated(Self.highlightFade, reduceMotion: reduceMotion),
+                .animation(highlighted ? nil : Motion.gated(Motion.highlight, reduceMotion: reduceMotion),
                            value: highlighted)
                 .allowsHitTesting(false)
         }

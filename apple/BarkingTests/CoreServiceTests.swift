@@ -390,7 +390,7 @@ final class CoreServiceTests: XCTestCase {
         let d = FakeDevice()
         let core = CoreService(device: d, runner: DirectRunner(), network: FakeNetwork(.wifi))
         let seen = Seen(await core.changes)
-        let input = QueuedInput(path: "/s/0", kind: .photo, fileName: nil, mime: "image/jpeg")
+        let input = QueuedInput(path: "/s/0", kind: .photo, fileName: nil, mime: "image/jpeg", width: 0, height: 0)
         let ids = try await core.queueAttachments([input], to: ["FP1", "FP2"], caption: "")
         XCTAssertEqual(ids.count, 2)
         XCTAssertEqual(d.queueCalls.first?.contacts, ["FP1", "FP2"])

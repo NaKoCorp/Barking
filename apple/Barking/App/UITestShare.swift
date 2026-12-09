@@ -45,7 +45,9 @@ private struct CoreShareSender: ShareSending {
     func send(items: [SharedItem], text: String, to contacts: [String]) async throws -> ShareOutcome {
         let inputs = try items.map { item -> QueuedInput in
             guard case .ready(let url, _) = item.state else { throw ShareSendError.notReady }
-            return QueuedInput(path: url.path, kind: item.kind, fileName: item.fileName, mime: item.mime)
+            let (width, height) = item.queuedSize
+            return QueuedInput(path: url.path, kind: item.kind, fileName: item.fileName, mime: item.mime,
+                               width: width, height: height)
         }
         var sent: [String] = []
         do {

@@ -400,4 +400,20 @@ final class ShareModelTests: XCTestCase {
         await m.retryTargets()
         XCTAssertEqual(targets.loads, 1, "no reload after a refused send")
     }
+
+    /// H-V7: the items count reads as a limit, not a page (« 2 sur 10 max »),
+    /// from the share extension's own table.
+    func testCountText() async throws {
+        let intake = FakeIntake()
+        intake.loaded = [photo(0), photo(1)]
+        let m = model(intake: intake)
+        await m.start(providers(2))
+        let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let ext = try XCTUnwrap(Bundle(url: plugins.appending(path: "ShareExtension.appex")))
+        func strings(_ lang: String) throws -> Bundle {
+            try XCTUnwrap(ext.path(forResource: lang, ofType: "lproj").flatMap(Bundle.init(path:)), lang)
+        }
+        XCTAssertEqual(m.countText(bundle: try strings("fr"), locale: Locale(identifier: "fr")), "2 sur 10 max")
+        XCTAssertEqual(m.countText(bundle: try strings("en"), locale: Locale(identifier: "en")), "2 of 10 max")
+    }
 }

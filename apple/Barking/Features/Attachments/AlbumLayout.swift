@@ -67,30 +67,20 @@ struct AlbumLayout: Equatable {
         }
     }
 
-    /// Radii of one cell: the grid's four corners are 0 (the bubble's clip
-    /// draws them), every other corner is `Radius.tag`.
-    static func corners(index: Int, count: Int) -> RectangleCornerRadii {
-        let r = Radius.tag
-        switch min(count, 4) {
-        case ...1:
-            return RectangleCornerRadii()
-        case 2:
-            return index == 0
-                ? RectangleCornerRadii(topLeading: 0, bottomLeading: 0, bottomTrailing: r, topTrailing: r)
-                : RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: 0)
-        case 3:
-            switch index {
-            case 0: return RectangleCornerRadii(topLeading: 0, bottomLeading: r, bottomTrailing: r, topTrailing: 0)
-            case 1: return RectangleCornerRadii(topLeading: r, bottomLeading: 0, bottomTrailing: r, topTrailing: r)
-            default: return RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: r)
-            }
-        default:
-            switch index {
-            case 0: return RectangleCornerRadii(topLeading: 0, bottomLeading: r, bottomTrailing: r, topTrailing: r)
-            case 1: return RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: r, topTrailing: 0)
-            case 2: return RectangleCornerRadii(topLeading: r, bottomLeading: 0, bottomTrailing: r, topTrailing: r)
-            default: return RectangleCornerRadii(topLeading: r, bottomLeading: r, bottomTrailing: 0, topTrailing: r)
-            }
+    /// Radii of one cell (H-V15): a corner on the grid's outer edge is 0,
+    /// the bubble's clip drawing the outer shape; a corner facing a gap,
+    /// inside the grid, is `Radius.tag`. One item has none.
+    static func cornerRadii(for index: Int, count: Int) -> RectangleCornerRadii {
+        let grid = make(ratios: Array(repeating: 1, count: min(max(count, 0), 4)), width: maxWidth)
+        guard count > 1, grid.frames.indices.contains(index) else { return RectangleCornerRadii() }
+        let frame = grid.frames[index]
+        let outer = CGRect(origin: .zero, size: grid.size)
+        func radius(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+            x == outer.minX || x == outer.maxX || y == outer.minY || y == outer.maxY ? 0 : Radius.tag
         }
+        return RectangleCornerRadii(topLeading: radius(frame.minX, frame.minY),
+                                    bottomLeading: radius(frame.minX, frame.maxY),
+                                    bottomTrailing: radius(frame.maxX, frame.maxY),
+                                    topTrailing: radius(frame.maxX, frame.minY))
     }
 }

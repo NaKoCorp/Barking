@@ -158,6 +158,13 @@ final class ShareModel {
     /// message may already be queued).
     var blocksDismiss: Bool { phase == .sending }
 
+    /// « 2 sur 10 max »: how many items go, as a limit and not a page
+    /// (H-V7). `bundle` is the extension's own table (`.main` there; the
+    /// app's when the sheet shows in the app, which has the same key).
+    func countText(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        SelectionCount.text(items.count, of: ShareIntake.maxItems, bundle: bundle, locale: locale)
+    }
+
     static func name(of target: ShareTarget) -> String { target.contact.alias ?? target.contact.displayName }
 
     // MARK: Actions

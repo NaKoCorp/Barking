@@ -1029,6 +1029,7 @@
 "Couldn’t load the photos" = "Impossible de charger les photos";
 "Some photos couldn’t be loaded" = "Certaines photos n’ont pas pu être chargées";
 "Add a caption" = "Ajouter une légende";
+"Caption" = "Légende";
 "Add photos" = "Ajouter des photos";
 "Photo %lld of %lld" = "Photo %1$lld sur %2$lld";
 "Photo, selected" = "Photo sélectionnée";
@@ -1052,6 +1053,7 @@
 "device model" = "modèle de l’appareil";
 "date (removed metadata)" = "date";
 "%@ before compression, %@ sent" = "%1$@ avant compression, %2$@ envoyés";
+"%@ before compression · %@ sent" = "%1$@ avant compression · %2$@ envoyés";
 "Photo" = "Photo";
 "Attachments" = "Pièces jointes";
 "%@ megabytes" = "%@ mégaoctets";
@@ -1074,6 +1076,8 @@
 "Barking can’t use the microphone. Allow it in Settings." = "Barking ne peut pas utiliser le micro. Autorise-le dans Réglages.";
 "Couldn’t record the voice message" = "Impossible d’enregistrer le message vocal";
 "Couldn’t play this voice message" = "Impossible de lire ce message vocal";
+/* The voice bubble's meta slot: one line below AX1 (VoiceOver says the long form). */
+"Couldn’t play" = "Lecture impossible";
 
 /* Files (partie F): the preview sheet's file mode, the file bubble, its details and opening. */
 "File" = "Fichier";
@@ -1104,3 +1108,6 @@
 "No conversations yet" = "Aucune conversation pour l’instant";
 "No results" = "Aucun résultat";
 "Load the conversations again" = "Recharge les conversations";
+
+/* The preview and share sheets' count, a limit and not a page (partie H, H-V7). */
+"%lld of %lld max" = "%1$lld sur %2$lld max";

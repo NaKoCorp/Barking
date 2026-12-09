@@ -1,19 +1,53 @@
 import SwiftUI
 
+/// The waveform's two colours (plan Decisions "voice waveform colours",
+/// H-V4, H-V11). The unplayed part reads at 3:1 on its ground in both
+/// themes (`DesignSystemTests.testWaveformRestContrast`).
+enum WaveformStyle: Equatable {
+    /// In a voice bubble, on its fill.
+    case bubble(outgoing: Bool)
+    /// On a neutral surface: the composer's locked and review rows. The
+    /// incoming bubble's colours.
+    case neutral
+
+    /// `accent`, not `accentFill`: on the dark card `accentFill` is under
+    /// 3:1 (C#12, accepted). `onMedia` on an outgoing bubble.
+    var played: Color {
+        switch self {
+        case .bubble(outgoing: true): .onMedia
+        case .bubble(outgoing: false), .neutral: .accent
+        }
+    }
+
+    /// `fgMuted` at 0.65 (controller ruling, review Important 2: at full
+    /// opacity the played part was 1.12:1 from it in dark); `onMedia` at
+    /// 0.6 on `accentFill`. Each ≥ 3:1 on its ground, and played ≥ 1.5:1
+    /// from rest.
+    var rest: Color {
+        switch self {
+        case .bubble(outgoing: true): Color.onMedia.opacity(0.6)
+        case .bubble(outgoing: false), .neutral: Color.fgMuted.opacity(0.65)
+        }
+    }
+}
+
 /// A voice's waveform (plan Decisions "voice bubble", pre-flight F19): 64
 /// bars with 1 pt gaps, at most 192 pt wide, each `2 + v / 15 × 22` pt
-/// high. The part played is drawn in `played`, the rest in `rest`. Below
-/// 127 pt, where 64 bars of 1 pt no longer fit, it draws 32 (the louder of
-/// each pair). Fewer values than bars are right-aligned, the empty slots
-/// left blank: the locked row's live meter grows from the right.
+/// high. The part played is drawn in the style's `played`, the rest in its
+/// `rest`. Below 127 pt, where 64 bars of 1 pt no longer fit, it draws 32
+/// (the louder of each pair). Fewer values than bars are right-aligned,
+/// the empty slots left blank: the locked row's live meter grows from the
+/// right. `leading` draws the bars from the left edge instead (review,
+/// next to its play button, H-V11).
 /// Decorative: the row or bubble says the duration to VoiceOver.
 struct WaveformView: View {
     /// 0…15 each.
     let values: [UInt8]
     /// 0…1: the share drawn in `played`.
     let progress: Double
-    let played: Color
-    let rest: Color
+    let style: WaveformStyle
+    /// From the left edge, else from the right (the live meter).
+    var leading = false
 
     static let maxWidth: CGFloat = 192
     static let height: CGFloat = 24
@@ -51,12 +85,15 @@ struct WaveformView: View {
             let bar = Self.barWidth(available: size.width, bars: n)
             let slots = Self.slots(values, bars: n)
             let playedUpTo = Int((min(max(progress, 0), 1) * Double(n)).rounded())
+            let (played, rest) = (style.played, style.rest)
             // Laid out from the right edge: too narrow, the oldest values
             // are the ones cut, and the live meter grows from the right.
+            // `leading`: the drawn block starts at the left edge.
+            let shift = leading ? max(0, size.width - CGFloat(n) * (bar + 1) + 1) : 0
             for (i, value) in slots.enumerated() {
                 guard let value else { continue }
                 let height = 2 + CGFloat(value) / 15 * 22
-                let x = size.width - CGFloat(n - i) * (bar + 1) + 1
+                let x = size.width - CGFloat(n - i) * (bar + 1) + 1 - shift
                 guard x >= 0 else { continue }
                 let rect = CGRect(x: x, y: (size.height - height) / 2, width: bar, height: height)
                 context.fill(Path(roundedRect: rect, cornerRadius: bar / 2),
