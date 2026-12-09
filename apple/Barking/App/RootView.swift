@@ -158,7 +158,11 @@ struct MainTabView: View {
             switch now {
             case .active: router.prepareQueued()
             case .background:
+                // A run going now would be suspended mid-item: it stops, and
+                // the processing task takes the batch over.
+                let preparer = router.queuedPreparer()
                 Task {
+                    await preparer?.stop()
                     let left = (try? await core.queuedBatches())?.isEmpty == false
                     BackgroundPrepare.submitIfNeeded(pending: left)
                 }

@@ -125,10 +125,18 @@ enum QueuedRun: Equatable {
 actor QueuedPreparer {
     private let core: any QueuedCore
     private let preparers: QueuedPreparers
-    /// The run going now: another waits for it to end.
-    private var running: Task<QueuedRun, Never>?
+    /// The run going now: another waits for it to end, and stops it when
+    /// its own time runs out first.
+    private var running: (work: Task<QueuedRun, Never>, stop: Stop)?
 
     nonisolated private static let log = Logger(subsystem: "barking", category: "queued-preparer")
+
+    /// Set once a run must end now: its item under way sees `isActive` false.
+    private final class Stop: Sendable {
+        private let flag = OSAllocatedUnfairLock(initialState: false)
+        var isSet: Bool { flag.withLock { $0 } }
+        func set() { flag.withLock { $0 = true } }
+    }
 
     init(core: any QueuedCore, preparers: QueuedPreparers = .live) {
         self.core = core
@@ -136,35 +144,75 @@ actor QueuedPreparer {
     }
 
     /// Prepares and completes every queued batch, until `deadline` (nil:
-    /// until done or cancelled). Cancelling the caller stops the item under
-    /// way (`isActive` turns false) and leaves its batch queued.
+    /// until done or cancelled). Cancelling the caller, or its deadline,
+    /// stops the item under way (`isActive` turns false) and leaves its
+    /// batch queued, whichever run is doing the work: one already going is
+    /// waited for only that long, then stopped.
     func run(until deadline: ContinuousClock.Instant?) async -> QueuedRun {
         while let current = running {
-            _ = await current.value
-            if running == current { running = nil }
+            guard await Self.wait(for: current.work, stop: current.stop, until: deadline) else { return .left }
+            if running?.work == current.work { running = nil }
         }
-        let stopped = OSAllocatedUnfairLock(initialState: false)
-        let work = Task { await drain(until: deadline, stopped: stopped) }
-        running = work
+        let stop = Stop()
+        let work = Task { await drain(until: deadline, stop: stop) }
+        running = (work, stop)
         let result = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
-            stopped.withLock { $0 = true }
+            stop.set()
             work.cancel()
         }
-        if running == work { running = nil }
+        if running?.work == work { running = nil }
         return result
     }
 
-    private enum BatchEnd { case completed, gone, left }
+    /// Stops the run going now, if any (the app leaves the front: the
+    /// processing task takes over).
+    func stop() {
+        running?.stop.set()
+        running?.work.cancel()
+    }
 
-    private func drain(until deadline: ContinuousClock.Instant?,
-                       stopped: OSAllocatedUnfairLock<Bool>) async -> QueuedRun {
+    /// True once `work` ended; false when the caller was cancelled or its
+    /// `deadline` came first, `work` then stopped and ended.
+    private static func wait(for work: Task<QueuedRun, Never>, stop: Stop,
+                             until deadline: ContinuousClock.Instant?) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                _ = await work.value
+                return true
+            }
+            group.addTask {
+                // Without a deadline, only the caller's cancellation ends this.
+                try? await Task.sleep(until: deadline ?? .now + .seconds(365 * 86_400), clock: .continuous)
+                return false
+            }
+            let ended = await group.next() ?? false
+            if !ended {
+                stop.set()
+                work.cancel()
+            }
+            group.cancelAll()
+            return ended
+        }
+    }
+
+    private enum BatchEnd {
+        case completed, gone
+        /// Left queued (a transient failure, the core refused it): the
+        /// next batches are still tried.
+        case failed
+        /// The time is over or the run was stopped: nothing more now.
+        case stopped
+    }
+
+    private func drain(until deadline: ContinuousClock.Instant?, stop: Stop) async -> QueuedRun {
         let active: @Sendable () -> Bool = {
-            !stopped.withLock { $0 } && (deadline.map { ContinuousClock.now < $0 } ?? true)
+            !stop.isSet && (deadline.map { ContinuousClock.now < $0 } ?? true)
         }
         // Batches queued while this run works are taken too; each once.
         var seen: Set<Int64> = []
+        var left = false
         while true {
             let batches: [QueuedBatch]
             do {
@@ -174,11 +222,15 @@ actor QueuedPreparer {
                 return .left
             }
             let fresh = batches.filter { !seen.contains($0.batch) }
-            if fresh.isEmpty { return .done }
+            if fresh.isEmpty { return left ? .left : .done }
             for batch in fresh {
                 guard active(), !Task.isCancelled else { return .left }
                 seen.insert(batch.batch)
-                if await prepare(batch, until: deadline, active: active) == .left { return .left }
+                switch await prepare(batch, until: deadline, active: active) {
+                case .completed, .gone: break
+                case .failed: left = true
+                case .stopped: return .left
+                }
             }
         }
     }
@@ -190,7 +242,7 @@ actor QueuedPreparer {
         for item in batch.items {
             guard active(), !Task.isCancelled else {
                 Self.remove(made)
-                return .left
+                return .stopped
             }
             do {
                 let input = try await prepare(item, until: deadline, active: active)
@@ -200,7 +252,7 @@ actor QueuedPreparer {
                 inputs.append(nil)
             } catch {
                 Self.remove(made)
-                return .left
+                return active() && !Task.isCancelled ? .failed : .stopped
             }
         }
         do {
@@ -213,7 +265,7 @@ actor QueuedPreparer {
         } catch {
             Self.log.error("complete queued failed: \((error as NSError).code, privacy: .public)")
             Self.remove(made)
-            return .left
+            return .failed
         }
     }
 

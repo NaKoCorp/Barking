@@ -22,19 +22,23 @@ final class QueuedPreparerTests: XCTestCase {
     // MARK: Fakes
 
     /// The core's two calls: `completeQueued` drops the batch, as the core
-    /// does; a batch in `gone` throws `NotFound` instead.
+    /// does; a batch in `gone` throws `NotFound` instead, one in `refused`
+    /// another error and stays.
     actor FakeCore: QueuedCore {
         var batches: [QueuedBatch]
         var completions: [(batch: Int64, items: [AttachmentInput?])] = []
         var gone: Set<Int64> = []
+        var refused: Set<Int64> = []
 
         init(_ batches: [QueuedBatch]) { self.batches = batches }
 
         func setGone(_ ids: Set<Int64>) { gone = ids }
+        func setRefused(_ ids: Set<Int64>) { refused = ids }
 
         func queuedBatches() async throws -> [QueuedBatch] { batches }
 
         func completeQueued(_ batch: Int64, items: [AttachmentInput?]) async throws -> [Int64] {
+            if refused.contains(batch) { throw BarkingError.Locked }
             if gone.contains(batch) {
                 batches.removeAll { $0.batch == batch }
                 throw BarkingError.NotFound
@@ -100,6 +104,23 @@ final class QueuedPreparerTests: XCTestCase {
 
     private func outputs() throws -> [String] {
         try FileManager.default.contentsOfDirectory(atPath: dir.path)
+    }
+
+    /// A video that works until `isActive` turns false, which it records,
+    /// ignoring cancellation: only `isActive` ends it.
+    private func untilInactive(_ calls: Calls, stopped: Calls) -> QueuedPreparers.Prepare {
+        { source, isActive in
+            calls.begin(source.path)
+            defer { calls.end() }
+            while isActive() { try? await Task.sleep(for: .milliseconds(10)) }
+            stopped.begin(source.path)
+            throw ItemFailure.transient
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        let end = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     // MARK: Tests
@@ -199,6 +220,80 @@ final class QueuedPreparerTests: XCTestCase {
         // Only batch 8's photo is left: the core took it (here, the fake left it).
         let kept = Set(completions.flatMap { $0.items.compactMap { $0?.path } })
         XCTAssertEqual(Set(try outputs().map { dir.appending(path: $0).path }), kept)
+    }
+
+    /// A batch the core keeps refusing stays queued, its outputs removed;
+    /// the newer ones still go.
+    func testRefusedBatchDoesNotHoldNewerOnes() async throws {
+        let core = FakeCore([
+            QueuedBatch(batch: 9, items: [item(0, .photo, batch: 9)]),
+            QueuedBatch(batch: 10, items: [item(0, .photo, batch: 10)]),
+        ])
+        await core.setRefused([9])
+        let calls = Calls()
+        let result = await QueuedPreparer(core: core, preparers: preparers(calls)).run(until: nil)
+        XCTAssertEqual(result, .left)
+        let completions = await core.completions
+        XCTAssertEqual(completions.map(\.batch), [10])
+        let kept = Set(completions.flatMap { $0.items.compactMap { $0?.path } })
+        XCTAssertEqual(Set(try outputs().map { dir.appending(path: $0).path }), kept, "batch 9's photo is removed")
+        let still = await core.batches.map(\.batch)
+        XCTAssertEqual(still, [9])
+    }
+
+    /// The caller cancelled (a background task's expiry): `isActive` turns
+    /// false for the item under way, and the batch stays queued.
+    func testCancellingTheCallerStopsTheWork() async throws {
+        let core = FakeCore([QueuedBatch(batch: 11, items: [item(0, .photo, batch: 11), item(1, .video, batch: 11)])])
+        let calls = Calls(), stopped = Calls()
+        let queued = QueuedPreparer(core: core, preparers: preparers(calls, video: untilInactive(calls, stopped: stopped)))
+        let caller = Task { await queued.run(until: nil) }
+        await waitUntil { calls.count("/queued/11/1") == 1 }
+        caller.cancel()
+        let result = await caller.value
+        XCTAssertEqual(result, .left)
+        XCTAssertEqual(stopped.sources, ["/queued/11/1"], "isActive went false")
+        let completions = await core.completions
+        XCTAssertTrue(completions.isEmpty)
+        XCTAssertEqual(try outputs(), [])
+    }
+
+    /// A caller waiting for another run (the boot's, say) is cancelled: it
+    /// stops that run too, rather than leaving it going past its time.
+    func testCancelledWaiterStopsTheRunGoing() async throws {
+        let core = FakeCore([QueuedBatch(batch: 12, items: [item(0, .video, batch: 12)])])
+        let calls = Calls(), stopped = Calls()
+        let queued = QueuedPreparer(core: core, preparers: preparers(calls, video: untilInactive(calls, stopped: stopped)))
+        let first = Task { await queued.run(until: nil) }
+        await waitUntil { calls.count("/queued/12/0") == 1 }
+        let waiter = Task { await queued.run(until: nil) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(stopped.sources.isEmpty)
+        waiter.cancel()
+        let waited = await waiter.value
+        let ran = await first.value
+        XCTAssertEqual(waited, .left)
+        XCTAssertEqual(ran, .left)
+        XCTAssertEqual(stopped.sources, ["/queued/12/0"])
+    }
+
+    /// A caller with a deadline (the refresh) does not outlive it while
+    /// another run is going: that run stops at the deadline.
+    func testWaiterWithADeadlineStopsTheRunGoingAtIt() async throws {
+        let core = FakeCore([QueuedBatch(batch: 13, items: [item(0, .video, batch: 13)])])
+        let calls = Calls(), stopped = Calls()
+        let queued = QueuedPreparer(core: core, preparers: preparers(calls, video: untilInactive(calls, stopped: stopped)))
+        let first = Task { await queued.run(until: nil) }
+        await waitUntil { calls.count("/queued/13/0") == 1 }
+        let started = ContinuousClock.now
+        let waited = await queued.run(until: .now + .milliseconds(300))
+        XCTAssertEqual(waited, .left)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3))
+        let ran = await first.value
+        XCTAssertEqual(ran, .left)
+        XCTAssertEqual(stopped.sources, ["/queued/13/0"])
+        let completions = await core.completions
+        XCTAssertTrue(completions.isEmpty)
     }
 
     func testFileUsesSourceAsIs() async throws {

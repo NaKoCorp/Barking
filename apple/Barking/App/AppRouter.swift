@@ -1,9 +1,7 @@
 import BarkingKit
 import Foundation
 import Observation
-#if BARKING_DEV
 import UIKit
-#endif
 
 /// Where the app is: onboarding, or ready with its `CoreService`. Keeps a card
 /// link opened before the identity exists (spec iOS messaging, Review Focus 3).
@@ -112,15 +110,19 @@ final class AppRouter {
         if let i = args.firstIndex(of: "-BarkingUITestOpenCard"), i + 1 < args.count {
             router.pendingCardLink = args[i + 1]
         }
-        // After `clearPreparing` above: what a share queued is prepared now.
-        router.prepareQueued()
+        // After `clearPreparing` above: what a share queued is prepared now,
+        // unless iOS launched the app for a background task, whose handler
+        // runs it within that task's time.
+        if UIApplication.shared.applicationState != .background { router.prepareQueued() }
         return router
         #else
         let router = AppRouter(start: initialState(
             opening: { try DeviceFactory.openExisting(lockTimeoutMs: Budget.appLockMs) },
             runner: AppCallRunner()))
-        // After `clearPreparing` above: what a share queued is prepared now.
-        router.prepareQueued()
+        // After `clearPreparing` above: what a share queued is prepared now,
+        // unless iOS launched the app for a background task, whose handler
+        // runs it within that task's time.
+        if UIApplication.shared.applicationState != .background { router.prepareQueued() }
         return router
         #endif
     }
