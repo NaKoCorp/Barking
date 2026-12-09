@@ -299,12 +299,21 @@ impl QueuedItem {
 }
 
 /// A contact the share sheet offers (`share_targets`).
-#[derive(Debug, uniffi::Record)]
+#[derive(uniffi::Record)]
 pub struct ShareTarget {
     pub contact: Contact,
     /// Unix seconds of the newest message with the contact, either way;
     /// `None` without any.
     pub last_at: Option<u64>,
+}
+
+/// No contact: neither its name nor its fingerprint.
+impl fmt::Debug for ShareTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShareTarget")
+            .field("last_at", &self.last_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One attachment of a message, as its bubble shows it.

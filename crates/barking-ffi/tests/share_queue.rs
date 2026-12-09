@@ -169,6 +169,12 @@ fn share_targets_lists_recent_first() {
     assert!(targets[0].last_at.is_some());
     assert_eq!(targets[1].contact.fingerprint, fb);
     assert_eq!(targets[1].last_at, None);
+    // No name nor fingerprint in the debug form.
+    let shown = format!("{targets:?}");
+    assert!(
+        !shown.contains("Carol") && !shown.contains("Bob") && !shown.contains(&fc),
+        "{shown}"
+    );
 }
 
 /// A device opened without an attachment directory (an extension's

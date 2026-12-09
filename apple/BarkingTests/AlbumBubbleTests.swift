@@ -260,6 +260,22 @@ final class AlbumBubbleTests: XCTestCase {
                                            askOutcome: nil))
     }
 
+    /// A shared album the app has not prepared yet (partie G) is cancelled
+    /// as the album's cancel (C-T10): a named action and the overlay's
+    /// button; my own album of photos being prepared keeps none.
+    func testQueuedAlbumCancels() {
+        let queued = [item(.preparing, path: "/s/0"), item(.preparing, path: "/s/1")]
+        XCTAssertTrue(AlbumPhase.queued(queued))
+        XCTAssertFalse(AlbumPhase.queued([item(.uploading)]))
+        XCTAssertFalse(AlbumPhase.queued([]))
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: nil), askOutcome: nil, queued: true), [.cancel])
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: nil), askOutcome: nil, queued: false), [])
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: 0.4), askOutcome: nil, queued: false), [.cancel])
+        XCTAssertNil(AlbumBubble.tapAction(.preparing(progress: nil), askOutcome: nil), "a tap never cancels")
+        XCTAssertTrue(AlbumOverlay.cancels(.preparing(progress: nil), queued: true))
+        XCTAssertFalse(AlbumOverlay.cancels(.preparing(progress: nil), queued: false))
+    }
+
     func testPlayHint() {
         XCTAssertEqual(AlbumBubble.DoubleTap.play(2).hint, "Double-tap to play the video")
         XCTAssertNil(AlbumBubble.DoubleTap.play(2).action)

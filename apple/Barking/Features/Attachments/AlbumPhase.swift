@@ -93,6 +93,14 @@ enum AlbumPhase: Equatable {
         items.contains { $0.phase == .preparing || $0.phase == .uploading || ($0.phase == .failed && $0.path != nil) }
     }
 
+    /// A shared album the app has not prepared yet (partie G): an item
+    /// `.preparing`. Its "Préparation" offers the album's cancel (C-T10),
+    /// which erases its message; my own album of photos being prepared
+    /// offers none.
+    static func queued(_ items: [AttachmentInfo]) -> Bool {
+        items.contains { $0.phase == .preparing }
+    }
+
     /// An unavailable item among others stays in the grid, dimmed.
     static func cellDimmed(_ info: AttachmentInfo, in phase: AlbumPhase) -> Bool {
         info.phase == .unavailable && phase != .unavailable

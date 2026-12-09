@@ -101,7 +101,7 @@ struct AlbumBubble: View {
         // Photos are edge to edge: the 2 pt gaps show the neutral card.
         .background(Color.surfaceCard)
         .overlay {
-            AlbumOverlay(phase: phase, askOutcome: askOutcome, onAction: onAction)
+            AlbumOverlay(phase: phase, askOutcome: askOutcome, queued: AlbumPhase.queued(items), onAction: onAction)
                 .padding(8)
         }
         .accessibilityHidden(true)
@@ -278,11 +278,13 @@ extension AlbumBubble {
     }
 
     /// The actions VoiceOver offers on the bubble, as the phase allows.
-    static func actions(_ phase: AlbumPhase, askOutcome: AskOutcome?) -> [AlbumAction] {
+    /// `queued`: a shared album not prepared yet (`AlbumPhase.queued`).
+    static func actions(_ phase: AlbumPhase, askOutcome: AskOutcome?, queued: Bool = false) -> [AlbumAction] {
         switch phase {
         case .uploading, .downloading: [.cancel]
-        // A video's compression can be cancelled; photos alone cannot.
-        case .preparing(let progress): progress == nil ? [] : [.cancel]
+        // A video's compression can be cancelled, and a shared album not
+        // prepared yet; my photos alone cannot.
+        case .preparing(let progress): progress == nil && !queued ? [] : [.cancel]
         case .toDownload: [.download]
         case .failed: [.retry]
         case .expired(let asksLeft): canAsk(asksLeft: asksLeft, outcome: askOutcome) ? [.askAgain] : []
@@ -562,6 +564,9 @@ private struct AlbumCell: View {
 struct AlbumOverlay: View {
     let phase: AlbumPhase
     let askOutcome: AskOutcome?
+    /// A shared album not prepared yet (`AlbumPhase.queued`): its
+    /// "Preparing" carries the cancel.
+    var queued = false
     let onAction: (AlbumAction) -> Void
 
     @Environment(\.locale) private var locale
@@ -614,6 +619,14 @@ struct AlbumOverlay: View {
                     circleButton("xmark", label: "Cancel") { onAction(.cancel) }
                 }
                 onScrim(Self.preparing(progress, bundle: strings, locale: locale))
+            }
+        case .preparing(nil) where queued:
+            // Shared, not prepared yet (partie G): the album's cancel.
+            VStack(spacing: Space.s2) {
+                circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                    .frame(width: Self.circle, height: Self.circle)
+                    .background(Color.scrim, in: .circle)
+                onScrim(Text("Preparing").font(Self.words))
             }
         case .preparing(nil):
             VStack(spacing: Space.s2) {
@@ -697,6 +710,16 @@ struct AlbumOverlay: View {
     /// goes through to the cell under it.
     private func onScrim(_ text: some View) -> some View {
         text.onScrim()
+    }
+
+    /// The overlay carries a cancel button: a transfer's ring, a video's
+    /// compression, or a shared album not prepared yet.
+    static func cancels(_ phase: AlbumPhase, queued: Bool) -> Bool {
+        switch phase {
+        case .uploading, .downloading: true
+        case .preparing(let progress): progress != nil || queued
+        case .toDownload, .failed, .expired, .ready, .unavailable: false
+        }
     }
 
     /// "Tap to download · 48 MB": the words in the words' font, the size in
