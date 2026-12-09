@@ -202,7 +202,8 @@ private struct ShareErrorLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-            Text(verbatim: "✗").font(.bSymbol(13, relativeTo: .footnote)).accessibilityHidden(true)
+            Image(systemName: "exclamationmark.triangle").font(.bSymbol(13, relativeTo: .footnote))
+                .accessibilityHidden(true)
             Text(text).font(.bBodySmall).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(Color.danger)
@@ -255,7 +256,7 @@ private struct ShareItemTile: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: 11, y: -11)
-                .accessibilityLabel(Text("Remove"))
+                .accessibilityLabel(Text("Remove \(name)"))
                 .accessibilityIdentifier("share.removeItem")
             }
         }
@@ -276,15 +277,18 @@ private struct ShareItemTile: View {
         }
     }
 
-    /// "Photo 1 of 3", "Video 2 of 3", "File, name".
-    private var label: Text {
+    /// "Photo 1 of 3", "Video 2 of 3", "File, name": the tile's label, and
+    /// what its remove button names.
+    private var name: String {
         switch item.kind {
-        case .photo: Text("Photo \(position) of \(count)")
-        case .video: Text("Video \(position) of \(count)")
+        case .photo: String(localized: "Photo \(position) of \(count)")
+        case .video: String(localized: "Video \(position) of \(count)")
         case .file, .voice:
-            if let name = item.fileName { Text("File, \(name)") } else { Text("File") }
+            if let file = item.fileName { String(localized: "File, \(file)") } else { String(localized: "File") }
         }
     }
+
+    private var label: Text { Text(verbatim: name) }
 
     private var value: Text {
         switch item.state {
@@ -313,7 +317,8 @@ private struct ShareItemTile: View {
                 return UIImage(cgImage: image)
             }.value
         case .video:
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            // The staged copy has no extension: read as the item's MIME.
+            let generator = AVAssetImageGenerator(asset: VideoPoster.asset(url: url, mime: item.mime))
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: pixels, height: pixels)
             guard let frame = try? await generator.image(at: .zero) else { return nil }

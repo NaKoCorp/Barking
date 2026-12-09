@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import Barking
@@ -328,6 +329,38 @@ final class QueuedPreparerTests: XCTestCase {
             } catch {
                 XCTAssertEqual(error as? ItemFailure, .permanent)
             }
+        }
+    }
+
+    /// The queued source has no extension (`<attachments>/<id>/source`):
+    /// the video is read as the MIME the extension gave (allowlisted), a
+    /// QuickTime movie from Photos included, and prepared end to end.
+    func testVideoWithoutExtensionIsPrepared() async throws {
+        let cases: [(AVFileType, String)] = [(.mov, "video/quicktime"), (.mp4, "video/mp4")]
+        for (type, mime) in cases {
+            var options = VideoFixture.Options()
+            options.size = CGSize(width: 320, height: 240)
+            options.seconds = 1
+            options.fileType = type
+            // QuickTime metadata is the .mov's business.
+            options.metadata = type == .mov
+            options.timedLocation = type == .mov
+            let written = try await VideoFixture.write(options, to: dir)
+            let source = dir.appending(path: "source-\(mime.split(separator: "/").last ?? "")")
+            try FileManager.default.moveItem(at: written, to: source)
+            let bytes = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)
+            let queued = QueuedItem(index: 0, path: source.path, kind: .video, fileName: nil, mime: mime,
+                                    bytes: bytes.uint64Value)
+
+            let input = try await QueuedPreparers.live.video(queued) { true }
+
+            XCTAssertEqual(input.kind, .video, mime)
+            XCTAssertEqual(input.mime, "video/mp4", mime)
+            XCTAssertEqual(input.durationMs, 1000, mime)
+            XCTAssertGreaterThan(input.width, 0, mime)
+            XCTAssertNotEqual(input.path, source.path, mime)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: input.path), mime)
+            try? FileManager.default.removeItem(atPath: input.path)
         }
     }
 

@@ -46,10 +46,12 @@ struct QueuedPreparers: Sendable {
             }
         },
         video: { item, isActive in
+            // `<attachments>/<id>/source` has no extension: read as the
+            // MIME the extension gave (allowlisted).
             let source = URL(filePath: item.path)
             let probe: VideoProbe
             do {
-                probe = try await VideoPreparer.probe(source)
+                probe = try await VideoPreparer.probe(source, mime: item.mime)
             } catch is CancellationError {
                 throw ItemFailure.transient
             } catch {
@@ -58,7 +60,7 @@ struct QueuedPreparers: Sendable {
             guard !probe.tooLarge else { throw ItemFailure.permanent }
             let into = try preparingDirectory()
             do {
-                return try await VideoPreparer.prepare(source, probe: probe, into: into,
+                return try await VideoPreparer.prepare(source, mime: item.mime, probe: probe, into: into,
                                                        isActive: isActive, progress: { _ in }).input
             } catch VideoPreparationError.unreadable, VideoPreparationError.tooLarge {
                 throw ItemFailure.permanent
