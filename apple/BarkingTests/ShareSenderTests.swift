@@ -4,8 +4,8 @@ import XCTest
 
 /// The share extension's send (spec partie G, ruling "opening the core in
 /// the extension"; pre-flight PF2): items are queued with the text as their
-/// caption, or the text goes to each contact, then a quick sync whose
-/// failure is ignored. A busy core keeps the staged files and names the
+/// caption, or the text goes to each contact, then (a text only) a quick
+/// sync whose failure is ignored. A busy core keeps the staged files and names the
 /// contacts the text already went to.
 final class ShareSenderTests: XCTestCase {
     private var staged: URL!
@@ -64,8 +64,9 @@ final class ShareSenderTests: XCTestCase {
             QueuedInput(path: staged.appending(path: "1").path, kind: .file, fileName: "a.pdf", mime: "application/pdf"),
         ])
         XCTAssertEqual(device.texts.count, 0)
-        XCTAssertEqual(device.events, ["queue", "quick"])
-        XCTAssertEqual(device.quickDeadlines, [Budget.shareSyncMs])
+        // Nothing of an item can go before the app prepares it: no quick sync.
+        XCTAssertEqual(device.events, ["queue"])
+        XCTAssertEqual(device.quickDeadlines, [])
     }
 
     func testTextOnlySendsEachContact() async throws {
@@ -78,6 +79,7 @@ final class ShareSenderTests: XCTestCase {
         XCTAssertTrue(device.texts.allSatisfy { $0.text == "Bonjour" })
         XCTAssertEqual(device.queued.count, 0)
         XCTAssertEqual(device.events, contacts.map { "text:\($0)" } + ["quick"])
+        XCTAssertEqual(device.quickDeadlines, [Budget.shareSyncMs])
     }
 
     func testLockedCoreKeepsItems() async throws {
@@ -147,10 +149,10 @@ final class ShareSenderTests: XCTestCase {
         let device = ShareFake()
         device.quickError = BarkingError.Network(detail: "down")
 
-        let outcome = try await sender(device).send(items: try readyItems(), text: "", to: contacts)
+        let outcome = try await sender(device).send(items: [], text: "Bonjour", to: ["c1"])
 
         XCTAssertEqual(outcome, .sent)
-        XCTAssertEqual(device.events, ["queue", "quick"])
+        XCTAssertEqual(device.events, ["text:c1", "quick"])
     }
 
     /// The app's device handle is a share device.

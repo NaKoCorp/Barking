@@ -109,9 +109,13 @@ final class ShareModelTests: XCTestCase {
         (0..<count).map { _ in NSItemProvider(item: Data([0x89]) as NSData, typeIdentifier: UTType.png.identifier) }
     }
 
+    /// The haptics the model played, in order.
+    private var haptics: [Haptic] = []
+
     private func model(gate: ShareGateState = .open, intake: FakeIntake = FakeIntake(), sender: FakeSender = FakeSender(),
                        targets: FakeTargets = FakeTargets(), owner: FakeOwner = FakeOwner(true)) -> ShareModel {
-        ShareModel(intake: intake, sender: sender, targets: targets, gate: gate, owner: owner)
+        ShareModel(intake: intake, sender: sender, targets: targets, gate: gate, owner: owner,
+                   haptic: { [unowned self] in self.haptics.append($0) })
     }
 
     // MARK: Tests
@@ -173,12 +177,17 @@ final class ShareModelTests: XCTestCase {
         for fp in ["a", "b", "c", "d", "e"] { m.toggle(fp) }
         XCTAssertEqual(m.chosen, ["a", "b", "c", "d", "e"])
         XCTAssertFalse(m.limitHint)
+        XCTAssertEqual(haptics, [])
         m.toggle("f")
         XCTAssertEqual(m.chosen, ["a", "b", "c", "d", "e"], "a 6th recipient is refused")
         XCTAssertTrue(m.limitHint)
+        XCTAssertEqual(haptics, [.limit], "the refusal is felt")
+        m.toggle("f")
+        XCTAssertEqual(haptics, [.limit, .limit], "each refusal")
         m.toggle("c")
         XCTAssertEqual(m.chosen, ["a", "b", "d", "e"], "a second tap removes")
         XCTAssertFalse(m.limitHint)
+        XCTAssertEqual(haptics, [.limit, .limit])
     }
 
     func testSearchMatchesAccentInsensitive() async {
@@ -326,6 +335,7 @@ final class ShareModelTests: XCTestCase {
         let sending = Task { await m.send() }
         await Task.yield()
         XCTAssertEqual(m.phase, .sending)
+        XCTAssertTrue(m.blocksDismiss, "no swipe down while sending")
         m.cancel()
         XCTAssertEqual(intake.discards, 0, "the staged files stay while the core may move them")
         intake.release()
@@ -333,6 +343,24 @@ final class ShareModelTests: XCTestCase {
         XCTAssertTrue(sent, "the send goes on: the sheet closes as sent, never as cancelled")
         XCTAssertEqual(sender.calls.count, 1)
         XCTAssertEqual(intake.discards, 1)
+    }
+
+    /// The sheet's swipe down is refused only while a send runs.
+    func testBlocksDismissOnlyWhileSending() async {
+        let sender = FakeSender()
+        sender.error = .busy(sent: [])
+        let m = model(gate: .locked, sender: sender, owner: FakeOwner(true))
+        XCTAssertFalse(m.blocksDismiss, "locked")
+        await m.start([])
+        await m.unlock()
+        XCTAssertEqual(m.phase, .ready)
+        XCTAssertFalse(m.blocksDismiss, "ready")
+        m.text = "Bonjour"
+        m.toggle("a")
+        let sent = await m.send()
+        XCTAssertFalse(sent)
+        XCTAssertEqual(m.phase, .busy)
+        XCTAssertFalse(m.blocksDismiss, "busy: the sheet can go")
     }
 
     func testFailedTargetsLoadOffersARetry() async {

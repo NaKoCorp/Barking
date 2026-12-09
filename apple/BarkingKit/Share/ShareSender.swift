@@ -31,10 +31,11 @@ public enum ShareSendError: Error, Sendable, Equatable {
 /// The share extension's send (spec partie G, ruling "opening the core in
 /// the extension"): the staged items are queued with the text as their
 /// caption, or, without items, the text goes to each contact (one call and
-/// one lock each). Then a quick sync of `Budget.shareSyncMs`, whose failure
-/// is ignored: the app sends at its next sync. Never prepares, uploads,
-/// sweeps or runs a full sync. The device calls block (the lock wait), so
-/// they run off the caller's thread.
+/// one lock each), then a quick sync of `Budget.shareSyncMs`, whose failure
+/// is ignored: the app sends at its next sync. Queued items get none: the
+/// app prepares them first, so the sync would have nothing of them to
+/// send. Never prepares, uploads, sweeps or runs a full sync. The device
+/// calls block (the lock wait), so they run off the caller's thread.
 public struct ShareSender: Sendable {
     private static let log = Logger(subsystem: "barking", category: "share-send")
 
@@ -103,6 +104,7 @@ public struct ShareSender: Sendable {
             throw ShareSendError.failed(sent: sent)
         }
 
+        guard inputs.isEmpty else { return .sent }
         do {
             _ = try device.quickSync(deadlineMs: Budget.shareSyncMs)
         } catch {

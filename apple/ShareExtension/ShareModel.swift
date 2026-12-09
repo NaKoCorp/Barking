@@ -107,6 +107,7 @@ final class ShareModel {
     @ObservationIgnored private let owner: any OwnerChecking
     /// The gate after a successful owner check (the identity may be missing).
     @ObservationIgnored private let regate: @MainActor () -> ShareGateState
+    @ObservationIgnored private let haptic: @MainActor (Haptic) -> Void
     @ObservationIgnored private var providers: [ShareProvider] = []
     @ObservationIgnored private var started = false
     @ObservationIgnored private var unlocking = false
@@ -115,12 +116,14 @@ final class ShareModel {
     @ObservationIgnored private var ended = false
 
     init(intake: any ShareIntaking, sender: any ShareSending, targets: any ShareTargetsLoading, gate: ShareGateState,
-         owner: any OwnerChecking, regate: @escaping @MainActor () -> ShareGateState = { .open }) {
+         owner: any OwnerChecking, regate: @escaping @MainActor () -> ShareGateState = { .open },
+         haptic: @escaping @MainActor (Haptic) -> Void = { $0.play() }) {
         self.intake = intake
         self.sender = sender
         self.loader = targets
         self.owner = owner
         self.regate = regate
+        self.haptic = haptic
         phase = switch gate {
         case .locked: .locked
         case .notReady: .notReady
@@ -151,6 +154,10 @@ final class ShareModel {
         return !items.contains { if case .failed = $0.state { true } else { false } }
     }
 
+    /// A send runs: the sheet refuses its swipe down, as its Cancel (the
+    /// message may already be queued).
+    var blocksDismiss: Bool { phase == .sending }
+
     static func name(of target: ShareTarget) -> String { target.contact.alias ?? target.contact.displayName }
 
     // MARK: Actions
@@ -180,13 +187,15 @@ final class ShareModel {
         if started { await load() }
     }
 
-    /// Chooses or drops a recipient; a 6th is refused with the hint.
+    /// Chooses or drops a recipient; a 6th is refused with the hint and
+    /// the warning haptic.
     func toggle(_ fingerprint: String) {
         if let i = chosen.firstIndex(of: fingerprint) {
             chosen.remove(at: i)
             limitHint = false
         } else if chosen.count >= Self.maxRecipients {
             limitHint = true
+            haptic(.limit)
         } else {
             chosen.append(fingerprint)
             limitHint = false

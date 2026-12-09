@@ -129,6 +129,7 @@ final class ShareIntakeTests: XCTestCase {
 
         XCTAssertEqual(copied.state, .failed(.tooLarge))
         XCTAssertEqual(sessionEntries(), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: session.path), "refused before any copy")
     }
 
     func testExactLimitAccepted() async throws {

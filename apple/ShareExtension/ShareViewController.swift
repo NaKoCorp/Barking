@@ -1,4 +1,5 @@
 import BarkingKit
+import Observation
 import SwiftUI
 import UIKit
 
@@ -15,6 +16,7 @@ final class ShareViewController: UIViewController {
                               targets: DeviceTargets(), gate: ShareGate.state(), owner: LiveOwner(),
                               regate: { ShareGate.state(unlocked: true) })
         model = made
+        track(made)
         let root = ShareView(model: made) { [weak self] end in self?.finish(end) }
         let host = UIHostingController(rootView: root)
         addChild(host)
@@ -30,6 +32,15 @@ final class ShareViewController: UIViewController {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
         // Kept until the owner check succeeds when the lock holds.
         Task { await made.start(providers) }
+    }
+
+    /// Follows `ShareModel.blocksDismiss`: no swipe down while a send runs,
+    /// as Cancel.
+    private func track(_ sheet: ShareModel) {
+        let blocks = withObservationTracking { sheet.blocksDismiss } onChange: { [weak self] in
+            Task { @MainActor in self?.track(sheet) }
+        }
+        isModalInPresentation = blocks
     }
 
     /// This share's staging folder, `<shareInbox>/<UUID>`; a temporary one
