@@ -285,6 +285,22 @@ final class UITestSeedTests: XCTestCase {
         }
     }
 
+    /// `contacts6`: Sam and five more, all of them share targets (partie G:
+    /// one more than a share may go to).
+    func testContacts6SeedsSixShareTargets() throws {
+        try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "contacts6",
+                              "-BarkingUITestSeedCard", samCardForTests])
+        let device = try XCTUnwrap(DeviceFactory.openExisting(lockTimeoutMs: 1_000))
+        XCTAssertEqual(Set(try device.contacts().compactMap(\.alias)), Set(["Sam"] + UITestSeed.moreContacts))
+        XCTAssertEqual(try device.shareTargets().count, 6)
+    }
+
+    func testContacts6WithoutCardThrows() {
+        XCTAssertThrowsError(try UITestSeed.apply(["-BarkingUITestReset", "-BarkingUITestSeed", "contacts6"])) {
+            XCTAssertEqual($0 as? UITestSeed.Error, .missingCard("contacts6"))
+        }
+    }
+
     /// `-BarkingUITestAlbumSent`: the seeded album reads as sent, so it opens
     /// in the viewer; the real core still has it uploading.
     func testAlbumSentReadsTheUploadAsSent() throws {

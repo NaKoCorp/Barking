@@ -87,9 +87,9 @@ freshness() {
   # XcodeGen lists sources from folders: an added, edited-newer or removed file
   # must regenerate. One find; the sorted list also catches deletions.
   local list="$apple/build/xcodegen-files.txt" now
-  now="$(cd "$apple" && find Barking BarkingKit NotificationService BarkingTests BarkingUITests TestPlans -type f 2>/dev/null | LC_ALL=C sort)"
+  now="$(cd "$apple" && find Barking BarkingKit NotificationService ShareExtension BarkingTests BarkingUITests TestPlans -type f 2>/dev/null | LC_ALL=C sort)"
   if [ ! -f "$proj" ] || [ "$apple/project.yml" -nt "$proj" ] \
-     || [ "$(cd "$apple" && find Barking BarkingKit NotificationService BarkingTests BarkingUITests TestPlans -type f -newer "$proj" -print -quit 2>/dev/null)" ] \
+     || [ "$(cd "$apple" && find Barking BarkingKit NotificationService ShareExtension BarkingTests BarkingUITests TestPlans -type f -newer "$proj" -print -quit 2>/dev/null)" ] \
      || [ ! -f "$list" ] || [ "$now" != "$(cat "$list")" ]; then
     step "xcodegen" bash -c "cd '$apple' && xcodegen generate >/dev/null"
     mkdir -p "$apple/build" && printf '%s\n' "$now" | sed '/^$/d' > "$list"

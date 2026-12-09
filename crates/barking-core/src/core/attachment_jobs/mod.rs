@@ -145,6 +145,9 @@ pub enum TransferJob {
 /// What a bubble shows of an attachment (spec partie H, "États").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentPhase {
+    /// Mine, shared from the extension, its source not prepared yet
+    /// (`share_queue`): "En préparation", cancel. Its `path` is the source.
+    Preparing,
     /// Mine, its chunks going to the holders: "Envoi", a ring, cancel.
     Uploading,
     /// Mine, sealed: the delivery states under the bubble.

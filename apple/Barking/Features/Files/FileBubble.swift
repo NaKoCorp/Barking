@@ -15,6 +15,9 @@ enum FileBubbleContent: Equatable {
     case unavailable
     /// Mine, before the core has it.
     case preparing
+    /// Shared, not prepared by the app yet (partie G): "Preparing", with the
+    /// album's cancel (C-T10), which erases its message.
+    case queued
 }
 
 /// A message whose only attachment, or only local item, is a file (spec
@@ -188,6 +191,10 @@ struct FileBubble: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Retry"))
+        case .queued:
+            Button { onAction(.cancel) } label: { typeSquare("xmark").contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Cancel"))
         case .preparing:
             ZStack {
                 typeSquare(Self.symbol(info: info, local: local)).opacity(spinner ? 0 : 1)
@@ -230,7 +237,7 @@ struct FileBubble: View {
                 Text(VideoMeta(text: figures.joined(separator: " · "), figures: figures).styled).monospacedDigit()
             case .transfer(let transfer):
                 AlbumOverlay.tapToDownload(transfer, bundle: strings, locale: locale)
-            case .preparing:
+            case .preparing, .queued:
                 Text("Preparing").font(.attachmentWords)
             case .failed:
                 Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.white : Color.warnFg)
@@ -292,6 +299,7 @@ extension FileBubble {
     /// for mine) and its file is here. Ready without a file is unavailable.
     static func content(info: AttachmentInfo?, local: LocalItem?, phase: AlbumPhase) -> FileBubbleContent {
         if local != nil { return .preparing }
+        if info?.phase == .preparing { return .queued }
         switch phase {
         case .preparing: return .preparing
         case .uploading, .downloading, .toDownload: return .transfer(phase)
@@ -363,6 +371,7 @@ extension FileBubble {
         case .failed: [.album(.retry)]
         case .expired(let asksLeft):
             AlbumBubble.actions(.expired(asksLeft: asksLeft), askOutcome: askOutcome).map { .album($0) }
+        case .queued: [.album(.cancel)]
         case .unavailable, .preparing: []
         }
     }
@@ -376,7 +385,7 @@ extension FileBubble {
         case .failed: .album(.retry)
         case .expired(let asksLeft):
             AlbumBubble.tapAction(.expired(asksLeft: asksLeft), askOutcome: askOutcome).map { .album($0) }
-        case .unavailable, .preparing: nil
+        case .unavailable, .preparing, .queued: nil
         }
     }
 
@@ -410,7 +419,7 @@ extension FileBubble {
         case .failed: state(.failed, outgoing: outgoing, bundle: bundle, locale: locale)
         case .expired: String(localized: "file.state.expired", bundle: bundle, locale: locale)
         case .unavailable: state(.unavailable, outgoing: outgoing, bundle: bundle, locale: locale)
-        case .preparing: state(.preparing(progress: nil), outgoing: outgoing, bundle: bundle, locale: locale)
+        case .preparing, .queued: state(.preparing(progress: nil), outgoing: outgoing, bundle: bundle, locale: locale)
         }
         let hint: String? = switch defaultAction(content, askOutcome: askOutcome) {
         case .open?: webContent ? String(localized: "Double-tap to share the file", bundle: bundle, locale: locale)
@@ -440,6 +449,7 @@ extension FileBubble {
         case .expired: "expired"
         case .unavailable: "unavailable"
         case .preparing: "preparing"
+        case .queued: "queued"
         }
         return "fileBubble.\(name)"
     }

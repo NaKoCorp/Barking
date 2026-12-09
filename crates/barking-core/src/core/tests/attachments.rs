@@ -157,14 +157,14 @@ use crate::store::AttachmentState;
 use std::path::{Path, PathBuf};
 
 /// Writes a prepared file of `len` bytes under `dir`, named `name`.
-fn prepared(dir: &Path, name: &str, len: usize) -> PathBuf {
+pub(super) fn prepared(dir: &Path, name: &str, len: usize) -> PathBuf {
     let path = dir.join(name);
     let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
     std::fs::write(&path, bytes).unwrap();
     path
 }
 
-fn photo(path: PathBuf) -> AttachmentInput {
+pub(super) fn photo(path: PathBuf) -> AttachmentInput {
     AttachmentInput {
         path,
         kind: MediaKind::Photo,
@@ -180,17 +180,17 @@ fn photo(path: PathBuf) -> AttachmentInput {
     }
 }
 
-fn count(c: &Core, sql: &str) -> i64 {
+pub(super) fn count(c: &Core, sql: &str) -> i64 {
     c.store.conn().query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
 /// Files and directories under `dir` (none if it does not exist).
-fn entries(dir: &Path) -> usize {
+pub(super) fn entries(dir: &Path) -> usize {
     std::fs::read_dir(dir).map_or(0, Iterator::count)
 }
 
 /// `pair`-like contact between `a` and a new party, sessions not opened.
-fn befriend(a: &mut Core, name: &str, seed: u8) -> (TempDir, Core) {
+pub(super) fn befriend(a: &mut Core, name: &str, seed: u8) -> (TempDir, Core) {
     let (d, mut c) = party(name, seed);
     let mut rng = StdRng::seed_from_u64(u64::from(seed));
     a.add_contact(&c.contact_card(name).unwrap(), Some(name), NOW, &mut rng)

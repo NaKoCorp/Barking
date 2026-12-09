@@ -245,7 +245,7 @@ struct PreviewPicture: Equatable {
         // Never in the sheet: a voice and a file have no picture.
         case .ready(.voice), .ready(.file): (url, mime, blurhash) = (nil, nil, nil)
         case .preparing where item.kind == .video:
-            (url, mime, blurhash) = (item.source, item.source.map(VideoPreparer.mime(of:)), item.probe?.blurhash)
+            (url, mime, blurhash) = (item.source, item.source.map { VideoPreparer.mime(of: $0) }, item.probe?.blurhash)
         case .preparing, .failed:
             (url, mime, blurhash) = (nil, nil, item.probe?.blurhash)
         }

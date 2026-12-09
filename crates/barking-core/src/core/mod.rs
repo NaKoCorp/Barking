@@ -39,6 +39,7 @@ mod root_lock;
 mod rotation;
 mod route;
 mod send;
+mod share_queue;
 mod sync;
 
 #[cfg(test)]
@@ -108,6 +109,7 @@ pub use rescue::{DropReason, RESCUE_AFTER_SECS, RESCUE_INTERVAL_SECS, RescueOutc
 pub use rotation::{MAX_BUNDLE_UPDATE_DELAY_SECS, MaintainOutcome};
 pub use route::{RouteEntry, RouteStep};
 pub use send::RetryAllReport;
+pub use share_queue::{QueuedBatch, QueuedInput, QueuedItem, ShareTarget};
 
 use log_limit::LogLimiter;
 

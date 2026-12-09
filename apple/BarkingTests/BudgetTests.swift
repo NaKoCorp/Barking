@@ -36,3 +36,13 @@ final class SharedPathsFallbackTests: XCTestCase {
         XCTAssertEqual(try SharedPaths.resolve(url, fallbackAllowed: false), url)
     }
 }
+
+/// The share extension's budgets (partie G): its lock wait and its quick
+/// sync fit the extension's time, and the lock wait is the app's.
+final class ShareBudgetTests: XCTestCase {
+    func testShareBudgets() {
+        XCTAssertEqual(Budget.shareLockMs, 10_000)
+        XCTAssertEqual(Budget.shareSyncMs, 8_000)
+        XCTAssertLessThan(Budget.shareSyncMs + Budget.shutdownMs, Budget.shareLockMs)
+    }
+}

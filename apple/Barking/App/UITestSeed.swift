@@ -9,9 +9,7 @@ import UIKit
 enum UITestFlags {
     /// `-BarkingUITestNoAnimations`: no animation anywhere, so a test never
     /// waits for one to end.
-    static var noAnimations: Bool {
-        ProcessInfo.processInfo.arguments.contains("-BarkingUITestNoAnimations")
-    }
+    static var noAnimations: Bool { Motion.testsOff }
 
     /// `-BarkingUITestFakeMic`: the conversation records with `FakeMicEngine`,
     /// access granted, so no simulator microphone is needed.
@@ -36,6 +34,18 @@ enum UITestFlags {
     /// `UITestFiles.samplePDF()` at once, without the system picker.
     static var pickFile: Bool {
         ProcessInfo.processInfo.arguments.contains("-BarkingUITestPickFile")
+    }
+
+    /// `-BarkingUITestShareSheet`: the share sheet opens over the chats,
+    /// with `UITestShare.sampleItems()` (partie G).
+    static var shareSheet: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestShareSheet")
+    }
+
+    /// `-BarkingUITestShareLocked`, with `-BarkingUITestShareSheet`: the
+    /// sheet starts locked, and "Unlock" succeeds.
+    static var shareLocked: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BarkingUITestShareLocked")
     }
 }
 
@@ -92,6 +102,7 @@ enum UITestSeed {
         case "video": try video(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "voice": try voice(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         case "file": try file(card: value(of: "-BarkingUITestSeedCard", in: arguments))
+        case "contacts6": try contacts6(card: value(of: "-BarkingUITestSeedCard", in: arguments))
         default: throw Error.unknownScenario(scenario)
         }
     }
@@ -107,6 +118,30 @@ enum UITestSeed {
         if let sam { try created.device.invite(contact: sam) }
         UserDefaults.standard.set(true, forKey: OnboardingModel.confirmedKey)
         return (created.device, sam)
+    }
+
+    /// The five contacts `contacts6` adds after Sam.
+    static let moreContacts = ["Bob", "Inès", "Léa", "Marc", "Tom"]
+
+    /// `ready`, then five more contacts (`moreContacts`): six in all, one
+    /// more than a share may go to (partie G). Their cards come from
+    /// throwaway identities made in a scratch directory, removed after.
+    private static func contacts6(card: String?) throws {
+        let (device, sam) = try ready(card: card)
+        guard sam != nil else { throw Error.missingCard("contacts6") }
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "ui-contacts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        for name in moreContacts {
+            let dir = scratch.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let config = DeviceConfig(dbPath: dir.appending(path: "barking.db").path,
+                                      lockPath: dir.appending(path: "barking.lock").path,
+                                      dbKey: Data((0..<32).map { _ in UInt8.random(in: 0...255) }),
+                                      lockTimeoutMs: 1_000, allowPrivate: false, attachmentsDir: "")
+            let other = try createDevice(config: config, deviceName: "iPhone").device
+            _ = try device.addContact(card: try other.contactCard(displayName: name), alias: name)
+        }
     }
 
     /// `ready`, then four real messages to Sam, whose states

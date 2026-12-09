@@ -121,6 +121,21 @@ final class VideoPreparerTests: XCTestCase {
         }
     }
 
+    /// A picked source is read as its extension says; a queued one (no
+    /// extension) as the MIME given, once allowlisted.
+    func testMimeOfSource() {
+        XCTAssertEqual(VideoPreparer.mime(of: URL(filePath: "/a/clip.mov")), "video/quicktime")
+        XCTAssertEqual(VideoPreparer.mime(of: URL(filePath: "/a/clip.mp4")), "video/mp4")
+        XCTAssertEqual(VideoPreparer.mime(of: URL(filePath: "/a/7/source")), "video/mp4")
+        XCTAssertEqual(VideoPreparer.mime(of: URL(filePath: "/a/7/source"), given: "video/quicktime"),
+                       "video/quicktime")
+        XCTAssertEqual(VideoPreparer.mime(of: URL(filePath: "/a/7/source"), given: "video/mp4"), "video/mp4")
+        XCTAssertEqual(VideoPreparer.mime(of: URL(filePath: "/a/7/source"), given: "text/html"), "video/mp4",
+                       "never trusted as is")
+        XCTAssertEqual(VideoPreparer.mime(of: URL(filePath: "/a/clip.mov"), given: "application/x-evil"),
+                       "video/quicktime")
+    }
+
     /// Hostile values from a crafted file never trap: they clamp.
     func testHostileValuesClamp() {
         XCTAssertEqual(VideoPreparer.durationMs(seconds: 1e20), UInt32.max)

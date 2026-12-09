@@ -8,8 +8,9 @@ import UIKit
 /// - `holdCompleted`: a hold-to-confirm reached its end.
 /// - `voiceStart`, `voiceLock`, `voiceCancel`: a voice recording starts, is
 ///   locked hands free, is cancelled (spec partie H; its send is `send`).
+/// - `limit`: a limit refuses a choice (a share's 6th recipient, partie G).
 enum Haptic: CaseIterable {
-    case success, error, send, holdCompleted, voiceStart, voiceLock, voiceCancel
+    case success, error, send, holdCompleted, voiceStart, voiceLock, voiceCancel, limit
 
     /// For `.sensoryFeedback`, where a state of the view drives it.
     var feedback: SensoryFeedback {
@@ -21,6 +22,7 @@ enum Haptic: CaseIterable {
         case .voiceStart: .impact(weight: .medium)
         case .voiceLock: .impact(weight: .light)
         case .voiceCancel: .warning
+        case .limit: .warning
         }
     }
 
@@ -36,6 +38,7 @@ enum Haptic: CaseIterable {
         case .voiceStart: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         case .voiceLock: UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .voiceCancel: UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case .limit: UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
     }
 }

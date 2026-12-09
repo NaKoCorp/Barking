@@ -54,6 +54,16 @@ final class AlbumPhaseTests: XCTestCase {
         XCTAssertEqual(AlbumPhase.of([], preparing: true), .preparing(progress: nil))
     }
 
+    /// A shared item the app has not prepared yet (partie G): the core's
+    /// `Preparing` gives the album's "Préparation", whatever the others are.
+    func testCorePreparingWins() throws {
+        XCTAssertEqual(AlbumPhase.of([item(.preparing), item(.uploading)], preparing: false), .preparing(progress: nil))
+        XCTAssertEqual(AlbumPhase.of([item(.unavailable), item(.preparing)], preparing: false), .preparing(progress: nil))
+        let fr = try bundle("fr")
+        XCTAssertEqual(AlbumPhase.of([item(.preparing)], preparing: false).label(bundle: fr, locale: Locale(identifier: "fr")),
+                       "Préparation")
+    }
+
     func testSentCountsAsReady() {
         XCTAssertEqual(AlbumPhase.of([item(.sent), item(.sent)], preparing: false), .ready)
     }

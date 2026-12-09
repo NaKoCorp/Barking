@@ -283,7 +283,7 @@ final class AttachmentSender {
              case .movie, .document: throw PhotoPreparationError.unreadable
              }
          },
-         probeVideo: @escaping @Sendable (URL) async throws -> VideoProbe = VideoPreparer.probe,
+         probeVideo: @escaping @Sendable (URL) async throws -> VideoProbe = { try await VideoPreparer.probe($0) },
          prepareVideo: @escaping VideoPreparation = { source, probe, isActive, progress in
              try await VideoPreparer.prepare(source, probe: probe, into: SharedPaths.preparing,
                                              isActive: isActive, progress: progress)

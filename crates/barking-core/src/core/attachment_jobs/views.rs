@@ -64,6 +64,7 @@ fn view(
     let a = attachment_of(&mut row.media)?;
     let expired = now >= a.expires_at;
     let phase = match row.state {
+        AttachmentState::Queued => AttachmentPhase::Preparing,
         AttachmentState::Uploading | AttachmentState::Reuploading => AttachmentPhase::Uploading,
         AttachmentState::Uploaded => AttachmentPhase::Sent,
         AttachmentState::UploadFailed | AttachmentState::DownloadFailed => AttachmentPhase::Failed,

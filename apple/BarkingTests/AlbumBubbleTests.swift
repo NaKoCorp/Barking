@@ -161,6 +161,27 @@ final class AlbumBubbleTests: XCTestCase {
                                              askOutcome: nil), .play(0))
     }
 
+    /// A shared item the app has not prepared yet (partie G): its picture
+    /// comes from its source, 240 px at most, and it never opens (the
+    /// source is not what will be sent).
+    func testCorePreparingCellsShowTheSourceSmall() throws {
+        let phase = AlbumPhase.of([item(.preparing, path: "/s/photo")], preparing: false)
+        let photo = try XCTUnwrap(AlbumBubble.cells(items: [item(.preparing, path: "/s/photo")], preparing: nil,
+                                                    phase: phase).first)
+        XCTAssertNil(photo.path)
+        XCTAssertFalse(photo.opens)
+        XCTAssertFalse(photo.ready)
+        XCTAssertEqual(photo.load(pixels: 900).path, "/s/photo")
+        XCTAssertEqual(photo.load(pixels: 900).pixels, AlbumBubble.preparingPixels)
+        XCTAssertEqual(photo.load(pixels: 100).pixels, 100)
+        XCTAssertEqual(AlbumBubble.preparingPixels, 240)
+        let clip = try XCTUnwrap(AlbumBubble.cells(items: [video(.preparing, path: "/s/clip")], preparing: nil,
+                                                   phase: phase).first)
+        XCTAssertEqual(clip.posterPath, "/s/clip")
+        XCTAssertFalse(clip.plays)
+        XCTAssertEqual(clip.load(pixels: 900).pixels, 240)
+    }
+
     /// Not downloaded: no poster yet, and a tap downloads it.
     func testVideoToDownloadHasNoPosterAndDownloads() throws {
         let phase = AlbumPhase.toDownload(total: 9 << 20)
@@ -237,6 +258,22 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertNil(AlbumBubble.tapAction(.preparing(progress: 0.4), askOutcome: nil), "a tap never cancels")
         XCTAssertNil(AlbumBubble.doubleTap(items: [], preparing: [localPhoto(4, 3)], phase: .preparing(progress: 0.4),
                                            askOutcome: nil))
+    }
+
+    /// A shared album the app has not prepared yet (partie G) is cancelled
+    /// as the album's cancel (C-T10): a named action and the overlay's
+    /// button; my own album of photos being prepared keeps none.
+    func testQueuedAlbumCancels() {
+        let queued = [item(.preparing, path: "/s/0"), item(.preparing, path: "/s/1")]
+        XCTAssertTrue(AlbumPhase.queued(queued))
+        XCTAssertFalse(AlbumPhase.queued([item(.uploading)]))
+        XCTAssertFalse(AlbumPhase.queued([]))
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: nil), askOutcome: nil, queued: true), [.cancel])
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: nil), askOutcome: nil, queued: false), [])
+        XCTAssertEqual(AlbumBubble.actions(.preparing(progress: 0.4), askOutcome: nil, queued: false), [.cancel])
+        XCTAssertNil(AlbumBubble.tapAction(.preparing(progress: nil), askOutcome: nil), "a tap never cancels")
+        XCTAssertTrue(AlbumOverlay.cancels(.preparing(progress: nil), queued: true))
+        XCTAssertFalse(AlbumOverlay.cancels(.preparing(progress: nil), queued: false))
     }
 
     func testPlayHint() {

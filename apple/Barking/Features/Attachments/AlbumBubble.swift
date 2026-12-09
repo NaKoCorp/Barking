@@ -101,7 +101,7 @@ struct AlbumBubble: View {
         // Photos are edge to edge: the 2 pt gaps show the neutral card.
         .background(Color.surfaceCard)
         .overlay {
-            AlbumOverlay(phase: phase, askOutcome: askOutcome, onAction: onAction)
+            AlbumOverlay(phase: phase, askOutcome: askOutcome, queued: AlbumPhase.queued(items), onAction: onAction)
                 .padding(8)
         }
         .accessibilityHidden(true)
@@ -128,6 +128,9 @@ extension AlbumBubble {
         let animated: Bool
         /// Unavailable among others: dimmed, with "No longer available".
         let dimmed: Bool
+        /// The longest side its picture is decoded at, whatever the cell's
+        /// size: a shared item's source before the app prepares it.
+        var maxPixel: Int?
 
         var ratio: CGFloat { AlbumLayout.ratio(width: width, height: height) }
         /// Its file is complete here.
@@ -140,8 +143,11 @@ extension AlbumBubble {
         /// What its picture loads from, at `pixels`. Readiness is part of
         /// it: a poster that failed on the head is tried again on the file.
         func load(pixels: Int) -> Load {
-            Load(path: posterPath ?? path, pixels: pixels, animated: animated, ready: ready)
+            Load(path: posterPath ?? path, pixels: capped(pixels), animated: animated, ready: ready)
         }
+
+        /// `pixels` within `maxPixel`.
+        func capped(_ pixels: Int) -> Int { maxPixel.map { min($0, pixels) } ?? pixels }
     }
 
     /// A cell's picture load (its task's identity).
@@ -161,6 +167,14 @@ extension AlbumBubble {
             }
         }
         return items.map { info in
+            if info.phase == .preparing {
+                // Shared, not prepared yet (partie G): a small picture of
+                // its source (a photo's, a video's first frame), never
+                // opened; the source is not what will be sent.
+                return CellContent(kind: info.kind, width: info.width, height: info.height, blurhash: nil, path: nil,
+                                   posterPath: info.path, mime: info.mime, durationMs: info.durationMs,
+                                   animated: false, dimmed: false, maxPixel: preparingPixels)
+            }
             let dimmed = AlbumPhase.cellDimmed(info, in: phase)
             let gone = info.phase == .unavailable
             return CellContent(kind: info.kind, width: info.width, height: info.height, blurhash: info.blurhash,
@@ -249,6 +263,10 @@ extension AlbumBubble {
     /// well within the images' cache (the viewer has the full budget).
     static let cellAnimatedBytes = 16 << 20
 
+    /// A shared item's picture before the app prepares it (partie G): its
+    /// source downsampled to this long side, never more.
+    static let preparingPixels = 240
+
     /// Pixels of the photo's long side for it to fill a cell of `cell`
     /// points sharply, within the prepared photo's 2048; 0 before layout.
     static func cellPixels(ratio: CGFloat, cell: CGSize, scale: CGFloat) -> Int {
@@ -260,11 +278,13 @@ extension AlbumBubble {
     }
 
     /// The actions VoiceOver offers on the bubble, as the phase allows.
-    static func actions(_ phase: AlbumPhase, askOutcome: AskOutcome?) -> [AlbumAction] {
+    /// `queued`: a shared album not prepared yet (`AlbumPhase.queued`).
+    static func actions(_ phase: AlbumPhase, askOutcome: AskOutcome?, queued: Bool = false) -> [AlbumAction] {
         switch phase {
         case .uploading, .downloading: [.cancel]
-        // A video's compression can be cancelled; photos alone cannot.
-        case .preparing(let progress): progress == nil ? [] : [.cancel]
+        // A video's compression can be cancelled, and a shared album not
+        // prepared yet; my photos alone cannot.
+        case .preparing(let progress): progress == nil && !queued ? [] : [.cancel]
         case .toDownload: [.download]
         case .failed: [.retry]
         case .expired(let asksLeft): canAsk(asksLeft: asksLeft, outcome: askOutcome) ? [.askAgain] : []
@@ -434,7 +454,7 @@ private struct AlbumCell: View {
     private var loaded: Bool { still != nil || animation != nil }
 
     private var pixels: Int {
-        AlbumBubble.cellPixels(ratio: content.ratio, cell: size, scale: displayScale)
+        content.capped(AlbumBubble.cellPixels(ratio: content.ratio, cell: size, scale: displayScale))
     }
 
     private var mediaLayers: some View {
@@ -544,6 +564,9 @@ private struct AlbumCell: View {
 struct AlbumOverlay: View {
     let phase: AlbumPhase
     let askOutcome: AskOutcome?
+    /// A shared album not prepared yet (`AlbumPhase.queued`): its
+    /// "Preparing" carries the cancel.
+    var queued = false
     let onAction: (AlbumAction) -> Void
 
     @Environment(\.locale) private var locale
@@ -596,6 +619,14 @@ struct AlbumOverlay: View {
                     circleButton("xmark", label: "Cancel") { onAction(.cancel) }
                 }
                 onScrim(Self.preparing(progress, bundle: strings, locale: locale))
+            }
+        case .preparing(nil) where queued:
+            // Shared, not prepared yet (partie G): the album's cancel.
+            VStack(spacing: Space.s2) {
+                circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                    .frame(width: Self.circle, height: Self.circle)
+                    .background(Color.scrim, in: .circle)
+                onScrim(Text("Preparing").font(Self.words))
             }
         case .preparing(nil):
             VStack(spacing: Space.s2) {
@@ -679,6 +710,16 @@ struct AlbumOverlay: View {
     /// goes through to the cell under it.
     private func onScrim(_ text: some View) -> some View {
         text.onScrim()
+    }
+
+    /// The overlay carries a cancel button: a transfer's ring, a video's
+    /// compression, or a shared album not prepared yet.
+    static func cancels(_ phase: AlbumPhase, queued: Bool) -> Bool {
+        switch phase {
+        case .uploading, .downloading: true
+        case .preparing(let progress): progress != nil || queued
+        case .toDownload, .failed, .expired, .ready, .unavailable: false
+        }
     }
 
     /// "Tap to download · 48 MB": the words in the words' font, the size in

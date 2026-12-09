@@ -364,9 +364,7 @@ struct Avatar: View {
             } else if let emoji = store?.emoji[fingerprint] {
                 Text(verbatim: emoji).font(.system(size: size * 0.5))
             } else {
-                Text(String(name.first ?? "?").uppercased())
-                    .font(.system(size: size * 0.38, weight: .bold))
-                    .foregroundStyle(c.text)
+                InitialAvatar.initial(of: name, size: size, color: c.text)
             }
         }
         .frame(width: size, height: size)

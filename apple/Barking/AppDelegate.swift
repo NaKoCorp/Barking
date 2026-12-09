@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         application.registerForRemoteNotifications()
         UNUserNotificationCenter.current().delegate = self
         BackgroundRefresh.register()
+        BackgroundPrepare.register()
         return true
     }
 

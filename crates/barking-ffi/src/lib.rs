@@ -25,7 +25,8 @@ use std::panic::{UnwindSafe, catch_unwind};
 
 pub use attachments::{
     AskOutcome, AttachmentInfo, AttachmentInput, AttachmentKind, AttachmentPhase,
-    AttachmentPreview, TransferSummary, attachment_auto_download,
+    AttachmentPreview, QueuedBatch, QueuedInput, QueuedItem, ShareTarget, TransferSummary,
+    attachment_auto_download,
 };
 pub use contacts::{
     CardPreview, ContactAvatar, ContactAvatarEntry, avatar_photo_max_bytes, inspect_card,

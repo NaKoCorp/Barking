@@ -38,6 +38,12 @@ public enum Budget {
     public static let extensionLockMs: UInt64 = 2_000
     /// The extension's work from its start; 5 s of margin on the 25 s.
     public static let extensionWorkMs: UInt64 = 17_000
+    /// Lock wait in the share extension (spec partie G): the user waits on
+    /// the sheet, in the foreground, so it waits as long as the app does.
+    public static let shareLockMs: UInt64 = 10_000
+    /// The share extension's quick sync after a queue or a text, so a text
+    /// leaves at once: under its lock wait, like the app's sync.
+    public static let shareSyncMs: UInt64 = 8_000
     /// Closing of a sync's runtime (barking-ffi `SHUTDOWN`).
     public static let shutdownMs: UInt64 = 1_000
 
