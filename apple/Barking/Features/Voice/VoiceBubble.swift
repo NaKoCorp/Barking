@@ -129,22 +129,20 @@ struct VoiceBubble: View {
             // One element: the row's actions stand for these controls.
             .accessibilityHidden(true)
             // Two rows in every phase (`rows`): the waveform and the meta
-            // slot, which says a play failure in place of the meta. Both
-            // are always laid out, one hidden, so the slot is as tall as
-            // the taller: at AX sizes, where the error wraps, a failure
-            // does not grow the bubble either.
+            // slot, which says a play failure in place of the meta. Below
+            // AX1 the slot is one line of fixed height, the error included;
+            // from AX1 it takes what it shows, so a failure (after a tap on
+            // this bubble) may grow this one bubble (controller ruling).
             VStack(alignment: .leading, spacing: 2) {
                 waveform(content)
-                let error = Self.rows(content, failed: failed).contains(.meta(.error))
-                ZStack(alignment: .topLeading) {
-                    meta(content, strings: strings)
-                        .opacity(error ? 0 : 1)
-                        .allowsHitTesting(!error)
-                    Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
-                        .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .opacity(error ? 1 : 0)
-                        .allowsHitTesting(false)
+                Group {
+                    if Self.rows(content, failed: failed).contains(.meta(.error)) {
+                        Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                            .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        meta(content, strings: strings)
+                    }
                 }
                 .modifier(MetaLine(wraps: wraps, height: metaHeight))
             }
@@ -442,9 +440,11 @@ extension VoiceBubble {
         return true
     }
 
-    /// "Couldn’t play this voice message", in the meta slot.
+    /// "Couldn’t play" (« Lecture impossible »), in the meta slot: the
+    /// long form did not fit one line at xxxLarge in French (controller
+    /// ruling, round 2). VoiceOver keeps the long form, in the row's value.
     static func errorText(bundle: Bundle, locale: Locale) -> String {
-        String(localized: "Couldn’t play this voice message", bundle: bundle, locale: locale)
+        String(localized: "Couldn’t play", bundle: bundle, locale: locale)
     }
 
     /// The meta while it goes up or down: "0:42 · 12 / 48 KB", the

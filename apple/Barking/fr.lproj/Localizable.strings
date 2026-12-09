@@ -1074,6 +1074,8 @@
 "Barking can’t use the microphone. Allow it in Settings." = "Barking ne peut pas utiliser le micro. Autorise-le dans Réglages.";
 "Couldn’t record the voice message" = "Impossible d’enregistrer le message vocal";
 "Couldn’t play this voice message" = "Impossible de lire ce message vocal";
+/* The voice bubble's meta slot: one line below AX1 (VoiceOver says the long form). */
+"Couldn’t play" = "Lecture impossible";
 
 /* Files (partie F): the preview sheet's file mode, the file bubble, its details and opening. */
 "File" = "Fichier";
