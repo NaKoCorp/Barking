@@ -104,7 +104,7 @@ struct PhotoViewer<Details: View>: View {
         .onChange(of: locale, initial: true) { _, new in model.language = (Bundle.strings(for: new), new) }
         .onAppear {
             guard !shown else { return }
-            withAnimation(UITestFlags.noAnimations ? nil : Motion.feedback) { shown = true }
+            withAnimation(Motion.fade) { shown = true }
         }
     }
 
@@ -118,7 +118,7 @@ struct PhotoViewer<Details: View>: View {
             onClose(!reduceMotion)
             return
         }
-        withAnimation(Motion.feedback) {
+        withAnimation(Motion.fade) {
             shown = false
         } completion: {
             onClose(false)
@@ -239,13 +239,13 @@ struct PhotoViewer<Details: View>: View {
             if savedShown { savedNote }
             if let page { bottomBar(page) }
         }
-        .foregroundStyle(Color.white)
+        .foregroundStyle(Color.onMedia)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .opacity(barsShown ? 1 : 0)
         .allowsHitTesting(barsShown)
         .accessibilityHidden(!barsShown)
         // A fade, Reduce Motion or not.
-        .animation(UITestFlags.noAnimations ? nil : Motion.feedback, value: barsShown)
+        .animation(Motion.fade, value: barsShown)
     }
 
     private var topBar: some View {
@@ -256,7 +256,7 @@ struct PhotoViewer<Details: View>: View {
                     .font(BarkingFont.sans(.subheadline, size: 15, weight: .semibold))
                 Text(verbatim: MessageSheetModel.dayAndTime(model.date, bundle: model.language.bundle,
                                                             locale: model.language.locale))
-                    .font(.bMeta).foregroundStyle(Color.white.opacity(0.85))
+                    .font(.bMeta).foregroundStyle(Color.onMedia)
             }
             .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -398,9 +398,9 @@ private struct ViewerPage: View {
             .overlay {
                 if failed {
                     Image(systemName: "photo").font(.bSymbol(28, weight: .semibold, maximum: 40))
-                        .foregroundStyle(Color.white.opacity(0.6))
+                        .foregroundStyle(Color.onMedia)
                 } else if near {
-                    ProgressView().tint(Color.white).opacity(spinner ? 1 : 0)
+                    ProgressView().tint(Color.onMedia).opacity(spinner ? 1 : 0)
                         .task {
                             try? await Task.sleep(for: .milliseconds(300))
                             if !Task.isCancelled { spinner = true }
@@ -486,12 +486,12 @@ private struct VideoPage: View {
 
     @ViewBuilder private var playButton: some View {
         if let onPlay {
-            Button(action: onPlay) { PlayButton(diameter: Self.diameter, symbol: 24) }
+            Button(action: onPlay) { PlayButton(diameter: Self.diameter) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Play"))
                 .accessibilityIdentifier("viewer.play")
         } else {
-            PlayButton(diameter: Self.diameter, symbol: 24)
+            PlayButton(diameter: Self.diameter)
         }
     }
 
@@ -501,7 +501,7 @@ private struct VideoPage: View {
         if let ms = page.durationMs {
             Text(verbatim: DurationText.clock(ms: ms))
                 .font(.bMeta).monospacedDigit()
-                .foregroundStyle(Color.white.opacity(0.85))
+                .foregroundStyle(Color.onMedia)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .lineLimit(1)
                 .padding(.horizontal, 6).padding(.vertical, 2)

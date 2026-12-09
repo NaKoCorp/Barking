@@ -41,6 +41,22 @@ final class VideoPreparerTests: XCTestCase {
         XCTAssertEqual(size(721, 405), CGSize(width: 720, height: 404))
     }
 
+    /// The unscaled shown size is the bounding box of the natural size
+    /// through the transform: the same for `outputSize` and the share
+    /// extension's queued item (Task 3 fix).
+    func testShownSize() {
+        let natural = CGSize(width: 1920, height: 1080)
+        XCTAssertEqual(VideoPreparer.shownSize(natural: natural, transform: .identity), natural)
+        XCTAssertEqual(VideoPreparer.shownSize(natural: natural, transform: CGAffineTransform(rotationAngle: .pi / 2)),
+                       CGSize(width: 1080, height: 1920))
+        XCTAssertEqual(VideoPreparer.shownSize(natural: natural, transform: CGAffineTransform(rotationAngle: .pi)),
+                       natural)
+        // A 45° turn: the bounding box (2121 x 2121), not the turned size vector.
+        let turned = VideoPreparer.shownSize(natural: natural, transform: CGAffineTransform(rotationAngle: .pi / 4))
+        XCTAssertEqual(turned.width, 2121, accuracy: 1)
+        XCTAssertEqual(turned.height, 2121, accuracy: 1)
+    }
+
     func testBitRate() {
         XCTAssertEqual(VideoPreparer.videoBitRate(source: 0), 1_200_000)
         XCTAssertEqual(VideoPreparer.videoBitRate(source: 5_000_000), 1_200_000)

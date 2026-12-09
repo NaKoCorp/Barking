@@ -1,4 +1,5 @@
 import BarkingKit
+import SwiftUI
 import XCTest
 @testable import Barking
 
@@ -180,5 +181,73 @@ final class FileBubbleTests: XCTestCase {
         XCTAssertEqual(FileBubble.identifier(.expired(asksLeft: 0)), "fileBubble.expired")
         XCTAssertEqual(FileBubble.identifier(.unavailable), "fileBubble.unavailable")
         XCTAssertEqual(FileBubble.identifier(.preparing), "fileBubble.preparing")
+    }
+
+    /// H-V6: while a file goes up or down, its ring sits inside the type
+    /// square, which stays a `Radius.chip` square on `surfaceAlt`.
+    func testIconStaysSquareWhileTransferring() {
+        let uploading = content(file(.uploading, done: 1_000))
+        let downloading = content(file(.downloading, path: nil, done: 500))
+        for state in [uploading, downloading] {
+            XCTAssertEqual(FileBubble.slot(state), .ring)
+            XCTAssertEqual(FileBubble.ground(FileBubble.slot(state)), .square(radius: Radius.chip))
+        }
+        XCTAssertEqual(FileBubble.ground(FileBubble.slot(.open)), .square(radius: Radius.chip))
+        XCTAssertEqual(FileBubble.ground(.retry), .warn(radius: Radius.chip))
+    }
+
+    /// C#14: a shared file not prepared yet shows the short indeterminate
+    /// ring around its cancel; mine, before the core has it, the ring alone.
+    func testPreparingShowsShortRing() {
+        XCTAssertEqual(FileBubble.slot(content(file(.preparing, path: "/s/source"))), .shortRing(cancel: true))
+        XCTAssertEqual(FileBubble.slot(.preparing), .shortRing(cancel: false))
+        XCTAssertEqual(FileBubble.ground(.shortRing(cancel: true)), .square(radius: Radius.chip))
+    }
+
+    /// Review Minor 4 and the controller's rulings: rendered, at the
+    /// default size a failed open and the transfer states keep the
+    /// bubble's height; from AX1 they wrap and may grow it (ruling (c)).
+    @MainActor
+    func testFileHeightSteadyWhenOpenFails() {
+        func height(_ given: AttachmentInfo? = nil, outgoing: Bool = false, openFailed: Bool = false,
+                    size: DynamicTypeSize) -> CGFloat {
+            let info = given ?? file(.ready)
+            let bubble = FileBubble(info: info, local: nil, outgoing: outgoing,
+                                    phase: AlbumPhase.of([info], preparing: false), caption: "",
+                                    openFailed: openFailed, onAction: { _ in })
+                .environment(\.dynamicTypeSize, size)
+                .environment(\.locale, fr)
+            return UIHostingController(rootView: bubble)
+                .sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        XCTAssertEqual(height(openFailed: true, size: .large), height(size: .large), accuracy: 0.5, "failed open")
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            let ready = height(size: size)
+            let toDownload = height(file(.toDownload, path: nil, size: 48 << 20), size: size)
+            let downloading = height(file(.downloading, path: nil, size: 48 << 20, done: 12 << 20), size: size)
+            let uploading = height(file(.uploading, size: 48 << 20, done: 12 << 20), outgoing: true, size: size)
+            let sent = height(file(.sent), outgoing: true, size: size)
+            if size == .large {
+                XCTAssertEqual(toDownload, ready, accuracy: 0.5, "to download at \(size)")
+                XCTAssertEqual(downloading, ready, accuracy: 0.5, "downloading at \(size)")
+                XCTAssertEqual(uploading, sent, accuracy: 0.5, "uploading at \(size)")
+            } else {
+                // Ruling (c): from AX1 the line wraps and may grow its bubble.
+                XCTAssertGreaterThanOrEqual(downloading, ready, "the progress wraps, never cut, at \(size)")
+                XCTAssertGreaterThanOrEqual(toDownload, downloading, "to download wraps, never cut, at \(size)")
+            }
+        }
+    }
+
+    /// C#3, Review Focus 4: "Couldn’t open this file" takes the meta line's
+    /// slot; no row is added, so the bubble keeps its height.
+    func testFileErrorKeepsHeight() throws {
+        let open = content(file(.ready))
+        XCTAssertEqual(open, .open)
+        XCTAssertEqual(FileBubble.rows(open, openFailed: false), [.name, .meta(.state)])
+        XCTAssertEqual(FileBubble.rows(open, openFailed: true), [.name, .meta(.error)])
+        XCTAssertEqual(FileBubble.rows(.failed, openFailed: true), [.name, .meta(.state)])
+        XCTAssertEqual(FileBubble.errorText(bundle: try bundle("fr"), locale: fr), "Impossible d’ouvrir ce fichier")
+        XCTAssertEqual(FileBubble.errorText(bundle: try bundle("en"), locale: en), "Couldn’t open this file")
     }
 }

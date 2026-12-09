@@ -16,6 +16,7 @@ struct ConversationView: View {
     /// Told while this conversation is on screen: syncs every 15 s.
     @Environment(\.syncLoop) private var syncLoop
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The app's language: notices and quotes follow it, not only the device's.
     @Environment(\.locale) private var locale
@@ -135,6 +136,8 @@ struct ConversationView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
+            // At accessibility sizes only key changed and a notice stay
+            // here; the others are the thread's first rows.
             bannerArea
             // A system line like the day separators, not a banner: the root
             // key did not change (§7.7).
@@ -149,7 +152,10 @@ struct ConversationView: View {
             }
             messages
                 .overlay {
-                    if model.loaded, model.items.isEmpty { EmptyConversation(name: model.name) }
+                    // With the banners in the thread, it is under them there.
+                    if model.loaded, model.items.isEmpty, !Self.bannersScroll(dynamicTypeSize) {
+                        EmptyConversation(name: model.name)
+                    }
                 }
             if let e = model.sendError {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
@@ -173,7 +179,39 @@ struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// The banners whole, at every text size: when they no longer fit half
+    /// The banners scroll with the thread, as its first rows, rather than
+    /// stay pinned above it (plan Decision "AX3 banners", H-V2): at AX3 two
+    /// of them took two thirds of the screen, and an album with its cancel
+    /// no longer fit in what was left. Below accessibility sizes they stay
+    /// pinned (`bannerArea`).
+    static func bannersScroll(_ size: DynamicTypeSize) -> Bool {
+        size.isAccessibilitySize
+    }
+
+    /// The conversation's banners, for where each one goes.
+    enum BannerKind: CaseIterable {
+        case keyChanged, unverified, pendingInvite, noInvitation, notice
+    }
+
+    /// Only the persistent, non-urgent ones scroll with the thread at
+    /// accessibility sizes (not verified, the invitation). A failure notice
+    /// must be seen where the user is, at the bottom of the thread, and a
+    /// key change is a security warning that can come mid-session: both
+    /// stay pinned above the thread at every size.
+    static func scrollsWithThread(_ kind: BannerKind, at size: DynamicTypeSize) -> Bool {
+        guard bannersScroll(size) else { return false }
+        switch kind {
+        case .unverified, .pendingInvite, .noInvitation: return true
+        case .keyChanged, .notice: return false
+        }
+    }
+
+    /// Which banners a place shows: above the thread, or in it.
+    private func shows(_ kind: BannerKind, inThread: Bool) -> Bool {
+        Self.scrollsWithThread(kind, at: dynamicTypeSize) == inThread
+    }
+
+    /// The pinned banners whole (all of them below accessibility sizes): when they no longer fit half
     /// the screen (two or three stacked at accessibility sizes), they
     /// scroll in that half rather than cut their words, and every action
     /// stays within reach (invitations/rescue §11.1, AX5).
@@ -188,11 +226,11 @@ struct ConversationView: View {
         let cap = contentHeight > 0 ? contentHeight / 2 : .infinity
         return Group {
             if bannersHeight <= cap {
-                banners
+                banners(inThread: false)
             } else {
                 // Says it scrolls: the indicator stays and flashes on arrival,
                 // and a hairline closes the half so a cut line reads as more.
-                ScrollView { banners.padding(.bottom, 8) }
+                ScrollView { banners(inThread: false).padding(.bottom, 8) }
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollIndicators(.visible)
                     .scrollIndicatorsFlash(onAppear: true)
@@ -202,7 +240,7 @@ struct ConversationView: View {
             }
         }
         .background(alignment: .top) {
-            banners
+            banners(inThread: false)
                 .fixedSize(horizontal: false, vertical: true)
                 .hidden()
                 .accessibilityHidden(true)
@@ -210,14 +248,29 @@ struct ConversationView: View {
         }
     }
 
-    /// Key changed or not verified, then the invitation, then a notice.
-    private var banners: some View {
+    /// Held at the bottom: brought back to the last message, then again
+    /// once a running animation (the keyboard's, a trait change's) is over,
+    /// as a scroll asked during it may be dropped.
+    private func repinIfPinned(_ proxy: ScrollViewProxy) {
+        guard pinned, scrollTarget == nil, let last = model.items.last?.rowKey else { return }
+        proxy.scrollTo(last, anchor: .bottom)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard scrollTarget == nil, model.items.last?.rowKey == last else { return }
+            proxy.scrollTo(last, anchor: .bottom)
+        }
+    }
+
+    /// Key changed or not verified, then the invitation, then a notice:
+    /// those of one place (`scrollsWithThread`).
+    private func banners(inThread: Bool) -> some View {
         VStack(spacing: 0) {
             if model.keyChanged {
-                Banner(kind: .danger, title: "\(model.name)'s key changed.",
-                       message: "Compare your safety code again.")
-                    .padding(.horizontal, 16).padding(.top, 8)
-            } else if model.showsUnverified {
+                if shows(.keyChanged, inThread: inThread) {
+                    Banner(kind: .danger, title: "\(model.name)'s key changed.",
+                           message: "Compare your safety code again.")
+                        .padding(.horizontal, 16).padding(.top, 8)
+                }
+            } else if model.showsUnverified, shows(.unverified, inThread: inThread) {
                 Banner(kind: .warning, title: "\(model.name) is not verified.",
                        message: "Compare your safety code before sending anything sensitive.",
                        action: .init(label: "Verify now", hint: "Opens the safety code.") { verifying = true })
@@ -225,11 +278,13 @@ struct ConversationView: View {
                     .accessibilityIdentifier("conversation.unverified")
             }
             if model.showsPendingInvite {
-                pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
-            } else if model.showsNoInvitation {
+                if shows(.pendingInvite, inThread: inThread) {
+                    pendingInviteBanner.padding(.horizontal, 16).padding(.top, 8)
+                }
+            } else if model.showsNoInvitation, shows(.noInvitation, inThread: inThread) {
                 noInvitationBanner.padding(.horizontal, 16).padding(.top, 8)
             }
-            if let notice = model.notice {
+            if let notice = model.notice, shows(.notice, inThread: inThread) {
                 noticeBanner(notice).padding(.horizontal, 16).padding(.top, 8)
             }
         }
@@ -240,25 +295,38 @@ struct ConversationView: View {
             ScrollView {
                 let shown = ConversationModel.metaShown(model.items,
                                                         accessibilitySize: dynamicTypeSize.isAccessibilitySize)
-                LazyVStack(spacing: 8) {
-                    ForEach(groupedByDay, id: \.day) { group in
-                        Text(verbatim: DayLabel.text(for: group.day))
-                            .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
-                            .padding(.top, 8)
-                        // By `rowKey`: my album's core row takes over its local
-                        // row in place.
-                        ForEach(group.items, id: \.rowKey) { item in
-                            row(item, showsMeta: shown.contains(item.id))
-                                .id(item.rowKey)
-                                // A cancelled message leaves (§6.3); at once under Reduce Motion.
-                                .transition(.asymmetric(insertion: .identity,
-                                                        removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing))))
+                // One stack, no spacing of its own: from the last banner to
+                // the first day label, the same gap as when pinned.
+                VStack(spacing: 0) {
+                    // The same banners and actions, above the oldest message: the
+                    // thread opens at its bottom, and they scroll away with it.
+                    if Self.bannersScroll(dynamicTypeSize) {
+                        banners(inThread: true)
+                        if model.loaded, model.items.isEmpty {
+                            EmptyConversation(name: model.name).padding(.top, Space.section)
                         }
                     }
+                    LazyVStack(spacing: 8) {
+                        ForEach(groupedByDay, id: \.day) { group in
+                            Text(verbatim: DayLabel.text(for: group.day))
+                                .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
+                                .padding(.top, 8)
+                            // By `rowKey`: my album's core row takes over its local
+                            // row in place.
+                            ForEach(group.items, id: \.rowKey) { item in
+                                row(item, showsMeta: shown.contains(item.id))
+                                    .id(item.rowKey)
+                                    // A cancelled message leaves (§6.3); at once under Reduce Motion.
+                                    .transition(.asymmetric(insertion: .identity,
+                                                            removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing))))
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.rowKey))
                 }
-                .padding(16)
-                .animation(Motion.gated(Motion.enter, reduceMotion: reduceMotion), value: model.items.map(\.rowKey))
             }
+            .accessibilityIdentifier("conversation.thread")
             // Held at the bottom: it opens there, and the keyboard or a
             // new bubble keeps the last message in view without a jump.
             .defaultScrollAnchor(.bottom)
@@ -285,16 +353,14 @@ struct ConversationView: View {
             .onScrollGeometryChange(for: CGFloat.self) { g in
                 g.containerSize.height
             } action: { old, new in
-                guard new < old, pinned, scrollTarget == nil,
-                      let last = model.items.last?.rowKey else { return }
-                proxy.scrollTo(last, anchor: .bottom)
-                // Again once the keyboard's animation is over: a scroll
-                // asked during it may be dropped.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    guard scrollTarget == nil, model.items.last?.rowKey == last else { return }
-                    proxy.scrollTo(last, anchor: .bottom)
-                }
+                guard new < old else { return }
+                repinIfPinned(proxy)
             }
+            // Light ↔ dark or a text size change while held at the bottom:
+            // the lazy stack measures its rows again and the anchor alone
+            // left the last bubble under the composer.
+            .onChange(of: colorScheme) { _, _ in repinIfPinned(proxy) }
+            .onChange(of: dynamicTypeSize) { _, _ in repinIfPinned(proxy) }
             // A message I send while reading higher up: brought into
             // view. At the bottom the anchor already shows it, and a
             // received message never moves what I am reading.
@@ -331,8 +397,9 @@ struct ConversationView: View {
             // SwiftUI rebuilds the cover's content once as it presents it.
             .fullScreenCover(isPresented: previewShown, onDismiss: closePreview) {
                 if let preview {
-                    SendPreviewSheet(preview: preview, model: model, onClose: closePreview) {
-                        if model.sendAlbum(preview) { self.preview = nil }
+                    SendPreviewSheet(preview: preview, model: model, onClose: closePreview,
+                                     onSend: { model.sendAlbum(preview) }) {
+                        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { self.preview = nil }
                     }
                 }
             }
@@ -559,14 +626,21 @@ struct ConversationView: View {
         closePreview()
         let preview = SendPreviewModel(sender: sender)
         preview.add(document: document)
-        self.preview = preview
+        show(preview)
     }
 
     /// Adds to the preview sheet, made when none is up.
     private func toPreview(_ add: (SendPreviewModel) -> Void) {
         let preview = self.preview ?? SendPreviewModel(sender: sender)
         add(preview)
-        self.preview = preview
+        show(preview)
+    }
+
+    /// The preview sheet goes up: sliding, or under Reduce Motion at once,
+    /// its content fading in (C#18), as the viewer does.
+    private func show(_ preview: SendPreviewModel) {
+        guard self.preview !== preview else { return }
+        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { self.preview = preview }
     }
 
     /// A full-screen cover of this conversation is up, or going up: the
@@ -590,10 +664,11 @@ struct ConversationView: View {
         Binding(get: { preview != nil }, set: { if !$0 { closePreview() } })
     }
 
-    /// Closed without sending: its photos are given up.
+    /// Closed without sending: its photos are given up. The sheet goes
+    /// down, or under Reduce Motion at once once it has faded out.
     private func closePreview() {
         preview?.discardAll()
-        preview = nil
+        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { preview = nil }
     }
 
     /// The GIF messages, in the conversation's order.
@@ -1027,17 +1102,23 @@ struct ConversationView: View {
         guard let phase = item.phase, !item.needsUpdate, item.gif == nil else { return nil }
         if let preparing = item.preparing {
             // Not in the core yet: its items (one video with its duration
-            // and estimated size, as a received one), their preparation (a
-            // video's progress), and the caption.
+            // and estimated size, as a received one; photos and videos
+            // together, their mix, as `AlbumPhase.spoken` says it; no total,
+            // unknown until prepared), their preparation (a video's
+            // progress), and the caption.
             var parts = [item.attachmentText(caption: "", bundle: bundle, locale: locale)]
             if preparing.count == 1, let only = preparing.first, only.kind == .video {
                 parts.append(only.durationMs.map { DurationText.spoken(ms: $0, locale: locale) })
                 parts.append(only.estimatedBytes.map {
-                    String(localized: "about \(ByteText.size($0, bundle: bundle, locale: locale))",
+                    String(localized: "about \(ByteText.spoken($0, bundle: bundle, locale: locale))",
                            bundle: bundle, locale: locale)
                 })
             }
-            parts.append(AlbumPhase.state(phase, count: preparing.count, mixed: Set(preparing.map(\.kind)).count > 1,
+            let mixed = Set(preparing.map(\.kind)).count > 1
+            if mixed {
+                parts.append(contentsOf: AlbumPhase.mix(preparing.map(\.kind), bundle: bundle, locale: locale))
+            }
+            parts.append(AlbumPhase.state(phase, count: preparing.count, mixed: mixed,
                                           outgoing: true, bundle: bundle, locale: locale))
             parts.append(item.text)
             return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
@@ -1078,7 +1159,7 @@ struct ConversationView: View {
                                         positionMs: current && !playing ? player?.positionMs ?? 0 : 0,
                                         rate: player?.rate ?? .normal, askOutcome: outcome, bundle: strings,
                                         locale: locale)
-        // A play failure is said first, as the bubble shows it under the waveform.
+        // A play failure is said first, as the bubble shows it in its meta slot.
         let failure = VoiceBubble.playFailed(player: player, key: key)
             ? String(localized: "Couldn’t play this voice message", bundle: strings, locale: locale) : ""
         let value = [failure, spoken.value].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -1155,7 +1236,7 @@ struct ConversationView: View {
     }
 
     /// The opener failed on this message's file: "Couldn’t open this file"
-    /// under its meta only (P12).
+    /// in its meta slot only (P12, C#3).
     private func fileOpenFailed(_ item: ConversationModel.Item) -> Bool {
         guard let failed = fileOpener.failed,
               let info = FileBubble.lone(attachments: item.attachments, preparing: item.preparing)?.info
@@ -1232,9 +1313,7 @@ struct ConversationView: View {
         let sender = item.outgoing ? String(localized: "You", bundle: strings, locale: locale) : model.name
         let viewer = PhotoViewerModel(item: item, start: index, senderName: sender)
         guard !viewer.pages.isEmpty else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = reduceMotion || UITestFlags.noAnimations
-        withTransaction(transaction) { viewing = viewer }
+        withTransaction(Motion.cover(reduceMotion: reduceMotion)) { viewing = viewer }
     }
 
     /// The viewer goes: sliding down, or at once once it has faded out.

@@ -101,11 +101,16 @@ final class AttachmentUITests: XCTestCase {
             XCTAssertTrue(app.buttons[id].isHittable, "\(id) is not reachable")
         }
         let page = app.descendants(matching: .any)["viewer.page.0"]
+        // A slow runner may still be laying the viewer out: a pinch then lands
+        // before the photo can take it (CI flake on PR #143).
+        XCTAssertTrue(page.waitUntilStill(), "the first page did not settle")
         page.pinch(withScale: 3, velocity: 2)
+        XCTAssertTrue(page.waitUntilStill(), "the zoom did not settle")
         page.swipeLeft()
         XCTAssertEqual(title(app), "1 of 5", "a swipe on a zoomed photo turned the page")
         // A double tap brings the photo back to its fitted size: paging again.
         page.doubleTap()
+        XCTAssertTrue(page.waitUntilStill(), "the photo did not settle back")
         page.swipeLeft()
         XCTAssertTrue(app.descendants(matching: .any)["viewer.title"].waitUntil({ $0.label == "2 of 5" }),
                       "the page did not turn: \(title(app))")
@@ -223,10 +228,16 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(said.contains("3 items"), said)
         XCTAssertTrue(said.contains("uploading"), said)
         XCTAssertTrue(said.contains("Plage"), said)
-        // The duration badge is drawn, never a VoiceOver element of its own
-        // (hidden under the upload's overlay anyway).
-        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "0:03"))
-                        .firstMatch.exists, "the duration is an element of its own")
+        // The duration badge shows while uploading too (H-V3). It is drawn
+        // inside the bubble, never a VoiceOver element of its own: XCUITest
+        // lists the bubble's drawn text (its caption too) under the bubble,
+        // and nothing outside it says "0:03".
+        let duration = NSPredicate(format: "label == %@", "0:03")
+        XCTAssertTrue(bubble.descendants(matching: .any).matching(duration).firstMatch.exists,
+                      "no duration on the uploading video")
+        XCTAssertEqual(app.descendants(matching: .any).matching(duration).count,
+                       bubble.descendants(matching: .any).matching(duration).count,
+                       "the duration is an element of its own")
         // The upload can be cancelled: the ring's Cancel, inside the bubble
         // (its named action is AlbumBubbleTests': XCUITest lists none).
         XCTAssertTrue(bubble.buttons["Cancel"].exists, "no Cancel on the uploading album")

@@ -217,6 +217,11 @@ pub struct QueuedInput {
     /// Its type as the provider gave it; one a reference cannot carry
     /// becomes `application/octet-stream`.
     pub mime: String,
+    /// Its pixel size, orientation applied (a photo or a video), 0 when
+    /// unknown: the `Preparing` bubble keeps the item's ratio. A file's is
+    /// not kept.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// No path, no file name, no MIME type.
@@ -224,6 +229,8 @@ impl fmt::Debug for QueuedInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QueuedInput")
             .field("kind", &self.kind)
+            .field("width", &self.width)
+            .field("height", &self.height)
             .finish_non_exhaustive()
     }
 }
@@ -235,6 +242,8 @@ impl From<QueuedInput> for core_api::QueuedInput {
             kind: i.kind.into(),
             file_name: i.file_name,
             mime: i.mime,
+            width: i.width,
+            height: i.height,
         }
     }
 }

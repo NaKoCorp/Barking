@@ -23,9 +23,11 @@ enum FileBubbleContent: Equatable {
 /// A message whose only attachment, or only local item, is a file (spec
 /// partie H "Fichier"): `[44 pt type square] 8 pt [name, two lines,
 /// truncated in the middle / EXT · size in mono]` in the usual bubble, the
-/// caption under it. The name is fixed for the message's life and the meta
-/// line has a fixed height per text size, so nothing moves between phases;
-/// "Couldn’t open this file" grows it under the meta. A file inside a
+/// caption under it. The name is fixed for the message's life and, below
+/// AX1, the meta line has a fixed height per text size, so nothing moves
+/// between phases; "Couldn’t open this file" takes the meta line's slot
+/// (C#3). From AX1 the meta wraps: a transfer line or the error may grow
+/// this one bubble (controller ruling (c)). A file inside a
 /// mixed album keeps `AlbumBubble`'s `doc` tile.
 /// VoiceOver reads it as one element from the conversation's row: this
 /// view gives the label (`FileBubble.spoken`), the row its value, hint and
@@ -40,7 +42,7 @@ struct FileBubble: View {
     var highlighted = false
     /// What the last "Ask again" got.
     var askOutcome: AskOutcome?
-    /// The opener could not open this file (P12): the line under the meta.
+    /// The opener could not open this file (P12): said in the meta slot.
     var openFailed = false
     var onQuote: () -> Void = {}
     /// A tap on an openable file: Quick Look, or the share sheet for web
@@ -51,13 +53,17 @@ struct FileBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
-    /// One line of meta at this text size: the same in every phase.
+    /// One line of meta at this text size below AX1: the same in every phase.
     @ScaledMetric(relativeTo: .caption) private var metaHeight: CGFloat = 18
-    /// The preparing ring shows after 300 ms only (C's short ring).
-    @State private var spinner = false
 
     /// The square, 8 pt, then the name and its line.
     static let maxContentWidth: CGFloat = 44 + 8 + 212
+
+    /// The meta line's widest: under the name below AX1, under the square
+    /// (the bubble's whole width) from AX1.
+    static func metaWidth(wraps: Bool) -> CGFloat {
+        wraps ? maxContentWidth : maxContentWidth - square - 8
+    }
     private static let square: CGFloat = 44
 
     var body: some View {
@@ -81,12 +87,12 @@ struct FileBubble: View {
         .frame(maxWidth: Self.maxContentWidth, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .foregroundStyle(outgoing ? Color.white : Color.fg)
+        .foregroundStyle(outgoing ? Color.onMedia : Color.fg)
         .background(outgoing ? Color.accentFill : Color.surfaceCard, in: shape)
         .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
         .overlay {
             shape.stroke(outgoing ? Color.fg : Color.accent, lineWidth: 3).opacity(highlighted ? 1 : 0)
-                .animation(highlighted ? nil : Motion.gated(Bubble.highlightFade, reduceMotion: reduceMotion),
+                .animation(highlighted ? nil : Motion.gated(Motion.highlight, reduceMotion: reduceMotion),
                            value: highlighted)
                 .allowsHitTesting(false)
         }
@@ -107,48 +113,56 @@ struct FileBubble: View {
                                  bytes: Self.bytes(info: info, local: local), outgoing: outgoing,
                                  webContent: Self.webContent(info: info, local: local), askOutcome: askOutcome,
                                  bundle: strings, locale: locale)
-        return HStack(alignment: .top, spacing: 8) {
-            ZStack {
-                control(content)
-                    .id(Self.identifier(content))
-                    .transition(.opacity)
-            }
-            .frame(width: Self.square, height: Self.square)
-            .barkingAnimation(Motion.feedback, value: Self.identifier(content))
-            // One element: the row's actions stand for these controls.
-            .accessibilityHidden(true)
-            // The name never changes during a message's life and the meta
-            // has a fixed height: the phases do not move the bubble.
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: Self.displayName(info: info, local: local, locale: locale))
-                    .font(.bBody)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                meta(content, strings: strings)
-                    .modifier(MetaLine(wraps: wraps, height: metaHeight))
-                // Shown on a failed open only, growing the bubble, as a
-                // voice's "Couldn’t play this voice message" does.
-                if openFailed {
-                    Text("Couldn’t open this file").font(.attachmentWords)
-                        .foregroundStyle(outgoing ? Color.white : Color.warnFg)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+        // The name never changes during a message's life and, below AX1,
+        // the meta slot (`rows`: a failed open takes it) is one line of
+        // fixed height under the name: the phases do not move the bubble.
+        // From AX1 the slot goes under the square, the bubble's whole width
+        // (`metaWidth`), and takes the lines it needs: a transfer line or a
+        // failed open may grow this one bubble (controller ruling (c)).
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 8) {
+                ZStack {
+                    control(content)
+                        .id(Self.identifier(content))
+                        .transition(.opacity)
                 }
+                .frame(width: Self.square, height: Self.square)
+                .barkingAnimation(Motion.feedback, value: Self.identifier(content))
+                // One element: the row's actions stand for these controls.
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: Self.displayName(info: info, local: local, locale: locale))
+                        .font(.bBody)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !wraps { metaSlot(content, strings: strings) }
+                }
+                .accessibilityHidden(true)
             }
-            .accessibilityHidden(true)
+            if wraps {
+                metaSlot(content, strings: strings).accessibilityHidden(true)
+            }
         }
         .opacity(content == .unavailable ? 0.5 : 1)
         .contentShape(.rect)
         .onTapGesture { tapped(content) }
-        .task(id: content == .preparing) {
-            spinner = false
-            guard content == .preparing else { return }
-            try? await Task.sleep(for: .milliseconds(300))
-            if !Task.isCancelled { spinner = true }
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: spoken.label))
+    }
+
+    /// The meta line, or the failed open in its place, in `MetaLine`.
+    private func metaSlot(_ content: FileBubbleContent, strings: Bundle) -> some View {
+        Group {
+            if Self.rows(content, openFailed: openFailed).contains(.meta(.error)) {
+                Text(verbatim: Self.errorText(bundle: strings, locale: locale)).font(.attachmentWords)
+                    .foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                meta(content, strings: strings)
+            }
+        }
+        .modifier(MetaLine(wraps: wraps, height: metaHeight))
     }
 
     /// A tap on the bubble: open it, or its transfer's action; never a
@@ -163,66 +177,93 @@ struct FileBubble: View {
 
     // MARK: The control slot
 
+    /// The slot is the type square in every state (H-V6): a ring sits
+    /// inside it, never replacing it with a circle.
     @ViewBuilder private func control(_ content: FileBubbleContent) -> some View {
-        switch content {
-        case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
-            Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0, diameter: Self.square) {
-                Button { onAction(.cancel) } label: {
-                    Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                        .foregroundStyle(Color.white)
+        let symbol = Self.symbol(info: info, local: local)
+        let slot = Self.slot(content)
+        Group {
+            switch slot {
+            case .type(let dimmed):
+                // Expired or unavailable: nothing to open; the type stays,
+                // dimmed, where it always is.
+                glyph(symbol).opacity(dimmed ? 0.4 : 1)
+            case .download:
+                Button { onAction(.download) } label: { glyph("arrow.down").contentShape(.rect) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Download"))
+            case .ring:
+                let fraction: Double = switch content {
+                case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
+                    total > 0 ? min(1, Double(done) / Double(total)) : 0
+                default: 0
+                }
+                cancel { Ring(fraction: fraction, diameter: Self.ring, style: Self.ringStyle) { cross } }
+            case .shortRing(cancel: true):
+                cancel { PreparingRing(diameter: Self.ring, style: Self.ringStyle) { cross } }
+            case .shortRing(cancel: false):
+                // No disc: the ring turns around the type's glyph, which
+                // stays in view.
+                ZStack {
+                    glyph(symbol)
+                    PreparingRing(diameter: Self.ring, style: Self.ringStyle, filled: false)
+                }
+            case .retry:
+                Button { onAction(.retry) } label: {
+                    Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                        .foregroundStyle(Color.warnFg)
                         .frame(width: Self.square, height: Self.square)
-                        .contentShape(.circle)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text("Cancel"))
+                .accessibilityLabel(Text("Retry"))
             }
-        case .transfer:
-            Button { onAction(.download) } label: { typeSquare("arrow.down").contentShape(.rect) }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Download"))
-        case .failed:
-            Button { onAction(.retry) } label: {
-                Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                    .foregroundStyle(Color.warnFg)
-                    .frame(width: Self.square, height: Self.square)
-                    .background(Color.warnBg, in: RoundedRectangle(cornerRadius: Radius.chip))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.chip).stroke(Color.warnBorder, lineWidth: 1))
-                    .contentShape(.rect)
+        }
+        .frame(width: Self.square, height: Self.square)
+        .background {
+            switch Self.ground(slot) {
+            case .square(let radius): RoundedRectangle(cornerRadius: radius).fill(Color.surfaceAlt)
+            case .warn(let radius):
+                RoundedRectangle(cornerRadius: radius).fill(Color.warnBg)
+                    .overlay(RoundedRectangle(cornerRadius: radius).stroke(Color.warnBorder, lineWidth: 1))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Retry"))
-        case .queued:
-            Button { onAction(.cancel) } label: { typeSquare("xmark").contentShape(.rect) }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Cancel"))
-        case .preparing:
-            ZStack {
-                typeSquare(Self.symbol(info: info, local: local)).opacity(spinner ? 0 : 1)
-                if spinner { ProgressView().tint(Color.fgMuted) }
-            }
-        case .open:
-            typeSquare(Self.symbol(info: info, local: local))
-        case .expired, .unavailable:
-            // Nothing to open: the type stays, dimmed, where it always is.
-            typeSquare(Self.symbol(info: info, local: local)).opacity(0.4)
         }
     }
 
-    /// The 44 pt `surfaceAlt` square with a 17 pt symbol in `fgMuted`.
-    private func typeSquare(_ symbol: String) -> some View {
+    /// The ring inside the square, 4 pt from its edges.
+    private static let ring: CGFloat = 36
+    /// The ring sits on the `surfaceAlt` square, never on the bubble's
+    /// fill: the incoming neutral style, in either direction.
+    private static let ringStyle = RingStyle.neutral(outgoing: false)
+
+    /// The cancel in the ring: a 17 pt `xmark`, the ring's glyph colour.
+    private var cross: some View {
+        Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
+    }
+
+    /// The whole 44 pt square cancels.
+    private func cancel(@ViewBuilder _ label: () -> some View) -> some View {
+        Button { onAction(.cancel) } label: {
+            label().frame(width: Self.square, height: Self.square).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Cancel"))
+    }
+
+    /// A 17 pt symbol in `fgMuted`, on the slot's square.
+    private func glyph(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
             .foregroundStyle(Color.fgMuted)
             .frame(width: Self.square, height: Self.square)
-            .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.chip))
     }
 
     // MARK: The meta line
 
     @ViewBuilder private func meta(_ content: FileBubbleContent, strings: Bundle) -> some View {
-        let muted = outgoing ? Color.white : Color.fgMuted
+        let muted = outgoing ? Color.onMedia : Color.fgMuted
         // From `accessibility1` the pieces stack: side by side, "Expired"
         // broke as "Ex-/pired" beside "Ask again" (AX3). Every other state
-        // is one piece, and does not move.
+        // is one piece, wrapped by `MetaLine`.
         let line = wraps ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                          : AnyLayout(HStackLayout(spacing: 6))
         line {
@@ -240,13 +281,13 @@ struct FileBubble: View {
             case .preparing, .queued:
                 Text("Preparing").font(.attachmentWords)
             case .failed:
-                Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.white : Color.warnFg)
+                Text("Retry").font(.attachmentWords).foregroundStyle(outgoing ? Color.onMedia : Color.warnFg)
             case .expired(let asksLeft):
                 Text("Expired").font(.attachmentWords)
                 if AlbumBubble.canAsk(asksLeft: asksLeft, outcome: askOutcome) {
                     Button { onAction(.askAgain) } label: {
                         Text("Ask again").font(BarkingFont.sans(.footnote, size: 13, weight: .semibold))
-                            .foregroundStyle(outgoing ? Color.white : Color.accent)
+                            .foregroundStyle(outgoing ? Color.onMedia : Color.accent)
                             .frame(minHeight: 44)
                             .contentShape(.rect)
                     }
@@ -265,9 +306,16 @@ struct FileBubble: View {
     }
 }
 
-/// A line under the name: one line of fixed height, or, from
-/// `accessibility1`, as many lines as it needs.
-private struct MetaLine: ViewModifier {
+/// What the meta slot of a file or voice bubble says: its state's line, or
+/// the error that takes its place (C#2, C#3).
+enum MetaSlot: Equatable {
+    case state
+    case error
+}
+
+/// The meta line of a file or voice bubble: one line of fixed height, or,
+/// from `accessibility1`, as many lines as it needs (C#7).
+struct MetaLine: ViewModifier {
     let wraps: Bool
     let height: CGFloat
 
@@ -355,6 +403,24 @@ extension FileBubble {
         return FileType.symbol(name: name(info: info, local: local), mime: mime(info: info, local: local))
     }
 
+    /// A row of the column beside the type square.
+    enum Row: Equatable {
+        case name
+        case meta(MetaSlot)
+    }
+
+    /// The column beside the square: the name and the meta slot in every
+    /// phase. A failed open (only an openable file has one) takes the meta
+    /// slot; no row is added, so below AX1 the bubble keeps its height (C#3).
+    static func rows(_ content: FileBubbleContent, openFailed: Bool) -> [Row] {
+        [.name, .meta(content == .open && openFailed ? .error : .state)]
+    }
+
+    /// "Couldn’t open this file", in the meta slot.
+    static func errorText(bundle: Bundle, locale: Locale) -> String {
+        String(localized: "Couldn’t open this file", bundle: bundle, locale: locale)
+    }
+
     /// What VoiceOver offers on the bubble.
     enum Action: Hashable {
         /// Quick Look, or the share sheet for web content.
@@ -436,6 +502,42 @@ extension FileBubble {
 
     private static func state(_ phase: AlbumPhase, outgoing: Bool, bundle: Bundle, locale: Locale) -> String {
         AlbumPhase.state(phase, count: 1, mixed: false, outgoing: outgoing, bundle: bundle, locale: locale)
+    }
+
+    /// What the type square holds.
+    enum Slot: Equatable {
+        /// The type's symbol; dimmed when nothing opens.
+        case type(dimmed: Bool)
+        case download
+        /// The determinate ring around a cancel.
+        case ring
+        /// The short indeterminate ring of « Préparation », around a cancel
+        /// for a shared file not prepared yet (C#14).
+        case shortRing(cancel: Bool)
+        case retry
+    }
+
+    /// What the square is drawn on: `surfaceAlt`, or the warning's ground.
+    enum Ground: Equatable {
+        case square(radius: CGFloat)
+        case warn(radius: CGFloat)
+    }
+
+    static func slot(_ content: FileBubbleContent) -> Slot {
+        switch content {
+        case .open: .type(dimmed: false)
+        case .expired, .unavailable: .type(dimmed: true)
+        case .transfer(.uploading), .transfer(.downloading): .ring
+        case .transfer: .download
+        case .preparing: .shortRing(cancel: false)
+        case .queued: .shortRing(cancel: true)
+        case .failed: .retry
+        }
+    }
+
+    /// A `Radius.chip` square in every state (H-V6).
+    static func ground(_ slot: Slot) -> Ground {
+        slot == .retry ? .warn(radius: Radius.chip) : .square(radius: Radius.chip)
     }
 
     /// The bubble's state for UI tests (`fileBubble.<name>`).

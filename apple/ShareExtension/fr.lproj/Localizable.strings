@@ -30,3 +30,5 @@
 /* L’action du bandeau « occupé » après une lecture des destinataires manquée. */
 "Try again" = "Réessayer";
 "Load the conversations again" = "Recharge les conversations";
+/* The items count, as a limit (H-V7). */
+"%lld of %lld max" = "%1$lld sur %2$lld max";

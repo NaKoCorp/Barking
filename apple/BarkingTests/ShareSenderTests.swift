@@ -27,8 +27,11 @@ final class ShareSenderTests: XCTestCase {
         try Data([1, 2, 3]).write(to: photo)
         try Data([4, 5]).write(to: file)
         return [
-            SharedItem(id: 0, kind: .photo, state: .ready(photo, bytes: 3), fileName: nil, mime: "image/png"),
-            SharedItem(id: 1, kind: .file, state: .ready(file, bytes: 2), fileName: "a.pdf", mime: "application/pdf"),
+            SharedItem(id: 0, kind: .photo, state: .ready(photo, bytes: 3), fileName: nil, mime: "image/png",
+                       pixelSize: CGSize(width: 4032, height: 3024)),
+            // A file's size, were one given, is not queued.
+            SharedItem(id: 1, kind: .file, state: .ready(file, bytes: 2), fileName: "a.pdf", mime: "application/pdf",
+                       pixelSize: CGSize(width: 10, height: 10)),
         ]
     }
 
@@ -60,8 +63,10 @@ final class ShareSenderTests: XCTestCase {
         XCTAssertEqual(call.contacts, contacts)
         XCTAssertEqual(call.caption, "Regarde")
         XCTAssertEqual(call.items, [
-            QueuedInput(path: staged.appending(path: "0").path, kind: .photo, fileName: nil, mime: "image/png"),
-            QueuedInput(path: staged.appending(path: "1").path, kind: .file, fileName: "a.pdf", mime: "application/pdf"),
+            QueuedInput(path: staged.appending(path: "0").path, kind: .photo, fileName: nil, mime: "image/png",
+                        width: 4032, height: 3024),
+            QueuedInput(path: staged.appending(path: "1").path, kind: .file, fileName: "a.pdf", mime: "application/pdf",
+                        width: 0, height: 0),
         ])
         XCTAssertEqual(device.texts.count, 0)
         // Nothing of an item can go before the app prepares it: no quick sync.

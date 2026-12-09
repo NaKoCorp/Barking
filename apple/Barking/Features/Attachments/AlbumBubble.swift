@@ -35,6 +35,7 @@ struct AlbumBubble: View {
     let onAction: (AlbumAction) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let shape = Bubble.shape(outgoing: outgoing)
@@ -59,7 +60,7 @@ struct AlbumBubble: View {
         .overlay(shape.stroke(outgoing ? Color.clear : Color.border, lineWidth: 1))
         .overlay {
             shape.stroke(outgoing ? Color.fg : Color.accent, lineWidth: 3).opacity(highlighted ? 1 : 0)
-                .animation(highlighted ? nil : Motion.gated(Bubble.highlightFade, reduceMotion: reduceMotion),
+                .animation(highlighted ? nil : Motion.gated(Motion.highlight, reduceMotion: reduceMotion),
                            value: highlighted)
                 .allowsHitTesting(false)
         }
@@ -85,9 +86,8 @@ struct AlbumBubble: View {
         let tapAction = Self.tapAction(phase, askOutcome: askOutcome)
         return AlbumGrid(ratios: cells.map(\.ratio)) {
             ForEach(Array(Self.shown(cells).enumerated()), id: \.offset) { index, cell in
-                AlbumCell(content: cell, corners: AlbumLayout.corners(index: index, count: count),
-                          overflow: index == 3 ? overflow : 0, faded: phase == .unavailable,
-                          showsPlay: phase == .ready) {
+                AlbumCell(content: cell, corners: AlbumLayout.cornerRadii(for: index, count: count),
+                          overflow: index == 3 ? overflow : 0, phase: phase) {
                     if cell.plays {
                         onPlay(index)
                     } else if cell.opens {
@@ -98,13 +98,47 @@ struct AlbumBubble: View {
                 }
             }
         }
-        // Photos are edge to edge: the 2 pt gaps show the neutral card.
-        .background(Color.surfaceCard)
+        // Photos are edge to edge: the 2 pt gaps show the bubble's own fill
+        // (H-V16), so the photos read as laid in the bubble.
+        .background(Self.gapFill(outgoing: outgoing))
+        .overlay {
+            // One plane under the centred overlay (H-V5): the gaps fade.
+            if Self.veils(phase, cells: count) {
+                Color.scrimSoft.allowsHitTesting(false)
+            }
+        }
+        // The videos' durations over the veil, each in its cell's corner.
+        .overlay { badges(cells, overflow: overflow) }
         .overlay {
             AlbumOverlay(phase: phase, askOutcome: askOutcome, queued: AlbumPhase.queued(items), onAction: onAction)
                 .padding(8)
         }
         .accessibilityHidden(true)
+    }
+
+    /// Each video's duration at its cell's bottom trailing corner, and the
+    /// fourth cell's "+N" at its centre, laid out as the cells are, above
+    /// the grid's veil so they stay as readable as any text on a photo.
+    private func badges(_ cells: [AlbumCellContent], overflow: Int) -> some View {
+        AlbumGrid(ratios: cells.map(\.ratio)) {
+            ForEach(Array(Self.shown(cells).enumerated()), id: \.offset) { index, cell in
+                Color.clear.overlay {
+                    if index == 3, overflow > 0 {
+                        Text(verbatim: "+\(overflow)")
+                            .font(BarkingFont.mono(.title2, size: 22, weight: .semibold))
+                            .foregroundStyle(Color.onMedia)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if Self.showsBadge(cell, overflow: index == 3 ? overflow : 0, phase: phase,
+                                       accessibilitySize: dynamicTypeSize.isAccessibilitySize),
+                       let ms = cell.durationMs {
+                        DurationBadge(ms: ms, inset: 8)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -191,11 +225,33 @@ extension AlbumBubble {
     /// The "+N" over the fourth cell; 0 for none.
     static func overflow(_ cells: [CellContent]) -> Int { max(0, cells.count - 4) }
 
-    /// A video cell shows its duration only on a ready album (no transfer
-    /// overlay to collide with at large text sizes, C-D-T9), unless "+N"
-    /// covers it or the item is no longer available.
-    static func showsBadge(_ cell: CellContent, overflow: Int, ready: Bool) -> Bool {
-        ready && cell.kind == .video && cell.durationMs != nil && overflow == 0 && !cell.dimmed
+    /// A video cell shows its duration whenever it is known, in every state
+    /// (H-V3: a recipient sees the length before downloading it), in its
+    /// corner away from the centred overlay; not under "+N", on a dimmed
+    /// cell, or on an album no longer available. From AX1 the overlay's
+    /// ring and two lines fill a one-row grid (a landscape video, two
+    /// cells) down to its corner: the badge shows on a ready album only,
+    /// as before H-V3 (C-D-T9); VoiceOver says the duration in every state.
+    static func showsBadge(_ cell: CellContent, overflow: Int, phase: AlbumPhase,
+                           accessibilitySize: Bool = false) -> Bool {
+        cell.kind == .video && cell.durationMs != nil && overflow == 0 && !cell.dimmed && phase != .unavailable
+            && (phase == .ready || !accessibilitySize)
+    }
+
+    /// The soft veil over the whole grid under the overlay (H-V5): while
+    /// the album is prepared, sent, offered or downloaded, a grid of two
+    /// cells or more reads as one plane and the overlay never sits on a gap.
+    static func veils(_ phase: AlbumPhase, cells: Int) -> Bool {
+        guard cells > 1 else { return false }
+        return switch phase {
+        case .preparing, .uploading, .downloading, .toDownload: true
+        case .failed, .expired, .ready, .unavailable: false
+        }
+    }
+
+    /// What the 2 pt gaps between cells show (H-V16): the bubble's fill.
+    static func gapFill(outgoing: Bool) -> Color {
+        outgoing ? .accentFill : .surfaceCard
     }
 
     /// What a tap on a cell without its photo does: the overlay's action,
@@ -378,20 +434,23 @@ private struct AlbumGrid: Layout {
 /// One cell: its BlurHash, then its photo or its video's poster
 /// crossfading in once the file (or a video's head) is here (an animated
 /// GIF moves unless Reduce Motion or animated images are off). A video
-/// carries its duration at the bottom trailing corner and, when it can
-/// play, a play button. A voice message or file shows a neutral tile until
+/// that can play carries a play button; its duration is drawn over the
+/// grid (`AlbumBubble.badges`). A voice message or file shows a neutral tile until
 /// their parts (plan, Decisions "other kinds before D-F").
 private struct AlbumCell: View {
     let content: AlbumCellContent
     let corners: RectangleCornerRadii
     /// "+N" over this cell, 0 for none.
     let overflow: Int
+    /// The album's state.
+    let phase: AlbumPhase
+    let tap: () -> Void
+
     /// The whole album is unavailable: its blur shows at half.
-    let faded: Bool
+    private var faded: Bool { phase == .unavailable }
     /// No transfer overlay covers the album: a video that plays shows its
     /// play button.
-    let showsPlay: Bool
-    let tap: () -> Void
+    private var showsPlay: Bool { phase == .ready }
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -416,20 +475,9 @@ private struct AlbumCell: View {
                 tile
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if AlbumBubble.showsBadge(content, overflow: overflow, ready: showsPlay), let ms = content.durationMs {
-                DurationBadge(ms: ms, inset: 8)
-            }
-        }
+        // Its "+N" is drawn by the album, above the grid's veil (M3).
         .overlay {
-            if overflow > 0 {
-                Color.scrim
-                    .overlay {
-                        Text(verbatim: "+\(overflow)")
-                            .font(BarkingFont.mono(.title2, size: 22, weight: .semibold))
-                            .foregroundStyle(Color.white)
-                    }
-            }
+            if overflow > 0 { Color.scrim }
         }
         .clipShape(shape)
         .contentShape(shape)
@@ -477,13 +525,13 @@ private struct AlbumCell: View {
             .barkingAnimation(Motion.feedback, value: loaded)
             .overlay {
                 if let animation, animation.frames.count > 1, !moving {
-                    Button { playing = true } label: { PlayButton(diameter: 44, symbol: 18) }
+                    Button { playing = true } label: { PlayButton(diameter: 44) }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text("Play"))
                 } else if content.plays, showsPlay, overflow == 0 {
                     // The cell's own tap plays it; the bubble's "Play"
                     // action is VoiceOver's way.
-                    PlayButton(diameter: 44, symbol: 18)
+                    PlayButton(diameter: 44)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -491,7 +539,7 @@ private struct AlbumCell: View {
             .overlay {
                 if content.dimmed {
                     Text("No longer available").font(BarkingFont.sans(.footnote, size: 13))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(Color.onMedia)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .lineLimit(2).multilineTextAlignment(.center)
                         // A small cell at the largest sizes: smaller rather than cut.
@@ -570,8 +618,6 @@ struct AlbumOverlay: View {
     let onAction: (AlbumAction) -> Void
 
     @Environment(\.locale) private var locale
-    /// The preparing spinner, after 300 ms only (no flash).
-    @State private var spinner = false
 
     private static let circle: CGFloat = 48
 
@@ -590,10 +636,6 @@ struct AlbumOverlay: View {
         }
     }
 
-    private var preparing: Bool {
-        if case .preparing = phase { true } else { false }
-    }
-
     var body: some View {
         ZStack {
             content
@@ -601,12 +643,6 @@ struct AlbumOverlay: View {
                 .transition(.opacity)
         }
         .barkingAnimation(Motion.feedback, value: step)
-        .task(id: preparing) {
-            spinner = false
-            guard preparing else { return }
-            try? await Task.sleep(for: .milliseconds(300))
-            if !Task.isCancelled { spinner = true }
-        }
     }
 
     @ViewBuilder private var content: some View {
@@ -621,19 +657,17 @@ struct AlbumOverlay: View {
                 onScrim(Self.preparing(progress, bundle: strings, locale: locale))
             }
         case .preparing(nil) where queued:
-            // Shared, not prepared yet (partie G): the album's cancel.
+            // Shared, not prepared yet (partie G): the album's cancel, in
+            // the short ring once 300 ms have passed (C#14).
             VStack(spacing: Space.s2) {
-                circleButton("xmark", label: "Cancel") { onAction(.cancel) }
-                    .frame(width: Self.circle, height: Self.circle)
-                    .background(Color.scrim, in: .circle)
+                PreparingRing(diameter: Self.circle) {
+                    circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                }
                 onScrim(Text("Preparing").font(Self.words))
             }
         case .preparing(nil):
             VStack(spacing: Space.s2) {
-                ProgressView().controlSize(.regular).tint(Color.white)
-                    .frame(width: Self.circle, height: Self.circle)
-                    .background(Color.scrim, in: .circle)
-                    .opacity(spinner ? 1 : 0)
+                PreparingRing(diameter: Self.circle)
                 onScrim(Text("Preparing").font(Self.words))
             }
         case .uploading(let done, let total), .downloading(let done, let total):
@@ -736,11 +770,11 @@ struct AlbumOverlay: View {
         return Text("Preparing · \(percent)", bundle: bundle).font(words)
     }
 
-    /// A 44 pt white symbol button, for the 48 pt circle.
+    /// A 44 pt `onMedia` symbol button, for the 48 pt circle.
     private func circleButton(_ symbol: String, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color.onMedia)
                 .frame(width: 44, height: 44)
                 .contentShape(.circle)
         }
@@ -749,41 +783,87 @@ struct AlbumOverlay: View {
     }
 }
 
-/// The play glyph on a video or a GIF: `play.fill` white on the scrim's
-/// circle, `diameter` wide, its glyph `symbol` points (44 and 18 on a
-/// cell, 64 and 24 on the viewer's page). The one play button (F13); the
-/// caller makes it a button or not.
+/// The play glyph on a video or a GIF: `play.fill` in `onMedia` on the
+/// scrim's circle, `diameter` wide (44 on a cell, 64 on the viewer's
+/// page). The one play button (F13); the caller makes it a button or not.
 struct PlayButton: View {
     let diameter: CGFloat
-    let symbol: CGFloat
+
+    /// The glyph's size and its cap (C#8): 18 up to 26 in the 44 pt circle,
+    /// 26 up to 34 in the viewer's 64 pt one; semibold, as the controls.
+    static func symbol(diameter: CGFloat) -> (size: CGFloat, maximum: CGFloat) {
+        diameter >= 64 ? (26, 34) : (18, 26)
+    }
 
     var body: some View {
-        Image(systemName: "play.fill").font(.bSymbol(symbol, relativeTo: .body))
-            .foregroundStyle(Color.white)
+        let symbol = Self.symbol(diameter: diameter)
+        Image(systemName: "play.fill").font(.bSymbol(symbol.size, weight: .semibold, maximum: symbol.maximum))
+            .foregroundStyle(Color.onMedia)
             .frame(width: diameter, height: diameter)
             .background(Color.scrim, in: .circle)
     }
 }
 
-/// The determinate ring (spec partie H): 2 pt white over a white 0.3
-/// track, on the 48 pt scrim, around its button (none in the preview
-/// sheet). Its progress moves with `Motion.feedback`, not under Reduce
-/// Motion. The one ring of the bubbles and the preview (F13).
+/// How a ring is drawn (H-V6): on a picture, or on a card bubble that has
+/// none (a voice message, a file).
+enum RingStyle: Equatable {
+    /// On a photo or a video: the scrim's disc, `onMedia` marks.
+    case media
+    /// On a voice or file bubble: incoming, `surfaceAlt` with an `accent`
+    /// progress; outgoing, a light disc on `accentFill` with `onMedia` marks.
+    case neutral(outgoing: Bool)
+
+    var fill: Color {
+        switch self {
+        case .media: .scrim
+        case .neutral(outgoing: false): .surfaceAlt
+        case .neutral(outgoing: true): Color.onMedia.opacity(0.2)
+        }
+    }
+
+    var track: Color {
+        switch self {
+        case .media, .neutral(outgoing: true): Color.onMedia.opacity(0.35)
+        case .neutral(outgoing: false): .borderStrong
+        }
+    }
+
+    var progress: Color {
+        switch self {
+        case .media, .neutral(outgoing: true): .onMedia
+        case .neutral(outgoing: false): .accent
+        }
+    }
+
+    /// The glyph in the middle (a cancel).
+    var glyph: Color {
+        switch self {
+        case .media, .neutral(outgoing: true): .onMedia
+        case .neutral(outgoing: false): .fg
+        }
+    }
+}
+
+/// The determinate ring (spec partie H): a 2 pt progress over its track,
+/// on its disc, around its button (none in the preview sheet). Its
+/// progress moves with `Motion.feedback`, not under Reduce Motion. The one
+/// ring of the bubbles and the preview (F13); `style` says what it sits on.
 struct Ring<Center: View>: View {
     let fraction: Double
     /// 48 on a photo; a voice bubble's 44 pt control slot takes 44.
     var diameter: CGFloat = 48
+    var style: RingStyle = .media
     @ViewBuilder let center: () -> Center
 
     var body: some View {
         ZStack {
-            Circle().fill(Color.scrim)
-            Circle().inset(by: 1).stroke(Color.white.opacity(0.3), lineWidth: 2)
+            Circle().fill(style.fill)
+            Circle().inset(by: 1).stroke(style.track, lineWidth: 2)
             Circle().inset(by: 1).trim(from: 0, to: fraction)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .stroke(style.progress, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .barkingAnimation(Motion.feedback, value: fraction)
-            center()
+            center().foregroundStyle(style.glyph)
         }
         .frame(width: diameter, height: diameter)
     }
@@ -791,15 +871,65 @@ struct Ring<Center: View>: View {
 
 extension Ring where Center == EmptyView {
     /// A ring around nothing: a progress that cannot be cancelled there.
-    init(fraction: Double) {
-        self.init(fraction: fraction) { EmptyView() }
+    init(fraction: Double, diameter: CGFloat = 48, style: RingStyle = .media) {
+        self.init(fraction: fraction, diameter: diameter, style: style) { EmptyView() }
     }
 }
 
-extension Color {
-    /// The scrim under text and controls on a photo or video (spec partie
-    /// H): black at 0.45, white on it. The one definition (review M3).
-    static let scrim = Color.black.opacity(0.45)
+/// The short indeterminate ring of « Préparation » (spec partie H, C's
+/// short ring): `Ring`'s disc and track, and a quarter of progress turning
+/// on it. It shows after 300 ms only (no flash); a centre (a cancel) shows
+/// at once, on its disc. Under Reduce Motion (and with tests' motion off)
+/// the quarter stays still at the top, the same in every screenshot.
+struct PreparingRing<Center: View>: View {
+    var diameter: CGFloat = 48
+    var style: RingStyle = .media
+    /// Its disc drawn. Not around a glyph it must leave visible (the
+    /// file's type, in its square).
+    var filled = true
+    /// No centre: nothing at all shows before the 300 ms.
+    var waits = false
+    @ViewBuilder let center: () -> Center
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    /// One turn a second, from the time alone: no animation curve.
+    static func angle(at date: Date) -> Double {
+        date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
+    }
+
+    var body: some View {
+        ZStack {
+            if filled {
+                Circle().fill(style.fill)
+            }
+            if shown {
+                let still = reduceMotion || Motion.testsOff
+                Circle().inset(by: 1).stroke(style.track, lineWidth: 2)
+                // 30 frames a second are enough for one turn a second.
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { context in
+                    Circle().inset(by: 1).trim(from: 0, to: 0.25)
+                        .stroke(style.progress, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(still ? -90 : Self.angle(at: context.date)))
+                }
+            }
+            center().foregroundStyle(style.glyph)
+        }
+        .frame(width: diameter, height: diameter)
+        .opacity(waits && !shown ? 0 : 1)
+        .task {
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { shown = true }
+        }
+    }
+}
+
+extension PreparingRing where Center == EmptyView {
+    /// The ring alone: a preparation that cannot be cancelled there.
+    init(diameter: CGFloat = 48, style: RingStyle = .media, filled: Bool = true) {
+        self.init(diameter: diameter, style: style, filled: filled, waits: true) { EmptyView() }
+    }
 }
 
 extension Font {
@@ -817,10 +947,10 @@ extension View {
             .multilineTextAlignment(.center)
     }
 
-    /// A text on a picture: white on the scrim, in its capsule.
+    /// A text on a picture: `onMedia` on the scrim, in its capsule.
     /// Not a button: a tap goes through to what is under it.
     func onScrim() -> some View {
-        foregroundStyle(Color.white)
+        foregroundStyle(Color.onMedia)
             .capsuleText()
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Color.scrim, in: RoundedRectangle(cornerRadius: Radius.chip))

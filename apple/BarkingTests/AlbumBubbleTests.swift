@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Barking
 @testable import BarkingKit
@@ -74,7 +75,8 @@ final class AlbumBubbleTests: XCTestCase {
         let strings = Bundle.strings(for: en)
         let mine = ConversationModel.Item(id: 1, outgoing: true, text: "Plage", at: .now,
                                           attachments: [item(.sent), item(.sent)])
-        XCTAssertEqual(ConversationView.spokenAlbum(mine, bundle: strings, locale: en), "2 photos, sent, Plage")
+        XCTAssertEqual(ConversationView.spokenAlbum(mine, bundle: strings, locale: en),
+                       "2 photos, 2.0 megabytes, sent, Plage")
         let preparing = ConversationModel.Item(
             id: -1, outgoing: true, text: "Plage", at: .now,
             preparing: [localPhoto(4, 3), localPhoto(3, 4)])
@@ -201,11 +203,68 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertEqual(cells[3].kind, .photo)
         let videoFourth = [item(.ready), item(.ready), item(.ready), video(.ready, path: "/f/v"), item(.ready)]
         let fourth = AlbumBubble.cells(items: videoFourth, preparing: nil, phase: .ready)
-        XCTAssertFalse(AlbumBubble.showsBadge(fourth[3], overflow: AlbumBubble.overflow(fourth), ready: true), "under +1")
-        XCTAssertTrue(AlbumBubble.showsBadge(fourth[3], overflow: 0, ready: true))
-        XCTAssertFalse(AlbumBubble.showsBadge(fourth[3], overflow: 0, ready: false),
-                       "hidden under a transfer overlay (C-D-T9)")
-        XCTAssertFalse(AlbumBubble.showsBadge(fourth[0], overflow: 0, ready: true), "a photo has none")
+        XCTAssertFalse(AlbumBubble.showsBadge(fourth[3], overflow: AlbumBubble.overflow(fourth), phase: .ready),
+                       "under +1")
+        XCTAssertTrue(AlbumBubble.showsBadge(fourth[3], overflow: 0, phase: .ready))
+        XCTAssertFalse(AlbumBubble.showsBadge(fourth[0], overflow: 0, phase: .ready), "a photo has none")
+    }
+
+    /// H-V3: a video's duration shows whenever it is known, whatever the
+    /// album's state, except under "+N", on a dimmed cell and on an album
+    /// no longer available.
+    func testDurationBadgeInEveryState() {
+        let shown: [AlbumPhase] = [.toDownload(total: 2), .downloading(done: 1, total: 2), .uploading(done: 1, total: 2),
+                                   .failed, .ready, .preparing(progress: 0.4), .expired(asksLeft: 2)]
+        for phase in shown {
+            let cell = AlbumBubble.cells(items: [video(.toDownload)], preparing: nil, phase: phase)[0]
+            XCTAssertTrue(AlbumBubble.showsBadge(cell, overflow: 0, phase: phase), "\(phase)")
+            XCTAssertFalse(AlbumBubble.showsBadge(cell, overflow: 2, phase: phase), "under +N, \(phase)")
+        }
+        let gone = AlbumBubble.cells(items: [video(.unavailable)], preparing: nil, phase: .unavailable)[0]
+        XCTAssertFalse(AlbumBubble.showsBadge(gone, overflow: 0, phase: .unavailable))
+        let dimmed = AlbumBubble.cells(items: [item(.ready), video(.unavailable)], preparing: nil, phase: .ready)[1]
+        XCTAssertTrue(dimmed.dimmed)
+        XCTAssertFalse(AlbumBubble.showsBadge(dimmed, overflow: 0, phase: .ready), "a dimmed cell")
+        var unknown = video(.ready, path: "/f/v")
+        unknown.durationMs = nil
+        let noLength = AlbumBubble.cells(items: [unknown], preparing: nil, phase: .ready)[0]
+        XCTAssertFalse(AlbumBubble.showsBadge(noLength, overflow: 0, phase: .ready), "no duration known")
+    }
+
+    /// I1: from AX1 the overlay fills a one-row grid down to its corner,
+    /// so the badge shows on a ready album only; below AX1, in every state.
+    func testDurationBadgeOnlyWhenReadyAtAccessibilitySizes() {
+        let toDownload = AlbumBubble.cells(items: [video(.toDownload)], preparing: nil, phase: .toDownload(total: 2))[0]
+        XCTAssertFalse(AlbumBubble.showsBadge(toDownload, overflow: 0, phase: .toDownload(total: 2),
+                                              accessibilitySize: true))
+        XCTAssertFalse(AlbumBubble.showsBadge(toDownload, overflow: 0, phase: .downloading(done: 1, total: 2),
+                                              accessibilitySize: true))
+        XCTAssertTrue(AlbumBubble.showsBadge(toDownload, overflow: 0, phase: .toDownload(total: 2),
+                                             accessibilitySize: false))
+        let ready = AlbumBubble.cells(items: [video(.ready, path: "/f/v")], preparing: nil, phase: .ready)[0]
+        XCTAssertTrue(AlbumBubble.showsBadge(ready, overflow: 0, phase: .ready, accessibilitySize: true))
+    }
+
+    /// H-V5: the soft veil covers the whole grid under the centred overlay
+    /// while the album is prepared, sent, offered or downloaded, so the
+    /// overlay never sits on a gap; one cell has no gap and no veil.
+    func testGridVeilOnlyForOverlayStatesWithSeveralCells() {
+        let veiled: [AlbumPhase] = [.preparing(progress: nil), .preparing(progress: 0.4), .uploading(done: 1, total: 2),
+                                    .toDownload(total: 2), .downloading(done: 1, total: 2)]
+        for phase in veiled {
+            XCTAssertTrue(AlbumBubble.veils(phase, cells: 2), "\(phase)")
+            XCTAssertTrue(AlbumBubble.veils(phase, cells: 7), "\(phase)")
+            XCTAssertFalse(AlbumBubble.veils(phase, cells: 1), "one cell, \(phase)")
+        }
+        for phase in [AlbumPhase.failed, .expired(asksLeft: 2), .ready, .unavailable] {
+            XCTAssertFalse(AlbumBubble.veils(phase, cells: 3), "\(phase)")
+        }
+    }
+
+    /// H-V16: the gaps take the bubble's own fill.
+    func testGapsTakeTheBubblesFill() {
+        XCTAssertEqual(AlbumBubble.gapFill(outgoing: true), Color.accentFill)
+        XCTAssertEqual(AlbumBubble.gapFill(outgoing: false), Color.surfaceCard)
     }
 
     /// My one video being prepared reads as a received one does: its kind,
@@ -215,8 +274,8 @@ final class AlbumBubbleTests: XCTestCase {
             id: -1, outgoing: true, text: "Plage", at: .now,
             preparing: [LocalItem(id: UUID(), kind: .video, width: 1280, height: 720, blurhash: nil,
                                   durationMs: 62_000, progress: 0.4, estimatedBytes: 10_276_044)])
-        for (lang, kind, about, state) in [("en", "Video", "about 9.8 MB", "preparing, 40%"),
-                                           ("fr", "Vidéo", "environ 9,8 Mo", "préparation, 40")] {
+        for (lang, kind, about, state) in [("en", "Video", "about 9.8 megabytes", "preparing, 40%"),
+                                           ("fr", "Vidéo", "environ 9,8 mégaoctets", "préparation, 40")] {
             let locale = Locale(identifier: lang)
             let said = ConversationView.spokenAlbum(video, bundle: Bundle.strings(for: locale), locale: locale) ?? ""
             let duration = DurationText.spoken(ms: 62_000, locale: locale)
@@ -247,7 +306,20 @@ final class AlbumBubbleTests: XCTestCase {
                                             locale: Locale(identifier: "fr")), "2 éléments")
         let en = Locale(identifier: "en")
         XCTAssertEqual(ConversationView.spokenAlbum(local, bundle: Bundle.strings(for: en), locale: en),
-                       "2 items, preparing, 40%")
+                       "2 items, 1 photo, 1 video, preparing, 40%")
+    }
+
+    /// My album of a video and a photo still prepared says its mix, as a
+    /// sent one does (M8); its total is unknown until prepared.
+    func testLocalMixedAlbumSaysItsMix() {
+        let local = ConversationModel.Item(
+            id: -1, outgoing: true, text: "", at: .now,
+            preparing: [LocalItem(id: UUID(), kind: .video, width: 1280, height: 720, blurhash: nil,
+                                  durationMs: 20_000, progress: 0.4),
+                        localPhoto(4, 3), localPhoto(3, 4)])
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(ConversationView.spokenAlbum(local, bundle: Bundle.strings(for: en), locale: en),
+                       "3 items, 2 photos, 1 video, preparing, 40%")
     }
 
     /// While a video compresses, cancel is offered as a named action; a
@@ -279,6 +351,14 @@ final class AlbumBubbleTests: XCTestCase {
     func testPlayHint() {
         XCTAssertEqual(AlbumBubble.DoubleTap.play(2).hint, "Double-tap to play the video")
         XCTAssertNil(AlbumBubble.DoubleTap.play(2).action)
+    }
+
+    /// C#8: the play glyph is semibold and capped, in its fixed circle.
+    func testPlayButtonSymbolSizes() {
+        XCTAssertEqual(PlayButton.symbol(diameter: 44).size, 18)
+        XCTAssertEqual(PlayButton.symbol(diameter: 44).maximum, 26)
+        XCTAssertEqual(PlayButton.symbol(diameter: 64).size, 26)
+        XCTAssertEqual(PlayButton.symbol(diameter: 64).maximum, 34)
     }
 }
 

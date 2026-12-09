@@ -57,6 +57,28 @@ public enum PhotoPreparer {
     static let strippedDevice: UInt8 = 2
     static let strippedDate: UInt8 = 4
 
+    // MARK: Shown size
+
+    /// The pixel size of the image at `url` as shown: its primary image's
+    /// header (`CGImageSourceGetPrimaryImageIndex`, nothing decoded), EXIF
+    /// orientations 5 to 8 turning it a quarter. Nil when ImageIO cannot
+    /// read it. The one reader for the composer's preview and the share
+    /// extension's queued item, so both match what `prepare` outputs.
+    public static func shownPixelSize(of url: URL) -> CGSize? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source),
+                                                                  options) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              width > 0, height > 0
+        else { return nil }
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width)
+                                             : CGSize(width: width, height: height)
+    }
+
     // MARK: Sources
 
     /// Prepares the image file at `source` (HEIC, JPEG, PNG, GIF, WebP,

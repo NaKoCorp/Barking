@@ -45,10 +45,7 @@ struct SheetClip: View {
                         playing = true
                         if startsWithSound { audio?.turnOn(ClipAudio.sheetID, explicit: true) }
                     } label: {
-                        Image(systemName: "play.fill").font(.bSymbol(18, relativeTo: .body))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.black.opacity(0.45), in: .circle)
+                        PlayButton(diameter: 44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("Play"))
@@ -65,10 +62,10 @@ struct SheetClip: View {
                         }
                     } label: {
                         Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
-                            .font(.bSymbol(18, relativeTo: .body))
-                            .foregroundStyle(Color.white)
+                            .font(.bSymbol(17, weight: .semibold, maximum: 26))
+                            .foregroundStyle(Color.onMedia)
                             .frame(width: 36, height: 36)
-                            .background(Color.black.opacity(0.45), in: .circle)
+                            .background(Color.scrim, in: .circle)
                             .frame(width: 44, height: 44)
                             .contentShape(.rect)
                     }
