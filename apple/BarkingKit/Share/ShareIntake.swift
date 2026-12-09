@@ -1,4 +1,7 @@
+import AVFoundation
+import CoreGraphics
 import Foundation
+import ImageIO
 import os
 import UniformTypeIdentifiers
 
@@ -38,13 +41,34 @@ public struct SharedItem: Identifiable, Sendable, Equatable {
     public let fileName: String?
     /// `FilePreparer`'s MIME rule on `fileName`, else on the provider's type.
     public let mime: String
+    /// A photo's or a video's pixel size, orientation applied, read from
+    /// its copy (`ShareIntake.pixelSize`); nil for a file, before the copy,
+    /// or when unreadable. The queued item carries it, so its "Préparation"
+    /// bubble already has its ratio.
+    public let pixelSize: CGSize?
 
-    public init(id: Int, kind: AttachmentKind, state: State, fileName: String?, mime: String) {
+    public init(id: Int, kind: AttachmentKind, state: State, fileName: String?, mime: String,
+                pixelSize: CGSize? = nil) {
         self.id = id
         self.kind = kind
         self.state = state
         self.fileName = fileName
         self.mime = mime
+        self.pixelSize = pixelSize
+    }
+}
+
+extension SharedItem {
+    /// `pixelSize` as `QueuedInput` takes it: whole pixels, (0, 0) when
+    /// unknown or for a file.
+    public var queuedSize: (width: UInt32, height: UInt32) {
+        guard kind != .file, let size = pixelSize else { return (0, 0) }
+        func pixels(_ side: CGFloat) -> UInt32 {
+            guard side.isFinite, side > 0 else { return 0 }
+            return UInt32(min(side.rounded(), CGFloat(UInt32.max)))
+        }
+        let width = pixels(size.width), height = pixels(size.height)
+        return width > 0 && height > 0 ? (width, height) : (0, 0)
     }
 }
 
@@ -194,8 +218,54 @@ public final class ShareIntake: Sendable {
                               fileName: item.fileName, mime: item.mime)
         case let .ready(url, bytes, name):
             let fileName = item.kind == .file ? name : nil
+            let mime = Self.mime(name: name, provider: provider, kind: item.kind)
             return SharedItem(id: item.id, kind: item.kind, state: .ready(url, bytes: bytes), fileName: fileName,
-                              mime: Self.mime(name: name, provider: provider, kind: item.kind))
+                              mime: mime, pixelSize: await Self.pixelSize(of: url, kind: item.kind, mime: mime))
+        }
+    }
+
+    // MARK: Pixel size
+
+    /// The pixel size of the staged `url`, as shown (orientation applied):
+    /// a photo's from its header (`CGImageSource` properties, nothing
+    /// decoded), a video's from its first video track (`naturalSize`
+    /// through `preferredTransform`), read as `mime` (the copy has no
+    /// extension; `VideoPoster`'s allowlist). Nil for a file, or when
+    /// unreadable.
+    static func pixelSize(of url: URL, kind: AttachmentKind, mime: String) async -> CGSize? {
+        switch kind {
+        case .photo: imageSize(of: url)
+        case .video: await videoSize(of: url, mime: mime)
+        case .file, .voice: nil
+        }
+    }
+
+    private static func imageSize(of url: URL) -> CGSize? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              width > 0, height > 0
+        else { return nil }
+        // EXIF orientations 5 to 8 turn the picture a quarter.
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width)
+                                             : CGSize(width: width, height: height)
+    }
+
+    private static func videoSize(of url: URL, mime: String) async -> CGSize? {
+        let asset = VideoPoster.asset(url: url, mime: mime)
+        do {
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+            let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
+            let shown = natural.applying(transform)
+            let size = CGSize(width: abs(shown.width).rounded(), height: abs(shown.height).rounded())
+            guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
+            return size
+        } catch {
+            log.info("shared video size unreadable: \((error as NSError).code, privacy: .public)")
+            return nil
         }
     }
 

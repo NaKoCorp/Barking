@@ -25,6 +25,8 @@ fn queued(path: &Path, kind: AttachmentKind, file_name: Option<&str>, mime: &str
         kind,
         file_name: file_name.map(str::to_owned),
         mime: mime.to_owned(),
+        width: 0,
+        height: 0,
     }
 }
 
@@ -66,7 +68,11 @@ fn queue_then_complete_round_trip() {
         .queue_attachments(
             vec![fb.clone(), fc.clone()],
             vec![
-                queued(&photo, AttachmentKind::Photo, None, "image/heic"),
+                QueuedInput {
+                    width: 4032,
+                    height: 3024,
+                    ..queued(&photo, AttachmentKind::Photo, None, "image/heic")
+                },
                 queued(
                     &file,
                     AttachmentKind::File,
@@ -91,6 +97,9 @@ fn queue_then_complete_round_trip() {
                 .all(|i| i.path.as_deref().is_some_and(|p| Path::new(p).exists()))
         );
         assert_eq!(infos[1].file_name.as_deref(), Some("notes.pdf"));
+        // The pixel size shows before the app prepares it.
+        assert_eq!((infos[0].width, infos[0].height), (4032, 3024));
+        assert_eq!((infos[1].width, infos[1].height), (0, 0));
     }
     let msg = alice.messages_with(fb.clone()).unwrap().pop().unwrap();
     assert_eq!(msg.body, "regarde");

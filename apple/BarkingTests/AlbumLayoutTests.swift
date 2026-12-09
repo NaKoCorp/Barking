@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 @testable import Barking
+import BarkingKit
 
 /// The album's geometry (plan, Decisions "album geometry" and "nested radii").
 final class AlbumLayoutTests: XCTestCase {
@@ -124,5 +125,29 @@ final class AlbumLayoutTests: XCTestCase {
 
     func testCornersForNoItems() {
         XCTAssertEqual(AlbumLayout.cornerRadii(for: 0, count: 0), RectangleCornerRadii())
+    }
+
+    /// A shared photo not prepared yet (core `Preparing`) lays out with the
+    /// pixel size the extension read: as tall as the prepared photo that
+    /// replaces it (same ratio), so nothing moves (C#1, ruling "a shared
+    /// item keeps its size").
+    @MainActor
+    func testPreparingItemUsesQueuedRatio() {
+        func info(_ phase: AttachmentPhase, _ width: UInt16, _ height: UInt16) -> AttachmentInfo {
+            AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: phase, size: 1 << 20, doneBytes: 0,
+                           mime: "image/jpeg", width: width, height: height, durationMs: nil, waveform: nil,
+                           fileName: nil, blurhash: nil, path: "/x", holders: 0, expiresAt: 0, erasedAt: nil,
+                           originalBytes: nil, stripped: 0, auto: false, asksLeft: 0)
+        }
+        func height(_ item: AttachmentInfo, _ phase: AlbumPhase) -> CGFloat {
+            let cells = AlbumBubble.cells(items: [item], preparing: nil, phase: phase)
+            return AlbumLayout.make(ratios: cells.map(\.ratio), width: w).size.height
+        }
+        let preparing = height(info(.preparing, 4032, 3024), .preparing(progress: nil))
+        let ready = height(info(.uploading, 2048, 1536), .uploading(done: 0, total: 1 << 20))
+        XCTAssertEqual(preparing, 210, accuracy: 0.01)
+        XCTAssertEqual(preparing, ready, accuracy: 0.01)
+        // Unknown (0 x 0) stays square, as before.
+        XCTAssertEqual(height(info(.preparing, 0, 0), .preparing(progress: nil)), w, accuracy: 0.01)
     }
 }

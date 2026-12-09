@@ -1,4 +1,7 @@
+import AVFoundation
+import CoreGraphics
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 import XCTest
 @testable import BarkingKit
@@ -51,6 +54,54 @@ final class ShareIntakeTests: XCTestCase {
             return nil
         }
         return provider
+    }
+
+    /// An image of `width` x `height` pixels, drawn in memory and written
+    /// as `type` with EXIF `orientation` (1 = up, 6 = rotated 90° clockwise).
+    private func image(_ name: String, width: Int, height: Int, type: UTType,
+                       orientation: Int = 1) throws -> URL {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let cgImage = try XCTUnwrap(context.makeImage())
+        let url = sources.appending(path: name)
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString,
+                                                                        1, nil))
+        CGImageDestinationAddImage(destination, cgImage,
+                                   [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    /// A one-frame H.264 movie of `width` x `height` stored pixels whose
+    /// track turns a quarter (`preferredTransform`), as a portrait iPhone
+    /// video is stored.
+    private func rotatedMovie(_ name: String, width: Int, height: Int) async throws -> URL {
+        let url = sources.appending(path: name)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+        ])
+        input.transform = CGAffineTransform(rotationAngle: .pi / 2)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        ])
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        let pool = try XCTUnwrap(adaptor.pixelBufferPool)
+        var buffer: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+        while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(adaptor.append(try XCTUnwrap(buffer), withPresentationTime: .zero))
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: 1, timescale: 30))
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
+        return url
     }
 
     private func sessionEntries() -> [String] {
@@ -193,6 +244,60 @@ final class ShareIntakeTests: XCTestCase {
 
         XCTAssertEqual(copied.fileName, "Facture.pdf")
         XCTAssertEqual(copied.mime, "application/pdf")
+    }
+
+    // MARK: Pixel size
+
+    /// A photo's pixel size is read from its header while it is staged,
+    /// its EXIF orientation applied, so the "Préparation" bubble has its
+    /// ratio (C#1); a file has none.
+    func testIntakeReadsPixelSize() async throws {
+        let intake = ShareIntake(session: session)
+        let png = fileProvider(try image("a.png", width: 300, height: 200, type: .png), type: .png)
+        let jpeg = fileProvider(try image("b.jpg", width: 300, height: 200, type: .jpeg, orientation: 6),
+                                type: .jpeg)
+        let pdf = fileProvider(try file("c.pdf"), type: .pdf)
+        let items = intake.load([png, jpeg, pdf]).items
+        XCTAssertEqual(items.map(\.kind), [.photo, .photo, .file])
+        XCTAssertTrue(items.allSatisfy { $0.pixelSize == nil }, "unknown before the copy")
+
+        let copied = [
+            await intake.copy(items[0], from: png),
+            await intake.copy(items[1], from: jpeg),
+            await intake.copy(items[2], from: pdf),
+        ]
+
+        XCTAssertEqual(copied[0].pixelSize, CGSize(width: 300, height: 200))
+        XCTAssertEqual(copied[1].pixelSize, CGSize(width: 200, height: 300))
+        XCTAssertNil(copied[2].pixelSize)
+    }
+
+    /// A portrait video (its track turned a quarter) gives its shown size,
+    /// the transform applied.
+    func testIntakeReadsVideoPixelSize() async throws {
+        let intake = ShareIntake(session: session)
+        let mov = fileProvider(try await rotatedMovie("e.mov", width: 64, height: 32), type: .quickTimeMovie)
+        let item = try XCTUnwrap(intake.load([mov]).items.first)
+        XCTAssertEqual(item.kind, .video)
+
+        let copied = await intake.copy(item, from: mov)
+
+        XCTAssertEqual(copied.pixelSize, CGSize(width: 32, height: 64))
+        XCTAssertTrue(copied.queuedSize == (32, 64))
+    }
+
+    /// A video that is not one (unreadable track) has no size, and is still
+    /// staged.
+    func testUnreadableVideoHasNoPixelSize() async throws {
+        let intake = ShareIntake(session: session)
+        let mov = fileProvider(try file("d.mov", count: 64), type: .quickTimeMovie)
+        let item = try XCTUnwrap(intake.load([mov]).items.first)
+        XCTAssertEqual(item.kind, .video)
+
+        let copied = await intake.copy(item, from: mov)
+
+        guard case .ready = copied.state else { return XCTFail("\(copied.state)") }
+        XCTAssertNil(copied.pixelSize)
     }
 
     func testDiscardRemovesSession() async throws {
