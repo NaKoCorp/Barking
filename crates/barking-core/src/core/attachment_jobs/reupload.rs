@@ -13,7 +13,7 @@ use crate::attachment::{
     WIFI_ONLY_ABOVE,
 };
 use crate::core::attachments::{
-    attachment_of, bitmap_len, has_bit, linked, rebuild_ref, store_ref,
+    attachment_of, bitmap_len, has_bit, rebuild_ref, sent_links, store_ref,
 };
 use crate::identity::Fingerprint;
 use crate::media::{MediaRef, MediaSource};
@@ -399,7 +399,7 @@ pub(in crate::core) fn attachments_ready(
     let mut fresh_ids = Vec::new();
     let mut planned = 0u32;
     let mut waiting = false;
-    for id in linked(q, message_row)? {
+    for id in sent_links(q, message_row)? {
         let row = mine(q, id)?;
         if fresh(q, &row, now)? {
             fresh_ids.push(id);

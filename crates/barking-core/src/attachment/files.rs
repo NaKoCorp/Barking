@@ -33,6 +33,9 @@ use crate::{CoreError, Result};
 const FILE_NAME: &str = "file";
 /// Name of a copy in progress (`import` across volumes).
 const TMP_NAME: &str = "file.tmp";
+/// Name of a queued share's raw source (`core::share_queue`), until the
+/// app prepares it.
+const SOURCE_NAME: &str = "source";
 
 /// Local name of an attachment row's directory: BLAKE3 `derive_key`
 /// (`ATTACHMENT_LOCAL`) over `direction (u8) ‖ sender fingerprint (32 zero
@@ -98,6 +101,54 @@ impl AttachmentFiles {
                 Err(e)
             }
         }
+    }
+
+    /// Moves the shared source `src` to `<hex local id>/source`
+    /// (`core::share_queue`): a rename only (the extension stages it on
+    /// the same volume), then read-only. An existing directory is refused
+    /// and kept; on any other error nothing is left behind and `src` stays
+    /// where it was.
+    pub fn import_source(&self, id: &LocalId, src: &Path) -> Result<PathBuf> {
+        let dir = self.dir(id);
+        if fs::symlink_metadata(&dir).is_ok() {
+            return Err(CoreError::File("file exists"));
+        }
+        fs::create_dir_all(&dir).map_err(|_| CoreError::File("create directory"))?;
+        let path = dir.join(SOURCE_NAME);
+        if fs::rename(src, &path).is_err() {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(CoreError::File("move"));
+        }
+        let made_read_only = fs::metadata(&path).and_then(|m| {
+            let mut perms = m.permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&path, perms)
+        });
+        if made_read_only.is_err() {
+            let _ = self.give_back_source(id, src);
+            return Err(CoreError::File("move"));
+        }
+        Ok(path)
+    }
+
+    /// Undoes `import_source` after a later failure: the source renamed
+    /// back to `to` (read-only still), the directory erased.
+    pub fn give_back_source(&self, id: &LocalId, to: &Path) -> Result<()> {
+        self.give_back(id, SOURCE_NAME, to)
+    }
+
+    /// Undoes `import` after a later failure: the file renamed back to `to`
+    /// (read-only still), the directory erased. A file that cannot be
+    /// renamed back is erased with it.
+    pub fn give_back_file(&self, id: &LocalId, to: &Path) -> Result<()> {
+        self.give_back(id, FILE_NAME, to)
+    }
+
+    fn give_back(&self, id: &LocalId, name: &str, to: &Path) -> Result<()> {
+        let dir = self.dir(id);
+        let moved = fs::rename(dir.join(name), to).map_err(|_| CoreError::File("move"));
+        self.remove(id)?;
+        moved
     }
 
     /// Creates `<hex local id>/file` for a download, empty: each chunk is

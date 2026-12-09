@@ -79,6 +79,10 @@ impl From<AttachmentKind> for MediaKind {
 /// What a bubble shows of an attachment (spec partie H, "États").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum AttachmentPhase {
+    /// Mine, shared from the share extension, its source not prepared yet:
+    /// "En préparation". `AttachmentInfo::path` is the source. Its message
+    /// shows `DeliveryState::Pending` meanwhile.
+    Preparing,
     /// Mine, its chunks going to the nodes: "Envoi", a ring, cancel. Its
     /// message shows `DeliveryState::Pending` meanwhile.
     Uploading,
@@ -104,6 +108,7 @@ impl From<core_api::AttachmentPhase> for AttachmentPhase {
     fn from(p: core_api::AttachmentPhase) -> Self {
         use core_api::AttachmentPhase as P;
         match p {
+            P::Preparing => AttachmentPhase::Preparing,
             P::Uploading => AttachmentPhase::Uploading,
             P::Sent => AttachmentPhase::Sent,
             P::ToDownload => AttachmentPhase::ToDownload,
