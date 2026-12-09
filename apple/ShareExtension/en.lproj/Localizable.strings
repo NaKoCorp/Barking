@@ -28,3 +28,6 @@
 "File, %@" = "File, %@";
 "File" = "File";
 "Remove %@" = "Remove %@";
+/* The busy banner's action after a failed read of the recipients. */
+"Try again" = "Try again";
+"Load the conversations again" = "Load the conversations again";

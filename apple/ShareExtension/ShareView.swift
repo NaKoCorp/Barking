@@ -51,7 +51,13 @@ private struct ShareSheetContent: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.section) {
                     if model.phase == .busy {
-                        Banner(kind: .warning, title: "Barking is busy. Try again in a moment.")
+                        // A failed read of the recipients is retried from here;
+                        // a refused send, with Send.
+                        Banner(kind: .warning, title: "Barking is busy. Try again in a moment.",
+                               action: model.targetsFailed
+                                   ? Banner.Action(label: "Try again", hint: "Load the conversations again",
+                                                   perform: { Task { await model.retryTargets() } })
+                                   : nil)
                             .accessibilityIdentifier("share.busy")
                     }
                     if !model.items.isEmpty || model.overflow {
@@ -84,7 +90,9 @@ private struct ShareTopBar: View {
     var body: some View {
         let state = ButtonState(enabled: model.canSend, isLoading: model.phase == .sending)
         HStack(spacing: Space.s3) {
-            TextLink("Cancel", tint: .accent, action: onCancel)
+            // Not while sending: the message may already be queued.
+            TextLink("Cancel", tint: model.phase == .sending ? .fgDisabled : .accent, action: onCancel)
+                .disabled(model.phase == .sending)
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityIdentifier("share.cancel")
             Spacer(minLength: Space.s2)
@@ -367,6 +375,9 @@ private struct ShareRecipients: View {
         let visible = model.visibleTargets
         if model.phase == .loading {
             ProgressView().frame(maxWidth: .infinity).padding(.vertical, Space.section)
+        } else if model.targetsFailed {
+            // Nothing was read: no empty state, the banner offers a retry.
+            EmptyView()
         } else if model.targets.isEmpty {
             ShareEmptyLine(text: "No conversations yet")
         } else if visible.isEmpty {
@@ -416,16 +427,17 @@ private struct ShareTargetRow: View {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.bSymbol(24, maximum: 32))
                     .foregroundStyle(selected ? Color.accent : Color.fgSoft)
+                    .accessibilityHidden(true)
             }
             .padding(.vertical, Space.s2)
             .frame(minHeight: 56)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.border).frame(height: 1) }
-        .accessibilityElement(children: .ignore)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.border).frame(height: 1).accessibilityHidden(true) }
+        // The button is the row's one element: its label, and the selected trait.
         .accessibilityLabel(Text(verbatim: name))
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("share.target")
     }
 }

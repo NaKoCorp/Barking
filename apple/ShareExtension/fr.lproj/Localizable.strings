@@ -27,3 +27,6 @@
 "File, %@" = "Fichier, %@";
 "File" = "Fichier";
 "Remove %@" = "Retirer %@";
+/* L’action du bandeau « occupé » après une lecture des destinataires manquée. */
+"Try again" = "Réessayer";
+"Load the conversations again" = "Recharge les conversations";

@@ -96,6 +96,10 @@ final class ShareModel {
     private(set) var phase: Phase
     /// A 6th recipient was refused: "Up to 5 recipients".
     private(set) var limitHint = false
+    /// The recipients could not be read (the core's lock is held, or the
+    /// identity no longer opens): the banner offers `retryTargets()`, and
+    /// the list shows no empty state.
+    private(set) var targetsFailed = false
 
     @ObservationIgnored private let intake: any ShareIntaking
     @ObservationIgnored private let sender: any ShareSending
@@ -227,8 +231,11 @@ final class ShareModel {
         }
     }
 
-    /// The sheet closes without sending: the staged copies go.
+    /// The sheet closes without sending: the staged copies go. Not while a
+    /// send runs: the core may be moving the staged files, and the message
+    /// may already be queued.
     func cancel() {
+        guard phase != .sending else { return }
         ended = true
         copies?.cancel()
         intake.discard()
@@ -249,12 +256,26 @@ final class ShareModel {
         copies = Task { await self.copyAll(pending) }
         let shared = await intake.text(from: providers)
         if text.isEmpty { text = shared }
+        await loadTargets()
+    }
+
+    /// Reads the recipients again after a failed read (the banner's action).
+    func retryTargets() async {
+        guard targetsFailed, phase == .busy else { return }
+        phase = .loading
+        await loadTargets()
+    }
+
+    private func loadTargets() async {
         do {
             targets = try await loader.targets()
+            targetsFailed = false
             phase = .ready
         } catch {
             // The core's lock is held (the app syncs), or the identity no
-            // longer opens: the sheet says Barking is busy.
+            // longer opens: the sheet says Barking is busy, and offers to
+            // try again.
+            targetsFailed = true
             phase = .busy
         }
     }

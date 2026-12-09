@@ -71,10 +71,12 @@ final class ShareModelTests: XCTestCase {
 
     final class FakeTargets: ShareTargetsLoading, @unchecked Sendable {
         var list: [ShareTarget] = []
+        var error: Error?
         private(set) var loads = 0
 
         func targets() async throws -> [ShareTarget] {
             loads += 1
+            if let error { throw error }
             return list
         }
     }
@@ -311,5 +313,63 @@ final class ShareModelTests: XCTestCase {
         await m.copied()
         m.cancel()
         XCTAssertEqual(intake.discards, 1)
+    }
+
+    func testCancelIsRefusedWhileSending() async {
+        let intake = FakeIntake()
+        intake.loaded = [photo(0)]
+        intake.hold = true
+        let sender = FakeSender()
+        let m = model(intake: intake, sender: sender)
+        await m.start(providers(1))
+        m.toggle("a")
+        let sending = Task { await m.send() }
+        await Task.yield()
+        XCTAssertEqual(m.phase, .sending)
+        m.cancel()
+        XCTAssertEqual(intake.discards, 0, "the staged files stay while the core may move them")
+        intake.release()
+        let sent = await sending.value
+        XCTAssertTrue(sent, "the send goes on: the sheet closes as sent, never as cancelled")
+        XCTAssertEqual(sender.calls.count, 1)
+        XCTAssertEqual(intake.discards, 1)
+    }
+
+    func testFailedTargetsLoadOffersARetry() async {
+        struct Held: Error {}
+        let targets = FakeTargets()
+        targets.error = Held()
+        targets.list = [target("a", "Sam")]
+        let m = model(targets: targets)
+        await m.start(providers(0))
+        XCTAssertEqual(m.phase, .busy)
+        XCTAssertTrue(m.targetsFailed, "no empty state: nothing was read")
+        XCTAssertTrue(m.targets.isEmpty)
+
+        await m.retryTargets()
+        XCTAssertEqual(m.phase, .busy, "still held")
+        XCTAssertTrue(m.targetsFailed)
+        XCTAssertEqual(targets.loads, 2)
+
+        targets.error = nil
+        await m.retryTargets()
+        XCTAssertEqual(m.phase, .ready)
+        XCTAssertFalse(m.targetsFailed)
+        XCTAssertEqual(m.targets.map(\.contact.fingerprint), ["a"])
+    }
+
+    func testSendRefusalIsNoTargetsFailure() async {
+        let sender = FakeSender()
+        sender.error = .busy(sent: [])
+        let targets = FakeTargets()
+        let m = model(sender: sender, targets: targets)
+        await m.start(providers(0))
+        m.text = "Hi"
+        m.toggle("a")
+        _ = await m.send()
+        XCTAssertEqual(m.phase, .busy)
+        XCTAssertFalse(m.targetsFailed, "a refused send is retried with Send")
+        await m.retryTargets()
+        XCTAssertEqual(targets.loads, 1, "no reload after a refused send")
     }
 }
