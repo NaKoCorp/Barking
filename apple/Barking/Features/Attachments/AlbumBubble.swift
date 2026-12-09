@@ -35,6 +35,7 @@ struct AlbumBubble: View {
     let onAction: (AlbumAction) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let shape = Bubble.shape(outgoing: outgoing)
@@ -121,7 +122,8 @@ struct AlbumBubble: View {
         AlbumGrid(ratios: cells.map(\.ratio)) {
             ForEach(Array(Self.shown(cells).enumerated()), id: \.offset) { index, cell in
                 Color.clear.overlay(alignment: .bottomTrailing) {
-                    if Self.showsBadge(cell, overflow: index == 3 ? overflow : 0, phase: phase),
+                    if Self.showsBadge(cell, overflow: index == 3 ? overflow : 0, phase: phase,
+                                       accessibilitySize: dynamicTypeSize.isAccessibilitySize),
                        let ms = cell.durationMs {
                         DurationBadge(ms: ms, inset: 8)
                     }
@@ -218,9 +220,14 @@ extension AlbumBubble {
     /// A video cell shows its duration whenever it is known, in every state
     /// (H-V3: a recipient sees the length before downloading it), in its
     /// corner away from the centred overlay; not under "+N", on a dimmed
-    /// cell, or on an album no longer available.
-    static func showsBadge(_ cell: CellContent, overflow: Int, phase: AlbumPhase) -> Bool {
+    /// cell, or on an album no longer available. From AX1 the overlay's
+    /// ring and two lines fill a one-row grid (a landscape video, two
+    /// cells) down to its corner: the badge shows on a ready album only,
+    /// as before H-V3 (C-D-T9); VoiceOver says the duration in every state.
+    static func showsBadge(_ cell: CellContent, overflow: Int, phase: AlbumPhase,
+                           accessibilitySize: Bool = false) -> Bool {
         cell.kind == .video && cell.durationMs != nil && overflow == 0 && !cell.dimmed && phase != .unavailable
+            && (phase == .ready || !accessibilitySize)
     }
 
     /// The soft veil over the whole grid under the overlay (H-V5): while

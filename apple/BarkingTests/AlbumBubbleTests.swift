@@ -231,6 +231,20 @@ final class AlbumBubbleTests: XCTestCase {
         XCTAssertFalse(AlbumBubble.showsBadge(noLength, overflow: 0, phase: .ready), "no duration known")
     }
 
+    /// I1: from AX1 the overlay fills a one-row grid down to its corner,
+    /// so the badge shows on a ready album only; below AX1, in every state.
+    func testDurationBadgeOnlyWhenReadyAtAccessibilitySizes() {
+        let toDownload = AlbumBubble.cells(items: [video(.toDownload)], preparing: nil, phase: .toDownload(total: 2))[0]
+        XCTAssertFalse(AlbumBubble.showsBadge(toDownload, overflow: 0, phase: .toDownload(total: 2),
+                                              accessibilitySize: true))
+        XCTAssertFalse(AlbumBubble.showsBadge(toDownload, overflow: 0, phase: .downloading(done: 1, total: 2),
+                                              accessibilitySize: true))
+        XCTAssertTrue(AlbumBubble.showsBadge(toDownload, overflow: 0, phase: .toDownload(total: 2),
+                                             accessibilitySize: false))
+        let ready = AlbumBubble.cells(items: [video(.ready, path: "/f/v")], preparing: nil, phase: .ready)[0]
+        XCTAssertTrue(AlbumBubble.showsBadge(ready, overflow: 0, phase: .ready, accessibilitySize: true))
+    }
+
     /// H-V5: the soft veil covers the whole grid under the centred overlay
     /// while the album is prepared, sent, offered or downloaded, so the
     /// overlay never sits on a gap; one cell has no gap and no veil.
