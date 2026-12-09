@@ -600,3 +600,44 @@ fn migration_14_to_15() {
     drop(a);
     assert!(Store::open_read(&path, &[1; 32]).is_ok());
 }
+
+/// The prepared files move in under the write lock (as the sources do in
+/// `queue_attachments`): while another opening of the database (another
+/// process: the notification extension sweeps after a receive) holds the
+/// lock, nothing has moved in yet, so its sweep cannot take a directory
+/// not committed yet for one left behind.
+#[test]
+fn complete_moves_files_in_under_the_lock() {
+    let mut s = Setup::new();
+    let (rows, _) = s.queue_two(&[s.b]);
+    let sources = s.sources(rows[0]);
+    let batch = s.a.queued_batches(NOW).unwrap()[0].batch;
+    let prep = prepared_photo(s.dir.path(), "prep.jpg");
+    let prep_path = prep.path.clone();
+    let holder = rusqlite::Connection::open(s.dir.path().join("db")).unwrap();
+    let hex = data_encoding::HEXLOWER.encode(&[1u8; 32]);
+    holder
+        .execute_batch(&format!("PRAGMA key = \"x'{hex}'\"; BEGIN IMMEDIATE;"))
+        .unwrap();
+    let att = s.att();
+    let watcher = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        // The completion waits for the lock: nothing moved in meanwhile.
+        let seen = (entries(&att), prep_path.exists());
+        holder.execute_batch("ROLLBACK;").unwrap();
+        seen
+    });
+    let ids =
+        s.a.complete_queued(
+            batch,
+            vec![Some(prep), Some(file_input(sources[1].clone()))],
+            NOW + 10,
+            &mut s.rng,
+        )
+        .unwrap();
+    assert_eq!(watcher.join().unwrap(), (2, true));
+    assert_eq!(ids, rows);
+    assert_eq!(s.phases(rows[0]), [AttachmentPhase::Uploading; 2]);
+    assert!(s.sources(rows[0]).iter().all(|p| p.is_file()));
+    assert!(sources.iter().all(|p| !p.exists()));
+}

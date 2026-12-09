@@ -764,6 +764,23 @@ pub(super) fn import_all(
     Ok(out)
 }
 
+/// Moves the prepared file of `p` in (`AttachmentFiles::import`) without
+/// hashing it: `complete_queued` hashes each input first, then moves them
+/// under the write lock (see `sweep_attachment_files`), so that the lock is
+/// not held while 200 MB are read. Returns its local id and path.
+pub(super) fn import_prepared(
+    files: &AttachmentFiles,
+    p: &Prepared<'_>,
+) -> Result<(LocalId, String)> {
+    let id = LocalId::of(Direction::Out, None, &wire_id(&p.key));
+    let path = files.import(&id, &p.input.path)?;
+    let path = path.into_os_string().into_string().map_err(|_| {
+        let _ = files.remove(&id);
+        CoreError::File("path")
+    })?;
+    Ok((id, path))
+}
+
 /// Inserts the attachment row of `p` (`Uploading`), its file at `path`;
 /// returns its id.
 pub(super) fn insert_attachment(

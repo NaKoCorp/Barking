@@ -43,12 +43,12 @@ use rand_core::CryptoRng;
 use rusqlite::params;
 
 use super::attachments::{
-    Album, AttachmentInput, Prepared, check_album, drop_row, import_all, insert_album_messages,
-    insert_attachment, load_ref, prepare,
+    Album, AttachmentInput, Prepared, check_album, drop_row, import_prepared,
+    insert_album_messages, insert_attachment, load_ref, prepare,
 };
 use super::{ContactSummary, Core, attachments};
 use crate::attachment::crypto::{FileKey, chunk_count, padded_size, wire_id};
-use crate::attachment::files::LocalId;
+use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{LIFETIME_SECS, MAX_ATTACHMENT_BYTES, clean_file_name};
 use crate::content::MAX_MIME_LEN;
 use crate::identity::Fingerprint;
@@ -254,16 +254,29 @@ impl Core {
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .unzip();
+        // Hashed before the write lock is taken; moved in under it.
+        let hashes = prepared
+            .iter()
+            .map(|p| AttachmentFiles::plain_hash(&p.input.path))
+            .collect::<Result<Vec<_>>>()?;
         let mut imported = Vec::with_capacity(prepared.len());
-        let result = import_all(&files, &prepared, &mut imported).and_then(|paths| {
-            self.store.transaction(|tx| {
+        // Under the write lock from the start, the files moved in inside
+        // it: a sweep (another process's too: the notification extension
+        // sweeps after a receive) lists the directories under that lock,
+        // so it never takes a file moved in, not committed yet, for one
+        // left behind (`sweep_attachment_files`).
+        let result = {
+            let imported = &mut imported;
+            self.store.immediate_transaction(|tx| {
                 if batch_slots(tx, batch)? != slots {
                     return Err(CoreError::NotFound);
                 }
                 let live = live_messages(tx, batch)?;
                 let mut kept = vec![false; slots.len()];
-                for ((place, p), (path, hash)) in places.iter().zip(&prepared).zip(&paths) {
-                    let id = insert_attachment(tx, p, path, hash, now)?;
+                for ((place, p), hash) in places.iter().zip(&prepared).zip(&hashes) {
+                    let (local, path) = import_prepared(&files, p)?;
+                    imported.push(local);
+                    let id = insert_attachment(tx, p, &path, hash, now)?;
                     let old = slots[*place].0;
                     tx.conn()
                         .execute(
@@ -292,7 +305,7 @@ impl Core {
                     .map_err(map_err)?;
                 Ok(live)
             })
-        });
+        };
         match result {
             Ok(live) => {
                 // A source that cannot be removed now goes with the next
