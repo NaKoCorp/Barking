@@ -110,17 +110,19 @@ struct SendPreviewSheet: View {
         leave(then: onClose)
     }
 
-    /// Sent: the album is handed over at once; the sheet then goes as a
-    /// closed one does, fading out first under Reduce Motion.
+    /// Sent: the album is handed over at once, and the sheet goes at once
+    /// too, without a fade even under Reduce Motion: handing it over empties
+    /// the preview, so a fade would show an empty sheet (« 0 sur 10 max »).
+    /// The cover itself goes without a slide there (`Motion.cover`).
     private func send() {
         guard !leaving, onSend() else { return }
-        leave(then: onSent)
+        leave(fading: false, then: onSent)
     }
 
-    private func leave(then done: @escaping () -> Void) {
+    private func leave(fading: Bool = true, then done: @escaping () -> Void) {
         guard !leaving else { return }
         leaving = true
-        guard reduceMotion, Motion.fade != nil else { return done() }
+        guard fading, reduceMotion, Motion.fade != nil else { return done() }
         withAnimation(Motion.fade) { faded = false } completion: { done() }
     }
 
