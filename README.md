@@ -16,7 +16,10 @@ Post-quantum key agreement · Double Ratchet · self-hosted relays · built for 
 [Documentation](#-documentation) ·
 [Run a relay](#-run-a-relay) ·
 [Verify a binary](#-verify-a-binary) ·
-[Roadmap](#-roadmap)
+[Roadmap](#-roadmap) ·
+[Sponsor](#-sponsor-barking)
+
+[![Sponsor NaKoCorp](https://img.shields.io/github/sponsors/NaKoCorp?label=Sponsor&logo=GitHub&color=ea4aaa)](https://github.com/sponsors/NaKoCorp)
 
 </div>
 
@@ -156,6 +159,27 @@ Full guide: [nakocorp.com/en/docs/security/verify](https://www.nakocorp.com/en/d
 - [ ] Groups and media attachments
 - [ ] Tor / mixnet integration to hide client IPs from relays
 - [ ] External security audit
+
+## 💙 Sponsor Barking
+
+Barking is built in the open and paid for out of pocket. Sponsorships fund what a messenger needs before anyone should rely on it.
+
+**What it costs today.** The public relay network runs on 6 OVHcloud VPS (2 vCores, 4 GB RAM each), 2 per region so one location can go down without taking the network with it:
+
+| Region | Relays | Monthly cost |
+|---|---|---|
+| 🇫🇷 France | 2 | ~$12 |
+| 🇬🇧 United Kingdom | 2 | ~$12 |
+| 🇨🇦 Canada | 2 | ~$12 |
+| **Total** | **6** | **~$40 (~€390 a year)** |
+
+**What comes next.** An independent audit of the cryptography (PQXDH, Double Ratchet), the iOS and Android apps, and time to maintain the project.
+
+- **$6 a month keeps one relay online.** $40 a month covers the whole network.
+- **$100 a month and up** goes to the security audit fund.
+- Sponsors don't buy features or a say in the cryptography: Barking stays open and independent.
+
+**[Become a sponsor on GitHub](https://github.com/sponsors/NaKoCorp)** · [Our backers](BACKERS.md)
 
 ## 🤝 Contributing
 
