@@ -39,7 +39,7 @@ pub static X25519MLKEM768: &dyn SupportedKxGroup = &X25519MlKem768;
 
 /// System generator of the `ring` provider.
 static RANDOM: LazyLock<&'static dyn SecureRandom> =
-    LazyLock::new(|| rustls::crypto::ring::default_provider().secure_random);
+    LazyLock::new(|| super::ring_provider().secure_random);
 
 const INVALID_KEY_SHARE: Error = Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare);
 
