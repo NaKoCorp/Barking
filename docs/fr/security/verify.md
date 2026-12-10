@@ -51,7 +51,7 @@ cd Barking
 scripts/verify-release.sh <version>
 ```
 
-`<version>` s'écrit sans le préfixe `v`, par exemple `scripts/verify-release.sh 0.12.0`. Le script prend le dépôt GitHub dans `--repo <propriétaire/dépôt>`, sinon dans la variable `BARKING_REPO`, sinon dans l'URL du remote `origin` du clone. Il télécharge les fichiers de la release `v<version>` avec `gh`, puis enchaîne les étapes : <!-- x-release-please-version -->
+`<version>` s'écrit sans le préfixe `v`, par exemple `scripts/verify-release.sh 0.13.0`. Le script prend le dépôt GitHub dans `--repo <propriétaire/dépôt>`, sinon dans la variable `BARKING_REPO`, sinon dans l'URL du remote `origin` du clone. Il télécharge les fichiers de la release `v<version>` avec `gh`, puis enchaîne les étapes : <!-- x-release-please-version -->
 
 1. **Sommes de contrôle des binaires.**
 2. **Attestations.** `gh attestation verify` pour chaque binaire, lié au workflow `release.yml`, au tag `v<version>` et à son commit.

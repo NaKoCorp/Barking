@@ -5,7 +5,7 @@ description: Create two identities on one machine, exchange packets as files, th
 
 This tutorial runs a whole conversation on one machine: two identities, Alice and Bob, in two data directories. Packets go from one to the other as files, so no relay is needed. The last part shows the same exchange through a relay with `barking sync`.
 
-Every output below comes from a real run of `barking` 0.12.0 (for the relay part, a debug build talking to a relay on the same machine). Fingerprints, packet names and dates will differ on your machine. <!-- x-release-please-version -->
+Every output below comes from a real run of `barking` 0.13.0 (for the relay part, a debug build talking to a relay on the same machine). Fingerprints, packet names and dates will differ on your machine. <!-- x-release-please-version -->
 
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited, and relays can see the IP addresses of the clients that connect to them. See [Limits](../start/limits.md).
