@@ -46,9 +46,9 @@ use super::attachments::{
     Album, AttachmentInput, Prepared, check_album, drop_row, import_prepared,
     insert_album_messages, insert_attachment, load_ref, prepare,
 };
-use super::{ContactSummary, Core, attachments};
+use super::{ContactSummary, Core, attachments, delivery};
 use crate::attachment::crypto::{FileKey, chunk_count, padded_size, wire_id};
-use crate::attachment::files::{AttachmentFiles, LocalId};
+use crate::attachment::files::{AttachmentFiles, LocalId, regular_file};
 use crate::attachment::{LIFETIME_SECS, MAX_ATTACHMENT_BYTES, clean_file_name};
 use crate::content::MAX_MIME_LEN;
 use crate::identity::Fingerprint;
@@ -61,6 +61,11 @@ use crate::{CoreError, Result};
 /// The MIME type of a source whose own is not one a reference may carry
 /// (at most `MAX_MIME_LEN` printable ASCII bytes).
 const FALLBACK_MIME: &str = "application/octet-stream";
+
+/// A batch the app has not completed this long after it was queued is
+/// dropped by the sweep, its raw sources removed (`drop_dead_batches`):
+/// 7 days, the lifetime of an upload.
+pub const STALE_BATCH_SECS: u64 = LIFETIME_SECS;
 
 /// A shared item, staged by the extension: moved in raw by
 /// `queue_attachments`, prepared by the app later.
@@ -159,9 +164,10 @@ impl Core {
             .attachment_files
             .clone()
             .ok_or(CoreError::File("no attachment directory"))?;
+        let inbox = self.share_inbox.clone();
         let staged = items
             .iter()
-            .map(|input| stage(input, now, rng))
+            .map(|input| stage(input, inbox.as_deref(), now, rng))
             .collect::<Result<Vec<_>>>()?;
         let mut moved: Vec<(LocalId, &Path)> = Vec::with_capacity(staged.len());
         let result = self.store.immediate_transaction(|tx| {
@@ -173,6 +179,12 @@ impl Core {
                 .map_err(map_err)?;
             let batch = tx.conn().last_insert_rowid();
             let mut ids = Vec::with_capacity(staged.len());
+            // `stage` checked them before the lock: checked again (and
+            // `import_source` once more after the move), a link swapped in
+            // meanwhile is refused.
+            for s in &staged {
+                within_inbox(inbox.as_deref(), &s.input.path)?;
+            }
             for s in &staged {
                 let source = files.import_source(&s.id, &s.input.path)?;
                 moved.push((s.id, &s.input.path));
@@ -261,10 +273,11 @@ impl Core {
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .unzip();
-        // Hashed before the write lock is taken; moved in under it.
+        // Hashed before the write lock is taken (whole and per chunk);
+        // moved in under it, with their chunk hashes.
         let hashes = prepared
             .iter()
-            .map(|p| AttachmentFiles::plain_hash(&p.input.path))
+            .map(|p| AttachmentFiles::hashes(&p.input.path))
             .collect::<Result<Vec<_>>>()?;
         let mut imported = Vec::with_capacity(prepared.len());
         // Under the write lock from the start, the files moved in inside
@@ -281,9 +294,9 @@ impl Core {
                 let live = live_messages(tx, batch)?;
                 let mut kept = vec![false; slots.len()];
                 for ((place, p), hash) in places.iter().zip(&prepared).zip(&hashes) {
-                    let (local, path) = import_prepared(&files, p)?;
+                    let (local, path) = import_prepared(&files, p, &hash.chunks)?;
                     imported.push(local);
-                    let id = insert_attachment(tx, p, &path, hash, now)?;
+                    let id = insert_attachment(tx, p, &path, &hash.whole, now)?;
                     let old = slots[*place].0;
                     tx.conn()
                         .execute(
@@ -358,17 +371,26 @@ impl Core {
 }
 
 /// Checks `input` and draws the key naming its row: an attachment kind
-/// other than `Voice` (`Malformed`), a regular file (`File`) of at most
-/// `MAX_ATTACHMENT_BYTES` (`TooLarge`); its name cleaned, its MIME type
-/// one a reference may carry or `FALLBACK_MIME`.
-fn stage<'a>(input: &'a QueuedInput, now: u64, rng: &mut impl CryptoRng) -> Result<Staged<'a>> {
+/// other than `Voice` (`Malformed`), a regular file, not a symbolic link
+/// (`File`), inside the share inbox when the core knows it
+/// (`within_inbox`), of at most `MAX_ATTACHMENT_BYTES` (`TooLarge`); its
+/// name cleaned, its MIME type one a reference may carry or
+/// `FALLBACK_MIME`.
+fn stage<'a>(
+    input: &'a QueuedInput,
+    inbox: Option<&Path>,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<Staged<'a>> {
     if !input.kind.is_attachment() || input.kind == MediaKind::Voice {
         return Err(CoreError::Malformed("queued kind"));
     }
-    let meta = std::fs::metadata(&input.path).map_err(|_| CoreError::File("missing file"))?;
-    if !meta.is_file() {
+    let meta =
+        std::fs::symlink_metadata(&input.path).map_err(|_| CoreError::File("missing file"))?;
+    if !meta.file_type().is_file() {
         return Err(CoreError::File("not a file"));
     }
+    within_inbox(inbox, &input.path)?;
     let size = meta.len();
     if size > MAX_ATTACHMENT_BYTES {
         return Err(CoreError::TooLarge);
@@ -395,6 +417,8 @@ fn stage<'a>(input: &'a QueuedInput, now: u64, rng: &mut impl CryptoRng) -> Resu
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
+            // Never uploaded: the prepared item gets its own reference.
+            plain_hash: [0; 32],
             mime,
             duration_ms: None,
             waveform: None,
@@ -412,6 +436,27 @@ fn stage<'a>(input: &'a QueuedInput, now: u64, rng: &mut impl CryptoRng) -> Resu
         wire,
         media,
     })
+}
+
+/// `Ok` when `source` is a regular file, not a symbolic link, and, when
+/// the core knows the share inbox (`Core::set_share_inbox`), lies under it
+/// once every link of the path is resolved; `File("not a file")` or
+/// `File("outside the share inbox")` otherwise. The extension stages each
+/// share there: a source anywhere else (a link or a path to the database,
+/// the keys, another app file) is never moved in nor uploaded.
+fn within_inbox(inbox: Option<&Path>, source: &Path) -> Result<()> {
+    regular_file(source)?;
+    let Some(inbox) = inbox else {
+        return Ok(());
+    };
+    let outside = || CoreError::File("outside the share inbox");
+    let inbox = std::fs::canonicalize(inbox).map_err(|_| outside())?;
+    let source = std::fs::canonicalize(source).map_err(|_| outside())?;
+    if source != inbox && source.starts_with(&inbox) {
+        Ok(())
+    } else {
+        Err(outside())
+    }
 }
 
 /// `width` × `height` as a reference carries it: as given when both fit
@@ -495,24 +540,40 @@ fn is_live(q: &impl Queries, batch: i64) -> Result<bool> {
         .map_err(map_err)
 }
 
-/// Drops each batch with no message `Uploading` left
-/// (`sweep_attachment_files`, in its transaction): its rows are withheld,
-/// so that the sweep removes their sources once committed (one no message
-/// links goes with `drop_unlinked`).
-pub(super) fn drop_dead_batches(q: &impl Queries) -> Result<()> {
-    let batches: Vec<i64> = {
+/// Drops each batch with no message `Uploading` left, and each queued
+/// `STALE_BATCH_SECS` or more before `now` (the app never completed it:
+/// its raw sources, photos and videos with their location and capture
+/// data, are not kept for ever; its messages `Uploading` become
+/// `NotDelivered`, as when nothing could be prepared), in the sweep's
+/// transaction (`sweep_attachment_files`): its rows are withheld, so that
+/// the sweep removes their sources once committed (one no message links
+/// goes with `drop_unlinked`). Returns the changes of the messages it
+/// stopped.
+pub(super) fn drop_dead_batches(q: &impl Queries, now: u64) -> Result<Vec<delivery::Change>> {
+    let batches: Vec<(i64, i64)> = {
         let mut stmt = q
             .conn()
-            .prepare("SELECT id FROM share_batches")
+            .prepare("SELECT id, created_at FROM share_batches")
             .map_err(map_err)?;
-        stmt.query_map([], |r| r.get(0))
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(map_err)?
             .collect::<rusqlite::Result<_>>()
             .map_err(map_err)?
     };
-    for batch in batches {
-        if is_live(q, batch)? {
+    let mut changes = Vec::new();
+    for (batch, created_at) in batches {
+        let stale = to_u64(created_at).saturating_add(STALE_BATCH_SECS) <= now;
+        if !stale && is_live(q, batch)? {
             continue;
+        }
+        for (row, fp) in live_messages(q, batch)? {
+            q.conn()
+                .execute(
+                    "UPDATE messages SET status = ?2 WHERE id = ?1",
+                    params![row, MessageStatus::NotDelivered as i64],
+                )
+                .map_err(map_err)?;
+            changes.push((fp, row));
         }
         q.conn()
             .execute(
@@ -524,7 +585,7 @@ pub(super) fn drop_dead_batches(q: &impl Queries) -> Result<()> {
             .execute("DELETE FROM share_batches WHERE id = ?1", params![batch])
             .map_err(map_err)?;
     }
-    Ok(())
+    Ok(changes)
 }
 
 /// The batches with a message `Uploading`, oldest first.

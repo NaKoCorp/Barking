@@ -24,6 +24,13 @@ use crate::reactions::{Quote, ReactionChip, chips_of, quote_of};
 use crate::requests::{InviteLine, invite_line};
 use crate::{BarkingError, guard};
 
+/// The share extension's staging folder, beside the attachment directory
+/// in the shared container (`SharedPaths.shareInbox` of the app:
+/// `<container>/share-inbox`, `attachments_dir` being
+/// `<container>/attachments`). `queue_attachments` takes a source only from
+/// under it.
+pub(crate) const SHARE_INBOX_DIR: &str = "share-inbox";
+
 /// Where the database lives and how to open it.
 #[derive(Clone, uniffi::Record)]
 pub struct DeviceConfig {
@@ -371,9 +378,13 @@ impl Device {
     }
 
     /// Gives `core` the attachment directory, if this process has one: at
-    /// every opening.
+    /// every opening. With it, the share inbox beside it
+    /// (`SHARE_INBOX_DIR`): a queued source must lie under it.
     fn attach_files(&self, core: &mut Core) {
         if let Some(dir) = self.attachments_dir() {
+            if let Some(container) = dir.parent() {
+                core.set_share_inbox(container.join(SHARE_INBOX_DIR));
+            }
             core.set_attachments_dir(dir);
         }
     }
@@ -469,6 +480,11 @@ impl Device {
     ) -> Result<T, BarkingError> {
         let mut core = Core::open(&PathBuf::from(&self.config.db_path), &self.key, now())?;
         self.attach_files(&mut core);
+        // The files of messages deleted before a crash (or a sweep that
+        // failed): removed now. Best effort; logged without a path.
+        if let Err(e) = core.sweep_if_due(now()) {
+            tracing::warn!("attachment files not swept at opening: {e}");
+        }
         self.unlock_with_key(&mut core)?;
         let out = f(&mut core);
         drop(core);

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::attachment::crypto::{chunk_count, padded_size};
-use crate::attachment::{HOLDERS, MAX_ALBUM, MAX_ATTACHMENT_BYTES};
+use crate::attachment::{HOLDERS, MAX_ALBUM, MAX_ATTACHMENT_BYTES, clean_file_name};
 use crate::contact::ContactCard;
 use crate::emoji;
 use crate::envelope::{Body, MAX_TEXT_LEN};
@@ -88,6 +88,9 @@ pub const MAX_FILE_NAME_LEN: usize = 255;
 pub const MAX_BLURHASH_LEN: usize = 64;
 /// Longest voice message: 30 minutes, in milliseconds.
 pub const MAX_VOICE_MS: u32 = 1_800_000;
+/// Longest video a reference may announce: 24 hours, in milliseconds (a
+/// 200 MiB video is far shorter; the bound only refuses nonsense).
+pub const MAX_VIDEO_MS: u32 = 86_400_000;
 
 /// The fingerprint of a card that a first packet announces and the
 /// `ContactRequestCard` that follows must match: BLAKE3 of
@@ -528,12 +531,17 @@ pub(crate) fn check_media(media: &MediaRef) -> Result<()> {
 /// An attachment reference (spec partie B, "Référence dans le message"):
 /// an attachment kind and source; a size of at most
 /// [`MAX_ATTACHMENT_BYTES`] with the padded size and chunk count it gives;
-/// valid holders ([`check_holders`]); a MIME type of at most [`MAX_MIME_LEN`]
-/// printable ASCII bytes; a file name (files only) of at most
-/// [`MAX_FILE_NAME_LEN`] bytes without control character; a BlurHash
-/// (photos and videos only) of at most [`MAX_BLURHASH_LEN`] bytes of its
-/// alphabet; a waveform for voice messages only, of at most
-/// [`MAX_VOICE_MS`].
+/// valid holders ([`check_holders`]); a MIME type of 1 to [`MAX_MIME_LEN`]
+/// printable ASCII bytes; a file name (files only) already clean
+/// ([`clean_file_name`] gives it back unchanged: no control, bidi or
+/// invisible character, no `/` nor `\`, not `.` nor `..`, at most
+/// [`MAX_FILE_NAME_LEN`] bytes), so that no device ever keeps a name that
+/// could read as a path or hide its extension; a BlurHash (photos and
+/// videos only) of at most [`MAX_BLURHASH_LEN`] bytes of its alphabet; a
+/// pixel size other than 0 for a photo or a video; a waveform for voice
+/// messages only, of at most [`MAX_VOICE_MS`]; a video of at most
+/// [`MAX_VIDEO_MS`]. The expiry is clamped where the time of reception is
+/// known (`record_received_attachments`), not here.
 pub(crate) fn check_attachment(media: &MediaRef) -> Result<()> {
     let kind = MediaKind::from_u8(media.kind)
         .filter(|k| k.is_attachment())
@@ -548,15 +556,26 @@ pub(crate) fn check_attachment(media: &MediaRef) -> Result<()> {
         return Err(CoreError::Malformed("attachment layout"));
     }
     check_holders(&a.holders)?;
-    if a.mime.len() > MAX_MIME_LEN || !a.mime.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+    if a.mime.is_empty()
+        || a.mime.len() > MAX_MIME_LEN
+        || !a.mime.bytes().all(|b| (0x20..=0x7e).contains(&b))
+    {
         return Err(CoreError::Malformed("attachment MIME type"));
     }
     if let Some(name) = &a.file_name
         && (kind != MediaKind::File
             || name.len() > MAX_FILE_NAME_LEN
-            || name.chars().any(char::is_control))
+            || clean_file_name(name).as_ref() != Some(name))
     {
         return Err(CoreError::Malformed("attachment file name"));
+    }
+    if matches!(kind, MediaKind::Photo | MediaKind::Video)
+        && (media.width == 0 || media.height == 0)
+    {
+        return Err(CoreError::Malformed("attachment pixel size"));
+    }
+    if kind == MediaKind::Video && a.duration_ms.is_some_and(|d| d > MAX_VIDEO_MS) {
+        return Err(CoreError::Malformed("video length"));
     }
     if let Some(hash) = &a.blurhash
         && (!matches!(kind, MediaKind::Photo | MediaKind::Video)
@@ -1994,10 +2013,11 @@ mod tests {
     fn attachment(kind: MediaKind, size: u64) -> MediaRef {
         let padded = padded_size(size);
         let mut a = crate::media::AttachmentRef {
-            key: crate::attachment::crypto::FileKey([7; 32]),
+            key: crate::attachment::crypto::FileKey::from_bytes(&[7; 32]),
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
+            plain_hash: [0; 32],
             mime: "application/octet-stream".into(),
             duration_ms: None,
             waveform: None,
@@ -2317,6 +2337,81 @@ mod tests {
                 Err(CoreError::TooLarge)
             ),
             "long caption"
+        );
+    }
+
+    /// A reference a modified client could send is bounded: a file name
+    /// only as `clean_file_name` leaves it (no path separator, no `.` or
+    /// `..`, no bidi or filler character, nothing to trim), a MIME type,
+    /// a pixel size for a photo or a video, a video of at most a day. Each
+    /// refuses the album, and its copy to my devices alike.
+    #[test]
+    fn attachment_ref_bounds() {
+        let refused = |media: MediaRef| {
+            [
+                album(vec![media.clone()]),
+                ExtContent::SyncAttachments {
+                    to: Fingerprint([3; 32]),
+                    items: vec![media],
+                    caption: String::new(),
+                    reply_to: None,
+                    ttl_secs: None,
+                },
+            ]
+            .into_iter()
+            .all(|c| {
+                let (k, _, data) = body_of(&c);
+                matches!(ExtContent::decode(k, &data), Err(CoreError::Malformed(_)))
+            })
+        };
+        let file = |name: &str| {
+            with_ref(attachment(MediaKind::File, 10), |a| {
+                a.file_name = Some(name.into());
+            })
+        };
+        assert!(!refused(file("rapport final.pdf")), "a clean name");
+        assert!(!refused(file("...")), "dots only, not . nor ..");
+        for name in [
+            "../../etc/passwd",
+            "a/b.pdf",
+            "a\\b.pdf",
+            ".",
+            "..",
+            "Facture\u{202E}fdp.exe",
+            "facture\u{3164}\u{3164}.pdf.exe",
+            "a\u{E0041}.pdf",
+            " a.pdf",
+            "a.pdf ",
+            "a  b.pdf",
+        ] {
+            assert!(refused(file(name)), "{name:?}");
+        }
+        let photo = || attachment(MediaKind::Photo, 2_000_000);
+        let video = || attachment(MediaKind::Video, 2_000_000);
+        assert!(refused(with_ref(photo(), |a| a.mime.clear())), "empty MIME");
+        for (w, h) in [(0, 720), (1280, 0), (0, 0)] {
+            let mut p = photo();
+            (p.width, p.height) = (w, h);
+            assert!(refused(p), "photo {w}x{h}");
+            let mut v = video();
+            (v.width, v.height) = (w, h);
+            assert!(refused(v), "video {w}x{h}");
+        }
+        // A file or a voice message has no pixel size to give.
+        let mut f = file("a.pdf");
+        (f.width, f.height) = (0, 0);
+        assert!(!refused(f), "file 0x0");
+        assert!(
+            !refused(with_ref(video(), |a| a.duration_ms = Some(MAX_VIDEO_MS))),
+            "a day of video"
+        );
+        assert!(
+            refused(with_ref(video(), |a| a.duration_ms = Some(MAX_VIDEO_MS + 1))),
+            "a day and a millisecond"
+        );
+        assert!(
+            refused(with_ref(video(), |a| a.duration_ms = Some(u32::MAX))),
+            "49 days"
         );
     }
 

@@ -102,10 +102,14 @@ enum CameraResult {
     case movieNotKept
 
     /// Copies the camera's `movie` into `dir`, off the main thread (a copy
-    /// to another volume takes time): `.movieNotKept` when it fails.
+    /// to another volume takes time): `.movieNotKept` when it fails. The
+    /// camera's own file goes either way: it carries where it was filmed
+    /// (QuickTime location) and sits unprotected in tmp until the system
+    /// gets round to it.
     static func keep(_ movie: URL, into dir: @escaping @Sendable () throws -> URL) async -> CameraResult {
         let copy = await Task.detached(priority: .userInitiated) {
-            try? PickedImage.copy(movie, into: dir())
+            defer { try? FileManager.default.removeItem(at: movie) }
+            return try? PickedImage.copy(movie, into: dir())
         }.value
         return copy.map(CameraResult.movie) ?? .movieNotKept
     }
@@ -168,8 +172,8 @@ struct CameraCapture: UIViewControllerRepresentable {
         init(onResult: @escaping (CameraResult?) -> Void) { self.onResult = onResult }
 
         /// A movie is copied into `SharedPaths.preparing` before the camera
-        /// goes (it removes its own file once dismissed), off the main
-        /// thread; one that cannot be copied is handed back as not kept.
+        /// goes, off the main thread, and the camera's file removed; one
+        /// that cannot be copied is handed back as not kept.
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             if let movie = info[.mediaURL] as? URL {

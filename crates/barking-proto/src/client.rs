@@ -24,6 +24,11 @@
 //! - an expired packet (a lagging purge, or a client clock far ahead) is
 //!   skipped, never returned, and does not stop the pickup; a page mostly
 //!   of them counts like a paced one when the pickup stops at a cap;
+//! - a chunk deposit retries its proof of work once only, and sends its
+//!   bytes twice at most; a chunk read refuses a length other than the one
+//!   expected before reading it; either way, a node that drips or stops is
+//!   left at the pace of `chunk::ChunkPace`, not at the end of the chunk's
+//!   deadline;
 //! - each request has a timeout;
 //! - a page cut off in transit (slow link) is requested again smaller:
 //!   1 MiB, 256 KiB, 64 KiB then 16 KiB, before giving up. The size reached
@@ -305,6 +310,10 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_MAILBOXES: usize = 64;
 /// Difficulty increase after `PowTooWeak`.
 const POW_RETRY_STEP: u8 = 2;
+/// Bits a chunk deposit's single retry adds to the base difficulty after
+/// `PowTooWeak`: the most a node's fill surcharge asks of a chunk (+1 per
+/// doubling beyond an eighth of its quota, never exceeded: 3).
+pub const CHUNK_POW_RETRY_BITS: u8 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -1077,15 +1086,19 @@ impl Session {
 
     /// Stores an attachment chunk of `data` under `delete_key` (the
     /// attachment's deletion public key) until `expires_at`. Computes the
-    /// proof of work (`chunk::solve_put_pow`) at the session's base
-    /// difficulty and, on `PowTooWeak` (the node adds a surcharge as its
-    /// chunks fill up), retries with 2 more bits up to `MAX_POW_BITS`, as
-    /// `deposit` does. Each attempt sends the bytes again, within
-    /// `chunk_timeout`, in pieces of `CHUNK_PIECE_BYTES`: `progress` hears
-    /// 0 before each attempt (its proof included) and the bytes sent after
-    /// each piece; its `false` resets the stream and ends the call as
-    /// `Cancelled`. `Ok(Ok(expires_at))`: the expiry the node stored (at
-    /// most 7 days out); `Ok(Err(reason))`: refusal by the node.
+    /// proof of work for this node (`chunk::solve_put_pow`) at the
+    /// session's base difficulty and, on `PowTooWeak` (the node adds a
+    /// surcharge as its chunks fill up), retries once at
+    /// `CHUNK_POW_RETRY_BITS` more: a node asking more again is answered
+    /// `Ok(Err(PowTooWeak))`, so that a hostile holder cannot make the
+    /// client solve and send the bytes again and again (the caller moves on
+    /// to another node). Each attempt sends the bytes, within
+    /// `chunk_timeout` and at the pace of `chunk::ChunkPace`, in pieces of
+    /// `CHUNK_PIECE_BYTES`: `progress` hears 0 before each attempt (its
+    /// proof included) and the bytes sent after each piece; its `false`
+    /// resets the stream and ends the call as `Cancelled`.
+    /// `Ok(Ok(expires_at))`: the expiry the node stored (at most 7 days
+    /// out); `Ok(Err(reason))`: refusal by the node.
     pub async fn put_chunk_with(
         &mut self,
         chunk: [u8; 32],
@@ -1106,8 +1119,12 @@ impl Session {
             expires_at,
             pow: 0,
         };
-        let content = chunk::put_pow_content(&put);
+        let content = chunk::put_pow_content(&put, &self.node_id);
         let mailbox = chunk::put_pow_mailbox(&chunk);
+        let retry = self
+            .pow_bits
+            .saturating_add(CHUNK_POW_RETRY_BITS)
+            .min(pow::MAX_POW_BITS);
         let mut bits = self.pow_bits;
         loop {
             if !progress(0) {
@@ -1115,9 +1132,7 @@ impl Session {
             }
             put.pow = self.prove(content, mailbox, bits).await?;
             match self.put_chunk_once(&put, data, progress).await? {
-                Err(ErrorReason::PowTooWeak) if bits < pow::MAX_POW_BITS => {
-                    bits = retry_bits(bits);
-                }
+                Err(ErrorReason::PowTooWeak) if bits < retry => bits = retry,
                 other => return Ok(other),
             }
         }
@@ -1125,7 +1140,8 @@ impl Session {
 
     /// One `PutChunk`: the request frame, then the bytes piece by piece,
     /// then the answer. A node that refuses before reading the bytes stops
-    /// the stream: the write fails and its answer is read all the same.
+    /// the stream: the write fails and its answer is read all the same. A
+    /// node that stops reading is left at the pace's limit (`Timeout`).
     async fn put_chunk_once(
         &self,
         put: &PutChunk,
@@ -1136,12 +1152,21 @@ impl Session {
         let resp = timeout(chunk_timeout(put.len), async {
             let (mut send, mut recv) = self.conn.open_bi().await?;
             frame::write(&mut send, &req, MAX_REQUEST_BYTES).await?;
+            let mut pace = chunk::ChunkPace::new(chunk::CHUNK_DEADLINE_BASE);
             let mut sent: u64 = 0;
             let mut whole = true;
             for piece in data.chunks(CHUNK_PIECE_BYTES) {
-                if send.write_all(piece).await.is_err() {
-                    whole = false;
-                    break;
+                match pace.step(piece.len(), send.write_all(piece)).await {
+                    Some(Ok(())) => {}
+                    Some(Err(_)) => {
+                        whole = false;
+                        break;
+                    }
+                    None => {
+                        let _ = send.reset(0u32.into());
+                        let _ = recv.stop(0u32.into());
+                        return Err(ClientError::Timeout);
+                    }
                 }
                 sent += piece.len() as u64;
                 if !progress(sent) {
@@ -1164,14 +1189,20 @@ impl Session {
         }
     }
 
-    /// Reads a chunk without a progress hook (`get_chunk_with`).
+    /// Reads a chunk of any length without a progress hook
+    /// (`get_chunk_with`).
     pub async fn get_chunk(&self, chunk: [u8; 32]) -> Result<ChunkRead> {
-        self.get_chunk_with(chunk, &|_| true).await
+        self.get_chunk_with(chunk, None, &|_| true).await
     }
 
     /// Reads a chunk, no signature needed: its bytes and the expiry the node
-    /// stored, or `NotFound`. The answer comes within `REQUEST_TIMEOUT`, the
-    /// bytes within `chunk_timeout` of their length, read in pieces of
+    /// stored, or `NotFound`. With `expected`, the length the caller knows
+    /// the chunk has, another length announced by the node is
+    /// `WrongLength`, its bytes neither allocated nor read: a hostile holder
+    /// cannot make the client download more than the chunk. The answer
+    /// comes within `REQUEST_TIMEOUT`, the bytes within `chunk_timeout` of
+    /// their length and at the pace of `chunk::ChunkPace` (a holder that
+    /// drips is left within seconds, `Timeout`), read in pieces of
     /// `CHUNK_PIECE_BYTES`: `progress` hears 0 before the request and the
     /// bytes read after each piece; its `false` stops the stream and ends
     /// the call as `Cancelled`. A length above `MAX_CHUNK_BYTES`, or bytes
@@ -1180,6 +1211,7 @@ impl Session {
     pub async fn get_chunk_with(
         &self,
         chunk: [u8; 32],
+        expected: Option<u32>,
         progress: ChunkProgress<'_>,
     ) -> Result<ChunkRead> {
         if !progress(0) {
@@ -1201,16 +1233,28 @@ impl Session {
             _ => return Err(ClientError::Protocol("unexpected response to GetChunk")),
         };
         if len > MAX_CHUNK_BYTES {
+            let _ = recv.stop(0u32.into());
             return Err(ClientError::Protocol("chunk too large"));
+        }
+        if expected.is_some_and(|e| e != len) {
+            let _ = recv.stop(0u32.into());
+            return Ok(ChunkRead::WrongLength);
         }
         let bytes = timeout(chunk_timeout(len), async {
             let mut bytes = vec![0; len as usize];
+            let mut pace = chunk::ChunkPace::new(chunk::CHUNK_DEADLINE_BASE);
             let mut got: u64 = 0;
             for piece in bytes.chunks_mut(CHUNK_PIECE_BYTES) {
-                recv.read_exact(piece)
-                    .await
-                    .map_err(|_| ClientError::Protocol("chunk cut short"))?;
-                got += piece.len() as u64;
+                let n = piece.len();
+                match pace.step(n, recv.read_exact(piece)).await {
+                    Some(Ok(())) => {}
+                    Some(Err(_)) => return Err(ClientError::Protocol("chunk cut short")),
+                    None => {
+                        let _ = recv.stop(0u32.into());
+                        return Err(ClientError::Timeout);
+                    }
+                }
+                got += n as u64;
                 if !progress(got) {
                     let _ = recv.stop(0u32.into());
                     return Err(ClientError::Cancelled);
@@ -1228,17 +1272,18 @@ impl Session {
     }
 
     /// Erases the chunks held under `delete_key` stored at or before `at`.
-    /// `sig` signs `chunk::delete_signed_bytes(&delete_key, at)`; the proof
-    /// of work over those bytes is computed at the session's base
-    /// difficulty, 2 bits more on `PowTooWeak`. `Ok(Ok(()))` whether or not
-    /// the node held any; `Ok(Err(reason))`: refusal by the node.
+    /// `sig` signs `chunk::delete_signed_bytes(node, &delete_key, at)` for
+    /// this session's node; the proof of work over those bytes is computed
+    /// at the session's base difficulty, 2 bits more on `PowTooWeak`.
+    /// `Ok(Ok(()))` whether or not the node held any; `Ok(Err(reason))`:
+    /// refusal by the node.
     pub async fn delete_chunks_proved(
         &mut self,
         delete_key: [u8; 32],
         at: u64,
         sig: [u8; 64],
     ) -> Result<core::result::Result<(), ErrorReason>> {
-        let content = chunk::delete_pow_content(&delete_key, at);
+        let content = chunk::delete_pow_content(&self.node_id, &delete_key, at);
         let mailbox = chunk::delete_pow_mailbox(&delete_key);
         let mut bits = self.pow_bits;
         loop {

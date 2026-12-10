@@ -421,6 +421,9 @@ pub struct Core {
     /// Where the attachment files live (`set_attachments_dir`), given by
     /// the app at each opening; absent until then.
     attachment_files: Option<AttachmentFiles>,
+    /// The share extension's staging folder (`set_share_inbox`): when set, a
+    /// queued source must lie under it (`share_queue`). In memory.
+    share_inbox: Option<PathBuf>,
 }
 
 impl fmt::Debug for Core {
@@ -545,6 +548,7 @@ impl Core {
             delivery_changes: delivery::ChangeList::default(),
             intro_memo: crate::mailbox::IntroMemo::default(),
             attachment_files: None,
+            share_inbox: None,
         })
     }
 
@@ -1291,6 +1295,15 @@ impl Core {
     /// before a file is stored there.
     pub fn set_attachments_dir(&mut self, dir: PathBuf) {
         self.attachment_files = Some(AttachmentFiles::new(dir));
+    }
+
+    /// Sets the share extension's staging folder (spec partie G), in
+    /// memory: from then on `queue_attachments` takes a source only from
+    /// under it, every link of its path resolved, so that a link or a path
+    /// planted in the shared container (to the database, the keys) is never
+    /// moved in nor uploaded. Unset, any regular file is taken.
+    pub fn set_share_inbox(&mut self, dir: PathBuf) {
+        self.share_inbox = Some(dir);
     }
 
     /// The attachment files, once `set_attachments_dir` was called.

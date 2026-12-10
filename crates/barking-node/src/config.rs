@@ -234,9 +234,17 @@ pub struct Config {
     /// 0 disables attachments.
     pub attachments_max_bytes: u64,
     /// Attachment chunk bytes an IPv4 address (/32) or IPv6 /64 prefix may
-    /// deposit per day, at least one chunk (`MAX_CHUNK_BYTES`); an IPv6
-    /// /56 four times that, a /48 eight times (`limits::GroupTokens`).
+    /// deposit per day, at least one chunk (`MAX_CHUNK_BYTES`); an IPv4
+    /// /24 and an IPv6 /56 four times that, a /48 eight times
+    /// (`limits::GroupTokens`).
     pub attachments_bytes_per_ip_per_day: u64,
+    /// Share of `attachments_max_bytes` the chunks deposited from one IPv4
+    /// address or IPv6 /64 may hold at once, in percent (1 to 100).
+    pub attachments_held_percent_per_ip: u8,
+    /// The same for an IPv4 /24 or an IPv6 /56.
+    pub attachments_held_percent_per_prefix: u8,
+    /// The same for an IPv6 /48.
+    pub attachments_held_percent_per_ipv6_48: u8,
     /// Base proof-of-work difficulty, 1 to 24 bits.
     pub pow_bits: u8,
     pub max_connections: u32,
@@ -282,6 +290,9 @@ impl Default for Config {
             storage_max_bytes: policy.storage_max_bytes,
             attachments_max_bytes: chunks.max_bytes,
             attachments_bytes_per_ip_per_day: chunks.bytes_per_ip_per_day,
+            attachments_held_percent_per_ip: chunks.held_percent_per_ip,
+            attachments_held_percent_per_prefix: chunks.held_percent_per_prefix,
+            attachments_held_percent_per_ipv6_48: chunks.held_percent_per_ipv6_48,
             pow_bits: DEFAULT_POW_BITS,
             max_connections: limits.max_connections,
             max_connections_per_ip: limits.max_connections_per_ip,
@@ -384,6 +395,16 @@ impl Config {
                 "attachments_bytes_per_ip_per_day: at least one chunk ({MAX_CHUNK_BYTES})"
             )));
         }
+        if [
+            self.attachments_held_percent_per_ip,
+            self.attachments_held_percent_per_prefix,
+            self.attachments_held_percent_per_ipv6_48,
+        ]
+        .iter()
+        .any(|p| !(1..=100).contains(p))
+        {
+            return Err(bad("attachments_held_percent_*: 1 to 100"));
+        }
         if self.max_response_bytes_per_ip < MIN_RESPONSE_BYTES_PER_IP {
             return Err(bad("max_response_bytes_per_ip: at least 1 MiB (one page)"));
         }
@@ -449,6 +470,9 @@ impl Config {
         cfg.chunk_limits = ChunkLimits {
             max_bytes: self.attachments_max_bytes,
             bytes_per_ip_per_day: self.attachments_bytes_per_ip_per_day,
+            held_percent_per_ip: self.attachments_held_percent_per_ip,
+            held_percent_per_prefix: self.attachments_held_percent_per_prefix,
+            held_percent_per_ipv6_48: self.attachments_held_percent_per_ipv6_48,
             ..ChunkLimits::default()
         };
         cfg.wake = self.wake.clone();
@@ -751,6 +775,33 @@ mod tests {
             (1 << 20, u64::from(MAX_CHUNK_BYTES))
         );
         assert_eq!(limits.streams, ChunkLimits::default().streams);
+        assert_eq!(
+            (
+                c.attachments_held_percent_per_ip,
+                limits.held_percent_per_ip
+            ),
+            (5, 5)
+        );
+        let c = Config::parse(
+            "attachments_held_percent_per_ip = 2\nattachments_held_percent_per_prefix = 4\nattachments_held_percent_per_ipv6_48 = 8",
+        )
+        .unwrap();
+        let limits = c.server_config(vec![], key()).chunk_limits;
+        assert_eq!(
+            (
+                limits.held_percent_per_ip,
+                limits.held_percent_per_prefix,
+                limits.held_percent_per_ipv6_48
+            ),
+            (2, 4, 8)
+        );
+        for bad in [
+            "attachments_held_percent_per_ip = 0",
+            "attachments_held_percent_per_prefix = 101",
+            "attachments_held_percent_per_ipv6_48 = 0",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad} must be rejected");
+        }
         // A day's allowance below one chunk would refuse every chunk.
         for bad in [
             "attachments_bytes_per_ip_per_day = 1".to_string(),

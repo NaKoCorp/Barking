@@ -605,6 +605,66 @@ fn sweep_releases_a_dropped_batch() {
     assert_eq!(count(&s.a, "SELECT count(*) FROM share_batches"), 0);
 }
 
+/// A batch the app never completes does not keep its raw sources (photos
+/// with their location and capture date) for ever: `STALE_BATCH_SECS`
+/// after it was queued, the sweep stops its messages and removes them.
+#[test]
+fn stale_batch_releases_its_sources() {
+    use crate::core::share_queue::STALE_BATCH_SECS;
+    let mut s = Setup::new();
+    let (rows, _) = s.queue_two(&[s.b, s.c]);
+    let sources = s.sources(rows[0]);
+    let last = NOW + STALE_BATCH_SECS - 1;
+    assert_eq!(s.a.queued_batches(last).unwrap().len(), 1);
+    assert!(sources.iter().all(|p| p.is_file()));
+    assert!(s.a.queued_batches(last + 1).unwrap().is_empty());
+    for row in &rows {
+        assert_eq!(s.status(*row), MessageStatus::NotDelivered);
+        assert_eq!(s.phases(*row), [AttachmentPhase::Unavailable; 2]);
+    }
+    assert!(sources.iter().all(|p| !p.exists()));
+    assert_eq!(entries(&s.att()), 0);
+    assert_eq!(count(&s.a, "SELECT count(*) FROM share_batches"), 0);
+}
+
+/// With a share inbox set (`set_share_inbox`, the app's staging folder),
+/// only a regular file inside it is queued: a path outside, `..` out of
+/// it, the inbox itself or a symbolic link (to the database, say) is
+/// refused, nothing stored, and the target left in place.
+#[test]
+fn queue_takes_sources_from_the_share_inbox_only() {
+    let mut s = Setup::new();
+    let inbox = s.dir.path().join("staging");
+    s.a.set_share_inbox(inbox.clone());
+    let outside = prepared(s.dir.path(), "outside.jpg", 500);
+    let mut refused = vec![
+        outside.clone(),
+        inbox.join("..").join("outside.jpg"),
+        inbox.clone(),
+    ];
+    #[cfg(unix)]
+    {
+        let link = inbox.join("link.jpg");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        refused.push(link);
+    }
+    for path in refused {
+        let items = vec![input(path.clone(), MediaKind::Photo, None, "image/jpeg")];
+        let b = s.b;
+        assert!(
+            matches!(
+                s.a.queue_attachments(&[b], items, "", NOW, &mut s.rng),
+                Err(CoreError::File(_))
+            ),
+            "{path:?}"
+        );
+        s.assert_nothing_stored();
+    }
+    assert!(outside.is_file(), "left in place");
+    let (rows, _) = s.queue_two(&[s.b]);
+    assert_eq!(rows.len(), 1);
+}
+
 #[test]
 fn share_targets_newest_first() {
     let (_d, mut a) = party("a", 1);

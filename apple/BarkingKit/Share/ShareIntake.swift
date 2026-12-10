@@ -18,6 +18,9 @@ public enum SharedItemFailure: Sendable, Equatable {
     case tooLarge
     /// No file came from the provider, or its copy failed.
     case unreadable
+    /// Staging it would leave less than `ShareIntake.spaceMargin` free on
+    /// the shared container's volume.
+    case noSpace
 }
 
 /// One shared photo, video or file, staged in the session folder.
@@ -74,9 +77,9 @@ extension SharedItem {
 /// The share extension's intake (spec partie G, rulings "kinds", "text and
 /// URLs", "limits", "staging"). `load` classifies the providers at once and
 /// keeps the first 10 items; `copy` stages one item into `session/<id>`,
-/// checked against 200 MB before (when the provider's file is readable)
-/// and after the copy; `text` reads the shared URLs and text; `discard`
-/// removes the session folder.
+/// checked against 200 MB and against the volume's free space before (when
+/// the provider's file is readable) and after the copy; `text` reads the
+/// shared URLs and text; `discard` removes the session folder.
 ///
 /// Files are read with `loadFileRepresentation`, never as data in memory.
 /// No log carries a name, a path, a URL or a text: error codes only.
@@ -84,14 +87,43 @@ public final class ShareIntake: Sendable {
     /// At most this many items are loaded; the rest are not.
     public static let maxItems = 10
 
+    /// Free space always left on the volume once an item is staged. Ten
+    /// items of 200 MB each pass the per-item limit; the items are copied
+    /// one at a time, so each check sees the space the ones before took.
+    public static let spaceMargin: UInt64 = 500 << 20
+
     private static let log = Logger(subsystem: "barking", category: "share-intake")
 
     private let session: URL
+    private let prepare: @Sendable () throws -> Void
+    private let freeBytes: @Sendable (URL) -> UInt64?
 
     /// `session`: this share's folder, `<shareInbox>/<UUID>`, created at
-    /// the first copy.
-    public init(session: URL) {
+    /// the first copy. `prepare`: makes the session's parent ready (the
+    /// inbox, `SharedPaths.shareInbox`) at each copy, never before: the
+    /// first copy comes after the lock check. `freeBytes`: the space
+    /// available on the volume holding a URL, nil when unknown (the copy
+    /// then goes ahead).
+    public init(session: URL, prepare: @escaping @Sendable () throws -> Void = {},
+                freeBytes: @escaping @Sendable (URL) -> UInt64? = ShareIntake.freeBytes) {
         self.session = session
+        self.prepare = prepare
+        self.freeBytes = freeBytes
+    }
+
+    /// The space iOS would free for an important write on `url`'s volume.
+    public static func freeBytes(at url: URL) -> UInt64? {
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let capacity = values?.volumeAvailableCapacityForImportantUsage, capacity >= 0 else { return nil }
+        return UInt64(capacity)
+    }
+
+    /// Whether `bytes` more can be written next to the session and leave
+    /// `spaceMargin` free. Read on the inbox: the session may not exist yet.
+    private func hasRoom(for bytes: UInt64) -> Bool {
+        guard let free = freeBytes(session.deletingLastPathComponent()) else { return true }
+        let (needed, overflow) = bytes.addingReportingOverflow(Self.spaceMargin)
+        return !overflow && free >= needed
     }
 
     // MARK: Kinds
@@ -270,15 +302,24 @@ public final class ShareIntake: Sendable {
     }
 
     /// Copies `source` to `destination`: its size checked before (when
-    /// known) and after; protected and out of backups. Nothing is left at
-    /// `destination` on a failure.
+    /// known) and after, against 200 MB and the free space; protected and
+    /// out of backups. Nothing is left at `destination` on a failure.
     private func stage(_ source: URL, to destination: URL, suggested: String?) -> Staged {
         let fm = FileManager.default
+        do {
+            try prepare()
+        } catch {
+            Self.log.error("share inbox not made: \((error as NSError).code, privacy: .public)")
+            return .failed(.unreadable)
+        }
         var readable = source
         readable.removeAllCachedResourceValues()
         if let values = try? readable.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) {
             if values.isRegularFile == false { return .failed(.unreadable) }
-            if let size = values.fileSize, UInt64(size) > FilePreparer.maxBytes { return .failed(.tooLarge) }
+            if let size = values.fileSize {
+                if UInt64(size) > FilePreparer.maxBytes { return .failed(.tooLarge) }
+                if !hasRoom(for: UInt64(size)) { return .failed(.noSpace) }
+            }
         }
         var kept = false
         defer { if !kept { try? fm.removeItem(at: destination) } }
@@ -293,6 +334,9 @@ public final class ShareIntake: Sendable {
                 return .failed(.unreadable)
             }
             guard UInt64(size) <= FilePreparer.maxBytes else { return .failed(.tooLarge) }
+            // Its size may not have been known before: what the copy took
+            // is in the free space now, so only the margin must be left.
+            guard hasRoom(for: 0) else { return .failed(.noSpace) }
             try SharedPaths.protect(copy)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true

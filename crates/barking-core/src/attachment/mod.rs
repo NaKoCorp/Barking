@@ -29,6 +29,15 @@ pub const MAX_ALBUM: usize = 10;
 pub const MAX_RECIPIENTS: usize = 5;
 /// Re-upload budget per UTC day, all contacts together: 500 MiB.
 pub const REUPLOAD_BYTES_PER_DAY: u64 = 500 << 20;
+/// Re-upload budget per UTC day for the "ask again" requests of one
+/// contact, out of `REUPLOAD_BYTES_PER_DAY`: 200 MiB, so that one contact
+/// asking for every media it got never takes the whole day's budget (the
+/// resends to the others still go), while its largest attachment
+/// (`MAX_ATTACHMENT_BYTES`) can still be answered.
+pub const ASK_REUPLOAD_BYTES_PER_CONTACT: u64 = 200 << 20;
+/// Clock skew allowed on an expiry another device gives (a reference, a
+/// renewal): at most `LIFETIME_SECS` plus this after the time it is read.
+pub const EXPIRY_SKEW_SECS: u64 = 3_600;
 /// Above this size, a re-upload waits for Wi-Fi: 20 MiB.
 pub const WIFI_ONLY_ABOVE: u64 = 20 << 20;
 /// Largest file downloaded automatically: 10 MiB.
