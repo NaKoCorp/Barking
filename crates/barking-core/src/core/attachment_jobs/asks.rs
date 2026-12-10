@@ -6,9 +6,11 @@ use rusqlite::{OptionalExtension, params};
 
 use super::reupload::{ReuploadCause, ReuploadPlan, held_fresh, plan_reupload};
 use super::{AskOutcome, attachment_at, load_row, mine, set_state};
-use crate::attachment::{ASK_INTERVAL_SECS, LIFETIME_SECS, MAX_ASKS, NetKind};
+use crate::attachment::{ASK_INTERVAL_SECS, EXPIRY_SKEW_SECS, LIFETIME_SECS, MAX_ASKS, NetKind};
 use crate::content::ExtContent;
-use crate::core::attachments::{attachment_of, known, log_stored, rebuild_ref, store_ref};
+use crate::core::attachments::{
+    attachment_of, clamp_expiry, known, log_stored, rebuild_ref, store_ref,
+};
 use crate::core::send::{Target, nothing_sealed};
 use crate::core::{Core, sync};
 use crate::identity::{DeviceKeys, Fingerprint};
@@ -148,10 +150,16 @@ impl Core {
 
 /// Records the `AttachmentAsk { id }` of the contact `from` at `now`, on
 /// the device that sent attachment `id` (plan, Decisions): only from a
-/// recipient of a message of mine linking it, and within the limits kept
+/// recipient of a message of mine linking it, that still needs a copy (a
+/// device of `from` expected to confirm it has not: one that has the file
+/// never asks), while the nodes do not hold it fresh (`held_fresh`: its
+/// reference still works, nothing to answer), and within the limits kept
 /// per attachment and contact (`attachment_asks`): `MAX_ASKS` asks, one per
 /// `ASK_INTERVAL_SECS`. An ask honoured is counted and owed an answer
-/// (`answer_asks`); anything else is ignored.
+/// (`answer_asks`); anything else is ignored. A contact asking for every
+/// media it got so gets nothing uploaded again for what it has, and its
+/// uploads again have a budget of their own
+/// (`ASK_REUPLOAD_BYTES_PER_CONTACT`, `plan_reupload`).
 pub(in crate::core) fn record_ask(
     q: &impl Queries,
     from: Fingerprint,
@@ -174,6 +182,22 @@ pub(in crate::core) fn record_ask(
     let Some(attachment) = attachment else {
         return Ok(());
     };
+    let needed: bool = q
+        .conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM attachment_expected \
+             WHERE attachment = ?1 AND account = ?2 AND confirmed_at IS NULL)",
+            params![attachment, from.0.as_slice()],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    if !needed {
+        return Ok(());
+    }
+    match load_row(q, attachment)? {
+        Some(row) if !held_fresh(q, &row, now)? => {}
+        _ => return Ok(()),
+    }
     let before: Option<(i64, i64)> = q
         .conn()
         .query_row(
@@ -294,11 +318,17 @@ fn settle_ask(q: &impl Queries, id: i64, contact: Fingerprint) -> Result<()> {
 }
 
 /// Applies the `AttachmentRenewed` of `from` to the attachment `id` it sent
-/// me (`direction = In`, `sender_fp = from`; anything else is ignored): its
-/// reference gets `holders` and `expires_at`, and it becomes `Announced`
-/// to download again, `Unavailable` with no holder, or `Expired` (still
-/// to ask again) when already past its expiry at `now`. A `Downloaded` one, or one of a kind this client does not
-/// know, is left as it is.
+/// me (`direction = In`, `sender_fp = from`; anything else is ignored),
+/// only while an ask of this device is outstanding (`ask_again`: asked,
+/// the last time less than `LIFETIME_SECS` and `EXPIRY_SKEW_SECS` before
+/// `now`, as long as the sender keeps an ask owed): a renewal nobody asked
+/// for never turns a download under way, failed or finished back. Its
+/// reference gets `holders` and `expires_at` (at most `LIFETIME_SECS` and
+/// the skew after `now`: no node keeps a chunk longer), and it becomes
+/// `Announced` to download again, `Unavailable` with no holder, or
+/// `Expired` (still to ask again) when already past its expiry at `now`.
+/// A `Downloaded` one, or one of a kind this client does not know, is left
+/// as it is.
 pub(in crate::core) fn apply_renewal(
     q: &impl Queries,
     from: Fingerprint,
@@ -307,21 +337,31 @@ pub(in crate::core) fn apply_renewal(
     expires_at: u64,
     now: u64,
 ) -> Result<()> {
-    let row: Option<i64> = q
+    let row: Option<(i64, Option<i64>)> = q
         .conn()
         .query_row(
-            "SELECT id FROM attachments WHERE direction = ?1 AND sender_fp = ?2 AND wire_id = ?3",
+            "SELECT id, asked_at FROM attachments \
+             WHERE direction = ?1 AND sender_fp = ?2 AND wire_id = ?3",
             params![Direction::In as i64, from.0.as_slice(), id.as_slice()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(map_err)?;
-    let Some(mut row) = row.map(|row| load_row(q, row)).transpose()?.flatten() else {
+    let Some((row, asked_at)) = row else {
         return Ok(());
     };
-    if row.state == AttachmentState::Downloaded || known(&row.media).is_none() {
+    let outstanding = asked_at
+        .is_some_and(|at| to_u64(at).saturating_add(LIFETIME_SECS + EXPIRY_SKEW_SECS) > now);
+    if !outstanding {
         return Ok(());
     }
+    let Some(mut row) = load_row(q, row)? else {
+        return Ok(());
+    };
+    if row.asks == 0 || row.state == AttachmentState::Downloaded || known(&row.media).is_none() {
+        return Ok(());
+    }
+    let expires_at = clamp_expiry(expires_at, now);
     let state = if holders.is_empty() {
         AttachmentState::Unavailable
     } else if expires_at <= now {

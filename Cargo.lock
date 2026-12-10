@@ -278,6 +278,7 @@ dependencies = [
  "hex-literal",
  "hkdf",
  "hmac",
+ "libc",
  "ml-kem",
  "postcard",
  "proptest",

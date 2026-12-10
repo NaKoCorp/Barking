@@ -22,8 +22,15 @@ data_dir = "/var/lib/barking-node"
 # Small device: 0, or a few GiB on a disk rather than an SD card.
 # attachments_max_bytes = 0
 # Attachment chunk bytes an IPv4 address, or an IPv6 /64 prefix, may
-# deposit per day. Default: 2 GiB; at least one chunk (4194320).
+# deposit per day (an IPv4 /24 or IPv6 /56 four times that, an IPv6 /48
+# eight times). Default: 2 GiB; at least one chunk (4194320).
 # attachments_bytes_per_ip_per_day = 2147483648
+# Share of attachments_max_bytes, in percent (1 to 100), the chunks
+# deposited from one IPv4 address or IPv6 /64, from one IPv4 /24 or IPv6
+# /56, and from one IPv6 /48 may hold at once. Defaults: 5, 10, 20.
+# attachments_held_percent_per_ip = 5
+# attachments_held_percent_per_prefix = 10
+# attachments_held_percent_per_ipv6_48 = 20
 
 # Base difficulty of the proof of work, from 1 to 24 bits. Default: 18.
 pow_bits = 18

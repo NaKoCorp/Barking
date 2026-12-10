@@ -67,6 +67,7 @@ use super::attachments::{attachment_of, bitmap_len, drop_row, has_bit, known, li
 use super::log_limit::log_per_contact;
 use super::{Core, ephemeral};
 use crate::attachment::crypto::FileKey;
+use crate::attachment::files::AttachmentFiles;
 use crate::attachment::{LIFETIME_SECS, NetKind};
 use crate::identity::Fingerprint;
 use crate::media::{HolderNode, MediaKind, MediaRef, MediaSource};
@@ -125,14 +126,17 @@ pub struct DownloadJob {
 }
 
 /// The deletion of my attachment's chunks from its holders that have not
-/// taken it yet, signed at `at` by its deletion key over
-/// `delete_signed_bytes(delete_public, at)`.
+/// taken it yet, signed at `at` by its deletion key, once per holder:
+/// `sigs[i]` over `delete_signed_bytes(holders[i].id, delete_public, at)`
+/// (a deletion names its node, so that a holder cannot replay it on the
+/// others).
 pub struct EraseJob {
     pub attachment: i64,
     pub holders: Vec<HolderNode>,
     pub delete_public: [u8; 32],
     pub at: u64,
-    pub sig: [u8; 64],
+    /// One signature per holder, in the order of `holders`.
+    pub sigs: Vec<[u8; 64]>,
 }
 
 /// A transfer for the runner (`Core::next_transfers`).
@@ -385,7 +389,9 @@ impl Core {
 
     /// Records that chunk `index` of the received attachment `attachment`
     /// is written and authenticated: it becomes `Downloading`, and
-    /// `Downloaded` once every chunk is, which seals its confirmation for
+    /// `Downloaded` once every chunk is and the whole file hashes to its
+    /// reference's `plain_hash` (`kept_whole`: else it is discarded,
+    /// `DownloadFailed`), which seals its confirmation for
     /// its sender (`seal_confirmation`); one the user cancelled (declined,
     /// not asked again) keeps the chunk but stays `Announced`. Nothing for
     /// a row gone, no longer linked to a message (its message erased: the
@@ -431,6 +437,9 @@ impl Core {
             } else {
                 AttachmentState::Downloading
             };
+            if state == AttachmentState::Downloaded && !kept_whole(tx, &row)? {
+                return Ok(());
+            }
             tx.conn()
                 .execute(
                     "UPDATE attachments SET done = ?2, state = ?3, progress_at = ?4 WHERE id = ?1",
@@ -598,6 +607,7 @@ impl Core {
                 row.state,
                 AttachmentState::Announced | AttachmentState::Downloading
             ) && (0..chunks).all(|i| has_bit(&row.done, i))
+                && kept_whole(tx, &row)?
             {
                 set_state(tx, id, AttachmentState::Downloaded)?;
                 seal_confirmation(tx, device, me, &row, now, rng)?;
@@ -878,6 +888,36 @@ fn attachment_at(q: &impl Queries, message_row: i64, index: u8) -> Result<i64> {
         .optional()
         .map_err(map_err)?
         .ok_or(CoreError::Malformed("attachment index"))
+}
+
+/// Whether the received attachment `row`, every chunk written, is the file
+/// its sender imported: its file hashes to the reference's `plain_hash`.
+/// Each chunk authenticates under the file key, but every recipient holds
+/// that key and could seal chunks of another file for a node that lost
+/// them. When it does not, the file is discarded (removed, nothing
+/// recorded as written, `file` cleared) and the attachment becomes
+/// `DownloadFailed`: "Réessayer" fetches it again from the start, and
+/// nothing is confirmed to its sender. A file that cannot be read now is
+/// not kept either.
+fn kept_whole(q: &impl Queries, row: &Row) -> Result<bool> {
+    let MediaSource::Attachment(a) = &row.media.source else {
+        return Err(CoreError::Store("not an attachment".into()));
+    };
+    let Some(file) = row.file.as_deref().map(PathBuf::from) else {
+        return Ok(false);
+    };
+    // Not a secret: a plain comparison is enough.
+    if AttachmentFiles::plain_hash(&file).is_ok_and(|hash| hash == a.plain_hash) {
+        return Ok(true);
+    }
+    let _ = std::fs::remove_file(&file);
+    q.conn()
+        .execute(
+            "UPDATE attachments SET state = ?2, done = NULL, file = NULL WHERE id = ?1",
+            params![row.id, AttachmentState::DownloadFailed as i64],
+        )
+        .map_err(map_err)?;
+    Ok(false)
 }
 
 /// Whether no message links the attachment `id` (its messages erased).

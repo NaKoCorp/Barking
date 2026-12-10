@@ -26,6 +26,10 @@ unicode-segmentation.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 
+# `O_NOFOLLOW` for the attachment files (`attachment::files`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 chacha20.workspace = true
 hex-literal.workspace = true

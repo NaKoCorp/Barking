@@ -45,9 +45,11 @@
 //! missing and `slot_count` recounted.
 //!
 //! Attachment chunks (protocol 7) have a row each in `chunks` (deletion key,
-//! length, when stored, expiry) and their bytes in a file of their own
-//! (`chunk_store`). Their total length is kept in `meta('chunk_bytes')`, in
-//! the same transactions as the rows, against `attachments_max_bytes`.
+//! length, when stored, expiry, the hashed address groups it was deposited
+//! from) and their bytes in a file of their own (`chunk_store`). Their
+//! total length is kept in `meta('chunk_bytes')`, and per address group in
+//! `chunk_groups`, in the same transactions as the rows, against
+//! `attachments_max_bytes` and its per-group shares.
 //!
 //! The node migrates one schema back only: a schema 5 database gains the
 //! chunk tables and loses its `peers` rows (the node records changed form);
@@ -242,9 +244,12 @@ CREATE TABLE IF NOT EXISTS slot_meta(
 CREATE INDEX IF NOT EXISTS slot_meta_created ON slot_meta(created_at);
 CREATE TABLE IF NOT EXISTS chunks(
     id BLOB PRIMARY KEY, delete_key BLOB NOT NULL, len INTEGER NOT NULL,
-    stored_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+    stored_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    groups BLOB NOT NULL DEFAULT x'');
 CREATE INDEX IF NOT EXISTS chunks_expires ON chunks(expires_at);
 CREATE INDEX IF NOT EXISTS chunks_delete_key ON chunks(delete_key);
+CREATE TABLE IF NOT EXISTS chunk_groups(
+    grp BLOB PRIMARY KEY, bytes INTEGER NOT NULL) WITHOUT ROWID;
 ";
 
 impl NodeStore {

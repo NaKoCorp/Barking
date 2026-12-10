@@ -1570,6 +1570,7 @@ final class LocalizationTests: XCTestCase {
             "Up to 10 items": "10 éléments au plus",
             "This item is over 200 MB": "Cet élément dépasse 200 Mo",
             "Couldn’t read this item": "Impossible de lire cet élément",
+            "Not enough space on this iPhone": "Pas assez d’espace sur cet iPhone",
             "Too long": "Trop long",
             "Barking is busy. Try again in a moment.": "Barking est occupé. Réessaie dans un instant.",
             "Barking is locked": "Barking est verrouillé",

@@ -24,10 +24,12 @@ public enum FileName {
 
     /// `raw` as a name to send or show, or nil when nothing is left:
     /// 1. every White_Space scalar becomes a space;
-    /// 2. the other C0/C1 controls and the bidi and invisible format
-    ///    characters are removed (U+200D ZWJ stays, for emoji sequences);
+    /// 2. the other C0/C1 controls, the bidi and invisible format
+    ///    characters and the blank fillers (Hangul fillers, braille blank,
+    ///    variation selectors but U+FE0F, tags) are removed (U+200D ZWJ
+    ///    stays, for emoji sequences); `/` and `\` become `_`;
     /// 3. runs of spaces become one, the ends are trimmed;
-    /// 4. an empty result gives nil;
+    /// 4. an empty result, `.` or `..` gives nil;
     /// 5. over `maxBytes`, the name is cut on a grapheme boundary: only its
     ///    base when it has an extension (`parts`), else the whole;
     /// 6. after a cut, trailing spaces are trimmed again.
@@ -42,6 +44,9 @@ public enum FileName {
                 if let last = scalars.last, last != " " {
                     scalars.append(" ")
                 }
+            } else if scalar == "/" || scalar == "\\" {
+                // Never a path, even to a receiver that would take it as one.
+                scalars.append("_")
             } else if !isRemoved(scalar) {
                 scalars.append(scalar)
             }
@@ -53,7 +58,7 @@ public enum FileName {
         if name.utf8.count > maxBytes {
             name = cut(name)
         }
-        return name.isEmpty ? nil : name
+        return name.isEmpty || name == "." || name == ".." ? nil : name
     }
 
     /// `name` split at its extension: after the last `.`, which is not the
@@ -97,15 +102,21 @@ public enum FileName {
         return (base.isEmpty ? "File" : base) + "." + ext
     }
 
-    /// Step 2: a control (other than White_Space, handled first) or a bidi
-    /// or invisible format character.
+    /// Step 2: a control (other than White_Space, handled first), a bidi or
+    /// invisible format character, or a code point that shows as nothing
+    /// and could pad a fake extension out of sight. The same list as the
+    /// core's `is_removed`: U+FE0F (emoji style) and U+200D ZWJ stay, for
+    /// emoji sequences.
     private static func isRemoved(_ scalar: Unicode.Scalar) -> Bool {
         if scalar.properties.generalCategory == .control { return true }
         switch scalar.value {
-        case 0x00AD, 0x061C, 0x180E,
+        case 0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5,
+             0x180B...0x180D, 0x180E, 0x180F,
              0x200B, 0x200C, 0x200E, 0x200F,
              0x202A...0x202E, 0x2060...0x2064, 0x2066...0x206F,
-             0xFEFF, 0xFFF9...0xFFFB:
+             0x2800, 0x3164, 0xFE00...0xFE0E,
+             0xFEFF, 0xFFA0, 0xFFF9...0xFFFB, 0xFFFC,
+             0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF:
             return true
         default:
             return false

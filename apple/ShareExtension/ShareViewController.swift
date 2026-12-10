@@ -11,9 +11,11 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         // The gate reads the lock first and alone: nothing else before the
-        // owner check when it holds.
-        let made = ShareModel(intake: ShareIntake(session: Self.session()), sender: ShareSender(),
-                              targets: DeviceTargets(), gate: ShareGate.state(), owner: LiveOwner(),
+        // owner check when it holds. The intake only names its session; the
+        // inbox is made at the first copy, once past the gate.
+        let gate = ShareGate.state()
+        let made = ShareModel(intake: Self.intake(), sender: ShareSender(),
+                              targets: DeviceTargets(), gate: gate, owner: LiveOwner(),
                               regate: { ShareGate.state(unlocked: true) })
         model = made
         track(made)
@@ -43,12 +45,16 @@ final class ShareViewController: UIViewController {
         isModalInPresentation = blocks
     }
 
-    /// This share's staging folder, `<shareInbox>/<UUID>`; a temporary one
-    /// when the container is out of reach (nothing is then sent: the gate
-    /// says "Open Barking to get started").
-    private static func session() -> URL {
-        let inbox = (try? SharedPaths.shareInbox) ?? FileManager.default.temporaryDirectory
-        return inbox.appending(path: UUID().uuidString)
+    /// The intake of this share's staging folder, `<shareInbox>/<UUID>`,
+    /// whose inbox is created (protected, out of backups) at the first
+    /// copy; a temporary folder when the container is out of reach
+    /// (nothing is then sent: the gate says "Open Barking to get started").
+    private static func intake() -> ShareIntake {
+        guard let container = try? SharedPaths.container else {
+            return ShareIntake(session: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        }
+        return ShareIntake(session: SharedPaths.shareInboxURL(in: container).appending(path: UUID().uuidString),
+                           prepare: { _ = try SharedPaths.shareInbox })
     }
 
     private func finish(_ end: ShareEnd) {

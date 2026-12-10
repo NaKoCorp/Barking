@@ -252,14 +252,14 @@ final class VideoPreparerTests: XCTestCase {
             XCTAssertEqual(items, [], "\(track.mediaType.rawValue)")
         }
         XCTAssertEqual(tracks.map(\.mediaType).sorted { $0.rawValue < $1.rawValue }, [.audio, .video])
-        // The writer puts the preparation time in `mvhd` (accepted residue,
-        // no API clears it): never the source's capture date.
+        // Neither the source's capture date nor the writer's own clock: the
+        // times of `mvhd`, both `tkhd` and both `mdhd` are zeroed.
+        XCTAssertEqual(try MovieTimes.read(prepared.url), Array(repeating: 0, count: 10),
+                       "mvhd, two tkhd and two mdhd, two times each")
         let created = try await asset.load(.creationDate)
-        let value = try await created?.load(.dateValue)
-        let date = try XCTUnwrap(value, "the writer's date, read as a date")
-        let captured = try XCTUnwrap(ISO8601DateFormatter().date(from: VideoFixture.created))
-        XCTAssertNotEqual(date, captured)
-        XCTAssertLessThan(abs(date.timeIntervalSinceNow), 600, "\(date)")
+        if let value = try await created?.load(.dateValue) {
+            XCTAssertGreaterThan(abs(value.timeIntervalSinceNow), 86_400 * 365, "\(value)")
+        }
         try assertNoMetadataBytes(prepared.url)
     }
 
@@ -331,6 +331,7 @@ final class VideoPreparerTests: XCTestCase {
         options.audio = false
         let (probe, prepared) = try await prepare(options)
         XCTAssertNil(probe.audioBitRate)
+        XCTAssertEqual(try MovieTimes.read(prepared.url), Array(repeating: 0, count: 6), "mvhd, tkhd, mdhd")
         let tracks = try await AVURLAsset(url: prepared.url).load(.tracks)
         XCTAssertEqual(tracks.map(\.mediaType), [.video])
     }

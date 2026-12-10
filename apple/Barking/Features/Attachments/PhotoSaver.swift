@@ -135,11 +135,12 @@ enum PhotoSaver {
     /// Runs `body` with a copy of `url` named `libraryName(mime:)`, made
     /// writable (the core keeps its files read-only, and the library moves
     /// the copy rather than copying it again), in a folder of its own in
-    /// `parent`, removed after `body` whether it succeeded or threw.
-    static func withLibraryCopy(of url: URL, mime: String,
-                                in parent: URL = FileManager.default.temporaryDirectory,
+    /// `parent`, removed after `body` whether it succeeded or threw. By
+    /// default `parent` is `SharedPaths.preparing`, protected and out of
+    /// backups like the file itself, never the bare temporary directory.
+    static func withLibraryCopy(of url: URL, mime: String, in parent: URL? = nil,
                                 _ body: (URL) async throws -> Void) async throws {
-        let folder = parent.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let folder = try (parent ?? SharedPaths.preparing).appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let copy = folder.appending(path: libraryName(mime: mime))

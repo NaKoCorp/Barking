@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::log_limit::log_per_contact;
 use super::send::{SealTime, Target, new_message_id, quote_ref, seal_for, stored_bodies};
@@ -22,8 +22,8 @@ use super::{Core, delivery, ephemeral, route, share_queue, sync};
 use crate::attachment::crypto::{DeleteKey, FileKey, chunk_count, padded_size, wire_id};
 use crate::attachment::files::{AttachmentFiles, LocalId};
 use crate::attachment::{
-    HOLDERS, LIFETIME_SECS, MAX_ALBUM, MAX_ATTACHMENT_BYTES, MAX_RECIPIENTS, MIN_HOLDERS,
-    clean_file_name,
+    EXPIRY_SKEW_SECS, HOLDERS, LIFETIME_SECS, MAX_ALBUM, MAX_ATTACHMENT_BYTES, MAX_RECIPIENTS,
+    MIN_HOLDERS, clean_file_name,
 };
 use crate::content::{self, MessageRef, SeenEntry};
 use crate::envelope::MAX_TEXT_LEN;
@@ -247,9 +247,9 @@ impl Core {
             return Ok(0);
         }
         let files = self.attachment_files.clone();
-        let (stale, changes) = self.store.immediate_transaction(|tx| {
-            let changes = strand_uploading(tx)?;
-            share_queue::drop_dead_batches(tx)?;
+        let (stale, changes, due) = self.store.immediate_transaction(|tx| {
+            let mut changes = strand_uploading(tx)?;
+            changes.extend(share_queue::drop_dead_batches(tx, now)?);
             drop_unlinked(tx, now)?;
             let kept = linked_local_ids(tx)?;
             let stale = files.as_ref().map(|files| {
@@ -257,7 +257,7 @@ impl Core {
                     .stored()
                     .map(|ids| ids.into_iter().filter(|id| !kept.contains(id)).collect())
             });
-            Ok((stale, changes))
+            Ok((stale, changes, tx.get_meta::<u64>(META_SWEEP_DUE)?))
         })?;
         self.note_changes(changes);
         let (Some(files), Some(stale)) = (&self.attachment_files, stale) else {
@@ -265,16 +265,54 @@ impl Core {
         };
         let stale: Vec<LocalId> = stale?;
         let mut removed = 0u32;
+        let mut left = false;
         for id in stale {
             // A directory that cannot be removed now is tried again by the
             // next sweep.
             if files.remove(&id).is_ok() {
                 removed += 1;
+            } else {
+                left = true;
             }
+        }
+        // Every file the deletions committed before it left is gone: no
+        // longer due, unless a deletion committed since (a newer mark).
+        if let Some(due) = due
+            && !left
+        {
+            self.store.transaction(|tx| {
+                if tx.get_meta::<u64>(META_SWEEP_DUE)? == Some(due) {
+                    tx.delete_meta(META_SWEEP_DUE)?;
+                }
+                Ok(())
+            })?;
         }
         Ok(removed)
     }
+
+    /// Runs `sweep_attachment_files` when a message deletion committed
+    /// since the last complete sweep (`unlink_message` marks it, in the
+    /// deletion's transaction): the sweep each deleting path runs once
+    /// committed may never have run (a crash, a kill) or failed, leaving
+    /// the plaintext of a deleted message's attachment on disk. The app
+    /// calls it as it opens the core; cheap when nothing is due. Nothing
+    /// without an attachment directory (an extension that keeps no file),
+    /// nor on a core opened for reading. Returns the directories removed.
+    pub fn sweep_if_due(&mut self, now: u64) -> Result<u32> {
+        if self.attachment_files.is_none() || self.store.is_read_only() {
+            return Ok(0);
+        }
+        if self.store.get_meta::<u64>(META_SWEEP_DUE)?.is_none() {
+            return Ok(0);
+        }
+        self.sweep_attachment_files(now)
+    }
 }
+
+/// Meta key marking a sweep due (`Core::sweep_if_due`): a counter raised by
+/// each message deletion (`unlink_message`), cleared by a sweep that removed
+/// everything it found, if no deletion raised it meanwhile.
+const META_SWEEP_DUE: &str = "attachment_sweep_due";
 
 /// Checks an album send (`send_attachments`, `share_queue`): 1 to
 /// `MAX_RECIPIENTS` contacts (`Malformed`), no repeat (`Malformed`), each
@@ -370,14 +408,22 @@ pub(super) fn insert_album_messages(
 /// erased (`ephemeral::erase_row`, in its transaction: every path that
 /// deletes a message row). The attachments themselves, and their files, go
 /// in the next sweep (`Core::sweep_attachment_files`) unless another
-/// message still links them.
+/// message still links them. When it linked any, a sweep is marked due in
+/// the same transaction (`Core::sweep_if_due`): committed with the
+/// deletion, so that a crash before its sweep never leaves the plaintext
+/// behind for good.
 pub(super) fn unlink_message(q: &impl Queries, message_row: i64) -> Result<()> {
-    q.conn()
+    let unlinked = q
+        .conn()
         .execute(
             "DELETE FROM message_attachments WHERE message_row = ?1",
             params![message_row],
         )
         .map_err(map_err)?;
+    if unlinked > 0 {
+        let mark = q.get_meta::<u64>(META_SWEEP_DUE)?.unwrap_or(0);
+        q.put_meta(META_SWEEP_DUE, &mark.wrapping_add(1))?;
+    }
     Ok(())
 }
 
@@ -538,8 +584,13 @@ pub(super) fn record_received_attachments(
     now: u64,
 ) -> Result<()> {
     for (idx, media) in items.iter().enumerate() {
-        let (wire, state) = match known(media) {
+        let mut media = media.clone();
+        let (wire, state) = match known_mut(&mut media) {
             Some(a) => {
+                // No node keeps a chunk longer than `LIFETIME_SECS`: an
+                // expiry past it (and the skew) is the sender's mistake or
+                // lie, never a reason to show it downloadable for longer.
+                a.expires_at = clamp_expiry(a.expires_at, now);
                 let state = if a.holders.is_empty() || a.expires_at <= now {
                     AttachmentState::Unavailable
                 } else {
@@ -552,9 +603,28 @@ pub(super) fn record_received_attachments(
                 AttachmentState::Unavailable,
             ),
         };
-        link_received(q, message_row, idx, sender, &wire, media, state, now)?;
+        link_received(q, message_row, idx, sender, &wire, &media, state, now)?;
     }
     Ok(())
+}
+
+/// `expires_at`, an expiry another device gave at `now`, at most
+/// `LIFETIME_SECS` plus `EXPIRY_SKEW_SECS` after `now`.
+pub(super) fn clamp_expiry(expires_at: u64, now: u64) -> u64 {
+    expires_at.min(now.saturating_add(LIFETIME_SECS + EXPIRY_SKEW_SECS))
+}
+
+/// `known`, mutable.
+fn known_mut(media: &mut MediaRef) -> Option<&mut AttachmentRef> {
+    let kind = media.kind;
+    match &mut media.source {
+        MediaSource::Attachment(a)
+            if MediaKind::from_u8(kind).is_some_and(MediaKind::is_attachment) =>
+        {
+            Some(a)
+        }
+        _ => None,
+    }
 }
 
 /// The attachment of `media` when this client knows its kind (an
@@ -690,16 +760,19 @@ pub(super) fn message_row(q: &impl Queries, message_id: crate::store::MessageId)
         .map_err(map_err)
 }
 
-/// Checks `input` and draws its keys: a regular file of at most
-/// `MAX_ATTACHMENT_BYTES` (`TooLarge`), its file name cleaned
-/// (`clean_file_name`), its reference valid (`content::check_attachment`).
+/// Checks `input` and draws its keys: a regular file, not a symbolic link
+/// (`File`), of at most `MAX_ATTACHMENT_BYTES` (`TooLarge`), its file name
+/// cleaned (`clean_file_name`), its reference valid
+/// (`content::check_attachment`). Its `plain_hash` is set once the file is
+/// hashed (`insert_attachment`).
 pub(super) fn prepare<'a>(
     input: &'a AttachmentInput,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Prepared<'a>> {
-    let meta = std::fs::metadata(&input.path).map_err(|_| CoreError::File("missing file"))?;
-    if !meta.is_file() {
+    let meta =
+        std::fs::symlink_metadata(&input.path).map_err(|_| CoreError::File("missing file"))?;
+    if !meta.file_type().is_file() {
         return Err(CoreError::File("not a file"));
     }
     let size = meta.len();
@@ -715,6 +788,7 @@ pub(super) fn prepare<'a>(
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
+            plain_hash: [0; 32],
             mime: input.mime.clone(),
             duration_ms: input.duration_ms,
             waveform: input.waveform,
@@ -741,9 +815,11 @@ pub(super) fn prepare<'a>(
     })
 }
 
-/// Moves each prepared file in (`AttachmentFiles::import`) and hashes it;
-/// the local id of each file moved in is pushed to `imported`, for the
-/// caller to remove on a later failure.
+/// Moves each prepared file in (`AttachmentFiles::import`), hashes it
+/// whole and per chunk, and records its chunk hashes
+/// (`AttachmentFiles::record_chunk_hashes`: each chunk is checked against
+/// them before it is sealed); the local id of each file moved in is pushed
+/// to `imported`, for the caller to remove on a later failure.
 pub(super) fn import_all(
     files: &AttachmentFiles,
     prepared: &[Prepared<'_>],
@@ -754,35 +830,44 @@ pub(super) fn import_all(
         let id = LocalId::of(Direction::Out, None, &wire_id(&p.key));
         let path = files.import(&id, &p.input.path)?;
         imported.push(id);
-        let hash = AttachmentFiles::plain_hash(&path)?;
+        let hashes = AttachmentFiles::hashes(&path)?;
+        AttachmentFiles::record_chunk_hashes(&path, &hashes.chunks)?;
         let path = path
             .into_os_string()
             .into_string()
             .map_err(|_| CoreError::File("path"))?;
-        out.push((path, hash));
+        out.push((path, hashes.whole));
     }
     Ok(out)
 }
 
 /// Moves the prepared file of `p` in (`AttachmentFiles::import`) without
-/// hashing it: `complete_queued` hashes each input first, then moves them
-/// under the write lock (see `sweep_attachment_files`), so that the lock is
-/// not held while 200 MB are read. Returns its local id and path.
+/// hashing it: `complete_queued` hashes each input first
+/// (`AttachmentFiles::hashes`), then moves them under the write lock (see
+/// `sweep_attachment_files`), so that the lock is not held while 200 MB
+/// are read; its chunk hashes `chunks` are recorded with it. Returns its
+/// local id and path.
 pub(super) fn import_prepared(
     files: &AttachmentFiles,
     p: &Prepared<'_>,
+    chunks: &[[u8; 32]],
 ) -> Result<(LocalId, String)> {
     let id = LocalId::of(Direction::Out, None, &wire_id(&p.key));
     let path = files.import(&id, &p.input.path)?;
+    if let Err(e) = AttachmentFiles::record_chunk_hashes(&path, chunks) {
+        let _ = files.give_back_file(&id, &p.input.path);
+        return Err(e);
+    }
     let path = path.into_os_string().into_string().map_err(|_| {
-        let _ = files.remove(&id);
+        let _ = files.give_back_file(&id, &p.input.path);
         CoreError::File("path")
     })?;
     Ok((id, path))
 }
 
-/// Inserts the attachment row of `p` (`Uploading`), its file at `path`;
-/// returns its id.
+/// Inserts the attachment row of `p` (`Uploading`), its file at `path`
+/// hashing to `hash` (recorded on the row, and in its reference for the
+/// recipients to check: `AttachmentRef::plain_hash`); returns its id.
 pub(super) fn insert_attachment(
     q: &impl Queries,
     p: &Prepared<'_>,
@@ -790,8 +875,12 @@ pub(super) fn insert_attachment(
     hash: &[u8; 32],
     now: u64,
 ) -> Result<i64> {
-    let media =
-        postcard::to_allocvec(&p.media).map_err(|_| CoreError::Store("reference".into()))?;
+    let mut media = p.media.clone();
+    attachment_of(&mut media)?.plain_hash = *hash;
+    // It holds the file key: wiped once stored.
+    let media = Zeroizing::new(
+        postcard::to_allocvec(&media).map_err(|_| CoreError::Store("reference".into()))?,
+    );
     let delete_key = p.delete.to_bytes();
     q.conn()
         .execute(
@@ -801,7 +890,7 @@ pub(super) fn insert_attachment(
             params![
                 wire_id(&p.key).as_slice(),
                 Direction::Out as i64,
-                media,
+                media.as_slice(),
                 delete_key.as_slice(),
                 AttachmentState::Uploading as i64,
                 path,
@@ -842,11 +931,14 @@ pub(super) fn attachment_of(media: &mut MediaRef) -> Result<&mut AttachmentRef> 
 }
 
 pub(super) fn store_ref(q: &impl Queries, id: i64, media: &MediaRef) -> Result<()> {
-    let bytes = postcard::to_allocvec(media).map_err(|_| CoreError::Store("reference".into()))?;
+    // It holds the file key: wiped once stored.
+    let bytes = Zeroizing::new(
+        postcard::to_allocvec(media).map_err(|_| CoreError::Store("reference".into()))?,
+    );
     q.conn()
         .execute(
             "UPDATE attachments SET ref = ?2 WHERE id = ?1",
-            params![id, bytes],
+            params![id, bytes.as_slice()],
         )
         .map_err(map_err)?;
     Ok(())

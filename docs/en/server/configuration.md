@@ -42,9 +42,15 @@ Chunks are encrypted pieces of 4 MiB at most of the files people send; the node 
 
 ### `attachments_bytes_per_ip_per_day`
 
-Bytes of attachment chunks an IPv4 address, or an IPv6 /64 prefix, may deposit per day. Default: `2147483648` (2 GiB). Must be at least one chunk, `4194320`.
+Bytes of attachment chunks an IPv4 address, or an IPv6 /64 prefix, may deposit per day. Default: `2147483648` (2 GiB). Must be at least one chunk, `4194320`. An IPv4 /24 and an IPv6 /56 may deposit four times that, an IPv6 /48 eight times.
 
-Beyond it, chunks from that address are refused with `RateLimited` until the allowance refills over the day. Each address may also have 4 chunk transfers at once and move 8 MiB/s of chunks; the node, 64 transfers at once in all.
+Beyond it, chunks from that address are refused with `RateLimited` until the allowance refills over the day. Only chunks the node ends up storing count: a transfer cut or refused gives its bytes back. Each address may also have 4 chunk transfers at once and move 8 MiB/s of chunks; the node, 64 transfers at once in all, of which uploads take 48 at most and downloads 48 at most. A transfer that falls behind 32 KiB/s, after 15 seconds of slack, is cut.
+
+### `attachments_held_percent_per_ip`, `attachments_held_percent_per_prefix`, `attachments_held_percent_per_ipv6_48`
+
+Share of `attachments_max_bytes`, in percent from 1 to 100, that the chunks deposited from one IPv4 address or IPv6 /64 prefix, from one IPv4 /24 or IPv6 /56, and from one IPv6 /48 may hold at once. Defaults: `5`, `10` and `20` (with the default cap, 1 GiB, 2 GiB and 4 GiB). Never less than one chunk.
+
+Beyond it, chunks from that group are refused with `NodeFull`, and the client places them on another node; the share frees as its chunks expire or are deleted. The node records the group of each chunk it holds as a keyed hash of the group, never the address.
 
 ### `pow_bits`
 
