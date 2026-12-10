@@ -192,12 +192,23 @@ fn routable_v4(ip: &Ipv4Addr) -> bool {
         // 198.18.0.0/15: benchmarking.
         || (o[0] == 198 && (o[1] & 0xfe) == 18)
         // 192.0.0.0/24: IETF protocol assignments.
-        || (o[0] == 192 && o[1] == 0 && o[2] == 0))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        // 192.88.99.0/24: 6to4 relay anycast (deprecated).
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99)
+        // 192.175.48.0/24: AS112 direct delegation.
+        || (o[0] == 192 && o[1] == 175 && o[2] == 48))
 }
 
 fn routable_v6(ip: &Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return routable_v4(&v4);
+    }
+    // The transition forms carrying an IPv4 (IPv4-compatible, NAT64, 6to4,
+    // Teredo: `embeds_ipv4`) reach that IPv4, or a relay that does: a
+    // sender naming one could make a recipient dial a private IPv4. They
+    // are refused whatever the IPv4 inside.
+    if embeds_ipv4(ip) {
+        return false;
     }
     let s = ip.segments();
     !(ip.is_loopback()
@@ -350,10 +361,32 @@ mod tests {
             "255.255.255.255:1",
             "[fec0::1]:1",
             "100.127.255.255:1",
+            "198.18.0.1:1",
+            "192.88.99.1:1",
+            "192.175.48.1:1",
+            // IPv6 transition forms, whatever the IPv4 inside.
+            "[64:ff9b::a00:1]:1",
+            "[64:ff9b::102:304]:1",
+            "[64:ff9b:1::1]:1",
+            "[2002:a00:1::1]:1",
+            "[2002:102:304::1]:1",
+            "[2001:0:a00:1::1]:1",
+            "[2001:0:102:304::1]:1",
+            "[::10.0.0.1]:1",
+            "[::1.2.3.4]:1",
+            "[::ffff:10.0.0.1]:1",
         ] {
             assert!(!routable(&s.parse().unwrap()), "{s}");
         }
-        for s in ["1.2.3.4:4433", "[2a01:4f8::1]:4433"] {
+        for s in [
+            "1.2.3.4:4433",
+            "[2a01:4f8::1]:4433",
+            "[::ffff:1.2.3.4]:4433",
+            "192.88.98.1:4433",
+            "192.175.49.1:4433",
+            "[2001:1::1]:4433",
+            "[2003::1]:4433",
+        ] {
             assert!(routable(&s.parse().unwrap()), "{s}");
         }
         let key = any_key();

@@ -18,12 +18,12 @@ const THREE_CHUNKS: u64 = 9 << 20;
 
 /// The attachment's key in these tests.
 fn file_key() -> FileKey {
-    FileKey([9; 32])
+    FileKey::from_bytes(&[9; 32])
 }
 
 /// Another attachment's key.
 fn other_key() -> FileKey {
-    FileKey([10; 32])
+    FileKey::from_bytes(&[10; 32])
 }
 
 /// Record of node `n` at `10.0.n.1:4000`, storing chunks or not.
@@ -49,10 +49,13 @@ fn content(size: u64) -> Vec<u8> {
     (0..size).map(|i| (i * 7 % 251) as u8).collect()
 }
 
-/// Writes the prepared file of `size` bytes in `dir`.
+/// Writes the prepared file of `size` bytes in `dir`, with its chunk
+/// hashes, as the core imports it (`read_plain` checks each chunk).
 fn prepared(dir: &Path, size: u64) -> PathBuf {
     let path = dir.join("file");
     std::fs::write(&path, content(size)).unwrap();
+    let hashes = AttachmentFiles::hashes(&path).unwrap();
+    AttachmentFiles::record_chunk_hashes(&path, &hashes.chunks).unwrap();
     path
 }
 
@@ -96,6 +99,9 @@ struct ChunkNet {
     full: HashSet<NodeId>,
     /// Nodes that refuse every chunk request in passing (`RateLimited`).
     limited: HashSet<NodeId>,
+    /// Nodes holding every chunk id under another deletion key: a deposit
+    /// is `Malformed`.
+    squatted: HashSet<NodeId>,
     /// Nodes whose every chunk transfer ends stopped by its hook
     /// (`Cancelled`), whatever the sink says.
     stopping: HashSet<NodeId>,
@@ -107,6 +113,8 @@ struct ChunkNet {
     connects: Mutex<Vec<NodeId>>,
     puts: Mutex<Vec<(NodeId, u16)>>,
     deletes: Mutex<Vec<NodeId>>,
+    /// The signature each deletion came with, by node.
+    delete_sigs: Mutex<HashMap<NodeId, [u8; 64]>>,
 }
 
 impl ChunkNet {
@@ -176,6 +184,9 @@ impl Chunker for ChunkNet {
         if self.limited.contains(conn) {
             return Ok(Err(ErrorReason::RateLimited));
         }
+        if self.squatted.contains(conn) {
+            return Ok(Err(ErrorReason::Malformed));
+        }
         if self.stopping.contains(conn) {
             return Err(DialError::Cancelled);
         }
@@ -198,6 +209,7 @@ impl Chunker for ChunkNet {
         &self,
         conn: &mut NodeId,
         chunk: [u8; 32],
+        len: u32,
         progress: ChunkProgress<'_>,
     ) -> Result<ChunkRead, DialError> {
         if self.limited.contains(conn) {
@@ -208,6 +220,8 @@ impl Chunker for ChunkNet {
         }
         let held = self.held.lock().unwrap().get(&(*conn, chunk)).cloned();
         Ok(match held {
+            // As the proto client: another length is refused unread.
+            Some(bytes) if bytes.len() != len as usize => ChunkRead::WrongLength,
             Some(bytes) => {
                 pieces(bytes.len(), progress)?;
                 if let Some(stall) = self.stall_answer {
@@ -227,9 +241,10 @@ impl Chunker for ChunkNet {
         conn: &mut NodeId,
         _delete_key: [u8; 32],
         _at: u64,
-        _sig: [u8; 64],
+        sig: [u8; 64],
     ) -> Result<Result<(), ErrorReason>, DialError> {
         self.deletes.lock().unwrap().push(*conn);
+        self.delete_sigs.lock().unwrap().insert(*conn, sig);
         self.held
             .lock()
             .unwrap()
@@ -587,6 +602,86 @@ async fn upload_replaces_refusing_holder() {
     );
 }
 
+/// A node holding the chunk ids under another deletion key (squatted by
+/// someone who knows the file key) answers `Malformed`: that holder is
+/// reported failed, even a known one, and another node takes its place.
+#[tokio::test]
+async fn upload_replaces_squatted_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = view_of(&[1, 2, 3, 4], &[]);
+    let holders = vec![HolderProgress {
+        node: holder_of(1),
+        done: vec![0],
+    }];
+    let job = upload_job(prepared(dir.path(), TWO_CHUNKS), TWO_CHUNKS, holders);
+    let net = ChunkNet {
+        squatted: HashSet::from([id_of(1)]),
+        ..ChunkNet::default()
+    };
+    let sink = Sink::default();
+    let report = run_transfers(
+        &view,
+        vec![TransferJob::Upload(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.uploaded, 1);
+    let events = sink.events();
+    assert!(events.contains(&Event::HolderFailed(id_of(1))));
+    let stored: HashSet<NodeId> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Stored(node, 1) => Some(*node),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stored.len(), 3, "three other holders: {events:?}");
+    assert!(!stored.contains(&id_of(1)));
+}
+
+/// A holder announcing a chunk at another length is not read: the chunk
+/// comes from the next holder, and a download from that holder alone fails
+/// without writing.
+#[tokio::test]
+async fn wrong_length_falls_back_to_next_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let size = 3_000;
+    let good = sealed_chunks(&file_key(), size);
+    let net = ChunkNet::default();
+    let mut long = good[0].clone();
+    long.extend_from_slice(&[0; 4096]);
+    net.serve(id_of(1), 0, long);
+    net.serve(id_of(2), 0, good[0].clone());
+    let job = download_job(dir.path(), size, vec![holder_of(1), holder_of(2)]);
+    let sink = Sink::default();
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.downloaded, 1);
+    assert_eq!(sink.events(), [Event::Downloaded(0)]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let job = download_job(dir.path(), size, vec![holder_of(1)]);
+    let sink = Sink::default();
+    let report = run_transfers(
+        &View::new(true),
+        vec![TransferJob::Download(job)],
+        &net,
+        &sink,
+        opts(true),
+    )
+    .await;
+    assert_eq!(report.failed, 1);
+    assert_eq!(sink.events(), [Event::DownloadFailed(false)]);
+}
+
 /// A known holder that has every chunk keeps its place and is not dialed;
 /// one that has some gets only the rest.
 #[tokio::test]
@@ -697,7 +792,7 @@ async fn erase_counts_holders_that_took_it() {
         holders: vec![holder_of(1), holder_of(2), holder_of(3)],
         delete_public: [3; 32],
         at: NOW,
-        sig: [0; 64],
+        sigs: vec![[1; 64], [2; 64], [3; 64]],
     };
     let sink = Sink::default();
     let report = run_transfers(
@@ -723,6 +818,10 @@ async fn erase_counts_holders_that_took_it() {
     expected.sort_by_key(|id| id.0);
     assert_eq!(deletes, expected);
     assert_eq!(reported, expected);
+    // Each holder got its own signature.
+    let sigs = net.delete_sigs.lock().unwrap().clone();
+    assert_eq!(sigs[&id_of(1)], [1; 64]);
+    assert_eq!(sigs[&id_of(2)], [2; 64]);
 }
 
 /// The job's holders come first (their recorded address first), then the

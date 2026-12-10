@@ -12,6 +12,14 @@ use barking_ffi::{
 };
 use common::{config, device};
 
+/// The share inbox of the device opened in `dir`: `share-inbox`, beside
+/// its attachment directory (the app's `SharedPaths.shareInbox`), created.
+fn inbox(dir: &tempfile::TempDir) -> PathBuf {
+    let path = dir.path().join("share-inbox");
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
 /// A staged source of `len` bytes, in `dir`.
 fn staged(dir: &Path, name: &str, len: usize) -> PathBuf {
     let path = dir.join(name);
@@ -60,9 +68,9 @@ fn queue_then_complete_round_trip() {
         tempfile::tempdir().unwrap(),
     );
     let (alice, fb, fc) = alice_with_two(&da, &db, &dc);
-    let src = tempfile::tempdir().unwrap();
-    let photo = staged(src.path(), "0", 2_000);
-    let file = staged(src.path(), "1", 3_000);
+    let src = inbox(&da);
+    let photo = staged(&src, "0", 2_000);
+    let file = staged(&src, "1", 3_000);
 
     let rows = alice
         .queue_attachments(
@@ -163,8 +171,8 @@ fn share_targets_lists_recent_first() {
         tempfile::tempdir().unwrap(),
     );
     let (alice, fb, fc) = alice_with_two(&da, &db, &dc);
-    let src = tempfile::tempdir().unwrap();
-    let photo = staged(src.path(), "0", 100);
+    let src = inbox(&da);
+    let photo = staged(&src, "0", 100);
     alice
         .queue_attachments(
             vec![fc.clone()],
@@ -200,8 +208,8 @@ fn queue_without_attachment_dir_fails() {
     let mut cfg = config(&da, 1);
     cfg.attachments_dir = String::new();
     let alice = Device::open(cfg).unwrap();
-    let src = tempfile::tempdir().unwrap();
-    let photo = staged(src.path(), "0", 100);
+    let src = inbox(&da);
+    let photo = staged(&src, "0", 100);
     let err = alice
         .queue_attachments(
             vec![fb.clone()],
@@ -227,8 +235,8 @@ fn queue_refuses_a_voice() {
         tempfile::tempdir().unwrap(),
     );
     let (alice, fb, _) = alice_with_two(&da, &db, &dc);
-    let src = tempfile::tempdir().unwrap();
-    let voice = staged(src.path(), "0", 100);
+    let src = inbox(&da);
+    let voice = staged(&src, "0", 100);
     assert!(matches!(
         alice.queue_attachments(
             vec![fb],
@@ -237,4 +245,51 @@ fn queue_refuses_a_voice() {
         ),
         Err(BarkingError::InvalidInput { .. })
     ));
+}
+
+/// Only a regular file staged in the share inbox is queued: a source
+/// elsewhere in the container (the database), or a link in the inbox that
+/// names it, is refused (`Storage`), nothing queued, nothing moved.
+#[test]
+fn queue_takes_sources_from_the_inbox_only() {
+    let (da, db, dc) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (alice, fb, _) = alice_with_two(&da, &db, &dc);
+    let src = inbox(&da);
+    let database = PathBuf::from(&config(&da, 1).db_path);
+    let outside = staged(da.path(), "outside", 100);
+    let link = src.join("link");
+    std::os::unix::fs::symlink(&database, &link).unwrap();
+    let escape = src.join("..").join("outside");
+    for path in [&outside, &link, &database, &escape] {
+        let err = alice
+            .queue_attachments(
+                vec![fb.clone()],
+                vec![queued(path, AttachmentKind::File, None, "application/x")],
+                String::new(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, BarkingError::Storage { .. }), "{err:?}");
+    }
+    assert!(outside.exists() && database.exists());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(alice.messages_with(fb.clone()).unwrap().is_empty());
+    // A file staged in the inbox is taken.
+    let ok = staged(&src, "0", 100);
+    alice
+        .queue_attachments(
+            vec![fb],
+            vec![queued(&ok, AttachmentKind::File, None, "application/x")],
+            String::new(),
+        )
+        .unwrap();
+    assert!(!ok.exists());
 }

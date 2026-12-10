@@ -11,24 +11,35 @@
 //!   request's stream, past the frame limits: they are served here, before
 //!   the response reservation of the other requests (the node holds 64 KiB
 //!   of a chunk at a time, never a whole chunk). Each holds a chunk stream
-//!   of the caller's address group (`ChunkLimits::streams_per_group`) and
-//!   one of the node (`ChunkLimits::streams`), `RateLimited` beyond. Their
-//!   bytes, both ways, go through the group's chunk bucket
+//!   of the caller's address group (`ChunkLimits::streams_per_group`), one
+//!   of the node (`ChunkLimits::streams`) and one of its way (deposits or
+//!   reads, `ChunkLimits::streams_one_way` each: slow deposits never take
+//!   every stream of the reads, nor the reverse), `RateLimited` beyond.
+//!   Their bytes, both ways, go through the group's chunk bucket
 //!   (`ChunkLimits::bytes_per_sec_per_group`): the transfer waits for it,
-//!   apart from the message bucket, which counts the frames only.
-//! - **Deposit**: shape and proof of work at the base difficulty first,
-//!   then, from a read connection, the proof at the base difficulty plus
-//!   `fill_surcharge` of the chunk bytes held, the chunk held under another
-//!   key (`Malformed`), the quota (`NodeFull`), then the group's bytes of
-//!   the day (`ChunkLimits::bytes_per_ip_per_day`, taken at once, never
-//!   given back: `RateLimited`). A refusal there is answered without
-//!   reading the body, and the stream is stopped. The body goes to a
-//!   temporary file within `chunk_deadline(len)` plus `DEADLINE_GRACE` (the
-//!   client's rule, never shorter: too slow or cut, stream reset, nothing
-//!   kept), is
-//!   hashed on the way (`Malformed` if it is not `data_hash`) and synced to
-//!   disk before the row commits. The row's expiry is at most
-//!   `CHUNK_LIFETIME_SECS` from now, and `ChunkStored` says which.
+//!   apart from the message bucket, which counts the frames only. The peer
+//!   keeps the pace of `ChunkPace` (the client's deadline rule, held at
+//!   every 64 KiB piece, `DEADLINE_GRACE` more): one that sends or reads
+//!   nothing, or drips, loses its stream within seconds, not at the end of
+//!   the chunk's deadline.
+//! - **Deposit**: shape and proof of work at the base difficulty first
+//!   (both bound to this node), then, from a read connection, the proof at
+//!   the base difficulty plus `fill_surcharge` of the chunk bytes held, the
+//!   chunk held, live, under another key (`Malformed`; an expired row not
+//!   purged yet holds nothing), the quota and the share of it each of the
+//!   caller's address groups may hold (`limits::held_groups`: `NodeFull`),
+//!   then the group's bytes of the day (`ChunkLimits::bytes_per_ip_per_day`,
+//!   `RateLimited`), taken before the body and given back unless the chunk
+//!   ends stored (cut, too slow, wrong hash, refused at commit): a peer
+//!   announcing chunks it never sends spends no one's budget. A refusal
+//!   there is answered without reading the body, and the stream is
+//!   stopped. The body goes to a temporary file within `chunk_deadline(len)`
+//!   plus `DEADLINE_GRACE` (the client's rule, never shorter: too slow or
+//!   cut, stream reset, nothing kept), is hashed on the way (`Malformed` if
+//!   it is not `data_hash`) and synced to disk before the row commits, the
+//!   quota and group caps checked again in its transaction. The row's
+//!   expiry is at most `CHUNK_LIFETIME_SECS` from now, and `ChunkStored`
+//!   says which.
 //! - **File order**: the rename of a deposit into place, and the removals
 //!   after a deletion or a purge, run on the writer thread once their batch
 //!   is committed, in commit order (`Writer::run_then`): a deletion racing
@@ -37,11 +48,12 @@
 //!   orphan file, which `ChunkDir::open` sweeps before the node listens.
 //! - **Read**: no signature, the id is enough; missing, expired or without
 //!   its file: `NotFound`. The bytes follow the `Chunk` frame, within the
-//!   same deadline as a deposit's body.
+//!   same deadline and pace as a deposit's body.
 //! - **Deletion**: proof of work at the base difficulty, then the
-//!   signature and the time (`chunk::check_delete`); `Ok` whether or not
-//!   anything was held. It erases the chunks of the key stored at or before
-//!   its time: a replayed deletion spares a later re-upload.
+//!   signature, which names this node, and the time (`chunk::check_delete`:
+//!   an hour back, two minutes ahead); `Ok` whether or not anything was
+//!   held. It erases the chunks of the key stored at or before its time: a
+//!   replayed deletion spares a later re-upload.
 //! - Nothing here logs a chunk id, a key or an address.
 
 use std::net::IpAddr;
@@ -50,17 +62,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use barking_proto::chunk::{
-    CHUNK_LIFETIME_SECS, check_delete, check_delete_pow, check_put_pow, check_put_shape,
-    chunk_deadline,
+    CHUNK_DEADLINE_BASE, CHUNK_LIFETIME_SECS, ChunkPace, check_delete, check_delete_pow,
+    check_put_pow, check_put_shape, chunk_deadline,
 };
-use barking_proto::{ErrorReason, MAX_CHUNK_BYTES, PutChunk, Request, Response, pow};
+use barking_proto::{ErrorReason, MAX_CHUNK_BYTES, NodeId, PutChunk, Request, Response, pow};
 use quinn::{RecvStream, SendStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 use crate::chunk_store::ChunkDir;
-use crate::limits::{ChunkLimits, ChunkStream, ConnectionSlot, GroupTokens};
+use crate::limits::{ChunkLimits, ChunkStream, ConnectionSlot, GroupTokens, held_groups};
 use crate::rules::fill_surcharge;
 use crate::server::{STREAM_REFUSED, Shared, Stored, encode, respond, unix_now};
 
@@ -72,30 +84,49 @@ const DEADLINE_GRACE: Duration = Duration::from_secs(5);
 /// Chunks purged, or deleted, per database operation.
 pub(crate) const PURGE_BATCH: usize = 256;
 
+/// BLAKE3 context of the key the address groups of the chunks held are
+/// hashed under (`limits::held_groups`), derived from the node's secret key.
+const GROUP_KEY_CONTEXT: &str = "barking/v1/chunk-groups";
+
 /// The node's chunk state, shared by its connections.
 pub(crate) struct Chunks {
     /// The chunk files; `None` for a database in memory.
     dir: Option<ChunkDir>,
     limits: ChunkLimits,
+    /// This node: the deposits' proofs and the deletions name it.
+    node: NodeId,
+    /// Key of the address groups' hashes (`GROUP_KEY_CONTEXT`).
+    group_key: [u8; 32],
     /// Chunk streams open, all peers combined (`ChunkLimits::streams`).
     streams: Arc<Semaphore>,
+    /// Deposit streams open (`ChunkLimits::streams_one_way`).
+    put_streams: Arc<Semaphore>,
+    /// Read streams open (`ChunkLimits::streams_one_way`).
+    get_streams: Arc<Semaphore>,
     /// Chunk bytes deposited per address group and day.
-    daily: GroupTokens,
+    daily: Arc<GroupTokens>,
     /// Tests only: `ServerConfig::test_chunk_rate`.
     test_rate: Option<u64>,
 }
 
 impl Chunks {
+    /// The chunk state of the node of secret key `secret` (its id `node`).
     pub(crate) fn new(
         dir: Option<ChunkDir>,
         limits: ChunkLimits,
+        node: NodeId,
+        secret: &[u8; 32],
         test_rate: Option<u64>,
     ) -> Chunks {
         Chunks {
             dir,
             limits,
+            node,
+            group_key: blake3::derive_key(GROUP_KEY_CONTEXT, secret),
             streams: Arc::new(Semaphore::new(limits.streams)),
-            daily: GroupTokens::bytes_per_day(limits.bytes_per_ip_per_day),
+            put_streams: Arc::new(Semaphore::new(limits.streams_one_way())),
+            get_streams: Arc::new(Semaphore::new(limits.streams_one_way())),
+            daily: Arc::new(GroupTokens::bytes_per_day(limits.bytes_per_ip_per_day)),
             test_rate,
         }
     }
@@ -115,12 +146,18 @@ impl Chunks {
         self.dir.as_ref().filter(|_| self.limits.max_bytes > 0)
     }
 
-    /// A chunk stream of the node and of the caller's group, or `None`
-    /// (`RateLimited`).
-    fn stream(&self, slot: &ConnectionSlot) -> Option<(OwnedSemaphorePermit, ChunkStream)> {
+    /// A chunk stream of the node, of its way (`put`: a deposit) and of the
+    /// caller's group, or `None` (`RateLimited`).
+    fn stream(&self, slot: &ConnectionSlot, put: bool) -> Option<Streams> {
+        let way = if put {
+            &self.put_streams
+        } else {
+            &self.get_streams
+        };
+        let way = Arc::clone(way).try_acquire_owned().ok()?;
         let node = Arc::clone(&self.streams).try_acquire_owned().ok()?;
         let group = slot.try_chunk_stream(self.limits.streams_per_group)?;
-        Some((node, group))
+        Some(Streams(node, way, group))
     }
 
     /// Waits until the group's chunk bucket allows the next bytes, after
@@ -135,6 +172,14 @@ impl Chunks {
         }
     }
 }
+
+/// The chunk streams one transfer holds (`Chunks::stream`), returned when
+/// dropped.
+struct Streams(
+    #[allow(dead_code)] OwnedSemaphorePermit,
+    #[allow(dead_code)] OwnedSemaphorePermit,
+    #[allow(dead_code)] ChunkStream,
+);
 
 /// How a chunk stream ends.
 enum End {
@@ -161,7 +206,8 @@ pub(crate) async fn serve(
     let end = if !chunks.enabled() {
         End::Answer(Response::Error(ErrorReason::Unsupported))
     } else {
-        match chunks.stream(slot) {
+        let put = matches!(req, Request::PutChunk { .. });
+        match chunks.stream(slot, put) {
             None => End::Answer(Response::Error(ErrorReason::RateLimited)),
             Some(_streams) => match req {
                 Request::PutChunk {
@@ -206,12 +252,41 @@ pub(crate) async fn serve(
     }
 }
 
-/// What the node holds for a chunk id, read before a deposit's body.
-struct Held {
-    /// Chunk bytes held by the node.
-    bytes: u64,
-    /// The key the chunk is held under, and its length, if held.
-    chunk: Option<([u8; 32], u32)>,
+/// A deposit's bytes of the day (`Chunks::daily`), taken before its body
+/// and given back when dropped unless `kept`: only a chunk stored spends
+/// its group's budget, whatever ends the deposit otherwise (refusal, cut,
+/// too slow, wrong hash, task aborted). Concurrent deposits each hold
+/// their bytes while they run, so together they never go past the budget.
+/// Once the body is in, the guard goes with the row's action on the writer
+/// thread: kept there if the row commits, whether or not the request
+/// still waits for it.
+struct DailyBytes {
+    daily: Arc<GroupTokens>,
+    ip: IpAddr,
+    n: u64,
+    kept: bool,
+}
+
+impl DailyBytes {
+    /// Takes `n` bytes of the group of `ip`; `None` if it has fewer left.
+    fn take(daily: &Arc<GroupTokens>, ip: IpAddr, n: u64) -> Option<DailyBytes> {
+        // Built only once taken (`then`, not `then_some`): a guard dropped
+        // after a refusal would give back bytes never taken.
+        daily.try_take_n(ip, n, Instant::now()).then(|| DailyBytes {
+            daily: Arc::clone(daily),
+            ip,
+            n,
+            kept: false,
+        })
+    }
+}
+
+impl Drop for DailyBytes {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.daily.give_back_n(self.ip, self.n, Instant::now());
+        }
+    }
 }
 
 async fn put_chunk(
@@ -232,21 +307,17 @@ async fn put_chunk(
         return refuse(r);
     }
     let base = shared.policy.pow_bits;
-    if !check_put_pow(&put, put.pow, base) {
+    if !check_put_pow(&put, &chunks.node, put.pow, base) {
         return refuse(ErrorReason::PowTooWeak);
     }
-    let id = put.chunk;
+    // The address groups the chunk counts for: hashed, never the address.
+    let groups = held_groups(ip, &chunks.group_key, &chunks.limits);
+    let (id, key, len) = (put.chunk, put.delete_key, put.len);
+    let checked = groups.clone();
     let held = match shared
         .with_reader(Some(slot), move |s| {
-            let chunk = match s.chunk_owner(&id)? {
-                // Expired rows count too: `now = 0`.
-                Some(key) => Some((key, s.chunk_get(&id, 0)?.map_or(0, |(len, _)| len))),
-                None => None,
-            };
-            Ok(Held {
-                bytes: s.chunk_bytes()?,
-                chunk,
-            })
+            let room = s.chunk_put_check(&id, &key, len, unix_now(), max, &checked)?;
+            Ok((s.chunk_bytes()?, room))
         })
         .await
     {
@@ -254,31 +325,19 @@ async fn put_chunk(
         Stored::Busy => return refuse(ErrorReason::RateLimited),
         Stored::Failed => return End::Reset,
     };
+    let (bytes, room) = held;
     let bits = u32::from(base)
-        .saturating_add(fill_surcharge(held.bytes, max))
+        .saturating_add(fill_surcharge(bytes, max))
         .min(u32::from(pow::MAX_POW_BITS)) as u8;
-    if !check_put_pow(&put, put.pow, bits) {
+    if !check_put_pow(&put, &chunks.node, put.pow, bits) {
         return refuse(ErrorReason::PowTooWeak);
     }
-    let freed = match held.chunk {
-        Some((key, _)) if key != put.delete_key => return refuse(ErrorReason::Malformed),
-        Some((_, len)) => u64::from(len),
-        None => 0,
-    };
-    if held
-        .bytes
-        .saturating_sub(freed)
-        .saturating_add(u64::from(put.len))
-        > max
-    {
-        return refuse(ErrorReason::NodeFull);
+    if let Err(r) = room {
+        return refuse(r);
     }
-    if !chunks
-        .daily
-        .try_take_n(ip, u64::from(put.len), Instant::now())
-    {
+    let Some(daily) = DailyBytes::take(&chunks.daily, ip, u64::from(put.len)) else {
         return refuse(ErrorReason::RateLimited);
-    }
+    };
 
     // The body, into a temporary file, removed whatever ends the deposit
     // (refusal, cut, task aborted, commit failed) unless moved into place.
@@ -330,8 +389,10 @@ async fn put_chunk(
             move |s, _| {
                 let now = unix_now();
                 let expires_at = expires_at.min(now.saturating_add(CHUNK_LIFETIME_SECS));
-                Ok(s.chunk_put(&chunk, &delete_key, len, expires_at, now, max)?
-                    .map(|()| expires_at))
+                Ok(
+                    s.chunk_put(&chunk, &delete_key, len, expires_at, now, max, &groups)?
+                        .map(|()| expires_at),
+                )
             },
             move |r| {
                 if r.is_ok()
@@ -341,6 +402,8 @@ async fn put_chunk(
                     tracing::error!("chunk file not moved into place: {e}");
                 }
                 drop(temp);
+                let mut daily = daily;
+                daily.kept = r.is_ok();
             },
         )
         .await;
@@ -357,15 +420,22 @@ async fn put_chunk(
 
 /// Why a body was not received whole.
 enum Received {
-    /// The stream ended early or failed.
+    /// The stream ended early or failed, or the sender fell behind the
+    /// pace (`ChunkPace`).
     Cut,
     /// The temporary file could not be written.
     File(std::io::Error),
 }
 
+/// The pace a peer keeps on a chunk stream of this node: the client's,
+/// `DEADLINE_GRACE` more.
+fn node_pace() -> ChunkPace {
+    ChunkPace::new(CHUNK_DEADLINE_BASE.saturating_add(DEADLINE_GRACE))
+}
+
 /// Reads exactly `len` bytes from `recv` into `file`, `PIECE` at a time,
-/// paced by the group's chunk bucket; syncs the file and returns the
-/// bytes' BLAKE3 hash.
+/// at the sender's pace (`node_pace`) and paced by the group's chunk
+/// bucket; syncs the file and returns the bytes' BLAKE3 hash.
 async fn receive(
     recv: &mut RecvStream,
     mut file: tokio::fs::File,
@@ -375,11 +445,13 @@ async fn receive(
 ) -> Result<[u8; 32], Received> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; PIECE];
+    let mut pace = node_pace();
     let mut left = len as usize;
     while left > 0 {
         let n = left.min(PIECE);
-        recv.read_exact(&mut buf[..n])
+        pace.step(n, recv.read_exact(&mut buf[..n]))
             .await
+            .ok_or(Received::Cut)?
             .map_err(|_| Received::Cut)?;
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n]).await.map_err(Received::File)?;
@@ -422,18 +494,21 @@ async fn get_chunk(
     let header = encode(&Response::Chunk { len, expires_at });
     let limit = node_deadline(len);
     let sent = timeout(limit, async {
-        send.write_all(&header).await.ok()?;
+        // The reader keeps the pace too: one that stops reading (the
+        // stream's window full) loses its stream within seconds.
+        let mut pace = node_pace();
+        pace.step(0, send.write_all(&header)).await?.ok()?;
         let mut buf = vec![0u8; PIECE];
         let mut left = len as usize;
         while left > 0 {
             let n = left.min(PIECE);
             file.read_exact(&mut buf[..n]).await.ok()?;
-            send.write_all(&buf[..n]).await.ok()?;
+            pace.step(n, send.write_all(&buf[..n])).await?.ok()?;
             left -= n;
             chunks.pace(slot, n).await;
         }
         send.finish().ok()?;
-        send.stopped().await.ok()
+        pace.step(0, send.stopped()).await?.ok()
     })
     .await;
     slot.charge_bytes(header.len(), Instant::now());
@@ -457,10 +532,16 @@ pub(crate) async fn delete(
     let Some(dir) = shared.chunks.dir().cloned() else {
         return Stored::Done(Response::Error(ErrorReason::Unsupported));
     };
-    if !check_delete_pow(&delete_key, at, pow, shared.policy.pow_bits) {
+    if !check_delete_pow(
+        &shared.chunks.node,
+        &delete_key,
+        at,
+        pow,
+        shared.policy.pow_bits,
+    ) {
         return Stored::Done(Response::Error(ErrorReason::PowTooWeak));
     }
-    if let Err(r) = check_delete(&delete_key, at, &sig, unix_now()) {
+    if let Err(r) = check_delete(&shared.chunks.node, &delete_key, at, &sig, unix_now()) {
         return Stored::Done(Response::Error(r));
     }
     // `PURGE_BATCH` rows per database operation, the files of each batch

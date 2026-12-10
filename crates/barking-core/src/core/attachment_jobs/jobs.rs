@@ -89,7 +89,7 @@ pub(super) fn upload_job(
     let Some(file) = row.file.map(PathBuf::from) else {
         return Ok(None);
     };
-    if !file.is_file() {
+    if crate::attachment::files::regular_file(&file).is_err() {
         return Ok(None);
     }
     let Some(delete) = delete_key(q, id)? else {
@@ -184,7 +184,7 @@ pub(super) fn delete_key(q: &impl Queries, id: i64) -> Result<Option<DeleteKey>>
         .as_slice()
         .try_into()
         .map_err(|_| CoreError::Store("invalid field length".into()))?;
-    Ok(Some(DeleteKey::from_bytes(*bytes)))
+    Ok(Some(DeleteKey::from_bytes(bytes)))
 }
 
 /// The erase job of my attachment `id`, signed at `now`: its holders that
@@ -221,12 +221,16 @@ pub(super) fn erase_job(q: &impl Queries, id: i64, now: u64) -> Result<Option<Er
         return Ok(None);
     }
     let key = delete_key(q, id)?.ok_or(CoreError::Store("missing deletion key".into()))?;
+    let sigs = holders
+        .iter()
+        .map(|h| key.sign_delete(&h.id, now))
+        .collect();
     Ok(Some(EraseJob {
         attachment: id,
         holders,
         delete_public: key.public(),
         at: now,
-        sig: key.sign_delete(now),
+        sigs,
     }))
 }
 

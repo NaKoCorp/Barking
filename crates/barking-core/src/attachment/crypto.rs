@@ -39,10 +39,11 @@ const TAG_LEN: u64 = 16;
 /// It is also the key an [`AttachmentRef`](crate::media::AttachmentRef)
 /// carries (`#[serde(transparent)]`: on the wire it is the bare 32 bytes,
 /// as the plain array it replaced), so every clone is a copy that is wiped
-/// on drop too.
+/// on drop too. Its bytes are private: no copy leaves it by accident
+/// ([`FileKey::from_bytes`], [`FileKey::as_bytes`]).
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct FileKey(pub [u8; 32]);
+pub struct FileKey([u8; 32]);
 
 impl fmt::Debug for FileKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -61,6 +62,16 @@ impl FileKey {
     /// The all-zero key a history export carries: it never downloads.
     pub fn zero() -> FileKey {
         FileKey([0; 32])
+    }
+
+    /// The key of `bytes`, copied (the caller wipes its own copy).
+    pub fn from_bytes(bytes: &[u8; 32]) -> FileKey {
+        FileKey(*bytes)
+    }
+
+    /// The key's bytes, borrowed: never logged, never stored in clear.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 
     fn subkey(&self, context: &str) -> Zeroizing<[u8; 32]> {
@@ -170,11 +181,14 @@ pub fn open_chunk(key: &FileKey, index: u16, padded: u64, sealed: &[u8]) -> Resu
     aead::open(&enc, &nonce(index), &aad(padded), sealed)
 }
 
-/// Bytes a deletion signs: `CHUNK_DELETE ‖ delete_key ‖ at_le`, as
-/// `barking_proto::chunk::delete_signed_bytes` (same pinned vector).
-pub fn delete_signed_bytes(delete_key: &[u8; 32], at: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(labels::CHUNK_DELETE.len() + 32 + 8);
+/// Bytes a deletion sent to node `node` signs: `CHUNK_DELETE ‖ node ‖
+/// delete_key ‖ at_le`, as `barking_proto::chunk::delete_signed_bytes`
+/// (same pinned vector). Naming the node keeps a deletion one holder saw
+/// from being replayed on another.
+pub fn delete_signed_bytes(node: &[u8; 32], delete_key: &[u8; 32], at: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(labels::CHUNK_DELETE.len() + 32 + 32 + 8);
     out.extend_from_slice(labels::CHUNK_DELETE);
+    out.extend_from_slice(node);
     out.extend_from_slice(delete_key);
     out.extend_from_slice(&at.to_le_bytes());
     out
@@ -199,10 +213,10 @@ impl DeleteKey {
         DeleteKey(SigningKey::from_bytes(&seed))
     }
 
-    /// The key pair of a stored secret.
-    pub fn from_bytes(secret: [u8; 32]) -> DeleteKey {
-        let secret = Zeroizing::new(secret);
-        DeleteKey(SigningKey::from_bytes(&secret))
+    /// The key pair of a stored secret, borrowed: no copy of it is left
+    /// behind on the stack (the caller wipes its own).
+    pub fn from_bytes(secret: &[u8; 32]) -> DeleteKey {
+        DeleteKey(SigningKey::from_bytes(secret))
     }
 
     /// The secret, for encrypted storage only.
@@ -215,10 +229,11 @@ impl DeleteKey {
         self.0.verifying_key().to_bytes()
     }
 
-    /// Signature of a deletion at time `at` over [`delete_signed_bytes`].
-    pub fn sign_delete(&self, at: u64) -> [u8; 64] {
+    /// Signature of a deletion sent to node `node` at time `at` over
+    /// [`delete_signed_bytes`].
+    pub fn sign_delete(&self, node: &[u8; 32], at: u64) -> [u8; 64] {
         self.0
-            .sign(&delete_signed_bytes(&self.public(), at))
+            .sign(&delete_signed_bytes(node, &self.public(), at))
             .to_bytes()
     }
 }
@@ -424,27 +439,34 @@ mod tests {
 
     /// Same vector as `barking_proto::chunk::tests::PINNED_DELETE`: core
     /// and proto sign and check the same bytes.
-    const PINNED_DELETE: &str = "6261726b696e672f76312f6368756e6b2d64656c657465070707070707070707070707070707070707070707070707070707070707070700b33f7100000000";
+    const PINNED_DELETE: &str = "6261726b696e672f76312f6368756e6b2d64656c6574650505050505050505050505050505050505050505050505050505050505050505070707070707070707070707070707070707070707070707070707070707070700b33f7100000000";
 
     #[test]
     fn delete_signed_bytes_matches_proto() {
         assert_eq!(
-            hex(&delete_signed_bytes(&[7; 32], 1_900_000_000)),
+            hex(&delete_signed_bytes(&[5; 32], &[7; 32], 1_900_000_000)),
             PINNED_DELETE
         );
         let dk = DeleteKey::generate(&mut rng());
         let at = 1_900_000_000;
+        let node = [5; 32];
         let public = ed25519_dalek::VerifyingKey::from_bytes(&dk.public()).unwrap();
-        let sig = ed25519_dalek::Signature::from_bytes(&dk.sign_delete(at));
+        let sig = ed25519_dalek::Signature::from_bytes(&dk.sign_delete(&node, at));
         public
-            .verify_strict(&delete_signed_bytes(&dk.public(), at), &sig)
+            .verify_strict(&delete_signed_bytes(&node, &dk.public(), at), &sig)
             .unwrap();
         assert!(
             public
-                .verify_strict(&delete_signed_bytes(&dk.public(), at + 1), &sig)
+                .verify_strict(&delete_signed_bytes(&node, &dk.public(), at + 1), &sig)
                 .is_err()
         );
-        let again = DeleteKey::from_bytes(*dk.to_bytes());
+        // Another node's deletion is another signature.
+        assert!(
+            public
+                .verify_strict(&delete_signed_bytes(&[6; 32], &dk.public(), at), &sig)
+                .is_err()
+        );
+        let again = DeleteKey::from_bytes(&dk.to_bytes());
         assert_eq!(again.public(), dk.public());
     }
 
@@ -455,7 +477,7 @@ mod tests {
         assert_zod::<SigningKey>();
         let key = FileKey([0xab; 32]);
         assert!(!format!("{key:?}").contains("ab"));
-        let dk = DeleteKey::from_bytes([0xab; 32]);
+        let dk = DeleteKey::from_bytes(&[0xab; 32]);
         assert!(!format!("{dk:?}").contains("ab"));
     }
 }

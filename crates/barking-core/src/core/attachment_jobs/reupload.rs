@@ -9,8 +9,8 @@ use super::jobs::holder_rows;
 use super::{Row, chunks_of, ids, load_row, mine, set_state};
 use crate::attachment::files::AttachmentFiles;
 use crate::attachment::{
-    LIFETIME_SECS, MIN_HOLDERS, NetKind, REUPLOAD_BYTES_PER_DAY, UPLOAD_GIVE_UP_SECS,
-    WIFI_ONLY_ABOVE,
+    ASK_REUPLOAD_BYTES_PER_CONTACT, LIFETIME_SECS, MIN_HOLDERS, NetKind, REUPLOAD_BYTES_PER_DAY,
+    UPLOAD_GIVE_UP_SECS, WIFI_ONLY_ABOVE,
 };
 use crate::core::attachments::{
     attachment_of, bitmap_len, has_bit, rebuild_ref, sent_links, store_ref,
@@ -123,13 +123,34 @@ pub(super) fn reupload_allowed(padded: u64, net: NetKind) -> bool {
     }
 }
 
-/// Padded bytes of re-upload charged on the UTC day of `now`, out of
-/// `REUPLOAD_BYTES_PER_DAY`.
-fn reupload_budget_used(q: &impl Queries, now: u64) -> Result<u64> {
-    Ok(match q.get_meta::<(u32, u64)>(META_REUPLOAD_DAY)? {
+/// Padded bytes charged on the UTC day of `now` to the budget kept under
+/// the meta key `key` (`META_REUPLOAD_DAY`, or one contact's asks,
+/// `ask_budget_key`).
+fn budget_used(q: &impl Queries, key: &str, now: u64) -> Result<u64> {
+    Ok(match q.get_meta::<(u32, u64)>(key)? {
         Some((day, used)) if day == crate::mailbox::day_of(now) => used,
         _ => 0,
     })
+}
+
+/// Charges `padded` bytes to the budget kept under `key` for the UTC day
+/// of `now` (`budget_used`).
+fn charge(q: &impl Queries, key: &str, padded: u64, now: u64) -> Result<()> {
+    let used = budget_used(q, key, now)?;
+    q.put_meta(
+        key,
+        &(crate::mailbox::day_of(now), used.saturating_add(padded)),
+    )
+}
+
+/// Meta key of the re-upload budget of `contact`'s asks
+/// (`ASK_REUPLOAD_BYTES_PER_CONTACT`): `(UTC day, padded bytes charged that
+/// day)`, as `META_REUPLOAD_DAY`.
+fn ask_budget_key(contact: Fingerprint) -> String {
+    format!(
+        "attachment_reupload_ask_day/{}",
+        data_encoding::HEXLOWER.encode(&contact.0)
+    )
 }
 
 /// Plans my attachment `attachment` to upload again (`cause`) at `now` on
@@ -137,16 +158,21 @@ fn reupload_budget_used(q: &impl Queries, now: u64) -> Result<u64> {
 ///
 /// - `Running` when it is `Reuploading` already;
 /// - a new cycle for one erased from the nodes (`erased_at`): its holder
-///   rows go, its expected devices are to confirm again (the erasure then
-///   waits for them, or the expiry), it is no longer erased;
+///   rows go, it is no longer erased; its expected devices keep their
+///   confirmations (one that has the file never fetches it again, so never
+///   confirms again): the erasure waits for those still to confirm (the
+///   ones it goes again for), or the expiry;
 /// - `NoFile` when its prepared file is missing, or no longer the one
 ///   imported (`AttachmentFiles::verify_plain`: the same key and nonces
 ///   over another plaintext would reuse a nonce): no upload starts from it;
 ///   any other I/O error reading it is taken as temporary: `Waiting`;
 /// - `Waiting` on `Constrained`, above `WIFI_ONLY_ABOVE` padded bytes off
 ///   Wi-Fi, or when the UTC day's budget (`REUPLOAD_BYTES_PER_DAY`, all
-///   contacts) lacks its padded size;
-/// - otherwise `Planned`: its padded size charged to the day, never
+///   contacts) lacks its padded size, or, for an ask, the asking contact's
+///   own (`ASK_REUPLOAD_BYTES_PER_CONTACT`): one contact's asks never take
+///   the whole day's budget from the resends to the others;
+/// - otherwise `Planned`: its padded size charged to the day (and to the
+///   asking contact's), never
 ///   refunded; `Reuploading`, `reupload_at` and `progress_at` = `now`; its
 ///   reference expiring at `now + LIFETIME_SECS`; the holders that took
 ///   every chunk kept, their chunks and expiries cleared (the nodes take
@@ -162,8 +188,12 @@ pub(in crate::core) fn plan_reupload(
     net: NetKind,
     now: u64,
 ) -> Result<ReuploadPlan> {
-    // Both causes go through the same guards and budget.
-    let _ = cause;
+    // Both causes go through the same guards and day's budget; an ask
+    // also through its contact's.
+    let ask_key = match cause {
+        ReuploadCause::Ask(contact) => Some(ask_budget_key(contact)),
+        ReuploadCause::Resend => None,
+    };
     let mut row = mine(q, attachment)?;
     if row.state == AttachmentState::Reuploading {
         return Ok(ReuploadPlan::Running);
@@ -176,7 +206,12 @@ pub(in crate::core) fn plan_reupload(
     }
     let padded = attachment_of(&mut row.media)?.padded_size;
     if !reupload_allowed(padded, net)
-        || reupload_budget_used(q, now)?.saturating_add(padded) > REUPLOAD_BYTES_PER_DAY
+        || budget_used(q, META_REUPLOAD_DAY, now)?.saturating_add(padded) > REUPLOAD_BYTES_PER_DAY
+    {
+        return Ok(ReuploadPlan::Waiting);
+    }
+    if let Some(key) = &ask_key
+        && budget_used(q, key, now)?.saturating_add(padded) > ASK_REUPLOAD_BYTES_PER_CONTACT
     {
         return Ok(ReuploadPlan::Waiting);
     }
@@ -189,22 +224,17 @@ pub(in crate::core) fn plan_reupload(
     let chunks = a.chunks;
     a.expires_at = now.saturating_add(LIFETIME_SECS);
     store_ref(q, attachment, &row.media)?;
-    let used = reupload_budget_used(q, now)?;
-    q.put_meta(
-        META_REUPLOAD_DAY,
-        &(crate::mailbox::day_of(now), used.saturating_add(padded)),
-    )?;
+    charge(q, META_REUPLOAD_DAY, padded, now)?;
+    if let Some(key) = &ask_key {
+        charge(q, key, padded, now)?;
+    }
     if row.erased_at.is_some() {
-        // A new cycle: the nodes dropped it, none of them holds it.
+        // A new cycle: the nodes dropped it, none of them holds it. The
+        // confirmations stay: the erasure waits only for the devices that
+        // have not got it.
         q.conn()
             .execute(
                 "DELETE FROM attachment_holders WHERE attachment = ?1",
-                params![attachment],
-            )
-            .map_err(map_err)?;
-        q.conn()
-            .execute(
-                "UPDATE attachment_expected SET confirmed_at = NULL WHERE attachment = ?1",
                 params![attachment],
             )
             .map_err(map_err)?;
@@ -240,8 +270,8 @@ pub(super) fn check_prepared(q: &impl Queries, row: &Row, verify: bool) -> Resul
     let Some(file) = row.file.as_deref().map(PathBuf::from) else {
         return Ok(Prepared::Gone);
     };
-    match std::fs::metadata(&file) {
-        Ok(m) if m.is_file() => {}
+    match std::fs::symlink_metadata(&file) {
+        Ok(m) if m.file_type().is_file() => {}
         Ok(_) => return Ok(Prepared::Gone),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Prepared::Gone),
         Err(_) => return Ok(Prepared::Unreadable),
