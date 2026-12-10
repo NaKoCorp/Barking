@@ -11,10 +11,12 @@ const MAX_EXTENSION_LEN: usize = 16;
 
 /// `raw` as a name to send or show, or `None` when nothing is left:
 /// 1. every White_Space character becomes a space;
-/// 2. the other C0/C1 controls and the bidi and invisible format
-///    characters are removed (U+200D ZWJ stays, for emoji sequences);
+/// 2. the other C0/C1 controls and the bidi, invisible and filler
+///    characters are removed (U+200D ZWJ and U+FE0F stay, for emoji
+///    sequences); `/` and `\` become `_`: a name never reads as a path
+///    (a received name not clean already is refused, `check_attachment`);
 /// 3. runs of spaces become one, the ends are trimmed;
-/// 4. an empty result gives `None`;
+/// 4. an empty result, `.` or `..` gives `None`;
 /// 5. over [`MAX_FILE_NAME_LEN`] bytes, the name is cut on a grapheme
 ///    boundary: only its base when it has an extension (after the last
 ///    `.`, not the first character, 1 to 16 bytes long), else the whole;
@@ -30,6 +32,8 @@ pub fn clean_file_name(raw: &str) -> Option<String> {
             if !name.is_empty() && !name.ends_with(' ') {
                 name.push(' ');
             }
+        } else if c == '/' || c == '\\' {
+            name.push('_');
         } else if !is_removed(c) {
             name.push(c);
         }
@@ -39,18 +43,26 @@ pub fn clean_file_name(raw: &str) -> Option<String> {
     if name.len() > MAX_FILE_NAME_LEN {
         name = cut(&name);
     }
-    (!name.is_empty()).then_some(name)
+    (!name.is_empty() && name != "." && name != "..").then_some(name)
 }
 
-/// Step 2: a control (other than White_Space, handled first) or a bidi or
-/// invisible format character.
+/// Step 2: a control (other than White_Space, handled first), a bidi or
+/// invisible format character, or a filler that shows as nothing (Hangul
+/// fillers, braille blank, variation selectors but U+FE0F, tags, musical
+/// formatting, U+FFFC...): each could hide a real extension behind a blank
+/// run (`facture<fillers>.pdf.exe`). The app's `FileName` lists the same.
 fn is_removed(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{00AD}'
+                | '\u{034F}'
                 | '\u{061C}'
-                | '\u{180E}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
                 | '\u{200B}'
                 | '\u{200C}'
                 | '\u{200E}'
@@ -58,8 +70,15 @@ fn is_removed(c: char) -> bool {
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0E}'
                 | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFC}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
         )
 }
 
@@ -134,6 +153,37 @@ mod tests {
                 "a".repeat(250) + " bcdef.pdf",
                 Some("a".repeat(250) + ".pdf"),
             ),
+            // Fillers that show as nothing hide no extension any more.
+            (
+                "facture\u{3164}\u{3164}\u{3164}.pdf.exe".into(),
+                Some("facture.pdf.exe".into()),
+            ),
+            (
+                "photo\u{2800}\u{2800}.jpg\u{FFA0}.scr".into(),
+                Some("photo.jpg.scr".into()),
+            ),
+            (
+                "a\u{E0041}\u{E0042}\u{E007F}b\u{E0100}.txt".into(),
+                Some("ab.txt".into()),
+            ),
+            (
+                "x\u{034F}\u{115F}\u{1160}\u{17B4}\u{17B5}y.txt".into(),
+                Some("xy.txt".into()),
+            ),
+            ("\u{1D173}\u{1BCA0}\u{FFFC}".into(), None),
+            // Emoji presentation stays, the other variation selectors go.
+            (
+                "\u{2764}\u{FE0F}\u{FE00}.png".into(),
+                Some("\u{2764}\u{FE0F}.png".into()),
+            ),
+            // Never a path.
+            ("../../etc/passwd".into(), Some(".._.._etc_passwd".into())),
+            ("a\\b/c.txt".into(), Some("a_b_c.txt".into())),
+            (".".into(), None),
+            ("..".into(), None),
+            (" .. ".into(), None),
+            ("\u{200B}.\u{200B}".into(), None),
+            ("...".into(), Some("...".into())),
         ];
         for (raw, want) in &vectors {
             let got = clean_file_name(raw);
@@ -162,9 +212,50 @@ mod tests {
     #[test]
     fn removed_set_and_grapheme_cut() {
         for c in [
-            '\u{0}', '\u{1F}', '\u{7F}', '\u{9F}', '\u{AD}', '\u{61C}', '\u{180E}', '\u{200B}',
-            '\u{200C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2064}',
-            '\u{2066}', '\u{206F}', '\u{FEFF}', '\u{FFF9}', '\u{FFFB}',
+            '\u{0}',
+            '\u{1F}',
+            '\u{7F}',
+            '\u{9F}',
+            '\u{AD}',
+            '\u{61C}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{200C}',
+            '\u{200E}',
+            '\u{200F}',
+            '\u{202A}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{206F}',
+            '\u{FEFF}',
+            '\u{FFF9}',
+            '\u{FFFB}',
+            '\u{34F}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{17B4}',
+            '\u{17B5}',
+            '\u{180B}',
+            '\u{180C}',
+            '\u{180D}',
+            '\u{180F}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{FE00}',
+            '\u{FE0E}',
+            '\u{FFA0}',
+            '\u{FFFC}',
+            '\u{1BCA0}',
+            '\u{1BCA3}',
+            '\u{1D173}',
+            '\u{1D17A}',
+            '\u{E0000}',
+            '\u{E0001}',
+            '\u{E007F}',
+            '\u{E0100}',
+            '\u{E0FFF}',
         ] {
             assert_eq!(
                 clean_file_name(&format!("a{c}b")).as_deref(),
@@ -180,6 +271,22 @@ mod tests {
             );
         }
         assert_eq!(clean_file_name("a\u{200D}b").as_deref(), Some("a\u{200D}b"));
+        assert_eq!(clean_file_name("a\u{FE0F}b").as_deref(), Some("a\u{FE0F}b"));
+        // Just outside the ranges: kept.
+        for c in [
+            '\u{17B6}',
+            '\u{180A}',
+            '\u{1BCA4}',
+            '\u{1D172}',
+            '\u{1D17B}',
+        ] {
+            let raw = format!("a{c}b");
+            assert_eq!(
+                clean_file_name(&raw).as_deref(),
+                Some(raw.as_str()),
+                "{c:?}"
+            );
+        }
         // One grapheme of 1 + 2 × 200 bytes: nothing fits but the extension.
         let long = format!("e{}.pdf", "\u{301}".repeat(200));
         assert_eq!(clean_file_name(&long).as_deref(), Some(".pdf"));

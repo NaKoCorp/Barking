@@ -1418,7 +1418,7 @@ mod tests {
         let up_size = 3 * MIB;
         let up = UploadJob {
             attachment: 7,
-            key: FileKey([9; 32]),
+            key: FileKey::from_bytes(&[9; 32]),
             file: PathBuf::from("up"),
             size: up_size,
             padded: padded_size(up_size),
@@ -1434,7 +1434,7 @@ mod tests {
         let down_size = 6 * MIB;
         let down = DownloadJob {
             attachment: 8,
-            key: FileKey([9; 32]),
+            key: FileKey::from_bytes(&[9; 32]),
             file: PathBuf::from("down"),
             size: down_size,
             padded: padded_size(down_size),

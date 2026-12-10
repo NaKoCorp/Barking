@@ -111,7 +111,10 @@ public enum SharedPaths {
         }
     }
 
-    static func shareInboxURL(in container: URL) -> URL {
+    /// Where `shareInbox` is, without creating it: the share extension
+    /// names its session there before the lock check, and creates nothing
+    /// until it holds.
+    public static func shareInboxURL(in container: URL) -> URL {
         container.appending(path: "share-inbox", directoryHint: .isDirectory)
     }
 

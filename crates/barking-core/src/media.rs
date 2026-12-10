@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use zeroize::Zeroizing;
 
 use crate::attachment::crypto::FileKey;
 use crate::identity::DeviceId;
@@ -154,13 +155,19 @@ pub struct AttachmentRef {
     pub padded_size: u64,
     /// Exact size of the file, in bytes.
     pub size: u64,
-    /// MIME type: up to 64 printable ASCII bytes.
+    /// BLAKE3 hash of the file (its `size` bytes, no padding), recorded by
+    /// the sender as it imports the file (`attachments.plain_hash`). Every
+    /// recipient holds the file key and could seal chunks of another
+    /// plaintext that authenticate: a download is kept only once the whole
+    /// file hashes to this.
+    pub plain_hash: [u8; 32],
+    /// MIME type: 1 to 64 printable ASCII bytes.
     pub mime: String,
     /// Length of a video or a voice message, in milliseconds.
     pub duration_ms: Option<u32>,
     /// Waveform of a voice message: 64 values of 4 bits.
     pub waveform: Option<[u8; 32]>,
-    /// Name of a file: up to 255 bytes, no control character.
+    /// Name of a file: up to 255 bytes, already clean (`clean_file_name`).
     pub file_name: Option<String>,
     /// BlurHash preview of a photo or a video: up to 64 bytes.
     pub blurhash: Option<String>,
@@ -208,9 +215,11 @@ impl Serialize for MediaSource {
                 (SOURCE_PROVIDER, payload).serialize(serializer)
             }
             Self::Attachment(attachment) => {
-                let payload =
-                    postcard::to_allocvec(attachment).map_err(serde::ser::Error::custom)?;
-                (SOURCE_ATTACHMENT, payload).serialize(serializer)
+                // It holds the file key: wiped once copied out.
+                let payload = Zeroizing::new(
+                    postcard::to_allocvec(attachment).map_err(serde::ser::Error::custom)?,
+                );
+                (SOURCE_ATTACHMENT, &*payload).serialize(serializer)
             }
             Self::Unknown { tag, payload } => (tag, payload).serialize(serializer),
         }
@@ -237,10 +246,14 @@ impl<'de> Deserialize<'de> for MediaSource {
                 let (provider, id) = from_payload(&payload, "media provider source")?;
                 Ok(Self::Provider { provider, id })
             }
-            SOURCE_ATTACHMENT => Ok(Self::Attachment(Box::new(from_payload(
-                &payload,
-                "attachment source",
-            )?))),
+            SOURCE_ATTACHMENT => {
+                // It holds the file key: wiped once parsed.
+                let payload = Zeroizing::new(payload);
+                Ok(Self::Attachment(Box::new(from_payload(
+                    &payload,
+                    "attachment source",
+                )?)))
+            }
             _ => Ok(Self::Unknown { tag, payload }),
         }
     }

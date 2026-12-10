@@ -52,6 +52,12 @@ fn node_with(configure: impl FnOnce(&mut NodeSpec)) -> TestNode {
     start_node(spec, vec![socket], SocketAddr::V4(v4))
 }
 
+/// A node of another key than `node_with`'s.
+fn other_node() -> TestNode {
+    let (socket, v4) = local_socket();
+    start_node(NodeSpec::new(1, None), vec![socket], SocketAddr::V4(v4))
+}
+
 /// A node with a hash table (it answers `Ping` with its record).
 fn dht_node_with(configure: impl FnOnce(&mut NodeSpec)) -> TestNode {
     let (socket, v4) = local_socket();
@@ -88,7 +94,9 @@ async fn delete(
     at: u64,
 ) -> Result<(), ErrorReason> {
     let dk = key.verifying_key().to_bytes();
-    let sig = signer.sign(&delete_signed_bytes(&dk, at)).to_bytes();
+    let sig = signer
+        .sign(&delete_signed_bytes(&s.node_id(), &dk, at))
+        .to_bytes();
     s.delete_chunks_proved(dk, at, sig)
         .await
         .expect("delete answered")
@@ -157,7 +165,7 @@ async fn put_with_wrong_hash_is_malformed_and_not_stored() {
         expires_at: now() + 3_600,
         pow: 0,
     };
-    req.pow = barking_proto::chunk::solve_put_pow(&req, s.pow_bits()).unwrap();
+    req.pow = barking_proto::chunk::solve_put_pow(&req, &s.node_id(), s.pow_bits()).unwrap();
     let (mut send, mut recv) = s.connection().open_bi().await.unwrap();
     barking_proto::frame::write(
         &mut send,
@@ -259,6 +267,7 @@ async fn delete_then_reput_and_put_then_delete_keep_rows_and_files_together() {
         match read(&a, 7).await {
             ChunkRead::Data { bytes: got, .. } => assert!(got == bytes),
             ChunkRead::NotFound => assert_eq!(node.stored_chunks(), 0),
+            ChunkRead::WrongLength => panic!("its own length"),
         }
     }
     node.stop().await;
@@ -369,7 +378,7 @@ async fn partial_put(s: &Session, id: u8, len: usize, sent: usize) -> quinn::Sen
         expires_at: now() + 3_600,
         pow: 0,
     };
-    req.pow = barking_proto::chunk::solve_put_pow(&req, s.pow_bits()).unwrap();
+    req.pow = barking_proto::chunk::solve_put_pow(&req, &s.node_id(), s.pow_bits()).unwrap();
     let (mut send, _recv) = s.connection().open_bi().await.unwrap();
     barking_proto::frame::write(
         &mut send,
@@ -549,7 +558,7 @@ async fn put_chunk_reports_pieces() {
         seen.lock().unwrap().push(b);
         true
     };
-    let ChunkRead::Data { bytes: got, .. } = s.get_chunk_with([40; 32], &hook).await.unwrap()
+    let ChunkRead::Data { bytes: got, .. } = s.get_chunk_with([40; 32], None, &hook).await.unwrap()
     else {
         panic!("chunk not found");
     };
@@ -589,11 +598,323 @@ async fn put_chunk_hook_false_cancels() {
 
     // The session still works; a read stopped at its first piece.
     put(&mut s, 42, &key, &data(MIB, 14)).await.unwrap();
-    let r = s.get_chunk_with([42; 32], &|b| b == 0).await;
+    let r = s.get_chunk_with([42; 32], None, &|b| b == 0).await;
     assert!(matches!(r, Err(ClientError::Cancelled)), "{r:?}");
     let ChunkRead::Data { bytes: got, .. } = read(&s, 42).await else {
         panic!("chunk not found");
     };
     assert!(got == data(MIB, 14));
+    node.stop().await;
+}
+
+/// Sends `req` and its `bytes` as is, and reads the answer.
+async fn raw_put(s: &Session, req: barking_proto::PutChunk, bytes: &[u8]) -> Response {
+    let (mut send, mut recv) = s.connection().open_bi().await.unwrap();
+    barking_proto::frame::write(
+        &mut send,
+        &Request::from(req),
+        barking_proto::frame::MAX_REQUEST_BYTES,
+    )
+    .await
+    .unwrap();
+    // A refusal stops the stream before the body: the write may fail.
+    let _ = send.write_all(bytes).await;
+    let _ = send.finish();
+    barking_proto::frame::read(&mut recv, barking_proto::frame::MAX_RESPONSE_BYTES)
+        .await
+        .unwrap()
+}
+
+/// Puts `bytes` as chunk `id` until the node takes it: the bytes of the
+/// day a deposit gives back land just after its stream ends.
+async fn put_when_given_back(s: &mut Session, id: u8, bytes: &[u8]) {
+    let deadline = tokio::time::Instant::now() + LONG;
+    loop {
+        match put(s, id, &deletion_key(), bytes).await {
+            Ok(_) => return,
+            Err(ErrorReason::RateLimited) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the day's bytes never came back"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(r) => panic!("{r:?}"),
+        }
+    }
+}
+
+/// The bytes of the day are taken before the body and given back unless
+/// the chunk ends stored: a deposit cut, or with the wrong hash, spends
+/// nothing; one running holds them, so two cannot both take the last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daily_bytes_only_for_chunks_stored() {
+    let _clock = clock().await;
+    let node = node_with(|spec| {
+        // One chunk a day.
+        spec.chunk_bytes_per_ip_per_day = u64::from(MAX_CHUNK_BYTES);
+        spec.shared_ip = false;
+    });
+    let mut s = anon(&node).await;
+    let len = MAX_CHUNK_BYTES as usize;
+    // A deposit announced, then cut: while it runs, its bytes are held.
+    let mut cut = partial_put(&s, 20, len, 64 * 1024).await;
+    wait_temp_files(&node, 1).await;
+    assert_eq!(
+        put(&mut s, 21, &deletion_key(), &data(len, 1)).await,
+        Err(ErrorReason::RateLimited)
+    );
+    cut.reset(0u32.into()).unwrap();
+    wait_temp_files(&node, 0).await;
+    // Given back: the day's chunk can still be stored.
+    put_when_given_back(&mut s, 21, &data(len, 1)).await;
+    assert_eq!(
+        put(&mut s, 22, &deletion_key(), &data(len, 2)).await,
+        Err(ErrorReason::RateLimited)
+    );
+    // Deleted (the held bytes free), the day is still spent.
+    assert_eq!(
+        delete(&mut s, &deletion_key(), &deletion_key(), now()).await,
+        Ok(())
+    );
+    assert_eq!(
+        put(&mut s, 22, &deletion_key(), &data(len, 2)).await,
+        Err(ErrorReason::RateLimited)
+    );
+    node.stop().await;
+
+    // The wrong hash: refused after the body, given back.
+    let node = node_with(|spec| {
+        spec.chunk_bytes_per_ip_per_day = u64::from(MAX_CHUNK_BYTES);
+        spec.shared_ip = false;
+    });
+    let mut s = anon(&node).await;
+    let bytes = data(len, 3);
+    let mut req = barking_proto::PutChunk {
+        chunk: [23; 32],
+        len: len as u32,
+        data_hash: *blake3::hash(b"other bytes").as_bytes(),
+        delete_key: deletion_key().verifying_key().to_bytes(),
+        expires_at: now() + 3_600,
+        pow: 0,
+    };
+    req.pow = barking_proto::chunk::solve_put_pow(&req, &s.node_id(), s.pow_bits()).unwrap();
+    assert_eq!(
+        raw_put(&s, req, &bytes).await,
+        Response::Error(ErrorReason::Malformed)
+    );
+    put_when_given_back(&mut s, 24, &bytes).await;
+    assert_eq!(node.stored_chunks(), 1);
+    node.stop().await;
+}
+
+/// One address group holds at most its share of the quota: beyond, its
+/// deposits are refused (`NodeFull`) while other nodes' room is untouched;
+/// a deletion frees its share.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_group_holds_its_share_only() {
+    let _clock = clock().await;
+    let node = node_with(|spec| {
+        // Room for four chunks, half of it for one group: two chunks.
+        spec.attachments_max_bytes = 4 * u64::from(MAX_CHUNK_BYTES);
+        spec.chunk_held_percent = 50;
+    });
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    let bytes = data(MAX_CHUNK_BYTES as usize, 30);
+    put(&mut s, 30, &key, &bytes).await.unwrap();
+    put(&mut s, 31, &key, &bytes).await.unwrap();
+    assert_eq!(
+        put(&mut s, 32, &key, &bytes).await,
+        Err(ErrorReason::NodeFull)
+    );
+    assert_eq!(node.stored_chunks(), 2);
+    assert_eq!(node.temp_chunk_files(), 0);
+    // Its own chunk uploaded again fits: its bytes are counted once.
+    put(&mut s, 31, &key, &bytes).await.unwrap();
+    // A deletion frees the group's share.
+    assert_eq!(delete(&mut s, &key, &key, now()).await, Ok(()));
+    put(&mut s, 32, &key, &bytes).await.unwrap();
+    put(&mut s, 33, &key, &bytes).await.unwrap();
+    node.stop().await;
+}
+
+/// A chunk id held, live, under another key is refused (`Malformed`); once
+/// expired, purged or not, it no longer holds the id: the sender can store
+/// its chunk there again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_chunk_does_not_hold_its_id() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    let squatter = SigningKey::from_bytes(&[44; 32]);
+    let bytes = data(64 * 1024, 40);
+    s.put_chunk(
+        [40; 32],
+        squatter.verifying_key().to_bytes(),
+        now() + 60,
+        &bytes,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        put(&mut s, 40, &deletion_key(), &bytes).await,
+        Err(ErrorReason::Malformed)
+    );
+    // Expired, not purged yet (no purge ran): the id is free.
+    set_clock_offset(120);
+    assert_eq!(node.stored_chunks(), 1);
+    s.put_chunk(
+        [40; 32],
+        deletion_key().verifying_key().to_bytes(),
+        now() + 86_400,
+        &bytes,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(node.stored_chunks(), 1);
+    assert!(matches!(read(&s, 40).await, ChunkRead::Data { .. }));
+    // The squatter's deletion no longer touches it.
+    assert_eq!(
+        delete(&mut s, &squatter, &squatter, now() + 120).await,
+        Ok(())
+    );
+    assert!(matches!(read(&s, 40).await, ChunkRead::Data { .. }));
+    node.stop().await;
+}
+
+/// A deletion names its node: the same deletion sent to another holder is
+/// refused there (`Malformed`), and one dated more than two minutes ahead
+/// is refused everywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_is_bound_to_its_node_and_time() {
+    let _clock = clock().await;
+    let a = node_with(|_| {});
+    let b = other_node();
+    let mut sa = anon(&a).await;
+    let mut sb = anon(&b).await;
+    let key = deletion_key();
+    let dk = key.verifying_key().to_bytes();
+    let bytes = data(64 * 1024, 50);
+    put(&mut sa, 50, &key, &bytes).await.unwrap();
+    put(&mut sb, 50, &key, &bytes).await.unwrap();
+    // Signed for A, replayed on B: refused, B keeps its chunk.
+    let at = now();
+    let for_a = key.sign(&delete_signed_bytes(&a.id, &dk, at)).to_bytes();
+    assert_eq!(
+        sb.delete_chunks_proved(dk, at, for_a).await.unwrap(),
+        Err(ErrorReason::Malformed)
+    );
+    assert!(matches!(read(&sb, 50).await, ChunkRead::Data { .. }));
+    assert_eq!(
+        sa.delete_chunks_proved(dk, at, for_a).await.unwrap(),
+        Ok(())
+    );
+    assert_eq!(read(&sa, 50).await, ChunkRead::NotFound);
+    // Ahead by more than two minutes: refused.
+    let ahead = now() + 600;
+    assert_eq!(
+        delete(&mut sb, &key, &key, ahead).await,
+        Err(ErrorReason::Malformed)
+    );
+    assert!(matches!(read(&sb, 50).await, ChunkRead::Data { .. }));
+    assert_eq!(delete(&mut sb, &key, &key, now() + 60).await, Ok(()));
+    assert_eq!(read(&sb, 50).await, ChunkRead::NotFound);
+    a.stop().await;
+    b.stop().await;
+}
+
+/// A deposit's proof of work is bound to its node: a proof computed for A
+/// is too weak on B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_pow_is_bound_to_its_node() {
+    let _clock = clock().await;
+    let a = node_with(|_| {});
+    let b = other_node();
+    let sa = anon(&a).await;
+    let sb = anon(&b).await;
+    let bytes = data(64 * 1024, 60);
+    let mut req = barking_proto::PutChunk {
+        chunk: [60; 32],
+        len: bytes.len() as u32,
+        data_hash: *blake3::hash(&bytes).as_bytes(),
+        delete_key: deletion_key().verifying_key().to_bytes(),
+        expires_at: now() + 3_600,
+        pow: 0,
+    };
+    let bits = sa.pow_bits();
+    // A proof for A that does not happen to pass for B too.
+    req.pow = (0u64..)
+        .find(|n| {
+            barking_proto::chunk::check_put_pow(&req, &a.id, *n, bits)
+                && !barking_proto::chunk::check_put_pow(&req, &b.id, *n, bits)
+        })
+        .unwrap();
+    assert_eq!(
+        raw_put(&sb, req.clone(), &bytes).await,
+        Response::Error(ErrorReason::PowTooWeak)
+    );
+    assert_eq!(b.stored_chunks(), 0);
+    assert!(matches!(
+        raw_put(&sa, req, &bytes).await,
+        Response::ChunkStored { .. }
+    ));
+    a.stop().await;
+    b.stop().await;
+}
+
+/// A sender that announces a chunk and sends nothing more loses its stream
+/// at the pace's limit (`ChunkPace`: 15 s of slack, then 32 KiB/s), long
+/// before the chunk's deadline (about 143 s for 4 MiB).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_sender_is_dropped_early() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let s = anon(&node).await;
+    let started = tokio::time::Instant::now();
+    let _send = partial_put(&s, 70, MAX_CHUNK_BYTES as usize, 64 * 1024).await;
+    wait_temp_files(&node, 1).await;
+    let deadline = started + Duration::from_secs(40);
+    while node.temp_chunk_files() > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stalled deposit kept"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(started.elapsed() > Duration::from_secs(10));
+    assert_eq!(node.stored_chunks(), 0);
+    node.stop().await;
+}
+
+/// Slow deposits never take every chunk stream: reads keep a share of
+/// their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deposits_leave_streams_to_reads() {
+    let _clock = clock().await;
+    let node = node_with(|_| {});
+    let mut s = anon(&node).await;
+    let key = deletion_key();
+    put(&mut s, 80, &key, &data(64 * 1024, 80)).await.unwrap();
+    // Deposits held open, each on its own connection (4 streams each),
+    // until the node refuses one more.
+    let limits = barking_node::limits::ChunkLimits::default();
+    let mut open = Vec::new();
+    for i in 0..limits.streams_one_way() {
+        let other = anon(&node).await;
+        let send = partial_put(&other, 100 + i as u8, MIB, 1024).await;
+        open.push((other, send));
+    }
+    wait_temp_files(&node, limits.streams_one_way()).await;
+    let bytes = data(64 * 1024, 81);
+    assert_eq!(
+        put(&mut s, 81, &key, &bytes).await,
+        Err(ErrorReason::RateLimited)
+    );
+    // A read still goes through.
+    assert!(matches!(read(&s, 80).await, ChunkRead::Data { .. }));
+    drop(open);
     node.stop().await;
 }

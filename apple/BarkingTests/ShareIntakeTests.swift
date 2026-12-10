@@ -196,6 +196,100 @@ final class ShareIntakeTests: XCTestCase {
         XCTAssertEqual(sessionEntries(), ["0"])
     }
 
+    /// Free space: an item whose copy would leave less than the margin is
+    /// refused before any copy, nothing left in the session.
+    func testNoRoomRefusedBeforeCopy() async throws {
+        let provider = fileProvider(try file("a.pdf", count: 100), type: .pdf)
+        let intake = ShareIntake(session: session, freeBytes: { _ in ShareIntake.spaceMargin + 99 })
+        let item = try XCTUnwrap(intake.load([provider]).items.first)
+
+        let copied = await intake.copy(item, from: provider)
+
+        XCTAssertEqual(copied.state, .failed(.noSpace))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: session.path), "refused before any copy")
+    }
+
+    /// The items are checked one after the other against what is left: the
+    /// space the earlier copies took counts, and a smaller later item can
+    /// still fit. Unknown free space lets the copy go.
+    func testRoomIsCumulative() async throws {
+        let session = self.session!
+        let volume: UInt64 = ShareIntake.spaceMargin + 250
+        // The free space is the volume less what the session holds.
+        let intake = ShareIntake(session: session, freeBytes: { _ in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: session.path)) ?? []
+            let used = names.reduce(UInt64(0)) { sum, name in
+                let size = (try? FileManager.default.attributesOfItem(
+                    atPath: session.appending(path: name).path)[.size] as? NSNumber)?.uint64Value
+                return sum + (size ?? 0)
+            }
+            return volume - used
+        })
+        let providers = [
+            fileProvider(try file("a.pdf", count: 100), type: .pdf),
+            fileProvider(try file("b.pdf", count: 100), type: .pdf),
+            fileProvider(try file("c.pdf", count: 100), type: .pdf),
+            fileProvider(try file("d.pdf", count: 50), type: .pdf),
+        ]
+        var states: [SharedItem.State] = []
+        for (item, provider) in zip(intake.load(providers).items, providers) {
+            states.append(await intake.copy(item, from: provider).state)
+        }
+
+        XCTAssertEqual(states, [
+            .ready(session.appending(path: "0"), bytes: 100),
+            .ready(session.appending(path: "1"), bytes: 100),
+            .failed(.noSpace),
+            .ready(session.appending(path: "3"), bytes: 50),
+        ])
+        XCTAssertEqual(sessionEntries(), ["0", "1", "3"])
+
+        let unknown = ShareIntake(session: session, freeBytes: { _ in nil })
+        let provider = fileProvider(try file("e.pdf", count: 10), type: .pdf)
+        let item = try XCTUnwrap(unknown.load([provider]).items.first)
+        guard case .ready = await unknown.copy(item, from: provider).state else { return XCTFail("unknown goes ahead") }
+    }
+
+    /// The copy is checked after as well (a size unknown before, or space
+    /// taken meanwhile): one that leaves less than the margin goes.
+    func testNoRoomAfterCopyLeavesNothing() async throws {
+        let provider = fileProvider(try file("a.pdf", count: 100), type: .pdf)
+        let calls = Counter()
+        // Room before the copy, none after it.
+        let intake = ShareIntake(session: session, freeBytes: { _ in
+            calls.add()
+            return calls.value == 1 ? .max : ShareIntake.spaceMargin - 1
+        })
+        let item = try XCTUnwrap(intake.load([provider]).items.first)
+
+        let copied = await intake.copy(item, from: provider)
+
+        XCTAssertEqual(copied.state, .failed(.noSpace))
+        XCTAssertEqual(sessionEntries(), [])
+    }
+
+    /// The inbox is made at the first copy, never before (the extension
+    /// names its session before the lock check); one that cannot be made
+    /// fails the item, nothing staged.
+    func testInboxPreparedOnlyAtCopy() async throws {
+        let provider = fileProvider(try file("a.pdf"), type: .pdf)
+        let prepared = Counter()
+        let intake = ShareIntake(session: session, prepare: { prepared.add() })
+        let item = try XCTUnwrap(intake.load([provider]).items.first)
+        _ = await intake.text(from: [provider])
+        intake.discard()
+        XCTAssertEqual(prepared.value, 0)
+
+        guard case .ready = await intake.copy(item, from: provider).state else { return XCTFail("not staged") }
+        XCTAssertEqual(prepared.value, 1)
+
+        struct NoInbox: Error {}
+        let failing = ShareIntake(session: session.appending(path: "other"), prepare: { throw NoInbox() })
+        let copied = await failing.copy(item, from: provider)
+        XCTAssertEqual(copied.state, .failed(.unreadable))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: session.appending(path: "other").path))
+    }
+
     func testUnreadable() async throws {
         let provider = NSItemProvider()
         provider.registerFileRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { done in

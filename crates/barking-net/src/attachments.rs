@@ -9,8 +9,10 @@
 //! at once, one stream each: a holder gets the chunks not in its `done`,
 //! in order, each read from the prepared file and sealed just before it is
 //! sent. A holder that refuses for good (`NodeFull`, `Unsupported`:
-//! `permanent`) is reported (`holder_failed`) and the next candidate takes
-//! its place. One that cannot be reached, loses the connection or refuses
+//! `permanent`; or `Malformed`, the chunk id held there under another
+//! deletion key, which a recipient knowing the file key could have put
+//! first) is reported (`holder_failed`) and the next candidate takes its
+//! place. One that cannot be reached, loses the connection or refuses
 //! in passing (`RateLimited`) is not reported: a holder ends its place for
 //! this run and the next run resumes on it (a phone losing the network
 //! never sends its chunks again elsewhere: Review Focus 1, the data plan);
@@ -20,8 +22,10 @@
 //! **Download.** The chunks are spread round-robin over the reference's
 //! holders, one stream each. A chunk whose bytes do not open under the
 //! attachment's key (altered bytes, another attachment's chunk: Review
-//! Focus 2), that a holder does not hold (`NotFound`) or that it fails to
-//! serve moves to the next holder. Only a chunk that opened is written
+//! Focus 2), announced at another length than the chunk's (not read: a
+//! holder cannot make the recipient download more than the file), that a
+//! holder does not hold (`NotFound`) or that it fails to serve moves to the
+//! next holder. Only a chunk that opened is written
 //! (`AttachmentFiles::write_plain`): the file never holds unauthenticated
 //! bytes. A write that fails (the file swept while the download ran: plan,
 //! "local files") stops the job as cancelled. A chunk every holder failed
@@ -30,8 +34,9 @@
 //! for it was `NotFound`. One a holder failed only in passing (unreachable,
 //! connection lost, `RateLimited`) fails nothing: the next run asks again.
 //!
-//! **Erase.** The signed deletion goes to every holder of the job; those
-//! that take it are reported, the core lists the others again next run.
+//! **Erase.** The signed deletion goes to every holder of the job, each its
+//! own signature (a deletion names its node); those that take it are
+//! reported, the core lists the others again next run.
 //! None taking it leaves the erasure for the next run.
 //!
 //! **Progress and stop** (plan, "live byte progress"): the chunker calls
@@ -62,7 +67,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use barking_core::attachment::crypto::{FileKey, chunk_count, chunk_id, open_chunk, seal_chunk};
+use barking_core::attachment::crypto::{
+    FileKey, chunk_count, chunk_id, chunk_sealed_len, open_chunk, seal_chunk,
+};
 use barking_core::attachment::files::AttachmentFiles;
 use barking_core::attachment::{HOLDERS, MIN_HOLDERS};
 use barking_core::core::{DownloadJob, EraseJob, TransferJob, UploadJob};
@@ -106,16 +113,19 @@ pub trait Chunker: Connector {
         progress: ChunkProgress<'_>,
     ) -> impl Future<Output = Result<Result<u64, ErrorReason>, DialError>> + Send;
 
-    /// Reads a chunk: its bytes, unchecked, or `NotFound`.
+    /// Reads a chunk of `len` bytes: its bytes, unchecked, `NotFound`, or
+    /// `WrongLength` (another length announced, nothing read).
     fn get_chunk(
         &self,
         conn: &mut Self::Conn,
         chunk: [u8; 32],
+        len: u32,
         progress: ChunkProgress<'_>,
     ) -> impl Future<Output = Result<ChunkRead, DialError>> + Send;
 
     /// Erases the chunks held under `delete_key` stored at or before `at`
-    /// (`sig` by the deletion key), proof of work included.
+    /// (`sig` by the deletion key, naming the node of `conn`), proof of
+    /// work included.
     fn delete_chunks(
         &self,
         conn: &mut Self::Conn,
@@ -144,9 +154,10 @@ impl Chunker for QuicDialer {
         &self,
         conn: &mut Session,
         chunk: [u8; 32],
+        len: u32,
         progress: ChunkProgress<'_>,
     ) -> Result<ChunkRead, DialError> {
-        conn.get_chunk_with(chunk, progress)
+        conn.get_chunk_with(chunk, Some(len), progress)
             .await
             .map_err(dial_error)
     }
@@ -366,6 +377,15 @@ fn permanent(reason: ErrorReason) -> bool {
     )
 }
 
+/// A chunk deposit refused for good: `permanent`, or `Malformed`, which a
+/// node answers when it holds the chunk id under another deletion key
+/// (the client's own requests are well formed). Someone who knows the
+/// file key (a recipient) may have put it there first: that node can
+/// neither take nor erase my chunk, another one must.
+fn put_refused_for_good(reason: ErrorReason) -> bool {
+    permanent(reason) || reason == ErrorReason::Malformed
+}
+
 impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
     /// The addresses of `addrs` this run may dial.
     fn dialable(&self, addrs: &[SocketAddr]) -> Vec<SocketAddr> {
@@ -570,7 +590,7 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                 Ok(Err(reason)) => {
                     tracing::debug!("attachment chunk refused: {}", reason.describe());
                     close(self.dialer, conn).await;
-                    return if permanent(reason) {
+                    return if put_refused_for_good(reason) {
                         HolderEnd::Refused
                     } else {
                         HolderEnd::Interrupted { held }
@@ -733,9 +753,10 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                 self.sink.partial(job.attachment, index, id.0, bytes);
                 self.going(job.attachment, stop)
             };
+            let len = u32::try_from(chunk_sealed_len(job.padded, index)).unwrap_or(u32::MAX);
             let got = self
                 .dialer
-                .get_chunk(&mut conn, chunk_id(&job.key, index), &progress);
+                .get_chunk(&mut conn, chunk_id(&job.key, index), len, &progress);
             let got = self
                 .unless_stopped(job.attachment, stop, got)
                 .await
@@ -766,6 +787,10 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
                     out.push((index, Fetched::Written));
                 }
                 Ok(ChunkRead::NotFound) => out.push((index, Fetched::NotFound)),
+                Ok(ChunkRead::WrongLength) => {
+                    tracing::debug!("attachment chunk rejected: announced at another length");
+                    out.push((index, Fetched::Bad));
+                }
                 Err(DialError::Cancelled) => {
                     stop.store(true, Ordering::Relaxed);
                     return (Some(conn), true, out);
@@ -793,13 +818,13 @@ impl<D: Chunker + Sync, S: TransferSink> Run<'_, D, S> {
 
     async fn erase(&self, job: &EraseJob) -> JobEnd {
         let stop = AtomicBool::new(false);
-        let erased = join_all(job.holders.iter().map(|h| {
+        let erased = join_all(job.holders.iter().zip(&job.sigs).map(|(h, sig)| {
             let stop = &stop;
             self.unless_stopped(job.attachment, stop, async move {
                 let mut conn = self.open(NodeId(h.id), &[h.addr]).await?;
                 let answer = self
                     .dialer
-                    .delete_chunks(&mut conn, job.delete_public, job.at, job.sig)
+                    .delete_chunks(&mut conn, job.delete_public, job.at, *sig)
                     .await;
                 close(self.dialer, conn).await;
                 matches!(answer, Ok(Ok(()))).then_some(h.id)

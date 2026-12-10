@@ -5,7 +5,7 @@ use super::*;
 use crate::attachment::crypto::{chunk_count, padded_size};
 use crate::attachment::{HOLDERS, MAX_ALBUM, MAX_ATTACHMENT_BYTES};
 use crate::content::{
-    MAX_BLURHASH_LEN, MAX_FILE_NAME_LEN, MAX_MIME_LEN, MAX_TTL_SECS, MAX_VOICE_MS,
+    MAX_BLURHASH_LEN, MAX_FILE_NAME_LEN, MAX_MIME_LEN, MAX_TTL_SECS, MAX_VIDEO_MS, MAX_VOICE_MS,
 };
 use crate::envelope::MAX_TEXT_LEN;
 use crate::media::{AttachmentRef, HolderNode, MediaKind, MediaRef, MediaSource};
@@ -23,10 +23,11 @@ fn largest(kind: MediaKind) -> MediaRef {
         })
         .collect();
     let mut a = AttachmentRef {
-        key: FileKey([0xff; 32]),
+        key: FileKey::from_bytes(&[0xff; 32]),
         chunks: chunk_count(padded),
         padded_size: padded,
         size,
+        plain_hash: [0xff; 32],
         mime: "m".repeat(MAX_MIME_LEN),
         duration_ms: None,
         waveform: None,
@@ -38,7 +39,7 @@ fn largest(kind: MediaKind) -> MediaRef {
     match kind {
         MediaKind::Photo => a.blurhash = Some("~".repeat(MAX_BLURHASH_LEN)),
         MediaKind::Video => {
-            a.duration_ms = Some(u32::MAX);
+            a.duration_ms = Some(MAX_VIDEO_MS);
             a.blurhash = Some("~".repeat(MAX_BLURHASH_LEN));
         }
         MediaKind::Voice => {
@@ -109,7 +110,8 @@ fn album_of_ten_with_max_caption_fits_tier_l() {
 }
 
 /// The wire bytes of a reference did not change when its key became a
-/// [`FileKey`]: a mirror struct with a plain `[u8; 32]` encodes the same.
+/// [`FileKey`]: a mirror struct with a plain `[u8; 32]` encodes the same
+/// (the file's hash, `plain_hash`, after its size).
 #[test]
 fn reference_wire_bytes_unchanged() {
     #[derive(serde::Serialize)]
@@ -118,6 +120,7 @@ fn reference_wire_bytes_unchanged() {
         chunks: u16,
         padded_size: u64,
         size: u64,
+        plain_hash: [u8; 32],
         mime: String,
         duration_ms: Option<u32>,
         waveform: Option<[u8; 32]>,
@@ -130,10 +133,11 @@ fn reference_wire_bytes_unchanged() {
         panic!("attachment source expected")
     };
     let mirror = Mirror {
-        key: a.key.0,
+        key: *a.key.as_bytes(),
         chunks: a.chunks,
         padded_size: a.padded_size,
         size: a.size,
+        plain_hash: a.plain_hash,
         mime: a.mime.clone(),
         duration_ms: a.duration_ms,
         waveform: a.waveform,
@@ -159,9 +163,57 @@ use std::path::{Path, PathBuf};
 /// Writes a prepared file of `len` bytes under `dir`, named `name`.
 pub(super) fn prepared(dir: &Path, name: &str, len: usize) -> PathBuf {
     let path = dir.join(name);
-    let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(&path, content(0, len as u64)).unwrap();
     path
+}
+
+/// Bytes `start..end` of every file `prepared` writes.
+fn content(start: u64, end: u64) -> Vec<u8> {
+    (start..end).map(|i| (i % 251) as u8).collect()
+}
+
+/// The BLAKE3 hash of a file of `size` bytes `prepared` writes: the
+/// `plain_hash` of a received stub whose download `got` writes.
+pub(super) fn content_hash(size: u64) -> [u8; 32] {
+    *blake3::hash(&content(0, size)).as_bytes()
+}
+
+/// What a runner does for chunk `index` of the received `attachment`: its
+/// plaintext (as `prepared` writes it) written at its offset in the local
+/// file, when it has one (`AttachmentFiles::write_plain`), then recorded
+/// (`Core::record_chunk_downloaded`).
+pub(super) fn got(
+    c: &mut Core,
+    attachment: i64,
+    index: u16,
+    now: u64,
+    rng: &mut impl rand_core::CryptoRng,
+) -> crate::Result<()> {
+    let row: Option<(Option<String>, Vec<u8>)> = c
+        .store
+        .conn()
+        .query_row(
+            "SELECT file, ref FROM attachments WHERE id = ?1",
+            [attachment],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    if let Some((Some(file), media)) = row {
+        let media: MediaRef = postcard::from_bytes(&media).unwrap();
+        if let MediaSource::Attachment(a) = media.source {
+            let start = u64::from(index) * crate::attachment::CHUNK_BYTES;
+            let end = (start + crate::attachment::CHUNK_BYTES).min(a.size);
+            if start < end {
+                let _ = crate::attachment::files::AttachmentFiles::write_plain(
+                    Path::new(&file),
+                    a.size,
+                    index,
+                    &content(start, end),
+                );
+            }
+        }
+    }
+    c.record_chunk_downloaded(attachment, index, now, rng)
 }
 
 pub(super) fn photo(path: PathBuf) -> AttachmentInput {
@@ -608,7 +660,7 @@ fn each_send_draws_its_own_key() {
         let MediaSource::Attachment(r) = m.source else {
             panic!()
         };
-        r.key.0
+        *r.key.as_bytes()
     };
     assert_ne!(key(&keys[0]), key(&keys[1]));
 }
@@ -714,7 +766,7 @@ fn received_stub(
     size: u64,
     seed: u8,
 ) -> (i64, i64) {
-    let key = FileKey([seed; 32]);
+    let key = FileKey::from_bytes(&[seed; 32]);
     let padded = padded_size(size);
     let media = MediaRef {
         kind: kind.as_u8(),
@@ -723,6 +775,7 @@ fn received_stub(
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
+            plain_hash: content_hash(size),
             mime: "video/mp4".into(),
             duration_ms: Some(3_000),
             waveform: None,
@@ -1029,8 +1082,7 @@ fn downloads_follow_policy() {
         2
     );
     // Chunk by chunk to `Ready`; the path shows only then.
-    a.record_chunk_downloaded(attachment, 1, NOW, &mut rng)
-        .unwrap();
+    got(&mut a, attachment, 1, NOW, &mut rng).unwrap();
     let view = &a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0];
     assert_eq!(view.phase, AttachmentPhase::Downloading);
     assert_eq!(view.done_bytes, 1 << 20);
@@ -1045,8 +1097,7 @@ fn downloads_follow_policy() {
     assert!(downloads(&a.next_transfers(NOW, NetKind::Cellular).unwrap()).is_empty());
     assert_eq!(state_of(&a, attachment), AttachmentState::Announced as i64);
     a.request_download(row, 0, NOW, &mut rng).unwrap();
-    a.record_chunk_downloaded(attachment, 0, NOW, &mut rng)
-        .unwrap();
+    got(&mut a, attachment, 0, NOW, &mut rng).unwrap();
     let view = &a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0];
     assert_eq!(view.phase, AttachmentPhase::Ready);
     assert_eq!(view.done_bytes, 5 << 20);
@@ -1126,11 +1177,16 @@ fn erase_job_only_when_all_confirmed() {
     assert_eq!(e.at, at);
     assert_eq!(e.holders, vec![holder(1), holder(2)]);
     let key = ed25519_dalek::VerifyingKey::from_bytes(&e.delete_public).unwrap();
-    key.verify_strict(
-        &delete_signed_bytes(&e.delete_public, at),
-        &ed25519_dalek::Signature::from_bytes(&e.sig),
-    )
-    .unwrap();
+    // One signature per holder, naming it.
+    assert_eq!(e.sigs.len(), e.holders.len());
+    for (h, sig) in e.holders.iter().zip(&e.sigs) {
+        key.verify_strict(
+            &delete_signed_bytes(&h.id, &e.delete_public, at),
+            &ed25519_dalek::Signature::from_bytes(sig),
+        )
+        .unwrap();
+    }
+    assert_ne!(e.sigs[0], e.sigs[1]);
     // Erased: logged once per contact, never listed again.
     a.record_erased(attachment, &BOTH_HOLDERS, at).unwrap();
     a.record_erased(attachment, &BOTH_HOLDERS, at + 1).unwrap();
@@ -1248,8 +1304,7 @@ fn chunk_after_cancel_keeps_download_cancelled() {
         1
     );
     a.cancel_transfer(row, 0, NOW).unwrap();
-    a.record_chunk_downloaded(attachment, 0, NOW, &mut rng)
-        .unwrap();
+    got(&mut a, attachment, 0, NOW, &mut rng).unwrap();
     assert_eq!(state_of(&a, attachment), AttachmentState::Announced as i64);
     assert_eq!(
         a.attachment_views(row, NOW, NetKind::Wifi).unwrap()[0].phase,
@@ -1282,13 +1337,11 @@ fn head_path_once_first_chunk_of_received_video() {
         .map(|d| d.file.clone())
         .unwrap();
     assert!(file.is_file());
-    a.record_chunk_downloaded(attachment, 1, NOW, &mut rng)
-        .unwrap();
+    got(&mut a, attachment, 1, NOW, &mut rng).unwrap();
     let view = head(&a);
     assert_eq!(view.phase, AttachmentPhase::Downloading);
     assert!(view.head_path.is_none(), "chunk 0 not in yet");
-    a.record_chunk_downloaded(attachment, 0, NOW, &mut rng)
-        .unwrap();
+    got(&mut a, attachment, 0, NOW, &mut rng).unwrap();
     let view = head(&a);
     assert_eq!(view.phase, AttachmentPhase::Downloading);
     assert_eq!(view.head_path.as_deref(), Some(file.as_path()));
@@ -1300,8 +1353,7 @@ fn head_path_once_first_chunk_of_received_video() {
     std::fs::write(&file, bytes).unwrap();
     assert!(head(&a).head_path.is_some());
     // Ready: `path` takes over.
-    a.record_chunk_downloaded(attachment, 2, NOW, &mut rng)
-        .unwrap();
+    got(&mut a, attachment, 2, NOW, &mut rng).unwrap();
     let view = head(&a);
     assert_eq!(view.phase, AttachmentPhase::Ready);
     assert!(view.head_path.is_none());
@@ -1314,8 +1366,7 @@ fn head_path_once_first_chunk_of_received_video() {
             .iter()
             .any(|d| d.attachment == photo_att && d.file.is_file())
     );
-    a.record_chunk_downloaded(photo_att, 0, NOW, &mut rng)
-        .unwrap();
+    got(&mut a, photo_att, 0, NOW, &mut rng).unwrap();
     let view = &a.attachment_views(prow, NOW, NetKind::Wifi).unwrap()[0];
     assert_eq!(view.phase, AttachmentPhase::Downloading);
     assert!(view.head_path.is_none());
@@ -1499,10 +1550,11 @@ fn received_photo(seed: u8, holders: Vec<HolderNode>, expires_at: u64) -> MediaR
     MediaRef {
         kind: MediaKind::Photo.as_u8(),
         source: MediaSource::Attachment(Box::new(AttachmentRef {
-            key: FileKey([seed; 32]),
+            key: FileKey::from_bytes(&[seed; 32]),
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
+            plain_hash: content_hash(size),
             mime: "image/jpeg".into(),
             duration_ms: None,
             waveform: None,
@@ -1857,8 +1909,7 @@ fn download_all(c: &mut Core, rng: &mut StdRng) -> usize {
     let downs = downloads(&jobs);
     for d in &downs {
         for i in 0..chunk_count(d.padded) {
-            c.record_chunk_downloaded(d.attachment, i, LATER, rng)
-                .unwrap();
+            got(c, d.attachment, i, LATER, rng).unwrap();
         }
     }
     downs.len()
@@ -1912,8 +1963,7 @@ fn confirmation_goes_to_sender() {
     let packets = rowless_to(&b, a_id, LATER);
     assert_eq!(packets.len(), 1, "one confirmation for Alice's phone");
     // Recording the chunk again seals nothing more.
-    b.record_chunk_downloaded(theirs[0], 0, LATER, &mut rng)
-        .unwrap();
+    got(&mut b, theirs[0], 0, LATER, &mut rng).unwrap();
     assert_eq!(rowless_to(&b, a_id, LATER).len(), 1);
     // Besides its ack, nothing is logged for a confirmation.
     let events = |c: &Core| {
@@ -1945,6 +1995,58 @@ fn confirmation_goes_to_sender() {
         .unwrap();
     assert!(matches!(again, ReceiveOutcome::Duplicate), "{again:?}");
     assert_eq!(confirmed(&a).len(), 1);
+}
+
+/// A download whose whole plaintext is not the one the reference names
+/// (`plain_hash`: chunks of another file under the same key, or a file
+/// changed on disk meanwhile) is discarded: `DownloadFailed`, no file, no
+/// confirmation, so the sender keeps it on the nodes.
+#[test]
+fn download_of_another_content_is_discarded() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let rows = send_album(dir.path(), &mut a, &[bob], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    let theirs = linked_attachments(&b, album_rows(&b, &alice)[0].id)[0];
+    let jobs = b.next_transfers(LATER, NetKind::Wifi).unwrap();
+    let padded = downloads(&jobs)[0].padded;
+    let file: String = b
+        .store
+        .conn()
+        .query_row(
+            "SELECT file FROM attachments WHERE id = ?1",
+            [theirs],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let size = stored_ref(&b, theirs).size;
+    for i in 0..chunk_count(padded) {
+        let start = u64::from(i) * crate::attachment::CHUNK_BYTES;
+        let end = (start + crate::attachment::CHUNK_BYTES).min(size);
+        if start < end {
+            let mut plain = content(start, end);
+            plain[0] ^= 1;
+            crate::attachment::files::AttachmentFiles::write_plain(
+                Path::new(&file),
+                size,
+                i,
+                &plain,
+            )
+            .unwrap();
+        }
+        b.record_chunk_downloaded(theirs, i, LATER, &mut rng)
+            .unwrap();
+    }
+    assert_eq!(state_of(&b, theirs), AttachmentState::DownloadFailed as i64);
+    assert!(!Path::new(&file).exists(), "discarded");
+    assert_eq!(
+        count(
+            &b,
+            &format!("SELECT count(*) FROM attachments WHERE id = {theirs} AND file IS NOT NULL")
+        ),
+        0
+    );
+    assert!(rowless_to(&b, a.device.public().id(), LATER).is_empty());
 }
 
 #[test]
@@ -2561,6 +2663,54 @@ fn reupload_daily_budget() {
         ReuploadPlan::Planned
     );
     assert_eq!(reupload_day(&p.a), Some((day_of(next), size)));
+}
+
+/// One contact's asks take at most `ASK_REUPLOAD_BYTES_PER_CONTACT` a day
+/// out of the day's budget: past it its asks wait, while a resend or
+/// another contact's ask still goes on that day's budget.
+#[test]
+fn ask_reupload_budget_per_contact() {
+    use crate::attachment::ASK_REUPLOAD_BYTES_PER_CONTACT;
+    let mut p = settled_pair();
+    let dir = p._d.0.path().to_path_buf();
+    p.a.set_attachments_dir(dir.join("att"));
+    let bob = p.b.fingerprint();
+    let carol = Fingerprint([0x99; 32]);
+    let size = 100 << 20;
+    let items = (0..4)
+        .map(|i| {
+            let mut input = photo(sparse(&dir, &format!("{i}.jpg"), size));
+            input.kind = MediaKind::File;
+            input.mime = "application/octet-stream".into();
+            input.blurhash = None;
+            input.file_name = Some(format!("{i}.bin"));
+            input
+        })
+        .collect();
+    let rows =
+        p.a.send_attachments(&[bob], items, "", None, None, NOW, &mut p.rng)
+            .unwrap();
+    let ids = linked_attachments(&p.a, rows[0]);
+    let day = (u64::from(day_of(NOW)) + 10) * 86_400;
+    let ask = |c: &mut Core, attachment, who, at| {
+        c.store
+            .transaction(|tx| {
+                plan_reupload(tx, attachment, ReuploadCause::Ask(who), NetKind::Wifi, at)
+            })
+            .unwrap()
+    };
+    assert_eq!(ask(&mut p.a, ids[0], bob, day), ReuploadPlan::Planned);
+    assert_eq!(ask(&mut p.a, ids[1], bob, day), ReuploadPlan::Planned);
+    assert_eq!(2 * size, ASK_REUPLOAD_BYTES_PER_CONTACT);
+    assert_eq!(ask(&mut p.a, ids[2], bob, day), ReuploadPlan::Waiting);
+    assert_eq!(reupload_day(&p.a), Some((day_of(day), 2 * size)));
+    // Another contact's ask, and a resend, still go.
+    assert_eq!(ask(&mut p.a, ids[2], carol, day), ReuploadPlan::Planned);
+    assert_eq!(
+        plan(&mut p.a, ids[3], NetKind::Wifi, day),
+        ReuploadPlan::Planned
+    );
+    assert_eq!(reupload_day(&p.a), Some((day_of(day), 4 * size)));
 }
 
 #[test]
@@ -3200,6 +3350,10 @@ fn renewal_from_other_contact_ignored() {
     p.a.set_attachments_dir(p._d.0.path().join("att"));
     let bob = p.b.fingerprint();
     let (row, attachment) = received_stub(&mut p.a, bob, MediaKind::Photo, 1_000, 0x52);
+    assert_eq!(
+        p.a.ask_again(row, 0, EXPIRED, &mut p.rng).unwrap(),
+        AskOutcome::Sent
+    );
     let before = stored_ref(&p.a, attachment);
     let renewed = ExtContent::AttachmentRenewed {
         id: wire_of(&p.a, attachment),
@@ -3229,8 +3383,7 @@ fn renewal_from_other_contact_ignored() {
         1
     );
     // Downloaded: a later renewal changes nothing.
-    p.a.record_chunk_downloaded(attachment, 0, EXPIRED, &mut p.rng)
-        .unwrap();
+    got(&mut p.a, attachment, 0, EXPIRED, &mut p.rng).unwrap();
     assert_eq!(
         state_of(&p.a, attachment),
         AttachmentState::Downloaded as i64
@@ -3308,6 +3461,10 @@ fn late_renewal_with_holders_is_expired() {
     let mut p = settled_pair();
     let bob = p.b.fingerprint();
     let (row, attachment) = received_stub(&mut p.a, bob, MediaKind::Photo, 1_000, 0x53);
+    assert_eq!(
+        p.a.ask_again(row, 0, EXPIRED, &mut p.rng).unwrap(),
+        AskOutcome::Sent
+    );
     let renewed = ExtContent::AttachmentRenewed {
         id: wire_of(&p.a, attachment),
         holders: vec![holder(7)],
@@ -3320,7 +3477,49 @@ fn late_renewal_with_holders_is_expired() {
     assert_eq!(stored_ref(&p.a, attachment).holders, vec![holder(7)]);
     let view = &p.a.attachment_views(row, EXPIRED, NetKind::Wifi).unwrap()[0];
     assert_eq!(view.phase, AttachmentPhase::Expired);
-    assert_eq!(view.asks_left, MAX_ASKS);
+    assert_eq!(view.asks_left, MAX_ASKS - 1);
+}
+
+/// A renewal nobody asked for is ignored, even from the sender: it can
+/// neither swap the holders nor stretch the life of a fresh attachment.
+/// One that answers an ask has its expiry clamped to a lifetime (plus the
+/// clock skew) from its arrival.
+#[test]
+fn renewal_needs_an_ask_and_is_clamped() {
+    use crate::attachment::EXPIRY_SKEW_SECS;
+    let mut p = settled_pair();
+    let bob = p.b.fingerprint();
+    let alice = p.a.fingerprint();
+    let (row, attachment) = received_stub(&mut p.a, bob, MediaKind::Photo, 1_000, 0x54);
+    let before = stored_ref(&p.a, attachment);
+    let renewed = ExtContent::AttachmentRenewed {
+        id: wire_of(&p.a, attachment),
+        holders: vec![holder(7)],
+        expires_at: u64::MAX,
+    };
+    let packets = ext_to(&mut p.b, alice, &renewed, 0x66, NOW, &mut p.rng);
+    take_in(&mut p.a, &packets, NOW, &mut p.rng);
+    assert_eq!(stored_ref(&p.a, attachment), before, "unasked: ignored");
+    // Asked once expired: the answer is taken, its expiry clamped.
+    assert_eq!(
+        p.a.ask_again(row, 0, EXPIRED, &mut p.rng).unwrap(),
+        AskOutcome::Sent
+    );
+    let packets = ext_to(&mut p.b, alice, &renewed, 0x67, EXPIRED, &mut p.rng);
+    take_in(&mut p.a, &packets, EXPIRED, &mut p.rng);
+    let after = stored_ref(&p.a, attachment);
+    assert_eq!(after.holders, vec![holder(7)]);
+    assert_eq!(after.expires_at, EXPIRED + LIFETIME_SECS + EXPIRY_SKEW_SECS);
+    // An answer arriving after the ask lapsed is ignored.
+    let late = EXPIRED + LIFETIME_SECS + EXPIRY_SKEW_SECS;
+    let stale = ExtContent::AttachmentRenewed {
+        id: wire_of(&p.a, attachment),
+        holders: vec![holder(9)],
+        expires_at: late + 10,
+    };
+    let packets = ext_to(&mut p.b, alice, &stale, 0x68, late, &mut p.rng);
+    take_in(&mut p.a, &packets, late, &mut p.rng);
+    assert_eq!(stored_ref(&p.a, attachment), after, "lapsed ask: ignored");
 }
 
 /// An ask that reaches no device of the sender is not spent.
@@ -3575,8 +3774,7 @@ fn ephemeral_due_mid_download() {
     let plain = vec![7u8; usize::try_from(CHUNK_BYTES).unwrap()];
     for i in 0..2 {
         AttachmentFiles::write_plain(&file, size, i, &plain).unwrap();
-        b.record_chunk_downloaded(attachment, i, NOW + 1, &mut rng)
-            .unwrap();
+        got(&mut b, attachment, i, NOW + 1, &mut rng).unwrap();
     }
     assert_eq!(entries(&att_b), 1);
     // The delay passes: the message and every local file of it go.
@@ -3592,8 +3790,7 @@ fn ephemeral_due_mid_download() {
     assert!(!file.exists());
     assert_eq!(entries(&att_b), 0);
     // Nor record its chunk.
-    b.record_chunk_downloaded(attachment, 2, NOW + 63, &mut rng)
-        .unwrap();
+    got(&mut b, attachment, 2, NOW + 63, &mut rng).unwrap();
     assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
 }
 
@@ -3732,6 +3929,37 @@ fn sweep_removes_leftover_directories() {
     assert_eq!(a.sweep_attachment_files(NOW).unwrap(), 0);
 }
 
+/// The sweep a deletion runs once committed may fail or never run (a
+/// crash): the deletion marks a sweep due, and the next opening
+/// (`sweep_if_due`) removes the deleted message's plaintext. Nothing is
+/// due afterwards, nor before any deletion.
+#[test]
+fn sweep_due_after_a_deletion_runs_at_opening() {
+    let (dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let att_b = dir.path().join("att-b");
+    assert_eq!(b.sweep_if_due(NOW).unwrap(), 0, "nothing due");
+    let rows = send_album(dir.path(), &mut a, &[bob], 1, &mut rng);
+    deliver(&mut b, &queued(&a, rows[0], false)[0], &mut rng);
+    assert_eq!(download_all(&mut b, &mut rng), 1);
+    let theirs = album_rows(&b, &alice)[0].id;
+    assert_eq!(entries(&att_b), 1);
+    // The sweep after the deletion fails: its directory cannot be listed.
+    let not_a_dir = dir.path().join("not-a-dir");
+    std::fs::write(&not_a_dir, b"x").unwrap();
+    b.set_attachments_dir(not_a_dir);
+    b.delete_messages(&[theirs], LATER, &mut rng).unwrap();
+    b.set_attachments_dir(att_b.clone());
+    assert_eq!(entries(&att_b), 1, "the plaintext is left behind");
+    assert_eq!(b.sweep_if_due(LATER).unwrap(), 1);
+    assert_eq!(entries(&att_b), 0);
+    // Swept whole: nothing due any more.
+    let stray = LocalId::of(Direction::In, Some(&alice), &[0x5B; 16]);
+    b.attachment_files().unwrap().create(&stray).unwrap();
+    assert_eq!(b.sweep_if_due(LATER).unwrap(), 0);
+    assert_eq!(entries(&att_b), 1);
+}
+
 /// A chunk recorded late for a received row dropped meanwhile (its message
 /// deleted) never lands on the row inserted after it: ids are not reused.
 #[test]
@@ -3743,8 +3971,7 @@ fn stale_record_for_dropped_row_is_a_no_op() {
     assert_eq!(count(&b, "SELECT count(*) FROM attachments"), 0);
     let (_, new) = received_stub(&mut b, alice, MediaKind::Photo, 9 << 20, 0x32);
     assert_ne!(new, old, "the dropped row's id is not given again");
-    b.record_chunk_downloaded(old, 0, NOW + 1, &mut rng)
-        .unwrap();
+    got(&mut b, old, 0, NOW + 1, &mut rng).unwrap();
     assert_eq!(state_of(&b, new), AttachmentState::Announced as i64);
     assert_eq!(
         count(
@@ -3883,8 +4110,9 @@ fn erased_attachment_is_not_fresh() {
 
 /// An ask for an attachment erased from the nodes whose prepared file is
 /// still here starts a new cycle: an upload again, to new holders, rather
-/// than "plus disponible"; it is not erased again before its devices
-/// confirm again.
+/// than "plus disponible". The devices that confirmed keep their
+/// confirmations (they never fetch it again): it is erased again once the
+/// device still to fetch it confirms, not at the expiry.
 #[test]
 fn erased_attachment_uploads_again_for_an_ask() {
     let (dir, mut a, mut t, mut b, mut rng) = album_parties();
@@ -3892,6 +4120,24 @@ fn erased_attachment_uploads_again_for_an_ask() {
     let (_row, attachment) = erased_photo(dir.path(), &mut a, &mut t, &mut b, &mut rng);
     let wire = wire_of(&a, attachment);
     let at = LATER + 1;
+    // Every expected device confirmed: Bob has nothing to ask for.
+    a.store
+        .transaction(|tx| record_ask(tx, bob, &wire, at))
+        .unwrap();
+    assert!(honoured(&a).is_empty());
+    assert_eq!(a.answer_asks(Some(NetKind::Wifi), at, &mut rng), 0);
+    // A device of Bob's still to fetch it.
+    let late_device = [0x77_u8; 32];
+    a.store
+        .conn()
+        .execute(
+            "INSERT INTO attachment_expected (attachment, account, device) \
+             VALUES (?1, ?2, ?3)",
+            rusqlite::params![attachment, bob.0.as_slice(), late_device.as_slice()],
+        )
+        .unwrap();
+    let kept = confirmed(&a);
+    assert_eq!(kept.len(), 2);
     a.store
         .transaction(|tx| record_ask(tx, bob, &wire, at))
         .unwrap();
@@ -3910,7 +4156,38 @@ fn erased_attachment_uploads_again_for_an_ask() {
             .unwrap();
     }
     assert_eq!(state_of(&a, attachment), AttachmentState::Uploaded as i64);
+    assert_eq!(confirmed(&a), kept, "confirmations kept");
     assert!(erasures(&a.next_transfers(at, NetKind::Wifi).unwrap()).is_empty());
+    a.store
+        .conn()
+        .execute(
+            "UPDATE attachment_expected SET confirmed_at = ?1 WHERE device = ?2",
+            rusqlite::params![i(at), late_device.as_slice()],
+        )
+        .unwrap();
+    assert_eq!(
+        erasures(&a.next_transfers(at, NetKind::Wifi).unwrap()).len(),
+        1
+    );
+}
+
+/// An ask for an attachment still held fresh on the nodes is ignored: the
+/// asker can fetch it as it is; it never costs an upload again.
+#[test]
+fn ask_while_held_fresh_ignored() {
+    let mut p = settled_pair();
+    let (_, attachment, _, _) = received_not_downloaded(&mut p);
+    let wire = wire_of(&p.a, attachment);
+    let bob = p.b.fingerprint();
+    p.a.store
+        .transaction(|tx| record_ask(tx, bob, &wire, NOW + 60))
+        .unwrap();
+    assert!(honoured(&p.a).is_empty());
+    assert_eq!(
+        p.a.answer_asks(Some(NetKind::Wifi), NOW + 60, &mut p.rng),
+        0
+    );
+    assert_eq!(state_of(&p.a, attachment), AttachmentState::Uploaded as i64);
 }
 
 /// An erasure taken by one holder only is not the end: the other stays
@@ -4050,7 +4327,7 @@ fn received_at(
     expire_at: Option<u64>,
     seed: u8,
 ) -> i64 {
-    let key = FileKey([seed; 32]);
+    let key = FileKey::from_bytes(&[seed; 32]);
     let size = 10_240;
     let padded = padded_size(size);
     let media = kind.map(|kind| MediaRef {
@@ -4060,6 +4337,7 @@ fn received_at(
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
+            plain_hash: content_hash(size),
             mime: "audio/mp4".into(),
             duration_ms: Some(42_000),
             waveform: Some([0x5a; 32]),
@@ -4443,18 +4721,92 @@ fn received_file(seed: u8, name: &str) -> MediaRef {
     media
 }
 
-/// Review Focus 1: a modified client sends names the core never would. A
-/// bidi override passes the wire check (Cf, not Cc) but the view shows the
-/// cleaned name; a name of bidi characters only shows none; a control
-/// character still refuses the reference, and so the message.
+/// An expiry far off (a modified client) is clamped on receipt to a
+/// lifetime plus the clock skew: the attachment never shows as fetchable
+/// for longer than any node keeps it.
 #[test]
-fn hostile_file_name_cleaned_in_view() {
+fn received_expiry_is_clamped() {
+    use crate::attachment::EXPIRY_SKEW_SECS;
     let (_dir, mut a, _t, mut b, mut rng) = album_parties();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
-    let hostile = received_file(5, "Facture\u{202E}fdp.exe");
-    crate::content::check_attachment(&hostile).unwrap();
     let body = ExtContent::Attachments {
-        items: vec![hostile, received_file(6, "\u{2066}\u{202E}")],
+        items: vec![
+            received_photo(5, vec![holder(1)], u64::MAX),
+            received_photo(6, vec![holder(1)], NOW + 60),
+        ],
+        caption: CAPTION.into(),
+        reply_to: None,
+        ttl_secs: None,
+    }
+    .to_body();
+    let out = seal_body(
+        &mut a,
+        &send::Target::Contact(bob),
+        &body,
+        MessageId([0x97; 16]),
+        &mut rng,
+    );
+    assert!(matches!(
+        deliver(&mut b, &out[0].0, &mut rng),
+        ReceiveOutcome::Message { .. }
+    ));
+    let row = album_rows(&b, &alice)[0].id;
+    let expiries: Vec<u64> = linked_attachments(&b, row)
+        .into_iter()
+        .map(|id| stored_ref(&b, id).expires_at)
+        .collect();
+    assert_eq!(
+        expiries,
+        vec![NOW + LIFETIME_SECS + EXPIRY_SKEW_SECS, NOW + 60]
+    );
+}
+
+/// Review Focus 1: a modified client sends names the core never would. A
+/// name that `clean_file_name` would change (a bidi override, a path
+/// separator, `.` or `..`, bidi characters only) refuses the reference, and
+/// so the message; a clean name reaches the view as sent. A control
+/// character refuses it too, and the envelope will not even carry it.
+#[test]
+fn hostile_file_name_refused() {
+    let (_dir, mut a, _t, mut b, mut rng) = album_parties();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    for name in [
+        "Facture\u{202E}fdp.exe",
+        "\u{2066}\u{202E}",
+        "../../etc/passwd",
+        "a\\b.pdf",
+        "..",
+        ".",
+        " report.pdf",
+    ] {
+        let hostile = received_file(5, name);
+        assert!(
+            matches!(
+                crate::content::check_attachment(&hostile),
+                Err(CoreError::Malformed(_))
+            ),
+            "{name:?}"
+        );
+        let body = ExtContent::Attachments {
+            items: vec![received_file(6, "ok.pdf"), hostile],
+            caption: CAPTION.into(),
+            reply_to: None,
+            ttl_secs: None,
+        }
+        .to_body();
+        let Body::Ext { kind, data, .. } = &body else {
+            panic!("Ext expected")
+        };
+        assert!(
+            matches!(
+                ExtContent::decode(*kind, data),
+                Err(CoreError::Malformed(_))
+            ),
+            "{name:?}"
+        );
+    }
+    let body = ExtContent::Attachments {
+        items: vec![received_file(5, "Facturefdp.exe")],
         caption: CAPTION.into(),
         reply_to: None,
         ttl_secs: None,
@@ -4478,7 +4830,7 @@ fn hostile_file_name_cleaned_in_view() {
         .into_iter()
         .map(|v| v.file_name)
         .collect();
-    assert_eq!(names, vec![Some("Facturefdp.exe".to_owned()), None]);
+    assert_eq!(names, vec![Some("Facturefdp.exe".to_owned())]);
 
     // A newline in the name: the whole album is refused when decoded, as a
     // receiver decodes it; the envelope will not even carry it.
