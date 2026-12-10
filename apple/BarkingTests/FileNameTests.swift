@@ -76,6 +76,41 @@ final class FileNameTests: XCTestCase {
         XCTAssertNil(FileName.clean("e" + accents))
     }
 
+    /// The blank fillers go too (the core's list, kept identical): each
+    /// one, and the ends of each range. U+FE0F and ZWJ stay.
+    func testBlankFillersRemoved() {
+        let removed: [Unicode.Scalar] = [
+            "\u{34F}", "\u{115F}", "\u{1160}", "\u{17B4}", "\u{17B5}", "\u{180B}", "\u{180C}", "\u{180D}",
+            "\u{180F}", "\u{2800}", "\u{3164}", "\u{FE00}", "\u{FE0E}", "\u{FFA0}", "\u{FFFC}",
+            "\u{1BCA0}", "\u{1BCA3}", "\u{1D173}", "\u{1D17A}", "\u{E0000}", "\u{E0001}", "\u{E0020}",
+            "\u{E007F}", "\u{E0FFF}",
+        ]
+        for c in removed {
+            XCTAssertEqual(FileName.clean("a\(Character(c))b"), "ab", c.debugDescription)
+        }
+        XCTAssertEqual(FileName.clean("\u{2764}\u{FE0F}.png"), "\u{2764}\u{FE0F}.png")
+        XCTAssertEqual(FileName.clean("\u{E1000}"), "\u{E1000}", "past the tags' block")
+        // A fake extension padded out of sight with Hangul fillers.
+        let padding = rep("\u{3164}", 60) + rep("\u{FFA0}", 60)
+        XCTAssertEqual(FileName.clean("photo.jpg" + padding + ".exe"), "photo.jpg.exe")
+        // Tag characters (an invisible "pdf") and a braille blank name.
+        XCTAssertEqual(FileName.clean("invoice\u{E0070}\u{E0064}\u{E0066}.exe"), "invoice.exe")
+        XCTAssertNil(FileName.clean("\u{2800}\u{2800}"))
+        XCTAssertNil(FileName.clean("\u{115F}\u{1160} \u{3164}"))
+    }
+
+    /// `/` and `\` never reach a receiver; `.` and `..` alone are no name.
+    func testPathCharactersAndDots() {
+        XCTAssertEqual(FileName.clean("../../etc/passwd"), ".._.._etc_passwd")
+        XCTAssertEqual(FileName.clean("a\\b.txt"), "a_b.txt")
+        XCTAssertEqual(FileName.clean("/"), "_")
+        XCTAssertNil(FileName.clean("."))
+        XCTAssertNil(FileName.clean(".."))
+        XCTAssertNil(FileName.clean(" \u{200B}.. "))
+        XCTAssertEqual(FileName.clean("..."), "...")
+        XCTAssertEqual(FileName.clean(".bashrc"), ".bashrc")
+    }
+
     func testParts() {
         XCTAssertTrue(FileName.parts("a.tar.gz") == ("a.tar", "gz"))
         XCTAssertTrue(FileName.parts(".bashrc") == (".bashrc", nil))

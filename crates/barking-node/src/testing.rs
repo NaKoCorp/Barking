@@ -152,6 +152,10 @@ pub struct NodeSpec {
     /// `ChunkLimits::bytes_per_ip_per_day`: lifted by default (1 TiB), the
     /// tests' clients sharing 127.0.0.1.
     pub chunk_bytes_per_ip_per_day: u64,
+    /// `ChunkLimits::held_percent_per_ip`, `held_percent_per_prefix` and
+    /// `held_percent_per_ipv6_48`: lifted by default (100), the tests'
+    /// clients sharing 127.0.0.1.
+    pub chunk_held_percent: u8,
     /// `ServerConfig::test_chunk_rate`.
     pub chunk_rate: Option<u64>,
     /// `ServerConfig::idle_timeout`; `None`: the spec's.
@@ -178,6 +182,7 @@ impl NodeSpec {
             slot_proof: ProofParams::SLOT,
             attachments_max_bytes: ChunkLimits::default().max_bytes,
             chunk_bytes_per_ip_per_day: 1 << 40,
+            chunk_held_percent: 100,
             chunk_rate: None,
             idle_timeout: None,
         }
@@ -384,6 +389,9 @@ fn launch(
     cfg.slot_proof = spec.slot_proof;
     cfg.chunk_limits.max_bytes = spec.attachments_max_bytes;
     cfg.chunk_limits.bytes_per_ip_per_day = spec.chunk_bytes_per_ip_per_day;
+    cfg.chunk_limits.held_percent_per_ip = spec.chunk_held_percent;
+    cfg.chunk_limits.held_percent_per_prefix = spec.chunk_held_percent;
+    cfg.chunk_limits.held_percent_per_ipv6_48 = spec.chunk_held_percent;
     if spec.shared_ip {
         cfg.limits.max_connections_per_ip = 1_000;
         cfg.limits.requests_per_sec = 10_000;

@@ -21,15 +21,19 @@
 //!   is full again (a day at most).
 //! - Per address group (/32 or /64), attachment chunks (`ChunkLimits`):
 //!   chunk bytes deposited per day (`GroupTokens::bytes_per_day`, with
-//!   budgets of 4 and 8 groups' for each IPv6 /56 and /48), chunk
-//!   streams open at once (`ConnectionSlot::try_chunk_stream`) and a chunk
-//!   byte rate both ways, in a bucket of its own apart from the message one
-//!   (`ConnectionSlot::chunk_pace`).
+//!   budgets of 4 groups' for each IPv4 /24 and IPv6 /56, 8 for each IPv6
+//!   /48), chunk streams open at once (`ConnectionSlot::try_chunk_stream`)
+//!   and a chunk byte rate both ways, in a bucket of its own apart from the
+//!   message one (`ConnectionSlot::chunk_pace`). The chunk bytes a group
+//!   holds at once are capped too (`held_groups`), in the node's database.
 //!
 //! Addresses live only in these tables, for the duration of the connections
 //! (and of the bucket's return to its starting level, a few seconds; a day
 //! at most, hashed, after a slot creation); they are neither written, nor
-//! logged, nor displayable (the keys do not implement `Debug`).
+//! logged, nor displayable (the keys do not implement `Debug`). The one
+//! exception, the groups the chunks held were deposited from, is written
+//! as a keyed hash of the group or prefix only (`held_groups`), never an
+//! address, and goes with its chunk.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -168,7 +172,18 @@ pub struct ChunkLimits {
     /// day (`attachments_bytes_per_ip_per_day`); an IPv6 /56 may deposit
     /// `PREFIX_56_SHARES` times that, a /48 `PREFIX_48_SHARES` times.
     pub bytes_per_ip_per_day: u64,
-    /// Chunk streams open at once, all peers combined.
+    /// Share of `max_bytes` the chunks deposited from one address group
+    /// (IPv4 /32, IPv6 /64) may hold at once, in percent
+    /// (`attachments_held_percent_per_ip`).
+    pub held_percent_per_ip: u8,
+    /// The same for an IPv4 /24 or an IPv6 /56
+    /// (`attachments_held_percent_per_prefix`).
+    pub held_percent_per_prefix: u8,
+    /// The same for an IPv6 /48 (`attachments_held_percent_per_ipv6_48`).
+    pub held_percent_per_ipv6_48: u8,
+    /// Chunk streams open at once, all peers combined. Deposits and reads
+    /// each take at most `STREAMS_ONE_WAY_PERCENT` of them: the other way
+    /// always has the rest.
     pub streams: usize,
     /// Chunk streams open at once per address group.
     pub streams_per_group: u32,
@@ -182,11 +197,79 @@ impl Default for ChunkLimits {
         ChunkLimits {
             max_bytes: 20 << 30,
             bytes_per_ip_per_day: 2 << 30,
+            held_percent_per_ip: 5,
+            held_percent_per_prefix: 10,
+            held_percent_per_ipv6_48: 20,
             streams: 64,
             streams_per_group: 4,
             bytes_per_sec_per_group: 8 << 20,
         }
     }
+}
+
+impl ChunkLimits {
+    /// Chunk streams one way (deposits, or reads) may hold at once: at most
+    /// `STREAMS_ONE_WAY_PERCENT` of `streams`, at least one.
+    pub fn streams_one_way(&self) -> usize {
+        (self.streams * STREAMS_ONE_WAY_PERCENT / 100).max(1)
+    }
+
+    /// Most chunk bytes held for a group of `percent`: that share of
+    /// `max_bytes`, never below one chunk (a small node still takes a
+    /// chunk from everyone).
+    fn held_cap(&self, percent: u8) -> u64 {
+        share(self.max_bytes, percent).max(u64::from(barking_proto::MAX_CHUNK_BYTES))
+    }
+}
+
+/// Share of the chunk streams deposits, or reads, may hold: slow deposits
+/// never take the streams of the reads, nor the reverse.
+pub const STREAMS_ONE_WAY_PERCENT: usize = 75;
+
+/// An address group a chunk is held for (`held_groups`): a keyed hash of
+/// the group or prefix, and the most chunk bytes it may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldGroup {
+    pub key: [u8; 16],
+    pub cap: u64,
+}
+
+/// The groups a chunk deposited from `ip` counts for, each with its cap
+/// (`ChunkLimits::held_percent_*`): the address (IPv4 /32, IPv6 /64), its
+/// IPv4 /24 or IPv6 /56, and its IPv6 /48. The keys are BLAKE3 keyed
+/// hashes under `salt` (the node's own, derived from its secret key), cut
+/// to 16 bytes: the database holds no address or prefix in clear, and its
+/// keys mean nothing on another node. Someone holding the database and the
+/// node's key could still test the IPv4 space, which is small.
+pub fn held_groups(ip: IpAddr, salt: &[u8; 32], limits: &ChunkLimits) -> Vec<HeldGroup> {
+    let hash = |tag: u8, bytes: &[u8]| {
+        let mut h = blake3::Hasher::new_keyed(salt);
+        h.update(&[tag]);
+        h.update(bytes);
+        let mut key = [0; 16];
+        key.copy_from_slice(&h.finalize().as_bytes()[..16]);
+        key
+    };
+    let (group, prefixes) = keys(ip);
+    let mut out = vec![HeldGroup {
+        key: match group {
+            IpKey::V4(o) => hash(0, &o),
+            IpKey::V6(p) => hash(1, &p),
+        },
+        cap: limits.held_cap(limits.held_percent_per_ip),
+    }];
+    for p in prefixes {
+        let (key, percent) = match p {
+            PrefixKey::V4_24(o) => (hash(2, &o), limits.held_percent_per_prefix),
+            PrefixKey::V6_56(o) => (hash(3, &o), limits.held_percent_per_prefix),
+            PrefixKey::V6_48(o) => (hash(4, &o), limits.held_percent_per_ipv6_48),
+        };
+        out.push(HeldGroup {
+            key,
+            cap: limits.held_cap(percent),
+        });
+    }
+    out
 }
 
 /// Tracked groups beyond which the full creation buckets are forgotten.
@@ -199,17 +282,21 @@ const CREATIONS_SWEEP_AT: usize = 1024;
 /// token, so each tracked group cost a creation's proof of work. Slot
 /// proof checks (`per_hour`): each check of a proof sent takes one. Chunk
 /// bytes (`bytes_per_day`): a chunk deposit takes its length once its
-/// proof of work passed.
+/// proof of work passed, and gives it back (`give_back_n`) unless the chunk
+/// is stored.
 pub struct GroupTokens {
     per_period: f64,
     period_secs: f64,
-    /// IPv6 /56 and /48 prefixes have buckets too, of `per_period` times
-    /// `PREFIX_56_SHARES` and `PREFIX_48_SHARES` (chunk bytes).
+    /// IPv4 /24 and IPv6 /56 and /48 prefixes have buckets too, of
+    /// `per_period` times `PREFIX_24_SHARES`, `PREFIX_56_SHARES` and
+    /// `PREFIX_48_SHARES` (chunk bytes).
     prefixes: bool,
     salt: RandomState,
     buckets: Mutex<HashMap<u64, TokenBucket>>,
 }
 
+/// Per-address budgets an IPv4 /24 has for chunk bytes per day.
+pub const PREFIX_24_SHARES: u32 = 4;
 /// Per-address budgets an IPv6 /56 has for chunk bytes per day.
 pub const PREFIX_56_SHARES: u32 = 4;
 /// Per-address budgets an IPv6 /48 has for chunk bytes per day.
@@ -234,9 +321,10 @@ impl GroupTokens {
     }
 
     /// `per_day` bytes a day per address group, taken `n` at a time
-    /// (`try_take_n`); an IPv6 /56 has `PREFIX_56_SHARES` times that and a
-    /// /48 `PREFIX_48_SHARES` times, so that spreading over the /64s of a
-    /// prefix does not multiply the budget. A take must fit every bucket.
+    /// (`try_take_n`); an IPv4 /24 has `PREFIX_24_SHARES` times that, an
+    /// IPv6 /56 `PREFIX_56_SHARES` times and a /48 `PREFIX_48_SHARES`
+    /// times, so that spreading over the addresses of a prefix does not
+    /// multiply the budget. A take must fit every bucket.
     pub fn bytes_per_day(per_day: u64) -> GroupTokens {
         GroupTokens {
             prefixes: true,
@@ -279,6 +367,18 @@ impl GroupTokens {
         })
     }
 
+    /// Gives back `n` tokens taken by `try_take_n` from the group of `ip`
+    /// (a chunk deposit that did not end stored), each bucket at most full.
+    pub fn give_back_n(&self, ip: IpAddr, n: u64, now: Instant) {
+        let n = n as f64;
+        self.with_buckets(ip, now, |buckets| {
+            for b in buckets {
+                b.credit(n, now);
+            }
+            true
+        });
+    }
+
     fn with_bucket(
         &self,
         ip: IpAddr,
@@ -303,7 +403,7 @@ impl GroupTokens {
                 let shares = match p {
                     PrefixKey::V6_56(_) => PREFIX_56_SHARES,
                     PrefixKey::V6_48(_) => PREFIX_48_SHARES,
-                    PrefixKey::V4_24(_) => continue,
+                    PrefixKey::V4_24(_) => PREFIX_24_SHARES,
                 };
                 wanted.push((BucketKey::Prefix(p), self.per_period * f64::from(shares)));
             }
@@ -910,6 +1010,12 @@ impl TokenBucket {
         self.refill(now);
         self.tokens
     }
+
+    /// Gives `n` tokens back, up to `capacity`.
+    fn credit(&mut self, n: f64, now: Instant) {
+        self.refill(now);
+        self.tokens = (self.tokens + n).min(self.capacity);
+    }
 }
 
 /// Throughput budget of an address group: requests and bytes. The buckets
@@ -1081,9 +1187,72 @@ mod tests {
         assert!(c.try_take_n(ip("2001:db8:1::1"), 1_000, t0));
         assert!(!c.try_take_n(ip("2001:db8:2::1"), 1_001, t0));
         assert!(c.try_take_n(ip("2001:db8:2::1"), 1_000, t0));
-        // IPv4 keeps its per-address budget only.
+        // IPv4: four addresses of one /24 take its four budgets; a fifth
+        // finds the /24 spent, another /24 has its own.
+        for i in 1..=4 {
+            assert!(c.try_take_n(ip(&format!("10.0.0.{i}")), 1_000, t0));
+        }
+        assert!(!c.try_take_n(ip("10.0.0.5"), 1, t0));
+        assert!(c.try_take_n(ip("10.0.1.1"), 1_000, t0));
+    }
+
+    /// Bytes given back (a deposit cut, refused or not stored) are free
+    /// again, in every bucket they were taken from, never beyond full.
+    #[test]
+    fn chunk_bytes_given_back() {
+        let c = GroupTokens::bytes_per_day(1_000);
+        let t0 = Instant::now();
         assert!(c.try_take_n(ip("10.0.0.1"), 1_000, t0));
-        assert!(c.try_take_n(ip("10.0.0.2"), 1_000, t0));
+        assert!(!c.try_take_n(ip("10.0.0.1"), 1, t0));
+        c.give_back_n(ip("10.0.0.1"), 1_000, t0);
+        assert!(c.try_take_n(ip("10.0.0.1"), 1_000, t0));
+        // The /24's budget came back too: four addresses still fill it.
+        for i in 2..=4 {
+            assert!(c.try_take_n(ip(&format!("10.0.0.{i}")), 1_000, t0));
+        }
+        assert!(!c.try_take_n(ip("10.0.0.5"), 1, t0));
+        // A bucket is never filled beyond its capacity.
+        c.give_back_n(ip("10.0.9.1"), 5_000, t0);
+        assert!(!c.try_take_n(ip("10.0.9.1"), 1_001, t0));
+    }
+
+    /// The groups a chunk counts for: the address, its /24 (IPv4) or its
+    /// /56 and /48 (IPv6), keyed per node, with their caps.
+    #[test]
+    fn held_groups_by_prefix() {
+        let limits = ChunkLimits::default();
+        let salt = [7; 32];
+        let v4 = held_groups(ip("10.0.0.1"), &salt, &limits);
+        assert_eq!(v4.len(), 2);
+        assert_eq!(v4[0].cap, (20 << 30) / 20);
+        assert_eq!(v4[1].cap, (20 << 30) / 10);
+        // Same /24, another address: the /24 is shared, not the address.
+        let next = held_groups(ip("10.0.0.2"), &salt, &limits);
+        assert_ne!(v4[0].key, next[0].key);
+        assert_eq!(v4[1].key, next[1].key);
+        // IPv4 written in IPv6 is the same group.
+        assert_eq!(held_groups(ip("::ffff:10.0.0.1"), &salt, &limits), v4);
+        // Another node's keys differ.
+        assert_ne!(
+            held_groups(ip("10.0.0.1"), &[8; 32], &limits)[0].key,
+            v4[0].key
+        );
+        let v6 = held_groups(ip("2001:db8:0:1::1"), &salt, &limits);
+        assert_eq!(v6.len(), 3);
+        assert_eq!(v6[2].cap, (20 << 30) / 5);
+        let other64 = held_groups(ip("2001:db8:0:2::1"), &salt, &limits);
+        assert_ne!(v6[0].key, other64[0].key);
+        assert_eq!(v6[1].key, other64[1].key);
+        assert_eq!(v6[2].key, other64[2].key);
+        // A small node still takes a chunk per group.
+        let small = ChunkLimits {
+            max_bytes: 1 << 20,
+            ..ChunkLimits::default()
+        };
+        assert_eq!(
+            held_groups(ip("10.0.0.1"), &salt, &small)[0].cap,
+            u64::from(barking_proto::MAX_CHUNK_BYTES)
+        );
     }
 
     #[test]

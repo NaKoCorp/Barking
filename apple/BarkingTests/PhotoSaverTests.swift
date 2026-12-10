@@ -138,4 +138,21 @@ final class PhotoSaverTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path), "the stored file stays")
     }
+
+    /// By default the copy is made in `SharedPaths.preparing` (protected,
+    /// out of backups), never in the bare temporary directory.
+    func testLibraryCopyDefaultsToPreparing() async throws {
+        let stored = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data("GIF89a".utf8).write(to: stored)
+        defer { try? FileManager.default.removeItem(at: stored) }
+        let preparing = try SharedPaths.preparing.standardizedFileURL.path
+        var folder: URL?
+        try await PhotoSaver.withLibraryCopy(of: stored, mime: "image/gif") { copy in
+            folder = copy.deletingLastPathComponent()
+            XCTAssertEqual(copy.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path,
+                           preparing)
+        }
+        let used = try XCTUnwrap(folder)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: used.path), "its folder goes")
+    }
 }

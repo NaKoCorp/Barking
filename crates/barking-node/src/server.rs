@@ -994,7 +994,13 @@ pub async fn run(
     let chunk_rate = config.test_chunk_rate;
     #[cfg(not(feature = "test-harness"))]
     let chunk_rate = None;
-    let chunks = Chunks::new(chunk_dir, config.chunk_limits, chunk_rate);
+    let chunks = Chunks::new(
+        chunk_dir,
+        config.chunk_limits,
+        NodeId::from_public_key(&config.key.verifying_key()),
+        &config.key.to_bytes(),
+        chunk_rate,
+    );
 
     let mut qcfg = tls::quinn_server_config(&config.key);
     let mut transport = quinn::TransportConfig::default();

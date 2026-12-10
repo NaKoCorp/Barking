@@ -42,9 +42,15 @@ Les morceaux sont des fragments chiffrés de 4 Mio au plus des fichiers que les 
 
 ### `attachments_bytes_per_ip_per_day`
 
-Octets de morceaux de pièces jointes qu'une adresse IPv4, ou un préfixe IPv6 /64, peut déposer par jour. Par défaut : `2147483648` (2 Gio). Au moins un morceau, `4194320`.
+Octets de morceaux de pièces jointes qu'une adresse IPv4, ou un préfixe IPv6 /64, peut déposer par jour. Par défaut : `2147483648` (2 Gio). Au moins un morceau, `4194320`. Un /24 IPv4 et un /56 IPv6 peuvent déposer quatre fois cela, un /48 IPv6 huit fois.
 
-Au-delà, les morceaux de cette adresse sont refusés avec `RateLimited` jusqu'à ce que l'allocation se reconstitue au fil de la journée. Chaque adresse peut aussi avoir 4 transferts de morceaux à la fois et faire passer 8 Mio/s de morceaux ; le nœud, 64 transferts à la fois en tout.
+Au-delà, les morceaux de cette adresse sont refusés avec `RateLimited` jusqu'à ce que l'allocation se reconstitue au fil de la journée. Seuls comptent les morceaux que le nœud finit par garder : un transfert coupé ou refusé rend ses octets. Chaque adresse peut aussi avoir 4 transferts de morceaux à la fois et faire passer 8 Mio/s de morceaux ; le nœud, 64 transferts à la fois en tout, dont 48 au plus pour les envois et 48 au plus pour les téléchargements. Un transfert qui tombe sous 32 Kio/s, après 15 secondes de marge, est coupé.
+
+### `attachments_held_percent_per_ip`, `attachments_held_percent_per_prefix`, `attachments_held_percent_per_ipv6_48`
+
+Part de `attachments_max_bytes`, en pourcentage de 1 à 100, que les morceaux déposés depuis une adresse IPv4 ou un préfixe IPv6 /64, depuis un /24 IPv4 ou un /56 IPv6, et depuis un /48 IPv6 peuvent occuper à la fois. Par défaut : `5`, `10` et `20` (avec le plafond par défaut, 1 Gio, 2 Gio et 4 Gio). Jamais moins d'un morceau.
+
+Au-delà, les morceaux de ce groupe sont refusés avec `NodeFull`, et le client les place sur un autre nœud ; la part se libère à mesure que ses morceaux expirent ou sont supprimés. Le nœud note le groupe de chaque morceau qu'il garde sous la forme d'un hachage à clé du groupe, jamais l'adresse.
 
 ### `pow_bits`
 

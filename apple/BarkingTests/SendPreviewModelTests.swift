@@ -517,8 +517,9 @@ final class PickedMediaTests: XCTestCase {
         XCTAssertFalse(PickedMedia.isMovie([.livePhoto, .heic]))
     }
 
-    /// The camera's movie is copied off the main thread; a copy that fails
-    /// is said, not taken for a cancel (C-D-T6).
+    /// The camera's movie is copied off the main thread and the camera's
+    /// file removed; a copy that fails is said, not taken for a cancel
+    /// (C-D-T6).
     func testCameraMovieKeptOrNot() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "keep-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -535,9 +536,18 @@ final class PickedMediaTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy), Data([1, 2, 3]))
         XCTAssertNotEqual(copy, movie)
         XCTAssertFalse(onMain.value, "copied off the main thread")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: movie.path), "the camera's file, with its location, goes")
         guard case .movieNotKept = await CameraResult.keep(dir.appending(path: "gone.mov"), into: { dir }) else {
             return XCTFail("a failed copy is said")
         }
+        // A copy that fails removes the camera's file all the same.
+        struct NoDir: Error {}
+        let other = dir.appending(path: "other.mov")
+        try Data([4]).write(to: other)
+        guard case .movieNotKept = await CameraResult.keep(other, into: { throw NoDir() }) else {
+            return XCTFail("a failed copy is said")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: other.path))
     }
 
     /// Restricted (parental controls, a managed device) is not refused:
