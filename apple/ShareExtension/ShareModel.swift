@@ -302,7 +302,8 @@ final class ShareModel {
         providers.filter { if case .attachment = ShareIntake.kind(for: $0.item) { true } else { false } }
     }
 
-    /// One copy at a time: the session folder is written in item order.
+    /// One copy at a time: the session folder is written in item order, and
+    /// each item's free-space check sees what the ones before it took.
     private func copyAll(_ pending: [ShareProvider]) async {
         for item in items where item.state == .copying {
             guard !Task.isCancelled else { return }

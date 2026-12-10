@@ -45,6 +45,25 @@ final class FileTypeTests: XCTestCase {
         }
     }
 
+    /// The files iOS acts on (a pass, a profile, a link, an event, a
+    /// contact) go to the share sheet, never into Quick Look: by extension,
+    /// whatever its case, and by MIME when the name has no extension.
+    func testActionableFilesAreShared() {
+        let octet = "application/octet-stream"
+        for name in ["a.pkpass", "a.mobileconfig", "a.webloc", "a.ics", "a.vcf", "A.PKPASS", "b.MobileConfig", "c.VCF"] {
+            XCTAssertTrue(FileType.isWebContent(name), name)
+            XCTAssertTrue(FileType.isWeb(name: name, mime: octet), name)
+            XCTAssertEqual(FileType.symbol(name: name, mime: octet), code, name)
+        }
+        for mime in ["application/vnd.apple.pkpass", "application/x-apple-aspen-config", "text/calendar",
+                     "text/vcard", "text/x-vcard", "Text/Calendar"] {
+            XCTAssertTrue(FileType.isWeb(name: "invite", mime: mime), mime)
+            XCTAssertTrue(FileType.isWeb(name: nil, mime: mime), mime)
+        }
+        XCTAssertFalse(FileType.isWeb(name: "a.pdf", mime: "application/pdf"))
+        XCTAssertFalse(FileType.isWeb(name: "notes", mime: "text/plain"))
+    }
+
     func testTypeFromExtensionOnly() {
         XCTAssertEqual(FileType.type(of: "a.pdf"), .pdf)
         XCTAssertEqual(FileType.type(of: "a.PDF"), .pdf)

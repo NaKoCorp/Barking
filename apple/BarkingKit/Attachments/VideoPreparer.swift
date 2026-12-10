@@ -393,6 +393,15 @@ extension VideoPreparer {
             .uint64Value
         guard let bytes else { throw VideoPreparationError.unreadable }
         guard bytes <= maxOutputBytes else { throw VideoPreparationError.tooLarge }
+        // The writer stamps when it compressed, to the second, in `mvhd`,
+        // each `tkhd` and each `mdhd`: no API clears them, so they are
+        // zeroed in place as a voice's are. A file whose headers cannot be
+        // walked is refused rather than sent with them.
+        do {
+            try MovieTimes.zero(written)
+        } catch {
+            throw VideoPreparationError.unreadable
+        }
         let url = dir.appending(path: "\(name).mp4")
         do {
             try FileManager.default.setAttributes(

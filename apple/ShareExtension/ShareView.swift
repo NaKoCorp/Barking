@@ -197,6 +197,9 @@ private struct ShareItemsRow: View {
             if failures.contains(.unreadable) {
                 ShareErrorLine(text: "Couldn’t read this item")
             }
+            if failures.contains(.noSpace) {
+                ShareErrorLine(text: "Not enough space on this iPhone")
+            }
         }
     }
 }
@@ -325,6 +328,7 @@ private struct ShareItemTile: View {
         case .ready: Text(verbatim: "")
         case .failed(.tooLarge): Text("This item is over 200 MB")
         case .failed(.unreadable): Text("Couldn’t read this item")
+        case .failed(.noSpace): Text("Not enough space on this iPhone")
         }
     }
 
