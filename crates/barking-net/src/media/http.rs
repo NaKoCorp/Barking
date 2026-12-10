@@ -143,7 +143,7 @@ impl HttpsTransport {
 /// The TLS client of [`HttpsTransport`]: `ring`, webpki roots, HTTP/1.1
 /// by ALPN, and no session resumption (neither tickets nor session IDs).
 fn tls_config() -> Result<rustls::ClientConfig, MediaError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(barking_proto::tls::ring_provider());
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };

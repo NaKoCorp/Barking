@@ -15,7 +15,7 @@ pub const MAX_REACTIONS: usize = 20;
 /// Largest emoji, in bytes (a family ZWJ sequence is 25).
 pub const MAX_EMOJI_BYTES: usize = 32;
 
-/// `Extended_Pictographic` ranges, from Unicode 17.0.0 `emoji-data.txt`
+/// `Extended_Pictographic` ranges, from Unicode 18.0.0 `emoji-data.txt`
 /// (the version of `unicode_segmentation::UNICODE_VERSION`), sorted. The
 /// crate keeps its own table private, hence this copy; a test checks it
 /// against the crate's segmentation.
@@ -143,7 +143,7 @@ const EXTENDED_PICTOGRAPHIC: &[(char, char)] = &[
     ('\u{1f17e}', '\u{1f17f}'),
     ('\u{1f18e}', '\u{1f18e}'),
     ('\u{1f191}', '\u{1f19a}'),
-    ('\u{1f1ae}', '\u{1f1e5}'),
+    ('\u{1f1af}', '\u{1f1e5}'),
     ('\u{1f201}', '\u{1f202}'),
     ('\u{1f203}', '\u{1f20f}'),
     ('\u{1f21a}', '\u{1f21a}'),
@@ -349,7 +349,8 @@ const EXTENDED_PICTOGRAPHIC: &[(char, char)] = &[
     ('\u{1f6d5}', '\u{1f6d5}'),
     ('\u{1f6d6}', '\u{1f6d7}'),
     ('\u{1f6d8}', '\u{1f6d8}'),
-    ('\u{1f6d9}', '\u{1f6db}'),
+    ('\u{1f6d9}', '\u{1f6d9}'),
+    ('\u{1f6da}', '\u{1f6db}'),
     ('\u{1f6dc}', '\u{1f6dc}'),
     ('\u{1f6dd}', '\u{1f6df}'),
     ('\u{1f6e0}', '\u{1f6e5}'),
@@ -364,11 +365,10 @@ const EXTENDED_PICTOGRAPHIC: &[(char, char)] = &[
     ('\u{1f6fa}', '\u{1f6fa}'),
     ('\u{1f6fb}', '\u{1f6fc}'),
     ('\u{1f6fd}', '\u{1f6ff}'),
-    ('\u{1f7da}', '\u{1f7df}'),
+    ('\u{1f7dc}', '\u{1f7df}'),
     ('\u{1f7e0}', '\u{1f7eb}'),
     ('\u{1f7ec}', '\u{1f7ef}'),
     ('\u{1f7f0}', '\u{1f7f0}'),
-    ('\u{1f7f1}', '\u{1f7ff}'),
     ('\u{1f80c}', '\u{1f80f}'),
     ('\u{1f848}', '\u{1f84f}'),
     ('\u{1f85a}', '\u{1f85f}'),
@@ -452,24 +452,28 @@ const EXTENDED_PICTOGRAPHIC: &[(char, char)] = &[
     ('\u{1fac6}', '\u{1fac6}'),
     ('\u{1fac7}', '\u{1fac7}'),
     ('\u{1fac8}', '\u{1fac8}'),
-    ('\u{1fac9}', '\u{1facc}'),
+    ('\u{1fac9}', '\u{1facb}'),
+    ('\u{1facc}', '\u{1facc}'),
     ('\u{1facd}', '\u{1facd}'),
     ('\u{1face}', '\u{1facf}'),
     ('\u{1fad0}', '\u{1fad6}'),
     ('\u{1fad7}', '\u{1fad9}'),
     ('\u{1fada}', '\u{1fadb}'),
     ('\u{1fadc}', '\u{1fadc}'),
-    ('\u{1fadd}', '\u{1fade}'),
+    ('\u{1fadd}', '\u{1fadd}'),
+    ('\u{1fade}', '\u{1fade}'),
     ('\u{1fadf}', '\u{1fadf}'),
     ('\u{1fae0}', '\u{1fae7}'),
     ('\u{1fae8}', '\u{1fae8}'),
     ('\u{1fae9}', '\u{1fae9}'),
     ('\u{1faea}', '\u{1faea}'),
-    ('\u{1faeb}', '\u{1faee}'),
+    ('\u{1faeb}', '\u{1faeb}'),
+    ('\u{1faec}', '\u{1faee}'),
     ('\u{1faef}', '\u{1faef}'),
     ('\u{1faf0}', '\u{1faf6}'),
     ('\u{1faf7}', '\u{1faf8}'),
-    ('\u{1faf9}', '\u{1faff}'),
+    ('\u{1faf9}', '\u{1fafa}'),
+    ('\u{1fafb}', '\u{1faff}'),
     ('\u{1fc00}', '\u{1fffd}'),
 ];
 
@@ -848,7 +852,7 @@ mod tests {
     fn pictographic_table_matches_segmentation() {
         // The table is a copy: regenerate it when the crate moves to a newer
         // Unicode version.
-        assert_eq!(unicode_segmentation::UNICODE_VERSION, (17, 0, 0));
+        assert_eq!(unicode_segmentation::UNICODE_VERSION, (18, 0, 0));
         assert!(!EXTENDED_PICTOGRAPHIC.is_empty());
         for &(lo, hi) in EXTENDED_PICTOGRAPHIC {
             assert!(lo <= hi);
