@@ -256,7 +256,7 @@ async fn stolen_certificate_without_key_refused() {
     let mut cfg =
         rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::CryptoProvider {
             kx_groups: vec![tls::X25519MLKEM768],
-            ..rustls::crypto::ring::default_provider()
+            ..tls::ring_provider()
         }))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()

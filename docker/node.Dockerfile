@@ -13,7 +13,7 @@
 # Preparation only (checksum, tree, ownership); nothing of it is kept. It runs
 # on the build platform, whatever the target: it only copies the binary of
 # TARGETARCH and never executes it. Base pinned by digest (multi-architecture
-# index, Alpine 3.24.4).
+# index, Alpine 3.25.0).
 FROM --platform=$BUILDPLATFORM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS prepare
 ARG VERSION
 ARG TARGETARCH

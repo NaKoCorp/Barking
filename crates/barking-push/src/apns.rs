@@ -210,7 +210,7 @@ fn crypto_provider() -> rustls::crypto::CryptoProvider {
             barking_proto::tls::X25519MLKEM768,
             rustls::crypto::ring::kx_group::X25519,
         ],
-        ..rustls::crypto::ring::default_provider()
+        ..barking_proto::tls::ring_provider()
     }
 }
 
