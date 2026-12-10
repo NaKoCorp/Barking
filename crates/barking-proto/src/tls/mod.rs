@@ -51,12 +51,25 @@ static ED25519_ONLY: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     mapping: &[(SignatureScheme::ED25519, &[webpki::ring::ED25519])],
 };
 
+/// The stock `ring` provider, the base every Barking TLS config builds on.
+///
+/// rustls 0.23.48 deprecates it because its own key exchange groups are
+/// classical only; Barking supplies the post-quantum group itself
+/// ([`X25519MLKEM768`]) and overrides `kx_groups` where it matters.
+#[expect(
+    deprecated,
+    reason = "the post-quantum key exchange comes from our own X25519MLKEM768"
+)]
+pub fn ring_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// `ring` provider negotiating `X25519MLKEM768` only: a peer that does not
 /// offer it fails the handshake (no classical fallback).
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
         kx_groups: vec![X25519MLKEM768],
-        ..rustls::crypto::ring::default_provider()
+        ..ring_provider()
     })
 }
 
@@ -427,7 +440,7 @@ mod tests {
         let key = puzzle_key();
         let id = NodeId::from_public_key(&key.verifying_key());
         let (addr, server) = serve_one(&key);
-        let mut classic = rustls::crypto::ring::default_provider();
+        let mut classic = ring_provider();
         classic.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
         let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(classic))
             .with_protocol_versions(&[&rustls::version::TLS13])
