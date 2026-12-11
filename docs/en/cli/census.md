@@ -52,7 +52,7 @@ A census of a single test relay:
       "asn": null,
       "as_name": null,
       "origin": "unverifiable",
-      "software": "0.13.0",
+      "software": "0.13.1",
       "protocol": 6,
       "uptime_secs": 0,
       "storage": "low",
