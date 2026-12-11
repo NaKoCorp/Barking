@@ -57,7 +57,7 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 ## The node runs but nobody reaches it
 
 - **`[dht] without public_addr: table disabled, plain relay` in the log.** The node is outside the hash table, and release builds of the clients will not use it. Set `[dht] public_addr`: see [Network](network.md#join-the-hash-table).
-- **`table: 0 peers reached at startup`.** The node knows no other node. In this release the built-in list is empty: add a `bootstrap` entry.
+- **`table: 0 peers reached at startup`.** The node reached no other node: neither its saved peers, nor the built-in list, nor its `bootstrap` entries. Check that outgoing UDP is allowed. With `allow_private_addrs`, the built-in list is skipped: add a `bootstrap` entry.
 - **Clients cannot connect.** Check that UDP (not TCP) reaches the port from outside: the router's forwarding, the host's firewall, the provider's panel, and IPv6 rules too. See [Ports and firewall](network.md#ports-and-firewall).
 - **`barking node add` fails with `could not prove its identity at this address`.** The address or the identifier given to the client does not match this node, or the port is closed.
 - **Many `RateLimited` or `NodeFull` refusals in the log line.** A limit is reached. See [Resources](operate.md#resources).
@@ -66,7 +66,7 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 
 | Log line | Cause |
 |---|---|
-| `origin: lookup failed, retrying later` | Team Cymru did not answer, or the resolver failed. The node retries an hour later and keeps the last origin it knew. |
+| `origin: lookup failed, retrying in <n> min` | Team Cymru did not answer, or the resolver failed, 3 times in a row. The node retries after 1, 5, then 15 minutes, then hourly, and keeps the last origin it knew. One line right after startup is common: a resolver often fails the first query of a name. |
 | `origin: system DNS configuration unreadable, no lookup` | The node could not read the system resolver configuration (`/etc/resolv.conf`). In a container on an empty base, check that Docker provides one. |
 
 To stop the lookup, set `[info] origin_lookup = false`.

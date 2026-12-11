@@ -133,13 +133,13 @@ public_addr = ["203.0.113.7:4433", "[2001:db8::7]:4433"]
 
 Extra nodes to contact at startup, as `identifier@ip:port`. Default: none.
 
-The node tries them when fewer than 3 of the peers it saved answer, after the list built into the binary. In this release the built-in list is empty, so a new node needs at least one entry here to find the others.
+The node tries them when fewer than 3 of the peers it saved answer, after the list built into the binary (the public relays run by the maintainer). A node with `allow_private_addrs` skips the built-in list and needs at least one entry here.
 
 ### `allow_private_addrs`
 
 Accepts non-routable addresses: in `public_addr`, in peers' records, and for push relays in wake-ups and `probe_relays`. Default: `false`.
 
-For tests and closed local networks only. Release builds of the clients refuse such nodes anyway.
+For tests and closed local networks only. Release builds of the clients refuse such nodes anyway. Such a node never contacts the built-in bootstrap list: only the `bootstrap` entries.
 
 ### `replication_bytes_per_hour`
 
@@ -171,7 +171,7 @@ The node's public self-report, the `Info` request. Anyone can send it; the app s
 
 Looks up the origin of the node: the autonomous system and the country of its own public address. Default: `true`.
 
-The lookup runs at startup, then 24 hours after a success or 1 hour after a failure, through Team Cymru's DNS service (`origin.asn.cymru.com` for IPv4, `origin6.asn.cymru.com` for IPv6, then `AS<n>.asn.cymru.com` for the operator's name). The query names contain the node's address, so the system resolver and Team Cymru see it. It is the address the node already publishes in its record. The answers are plain DNS, not authenticated: a resolver on the path can forge them, and the app then shows a mismatch with its own IP database.
+The lookup runs at startup, then 24 hours after a success. Each query is tried 3 times, 2 seconds apart; after a failed lookup the next ones come 1, 5 and 15 minutes later, then every hour until one succeeds. It goes through Team Cymru's DNS service (`origin.asn.cymru.com` for IPv4, `origin6.asn.cymru.com` for IPv6, then `AS<n>.asn.cymru.com` for the operator's name). The query names contain the node's address, so the system resolver and Team Cymru see it. It is the address the node already publishes in its record. The answers are plain DNS, not authenticated: a resolver on the path can forge them, and the app then shows a mismatch with its own IP database.
 
 Without a public address in `[dht]`, nothing is looked up. With `false`, the report carries no origin.
 

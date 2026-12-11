@@ -8,7 +8,9 @@ pub mod table;
 use barking_packet::MailboxId;
 use barking_proto::{NodeId, NodeRecord};
 
-pub use bootstrap::{BootstrapEntry, BootstrapError, builtin_bootstrap, parse_bootstrap};
+pub use bootstrap::{
+    BootstrapEntry, BootstrapError, builtin_bootstrap, builtin_bootstrap_for, parse_bootstrap,
+};
 pub use lookup::{Lookup, Suspect, filter_nodes};
 pub use table::{DiversityLimits, Insert, Peer, Reject, RoutingTable};
 

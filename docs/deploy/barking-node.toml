@@ -78,7 +78,8 @@ pow_bits = 18
 # published in the node's signed record.
 # public_addr = ["203.0.113.7:4433", "[2001:db8::7]:4433"]
 # Additional bootstrap nodes `identifier@address:port`, tried after
-# the list built into the binary.
+# the list built into the binary (the maintainer's public relays; skipped
+# with `allow_private_addrs`).
 # bootstrap = []
 # Accepts non-routable addresses, for peers and push relays alike: tests
 # and local networks only.
@@ -108,7 +109,8 @@ pow_bits = 18
 
 # Public self-report of the node (`Info` request). The origin (autonomous
 # system and country of the node's own public address) is looked up at
-# startup, then daily, through Team Cymru's DNS service. The query name
+# startup, then daily (after a failure: 1, 5, 15 min, then hourly), through
+# Team Cymru's DNS service. The query name
 # contains the node's address, so the system resolver and Team Cymru see it.
 # Default: true. Without a public address in [dht], nothing is looked up.
 # [info]

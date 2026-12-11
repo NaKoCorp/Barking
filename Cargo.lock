@@ -314,6 +314,7 @@ name = "barking-ffi"
 version = "0.13.0"
 dependencies = [
  "barking-core",
+ "barking-dht",
  "barking-net",
  "barking-node",
  "barking-proto",
