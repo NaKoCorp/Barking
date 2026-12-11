@@ -92,7 +92,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "barking-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "barking-hybrid",
  "barking-packet",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "barking-dht"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "barking-packet",
  "barking-proto",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "barking-hybrid"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "hkdf",
  "ml-kem",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "barking-packet"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "blake3",
  "curve25519-dalek",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "barking-proto"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "argon2",
  "barking-hybrid",

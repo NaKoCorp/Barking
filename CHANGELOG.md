@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.13.0](https://github.com/NaKoCorp/Barking/compare/v0.12.0...v0.13.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **attachments:** chunk delete signatures, deposit proofs and attachment references change; nodes and apps must be updated together. The node schema v6 gains chunk groups in place.
+* **core:** attachment groundwork — encrypted chunk store, transfers, re-upload ([#130](https://github.com/NaKoCorp/Barking/issues/130))
+* **core:** automatic resend of messages and invitations ([#127](https://github.com/NaKoCorp/Barking/issues/127))
+
+### Features
+
+* **core:** attachment groundwork — encrypted chunk store, transfers, re-upload ([#130](https://github.com/NaKoCorp/Barking/issues/130)) ([e721de8](https://github.com/NaKoCorp/Barking/commit/e721de8120e3c7602c2ccef32cfe108d531e41bb))
+* **core:** automatic resend of messages and invitations ([#127](https://github.com/NaKoCorp/Barking/issues/127)) ([5c83d83](https://github.com/NaKoCorp/Barking/commit/5c83d83e568c7820a52b6b7b05e1d24d66ee67df))
+* **ios:** Face ID lock step in onboarding, GitHub star and sponsor rows, clip mute and My code fixes ([#123](https://github.com/NaKoCorp/Barking/issues/123)) ([6c3d2d0](https://github.com/NaKoCorp/Barking/commit/6c3d2d02df72d5f4f1e29569b9ea13584fafe602))
+* **ios:** Face ID opens the identity only when it is needed ([#126](https://github.com/NaKoCorp/Barking/issues/126)) ([100e131](https://github.com/NaKoCorp/Barking/commit/100e131c234016113fee8b76679af233fc4c9e53))
+* **ios:** file attachments — pick, send as is, Quick Look and share ([#140](https://github.com/NaKoCorp/Barking/issues/140)) ([9bdcb3d](https://github.com/NaKoCorp/Barking/commit/9bdcb3d5096ea2eabf15ab46617e883ed5cc2f83))
+* **ios:** photo attachments — albums, preview, viewer, camera, save and share ([#133](https://github.com/NaKoCorp/Barking/issues/133)) ([ea47856](https://github.com/NaKoCorp/Barking/commit/ea478564c51b6c7f26feb6fa06b6b93bff568f98))
+* **ios:** share to Barking from the iOS share sheet (partie G) ([#142](https://github.com/NaKoCorp/Barking/issues/142)) ([aa8b73d](https://github.com/NaKoCorp/Barking/commit/aa8b73d3eb99dfe5472a7fa2e5f0b4db06390f35))
+* **ios:** video attachments — compress, send, play, save and share ([#135](https://github.com/NaKoCorp/Barking/issues/135)) ([05d08f0](https://github.com/NaKoCorp/Barking/commit/05d08f091157df4924124ed186a7956d7f275c17))
+* **ios:** voice messages — record, review, send, play, chain and lock screen ([#137](https://github.com/NaKoCorp/Barking/issues/137)) ([259a1f8](https://github.com/NaKoCorp/Barking/commit/259a1f84fac1003375434bb519d24080fec20ee4))
+
+
+### Bug Fixes
+
+* **attachments:** attachment security review fixes ([#146](https://github.com/NaKoCorp/Barking/issues/146)) ([b2e42fb](https://github.com/NaKoCorp/Barking/commit/b2e42fb7e532a104e779e72008ff73c6504bb967))
+* **deps:** ecdsa 0.17.1 replaces 0.17.0, yanked from crates.io ([#145](https://github.com/NaKoCorp/Barking/issues/145)) ([e2f3da5](https://github.com/NaKoCorp/Barking/commit/e2f3da5c4c448f39aee4e94809be1ab20051a987))
+* **deps:** ecdsa 0.17.1 replaces 0.17.0, yanked from crates.io, which cargo-deny refuses ([e2f3da5](https://github.com/NaKoCorp/Barking/commit/e2f3da5c4c448f39aee4e94809be1ab20051a987))
+* **ios:** attachment screens meet the partie H design rules (contrast, reserved space, one ring, one curve, AX sizes) ([#143](https://github.com/NaKoCorp/Barking/issues/143)) ([9be87ee](https://github.com/NaKoCorp/Barking/commit/9be87eeac974f13f3ec8cf088cb4ad4694145f7a))
+* main builds again after the rustls, alpine and lockfile updates ([#149](https://github.com/NaKoCorp/Barking/issues/149)) ([fcac52f](https://github.com/NaKoCorp/Barking/commit/fcac52f78b1c974eb94b340c8399d91513b366dc))
+
 ## [0.12.0](https://github.com/NaKoCorp/Barking/compare/v0.11.0...v0.12.0) (2026-12-06)
 
 
