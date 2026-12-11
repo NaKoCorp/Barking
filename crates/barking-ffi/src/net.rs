@@ -10,6 +10,7 @@ use barking_core::attachment::NetKind;
 use barking_core::core::{BackupError as CoreBackupError, SlotDelete};
 use barking_core::identity::root::Fingerprint;
 use barking_core::{Core, CoreError, ReceiveOutcome, SyncKind};
+use barking_dht::builtin_bootstrap_for;
 use barking_net::push::{PushConfig, PushPrefs};
 use barking_net::slots::{self, SlotLookup, SlotOptions};
 use barking_net::{NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
@@ -228,6 +229,7 @@ fn slot_options(wait: Duration, allow_private: bool) -> SlotOptions {
     SlotOptions {
         deadline: wait,
         allow_private,
+        builtin: builtin_bootstrap_for(allow_private),
         ..SlotOptions::default()
     }
 }
@@ -680,6 +682,7 @@ impl Device {
                     let opts = SyncOptions {
                         deadline: deadline.saturating_sub(started.elapsed()),
                         allow_private: opts_private,
+                        builtin: builtin_bootstrap_for(opts_private),
                         push: PushConfig::effective(core)?,
                         ..SyncOptions::default()
                     };
@@ -724,7 +727,8 @@ impl Device {
             let opts_private = self.allow_private();
             let opts = QuickOptions {
                 deadline: Duration::from_millis(deadline_ms),
-                allow_private: self.allow_private(),
+                allow_private: opts_private,
+                builtin: builtin_bootstrap_for(opts_private),
                 ..QuickOptions::default()
             };
             self.with_core_sync(|core| {

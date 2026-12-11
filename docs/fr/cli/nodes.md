@@ -15,11 +15,11 @@ Au début d'une synchronisation, quand moins de 3 relais connus répondent, le c
 1. **La vue enregistrée.** Les relais rencontrés lors des synchronisations précédentes.
 2. **Les cartes de vos contacts.** Une carte peut porter jusqu'à trois relais de son propriétaire.
 3. **Les nœuds ajoutés à la main** avec `barking node add`.
-4. **La liste intégrée au binaire.** Dans cette release, cette liste est vide : aucun relais public n'y figure encore.
+4. **La liste intégrée au binaire.** Les relais publics du mainteneur.
 
 Dès qu'un relais répond, des recherches dans la table de hachage apportent les fiches d'autres nœuds. Le client vérifie chaque fiche (signature, énigme d'identité, adresse routable) avant de contacter quoi que ce soit.
 
-Sur une identité toute neuve, sans contacts, le client ne connaît donc aucun relais. `barking sync` s'arrête alors avec `no known node: add a contact or a node`. Ajouter un contact dont la carte porte des relais, ou ajouter un nœud à la main, règle le problème.
+Même une identité toute neuve, sans contacts, trouve donc des relais. Si aucun ne répond, `barking sync` s'arrête avec `no known node: add a contact or a node`. Ajouter un contact dont la carte porte des relais, ou ajouter un nœud à la main, règle le problème.
 
 Votre propre carte porte elle aussi jusqu'à trois relais, tirés au hasard parmi ceux qui fonctionnent bien pour vous, et jamais parmi les relais responsables de vos propres boîtes aux lettres.
 

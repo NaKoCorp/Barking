@@ -94,7 +94,7 @@ The CLI asks for a passphrase and stores its data in `~/.barking` (use `--home <
 `send` writes packet files **and** queues the message for network delivery. Each participant runs `sync` to push pending packets, receive messages and exchange delivery receipts. Synchronization is manual for now.
 
 > [!NOTE]
-> The built-in [bootstrap list](crates/barking-dht/bootstrap.toml) is empty. Add a reachable relay with `barking node add`, or get one from a contact card that carries valid node records.
+> The client finds its first relays in the built-in [bootstrap list](crates/barking-dht/bootstrap.toml): the public relays run by the maintainer. You can also add a relay with `barking node add`, or get one from a contact card that carries valid node records.
 
 ## 🖧 Run a relay
 

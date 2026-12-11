@@ -19,7 +19,7 @@ A node with a public address joins the hash table that relays form together. Cli
 
    One IPv4 address, one IPv6 address, or one of each. It must be an IP address (it goes into a signed record) and a routable one. Each family needs a listen address that serves it: `[::]` serves both on Linux. See [Configuration](configuration.md#dht).
 
-2. **Give it a way in.** At startup, the node contacts the peers it saved. When fewer than 3 answer, it tries the list built into the binary, then the `bootstrap` entries of the configuration. In this release the built-in list is empty, so a new node needs at least one known node:
+2. **Give it a way in.** At startup, the node contacts the peers it saved. When fewer than 3 answer, it tries the list built into the binary (the public relays run by the maintainer), then the `bootstrap` entries of the configuration. A node on the public network needs nothing more. To join through other nodes as well, list them:
 
    ```toml
    [dht]

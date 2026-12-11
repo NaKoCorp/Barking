@@ -15,11 +15,11 @@ At the start of a sync, when fewer than 3 known relays answer, the client looks 
 1. **The saved view.** The relays it met in earlier syncs.
 2. **Your contacts' cards.** A card can carry up to three relays of its owner.
 3. **The nodes you added by hand** with `barking node add`.
-4. **The list built into the binary.** In this release, this list is empty: no public relay is listed yet.
+4. **The list built into the binary.** The public relays run by the maintainer.
 
 Once one relay answers, lookups in the hash table bring the records of others. The client checks every record (signature, identity puzzle, a routable address) before it dials anything.
 
-So on a fresh identity with no contacts, the client knows no relay at all. `barking sync` then stops with `no known node: add a contact or a node`. Adding a contact whose card carries relays, or adding a node by hand, solves it.
+So even a fresh identity with no contacts finds relays. If none of them answers, `barking sync` stops with `no known node: add a contact or a node`. Adding a contact whose card carries relays, or adding a node by hand, solves it.
 
 Your own card carries up to three relays too, drawn at random among those that work well for you, and never among the relays responsible for your own mailboxes.
 
