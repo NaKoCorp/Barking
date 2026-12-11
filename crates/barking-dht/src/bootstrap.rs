@@ -52,6 +52,17 @@ pub fn builtin_bootstrap() -> Vec<BootstrapEntry> {
         .unwrap_or_default()
 }
 
+/// The built-in list for a node or client that does or does not accept
+/// private addresses. One that does (`allow_private`: tests, a local
+/// network) gets none, so it never dials the public relays.
+pub fn builtin_bootstrap_for(allow_private: bool) -> Vec<BootstrapEntry> {
+    if allow_private {
+        Vec::new()
+    } else {
+        builtin_bootstrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,14 +91,23 @@ mod tests {
             parse_bootstrap(&format!("{id}@[2a01::1]")),
             Err(BootstrapError::BadAddr)
         );
-        assert!(builtin_bootstrap().is_empty());
+    }
+
+    #[test]
+    fn builtin_list_only_for_the_public_network() {
+        assert!(!builtin_bootstrap().is_empty());
+        assert_eq!(builtin_bootstrap_for(false), builtin_bootstrap());
+        assert!(builtin_bootstrap_for(true).is_empty());
     }
 
     #[test]
     fn builtin_list_is_valid() {
         let file: BootstrapFile = toml::from_str(BUILTIN).unwrap();
+        let mut ids = std::collections::HashSet::new();
         for entry in &file.nodes {
-            parse_bootstrap(entry).unwrap();
+            let e = parse_bootstrap(entry).unwrap();
+            assert!(ids.insert(e.id), "duplicate node: {entry}");
         }
+        assert_eq!(builtin_bootstrap().len(), file.nodes.len());
     }
 }

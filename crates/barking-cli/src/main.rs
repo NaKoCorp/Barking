@@ -605,8 +605,10 @@ fn run(cli: Cli) -> CliResult<()> {
 fn sync(home: &Path) -> CliResult<()> {
     let mut core = nodes::open(home)?;
     before_sync(&mut core, now());
+    let allow_private = nodes::allow_private();
     let opts = barking_net::SyncOptions {
-        allow_private: nodes::allow_private(),
+        allow_private,
+        builtin: barking_dht::builtin_bootstrap_for(allow_private),
         ..barking_net::SyncOptions::default()
     };
     // The runtime only exists for the duration of the sync.

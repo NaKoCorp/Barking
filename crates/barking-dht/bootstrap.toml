@@ -1,10 +1,21 @@
 # Bootstrap list built into the binary: public nodes tried at startup
 # when fewer than 3 nodes from `peers` respond, before the config's `bootstrap`.
+# Nodes and clients that accept private addresses (tests, a local network)
+# skip it (`builtin_bootstrap_for`).
 # Format: one "<base32 identifier>@<ip:port>" entry per node, for example
-#   nodes = [
-#     "<identifier>@203.0.113.7:4433",
-#     "<identifier>@[2001:db8::7]:4433",
-#   ]
-# Empty as long as no public node exists; the maintainer fills it in at the
-# first launch.
-nodes = []
+#   "<identifier>@203.0.113.7:4433" or "<identifier>@[2001:db8::7]:4433".
+# The relays run by the maintainer: keep only nodes meant to stay up.
+nodes = [
+  # France, OVH
+  "4AO3NI57ENAMFBKY7QVM5MNR4ENSYTPJIAEM57NZRDKTNR5OKSKA@193.70.38.15:4433",
+  "XSOMEV3QZ73UHJZRUE4VGNB6VVZ4YO4IBEB4DOJAVIP7W5HM4DGQ@193.70.90.129:4433",
+  "5LDBRFJGTN7ENGGFZLKDFVT5JYBHINNDRWGD6U6JCX2T32JZTZZQ@164.132.110.129:4433",
+  # United Kingdom, OVH
+  "BELJRLZZ452DTSPCEDO7LGBVEF5DW5JKVZPGWLWRNTJKBVFKNVRQ@57.129.177.24:4433",
+  "A3VA3FZONDCH6TAYY4J5TEPMI2TMU35TIHE47C2PEHIEB4TM7A2Q@57.129.177.234:4433",
+  # Germany, netcup
+  "P7ZHBCLMBSORDM4KC4F3LK2WBEJTHBV56NYH2QHD2CEVDM6CM2AA@62.83.123.84:4433",
+  # Canada, OVH
+  "HIXB5FTPERF2ENA3XKB7ZADECDJDIGQFNXAIAUXMJBYPMUHJRXMA@167.114.121.115:4433",
+  "WN7U6LCD4W2OHRGSWMJRS5W5J6BVS6IYT36VAFN5PU5J7ULHN6PA@167.114.121.116:4433",
+]
