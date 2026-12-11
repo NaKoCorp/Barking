@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.1](https://github.com/NaKoCorp/Barking/compare/v0.13.0...v0.13.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **node:** origin lookup retries soon, built-in bootstrap lists the public relays ([#150](https://github.com/NaKoCorp/Barking/issues/150)) ([8fe01fc](https://github.com/NaKoCorp/Barking/commit/8fe01fc83b414996e8e0002573cf929531d1a5d6))
+
 ## [0.13.0](https://github.com/NaKoCorp/Barking/compare/v0.12.0...v0.13.0) (2026-12-10)
 
 
