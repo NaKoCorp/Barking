@@ -163,3 +163,13 @@ pub const ATTACHMENT_AAD: &[u8] = b"barking/v1/attachment";
 
 /// Signature domain of a chunk deletion (shared with `barking-proto`).
 pub const CHUNK_DELETE: &[u8] = b"barking/v1/chunk-delete";
+
+/// HKDF info of the moderation seal (spec §5.2): the AEAD key of a file
+/// sealed to the moderation key (`moderation.rs`).
+pub const MODERATION_SEAL: &[u8] = b"barking/v0/moderation-seal";
+
+/// HKDF label deriving the moderation key's X25519 secret from its secret.
+pub const MODERATION_SEAL_X25519: &[u8] = b"barking/v0/moderation-seal/x25519";
+
+/// HKDF label deriving the moderation key's ML-KEM-768 seed from its secret.
+pub const MODERATION_SEAL_MLKEM: &[u8] = b"barking/v0/moderation-seal/mlkem";

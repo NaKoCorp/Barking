@@ -3,6 +3,7 @@
 //! `barking-net`).
 
 mod census;
+mod keys;
 mod nodes;
 mod passphrase;
 
@@ -166,6 +167,10 @@ enum Command {
         #[arg(long, value_name = "SECS", default_value_t = 600)]
         deadline: u64,
     },
+    /// Creates the moderation, bulletin and reserve key pairs and prints
+    /// their public halves. Needs no identity.
+    #[command(subcommand)]
+    Keys(keys::KeysCommand),
 }
 
 #[derive(Subcommand)]
@@ -362,6 +367,10 @@ fn run(cli: Cli) -> CliResult<()> {
     {
         return census::run(ipdb.as_deref(), out.as_deref(), *deadline);
     }
+    let cli = match cli.command {
+        Command::Keys(cmd) => return keys::run(cmd),
+        command => Cli { command, ..cli },
+    };
     let home = match cli.home {
         Some(h) => h,
         None => default_home()?,
@@ -595,7 +604,9 @@ fn run(cli: Cli) -> CliResult<()> {
         Command::Link(cmd) => link(&home, cmd)?,
         Command::Node(cmd) => nodes::run(&home, cmd)?,
         Command::Sync => return sync(&home),
-        Command::Census { .. } => unreachable!("handled before the data directory"),
+        Command::Census { .. } | Command::Keys(_) => {
+            unreachable!("handled before the data directory")
+        }
     }
     Ok(())
 }

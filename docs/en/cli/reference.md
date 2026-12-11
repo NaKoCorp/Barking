@@ -347,6 +347,39 @@ Walks the network from the seeds of `BARKING_SEEDS` and writes the nodes that an
 | `--deadline <SECS>` | Overall time limit, in seconds. Default: `600`. |
 | `--ipdb <FILE>` | IP base (`ipdb.bin`) to place each node by the address it answered on. |
 
+## Moderation keys
+
+These commands create the keys NakoCorp uses for moderation. They need no identity, and a user never runs them.
+
+### barking keys new
+
+```text
+barking keys new <moderation|bulletin|reserve> --out <FILE>
+```
+
+Creates a key pair, writes its private half to `<FILE>` (one line, permissions `0600`) and prints its public half. An existing file is never overwritten: `<FILE> already exists`.
+
+| Kind | Key | Public half |
+|---|---|---|
+| `moderation` | Hybrid X25519 + ML-KEM-768 key that report files are sealed to. | 1,216 bytes |
+| `bulletin` | Ed25519 key that signs the moderation bulletin at each deployment of the site. | 32 bytes |
+| `reserve` | Ed25519 key kept offline. It only signs a bulletin that retires the bulletin key. | 32 bytes |
+
+The public half is printed as two lines:
+
+```text
+keyid=<16 hexadecimal characters: the first 8 bytes of SHA-256 of the public key>
+public=<the public key in hexadecimal>
+```
+
+### barking keys public
+
+```text
+barking keys public <FILE>
+```
+
+Prints the two lines of `keys new` again from a private key file. Any other file: `Not a moderation, bulletin or reserve key file`.
+
 ## Environment variables
 
 | Variable | Used by | Effect |

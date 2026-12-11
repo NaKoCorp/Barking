@@ -347,6 +347,39 @@ Parcourt le réseau à partir des nœuds de `BARKING_SEEDS` et écrit en JSON, s
 | `--deadline <SECS>` | Durée maximale de l'ensemble, en secondes. Par défaut : `600`. |
 | `--ipdb <FILE>` | Base d'adresses IP (`ipdb.bin`) pour situer chaque nœud d'après l'adresse sur laquelle il a répondu. |
 
+## Clés de modération
+
+Ces commandes créent les clés dont NakoCorp se sert pour la modération. Elles n'ont besoin d'aucune identité, et une personne qui utilise Barking n'a jamais à les lancer.
+
+### barking keys new
+
+```text
+barking keys new <moderation|bulletin|reserve> --out <FICHIER>
+```
+
+Crée une paire de clés, écrit sa moitié privée dans `<FICHIER>` (une ligne, permissions `0600`) et affiche sa moitié publique. Un fichier existant n'est jamais écrasé : `<FICHIER> already exists`.
+
+| Type | Clé | Moitié publique |
+|---|---|---|
+| `moderation` | Clé hybride X25519 + ML-KEM-768 pour laquelle les dossiers de signalement sont scellés. | 1 216 octets |
+| `bulletin` | Clé Ed25519 qui signe le bulletin de modération à chaque déploiement du site. | 32 octets |
+| `reserve` | Clé Ed25519 gardée hors ligne. Elle ne signe qu'un bulletin qui retire la clé de bulletin. | 32 octets |
+
+La moitié publique s'affiche sur deux lignes :
+
+```text
+keyid=<16 caractères hexadécimaux : les 8 premiers octets du SHA-256 de la clé publique>
+public=<la clé publique en hexadécimal>
+```
+
+### barking keys public
+
+```text
+barking keys public <FICHIER>
+```
+
+Réaffiche les deux lignes de `keys new` à partir d'un fichier de clé privée. Tout autre fichier : `Not a moderation, bulletin or reserve key file`.
+
 ## Variables d'environnement
 
 | Variable | Utilisée par | Effet |

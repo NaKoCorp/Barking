@@ -17,6 +17,7 @@ barking-net.workspace = true
 barking-proto.workspace = true
 clap.workspace = true
 data-encoding.workspace = true
+ed25519-dalek.workspace = true
 rand.workspace = true
 rpassword.workspace = true
 serde.workspace = true

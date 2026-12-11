@@ -2,6 +2,7 @@
 //! node identity, pinned TLS and QUIC client.
 
 pub mod addr;
+pub mod bulletin;
 pub mod chunk;
 pub mod client;
 pub mod frame;

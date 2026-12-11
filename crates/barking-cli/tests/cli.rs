@@ -1798,3 +1798,95 @@ mod census {
         assert!(!stderr.contains("198.51.100.7"), "{stderr}");
     }
 }
+
+/// `barking keys new <kind> --out FILE`: the `keyid=` and `public=` lines it
+/// prints, and the private key file's text.
+fn new_key(kind: &str) -> (TempDir, PathBuf, String, Vec<u8>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(format!("{kind}.key"));
+    let out = Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "new", kind, "--out"])
+        .arg(&file)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    let mut lines = out.lines();
+    let keyid = lines.next().unwrap().strip_prefix("keyid=").unwrap().to_owned();
+    let public = lines.next().unwrap().strip_prefix("public=").unwrap();
+    let public = data_encoding::HEXLOWER.decode(public.as_bytes()).unwrap();
+    assert_eq!(lines.next(), None);
+    assert_eq!(keyid.len(), 16);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // `keys public` prints the same lines from the file.
+    Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "public"])
+        .arg(&file)
+        .assert()
+        .success()
+        .stdout(out.clone());
+    let text = fs::read_to_string(&file).unwrap();
+    (dir, file, keyid, public, text)
+}
+
+#[test]
+fn keys_moderation_seal_open_roundtrip() {
+    use barking_core::moderation::{self, ModerationKey, PUBLIC_KEY_LEN};
+    let (_dir, file, keyid, public, text) = new_key("moderation");
+    let public: [u8; PUBLIC_KEY_LEN] = public.try_into().unwrap();
+    assert_eq!(keyid, data_encoding::HEXLOWER.encode(&moderation::key_id(&public)));
+    // Sealed to the printed public half, opened with the file.
+    let sealed = moderation::seal(&public, b"report", &mut rand::rng()).unwrap();
+    let key = ModerationKey::from_secret_text(&text).unwrap();
+    assert_eq!(key.open(&sealed).unwrap().as_slice(), b"report");
+    // Never overwritten.
+    Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "new", "moderation", "--out"])
+        .arg(&file)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn keys_bulletin_and_reserve_sign_verify_roundtrip() {
+    use barking_proto::bulletin::{self, KeyRole};
+    for (kind, role, other) in [
+        ("bulletin", KeyRole::Bulletin, KeyRole::Reserve),
+        ("reserve", KeyRole::Reserve, KeyRole::Bulletin),
+    ] {
+        let (_dir, _file, keyid, public, text) = new_key(kind);
+        let public =
+            ed25519_dalek::VerifyingKey::from_bytes(&public.try_into().unwrap()).unwrap();
+        assert_eq!(keyid, data_encoding::HEXLOWER.encode(&bulletin::key_id(&public)));
+        // Signed with the file, verified with the printed public half.
+        let key = bulletin::from_secret_text(role, &text).unwrap();
+        assert!(bulletin::from_secret_text(other, &text).is_none());
+        let sig = bulletin::sign_payload(&key, b"{\"schema\":1}");
+        assert!(bulletin::verify_payload(&public, b"{\"schema\":1}", &sig));
+    }
+}
+
+#[test]
+fn keys_public_refuses_other_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x.key");
+    fs::write(&file, "hello\n").unwrap();
+    Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "public"])
+        .arg(&file)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Not a moderation"));
+}
