@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use barking_dht::builtin_bootstrap;
+use barking_dht::builtin_bootstrap_for;
 use barking_proto::{NodeId, NodeRecord};
 use tokio::sync::watch;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
@@ -93,10 +93,10 @@ async fn startup(dht: &Arc<Dht>, shared: &Arc<Shared>) {
     tracing::info!("table: {} peers after the self lookup", dht.table().len());
 }
 
-/// Contacts the built-in list then the config's; number of nodes
-/// reached.
+/// Contacts the built-in list (none when private addresses are allowed)
+/// then the config's; number of nodes reached.
 async fn bootstrap(dht: &Arc<Dht>) -> usize {
-    let entries = builtin_bootstrap()
+    let entries = builtin_bootstrap_for(dht.config().allow_private_addrs)
         .into_iter()
         .chain(dht.config().bootstrap.iter().copied())
         .map(|e| (e.id, vec![e.addr]))

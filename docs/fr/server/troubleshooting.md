@@ -57,7 +57,7 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 ## Le nœud tourne mais personne ne le joint
 
 - **`[dht] without public_addr: table disabled, plain relay` dans le journal.** Le nœud est hors de la table de hachage, et les compilations release des clients ne s'en serviront pas. Renseignez `[dht] public_addr` : voir [Réseau](network.md#rejoindre-la-table-de-hachage).
-- **`table: 0 peers reached at startup`.** Le nœud ne connaît aucun autre nœud. Dans cette release, la liste intégrée est vide : ajoutez une entrée `bootstrap`.
+- **`table: 0 peers reached at startup`.** Le nœud n'a joint aucun autre nœud : ni ses pairs enregistrés, ni la liste intégrée, ni ses entrées `bootstrap`. Vérifiez que l'UDP sortant est autorisé. Avec `allow_private_addrs`, la liste intégrée est ignorée : ajoutez une entrée `bootstrap`.
 - **Les clients n'arrivent pas à se connecter.** Vérifiez que l'UDP (pas le TCP) atteint le port depuis l'extérieur : redirection du routeur, pare-feu de la machine, interface de l'hébergeur, et règles IPv6 aussi. Voir [Ports et pare-feu](network.md#ports-et-pare-feu).
 - **`barking node add` échoue avec `could not prove its identity at this address`.** L'adresse ou l'identifiant donnés au client ne correspondent pas à ce nœud, ou le port est fermé.
 - **Beaucoup de refus `RateLimited` ou `NodeFull` dans la ligne de journal.** Une limite est atteinte. Voir [Ressources](operate.md#ressources).
@@ -66,7 +66,7 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 
 | Ligne de journal | Cause |
 |---|---|
-| `origin: lookup failed, retrying later` | Team Cymru n'a pas répondu, ou le résolveur a échoué. Le nœud réessaie une heure plus tard et garde la dernière origine connue. |
+| `origin: lookup failed, retrying in <n> min` | Team Cymru n'a pas répondu, ou le résolveur a échoué, 3 fois de suite. Le nœud réessaie après 1, 5 puis 15 minutes, puis toutes les heures, et garde la dernière origine connue. Une ligne juste après le démarrage est courante : un résolveur échoue souvent à la première requête d'un nom. |
 | `origin: system DNS configuration unreadable, no lookup` | Le nœud n'a pas pu lire la configuration du résolveur du système (`/etc/resolv.conf`). Dans un conteneur sur une base vide, vérifiez que Docker en fournit une. |
 
 Pour arrêter la recherche, réglez `[info] origin_lookup = false`.

@@ -10,9 +10,15 @@
 //! Cymru) see it: `[info] origin_lookup = false` turns the lookup off. The
 //! address and the raw answers are never logged.
 //!
-//! Refresh: every `REFRESH_PERIOD` (24 h) after a success; after any failure
-//! (either query), a retry every `RETRY_PERIOD` (1 h). A failure keeps the
-//! last origin known, if any.
+//! Each query is tried up to `QUERY_TRIES` times, `QUERY_RETRY_DELAY` apart:
+//! a resolver whose cache is cold often fails the first query of a name
+//! (SERVFAIL or timeout) and answers it a moment later. The resolver keeps
+//! no cache of its own, so a retry never gets a failure served again.
+//!
+//! Refresh: every `REFRESH_PERIOD` (24 h) after a success. After a failed
+//! lookup (either query), the next ones come after each delay of
+//! `RETRY_BACKOFF` (1, 5, then 15 min), then every `RETRY_PERIOD` (1 h) until
+//! one succeeds. A failure keeps the last origin known, if any.
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -28,10 +34,29 @@ use crate::info::InfoState;
 
 /// Delay before the next lookup after a success.
 pub const REFRESH_PERIOD: Duration = Duration::from_secs(24 * 3600);
-/// Delay before the next lookup after a failure.
+/// Delays before the next lookup after the first failures in a row.
+pub const RETRY_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+];
+/// Delay before the next lookup once `RETRY_BACKOFF` is used up.
 pub const RETRY_PERIOD: Duration = Duration::from_secs(3600);
-/// Deadline of one pair of queries.
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tries of each query within one lookup.
+pub const QUERY_TRIES: usize = 3;
+/// Pause between two tries of a query.
+pub const QUERY_RETRY_DELAY: Duration = Duration::from_secs(2);
+/// Deadline of one pair of queries, tries included.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Delay before the next lookup after `failures` failed lookups in a row
+/// (at least 1).
+pub fn retry_delay(failures: usize) -> Duration {
+    RETRY_BACKOFF
+        .get(failures.saturating_sub(1))
+        .copied()
+        .unwrap_or(RETRY_PERIOD)
+}
 
 /// A DNS lookup failed (no answer, timeout, resolver error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -48,9 +73,12 @@ pub trait TxtLookup: Send + Sync + 'static {
 pub struct HickoryLookup(TokioResolver);
 
 impl HickoryLookup {
-    /// Fails when the system configuration cannot be read.
+    /// Fails when the system configuration cannot be read. No cache: two
+    /// lookups a day gain nothing from one, and a cached failure would
+    /// defeat the tries of `txt_retry`.
     pub fn from_system() -> Result<HickoryLookup, LookupError> {
-        let b = TokioResolver::builder_tokio().map_err(|_| LookupError)?;
+        let mut b = TokioResolver::builder_tokio().map_err(|_| LookupError)?;
+        b.options_mut().cache_size = 0;
         Ok(HickoryLookup(b.build().map_err(|_| LookupError)?))
     }
 }
@@ -133,10 +161,28 @@ fn is_public(ip: IpAddr) -> bool {
     routable(&SocketAddr::new(ip, 1))
 }
 
+/// `lookup.txt(name)`, tried up to `QUERY_TRIES` times on a failure. An
+/// answer, even one that does not parse, is not retried.
+async fn txt_retry(lookup: &impl TxtLookup, name: &str) -> Result<Vec<String>, LookupError> {
+    let mut tries = 1;
+    loop {
+        match lookup.txt(name).await {
+            Ok(answers) => return Ok(answers),
+            Err(e) if tries >= QUERY_TRIES => return Err(e),
+            Err(_) => {
+                tries += 1;
+                tokio::time::sleep(QUERY_RETRY_DELAY).await;
+            }
+        }
+    }
+}
+
 async fn resolve(lookup: &impl TxtLookup, ip: IpAddr) -> Option<NodeOrigin> {
-    let answers = lookup.txt(&cymru_origin_name(ip)).await.ok()?;
+    let answers = txt_retry(lookup, &cymru_origin_name(ip)).await.ok()?;
     let (asn, country) = answers.iter().find_map(|t| parse_origin(t))?;
-    let answers = lookup.txt(&format!("AS{asn}.asn.cymru.com")).await.ok()?;
+    let answers = txt_retry(lookup, &format!("AS{asn}.asn.cymru.com"))
+        .await
+        .ok()?;
     let as_name = answers.iter().find_map(|t| parse_as_name(t))?;
     Some(NodeOrigin {
         asn,
@@ -147,7 +193,7 @@ async fn resolve(lookup: &impl TxtLookup, ip: IpAddr) -> Option<NodeOrigin> {
 }
 
 /// Looks up the origin of `addr` at startup, then every `REFRESH_PERIOD`
-/// (every `RETRY_PERIOD` after a failure), until `stop`. Without an address,
+/// (after a failure, `retry_delay`), until `stop`. Without an address,
 /// with a non-routable one, or if `enabled` is false: no query, origin
 /// `None`.
 pub async fn origin_loop(
@@ -161,17 +207,24 @@ pub async fn origin_loop(
         state.set_origin(None);
         return;
     };
+    let mut failures = 0;
     loop {
         let found = tokio::time::timeout(LOOKUP_TIMEOUT, resolve(&lookup, ip))
             .await
             .ok()
             .flatten();
         let wait = if let Some(o) = found {
+            failures = 0;
             state.set_origin(Some(o));
             REFRESH_PERIOD
         } else {
-            tracing::warn!("origin: lookup failed, retrying later");
-            RETRY_PERIOD
+            failures += 1;
+            let wait = retry_delay(failures);
+            tracing::warn!(
+                "origin: lookup failed, retrying in {} min",
+                wait.as_secs() / 60
+            );
+            wait
         };
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
@@ -236,12 +289,21 @@ mod tests {
         calls: AtomicUsize,
         answers: Mutex<HashMap<String, Vec<String>>>,
         fail: Mutex<bool>,
+        /// Queries still to fail before the fake answers again.
+        fail_next: AtomicUsize,
     }
 
     impl TxtLookup for Arc<Fake> {
         async fn txt(&self, name: &str) -> Result<Vec<String>, LookupError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if *self.fail.lock().unwrap() {
+                return Err(LookupError);
+            }
+            if self
+                .fail_next
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
                 return Err(LookupError);
             }
             self.answers
@@ -292,8 +354,50 @@ mod tests {
         assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     }
 
+    fn ovh() -> Option<NodeOrigin> {
+        Some(NodeOrigin {
+            asn: 16276,
+            as_name: "OVH, FR".into(),
+            country: *b"FR",
+            for_v6: false,
+        })
+    }
+
+    #[test]
+    fn retry_delays_back_off_to_the_hour() {
+        assert_eq!(retry_delay(1), Duration::from_secs(60));
+        assert_eq!(retry_delay(2), Duration::from_secs(5 * 60));
+        assert_eq!(retry_delay(3), Duration::from_secs(15 * 60));
+        assert_eq!(retry_delay(4), RETRY_PERIOD);
+        assert_eq!(retry_delay(100), RETRY_PERIOD);
+        assert_eq!(retry_delay(0), RETRY_BACKOFF[0]);
+    }
+
+    /// A cold resolver fails the first query of each name, then answers:
+    /// the lookup still succeeds at startup, without waiting for a retry.
     #[tokio::test(start_paused = true)]
-    async fn lookup_sets_origin_then_retries_after_failure() {
+    async fn failed_queries_are_retried_within_the_lookup() {
+        let f = fake_ok("1.2.3.4");
+        f.fail_next.store(QUERY_TRIES - 1, Ordering::SeqCst);
+        let s = state();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(origin_loop(
+            f.clone(),
+            Some("1.2.3.4".parse().unwrap()),
+            true,
+            s.clone(),
+            rx,
+        ));
+        tokio::time::sleep(QUERY_RETRY_DELAY * QUERY_TRIES as u32 + Duration::from_secs(1)).await;
+        assert_eq!(s.snapshot(None).origin, ovh());
+        // Two failed tries, then the ASN answer, then the name.
+        assert_eq!(f.calls.load(Ordering::SeqCst), QUERY_TRIES + 1);
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lookup_sets_origin_then_backs_off_after_failures() {
         let f = fake_ok("1.2.3.4");
         *f.fail.lock().unwrap() = true;
         let s = state();
@@ -305,21 +409,28 @@ mod tests {
             s.clone(),
             rx,
         ));
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // One failed lookup: every try of its first query.
+        let lookup = QUERY_RETRY_DELAY * (QUERY_TRIES as u32 - 1);
+        tokio::time::sleep(lookup + Duration::from_secs(1)).await;
         assert_eq!(s.snapshot(None).origin, None);
-        assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-        // Back up: the retry comes after one hour, not 24.
+        assert_eq!(f.calls.load(Ordering::SeqCst), QUERY_TRIES);
+        // The next lookups follow the backoff: 1 min, 5 min, 15 min.
+        for (n, delay) in RETRY_BACKOFF.iter().enumerate() {
+            tokio::time::sleep(*delay + lookup).await;
+            assert_eq!(
+                f.calls.load(Ordering::SeqCst),
+                QUERY_TRIES * (n + 2),
+                "retry {n}"
+            );
+        }
+        // Then hourly: nothing until the hour is up.
+        let before = f.calls.load(Ordering::SeqCst);
+        tokio::time::sleep(RETRY_PERIOD - Duration::from_secs(60)).await;
+        assert_eq!(f.calls.load(Ordering::SeqCst), before);
+        // Back up: the hourly retry finds the origin.
         *f.fail.lock().unwrap() = false;
-        tokio::time::sleep(RETRY_PERIOD).await;
-        assert_eq!(
-            s.snapshot(None).origin,
-            Some(NodeOrigin {
-                asn: 16276,
-                as_name: "OVH, FR".into(),
-                country: *b"FR",
-                for_v6: false,
-            })
-        );
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!(s.snapshot(None).origin, ovh());
         // Success: next lookup 24 h later; a failure then keeps the origin.
         *f.fail.lock().unwrap() = true;
         let before = f.calls.load(Ordering::SeqCst);
