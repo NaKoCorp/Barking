@@ -21,7 +21,7 @@ On a node that has just started, outside the hash table:
 <!-- x-release-please-start-version -->
 ```text
 identifier  : HJ2O4BA72MDYWEZJGM3S4HLF76NDYPWABDEEBNRBYUJ3B6PIPYQQ
-version     : 0.13.0 (protocol 6)
+version     : 0.13.1 (protocol 6)
 packets     : 0
 acks        : 0
 bytes       : 0
