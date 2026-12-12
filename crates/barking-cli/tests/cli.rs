@@ -1815,7 +1815,12 @@ fn new_key(kind: &str) -> (TempDir, PathBuf, String, Vec<u8>, String) {
         .clone();
     let out = String::from_utf8(out).unwrap();
     let mut lines = out.lines();
-    let keyid = lines.next().unwrap().strip_prefix("keyid=").unwrap().to_owned();
+    let keyid = lines
+        .next()
+        .unwrap()
+        .strip_prefix("keyid=")
+        .unwrap()
+        .to_owned();
     let public = lines.next().unwrap().strip_prefix("public=").unwrap();
     let public = data_encoding::HEXLOWER.decode(public.as_bytes()).unwrap();
     assert_eq!(lines.next(), None);
@@ -1823,7 +1828,10 @@ fn new_key(kind: &str) -> (TempDir, PathBuf, String, Vec<u8>, String) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
     // `keys public` prints the same lines from the file.
     Command::cargo_bin("barking")
@@ -1842,7 +1850,10 @@ fn keys_moderation_seal_open_roundtrip() {
     use barking_core::moderation::{self, ModerationKey, PUBLIC_KEY_LEN};
     let (_dir, file, keyid, public, text) = new_key("moderation");
     let public: [u8; PUBLIC_KEY_LEN] = public.try_into().unwrap();
-    assert_eq!(keyid, data_encoding::HEXLOWER.encode(&moderation::key_id(&public)));
+    assert_eq!(
+        keyid,
+        data_encoding::HEXLOWER.encode(&moderation::key_id(&public))
+    );
     // Sealed to the printed public half, opened with the file.
     let sealed = moderation::seal(&public, b"report", &mut rand::rng()).unwrap();
     let key = ModerationKey::from_secret_text(&text).unwrap();
@@ -1866,9 +1877,11 @@ fn keys_bulletin_and_reserve_sign_verify_roundtrip() {
         ("reserve", KeyRole::Reserve, KeyRole::Bulletin),
     ] {
         let (_dir, _file, keyid, public, text) = new_key(kind);
-        let public =
-            ed25519_dalek::VerifyingKey::from_bytes(&public.try_into().unwrap()).unwrap();
-        assert_eq!(keyid, data_encoding::HEXLOWER.encode(&bulletin::key_id(&public)));
+        let public = ed25519_dalek::VerifyingKey::from_bytes(&public.try_into().unwrap()).unwrap();
+        assert_eq!(
+            keyid,
+            data_encoding::HEXLOWER.encode(&bulletin::key_id(&public))
+        );
         // Signed with the file, verified with the printed public half.
         let key = bulletin::from_secret_text(role, &text).unwrap();
         assert!(bulletin::from_secret_text(other, &text).is_none());

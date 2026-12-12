@@ -102,8 +102,16 @@ mod tests {
             let back = from_secret_text(role, &secret_text(role, &key)).unwrap();
             assert_eq!(back.verifying_key(), key.verifying_key());
             let sig = sign_payload(&back, b"{\"schema\":1}");
-            assert!(verify_payload(&key.verifying_key(), b"{\"schema\":1}", &sig));
-            assert!(!verify_payload(&key.verifying_key(), b"{\"schema\":2}", &sig));
+            assert!(verify_payload(
+                &key.verifying_key(),
+                b"{\"schema\":1}",
+                &sig
+            ));
+            assert!(!verify_payload(
+                &key.verifying_key(),
+                b"{\"schema\":2}",
+                &sig
+            ));
         }
     }
 
