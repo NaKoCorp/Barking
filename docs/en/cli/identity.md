@@ -18,6 +18,8 @@ barking init --name laptop
 
 `init` asks for a passphrase twice. The passphrase encrypts the local database: the key is derived from it with Argon2id (64 MiB, 3 passes) and a 16-byte random salt. There is no way to recover a forgotten passphrase; the recovery phrase restores the identity, not the database.
 
+Then `init` computes your identity's stamp and prints `Preparing your identity (about a minute)...` meanwhile. The stamp is a proof of work, memory-hard, that your card carries: a card without one is refused, which makes each new identity cost a minute of computing. `recover` computes it again too.
+
 ```text
 Identity created.
 Fingerprint: 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q

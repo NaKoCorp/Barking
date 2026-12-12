@@ -18,6 +18,8 @@ barking init --name laptop
 
 `init` demande deux fois une phrase de passe. Celle-ci chiffre la base de données locale : la clé en est dérivée avec Argon2id (64 Mio, 3 passes) et un sel aléatoire de 16 octets. Une phrase de passe oubliée ne se récupère pas ; la phrase de récupération restaure l'identité, pas la base.
 
+`init` calcule ensuite le timbre de votre identité et affiche pendant ce temps `Preparing your identity (about a minute)...`. Le timbre est une preuve de travail, coûteuse en mémoire, que porte votre carte : une carte sans timbre est refusée, si bien que chaque nouvelle identité coûte une minute de calcul. `recover` le calcule de nouveau.
+
 ```text
 Identity created.
 Fingerprint: 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q

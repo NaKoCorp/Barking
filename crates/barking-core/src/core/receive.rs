@@ -53,6 +53,9 @@ pub const R_PENDING_REQUEST: &str = "pending contact request";
 /// An envelope whose frank does not verify for its sealing device and for
 /// me (spec §4.2): never acked, no session written.
 pub const R_FRANK: &str = "invalid frank";
+/// A contact request whose card has no valid identity stamp (spec F3
+/// §7.3): dropped, never acked, nothing kept.
+pub const R_STAMP: &str = "contact request without a valid identity stamp";
 
 /// Transport noted for a held packet opened by a replay (`requests::replay_held`).
 pub(super) const REPLAY_TRANSPORT: &str = "replay";

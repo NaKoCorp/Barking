@@ -26,6 +26,7 @@ pub(crate) mod delivery;
 pub(crate) mod ephemeral;
 mod frames;
 mod history;
+mod identity_stamp;
 mod intro;
 mod link;
 mod log_limit;
@@ -91,6 +92,7 @@ pub use contacts::{ContactSummary, parse_fingerprint};
 pub use delivery::{AwaitingVerdict, DeleteOutcome, MAX_NOTED_CHANGES};
 pub use frames::{FRAME_REJECT_LOG_INTERVAL_SECS, FRAME_TTL_SECS, MAX_PENDING_FRAMES};
 pub use history::{HistoryArchive, MAX_ARCHIVE_BYTES};
+pub use identity_stamp::StampState;
 pub use link::{
     ContactSnapshot, LINK_OFFER_TTL_SECS, LinkBundle, LinkOffer, LinkOutcome, LinkRequest,
     MAX_LINK_BUNDLE_BYTES, MAX_LINK_FILE_BYTES,
@@ -524,6 +526,10 @@ impl Core {
             ring::create_ring(tx, &key_ring)?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
             tx.put_meta(META_INTRO, &Intro::first(&device.to_bytes()[..], now))?;
+            // The stamp is the app's to compute; in tests, at once.
+            if let Some(nonce) = identity_stamp::solve_if_light(&devices.root) {
+                tx.put_meta(identity_stamp::META_STAMP, &nonce)?;
+            }
             if restoring {
                 tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
             }
@@ -712,14 +718,16 @@ impl Core {
             .store
             .get_meta::<Vec<Vec<u8>>>(META_CARD_NODES)?
             .unwrap_or_default();
-        ContactCard::sign(
+        let mut card = ContactCard::sign(
             root,
             display_name,
             self.devices.clone(),
             bundles,
             nodes,
             intro::my_intro(&self.store)?,
-        )
+        )?;
+        card.stamp = identity_stamp::my_stamp(&self.store)?;
+        Ok(card)
     }
 
     /// This device's current key packet: the current generation of the

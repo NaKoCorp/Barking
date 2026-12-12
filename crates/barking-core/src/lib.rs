@@ -23,6 +23,7 @@ pub mod packet {
 }
 pub mod ratchet;
 pub mod report;
+pub mod stamp;
 pub mod store;
 pub mod transparency;
 

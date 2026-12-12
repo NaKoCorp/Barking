@@ -34,6 +34,8 @@ uniffi.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# Light identity stamps in tests (`barking_core::stamp`).
+barking-core = { workspace = true, features = ["light-stamp"] }
 barking-node = { workspace = true, features = ["test-harness"] }
 libc.workspace = true
 tempfile.workspace = true

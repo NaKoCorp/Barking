@@ -1,12 +1,12 @@
 //! Identity: recovery from the 24 words, display name, my devices.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use barking_core::core::{
     BackupError as CoreBackupError, BackupStatus as CoreBackupStatus, EraseProgress,
 };
-use barking_core::core::{NO_READABLE_BACKUP, RestoreLookup};
+use barking_core::core::{NO_READABLE_BACKUP, RestoreLookup, StampState};
 use barking_core::identity::DeviceId;
 use barking_core::{Core, CoreError};
 use barking_net::slots::SlotLookup;
@@ -14,6 +14,43 @@ use barking_net::slots::SlotLookup;
 use crate::device::{Device, DeviceConfig, now};
 use crate::net::{delete_backup, read_backup, write_backup_if_due};
 use crate::{BarkingError, guard};
+
+/// Where my identity's stamp stands (anti-abuse spec F3 §7.3). Until it
+/// is `ready`, the app says "Preparing your identity…": contacts can be
+/// added, their invitations wait for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StampProgress {
+    pub ready: bool,
+    /// Evaluations run so far on this device (0 once ready).
+    pub evaluated: u64,
+    /// Evaluations a search takes on average.
+    pub expected: u64,
+}
+
+impl StampProgress {
+    const READY: StampProgress = StampProgress {
+        ready: true,
+        evaluated: 0,
+        expected: 0,
+    };
+}
+
+impl From<StampState> for StampProgress {
+    fn from(s: StampState) -> Self {
+        match s {
+            StampState::Ready => StampProgress::READY,
+            StampState::Pending {
+                evaluated,
+                expected,
+                ..
+            } => StampProgress {
+                ready: false,
+                evaluated,
+                expected,
+            },
+        }
+    }
+}
 
 /// State of the contacts backup (spec §11.5), as `Core::backup_status`
 /// gives it. On a device without the root, what the administrator last
@@ -181,6 +218,37 @@ impl Device {
             self.with_core(|core| {
                 core.renew_card(now(), &mut rand::rng())?;
                 Ok(())
+            })
+        })
+    }
+
+    /// Where my identity's stamp stands (anti-abuse spec F3 §7.3).
+    pub fn stamp_progress(&self) -> Result<StampProgress, BarkingError> {
+        guard(|| self.with_core_read(|core| Ok(core.stamp_state()?.into())))
+    }
+
+    /// Searches my identity's stamp for at most `budget_ms`, outside the
+    /// database lock, then records the progress, or the stamp: my card then
+    /// carries it, and the invitations that waited for it join the send
+    /// queue for the next sync. Call it again while `ready` is false, at a
+    /// priority above background (anti-abuse plan lot 0.2: background
+    /// priority costs a factor 12). Each call starts from a random nonce,
+    /// so a search cut short loses nothing.
+    pub fn compute_stamp(&self, budget_ms: u32) -> Result<StampProgress, BarkingError> {
+        guard(|| {
+            let StampState::Pending { root, .. } =
+                self.with_core_read(|core| Ok(core.stamp_state()?))?
+            else {
+                return Ok(StampProgress::READY);
+            };
+            let deadline = Instant::now() + Duration::from_millis(u64::from(budget_ms));
+            let searched = barking_core::stamp::search(&root, rand::random(), Some(deadline));
+            self.with_core(|core| {
+                core.record_stamp_progress(searched.evaluated)?;
+                if let Some(nonce) = searched.found {
+                    core.record_stamp(nonce, now(), &mut rand::rng())?;
+                }
+                Ok(core.stamp_state()?.into())
             })
         })
     }

@@ -182,6 +182,10 @@ pub const EXCLUSION_ENTRY: &str = "barking/v0/exclusion-entry";
 /// from its first device's secret keys (`contact::Intro::first`).
 pub const INTRO_FIRST: &str = "barking/v3/intro-first";
 
+/// Prefix of the salt of an identity stamp (anti-abuse spec F3 §7.3):
+/// `BLAKE3(IDENTITY_STAMP || root key)` (`crate::stamp`).
+pub const IDENTITY_STAMP: &[u8] = b"barking/v0/identity-stamp";
+
 /// BLAKE3 context of the key of a frank's engagement, derived from its
 /// salt (spec §4.2).
 pub const FRANK_COMMIT: &str = "barking/v0/frank-commit";

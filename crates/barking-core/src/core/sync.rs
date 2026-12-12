@@ -201,6 +201,9 @@ pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
     if let Some(intro) = q.get_meta::<crate::contact::Intro>(super::META_INTRO)? {
         card.intro = intro;
     }
+    if let Some(stamp) = super::identity_stamp::my_stamp(q)? {
+        card.stamp = Some(stamp);
+    }
     Ok(Some(card))
 }
 
@@ -691,6 +694,8 @@ pub(super) fn apply(
                 // the same list, a newer introduction secret.
                 if verdict.is_ok() {
                     super::intro::adopt_own(q, &card.intro)?;
+                    // Or my stamp, computed on another of my devices.
+                    super::identity_stamp::adopt_own(q, &own.list.root, card.stamp)?;
                 }
                 return Ok(verdict);
             }
@@ -709,6 +714,7 @@ pub(super) fn apply(
             contacts::observe_own_card(q, me, &card.devices, &card.bundles, now)?;
             q.put_meta(META_OWN_CARD, card)?;
             super::intro::adopt_own(q, &card.intro)?;
+            super::identity_stamp::adopt_own(q, &card.devices.root, card.stamp)?;
             purge_removed_own_sessions(q, &card.devices)?;
             Ok(Ok(Some(SyncKind::Devices)))
         }

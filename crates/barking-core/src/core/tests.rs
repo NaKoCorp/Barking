@@ -519,6 +519,13 @@ fn mixed_card(
     )
     .unwrap();
     card.verify().unwrap();
+    stamped(card)
+}
+
+/// `card` with its identity's stamp, at the test parameters: a card
+/// signed by hand for a new identity needs one to be added.
+pub(super) fn stamped(mut card: ContactCard) -> ContactCard {
+    card.stamp = crate::stamp::search(&card.devices.root, 0, None).found;
     card
 }
 
@@ -1394,6 +1401,7 @@ fn card_for(
         Vec::new(),
         crate::contact::TEST_INTRO,
     )
+    .map(stamped)
     .unwrap()
 }
 
@@ -1664,6 +1672,7 @@ fn max_card(n: usize, rng: &mut StdRng) -> ContactCard {
         nodes,
         crate::contact::TEST_INTRO,
     )
+    .map(stamped)
     .unwrap()
 }
 
@@ -2244,6 +2253,7 @@ fn card_update_removing_sender_device() {
         Vec::new(),
         a.intro().unwrap(),
     )
+    .map(stamped)
     .unwrap();
     let p = card_update(&mut t, bob, card.clone(), &mut rng);
     assert!(matches!(
@@ -10170,7 +10180,8 @@ fn card_update_at_device_cap_reaches_a_device_without_session() {
     let nodes =
         vec![vec![0xab; crate::contact::MAX_NODE_HINT_BYTES]; crate::contact::MAX_CARD_NODES];
     let intro = b.intro().unwrap();
-    let card = ContactCard::sign(&root, &"x".repeat(64), list, bundles, nodes, intro).unwrap();
+    let card =
+        stamped(ContactCard::sign(&root, &"x".repeat(64), list, bundles, nodes, intro).unwrap());
     b.root = Some(root);
     let body = Body::CardUpdate(Box::new(card.clone()));
     assert!(!crate::envelope::fits_initial(&body));
@@ -18656,6 +18667,7 @@ mod held_first {
             Vec::new(),
             crate::contact::TEST_INTRO,
         )
+        .map(stamped)
         .unwrap()
     }
 
@@ -20594,7 +20606,7 @@ mod device_identity {
         .unwrap();
         card.verify().unwrap();
         m.root = Some(root);
-        card
+        stamped(card)
     }
 
     /// Mallory's card listing, besides her own device, a device of hers
@@ -22909,3 +22921,4 @@ mod frank;
 mod report;
 
 mod intro;
+mod stamp;

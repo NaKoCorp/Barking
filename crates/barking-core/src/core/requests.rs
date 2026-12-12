@@ -21,8 +21,8 @@ use super::auto_resend::AUTO_RESEND_MAX;
 use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::receive::{
     HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_PENDING_REQUEST, R_REQUEST_FORGED,
-    R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine,
-    rx_packet, trial_open,
+    R_STAMP, R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut,
+    quarantine, rx_packet, trial_open,
 };
 use super::send::{SealTime, Sealed, Target, refuse_if_stale, seal_for, seal_split};
 use super::{
@@ -1805,6 +1805,7 @@ fn on_invitation(
     match contacts::check_card(q, card) {
         Ok(_) => {}
         Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
+        Err(CoreError::InvalidStamp) => return quarantine(q, limiter, packet, now, R_STAMP),
         Err(_) => return quarantine(q, limiter, packet, now, contacts::R_CARD_REFUSED),
     }
     if !lists(card, peer) || old_card_from_unlisted(q, card, peer)? {
@@ -2498,7 +2499,9 @@ impl Core {
     /// before the contact was removed and added again) is less than
     /// `INVITE_INTERVAL_SECS` old, `TooLarge` if my card does not fit in a
     /// packet. No device reachable: `Ok(vec![])`, nothing written, or
-    /// `StaleCard` if the contact's card is too old to open a session. An
+    /// `StaleCard` if the contact's card is too old to open a session.
+    /// Before my identity's stamp exists: `Ok(vec![])`, the contact
+    /// remembered, and invited by `record_stamp` (spec F3 §7.3). An
     /// acceptance that belongs to a former contact (removed and added
     /// again, no device answered since: `acceptance_outlived`) is
     /// forgotten too.
@@ -2515,6 +2518,12 @@ impl Core {
         }
         if self.store.block_state(fp)?.blocked {
             return Err(CoreError::ContactBlocked);
+        }
+        // Without my stamp, my card would be refused: the invitation goes
+        // once it exists (`record_stamp`).
+        if super::identity_stamp::my_stamp(&self.store)?.is_none() {
+            super::identity_stamp::wait_for_stamp(&self.store, fp)?;
+            return Ok(Vec::new());
         }
         if let Some(last) = get_invite(&self.store, fp)? {
             let retry_at = last.at.saturating_add(INVITE_INTERVAL_SECS);

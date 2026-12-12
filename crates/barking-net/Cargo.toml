@@ -27,6 +27,8 @@ webpki-roots.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
+# Light identity stamps in tests (`barking_core::stamp`).
+barking-core = { workspace = true, features = ["light-stamp"] }
 # Local test networks (node keys, real nodes on 127.0.0.1).
 barking-node = { workspace = true, features = ["test-harness"] }
 ed25519-dalek.workspace = true

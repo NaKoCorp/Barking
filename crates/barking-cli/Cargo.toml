@@ -26,6 +26,8 @@ tokio = { workspace = true, features = ["rt", "time"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+# Light identity stamps in tests (`barking_core::stamp`).
+barking-core = { workspace = true, features = ["light-stamp"] }
 barking-node = { workspace = true, features = ["test-harness"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "time"] }
 assert_cmd.workspace = true

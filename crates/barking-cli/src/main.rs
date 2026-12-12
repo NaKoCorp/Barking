@@ -359,6 +359,18 @@ fn open_core(home: &Path) -> CliResult<Core> {
     Ok(Core::open(&home.join(DB_FILE), &key, now())?)
 }
 
+/// Computes the identity's stamp (anti-abuse spec F3 §7.3) before the
+/// identity is used: without it, no contact would accept my card. About a
+/// minute on a phone, often less on a computer.
+fn prepare_stamp(core: &mut Core) -> CliResult<()> {
+    if core.stamp_state()? == barking_core::core::StampState::Ready {
+        return Ok(());
+    }
+    eprintln!("Preparing your identity (about a minute)...");
+    core.compute_stamp(None, now(), &mut rand::rng())?;
+    Ok(())
+}
+
 fn show_created(core: &Core) {
     println!("Fingerprint: {}", core.fingerprint());
 }
@@ -389,8 +401,9 @@ fn run(cli: Cli) -> CliResult<()> {
             let pass = read_passphrase(true)?;
             let salt = prepare_new_home(&home)?;
             let key = passphrase::derive_key(&pass, &salt);
-            let (core, phrase) =
+            let (mut core, phrase) =
                 Core::create(&home.join(DB_FILE), &key, &name, now(), &mut rand::rng())?;
+            prepare_stamp(&mut core)?;
             println!("Identity created.");
             show_created(&core);
             println!();
@@ -406,7 +419,7 @@ fn run(cli: Cli) -> CliResult<()> {
             let pass = read_passphrase(true)?;
             let salt = prepare_new_home(&home)?;
             let key = passphrase::derive_key(&pass, &salt);
-            let core = Core::recover(
+            let mut core = Core::recover(
                 &home.join(DB_FILE),
                 &key,
                 phrase.trim(),
@@ -414,6 +427,7 @@ fn run(cli: Cli) -> CliResult<()> {
                 now(),
                 &mut rand::rng(),
             )?;
+            prepare_stamp(&mut core)?;
             println!("Identity recovered.");
             show_created(&core);
             println!("Contacts are not restored: add them again.");

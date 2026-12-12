@@ -463,14 +463,16 @@ pub(super) fn rebuild_card(
     let nodes = q
         .get_meta::<Vec<Vec<u8>>>(super::META_CARD_NODES)?
         .unwrap_or_default();
-    ContactCard::sign(
+    let mut card = ContactCard::sign(
         root,
         &display_name,
         devices.clone(),
         bundles,
         nodes,
         super::intro::my_intro(q)?,
-    )
+    )?;
+    card.stamp = super::identity_stamp::my_stamp(q)?;
+    Ok(card)
 }
 
 impl Core {
@@ -944,6 +946,8 @@ impl Core {
             // My identity's introduction secret, from the card the link
             // brings: this device watches the right mailboxes from now on.
             tx.put_meta(super::META_INTRO, &plain.card.intro)?;
+            // And its stamp, if it has one yet.
+            super::identity_stamp::adopt_own(tx, &plain.devices.root, plain.card.stamp)?;
             sync::purge_removed_own_sessions(tx, &plain.devices)?;
             // Link finished: the secret disappears from the database.
             tx.delete_meta(META_PENDING_LINK)?;

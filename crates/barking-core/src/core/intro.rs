@@ -48,13 +48,18 @@ pub(super) fn adopt_own(q: &impl Queries, intro: &Intro) -> Result<bool> {
 }
 
 /// `card` as stored for its contact: with the stored card's secret when
-/// that one is newer (`old`: the card stored now, if any).
+/// that one is newer, and its stamp when `card` has none (`old`: the card
+/// stored now, if any). A stamp is bound to the root key alone, which a
+/// contact's cards share.
 pub(super) fn keep_newest(old: Option<&ContactCard>, card: &ContactCard) -> ContactCard {
     let mut card = card.clone();
-    if let Some(old) = old
-        && old.intro.newer_than(&card.intro)
-    {
-        card.intro = old.intro;
+    if let Some(old) = old {
+        if old.intro.newer_than(&card.intro) {
+            card.intro = old.intro;
+        }
+        if card.stamp.is_none() {
+            card.stamp = old.stamp;
+        }
     }
     card
 }

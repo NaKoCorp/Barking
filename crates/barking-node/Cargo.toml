@@ -42,7 +42,7 @@ tempfile = { workspace = true, optional = true }
 [dev-dependencies]
 # The core (and therefore SQLCipher) only enters the tests: the node binary
 # does not depend on it (resolver 3, no unification of dev dependencies).
-barking-core.workspace = true
+barking-core = { workspace = true, features = ["light-stamp"] }
 # This crate's own tests use the harness.
 barking-node = { workspace = true, features = ["test-harness"] }
 rustls.workspace = true

@@ -105,6 +105,10 @@ pub enum CoreError {
     /// Added last.
     #[error("not found")]
     NotFound,
+    /// A card without a valid identity stamp (anti-abuse spec F3 §7.3):
+    /// not added. Added last.
+    #[error("card without a valid identity stamp")]
+    InvalidStamp,
 }
 
 impl From<barking_packet::PacketError> for CoreError {

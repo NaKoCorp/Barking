@@ -219,6 +219,7 @@ impl From<CoreError> for BarkingError {
             | CoreError::Malformed(_)
             | CoreError::TooLarge
             | CoreError::InvalidTtl
+            | CoreError::InvalidStamp
             | CoreError::InvalidPhrase => BarkingError::InvalidInput { detail },
             CoreError::UnknownContact | CoreError::NotFound => BarkingError::NotFound,
             CoreError::StoreLocked | CoreError::Store(_) | CoreError::File(_) => {

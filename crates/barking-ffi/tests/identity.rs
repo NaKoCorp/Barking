@@ -28,6 +28,22 @@ fn renew_card_changes_the_secret_and_queues_the_update() {
     assert!(bob.pending_count().unwrap() > queued);
 }
 
+/// In tests the stamp is light and computed with the identity: ready at
+/// once, carried by the card; a further search does nothing.
+#[test]
+fn a_new_identity_has_its_stamp() {
+    use barking_core::contact::ContactCard;
+    let d = tempfile::tempdir().unwrap();
+    let alice = device(&d, 1, "Alice");
+    assert!(alice.stamp_progress().unwrap().ready);
+    assert!(alice.compute_stamp(10).unwrap().ready);
+    let card = ContactCard::decode(&alice.contact_card_bytes().unwrap()).unwrap();
+    assert!(barking_core::stamp::check(
+        &card.devices.root,
+        card.stamp.unwrap()
+    ));
+}
+
 #[test]
 fn recover_restores_fingerprint() {
     let dir = tempfile::tempdir().unwrap();

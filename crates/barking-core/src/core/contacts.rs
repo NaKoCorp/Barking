@@ -406,7 +406,9 @@ pub(super) struct Checked {
 
 /// All the checks of a contact card, without writing anything:
 /// signature, not my identity nor one of my devices, no device of
-/// another contact, list identical to or newer than the known one.
+/// another contact, a valid identity stamp (its own or the stored card's:
+/// `InvalidStamp` otherwise), list identical to or newer than the known
+/// one.
 pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked> {
     card.verify()?;
     let fp = card.fingerprint();
@@ -432,8 +434,17 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
     }
     let old = q.get_contact(fp)?;
     let old_card = old.as_ref().map(|o| load_card(&o.card)).transpose()?;
-    // Stored with the newer introduction secret (`intro::keep_newest`).
-    let bytes = super::intro::keep_newest(old_card.as_ref(), card).encode();
+    // Stored with the newer introduction secret, and the stamp of the card
+    // stored when this one has none (`intro::keep_newest`), which must be
+    // the identity's (spec F3 §7.3): one evaluation, remembered.
+    let kept = super::intro::keep_newest(old_card.as_ref(), card);
+    if !kept
+        .stamp
+        .is_some_and(|nonce| crate::stamp::check(&card.devices.root, nonce))
+    {
+        return Err(CoreError::InvalidStamp);
+    }
+    let bytes = kept.encode();
     let mut revoked = Vec::new();
     if let Some(old_card) = &old_card
         && card.devices != old_card.devices

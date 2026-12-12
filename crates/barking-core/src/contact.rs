@@ -236,6 +236,11 @@ pub struct ContactCard {
     /// The identity's introduction secret. Not covered by the signature:
     /// any device of the identity renews it.
     pub intro: Intro,
+    /// The identity's stamp (`crate::stamp`), once computed. Not covered
+    /// by the signature: it is bound to the root key alone. A card without
+    /// a valid one is refused (`check_card`), unless the stored card of the
+    /// same contact has one.
+    pub stamp: Option<u64>,
 }
 
 /// Card v3: `CARD_V3_MARKER || postcard(CardV3)`.
@@ -248,6 +253,7 @@ struct CardV3 {
     sig: [u8; 64],
     nodes: Vec<Vec<u8>>,
     intro: Intro,
+    stamp: Option<u64>,
 }
 
 pub(crate) fn check_nodes(nodes: &[Vec<u8>]) -> Result<()> {
@@ -335,6 +341,7 @@ impl ContactCard {
             sig,
             nodes,
             intro,
+            stamp: None,
         })
     }
 
@@ -350,6 +357,7 @@ impl ContactCard {
                 sig: self.sig,
                 nodes: self.nodes.clone(),
                 intro: self.intro,
+                stamp: self.stamp,
             },
             vec![CARD_V3_MARKER],
         )
@@ -375,6 +383,7 @@ impl ContactCard {
             sig: c.sig,
             nodes: c.nodes,
             intro: c.intro,
+            stamp: c.stamp,
         })
     }
 
@@ -521,7 +530,7 @@ mod tests {
     }
 
     /// Text of the v3 card of `fixture()` / `card()`, frozen when the
-    /// introduction secret came in (`barking3:`).
+    /// introduction secret and the stamp came in (`barking3:`).
     const CARD_V3_TEXT: &str = include_str!("../tests/data/card_v3.txt");
 
     #[test]
@@ -661,6 +670,7 @@ mod tests {
             sig: f.root.sign(labels::CONTACT_CARD, &bytes),
             nodes: Vec::new(),
             intro: TEST_INTRO,
+            stamp: None,
         }
     }
 
@@ -987,6 +997,17 @@ mod tests {
         c.verify().unwrap();
         let back = ContactCard::from_text(&c.to_text()).unwrap();
         assert_eq!(back.intro, renewed);
+    }
+
+    /// The stamp is outside the signature too, and travels with the card.
+    #[test]
+    fn stamp_is_outside_the_signature() {
+        let mut c = card(&fixture());
+        assert_eq!(c.stamp, None);
+        c.stamp = Some(0x0102_0304_0506_0708);
+        c.verify().unwrap();
+        let back = ContactCard::from_text(&c.to_text()).unwrap();
+        assert_eq!(back.stamp, c.stamp);
     }
 
     /// Of two secrets, the later draw wins; the clock behind the last one
