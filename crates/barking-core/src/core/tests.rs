@@ -102,33 +102,45 @@ fn forge(from: &mut Core, pt: &[u8], id: PacketId, rng: &mut StdRng) -> Packet {
     }
 }
 
-/// A frank by the device of `from` for the identity `to`, over these
-/// envelope fields: what `seal_split` would compute.
-fn frank_by(
+/// A frank by the device of `from` for the device `device` of the identity
+/// `to`, over these envelope fields.
+fn frank_for(
     from: &Core,
     to: &Fingerprint,
+    device: DeviceId,
     id: [u8; 16],
     sent_at: u64,
     body: &Body,
 ) -> crate::envelope::Frank {
-    let mut rng = StdRng::seed_from_u64(u64::from(id[0]));
-    crate::envelope::Frank::sign(&from.device, to, &id, sent_at, body, &mut rng).unwrap()
+    crate::envelope::Frank::sign(&from.device, to, &device, &id, sent_at, body).unwrap()
+}
+
+/// The frank `seal_split` computes for a message from `from` to `to`.
+fn frank_by(
+    from: &Core,
+    to: &Core,
+    id: [u8; 16],
+    sent_at: u64,
+    body: &Body,
+) -> crate::envelope::Frank {
+    frank_for(
+        from,
+        &to.fingerprint(),
+        to.device.public().id(),
+        id,
+        sent_at,
+        body,
+    )
 }
 
 /// The plaintext of an envelope `from` sends to `to`: a text, franked.
-fn envelope_bytes(
-    from: &Core,
-    to: &Fingerprint,
-    secret: [u8; 16],
-    sent_at: u64,
-    text: &str,
-) -> Vec<u8> {
+fn envelope_bytes(from: &Core, to: &Core, secret: [u8; 16], sent_at: u64, text: &str) -> Vec<u8> {
     let body = Body::Text(text.into());
     postcard::to_allocvec(&Envelope {
         sent_at,
         ack_secret: secret,
         message_id: secret,
-        frank: frank_by(from, to, secret, sent_at, &body),
+        frank: Some(frank_by(from, to, secret, sent_at, &body)),
         body,
     })
     .unwrap()
@@ -238,7 +250,7 @@ fn authenticated_malformed_envelope_keeps_ratchet_and_quarantines() {
 fn packet_id_not_bound_to_ack_secret_quarantined() {
     let mut p = pair();
     let secret = ack::new_secret(&mut p.rng);
-    let env = envelope_bytes(&p.a, &p.b.fingerprint(), secret, NOW, "x");
+    let env = envelope_bytes(&p.a, &p.b, secret, NOW, "x");
     let bad = forge(&mut p.a, &env, PacketId([9; 16]), &mut p.rng);
     let r = reason(p.b.receive(&bad.encode(), "t", NOW, &mut p.rng).unwrap());
     assert_eq!(r, "inconsistent packet identifier");
@@ -260,7 +272,7 @@ fn contact_reusing_my_packet_id_is_quarantined_not_err() {
     };
     let mut secret = [0u8; 16];
     secret.copy_from_slice(&ack_pkt.payload[16..32]);
-    let env = envelope_bytes(&p.b, &p.a.fingerprint(), secret, NOW, "trap");
+    let env = envelope_bytes(&p.b, &p.a, secret, NOW, "trap");
     let evil = forge(&mut p.b, &env, mine.id, &mut p.rng);
     let out = p.a.receive(&evil.encode(), "t", NOW, &mut p.rng);
     assert_eq!(reason(out.unwrap()), "packet identifier already used");
@@ -271,7 +283,7 @@ fn stale_or_future_sent_at_quarantined() {
     let mut p = pair();
     for sent_at in [NOW - MAX_AGE_SECS - 1, NOW + MAX_FUTURE_SECS + 1] {
         let secret = ack::new_secret(&mut p.rng);
-        let env = envelope_bytes(&p.a, &p.b.fingerprint(), secret, sent_at, "x");
+        let env = envelope_bytes(&p.a, &p.b, secret, sent_at, "x");
         let pkt = forge(&mut p.a, &env, ack::packet_id_for(&secret), &mut p.rng);
         let r = reason(p.b.receive(&pkt.encode(), "t", NOW, &mut p.rng).unwrap());
         assert_eq!(r, "message too old or dated in the future");
@@ -279,7 +291,7 @@ fn stale_or_future_sent_at_quarantined() {
     // At the exact limits, the message passes.
     for sent_at in [NOW - MAX_AGE_SECS, NOW + MAX_FUTURE_SECS] {
         let secret = ack::new_secret(&mut p.rng);
-        let env = envelope_bytes(&p.a, &p.b.fingerprint(), secret, sent_at, "ok");
+        let env = envelope_bytes(&p.a, &p.b, secret, sent_at, "ok");
         let pkt = forge(&mut p.a, &env, ack::packet_id_for(&secret), &mut p.rng);
         assert!(matches!(
             p.b.receive(&pkt.encode(), "t", NOW, &mut p.rng).unwrap(),
@@ -1732,7 +1744,7 @@ fn max_wire_overhead_matches_real_packets() {
             ack_secret: [0; 16],
             message_id: [1; 16],
             body,
-            frank: crate::envelope::Frank::ZERO,
+            frank: Some(crate::envelope::Frank::ZERO),
         };
         let env_len = postcard::to_allocvec(&env).unwrap().len();
         let packet = &out[0].0;
@@ -1805,7 +1817,7 @@ fn max_normal_overhead_matches_real_packets() {
             ack_secret: [0; 16],
             message_id: [1; 16],
             body,
-            frank: crate::envelope::Frank::ZERO,
+            frank: Some(crate::envelope::Frank::ZERO),
         };
         let env_len = postcard::to_allocvec(&env).unwrap().len();
         let packet = &out[0].0;
@@ -5439,7 +5451,7 @@ fn known_kind_malformed_is_quarantined() {
             unknown: UnknownPolicy::Ignore,
             data: vec![0xff],
         },
-        frank: crate::envelope::Frank::ZERO,
+        frank: Some(crate::envelope::Frank::ZERO),
     })
     .unwrap();
     let pk = forge(&mut p.a, &pt, ack::packet_id_for(&secret), &mut p.rng);
@@ -6787,14 +6799,14 @@ fn repeat_of_a_stored_message_is_a_visible_duplicate() {
 /// found as the one byte that differs between the two known policies.
 /// The byte under a later policy is kept as received (`Later`), so the frank
 /// `from` made over it verifies.
-fn ext_with_policy_byte(from: &Core, to: &Fingerprint, secret: [u8; 16], policy: u8) -> Vec<u8> {
+fn ext_with_policy_byte(from: &Core, to: &Core, secret: [u8; 16], policy: u8) -> Vec<u8> {
     let pt = |unknown| {
         let body = ext(999, unknown);
         postcard::to_allocvec(&Envelope {
             sent_at: NOW,
             ack_secret: secret,
             message_id: secret,
-            frank: frank_by(from, to, secret, NOW, &body),
+            frank: Some(frank_by(from, to, secret, NOW, &body)),
             body,
         })
         .unwrap()
@@ -6804,7 +6816,7 @@ fn ext_with_policy_byte(from: &Core, to: &Fingerprint, secret: [u8; 16], policy:
     let diff: Vec<usize> = (0..ignore.len())
         .filter(|&i| ignore[i] != show[i])
         .collect();
-    // The policy byte, then the frank's salt and signature.
+    // The policy byte, then the frank's signature.
     assert_eq!(
         (ignore[diff[0]], show[diff[0]], later[diff[0]]),
         (0, 1, policy)
@@ -6819,7 +6831,7 @@ fn future_policy_shows_an_update_placeholder() {
     let mut p = pair();
     let a_fp = p.a.fingerprint();
     let secret = [0x51; 16];
-    let pt = ext_with_policy_byte(&p.a, &p.b.fingerprint(), secret, 7);
+    let pt = ext_with_policy_byte(&p.a, &p.b, secret, 7);
     let pk = forge(&mut p.a, &pt, ack::packet_id_for(&secret), &mut p.rng);
     let before = p.b.messages_with(&a_fp, NOW).unwrap().len();
     let r = p.b.receive(&pk.encode(), "t", NOW, &mut p.rng).unwrap();
@@ -6901,7 +6913,7 @@ fn heart_with_or_without_fe0f_is_one_emoji_on_receive() {
         sent_at: NOW,
         ack_secret: secret,
         message_id: secret,
-        frank: frank_by(&p.a, &p.b.fingerprint(), secret, NOW, &body),
+        frank: Some(frank_by(&p.a, &p.b, secret, NOW, &body)),
         body,
     })
     .unwrap();
@@ -10516,7 +10528,7 @@ fn initial_claiming(
         ack_secret: [secret; 16],
         message_id: [secret; 16],
         body: Body::Text("old".into()),
-        frank: crate::envelope::Frank::ZERO,
+        frank: Some(crate::envelope::Frank::ZERO),
     };
     let peer = b.device.public();
     let pq_ek = own_bundle(&b.store, &b.device).unwrap().bundle.pq_ek;
@@ -14806,12 +14818,10 @@ fn rescue_degrades_to_fit_tier_l() {
         }
         carried.len()
     };
-    // The messages travel apart from the card (spec, "Tailles"): three of
-    // the longest fit, whatever the card, the largest included. A fourth no
-    // longer does since every envelope carries its frank (80 bytes, spec
-    // §4.2): it waits for the next copy.
+    // The messages travel apart from the card (spec, "Tailles"): the four
+    // longest fit, whatever the card, the largest included, frank and all.
     let usual = rescue_of_four(false);
-    assert_eq!(usual, 3);
+    assert_eq!(usual, 4);
     assert_eq!(rescue_of_four(true), usual);
 }
 
@@ -14869,12 +14879,14 @@ fn rescue_packet_is_tier_l_and_initial_shaped() {
         body: crate::content::RescuedBody::Text("a".repeat(crate::envelope::MAX_TEXT_LEN)),
     };
     let none = seal_copy(&mut p.a, bob, &card, Vec::new(), 1, &mut p.rng);
-    // The most a copy carries: `MAX_RESCUED` texts, the last shortened by
-    // the frank's 80 bytes (four of the longest no longer fit tier L).
-    let mut messages: Vec<_> = (1..=4).map(longest).collect();
-    messages[3].body =
-        crate::content::RescuedBody::Text("a".repeat(crate::envelope::MAX_TEXT_LEN - 80));
-    let most = seal_copy(&mut p.a, bob, &card, messages, 2, &mut p.rng);
+    let most = seal_copy(
+        &mut p.a,
+        bob,
+        &card,
+        (1..=4).map(longest).collect(),
+        2,
+        &mut p.rng,
+    );
     // What a node reads is the same as for an invitation, packet by
     // packet: count, kind, hops, tier (always L), size, wire variant, one
     // mailbox; the expiry differs only by date.

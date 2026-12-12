@@ -6,7 +6,7 @@ use super::*;
 use crate::content::MIN_TTL_SECS;
 use crate::core::proofs;
 use crate::core::receive::R_FRANK;
-use crate::envelope::{Frank, Proof};
+use crate::envelope::{Frank, Proof, Recipient, is_franked};
 
 /// The session states of `c`: what a refused envelope must leave alone.
 fn states(c: &Core) -> Vec<([u8; 16], Vec<u8>, u64)> {
@@ -40,8 +40,9 @@ fn last_proof(c: &Core, fp: Fingerprint) -> Proof {
     proofs::get(&c.store, row.message_id).unwrap().unwrap()
 }
 
-/// `body` with `frank`, sealed in Alice's session with Bob.
-fn franked(p: &mut Pair, id: [u8; 16], body: Body, frank: Frank) -> Packet {
+/// `body` with `frank`, sealed in Alice's best session (with Bob, or with
+/// her other device).
+fn franked(p: &mut Pair, id: [u8; 16], body: Body, frank: Option<Frank>) -> Packet {
     let pt = postcard::to_allocvec(&Envelope {
         sent_at: NOW,
         ack_secret: id,
@@ -63,29 +64,48 @@ fn frank_is_checked_before_any_effect() {
     let stranger = DeviceKeys::generate(&mut p.rng);
     let shown = p.b.messages_with(&alice, NOW).unwrap().len();
     let kept = count_table(&p.b, "message_proofs");
-    for (i, what) in ["signature", "recipient", "device", "body"]
-        .into_iter()
-        .enumerate()
-    {
+    let cases = [
+        "signature",
+        "recipient",
+        "recipient device",
+        "device",
+        "body",
+        "missing",
+        "where none belongs",
+    ];
+    for (i, what) in cases.into_iter().enumerate() {
         let id = [0x60 + u8::try_from(i).unwrap(); 16];
         let text = Body::Text("x".into());
-        let good = frank_by(&p.a, &bob, id, NOW, &text);
+        let good = frank_by(&p.a, &p.b, id, NOW, &text);
+        let b_dev = p.b.device.public().id();
         let (body, frank) = match what {
             "signature" => {
                 let mut bad = good;
                 bad.sig[0] ^= 1;
-                (text, bad)
+                (text, Some(bad))
             }
             "recipient" => {
-                let wrong = frank_by(&p.a, &alice, id, NOW, &text);
-                (text, wrong)
+                let wrong = frank_for(&p.a, &alice, b_dev, id, NOW, &text);
+                (text, Some(wrong))
+            }
+            // Another salt: the frank of a copy for another of Bob's devices.
+            "recipient device" => {
+                let other = DeviceId([9; 16]);
+                let wrong = frank_for(&p.a, &bob, other, id, NOW, &text);
+                (text, Some(wrong))
             }
             "device" => {
-                let mut rng = StdRng::seed_from_u64(1);
-                let wrong = Frank::sign(&stranger, &bob, &id, NOW, &text, &mut rng).unwrap();
-                (text, wrong)
+                let wrong = Frank::sign(&stranger, &bob, &b_dev, &id, NOW, &text).unwrap();
+                (text, Some(wrong))
             }
-            _ => (Body::Text("y".into()), good),
+            "body" => (Body::Text("y".into()), Some(good)),
+            "missing" => (text, None),
+            // A padding is never franked: one encoding per content.
+            _ => {
+                let padding = ExtContent::Padding.to_body();
+                let frank = frank_by(&p.a, &p.b, id, NOW, &padding);
+                (padding, Some(frank))
+            }
         };
         let pk = franked(&mut p, id, body, frank);
         let before = states(&p.b);
@@ -103,8 +123,8 @@ fn frank_is_checked_before_any_effect() {
     // The session still works, and a valid frank is accepted and kept.
     let id = [0x6f; 16];
     let text = Body::Text("ok".into());
-    let good = frank_by(&p.a, &bob, id, NOW, &text);
-    let pk = franked(&mut p, id, text, good);
+    let good = frank_by(&p.a, &p.b, id, NOW, &text);
+    let pk = franked(&mut p, id, text, Some(good));
     let got = p.b.receive(&pk.encode(), "t", NOW, &mut p.rng).unwrap();
     assert!(matches!(got, ReceiveOutcome::Message { .. }), "{got:?}");
     assert_eq!(acks_for(&mut p.b, &pk), 1);
@@ -143,14 +163,14 @@ fn unknown_sender_frank_is_checked_before_holding() {
     let genuine = a.send_text(&bob, "un", NOW, &mut rng).unwrap().remove(0);
     let id = [0x71; 16];
     let body = Body::Text("deux".into());
-    let mut frank = frank_by(&a, &bob, id, NOW, &body);
+    let mut frank = frank_by(&a, &b, id, NOW, &body);
     frank.sig[5] ^= 1;
     let env = Envelope {
         sent_at: NOW,
         ack_secret: id,
         message_id: id,
         body,
-        frank,
+        frank: Some(frank),
     };
     let forged = initial_with(&a, &b, &env, &mut rng);
     let got = b.receive(&forged.encode(), "t", NOW, &mut rng).unwrap();
@@ -194,7 +214,7 @@ fn held_request_keeps_its_invitation_and_replays_verified() {
 }
 
 /// Lot 1.2: a message to a contact with two devices carries one frank per
-/// device, each with its own salt and signature, each verifying for the
+/// device, each with its own (derived) salt and signature, each verifying for the
 /// contact's identity.
 #[test]
 fn one_frank_per_recipient_device() {
@@ -316,4 +336,118 @@ fn device_certificate_outlives_its_removal() {
     let proof = proofs::get(&b.store, row.message_id).unwrap().unwrap();
     assert_eq!(proof.device, tablet.id());
     assert!(proof.verifies(&cert.device, &bob));
+}
+
+/// Which envelopes carry a frank: toward a contact, all but the contents
+/// never shown; between my own devices, none.
+#[test]
+fn franked_only_toward_a_contact_and_for_what_can_be_shown() {
+    let shown = [
+        Body::Text("x".into()),
+        ext(999, UnknownPolicy::Ignore),
+        ExtContent::ContactRequest { card_hash: [1; 32] }.to_body(),
+    ];
+    let never_shown = [
+        ExtContent::Padding.to_body(),
+        ExtContent::RequestAccepted {
+            replayed: Vec::new(),
+        }
+        .to_body(),
+        ExtContent::AttachmentAsk { id: [1; 16] }.to_body(),
+        ExtContent::AttachmentReceived { ids: vec![[1; 16]] }.to_body(),
+    ];
+    for body in &shown {
+        assert!(is_franked(body, false), "{body:?}");
+        assert!(!is_franked(body, true), "{body:?}");
+    }
+    for body in &never_shown {
+        assert!(!is_franked(body, false), "{body:?}");
+    }
+    // As sealed: 65 bytes toward a contact, 1 between my devices.
+    let mut rng = StdRng::seed_from_u64(4);
+    let me = DeviceKeys::generate(&mut rng);
+    let fp = Fingerprint([5; 32]);
+    let to = |own| Recipient {
+        to: &fp,
+        device: DeviceId([6; 16]),
+        own,
+    };
+    let text = Body::Text("x".into());
+    let contact = Envelope::new(&me, to(false), NOW, [7; 16], text.clone(), &mut rng).unwrap();
+    let mine = Envelope::new(&me, to(true), NOW, [7; 16], text, &mut rng).unwrap();
+    assert!(contact.frank.is_some() && mine.frank.is_none());
+    let len = |e: &Envelope| postcard::to_allocvec(e).unwrap().len();
+    assert_eq!(len(&contact) - len(&mine), 64);
+    assert!(contact.frank_verifies(&me.public(), to(false)));
+    assert!(mine.frank_verifies(&me.public(), to(true)));
+    assert!(!mine.frank_verifies(&me.public(), to(false)));
+    assert!(!contact.frank_verifies(&me.public(), to(true)));
+    // Deterministic: a resend carries the same frank; another recipient
+    // device, another salt and another signature.
+    let again = Envelope::new(
+        &me,
+        to(false),
+        NOW,
+        [7; 16],
+        Body::Text("x".into()),
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(again.frank, contact.frank);
+    let tablet = Recipient {
+        to: &fp,
+        device: DeviceId([8; 16]),
+        own: false,
+    };
+    let other = Envelope::new(&me, tablet, NOW, [7; 16], Body::Text("x".into()), &mut rng).unwrap();
+    assert_ne!(other.frank, contact.frank);
+    assert_ne!(
+        crate::envelope::salt(&[7; 16], &DeviceId([6; 16])),
+        crate::envelope::salt(&[7; 16], &DeviceId([8; 16]))
+    );
+}
+
+/// On receive: a padding from a contact without a frank is taken in; an
+/// envelope from my own device is refused with a frank and taken in
+/// without one.
+#[test]
+fn unfranked_envelopes_are_taken_in_where_they_belong() {
+    let mut p = pair();
+    let padding = ExtContent::Padding.to_body();
+    let pk = franked(&mut p, [0x41; 16], padding, None);
+    let got = p.b.receive(&pk.encode(), "t", NOW, &mut p.rng).unwrap();
+    assert!(
+        !matches!(got, ReceiveOutcome::Quarantined { .. }),
+        "{got:?}"
+    );
+    assert_eq!(acks_for(&mut p.b, &pk), 1);
+
+    let (_d, mut a, mut t, mut rng) = linked();
+    // A session both ways between Alice's devices: syncs of a new contact.
+    let (_db, b) = party("b", 2);
+    let bob = a
+        .add_contact(&b.contact_card("Bob").unwrap(), None, NOW, &mut rng)
+        .unwrap();
+    deliver_all_at(&mut a, &mut t, NOW, &mut rng);
+    t.mark_verified(&bob, NOW, &mut rng).unwrap();
+    deliver_all_at(&mut t, &mut a, NOW, &mut rng);
+    let body = ext(999, UnknownPolicy::Ignore);
+    let frank = frank_by(&a, &t, [0x42; 16], NOW, &body);
+    for (id, frank, refused) in [([0x42; 16], Some(frank), true), ([0x43; 16], None, false)] {
+        let pt = postcard::to_allocvec(&Envelope {
+            sent_at: NOW,
+            ack_secret: id,
+            message_id: id,
+            body: body.clone(),
+            frank,
+        })
+        .unwrap();
+        let pk = forge(&mut a, &pt, ack::packet_id_for(&id), &mut rng);
+        let got = t.receive(&pk.encode(), "t", NOW, &mut rng).unwrap();
+        if refused {
+            assert_eq!(reason(got), R_FRANK);
+        } else {
+            assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
+        }
+    }
 }

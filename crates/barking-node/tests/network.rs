@@ -207,8 +207,8 @@ async fn deposit_then_fetch_roundtrip() {
 
 /// Anti-abuse lot 1.5: the frank travels inside the sealed envelope, so a
 /// node sees the same packets as before: each one exactly its tier's size,
-/// accepted, and served back byte for byte. The shortest text and the
-/// longest one, then the acks, cover tiers M, L and S.
+/// accepted, and served back byte for byte. An empty text (S), a short one
+/// (M), the longest (L) and the acks (S).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn franked_packets_keep_their_tier_sizes() {
     let (_d, path) = db();

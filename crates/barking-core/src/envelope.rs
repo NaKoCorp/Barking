@@ -31,7 +31,7 @@ use crate::ratchet::{BODY_TAG_LEN, ENC_HEADER_LEN, RatchetMessage, RatchetState}
 use crate::{CoreError, Result};
 
 mod frank;
-pub use frank::{Frank, Proof, Redacted, digest_of, redact};
+pub use frank::{Frank, Proof, Recipient, Redacted, digest_of, is_franked, redact, salt};
 
 /// Maximum size of a text, in bytes.
 pub const MAX_TEXT_LEN: usize = 4000;
@@ -151,8 +151,9 @@ pub struct Envelope {
     pub message_id: [u8; 16],
     pub body: Body,
     /// The sending device's signature over the message (spec §4.2),
-    /// verified on receipt before any effect.
-    pub frank: Frank,
+    /// verified on receipt before any effect; `None` exactly when
+    /// [`is_franked`] says so.
+    pub frank: Option<Frank>,
 }
 
 impl fmt::Debug for Body {
@@ -259,7 +260,7 @@ fn fits_with(body: &Body, overhead: usize) -> bool {
         ack_secret: [0; 16],
         message_id: [0; 16],
         body: body.clone(),
-        frank: Frank::ZERO,
+        frank: Some(Frank::ZERO),
     };
     postcard::to_allocvec(&env)
         .ok()
@@ -629,7 +630,7 @@ mod tests {
             ack_secret: ack::new_secret(rng),
             message_id: [7; 16],
             body: Body::Text(text.to_owned()),
-            frank: crate::envelope::Frank::ZERO,
+            frank: Some(crate::envelope::Frank::ZERO),
         }
     }
 
@@ -1010,9 +1011,10 @@ mod tests {
         assert_eq!(p.tier, Tier::L);
     }
 
-    /// The longest text each tier holds once the frank's 80 bytes are in
-    /// (plan Lot 0.1: S 65, M 842, L 4,000 before it): tier S holds no
-    /// message any more, M up to 762 bytes, L up to `MAX_TEXT_LEN`.
+    /// The longest text each tier holds once a contact's frank is in (65
+    /// bytes: its signature, the salt derived; plan Lot 0.1: S 65, M 842,
+    /// L 4,000 before it): tier S holds only an empty text, M up to 777
+    /// bytes, L up to `MAX_TEXT_LEN`.
     #[test]
     fn text_limits_per_tier() {
         let mut s = setup(8);
@@ -1025,10 +1027,10 @@ mod tests {
         };
         open(&msg, &mut s.b, &ad, NOW).unwrap();
         for (len, tier) in [
-            (0, Tier::M),
-            (60, Tier::M),
-            (762, Tier::M),
-            (763, Tier::L),
+            (0, Tier::S),
+            (1, Tier::M),
+            (777, Tier::M),
+            (778, Tier::L),
             (MAX_TEXT_LEN, Tier::L),
         ] {
             let e = env(&mut s.rng, &"a".repeat(len));
@@ -1243,7 +1245,7 @@ mod tests {
                 ack_secret: [1; 16],
                 message_id: [7; 16],
                 body: body.clone(),
-                frank: crate::envelope::Frank::ZERO,
+                frank: Some(crate::envelope::Frank::ZERO),
             };
             let pt = postcard::to_allocvec(&e).unwrap();
             let back = decode(&pt).unwrap();
@@ -1266,7 +1268,7 @@ mod tests {
                 unknown: UnknownPolicy::Ignore,
                 data: vec![1, 2, 3],
             },
-            frank: crate::envelope::Frank::ZERO,
+            frank: Some(crate::envelope::Frank::ZERO),
         };
         let pt = postcard::to_allocvec(&e).unwrap();
         assert_eq!(decode(&pt).unwrap(), e);
@@ -1283,7 +1285,7 @@ mod tests {
                 unknown: UnknownPolicy::Ignore,
                 data,
             },
-            frank: crate::envelope::Frank::ZERO,
+            frank: Some(crate::envelope::Frank::ZERO),
         };
         decode(&postcard::to_allocvec(&e).unwrap())
     }

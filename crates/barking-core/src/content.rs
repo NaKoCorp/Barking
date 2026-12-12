@@ -117,11 +117,11 @@ pub const UNSEEN_CEILING_SECS: u64 = 604_800;
 pub const MAX_SYNC_DELETE_IDS: usize = 32;
 
 /// Most entries in one `SyncSeen`: each takes 49 bytes plus its date (5
-/// bytes today, 10 at most: identifier, contact, date), and 13 keep the
-/// packet in tier M (1 024 bytes) whatever the dates, the envelope's frank
-/// (80 bytes) included (`sync_seen_cap_fits_tier_m`). More go in several
-/// packets.
-pub const MAX_SYNC_SEEN: usize = 13;
+/// bytes today, 10 at most: identifier, contact, date), and 14 keep the
+/// packet in tier M (1 024 bytes) whatever the dates; it goes to my own
+/// devices only, so it carries no frank (`sync_seen_cap_fits_tier_m`).
+/// More go in several packets.
+pub const MAX_SYNC_SEEN: usize = 14;
 
 /// Most messages replayed in one `RequestAccepted`.
 pub const MAX_REPLAYED: usize = 4;

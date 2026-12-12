@@ -1382,10 +1382,10 @@ pub(super) fn on_unknown_initial(
         session: session_id(&init.ek),
         sealer: peer.id(),
         state: held.encode()?,
-        proof: Some(
-            postcard::to_allocvec(&crate::envelope::Proof::of(&env, peer.id())?)
-                .map_err(|_| CoreError::Store("serialization".into()))?,
-        ),
+        proof: crate::envelope::Proof::of(&env, peer.id(), &device.public().id())?
+            .map(|proof| postcard::to_allocvec(&proof))
+            .transpose()
+            .map_err(|_| CoreError::Store("serialization".into()))?,
         now,
     };
     let card_hash = match &env.body {
@@ -1519,7 +1519,12 @@ pub(super) fn on_intro_normal(
         let Ok(env) = envelope::decode(&pt) else {
             return quarantine(q, limiter, packet, now, R_BAD_CONTENT).map(Some);
         };
-        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now, &sealer, my_fp)? {
+        let me = crate::envelope::Recipient {
+            to: my_fp,
+            device: device.public().id(),
+            own: false,
+        };
+        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now, &sealer, me)? {
             return quarantine(q, limiter, packet, now, reason).map(Some);
         }
         let content = match &env.body {

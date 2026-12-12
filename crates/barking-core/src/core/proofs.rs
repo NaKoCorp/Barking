@@ -13,16 +13,21 @@ use crate::store::{MessageId, Queries, arr, map_err, to_i64, to_u64};
 use crate::{CoreError, Result};
 
 /// Keeps the proof of `env`, shown as the message `message_id` of the
-/// contact `from`, sealed by its device `device`; and that device's
-/// certificate from the contact's card, once.
+/// contact `from`, sealed by its device `device` for my device `me`; and
+/// that device's certificate from the contact's card, once. What a contact
+/// shows is always franked (`check_envelope`): an envelope without a frank
+/// keeps nothing.
 pub(super) fn record(
     q: &impl Queries,
     message_id: MessageId,
     from: Fingerprint,
     device: DeviceId,
+    me: &DeviceId,
     env: &Envelope,
 ) -> Result<()> {
-    let proof = Proof::of(env, device)?;
+    let Some(proof) = Proof::of(env, device, me)? else {
+        return Ok(());
+    };
     q.conn()
         .execute(
             "INSERT OR IGNORE INTO message_proofs(message_id, device_id, envelope_id, sent_at, \
@@ -32,7 +37,7 @@ pub(super) fn record(
                 device.0.as_slice(),
                 proof.envelope_id.as_slice(),
                 to_i64(proof.sent_at),
-                proof.frank.salt.as_slice(),
+                proof.salt.as_slice(),
                 proof.frank.sig.as_slice(),
                 proof.body
             ],
@@ -82,10 +87,8 @@ pub(crate) fn get(q: &impl Queries, message_id: MessageId) -> Result<Option<Proo
             device: DeviceId(arr(device)?),
             envelope_id: arr(envelope_id)?,
             sent_at: to_u64(sent_at),
-            frank: Frank {
-                salt: arr(salt)?,
-                sig: arr(sig)?,
-            },
+            salt: arr(salt)?,
+            frank: Frank { sig: arr(sig)? },
             body,
         })
     })

@@ -178,6 +178,10 @@ pub const MODERATION_SEAL_MLKEM: &[u8] = b"barking/v0/moderation-seal/mlkem";
 /// salt (spec §4.2).
 pub const FRANK_COMMIT: &str = "barking/v0/frank-commit";
 
+/// Key-derivation context of a frank's salt, derived from the message
+/// identifier and the recipient device, never sent (anti-abuse spec §4.2).
+pub const FRANK_SALT: &str = "barking/v0/frank-salt";
+
 /// Signature domain of a frank: the sending device signs `FRANK ||
 /// engagement` (spec §4.2).
 pub const FRANK: &[u8] = b"barking/v0/frank";

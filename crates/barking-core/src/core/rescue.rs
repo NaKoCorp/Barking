@@ -808,7 +808,12 @@ fn rescue_next(
         let Ok(env) = envelope::decode(&pt) else {
             return quarantine(q, limiter, packet, now, R_BAD_CONTENT);
         };
-        if let Err(reason) = check_envelope(q, packet, &env, now, &sender, my_fp)? {
+        let me = crate::envelope::Recipient {
+            to: my_fp,
+            device: keys.device.public().id(),
+            own: false,
+        };
+        if let Err(reason) = check_envelope(q, packet, &env, now, &sender, me)? {
             return quarantine(q, limiter, packet, now, reason);
         }
         let hash_ok = |card: &ContactCard| content::card_hash(card).as_slice() == copy.card_hash;

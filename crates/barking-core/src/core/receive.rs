@@ -17,10 +17,12 @@ use super::{
 };
 use crate::contact::ContactCard;
 use crate::content::{ExtContent, MessageRef, UNSEEN_CEILING_SECS, UnknownPolicy};
+use crate::envelope::Recipient;
 use crate::envelope::{self, Body, Envelope, SyncOp, Wire, parse_wire};
 use crate::handshake::pqxdh::{self, InitialMessage, SessionSecrets};
 use crate::handshake::ring::{load_ring, update_ring};
 use crate::handshake::{PrekeySecrets, VersionedBundle};
+use crate::identity::DeviceId;
 use crate::identity::{
     DeviceKeys, DeviceList, DevicePublic, Fingerprint, RescueKeys, RootIdentity,
 };
@@ -734,7 +736,12 @@ pub(super) fn trial_open(
     let Ok(env) = envelope::decode(&o.pt) else {
         return Ok(Err(R_BAD_CONTENT));
     };
-    if let Err(reason) = check_envelope(q, packet, &env, now, peer, my_fp)? {
+    let me = Recipient {
+        to: my_fp,
+        device: device.public().id(),
+        own: false,
+    };
+    if let Err(reason) = check_envelope(q, packet, &env, now, peer, me)? {
         return Ok(Err(reason));
     }
     let held = HeldResponder {
@@ -941,7 +948,12 @@ fn accept(
         };
         return reject_unproven(q, limiter, packet, now, authenticated_id, reason);
     };
-    match check_envelope(q, packet, &env, clock.check, &sealer, my_fp)? {
+    let me = Recipient {
+        to: my_fp,
+        device: device.public().id(),
+        own: o.row.contact_fp == *my_fp,
+    };
+    match check_envelope(q, packet, &env, clock.check, &sealer, me)? {
         Ok(()) => {}
         // Before any effect: no session written, no ack (spec §4.2).
         Err(R_FRANK) => {
@@ -1012,6 +1024,7 @@ fn accept(
         limiter,
         packet,
         o,
+        &device.public().id(),
         &env,
         text,
         None,
@@ -1040,6 +1053,7 @@ fn record_message(
     limiter: &mut LogLimiter,
     packet: &Packet,
     o: Opened,
+    me: &DeviceId,
     env: &Envelope,
     text: String,
     reply_ref: Option<MessageRef>,
@@ -1079,7 +1093,7 @@ fn record_message(
         })?;
     if inserted {
         // What a report proves later (anti-abuse spec §4.2).
-        proofs::record(q, message_id, row.contact_fp, row.contact_device, env)?;
+        proofs::record(q, message_id, row.contact_fp, row.contact_device, me, env)?;
     }
     if inserted && !attachments.is_empty() {
         let message_row = attachments::message_row(q, message_id)?;
@@ -1190,7 +1204,18 @@ fn accept_ext(
     // Nothing to read (spec, "Tailles"): taken in as an unknown kind,
     // session opened and acked, nothing shown.
     let Some(content) = content.filter(|c| *c != ExtContent::Padding) else {
-        return accept_unknown(q, limiter, packet, o, env, ext, from_me, now, rng);
+        return accept_unknown(
+            q,
+            limiter,
+            packet,
+            o,
+            &device.public().id(),
+            env,
+            ext,
+            from_me,
+            now,
+            rng,
+        );
     };
     let reason = match (content, from_me) {
         (ExtContent::Reply { text, reply_to }, false) => {
@@ -1203,6 +1228,7 @@ fn accept_ext(
                 limiter,
                 packet,
                 o,
+                &device.public().id(),
                 env,
                 text,
                 Some(reply_to),
@@ -1231,6 +1257,7 @@ fn accept_ext(
                 limiter,
                 packet,
                 o,
+                &device.public().id(),
                 env,
                 text,
                 reply_to,
@@ -1259,6 +1286,7 @@ fn accept_ext(
                 limiter,
                 packet,
                 o,
+                &device.public().id(),
                 env,
                 String::new(),
                 reply_to,
@@ -1284,8 +1312,20 @@ fn accept_ext(
                 return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
             }
             return record_message(
-                q, limiter, packet, o, env, caption, reply_to, ttl_secs, None, &items, transport,
-                now, rng,
+                q,
+                limiter,
+                packet,
+                o,
+                &device.public().id(),
+                env,
+                caption,
+                reply_to,
+                ttl_secs,
+                None,
+                &items,
+                transport,
+                now,
+                rng,
             );
         }
         (ExtContent::Reaction { target, emojis }, false) => {
@@ -1602,6 +1642,7 @@ fn accept_unknown(
     limiter: &mut LogLimiter,
     packet: &Packet,
     o: Opened,
+    me: &DeviceId,
     env: &Envelope,
     ext: &Ext<'_>,
     from_me: bool,
@@ -1661,7 +1702,7 @@ fn accept_unknown(
             media: None,
         })?;
     if inserted {
-        proofs::record(q, message_id, row.contact_fp, row.contact_device, env)?;
+        proofs::record(q, message_id, row.contact_fp, row.contact_device, me, env)?;
     }
     emit_ack(q, packet, env, now, rng)?;
     if !inserted {
@@ -2118,15 +2159,15 @@ fn emit_ack(
 
 /// Checks of an authenticated content: identifier bound to the ack secret,
 /// timestamp freshness, identifier not already used by one of my messages,
-/// and its frank made by `from`, the device that sealed it, for me, `to`
-/// (spec §4.2).
+/// and its frank, where one belongs, made by `from`, the device that sealed
+/// it, for my device `recipient` (spec §4.2).
 pub(super) fn check_envelope(
     q: &impl Queries,
     packet: &Packet,
     env: &Envelope,
     now: u64,
     from: &DevicePublic,
-    to: &Fingerprint,
+    recipient: Recipient<'_>,
 ) -> Result<core::result::Result<(), &'static str>> {
     if !ack::verify(&packet.id, &env.ack_secret) {
         return Ok(Err(R_ID_MISMATCH));
@@ -2139,7 +2180,7 @@ pub(super) fn check_envelope(
     if q.is_my_packet(packet.id)? {
         return Ok(Err(R_ID_REUSED));
     }
-    if !env.frank_verifies(from, to) {
+    if !env.frank_verifies(from, recipient) {
         return Ok(Err(R_FRANK));
     }
     Ok(Ok(()))

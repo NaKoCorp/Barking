@@ -1,8 +1,11 @@
-//! The frank (spec §4.2): every envelope carries the sending device's
-//! signature over a salted commitment to the message, so that the recipient
-//! holds a proof any third party can check against the sender's card.
+//! The frank (spec §4.2): an envelope to a contact carries the sending
+//! device's signature over a salted commitment to the message, so that the
+//! recipient holds a proof any third party can check against the sender's
+//! card. Envelopes between my own devices, and the few contents a contact
+//! sends that are never shown ([`is_franked`]), carry none.
 //!
 //! ```text
+//! salt        = derive_key(FRANK_SALT, message_id ‖ recipient device id)[..16]  (never sent)
 //! engagement  = keyed_hash(derive_key(FRANK_COMMIT, salt),
 //!                          device_id ‖ recipient fingerprint ‖ message_id ‖ sent_at LE ‖ body digest)
 //! sig         = Ed25519(device signing key, FRANK ‖ engagement)
@@ -22,17 +25,19 @@ use zeroize::Zeroizing;
 use super::{Body, Envelope};
 use crate::attachment::crypto::FileKey;
 use crate::content::{
-    ExtContent, KIND_ATTACHMENTS, KIND_MEDIA, KIND_SYNC_ATTACHMENTS, KIND_SYNC_MEDIA,
+    ExtContent, KIND_ATTACHMENT_ASK, KIND_ATTACHMENT_RECEIVED, KIND_ATTACHMENT_RENEWED,
+    KIND_ATTACHMENTS, KIND_BUNDLE_UPDATE, KIND_MEDIA, KIND_PADDING, KIND_REQUEST_ACCEPTED,
+    KIND_SYNC_ATTACHMENTS, KIND_SYNC_MEDIA,
 };
 use crate::crypto::labels;
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::media::{MediaRef, MediaSource};
 use crate::{CoreError, Result};
 
-/// Salt and signature of a frank: 80 bytes in postcard.
+/// The signature of a frank: 64 bytes in postcard (65 as the envelope's
+/// `Some`). Its salt is derived, never sent ([`salt`]).
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frank {
-    pub salt: [u8; 16],
     #[serde(with = "crate::crypto::bytes64")]
     pub sig: [u8; 64],
 }
@@ -40,10 +45,44 @@ pub struct Frank {
 impl Frank {
     /// All zeros: never verifies. Stands in where only the size counts
     /// (`fits_with`).
-    pub const ZERO: Frank = Frank {
-        salt: [0; 16],
-        sig: [0; 64],
-    };
+    pub const ZERO: Frank = Frank { sig: [0; 64] };
+}
+
+/// Contents a contact sends that are never shown and that no report can
+/// use: they carry no frank. Padding, a key bundle, the replay list of an
+/// accepted request, and the transfer notices of an attachment (whose
+/// content stays bound to the franked message that announced it).
+const UNFRANKED_KINDS: [u16; 6] = [
+    KIND_PADDING,
+    KIND_BUNDLE_UPDATE,
+    KIND_REQUEST_ACCEPTED,
+    KIND_ATTACHMENT_RECEIVED,
+    KIND_ATTACHMENT_ASK,
+    KIND_ATTACHMENT_RENEWED,
+];
+
+/// Does an envelope with `body` carry a frank? Never between my own
+/// devices (`own`): nobody reports themselves. Toward a contact, always,
+/// but for [`UNFRANKED_KINDS`]; a kind this version does not know is
+/// franked (it may be shown).
+pub fn is_franked(body: &Body, own: bool) -> bool {
+    if own {
+        return false;
+    }
+    !matches!(body, Body::Ext { kind, .. } if UNFRANKED_KINDS.contains(kind))
+}
+
+/// The salt of the frank of the message `message_id` to the device
+/// `recipient`: secret as the identifier is (128 random bits inside the
+/// encryption, disclosed only with the proof), distinct per device.
+pub fn salt(message_id: &[u8; 16], recipient: &DeviceId) -> [u8; 16] {
+    let mut material = [0u8; 32];
+    material[..16].copy_from_slice(message_id);
+    material[16..].copy_from_slice(&recipient.0);
+    let key = blake3::derive_key(labels::FRANK_SALT, &material);
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&key[..16]);
+    salt
 }
 
 impl core::fmt::Debug for Frank {
@@ -169,21 +208,19 @@ fn engagement(
 }
 
 impl Frank {
-    /// The frank of a message `device` sends to the identity `to` (my own
-    /// fingerprint for one of my devices), with a fresh salt.
+    /// The frank of a message `device` sends to the device `recipient` of
+    /// the identity `to`. Deterministic: a resend carries the same.
     pub fn sign(
         device: &DeviceKeys,
         to: &Fingerprint,
+        recipient: &DeviceId,
         message_id: &[u8; 16],
         sent_at: u64,
         body: &Body,
-        rng: &mut impl rand_core::CryptoRng,
     ) -> Result<Frank> {
-        let mut salt = [0u8; 16];
-        rng.fill_bytes(&mut salt);
         let digest = redact(body)?.digest();
         let e = engagement(
-            &salt,
+            &salt(message_id, recipient),
             &device.public().id(),
             to,
             message_id,
@@ -191,22 +228,23 @@ impl Frank {
             &digest,
         );
         Ok(Frank {
-            salt,
             sig: device.sign(labels::FRANK, &e),
         })
     }
 
     /// Was this frank made by the device `from` for a message to `to` with
-    /// this identifier, date and body digest? Strict Ed25519 verification.
+    /// this salt, identifier, date and body digest? Strict Ed25519
+    /// verification.
     pub fn verify(
         &self,
         from: &DevicePublic,
         to: &Fingerprint,
+        salt: &[u8; 16],
         message_id: &[u8; 16],
         sent_at: u64,
         body_digest: &[u8; 32],
     ) -> bool {
-        let e = engagement(&self.salt, &from.id(), to, message_id, sent_at, body_digest);
+        let e = engagement(salt, &from.id(), to, message_id, sent_at, body_digest);
         let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(&from.sig) else {
             return false;
         };
@@ -216,19 +254,41 @@ impl Frank {
     }
 }
 
+/// The recipient of an envelope, as its frank names it.
+#[derive(Clone, Copy, Debug)]
+pub struct Recipient<'a> {
+    /// The recipient's identity (mine for one of my devices).
+    pub to: &'a Fingerprint,
+    /// The recipient device.
+    pub device: DeviceId,
+    /// Sender and recipient are devices of the same identity.
+    pub own: bool,
+}
+
 impl Envelope {
-    /// A new envelope from `device` to the identity `to`, with a fresh ack
-    /// secret and its frank.
+    /// A new envelope from `device` to `recipient`, with a fresh ack secret
+    /// and its frank when [`is_franked`].
     pub fn new(
         device: &DeviceKeys,
-        to: &Fingerprint,
+        recipient: Recipient<'_>,
         sent_at: u64,
         message_id: [u8; 16],
         body: Body,
         rng: &mut impl rand_core::CryptoRng,
     ) -> Result<Envelope> {
         let ack_secret = crate::packet::ack::new_secret(rng);
-        let frank = Frank::sign(device, to, &message_id, sent_at, &body, rng)?;
+        let frank = if is_franked(&body, recipient.own) {
+            Some(Frank::sign(
+                device,
+                recipient.to,
+                &recipient.device,
+                &message_id,
+                sent_at,
+                &body,
+            )?)
+        } else {
+            None
+        };
         Ok(Envelope {
             sent_at,
             ack_secret,
@@ -238,25 +298,40 @@ impl Envelope {
         })
     }
 
-    /// Does this envelope's frank verify as sent by the device `from` to the
-    /// identity `to`?
-    pub fn frank_verifies(&self, from: &DevicePublic, to: &Fingerprint) -> bool {
-        let Ok(redacted) = redact(&self.body) else {
-            return false;
-        };
-        self.frank
-            .verify(from, to, &self.message_id, self.sent_at, &redacted.digest())
+    /// Is this envelope franked as it must be ([`is_franked`]), and does its
+    /// frank verify as sent by the device `from` to `recipient`? A frank
+    /// where none belongs is refused as well: one encoding per content.
+    pub fn frank_verifies(&self, from: &DevicePublic, recipient: Recipient<'_>) -> bool {
+        match (&self.frank, is_franked(&self.body, recipient.own)) {
+            (None, false) => true,
+            (Some(frank), true) => {
+                let Ok(redacted) = redact(&self.body) else {
+                    return false;
+                };
+                frank.verify(
+                    from,
+                    recipient.to,
+                    &salt(&self.message_id, &recipient.device),
+                    &self.message_id,
+                    self.sent_at,
+                    &redacted.digest(),
+                )
+            }
+            _ => false,
+        }
     }
 }
 
 /// What a recipient keeps of a received message to prove it later (spec
 /// §4.2, `message_proofs`): the sealing device, the envelope's identifier
-/// and date, the frank and the body as received (postcard).
+/// and date, the frank's salt (derived for my device) and signature, and
+/// the body as received (postcard).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
     pub device: DeviceId,
     pub envelope_id: [u8; 16],
     pub sent_at: u64,
+    pub salt: [u8; 16],
     pub frank: Frank,
     pub body: Vec<u8>,
 }
@@ -271,15 +346,20 @@ impl core::fmt::Debug for Proof {
 }
 
 impl Proof {
-    /// The proof of `env`, received from the device `device`.
-    pub fn of(env: &Envelope, device: DeviceId) -> Result<Proof> {
-        Ok(Proof {
+    /// The proof of `env`, received by my device `me` from the device
+    /// `device`; `None` for an envelope without a frank.
+    pub fn of(env: &Envelope, device: DeviceId, me: &DeviceId) -> Result<Option<Proof>> {
+        let Some(frank) = env.frank else {
+            return Ok(None);
+        };
+        Ok(Some(Proof {
             device,
             envelope_id: env.message_id,
             sent_at: env.sent_at,
-            frank: env.frank,
+            salt: salt(&env.message_id, me),
+            frank,
             body: postcard::to_allocvec(&env.body).map_err(|_| CoreError::Malformed("body"))?,
-        })
+        }))
     }
 
     /// The body, decoded.
@@ -302,6 +382,7 @@ impl Proof {
         self.frank.verify(
             from,
             to,
+            &self.salt,
             &self.envelope_id,
             self.sent_at,
             &redacted.digest(),
