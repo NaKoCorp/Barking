@@ -190,6 +190,10 @@ pub(super) struct PendingInitial {
     /// An invite whose card has not arrived yet: the hash it announced
     /// (spec, "Tailles"). It waits in the queue of unknown senders.
     pub card_hash: Option<[u8; 32]>,
+    /// The packet's own proof (`envelope::Proof`, postcard), verified on
+    /// arrival: an invitation keeps its frank with its request (anti-abuse
+    /// spec §4.2).
+    pub proof: Option<Vec<u8>>,
 }
 
 impl core::fmt::Debug for PendingInitial {
@@ -701,7 +705,7 @@ pub(super) fn count_requests(q: &impl Queries) -> Result<u32> {
 }
 
 const PENDING_COLUMNS: &str = "packet_id, ik, fp, session_id, message_id, bytes, received_at, \
-     invite, sealer, state, card_hash";
+     invite, sealer, state, card_hash, proof";
 
 type PendingRaw = (
     Vec<u8>,
@@ -714,6 +718,7 @@ type PendingRaw = (
     bool,
     Vec<u8>,
     Vec<u8>,
+    Option<Vec<u8>>,
     Option<Vec<u8>>,
 );
 
@@ -731,6 +736,7 @@ fn pending_at(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<PendingRa
         r.get(first + 8)?,
         r.get(first + 9)?,
         r.get(first + 10)?,
+        r.get(first + 11)?,
     ))
 }
 
@@ -751,6 +757,7 @@ fn into_pending(raw: PendingRaw) -> Result<PendingInitial> {
         sealer,
         state,
         card_hash,
+        proof,
     ) = raw;
     Ok(PendingInitial {
         packet_id: PacketId(arr(packet_id)?),
@@ -764,6 +771,7 @@ fn into_pending(raw: PendingRaw) -> Result<PendingInitial> {
         sealer: DeviceId(arr(sealer)?),
         state,
         card_hash: card_hash.map(arr).transpose()?,
+        proof,
     })
 }
 
@@ -781,7 +789,7 @@ pub(super) fn insert_pending_initial(q: &impl Queries, p: &PendingInitial) -> Re
         .execute(
             &format!(
                 "INSERT OR IGNORE INTO pending_initials ({PENDING_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
             ),
             params![
                 p.packet_id.0.as_slice(),
@@ -795,6 +803,7 @@ pub(super) fn insert_pending_initial(q: &impl Queries, p: &PendingInitial) -> Re
                 p.sealer.0.as_slice(),
                 p.state,
                 p.card_hash.map(|h| h.to_vec()),
+                p.proof,
             ],
         )
         .map_err(map_err)?;
@@ -1291,6 +1300,8 @@ struct First<'a> {
     session: [u8; 16],
     sealer: DeviceId,
     state: Zeroizing<Vec<u8>>,
+    /// Its proof (`envelope::Proof`, postcard).
+    proof: Option<Vec<u8>>,
     now: u64,
 }
 
@@ -1309,6 +1320,7 @@ impl First<'_> {
             sealer: self.sealer,
             state: self.state.to_vec(),
             card_hash: None,
+            proof: self.proof.clone(),
         }
     }
 }
@@ -1340,6 +1352,7 @@ pub(super) fn on_unknown_initial(
     packet: &Packet,
     init: &InitialMessage,
     msg: &RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
 ) -> Result<RxOut> {
     // A held packet's identifier was bound to its content when it was
@@ -1348,11 +1361,20 @@ pub(super) fn on_unknown_initial(
         return duplicate(q, limiter, packet, now);
     }
     let peer = init.initiator();
-    let (env, held) =
-        match trial_open(q, device, PrekeySource::Ring, packet, init, &peer, msg, now)? {
-            Ok(opened) => opened,
-            Err(reason) => return quarantine(q, limiter, packet, now, reason),
-        };
+    let (env, held) = match trial_open(
+        q,
+        device,
+        PrekeySource::Ring,
+        packet,
+        init,
+        &peer,
+        msg,
+        my_fp,
+        now,
+    )? {
+        Ok(opened) => opened,
+        Err(reason) => return quarantine(q, limiter, packet, now, reason),
+    };
     let first = First {
         device,
         packet,
@@ -1360,6 +1382,10 @@ pub(super) fn on_unknown_initial(
         session: session_id(&init.ek),
         sealer: peer.id(),
         state: held.encode()?,
+        proof: Some(
+            postcard::to_allocvec(&crate::envelope::Proof::of(&env, peer.id())?)
+                .map_err(|_| CoreError::Store("serialization".into()))?,
+        ),
         now,
     };
     let card_hash = match &env.body {
@@ -1458,12 +1484,14 @@ fn make_room_for_card(q: &impl Queries, ik: &[u8; 32], now: u64) -> Result<()> {
 /// `drop_unlisted_on_supersede`), run now, before the request is shown or
 /// updated. Unless it was refused there, the card packet is marked seen:
 /// never acked, it would otherwise be taken in again on every poll.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_intro_normal(
     q: &impl Queries,
     limiter: &mut LogLimiter,
     device: &DeviceKeys,
     packet: &Packet,
     msg: &RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Option<RxOut>> {
@@ -1484,10 +1512,14 @@ pub(super) fn on_intro_normal(
         let Some(pt) = state.open_next(device, held.sealer, msg, now) else {
             continue;
         };
+        // The device its Initial named, which the held state authenticated.
+        let Ok(sealer) = state.init().map(|i| i.initiator()) else {
+            continue;
+        };
         let Ok(env) = envelope::decode(&pt) else {
             return quarantine(q, limiter, packet, now, R_BAD_CONTENT).map(Some);
         };
-        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now)? {
+        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now, &sealer, my_fp)? {
             return quarantine(q, limiter, packet, now, reason).map(Some);
         }
         let content = match &env.body {
@@ -1577,6 +1609,7 @@ fn on_card(
         session: held.session_id,
         sealer: held.sealer,
         state: Zeroizing::new(held.state.clone()),
+        proof: held.proof.clone(),
         now,
     };
     let sent = Sent {
@@ -2911,6 +2944,7 @@ mod tests {
             sealer: DeviceId([ik; 16]),
             state: vec![id; 3],
             card_hash: None,
+            proof: None,
         }
     }
 

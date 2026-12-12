@@ -720,19 +720,23 @@ fn old_schema_store_refused() {
         .unwrap();
     assert_eq!(postcard::from_bytes::<u32>(&v).unwrap(), 11);
 
-    // v13 (main since partie B, without `played_at`): refused, erased by
-    // the app.
-    let (_d13, path, store) = open_tmp();
-    store.put_meta("schema_version", &13u32).unwrap();
-    drop(store);
-    assert_eq!(
-        Store::open(&path, &KEY).err(),
-        Some(CoreError::IncompatibleStore)
-    );
-    assert_eq!(
-        Store::open_read(&path, &KEY).err(),
-        Some(CoreError::IncompatibleStore)
-    );
+    // v13 to v15 (before the frank and its proofs, v16): refused, erased by
+    // the app, never migrated.
+    for old in [13u32, 14, 15] {
+        let (_d, path, store) = open_tmp();
+        store.put_meta("schema_version", &old).unwrap();
+        drop(store);
+        assert_eq!(
+            Store::open(&path, &KEY).err(),
+            Some(CoreError::IncompatibleStore),
+            "v{old}"
+        );
+        assert_eq!(
+            Store::open_read(&path, &KEY).err(),
+            Some(CoreError::IncompatibleStore),
+            "v{old}"
+        );
+    }
 
     let dir = tempdir().unwrap();
     let path = dir.path().join("unversioned.sqlite");
@@ -831,40 +835,6 @@ fn first_openings_at_once_create_the_schema_once() {
         store.get_meta::<u32>("schema_version").unwrap(),
         Some(schema::SCHEMA_VERSION)
     );
-}
-
-/// A v14 database (before the share queue) is migrated, not refused, its
-/// rows kept; several openings at once migrate it once.
-#[test]
-fn v14_is_migrated_once() {
-    let (_d, path, store) = open_tmp();
-    store.put_meta("hello", &vec![1u8]).unwrap();
-    store
-        .conn()
-        .execute_batch(
-            "DROP INDEX attachments_batch; \
-             ALTER TABLE attachments DROP COLUMN batch; \
-             DROP TABLE share_batches;",
-        )
-        .unwrap();
-    store.put_meta("schema_version", &14u32).unwrap();
-    drop(store);
-    let handles: Vec<_> = (0..4)
-        .map(|_| {
-            let path = path.clone();
-            std::thread::spawn(move || Store::open(&path, &KEY).map(|_| ()))
-        })
-        .collect();
-    for h in handles {
-        h.join().unwrap().unwrap();
-    }
-    let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(
-        store.get_meta::<u32>("schema_version").unwrap(),
-        Some(schema::SCHEMA_VERSION)
-    );
-    assert_eq!(store.get_meta::<Vec<u8>>("hello").unwrap(), Some(vec![1u8]));
-    assert!(table_exists(store.conn(), "share_batches"));
 }
 
 fn raw_conn(path: &std::path::Path) -> Connection {
@@ -1313,10 +1283,10 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 }
 
 #[test]
-fn fresh_database_is_v15() {
+fn fresh_database_is_v16() {
     let (_d, path, store) = open_tmp();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(15));
-    assert_eq!(schema::SCHEMA_VERSION, 15);
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(16));
+    assert_eq!(schema::SCHEMA_VERSION, 16);
     for t in V10_TABLES {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1326,6 +1296,8 @@ fn fresh_database_is_v15() {
         "bundle_sends",
         "rescue_copies",
         "share_batches",
+        "message_proofs",
+        "proof_devices",
     ] {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1342,6 +1314,7 @@ fn fresh_database_is_v15() {
         ("outbox", "deposit_tried_at"),
         ("messages", "media"),
         ("attachments", "batch"),
+        ("pending_initials", "proof"),
     ] {
         let present: bool = store
             .conn()
@@ -1353,18 +1326,17 @@ fn fresh_database_is_v15() {
             .unwrap();
         assert!(present, "{table}.{column}");
     }
-    // Reopened: nothing to do, still v15.
+    // Reopened: nothing to do, still v16.
     drop(store);
     let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(15));
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(16));
 }
 
-/// Partie B's tables (v13), partie E's `played_at` (v14) and the share
-/// queue (v15): each takes a row.
+/// Partie B's tables, partie E's `played_at` and the share queue: each
+/// takes a row.
 #[test]
-fn attachment_tables_exist_in_v15() {
+fn attachment_tables_exist() {
     let (_d, _p, store) = open_tmp();
-    assert_eq!(schema::SCHEMA_VERSION, 15);
     let conn = store.conn();
     conn.execute(
         "INSERT INTO attachments(wire_id, direction, sender_fp, ref, delete_key, \

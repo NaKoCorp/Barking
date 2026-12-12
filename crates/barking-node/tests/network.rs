@@ -205,6 +205,71 @@ async fn deposit_then_fetch_roundtrip() {
     node.stop().await;
 }
 
+/// Anti-abuse lot 1.5: the frank travels inside the sealed envelope, so a
+/// node sees the same packets as before: each one exactly its tier's size,
+/// accepted, and served back byte for byte. The shortest text and the
+/// longest one, then the acks, cover tiers M, L and S.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn franked_packets_keep_their_tier_sizes() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let t = now();
+    let mut rng = StdRng::seed_from_u64(11);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut alice, _) =
+        Core::create(&dir.path().join("a.db"), &[1; 32], "alice", t, &mut rng).unwrap();
+    let (mut bob, _) =
+        Core::create(&dir.path().join("b.db"), &[2; 32], "bob", t, &mut rng).unwrap();
+    let ca = alice.contact_card("Alice").unwrap();
+    let cb = bob.contact_card("Bob").unwrap();
+    let bob_fp = alice.add_contact(&cb, Some("bob"), t, &mut rng).unwrap();
+    let alice_fp = bob.add_contact(&ca, Some("alice"), t, &mut rng).unwrap();
+    // One exchange first: a session opening is never sent below tier L.
+    for p in alice.send_text(&bob_fp, "a", t, &mut rng).unwrap() {
+        bob.receive(&p.encode(), "t", t, &mut rng).unwrap();
+    }
+    for p in bob.send_text(&alice_fp, "b", t, &mut rng).unwrap() {
+        alice.receive(&p.encode(), "t", t, &mut rng).unwrap();
+    }
+
+    let longest = "x".repeat(barking_core::envelope::MAX_TEXT_LEN);
+    let mut packets = Vec::new();
+    for text in ["", "salut", longest.as_str()] {
+        packets.extend(alice.send_text(&bob_fp, text, t, &mut rng).unwrap());
+    }
+    let mut tiers = std::collections::BTreeSet::new();
+    let mut sa = Client::connect(node.addr, node.id).await.unwrap();
+    for p in &packets {
+        let bytes = p.encode();
+        assert_eq!(bytes.len(), p.tier.size());
+        assert_eq!(sa.deposit(&bytes).await.unwrap(), Ok(()));
+        tiers.insert(p.tier as u8);
+    }
+    let mut sb = Client::connect(node.addr, node.id).await.unwrap();
+    let items = sb.fetch(&bob.watched_mailboxes(t).unwrap()).await.unwrap();
+    for p in &packets {
+        assert!(items.contains(&p.encode()));
+    }
+    let mut texts = Vec::new();
+    for it in &items {
+        if let ReceiveOutcome::Message { text, ack, .. } =
+            bob.receive(it, "node", t, &mut rng).unwrap()
+        {
+            texts.push(text);
+            let bytes = ack.encode();
+            assert_eq!((ack.tier, bytes.len()), (Tier::S, Tier::S.size()));
+            assert_eq!(sb.deposit(&bytes).await.unwrap(), Ok(()));
+            tiers.insert(ack.tier as u8);
+        }
+    }
+    assert_eq!(texts.len(), 3);
+    assert_eq!(
+        tiers.into_iter().collect::<Vec<_>>(),
+        [Tier::S as u8, Tier::M as u8, Tier::L as u8]
+    );
+    node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_node_id_refused_by_client() {
     let (_d, path) = db();

@@ -642,6 +642,7 @@ pub(super) fn rx_rescue(
     device: &DeviceKeys,
     keys: &RescueKeys,
     packet: &Packet,
+    my_fp: &Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
@@ -659,13 +660,17 @@ pub(super) fn rx_rescue(
             packet,
             (&ek, &kem_ct, &sealed_init),
             &msg,
+            my_fp,
             now,
         ),
-        Ok(Wire::Normal { msg }) => rescue_next(q, limiter, device, keys, packet, &msg, now, rng),
+        Ok(Wire::Normal { msg }) => {
+            rescue_next(q, limiter, device, keys, packet, &msg, my_fp, now, rng)
+        }
     }
 }
 
 /// Step 1 of `rx_rescue`.
+#[allow(clippy::too_many_arguments)]
 fn rescue_first(
     q: &impl Queries,
     limiter: &mut LogLimiter,
@@ -673,6 +678,7 @@ fn rescue_first(
     packet: &Packet,
     (ek, kem_ct, sealed_init): (&[u8; 32], &[u8], &[u8]),
     msg: &crate::ratchet::RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
 ) -> Result<RxOut> {
     // The rescue bundle's fixed ML-KEM key (spec §5.8): never rotated.
@@ -690,6 +696,7 @@ fn rescue_first(
         &init,
         &sender,
         msg,
+        my_fp,
         now,
     )? {
         Ok(opened) => opened,
@@ -772,6 +779,7 @@ fn rescue_next(
     keys: &RescueKeys,
     packet: &Packet,
     msg: &crate::ratchet::RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
@@ -800,7 +808,7 @@ fn rescue_next(
         let Ok(env) = envelope::decode(&pt) else {
             return quarantine(q, limiter, packet, now, R_BAD_CONTENT);
         };
-        if let Err(reason) = check_envelope(q, packet, &env, now)? {
+        if let Err(reason) = check_envelope(q, packet, &env, now, &sender, my_fp)? {
             return quarantine(q, limiter, packet, now, reason);
         }
         let hash_ok = |card: &ContactCard| content::card_hash(card).as_slice() == copy.card_hash;

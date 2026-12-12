@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 use super::delivery;
 use super::log_limit::{LogLimiter, log_limited, log_per_contact};
+use super::proofs;
 use super::route::{self, RouteStep};
 use super::send::SealTime;
 use super::{
@@ -47,6 +48,9 @@ pub const R_BLOCKED: &str = "blocked contact";
 pub const R_REQUEST_FORGED: &str = "contact request not signed by its sender";
 /// A first packet held until its sender's contact request is resolved.
 pub const R_PENDING_REQUEST: &str = "pending contact request";
+/// An envelope whose frank does not verify for its sealing device and for
+/// me (spec §4.2): never acked, no session written.
+pub const R_FRANK: &str = "invalid frank";
 
 /// Transport noted for a held packet opened by a replay (`requests::replay_held`).
 pub(super) const REPLAY_TRANSPORT: &str = "replay";
@@ -471,7 +475,7 @@ pub(super) fn rx_packet(
         return repeat_outcome(tx, packet.id);
     }
     if let Some(keys) = rescue {
-        return rescue::rx_rescue(tx, limiter, device, keys, packet, now, rng);
+        return rescue::rx_rescue(tx, limiter, device, keys, packet, my_fp, now, rng);
     }
     let opened = match parse_wire(&packet.payload) {
         Err(_) => Err(R_UNREADABLE),
@@ -499,7 +503,7 @@ pub(super) fn rx_packet(
                 // A device no contact lists: maybe a contact request.
                 Err(R_UNKNOWN_SENDER) if replay.is_none() => {
                     return requests::on_unknown_initial(
-                        tx, limiter, device, packet, &init, &msg, now,
+                        tx, limiter, device, packet, &init, &msg, my_fp, now,
                     );
                 }
                 Err(reason) => Err(reason),
@@ -511,7 +515,7 @@ pub(super) fn rx_packet(
         // session here.
         Ok(Wire::Normal { msg }) if to_intro && replay.is_none() => {
             if let Some(out) =
-                requests::on_intro_normal(tx, limiter, device, packet, &msg, now, rng)?
+                requests::on_intro_normal(tx, limiter, device, packet, &msg, my_fp, now, rng)?
             {
                 return Ok(out);
             }
@@ -698,6 +702,7 @@ pub(super) fn trial_open(
     init: &InitialMessage,
     peer: &DevicePublic,
     msg: &RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
 ) -> Result<core::result::Result<(Envelope, HeldResponder), &'static str>> {
     // The sender's fingerprint is not known yet: the row, dropped, gets none.
@@ -729,7 +734,7 @@ pub(super) fn trial_open(
     let Ok(env) = envelope::decode(&o.pt) else {
         return Ok(Err(R_BAD_CONTENT));
     };
-    if let Err(reason) = check_envelope(q, packet, &env, now)? {
+    if let Err(reason) = check_envelope(q, packet, &env, now, peer, my_fp)? {
         return Ok(Err(reason));
     }
     let held = HeldResponder {
@@ -926,8 +931,26 @@ fn accept(
     // Only the identifier derived from the authenticated content is marked seen, never
     // the plaintext header identifier (which a relay can rewrite).
     let authenticated_id = ack::packet_id_for(&env.ack_secret);
-    if let Err(reason) = check_envelope(q, packet, &env, clock.check)? {
-        return reject_authenticated(q, limiter, packet, o, now, reason, Some(authenticated_id));
+    // The device that sealed it, as my list or the contact's card names it:
+    // a device neither names any more cannot prove what it sent.
+    let Some(sealer) = sealing_device(q, &o.row, my_fp, &device.public())? else {
+        let reason = if o.row.contact_fp == *my_fp {
+            sync::R_NOT_MINE
+        } else {
+            R_FRANK
+        };
+        return reject_unproven(q, limiter, packet, now, authenticated_id, reason);
+    };
+    match check_envelope(q, packet, &env, clock.check, &sealer, my_fp)? {
+        Ok(()) => {}
+        // Before any effect: no session written, no ack (spec §4.2).
+        Err(R_FRANK) => {
+            return reject_unproven(q, limiter, packet, now, authenticated_id, R_FRANK);
+        }
+        Err(reason) => {
+            let id = Some(authenticated_id);
+            return reject_authenticated(q, limiter, packet, o, now, reason, id);
+        }
     }
     let from_me = o.row.contact_fp == *my_fp;
     let text = match (&env.body, from_me) {
@@ -1054,6 +1077,10 @@ fn record_message(
             expire_at: ttl_secs.map(|_| now.saturating_add(UNSEEN_CEILING_SECS)),
             media,
         })?;
+    if inserted {
+        // What a report proves later (anti-abuse spec §4.2).
+        proofs::record(q, message_id, row.contact_fp, row.contact_device, env)?;
+    }
     if inserted && !attachments.is_empty() {
         let message_row = attachments::message_row(q, message_id)?;
         attachments::record_received_attachments(q, message_row, row.contact_fp, attachments, now)?;
@@ -1615,7 +1642,7 @@ fn accept_unknown(
             kind: ext.kind,
         },
     )?;
-    let show = ext.unknown == UnknownPolicy::ShowUpdate && !from_me;
+    let show = ext.unknown.shows_update() && !from_me;
     let inserted = show
         && q.insert_message_row(&MessageInsert {
             contact_fp: row.contact_fp,
@@ -1633,6 +1660,9 @@ fn accept_unknown(
             expire_at: None,
             media: None,
         })?;
+    if inserted {
+        proofs::record(q, message_id, row.contact_fp, row.contact_device, env)?;
+    }
     emit_ack(q, packet, env, now, rng)?;
     if !inserted {
         // Ignored, or a placeholder deleted since (tombstone).
@@ -2087,12 +2117,16 @@ fn emit_ack(
 }
 
 /// Checks of an authenticated content: identifier bound to the ack secret,
-/// timestamp freshness, identifier not already used by one of my messages.
+/// timestamp freshness, identifier not already used by one of my messages,
+/// and its frank made by `from`, the device that sealed it, for me, `to`
+/// (spec §4.2).
 pub(super) fn check_envelope(
     q: &impl Queries,
     packet: &Packet,
     env: &Envelope,
     now: u64,
+    from: &DevicePublic,
+    to: &Fingerprint,
 ) -> Result<core::result::Result<(), &'static str>> {
     if !ack::verify(&packet.id, &env.ack_secret) {
         return Ok(Err(R_ID_MISMATCH));
@@ -2105,7 +2139,56 @@ pub(super) fn check_envelope(
     if q.is_my_packet(packet.id)? {
         return Ok(Err(R_ID_REUSED));
     }
+    if !env.frank_verifies(from, to) {
+        return Ok(Err(R_FRANK));
+    }
     Ok(Ok(()))
+}
+
+/// The device of the session `row`: one of my other devices (`row` under my
+/// own fingerprint) or one the contact's current card lists. `None` when
+/// neither names it any more.
+fn sealing_device(
+    q: &impl Queries,
+    row: &SessionRow,
+    my_fp: &Fingerprint,
+    me: &DevicePublic,
+) -> Result<Option<DevicePublic>> {
+    let id = row.contact_device;
+    if row.contact_fp == *my_fp {
+        return Ok(OwnDevices::read(q)?.and_then(|own| {
+            own.others(me)
+                .into_iter()
+                .map(|(d, _)| d)
+                .find(|d| d.id() == id)
+        }));
+    }
+    let Some(contact) = q.get_contact(row.contact_fp)? else {
+        return Ok(None);
+    };
+    let card = load_card(&contact.card)?;
+    Ok(card
+        .devices
+        .certs
+        .iter()
+        .map(|c| c.device)
+        .find(|d| d.id() == id))
+}
+
+/// An envelope whose frank does not verify (`R_FRANK`), or from a device
+/// no longer listed: the packet is marked seen, by the identifier its
+/// authenticated content gives, and quarantined; the session is not written
+/// and nothing is acked (spec §4.2).
+fn reject_unproven(
+    q: &impl Queries,
+    limiter: &mut LogLimiter,
+    packet: &Packet,
+    now: u64,
+    seen: PacketId,
+    reason: &'static str,
+) -> Result<RxOut> {
+    q.mark_seen(seen, now)?;
+    quarantine(q, limiter, packet, now, reason)
 }
 
 /// Authenticated content but refused. The ratchet advanced: this state is kept

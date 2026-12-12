@@ -20,7 +20,7 @@ use crate::handshake::{PrekeyBundle, VersionedBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
 use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
 use crate::media::{MediaRef, MediaSource};
-use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId, Tier, ack};
+use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId, Tier};
 use crate::ratchet::RatchetState;
 use crate::store::{
     Direction, MessageId, MessageInsert, MessageRow, MessageStatus, Queries, SessionRow, arr,
@@ -347,12 +347,8 @@ pub(super) fn seal_split(
         } else {
             session_mailbox(&row.mailbox_secret, &peer_id, day)
         };
-        let env = Envelope {
-            sent_at,
-            ack_secret: ack::new_secret(rng),
-            message_id: message_id.0,
-            body: body.clone(),
-        };
+        // Franked for the identity `fp` (mine for one of my devices).
+        let env = Envelope::new(device, &fp, sent_at, message_id.0, body.clone(), rng)?;
         // The outer seal: the current bundle's ML-KEM key (checked above).
         let seal_to = match (&init, &bundle) {
             (Some(i), Some(b)) => Some((i, &peer.dh, b.bundle.pq_ek.as_slice())),
@@ -364,12 +360,9 @@ pub(super) fn seal_split(
         let split =
             seal_to.is_some() && !envelope::fits_initial(body) && envelope::fits_normal(body);
         let opener = if split {
-            let padding = Envelope {
-                sent_at,
-                ack_secret: ack::new_secret(rng),
-                message_id: new_message_id(rng).0,
-                body: ExtContent::Padding.to_body(),
-            };
+            let padding_id = new_message_id(rng).0;
+            let padding_body = ExtContent::Padding.to_body();
+            let padding = Envelope::new(device, &fp, sent_at, padding_id, padding_body, rng)?;
             match envelope::seal(&padding, &mut ratchet, &row.ad, seal_to, mailbox, now, rng) {
                 Ok(p) => Some(p),
                 Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
@@ -406,12 +399,7 @@ pub(super) fn seal_split(
         };
         let mut followers = Vec::with_capacity(follow.len());
         for (next, next_id) in follow {
-            let env = Envelope {
-                sent_at,
-                ack_secret: ack::new_secret(rng),
-                message_id: next_id.0,
-                body: next.clone(),
-            };
+            let env = Envelope::new(device, &fp, sent_at, next_id.0, next.clone(), rng)?;
             match envelope::seal_at_least(
                 &env,
                 &mut ratchet,

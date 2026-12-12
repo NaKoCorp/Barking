@@ -156,7 +156,8 @@ fn alice_to_bob_and_back() {
     // Bob replies in the session opened by Alice: no Initial.
     let p2 = one(b.send(&a.fp(), "Hi Alice", NOW + 5, &mut rng));
     assert!(!is_initial(&p2));
-    assert_eq!(p2.tier, Tier::S);
+    // The frank (80 bytes) leaves no text in tier S: M (anti-abuse spec §4.2).
+    assert_eq!(p2.tier, Tier::M);
     let (from, alias, text, _) = expect_msg(a.recv(&p2, NOW + 5, &mut rng));
     assert_eq!(from, b.fp());
     assert_eq!(alias.as_deref(), Some("bob"));

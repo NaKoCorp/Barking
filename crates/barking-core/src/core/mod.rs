@@ -29,6 +29,7 @@ mod history;
 mod link;
 mod log_limit;
 mod media;
+mod proofs;
 mod reactions;
 mod receive;
 mod remove;

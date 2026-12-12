@@ -1,18 +1,13 @@
-//! SQL storage schema (v15), created whole in a new database.
+//! SQL storage schema (v16), created whole in a new database.
 //!
-//! Blank slate (spec PQ "Contraintes") up to v14: a database written by a
-//! version before v14 (a lower `schema_version`, or tables without a
-//! version) is refused with `CoreError::IncompatibleStore`, and the app
-//! erases it and starts onboarding again. A v14 database is migrated to
-//! v15 (`migrate_14`, the share queue: plan partie G, "the queue lives in
-//! the core").
+//! Blank slate (anti-abuse spec §3.3): a database written by an earlier
+//! version (a lower `schema_version`, or tables without a version) is
+//! refused with `CoreError::IncompatibleStore`, and the app erases it and
+//! starts onboarding again. Nothing is migrated.
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 15;
-
-/// The one earlier version migrated (`migrate_14`) rather than refused.
-pub const MIGRATED_FROM: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// The whole schema.
 ///
@@ -125,6 +120,17 @@ pub const MIGRATED_FROM: u32 = 14;
 ///   `attachments.batch` names the batch of a queued attachment
 ///   (`AttachmentState::Queued`, its `file` the raw source), NULL
 ///   otherwise.
+/// - Franks (v16, anti-abuse spec §4.2): `message_proofs`, one per incoming
+///   message shown (`message_id` that of its `messages` row): the device
+///   that sealed it, the envelope's identifier and date, the frank's salt
+///   and signature, and the body as received (postcard). It goes with its
+///   message (trigger `message_proofs_follow`: deleted, ephemeral erased,
+///   conversation cleared). `proof_devices`: the certificate of each device
+///   a proof names (postcard of its `DeviceCertificate`), kept while a
+///   proof names it, so that a message stays provable after the contact
+///   drops that device. `pending_initials.proof`: a held first packet's own
+///   proof (`envelope::Proof`, postcard), so that a contact request keeps
+///   its invitation's frank.
 const SCHEMA: &str = "
 CREATE TABLE meta (
     k TEXT PRIMARY KEY NOT NULL,
@@ -284,7 +290,8 @@ CREATE TABLE pending_initials (
     received_at INTEGER NOT NULL, invite INTEGER NOT NULL,
     sealer BLOB NOT NULL /* DeviceId */,
     state BLOB NOT NULL /* HeldResponder */,
-    card_hash BLOB /* invite whose card has not arrived yet */);
+    card_hash BLOB /* invite whose card has not arrived yet */,
+    proof BLOB /* envelope::Proof */);
 CREATE INDEX pending_initials_ik ON pending_initials(ik);
 CREATE INDEX pending_initials_fp ON pending_initials(fp);
 CREATE TABLE refused_requests (
@@ -410,13 +417,38 @@ CREATE TABLE attachment_asks (
 );
 ";
 
-/// The share queue (v15): created with the schema, or added by
-/// `migrate_14`.
+/// The share queue (v15).
 const SHARE_QUEUE: &str = "
 CREATE TABLE share_batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at INTEGER NOT NULL
 );
+";
+
+/// The proofs of received messages (v16, anti-abuse spec §4.2).
+const PROOFS: &str = "
+CREATE TABLE message_proofs (
+    message_id BLOB PRIMARY KEY NOT NULL,
+    device_id BLOB NOT NULL,
+    envelope_id BLOB NOT NULL,
+    sent_at INTEGER NOT NULL,
+    salt BLOB NOT NULL,
+    sig BLOB NOT NULL,
+    body BLOB NOT NULL
+);
+CREATE INDEX message_proofs_device ON message_proofs(device_id);
+CREATE TABLE proof_devices (
+    device_id BLOB PRIMARY KEY NOT NULL,
+    certificate BLOB NOT NULL
+);
+CREATE TRIGGER message_proofs_follow AFTER DELETE ON messages BEGIN
+    DELETE FROM message_proofs WHERE message_id = OLD.message_id;
+END;
+CREATE TRIGGER proof_devices_follow AFTER DELETE ON message_proofs
+WHEN NOT EXISTS (SELECT 1 FROM message_proofs WHERE device_id = OLD.device_id)
+BEGIN
+    DELETE FROM proof_devices WHERE device_id = OLD.device_id;
+END;
 ";
 
 /// Creates the whole schema in an empty database and sets its
@@ -425,27 +457,10 @@ CREATE TABLE share_batches (
 pub fn create(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
     conn.execute_batch(SHARE_QUEUE)?;
+    conn.execute_batch(PROOFS)?;
     let version = postcard::to_allocvec(&SCHEMA_VERSION).unwrap_or_default();
     conn.execute(
         "INSERT INTO meta(k, v) VALUES ('schema_version', ?1)",
-        params![version],
-    )?;
-    Ok(())
-}
-
-/// Migrates a v14 database to v15: the share queue (`SHARE_QUEUE`,
-/// `attachments.batch` and its index). Nothing else changes, every row is
-/// kept. The caller holds the transaction (`Store::open`: `BEGIN
-/// IMMEDIATE`, the version checked again inside).
-pub fn migrate_14(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "ALTER TABLE attachments ADD COLUMN batch INTEGER; \
-         CREATE INDEX attachments_batch ON attachments(batch) WHERE batch IS NOT NULL;",
-    )?;
-    conn.execute_batch(SHARE_QUEUE)?;
-    let version = postcard::to_allocvec(&SCHEMA_VERSION).unwrap_or_default();
-    conn.execute(
-        "UPDATE meta SET v = ?1 WHERE k = 'schema_version'",
         params![version],
     )?;
     Ok(())

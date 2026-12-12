@@ -30,6 +30,9 @@ use crate::packet::{DEFAULT_HOPS, DEFAULT_TTL_SECS, Kind, OVERHEAD, Packet, Tier
 use crate::ratchet::{BODY_TAG_LEN, ENC_HEADER_LEN, RatchetMessage, RatchetState};
 use crate::{CoreError, Result};
 
+mod frank;
+pub use frank::{Frank, Proof, Redacted, digest_of, redact};
+
 /// Maximum size of a text, in bytes.
 pub const MAX_TEXT_LEN: usize = 4000;
 
@@ -147,6 +150,9 @@ pub struct Envelope {
     /// every packet (one per recipient device) and for every resend.
     pub message_id: [u8; 16],
     pub body: Body,
+    /// The sending device's signature over the message (spec §4.2),
+    /// verified on receipt before any effect.
+    pub frank: Frank,
 }
 
 impl fmt::Debug for Body {
@@ -253,6 +259,7 @@ fn fits_with(body: &Body, overhead: usize) -> bool {
         ack_secret: [0; 16],
         message_id: [0; 16],
         body: body.clone(),
+        frank: Frank::ZERO,
     };
     postcard::to_allocvec(&env)
         .ok()
@@ -622,6 +629,7 @@ mod tests {
             ack_secret: ack::new_secret(rng),
             message_id: [7; 16],
             body: Body::Text(text.to_owned()),
+            frank: crate::envelope::Frank::ZERO,
         }
     }
 
@@ -1002,8 +1010,11 @@ mod tests {
         assert_eq!(p.tier, Tier::L);
     }
 
+    /// The longest text each tier holds once the frank's 80 bytes are in
+    /// (plan Lot 0.1: S 65, M 842, L 4,000 before it): tier S holds no
+    /// message any more, M up to 762 bytes, L up to `MAX_TEXT_LEN`.
     #[test]
-    fn short_text_tier_s() {
+    fn text_limits_per_tier() {
         let mut s = setup(8);
         let ad = s.sa.ad.clone();
         // Normal: Bob replies after having received the Initial.
@@ -1013,10 +1024,18 @@ mod tests {
             panic!("Initial expected");
         };
         open(&msg, &mut s.b, &ad, NOW).unwrap();
-        for (len, tier) in [(60, Tier::S), (120, Tier::M)] {
+        for (len, tier) in [
+            (0, Tier::M),
+            (60, Tier::M),
+            (762, Tier::M),
+            (763, Tier::L),
+            (MAX_TEXT_LEN, Tier::L),
+        ] {
             let e = env(&mut s.rng, &"a".repeat(len));
             let p = seal(&e, &mut s.b, &ad, None, MB, NOW, &mut s.rng).unwrap();
-            assert_eq!(p.tier, tier);
+            assert_eq!(p.tier, tier, "len {len}");
+            // What a node sees is unchanged: the tier's size, nothing else.
+            assert_eq!(p.encode().len(), tier.size(), "len {len}");
             let decoded = Packet::decode(&p.encode()).unwrap();
             let Wire::Normal { msg } = parse_wire(&decoded.payload).unwrap() else {
                 panic!("Normal expected");
@@ -1224,6 +1243,7 @@ mod tests {
                 ack_secret: [1; 16],
                 message_id: [7; 16],
                 body: body.clone(),
+                frank: crate::envelope::Frank::ZERO,
             };
             let pt = postcard::to_allocvec(&e).unwrap();
             let back = decode(&pt).unwrap();
@@ -1246,6 +1266,7 @@ mod tests {
                 unknown: UnknownPolicy::Ignore,
                 data: vec![1, 2, 3],
             },
+            frank: crate::envelope::Frank::ZERO,
         };
         let pt = postcard::to_allocvec(&e).unwrap();
         assert_eq!(decode(&pt).unwrap(), e);
@@ -1262,6 +1283,7 @@ mod tests {
                 unknown: UnknownPolicy::Ignore,
                 data,
             },
+            frank: crate::envelope::Frank::ZERO,
         };
         decode(&postcard::to_allocvec(&e).unwrap())
     }

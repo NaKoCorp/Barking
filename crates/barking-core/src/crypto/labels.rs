@@ -173,3 +173,11 @@ pub const MODERATION_SEAL_X25519: &[u8] = b"barking/v0/moderation-seal/x25519";
 
 /// HKDF label deriving the moderation key's ML-KEM-768 seed from its secret.
 pub const MODERATION_SEAL_MLKEM: &[u8] = b"barking/v0/moderation-seal/mlkem";
+
+/// BLAKE3 context of the key of a frank's engagement, derived from its
+/// salt (spec §4.2).
+pub const FRANK_COMMIT: &str = "barking/v0/frank-commit";
+
+/// Signature domain of a frank: the sending device signs `FRANK ||
+/// engagement` (spec §4.2).
+pub const FRANK: &[u8] = b"barking/v0/frank";
