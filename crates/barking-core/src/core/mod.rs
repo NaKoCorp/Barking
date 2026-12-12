@@ -26,6 +26,7 @@ pub(crate) mod delivery;
 pub(crate) mod ephemeral;
 mod frames;
 mod history;
+mod intro;
 mod link;
 mod log_limit;
 mod media;
@@ -55,7 +56,7 @@ use rand_core::CryptoRng;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::attachment::files::AttachmentFiles;
-use crate::contact::ContactCard;
+use crate::contact::{ContactCard, Intro};
 use crate::fragment::Reassembler;
 use crate::handshake::VersionedBundle;
 use crate::handshake::pqxdh::InitialMessage;
@@ -64,7 +65,7 @@ use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, Fingerprint, RecoveryPhrase,
     RescueKeys, RootIdentity, safety_number,
 };
-use crate::mailbox::{MailboxId, day_of, intro_mailbox, session_mailbox};
+use crate::mailbox::{MailboxId, day_of, intro_mailbox, rescue_mailbox, session_mailbox};
 use crate::media::AttachmentPreview;
 use crate::packet::{DEFAULT_TTL_SECS, Kind, Packet, PacketId};
 use crate::ratchet::RatchetState;
@@ -125,6 +126,10 @@ const META_DEVICE_NAME: &str = "device_name";
 const META_DISPLAY_NAME: &str = "display_name";
 /// Node hints carried by my contact card (`set_card_nodes`).
 pub(super) const META_CARD_NODES: &str = "card_nodes";
+/// My identity's introduction secret (`Intro`, spec F3 §7.2), carried by
+/// my card: drawn with the identity, taken from my card by a linked
+/// device, renewed by `renew_card` on any of my devices.
+pub(super) const META_INTRO: &str = "intro";
 const META_DEVICE_LIST: &str = "device_list";
 /// Versioned key packets of my other devices (`Vec<VersionedBundle>`).
 const META_LINKED_BUNDLES: &str = "linked_bundles";
@@ -368,10 +373,13 @@ impl fmt::Debug for ReceiveOutcome {
 }
 
 /// Proof that a device owns its introduction mailbox of a day: the device
-/// signing key blinded for that day and an Ed25519 signature under it
-/// (`barking_packet::sign_blinded`). No long-term key.
+/// signing key blinded for that day, the day key of my introduction secret
+/// (`barking_packet::intro_day_key`) and an Ed25519 signature under the
+/// blinded key (`barking_packet::sign_blinded`). No long-term key, nor the
+/// secret.
 pub struct IntroOwnerSignature {
     pub blinded: [u8; 32],
+    pub day_key: [u8; 32],
     pub signature: [u8; 64],
 }
 
@@ -515,6 +523,7 @@ impl Core {
             tx.put_meta(META_DEVICE_NAME, &device_name)?;
             ring::create_ring(tx, &key_ring)?;
             tx.put_meta(META_DEVICE_LIST, &devices)?;
+            tx.put_meta(META_INTRO, &Intro::first(&device.to_bytes()[..], now))?;
             if restoring {
                 tx.put_meta(backup::META_RESTORE_PENDING, &true)?;
             }
@@ -703,7 +712,14 @@ impl Core {
             .store
             .get_meta::<Vec<Vec<u8>>>(META_CARD_NODES)?
             .unwrap_or_default();
-        ContactCard::sign(root, display_name, self.devices.clone(), bundles, nodes)
+        ContactCard::sign(
+            root,
+            display_name,
+            self.devices.clone(),
+            bundles,
+            nodes,
+            intro::my_intro(&self.store)?,
+        )
     }
 
     /// This device's current key packet: the current generation of the
@@ -801,13 +817,14 @@ impl Core {
             }
         };
         let rescue = self.rescue_device();
-        for m in days.iter().filter_map(|&d| intro_mailbox(&me, d)) {
+        let intro = intro::my_intro(&self.store)?;
+        for m in days.iter().filter_map(|&d| intro_mailbox(&me, d, &intro)) {
             push(&mut g.intro, m);
         }
         // The rescue device's introduction mailbox (spec §7.3), watched only
         // where the root is: no other device can open what lands there.
         if let Some(rescue) = &rescue {
-            for m in days.iter().filter_map(|&d| intro_mailbox(rescue, d)) {
+            for m in days.iter().filter_map(|&d| rescue_mailbox(rescue, d)) {
                 push(&mut g.intro, m);
             }
         }
@@ -875,6 +892,7 @@ impl Core {
             .filter(|s| !blocked.contains(&s.contact_fp))
             .collect();
         let rescue = self.rescue_device();
+        let intro = intro::my_intro(&self.store)?;
         let mut out: Vec<(MailboxId, u32)> = Vec::new();
         let mut push = |m: MailboxId, d: u32| {
             if !out.iter().any(|(x, _)| *x == m) {
@@ -882,10 +900,10 @@ impl Core {
             }
         };
         for &d in days {
-            if let Some(m) = intro_mailbox(&me, d) {
+            if let Some(m) = intro_mailbox(&me, d, &intro) {
                 push(m, d);
             }
-            if let Some(m) = rescue.as_ref().and_then(|r| intro_mailbox(r, d)) {
+            if let Some(m) = rescue.as_ref().and_then(|r| rescue_mailbox(r, d)) {
                 push(m, d);
             }
             for s in &sessions {
@@ -926,6 +944,8 @@ impl Core {
         }
         let me = self.device.public();
         let rescue = self.rescue_device();
+        // Absent only while awaiting the link, refused above.
+        let intro = intro::my_intro(&self.store).ok();
         let mut out: Vec<MailboxId> = Vec::new();
         for &d in days {
             let mut push = |m: MailboxId| {
@@ -933,10 +953,10 @@ impl Core {
                     out.push(m);
                 }
             };
-            if let Some(m) = intro_mailbox(&me, d) {
+            if let Some(m) = intro.as_ref().and_then(|i| intro_mailbox(&me, d, i)) {
                 push(m);
             }
-            if let Some(m) = rescue.as_ref().and_then(|r| intro_mailbox(r, d)) {
+            if let Some(m) = rescue.as_ref().and_then(|r| rescue_mailbox(r, d)) {
                 push(m);
             }
         }
@@ -1090,7 +1110,7 @@ impl Core {
         };
         self.watched_days(now)
             .into_iter()
-            .filter_map(|d| Some((intro_mailbox(&rescue, d)?, d)))
+            .filter_map(|d| Some((rescue_mailbox(&rescue, d)?, d)))
             .collect()
     }
 
@@ -1108,7 +1128,7 @@ impl Core {
         };
         Ok(own
             .into_iter()
-            .filter(|(m, d)| Some(*m) != intro_mailbox(&rescue, *d))
+            .filter(|(m, d)| Some(*m) != rescue_mailbox(&rescue, *d))
             .collect())
     }
 
@@ -1130,13 +1150,19 @@ impl Core {
             return None;
         }
         let blinded = barking_packet::blind_public(&self.device.public().sig, day)?;
-        if *mailbox != barking_packet::intro_mailbox_blinded(&blinded, day) {
+        let intro = intro::my_intro(&self.store).ok()?;
+        let day_key = barking_packet::intro_day_key(&intro.secret, day);
+        if *mailbox != barking_packet::intro_mailbox_blinded(&blinded, day, &day_key) {
             return None;
         }
         let message = barking_packet::owner_message(subscription_hash, day, &blinded);
         let (signed_by, signature) = self.device.sign_blinded(day, &message);
         debug_assert_eq!(signed_by, blinded);
-        Some(IntroOwnerSignature { blinded, signature })
+        Some(IntroOwnerSignature {
+            blinded,
+            day_key,
+            signature,
+        })
     }
 
     /// Records that the mailboxes were polled at `now`. To be called after

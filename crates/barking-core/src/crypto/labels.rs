@@ -178,6 +178,10 @@ pub const MODERATION_SEAL_MLKEM: &[u8] = b"barking/v0/moderation-seal/mlkem";
 /// bulletin (spec §6.3): `derive_key(EXCLUSION_ENTRY, fingerprint)`.
 pub const EXCLUSION_ENTRY: &str = "barking/v0/exclusion-entry";
 
+/// BLAKE3 context of the first introduction secret of an identity, derived
+/// from its first device's secret keys (`contact::Intro::first`).
+pub const INTRO_FIRST: &str = "barking/v3/intro-first";
+
 /// BLAKE3 context of the key of a frank's engagement, derived from its
 /// salt (spec §4.2).
 pub const FRANK_COMMIT: &str = "barking/v0/frank-commit";

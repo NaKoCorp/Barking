@@ -463,7 +463,14 @@ pub(super) fn rebuild_card(
     let nodes = q
         .get_meta::<Vec<Vec<u8>>>(super::META_CARD_NODES)?
         .unwrap_or_default();
-    ContactCard::sign(root, &display_name, devices.clone(), bundles, nodes)
+    ContactCard::sign(
+        root,
+        &display_name,
+        devices.clone(),
+        bundles,
+        nodes,
+        super::intro::my_intro(q)?,
+    )
 }
 
 impl Core {
@@ -934,6 +941,9 @@ impl Core {
             tx.put_meta(META_LINKED_BUNDLES, &Vec::<VersionedBundle>::new())?;
             super::contacts::observe_own_card(tx, &me, &plain.devices, &plain.own_bundles, now)?;
             tx.put_meta(META_OWN_CARD, &plain.card)?;
+            // My identity's introduction secret, from the card the link
+            // brings: this device watches the right mailboxes from now on.
+            tx.put_meta(super::META_INTRO, &plain.card.intro)?;
             sync::purge_removed_own_sessions(tx, &plain.devices)?;
             // Link finished: the secret disappears from the database.
             tx.delete_meta(META_PENDING_LINK)?;
@@ -1125,7 +1135,15 @@ mod tests {
             .cloned()
             .collect();
         let list = DeviceList::sign(&a_root, good.devices.version + 1, only_a).unwrap();
-        let card = ContactCard::sign(&a_root, "", list.clone(), Vec::new(), Vec::new()).unwrap();
+        let card = ContactCard::sign(
+            &a_root,
+            "",
+            list.clone(),
+            Vec::new(),
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         let missing = LinkPlain {
             devices: list,
             card,

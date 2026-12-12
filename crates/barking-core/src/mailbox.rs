@@ -1,6 +1,7 @@
 //! Rotating mailboxes: a 16-byte identifier that changes
 //! every day and that only the two correspondents can compute.
 
+use crate::contact::Intro;
 use crate::crypto::labels;
 use crate::identity::{DeviceId, DevicePublic};
 
@@ -33,31 +34,63 @@ pub fn session_mailbox(secret: &[u8; 32], recipient: &DeviceId, day: u32) -> Mai
 }
 
 /// Introduction mailbox, for the first message: derived from the device
-/// signing key blinded for the day (`barking_packet::intro_mailbox`), so
-/// its owner proves it to a node without showing its long-term keys.
-/// `None` for a signing key that is not a valid point of large order.
-pub fn intro_mailbox(recipient: &DevicePublic, day: u32) -> Option<MailboxId> {
-    barking_packet::intro_mailbox(&recipient.sig, day)
+/// signing key blinded for the day and from its identity's introduction
+/// secret (`barking_packet::intro_mailbox`), so its owner proves it to a
+/// node without showing its long-term keys nor the secret, and a holder of
+/// a card whose secret was renewed no longer finds it. `None` for a signing
+/// key that is not a valid point of large order.
+pub fn intro_mailbox(recipient: &DevicePublic, day: u32, intro: &Intro) -> Option<MailboxId> {
+    barking_packet::intro_mailbox(&recipient.sig, day, &intro.secret)
+}
+
+/// Introduction mailbox of a rescue device (spec §7.3 of the recovery
+/// design): its blinded key alone, which only the holders of its
+/// certificate know (`barking_packet::rescue_mailbox`).
+pub fn rescue_mailbox(rescue: &DevicePublic, day: u32) -> Option<MailboxId> {
+    barking_packet::rescue_mailbox(&rescue.sig, day)
 }
 
 /// Entries `IntroMemo` holds at most before starting over: my device's and
 /// my rescue device's keys over the accepted days, with room to spare.
 const INTRO_MEMO_MAX: usize = 128;
 
-/// The introduction mailboxes already computed (`intro_mailbox`, a scalar
-/// multiplication each), by signing key and day: receiving a packet checks
+/// The introduction mailboxes already computed (`intro_mailbox` and
+/// `rescue_mailbox`, a scalar multiplication each), by signing key, day
+/// and secret (none for a rescue device): receiving a packet checks
 /// it against every accepted day of my keys, and an attacker can fill my
 /// introduction mailbox. Public values only (what a node is told).
 #[derive(Debug, Default)]
 pub(crate) struct IntroMemo {
-    known: std::collections::HashMap<([u8; 32], u32), Option<MailboxId>>,
+    known: std::collections::HashMap<MemoKey, Option<MailboxId>>,
     computed: u32,
 }
 
+/// Signing key, day and introduction secret (`None`: a rescue mailbox).
+type MemoKey = ([u8; 32], u32, Option<Intro>);
+
 impl IntroMemo {
-    /// `intro_mailbox(recipient, day)`, computed once.
-    pub(crate) fn get(&mut self, recipient: &DevicePublic, day: u32) -> Option<MailboxId> {
-        let key = (recipient.sig, day);
+    /// `intro_mailbox(recipient, day, intro)`, computed once.
+    pub(crate) fn get(
+        &mut self,
+        recipient: &DevicePublic,
+        day: u32,
+        intro: &Intro,
+    ) -> Option<MailboxId> {
+        self.memo((recipient.sig, day, Some(*intro)), || {
+            intro_mailbox(recipient, day, intro)
+        })
+    }
+
+    /// `rescue_mailbox(rescue, day)`, computed once.
+    pub(crate) fn get_rescue(&mut self, rescue: &DevicePublic, day: u32) -> Option<MailboxId> {
+        self.memo((rescue.sig, day, None), || rescue_mailbox(rescue, day))
+    }
+
+    fn memo(
+        &mut self,
+        key: MemoKey,
+        compute: impl FnOnce() -> Option<MailboxId>,
+    ) -> Option<MailboxId> {
         if let Some(m) = self.known.get(&key) {
             return *m;
         }
@@ -65,7 +98,7 @@ impl IntroMemo {
             self.known.clear();
         }
         self.computed = self.computed.saturating_add(1);
-        let m = intro_mailbox(recipient, day);
+        let m = compute();
         self.known.insert(key, m);
         m
     }
@@ -82,6 +115,7 @@ mod tests {
     use super::*;
 
     const A: DeviceId = DeviceId([1; 16]);
+    const INTRO: Intro = crate::contact::TEST_INTRO;
     const B: DeviceId = DeviceId([2; 16]);
 
     #[test]
@@ -105,7 +139,10 @@ mod tests {
         let s = [7u8; 32];
         assert_ne!(session_mailbox(&s, &A, 5), session_mailbox(&s, &A, 6));
         let p = device(3, 4);
-        assert_ne!(intro_mailbox(&p, 5).unwrap(), intro_mailbox(&p, 6).unwrap());
+        assert_ne!(
+            intro_mailbox(&p, 5, &INTRO).unwrap(),
+            intro_mailbox(&p, 6, &INTRO).unwrap()
+        );
     }
 
     #[test]
@@ -122,16 +159,16 @@ mod tests {
     #[test]
     fn intro_ignores_dh_key() {
         assert_eq!(
-            intro_mailbox(&device(3, 4), 5),
-            intro_mailbox(&device(3, 5), 5)
+            intro_mailbox(&device(3, 4), 5, &INTRO),
+            intro_mailbox(&device(3, 5), 5, &INTRO)
         );
     }
 
     #[test]
     fn intro_mailbox_changes_with_sig() {
         assert_ne!(
-            intro_mailbox(&device(3, 4), 5).unwrap(),
-            intro_mailbox(&device(9, 4), 5).unwrap()
+            intro_mailbox(&device(3, 4), 5, &INTRO).unwrap(),
+            intro_mailbox(&device(9, 4), 5, &INTRO).unwrap()
         );
     }
 
@@ -141,7 +178,8 @@ mod tests {
         let mut p = device(3, 4);
         p.sig = [0; 32];
         p.sig[0] = 1; // the identity: small order
-        assert_eq!(intro_mailbox(&p, 5), None);
+        assert_eq!(intro_mailbox(&p, 5, &INTRO), None);
+        assert_eq!(rescue_mailbox(&p, 5), None);
     }
 
     /// Mailbox ids are on the wire: any change to their derivation breaks
@@ -153,10 +191,19 @@ mod tests {
             hex(session_mailbox(&[1; 32], &B, 20000)),
             "d5466435d9e45ee4c773e3468cf8b1dd"
         );
-        // Same vector as `barking_packet`'s `intro_mailbox_vector`.
+        // Same vector as `barking_packet`'s `rescue_mailbox_vector`.
         assert_eq!(
-            hex(intro_mailbox(&device(3, 4), 20000).unwrap()),
+            hex(rescue_mailbox(&device(3, 4), 20000).unwrap()),
             "521335eae237493a9311860c7cf1e3ee"
+        );
+        // Same vector as `barking_packet`'s `intro_mailbox_vector`.
+        let intro = Intro {
+            secret: core::array::from_fn(|i| i as u8),
+            at: 0,
+        };
+        assert_eq!(
+            hex(intro_mailbox(&device(3, 4), 20000, &intro).unwrap()),
+            "b8dc228494173b00490e974af0dec5b8"
         );
         assert_eq!(day_of(20000 * 86400 + 86399), 20000);
         assert_eq!(day_of(1_800_000_000), 20833);

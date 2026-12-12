@@ -1,4 +1,4 @@
-//! SQL storage schema (v16), created whole in a new database.
+//! SQL storage schema (v17; v17 changes no table: the stored cards carry the introduction secret), created whole in a new database.
 //!
 //! Blank slate (anti-abuse spec §3.3): a database written by an earlier
 //! version (a lower `schema_version`, or tables without a version) is
@@ -7,7 +7,7 @@
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// The whole schema.
 ///

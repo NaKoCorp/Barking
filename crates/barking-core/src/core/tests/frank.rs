@@ -147,7 +147,7 @@ fn initial_with(a: &Core, b: &Core, env: &Envelope, rng: &mut StdRng) -> Packet 
         &mut ratchet,
         &row.ad,
         Some((&init, &peer.dh, &pq_ek)),
-        intro_mailbox(&peer, day_of(NOW)).unwrap(),
+        intro_mailbox(&peer, day_of(NOW), &b.intro().unwrap()).unwrap(),
         NOW,
         rng,
     )

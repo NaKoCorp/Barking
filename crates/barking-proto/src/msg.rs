@@ -658,6 +658,7 @@ mod tests {
         let owner = crate::push::OwnerProof {
             day: 7,
             blinded: [1; 32],
+            day_key: [2; 32],
             sig: [3; 64],
         };
         let owned = Request::SubscribeOwned {
@@ -728,6 +729,7 @@ mod tests {
             owner: crate::push::OwnerProof {
                 day: 0,
                 blinded: [0; 32],
+                day_key: [0; 32],
                 sig: [0; 64],
             },
         })

@@ -171,6 +171,20 @@ impl Device {
         guard(|| self.with_core(|core| Ok(core.set_display_name(name.trim())?)))
     }
 
+    /// Renews my card (anti-abuse spec F3 §7.2): a new introduction
+    /// secret, so that every card given out before (a printed code, a
+    /// published link) stops working and a request sent with one is lost.
+    /// My other devices and my contacts that are not blocked receive the
+    /// new card: the packets wait in the send queue for the next sync.
+    pub fn renew_card(&self) -> Result<(), BarkingError> {
+        guard(|| {
+            self.with_core(|core| {
+                core.renew_card(now(), &mut rand::rng())?;
+                Ok(())
+            })
+        })
+    }
+
     pub fn my_devices(&self) -> Result<Vec<MyDeviceInfo>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {

@@ -2078,6 +2078,7 @@ where
         Some(OwnerProof {
             day,
             blinded: signed.blinded,
+            day_key: signed.day_key,
             sig: signed.signature,
         })
     }

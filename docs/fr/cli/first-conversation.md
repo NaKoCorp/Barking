@@ -74,7 +74,7 @@ Toutes les sorties ci-dessous viennent d'une exécution réelle de `barking` 0.1
    barking --home bob card --display-name Bob > bob.card
    ```
 
-   Une carte tient sur une ligne de texte qui commence par `barking2:`. Elle ne contient aucun secret.
+   Une carte tient sur une ligne de texte qui commence par `barking3:`. Elle ne contient aucune clé privée.
 
 ## Alice écrit à Bob
 

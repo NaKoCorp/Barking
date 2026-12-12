@@ -631,16 +631,26 @@ fn device() -> SigningKey {
     SigningKey::from_bytes(&[0x21; 32])
 }
 
+/// The day key of the owner identity's introduction secret.
+fn day_key(day: u32) -> [u8; 32] {
+    barking_packet::intro_day_key(&[0x33; 16], day)
+}
+
 /// A message subscription on the intro mailbox of `dev` for `day`, with the
 /// owner proof signed by `dev`'s key blinded for `day`.
 fn owned_sub_on(dev: &SigningKey, cancel: u8, day: u32) -> (Subscription, OwnerProof) {
     let blinded = barking_packet::blind_public(&dev.verifying_key().to_bytes(), day).unwrap();
     let sb = Subscription {
-        mailbox: barking_packet::intro_mailbox_blinded(&blinded, day),
+        mailbox: barking_packet::intro_mailbox_blinded(&blinded, day, &day_key(day)),
         ..raw_sub(0, cancel)
     };
     let (_, sig) = barking_packet::sign_blinded(dev, day, &owner_message(&sb, day, &blinded));
-    let owner = OwnerProof { day, blinded, sig };
+    let owner = OwnerProof {
+        day,
+        blinded,
+        day_key: day_key(day),
+        sig,
+    };
     (sb, owner)
 }
 
@@ -822,6 +832,7 @@ fn owned_foreign_sig_key_refused() {
         OwnerProof {
             day,
             blinded: own.blinded,
+            day_key: own.day_key,
             sig,
         },
         OwnerProof {
@@ -848,7 +859,12 @@ fn owned_acks_refused() {
     let day = today();
     let blinded = barking_packet::blind_public(&dev.verifying_key().to_bytes(), day).unwrap();
     let (_, sig) = barking_packet::sign_blinded(&dev, day, &owner_message(&acks, day, &blinded));
-    let owner = OwnerProof { day, blinded, sig };
+    let owner = OwnerProof {
+        day,
+        blinded,
+        day_key: day_key(day),
+        sig,
+    };
     assert_eq!(
         try_owned(&mut s, &WakeConfig::default(), &acks, &owner),
         Err(ErrorReason::Malformed)

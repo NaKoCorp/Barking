@@ -462,9 +462,10 @@ fn stale_initial_replayed_into_today_mailbox_quarantined() {
     let (mut a, mut b, mut rng) = pair();
     let p = one(a.send(&b.fp(), "old", NOW, &mut rng));
     let later = NOW + 10 * DAY;
-    let bob_dev = b.card("Bob").devices.certs[0].device;
+    let bob_card = b.card("Bob");
+    let bob_dev = bob_card.devices.certs[0].device;
     let mut replay = p.clone();
-    replay.mailbox = intro_mailbox(&bob_dev, day_of(later)).unwrap();
+    replay.mailbox = intro_mailbox(&bob_dev, day_of(later), &bob_card.intro).unwrap();
     replay.expires_at = u32::try_from(later + DEFAULT_TTL_SECS).unwrap();
     match b.recv(&replay, later, &mut rng) {
         ReceiveOutcome::Quarantined { reason } => assert!(reason.contains("too old"), "{reason}"),
@@ -879,7 +880,7 @@ fn polling_window_capped_at_ten_days() {
     let last = day_of(later) + 1;
     for d in last - 9..=last {
         assert!(
-            watched.contains(&intro_mailbox(&bob_dev, d).unwrap()),
+            watched.contains(&intro_mailbox(&bob_dev, d, &b.core.intro().unwrap()).unwrap()),
             "day {d}"
         );
     }
@@ -1078,7 +1079,8 @@ fn revoked_device_refused_for_normal_and_initial() {
         .unwrap()
         .clone();
     let v3 = DeviceList::sign(&root, v2.devices.version + 1, vec![bob1_cert]).unwrap();
-    let card3 = ContactCard::sign(&root, "Bob", v3, vec![bob1_bundle], Vec::new()).unwrap();
+    let card3 =
+        ContactCard::sign(&root, "Bob", v3, vec![bob1_bundle], Vec::new(), v2.intro).unwrap();
     alice
         .core
         .add_contact(&card3, Some("bob"), NOW, &mut rng)
@@ -1716,7 +1718,8 @@ fn retry_skips_a_device_removed_from_the_card() {
         .unwrap()
         .clone();
     let v3 = DeviceList::sign(&root, v2.devices.version + 1, vec![bob1_cert]).unwrap();
-    let card3 = ContactCard::sign(&root, "Bob", v3, vec![bob1_bundle], Vec::new()).unwrap();
+    let card3 =
+        ContactCard::sign(&root, "Bob", v3, vec![bob1_bundle], Vec::new(), v2.intro).unwrap();
     alice
         .core
         .add_contact(&card3, Some("bob"), NOW, &mut rng)

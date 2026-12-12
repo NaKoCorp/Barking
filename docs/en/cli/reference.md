@@ -62,7 +62,7 @@ Prints the fingerprint of the identity.
 barking card --display-name <NAME>
 ```
 
-Prints your contact card (`barking2:…`) and stores the display name, which your next invitations carry. See [Identity](identity.md#show-your-contact-card).
+Prints your contact card (`barking3:…`) and stores the display name, which your next invitations carry. See [Identity](identity.md#show-your-contact-card).
 
 | Option | Description |
 |---|---|

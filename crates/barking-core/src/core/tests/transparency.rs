@@ -33,7 +33,15 @@ fn alice_card(a: &Core, version: u64) -> ContactCard {
     let root = a.root.as_ref().unwrap();
     let list = DeviceList::sign(root, version, a.devices.certs.clone()).unwrap();
     let bundles = vec![a.own_bundle(&a.store).unwrap()];
-    ContactCard::sign(root, "Alice", list, bundles, Vec::new()).unwrap()
+    ContactCard::sign(
+        root,
+        "Alice",
+        list,
+        bundles,
+        Vec::new(),
+        crate::contact::TEST_INTRO,
+    )
+    .unwrap()
 }
 
 /// Alice sends `n` card updates to Bob at `NOW`, each applied.

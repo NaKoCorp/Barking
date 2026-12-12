@@ -3831,9 +3831,10 @@ async fn quick_sync_makes_no_fallback_lookup_after_not_responsible() {
     assert_eq!(acks.len(), 2);
     assert_ne!(acks[0].0, acks[1].0);
     // Receipts are planned in the order of the send queue, once per plan.
-    // The first one's two best responsibles answer `NotResponsible`; the
-    // second one's best rate-limits in between, so that the plan is redone
-    // and the first receipt tries its second responsible.
+    // Every responsible of the first one answers `NotResponsible` (which
+    // ones the sync tries first depends on the scores its fetches leave);
+    // the second one's best rate-limits in between, so that the plan is
+    // redone and the first receipt tries another responsible.
     // A responsible of the second mailbox only, raised to be its best.
     let mut state = load(&mut core);
     let (ma, mc) = (acks[0].0, acks[1].0);
@@ -3847,21 +3848,23 @@ async fn quick_sync_makes_no_fallback_lookup_after_not_responsible() {
     state.save(&mut core).unwrap();
     let ranked = |m: &MailboxId| state.order_responsibles(state.view.responsibles_by_score(m, NOW));
     let ha = acks[0].1;
-    let refusing = [ranked(&acks[0].0)[0], ranked(&acks[0].0)[1]];
-    let limiting = ranked(&acks[1].0)[0];
+    let refusing = ranked(&ma);
+    let limiting = ranked(&mc)[0];
     assert!(!refusing.contains(&limiting));
     net.refuse_acks = true;
-    for n in refusing {
+    for &n in &refusing {
         net.refuse_deposit.insert(n, ErrorReason::NotResponsible);
     }
     net.refuse_deposit
         .insert(limiting, ErrorReason::RateLimited);
     quick_sync(&mut core, &net, quick_opts()).await;
     let calls = net.calls();
-    // Refused by both: a full sync would look the mailbox up here.
-    for n in refusing {
-        assert!(calls.contains(&Call::Deposit(n, ha)), "{calls:?}");
-    }
+    // Refused by two: a full sync would look the mailbox up here.
+    let refused = refusing
+        .iter()
+        .filter(|&&n| calls.contains(&Call::Deposit(n, ha)))
+        .count();
+    assert!(refused >= 2, "{calls:?}");
     assert!(!calls.iter().any(|c| matches!(c, Call::Find(..))));
 }
 

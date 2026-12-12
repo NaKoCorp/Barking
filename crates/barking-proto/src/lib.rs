@@ -30,8 +30,9 @@ pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart, SlotRead};
 /// Protocol version. 4: messages may live `P4_LIFETIME_SECS` (7 days).
 /// 5: the public `Info` request. 6: durable encrypted slots (`PutSlot`,
 /// `GetSlot`, `DeleteSlot`). 7: attachment chunks (`PutChunk`, `GetChunk`,
-/// `DeleteChunks`).
-pub const PROTOCOL_VERSION: u16 = 7;
+/// `DeleteChunks`). 8: the owner proof of a push subscription carries the
+/// day key of the identity's introduction secret (`OwnerProof::day_key`).
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Message lifetime a protocol 4 node accepts: 7 days. Fixed by the
 /// protocol, not by the client's `DEFAULT_TTL_SECS`: shortening the client

@@ -351,9 +351,12 @@ impl Core {
         let me = device.public();
         let my_id = me.id();
         let days = accepted_days(now);
-        let to_intro = days
-            .iter()
-            .any(|d| intro_memo.get(&me, *d) == Some(packet.mailbox));
+        // Absent only while awaiting the link (no receive then).
+        let intro = super::intro::my_intro(store).ok();
+        let to_intro = intro.is_some_and(|intro| {
+            days.iter()
+                .any(|d| intro_memo.get(&me, *d, &intro) == Some(packet.mailbox))
+        });
 
         // The write lock from the start: the ring read here (a first packet)
         // cannot change before this transaction ends.
@@ -374,7 +377,7 @@ impl Core {
                 rescue.as_ref().filter(|keys| {
                     let public = keys.device.public();
                     days.iter()
-                        .any(|d| intro_memo.get(&public, *d) == Some(packet.mailbox))
+                        .any(|d| intro_memo.get_rescue(&public, *d) == Some(packet.mailbox))
                 })
             };
             if !to_intro && matching.is_empty() && rescue.is_none() {
@@ -1767,6 +1770,9 @@ fn accept_card_update(
         // stops resending it, the card kept. Its bundles still pass by
         // `observe_bundle` (spec §5.3): a card signed anew with the same
         // list may carry newer ones.
+        // The same list with a newer introduction secret: the contact
+        // renewed its card (`renew_card`).
+        super::intro::adopt_contact(q, fp, card, now)?;
         let kept = load_card(&current.card)?;
         contacts::observe_card_and_resend(q, device, fp, &kept, &card.bundles, now, rng)?;
         log_limited(

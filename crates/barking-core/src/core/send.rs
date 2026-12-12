@@ -18,7 +18,7 @@ use crate::content::{self, ExtContent, MessageRef, SeenEntry};
 use crate::envelope::{self, Body, Envelope, MAX_TEXT_LEN};
 use crate::handshake::{PrekeyBundle, VersionedBundle, pqxdh};
 use crate::identity::{DeviceId, DeviceKeys, DevicePublic, Fingerprint};
-use crate::mailbox::{day_of, intro_mailbox, session_mailbox};
+use crate::mailbox::{day_of, intro_mailbox, rescue_mailbox, session_mailbox};
 use crate::media::{MediaRef, MediaSource};
 use crate::packet::{DEFAULT_TTL_SECS, Packet, PacketId, Tier};
 use crate::ratchet::RatchetState;
@@ -223,6 +223,9 @@ pub(super) fn seal_split(
 ) -> Result<Vec<Sealed>> {
     let SealTime { now, sent_at } = time;
     let me = device.public();
+    // The recipient identity's introduction secret, for a first packet
+    // (`None`: a rescue device, whose mailbox takes none).
+    let mut intro = None;
     let (fp, peers): (Fingerprint, Vec<(DevicePublic, Option<PeerBundle>)>) = match target {
         Target::Contact(fp) | Target::ContactDevices(fp, _) | Target::ContactAnew(fp) => {
             let contact = q.get_contact(*fp)?.ok_or(CoreError::UnknownContact)?;
@@ -230,6 +233,7 @@ pub(super) fn seal_split(
             // certified by the contact's root, and so is each bundle kept
             // for one of them.
             let card = load_card(&contact.card)?;
+            intro = Some(card.intro);
             let mut peers = Vec::new();
             for c in card.devices.certs.iter().filter(|c| match target {
                 Target::ContactDevices(_, only) => only.contains(&c.device.id()),
@@ -244,6 +248,7 @@ pub(super) fn seal_split(
         }
         Target::OwnDevices | Target::OwnDevice(_) => {
             let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
+            intro = Some(super::intro::my_intro(q)?);
             let mut others = own.others(&me);
             if let Target::OwnDevice(only) = target {
                 others.retain(|(d, _)| d.id() == *only);
@@ -339,7 +344,11 @@ pub(super) fn seal_split(
         let mailbox = if first_contact {
             // A device key that is no valid point: no mailbox, nothing
             // written for this device.
-            let Some(m) = intro_mailbox(&peer, day) else {
+            let m = match &intro {
+                Some(intro) => intro_mailbox(&peer, day, intro),
+                None => rescue_mailbox(&peer, day),
+            };
+            let Some(m) = m else {
                 log_seal_skipped(q, now, fp, peer_id)?;
                 continue;
             };

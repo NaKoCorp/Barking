@@ -298,15 +298,20 @@ pub fn subscription_hash(sub: &Subscription) -> [u8; 32] {
 }
 
 /// Proof that the sender of a subscription owns its intro mailbox of `day`
-/// (spec B3): the mailbox is `intro_mailbox_blinded(blinded, day)`, and
+/// (spec B3): the mailbox is `intro_mailbox_blinded(blinded, day,
+/// day_key)`, and
 /// `sig` is the Ed25519 signature of `owner_message(sub, day, blinded)`
 /// under `blinded`, the owner's device key blinded for `day`
 /// (`barking_packet::sign_blinded`). Neither of the device's long-term keys
-/// is in it: a node cannot compute the device's mailbox of another day.
+/// is in it, nor the identity's introduction secret: `day_key` is that
+/// day's key of the secret (`barking_packet::intro_day_key`), so a node
+/// can neither compute the device's mailbox of another day nor link two
+/// days, or two devices of one identity, by it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerProof {
     pub day: u32,
     pub blinded: [u8; 32],
+    pub day_key: [u8; 32],
     #[serde(with = "signature_bytes")]
     pub sig: [u8; 64],
 }
@@ -360,7 +365,9 @@ pub fn owner_message(sub: &Subscription, day: u32, blinded: &[u8; 32]) -> [u8; 3
 /// is valid (`verify_strict`: no small-order key) under that blinded key.
 /// Checks neither the subscription kind nor the day window (the node does).
 pub fn verify_owner(sub: &Subscription, owner: &OwnerProof) -> bool {
-    if barking_packet::intro_mailbox_blinded(&owner.blinded, owner.day) != sub.mailbox {
+    if barking_packet::intro_mailbox_blinded(&owner.blinded, owner.day, &owner.day_key)
+        != sub.mailbox
+    {
         return false;
     }
     let Ok(key) = VerifyingKey::from_bytes(&owner.blinded) else {
@@ -772,16 +779,28 @@ mod tests {
         SigningKey::from_bytes(&[9; 32])
     }
 
+    /// The introduction secret of the owner's identity.
+    const INTRO: [u8; 16] = [4; 16];
+
     /// A subscription on `dev`'s intro mailbox of `day` and the proof of
     /// it, signed with the key blinded for `day`.
     fn owned_by(dev: &SigningKey, day: u32) -> (Subscription, OwnerProof) {
         let blinded = barking_packet::blind_public(&dev.verifying_key().to_bytes(), day).unwrap();
         let mut sub = sample_subscription();
-        sub.mailbox = barking_packet::intro_mailbox_blinded(&blinded, day);
+        let day_key = barking_packet::intro_day_key(&INTRO, day);
+        sub.mailbox = barking_packet::intro_mailbox_blinded(&blinded, day, &day_key);
         let (signed_by, sig) =
             barking_packet::sign_blinded(dev, day, &owner_message(&sub, day, &blinded));
         assert_eq!(signed_by, blinded);
-        (sub, OwnerProof { day, blinded, sig })
+        (
+            sub,
+            OwnerProof {
+                day,
+                blinded,
+                day_key,
+                sig,
+            },
+        )
     }
 
     fn owner_fixture(day: u32) -> (Subscription, OwnerProof) {
@@ -794,9 +813,24 @@ mod tests {
         assert!(verify_owner(&sub, &owner));
         // The sender's mailbox, computed from the long-term key.
         assert_eq!(
-            barking_packet::intro_mailbox(&owner_device().verifying_key().to_bytes(), 20_000),
+            barking_packet::intro_mailbox(
+                &owner_device().verifying_key().to_bytes(),
+                20_000,
+                &INTRO
+            ),
             Some(sub.mailbox)
         );
+    }
+
+    /// The day key must be the one of the mailbox: another secret's, or
+    /// another day's, derives another mailbox.
+    #[test]
+    fn verify_owner_rejects_other_day_key() {
+        let (sub, mut owner) = owner_fixture(20_000);
+        owner.day_key = barking_packet::intro_day_key(&[5; 16], 20_000);
+        assert!(!verify_owner(&sub, &owner));
+        owner.day_key = barking_packet::intro_day_key(&INTRO, 20_001);
+        assert!(!verify_owner(&sub, &owner));
     }
 
     #[test]
@@ -856,12 +890,13 @@ mod tests {
         let mut identity = [0u8; 32];
         identity[0] = 1;
         let mut sub = sample_subscription();
-        sub.mailbox = barking_packet::intro_mailbox_blinded(&identity, 20_000);
+        sub.mailbox = barking_packet::intro_mailbox_blinded(&identity, 20_000, &[0; 32]);
         let mut sig = [0u8; 64];
         sig[0] = 1; // R = identity, S = 0: valid for any message under it
         let owner = OwnerProof {
             day: 20_000,
             blinded: identity,
+            day_key: [0; 32],
             sig,
         };
         assert!(!verify_owner(&sub, &owner));
@@ -888,8 +923,9 @@ mod tests {
         let (_, owner) = owner_fixture(20_000);
         let bytes = postcard::to_allocvec(&owner).unwrap();
         // Fixed-size arrays carry no length prefix; `day` is a 3-byte varint.
-        assert_eq!(bytes.len(), 3 + 32 + 64);
+        assert_eq!(bytes.len(), 3 + 32 + 32 + 64);
         assert_eq!(&bytes[3..35], &owner.blinded);
+        assert_eq!(&bytes[35..67], &owner.day_key);
         assert_eq!(postcard::from_bytes::<OwnerProof>(&bytes).unwrap(), owner);
     }
 }

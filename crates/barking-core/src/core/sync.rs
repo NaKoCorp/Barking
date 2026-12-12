@@ -188,13 +188,20 @@ pub(super) fn seal_rowless(
     Ok(out)
 }
 
-/// My stored card. An unreadable entry counts as none (the callers must
-/// never fail because of it).
+/// My stored card, with my current introduction secret (renewed since it
+/// was stored, maybe). An unreadable entry counts as none (the callers
+/// must never fail because of it).
 pub(super) fn own_card(q: &impl Queries) -> Result<Option<ContactCard>> {
     let Some(raw) = q.get_meta_raw(META_OWN_CARD)? else {
         return Ok(None);
     };
-    Ok(postcard::from_bytes::<ContactCard>(&raw).ok())
+    let Ok(mut card) = postcard::from_bytes::<ContactCard>(&raw) else {
+        return Ok(None);
+    };
+    if let Some(intro) = q.get_meta::<crate::contact::Intro>(super::META_INTRO)? {
+        card.intro = intro;
+    }
+    Ok(Some(card))
 }
 
 /// True if the card update `body` for `contact` fits one packet; otherwise
@@ -679,7 +686,13 @@ pub(super) fn apply(
         Body::SyncDevices { card } => {
             let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
             if card.devices.root == own.list.root && card.devices.version <= own.list.version {
-                return Ok(older_devices(&own.list, me, card));
+                let verdict = older_devices(&own.list, me, card);
+                // My card renewed on another of my devices (`renew_card`):
+                // the same list, a newer introduction secret.
+                if verdict.is_ok() {
+                    super::intro::adopt_own(q, &card.intro)?;
+                }
+                return Ok(verdict);
             }
             // A newer list without me: removed (`removed.rs`).
             if super::removed::is_removal(&own.list, me, card) {
@@ -695,6 +708,7 @@ pub(super) fn apply(
             // them reached me does not roll it back.
             contacts::observe_own_card(q, me, &card.devices, &card.bundles, now)?;
             q.put_meta(META_OWN_CARD, card)?;
+            super::intro::adopt_own(q, &card.intro)?;
             purge_removed_own_sessions(q, &card.devices)?;
             Ok(Ok(Some(SyncKind::Devices)))
         }

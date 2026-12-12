@@ -62,7 +62,7 @@ Affiche l'empreinte de l'identité.
 barking card --display-name <NAME>
 ```
 
-Affiche votre carte de contact (`barking2:…`) et enregistre le nom affiché, que porteront vos prochaines invitations. Voir [Identité](identity.md#afficher-votre-carte-de-contact).
+Affiche votre carte de contact (`barking3:…`) et enregistre le nom affiché, que porteront vos prochaines invitations. Voir [Identité](identity.md#afficher-votre-carte-de-contact).
 
 | Option | Description |
 |---|---|

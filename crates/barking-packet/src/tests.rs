@@ -184,9 +184,24 @@ fn public(dev: &SigningKey) -> [u8; 32] {
 #[test]
 fn intro_mailbox_depends_on_sig() {
     assert_ne!(
-        intro_mailbox(&public(&device(3)), 20000),
-        intro_mailbox(&public(&device(5)), 20000)
+        intro_mailbox(&public(&device(3)), 20000, &[7; 16]),
+        intro_mailbox(&public(&device(5)), 20000, &[7; 16])
     );
+}
+
+/// Without the current secret, the mailbox is another: a holder of an old
+/// card writes where its owner no longer looks (spec F3 §7.2).
+#[test]
+fn intro_mailbox_depends_on_the_secret() {
+    let a = public(&device(3));
+    assert_ne!(
+        intro_mailbox(&a, 20000, &[7; 16]),
+        intro_mailbox(&a, 20000, &[8; 16])
+    );
+    // The rescue mailbox takes no secret, and is neither of them.
+    let rescue = rescue_mailbox(&a, 20000);
+    assert!(rescue.is_some());
+    assert_ne!(rescue, intro_mailbox(&a, 20000, &[7; 16]));
 }
 
 /// The correctness invariant of the blinding: the day's public key the
@@ -268,8 +283,8 @@ fn blinded_keys_differ_each_day() {
     // Deterministic, like Ed25519.
     assert_eq!(sign_blinded(&dev, 20000, msg), (k1, s1));
     assert_ne!(
-        intro_mailbox(&a, 20000).unwrap(),
-        intro_mailbox(&a, 20001).unwrap()
+        intro_mailbox(&a, 20000, &[7; 16]).unwrap(),
+        intro_mailbox(&a, 20001, &[7; 16]).unwrap()
     );
 }
 
@@ -280,7 +295,8 @@ fn blind_public_rejects_invalid_points() {
     off[0] = 2;
     assert!(CompressedEdwardsY(off).decompress().is_none());
     assert_eq!(blind_public(&off, 20000), None);
-    assert_eq!(intro_mailbox(&off, 20000), None);
+    assert_eq!(intro_mailbox(&off, 20000, &[7; 16]), None);
+    assert_eq!(rescue_mailbox(&off, 20000), None);
     // Small order: the identity and a point of order 8.
     let mut identity = [0u8; 32];
     identity[0] = 1;
@@ -323,12 +339,9 @@ fn blind_public_rejects_invalid_points() {
     assert_ne!(blind_public(&sign_flipped, 20000), blind_public(&a, 20000));
 }
 
-/// Intro mailbox ids are on the wire: pin the derivation (spec B3).
-#[test]
-fn intro_mailbox_vector() {
+/// The day's blinded key of `device(3)` (spec B3), computed by hand.
+fn blinded_vector_key(a: &[u8; 32], day: u32) -> [u8; 32] {
     use sha2::{Digest, Sha512};
-    let a = public(&device(3));
-    let day = 20000u32;
     let h: [u8; 64] = Sha512::new()
         .chain_update(b"barking/v2/intro-blind")
         .chain_update(a)
@@ -336,21 +349,55 @@ fn intro_mailbox_vector() {
         .finalize()
         .into();
     let h = curve25519_dalek::Scalar::from_bytes_mod_order_wide(&h);
-    let a_d = (h * CompressedEdwardsY(a).decompress().unwrap())
+    (h * CompressedEdwardsY(*a).decompress().unwrap())
         .compress()
-        .to_bytes();
+        .to_bytes()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Rescue mailbox ids are on the wire: pin the derivation (spec B3).
+#[test]
+fn rescue_mailbox_vector() {
+    let a = public(&device(3));
+    let day = 20000u32;
+    let a_d = blinded_vector_key(&a, day);
     assert_eq!(blind_public(&a, day), Some(a_d));
     let mut input = Vec::new();
     input.extend_from_slice(&a_d);
     input.extend_from_slice(&day.to_le_bytes());
     let full = blake3::derive_key("barking/v2/intro-mailbox", &input);
-    let got = intro_mailbox(&a, day).unwrap();
+    let got = rescue_mailbox(&a, day).unwrap();
     assert_eq!(got.0, full[..16]);
-    assert_eq!(intro_mailbox_blinded(&a_d, day), got);
-    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(
         hex(&a_d),
         "f9f268cfa9a34517fdcd37b67006af285346c1a33dcb122ec931f8ec57421b93"
     );
     assert_eq!(hex(&got.0), "521335eae237493a9311860c7cf1e3ee");
+}
+
+/// Intro mailbox ids are on the wire: pin the derivation (spec F3 §7.2):
+/// `k_d = derive_key("barking/v3/intro-day", intro || day LE)`, then
+/// `derive_key("barking/v3/intro-mailbox", a_d || day LE || k_d)[..16]`.
+#[test]
+fn intro_mailbox_vector() {
+    let a = public(&device(3));
+    let day = 20000u32;
+    let intro: [u8; 16] = core::array::from_fn(|i| i as u8);
+    let a_d = blinded_vector_key(&a, day);
+    let mut day_input = intro.to_vec();
+    day_input.extend_from_slice(&day.to_le_bytes());
+    let k_d = blake3::derive_key("barking/v3/intro-day", &day_input);
+    assert_eq!(intro_day_key(&intro, day), k_d);
+    let mut input = Vec::new();
+    input.extend_from_slice(&a_d);
+    input.extend_from_slice(&day.to_le_bytes());
+    input.extend_from_slice(&k_d);
+    let full = blake3::derive_key("barking/v3/intro-mailbox", &input);
+    let got = intro_mailbox(&a, day, &intro).unwrap();
+    assert_eq!(got.0, full[..16]);
+    assert_eq!(intro_mailbox_blinded(&a_d, day, &k_d), got);
+    assert_eq!(hex(&got.0), "b8dc228494173b00490e974af0dec5b8");
 }
