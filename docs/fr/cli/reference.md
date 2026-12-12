@@ -380,6 +380,39 @@ barking keys public <FICHIER>
 
 Réaffiche les deux lignes de `keys new` à partir d'un fichier de clé privée. Tout autre fichier : `Not a moderation, bulletin or reserve key file`.
 
+## Signalements
+
+Un dossier de signalement contient des messages qu'un contact a envoyés, avec la preuve qu'il les a envoyés. Il est scellé pour la clé de modération de NakoCorp : seule NakoCorp l'ouvre. L'app en construit un quand tu signales un contact ; ces commandes font de même en ligne de commande, et permettent à NakoCorp d'en vérifier un.
+
+### barking report new
+
+```text
+barking report new <CONTACT> --key <FICHIER> [--category <MOTIF>] [--request] --out <FICHIER>
+```
+
+Écrit un dossier de signalement sur `<CONTACT>` (alias ou empreinte) avec tous ses messages qui peuvent être signalés, les 100 plus récents au plus. Seuls les messages reçus de ce contact, avec leur preuve, peuvent l'être. Une pièce jointe est décrite (type, taille), jamais jointe.
+
+| Option | Effet |
+|---|---|
+| `--key <FICHIER>` | Les lignes publiques de la clé de modération, telles que `barking keys public` les affiche. |
+| `--category <MOTIF>` | `illegal`, `harassment`, `intimate-images`, `spam` ou `other` (par défaut). |
+| `--request` | Signale une demande de contact au lieu d'un contact : `<CONTACT>` est l'empreinte du demandeur. Le dossier contient la carte du demandeur et la preuve de son invitation, pas les messages en attente. |
+| `--out <FICHIER>` | Le fichier à écrire. Un fichier existant n'est jamais écrasé : `<FICHIER> already exists`. |
+
+### barking report open
+
+```text
+barking report open <FICHIER> --key <FICHIER>
+```
+
+Ouvre un dossier de signalement avec le fichier privé de la clé de modération (`barking keys new moderation`). N'a besoin d'aucune identité. Affiche le signaleur, l'identité signalée et ses appareils, puis chaque message avec sa date, son appareil et son verdict : `verified`, ou `NOT VERIFIED` avec le motif (appareil inconnu, appareil d'une autre identité, certificat, ou cachet qui ne correspond pas au contenu, à la date, à l'appareil ou au destinataire). Il finit par l'entrée d'exclusion de l'identité signalée, prête pour le bulletin de modération :
+
+```text
+Exclusion entry: { "id": "<64 caractères hexadécimaux>", "since": "<date du jour>" }
+```
+
+Une autre clé, ou un fichier modifié : `The report does not open with this key (wrong key or altered file)`. Un fichier de plus de 512 Kio : `Report file too large`.
+
 ## Variables d'environnement
 
 | Variable | Utilisée par | Effet |

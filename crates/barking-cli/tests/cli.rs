@@ -1903,3 +1903,104 @@ fn keys_public_refuses_other_files() {
         .failure()
         .stderr(predicate::str::contains("Not a moderation"));
 }
+
+/// Lot 2.2: Alice writes to Bob; Bob builds a report on Alice from his
+/// store; NakoCorp opens it with the moderation key, with no identity:
+/// each message verified, its text, and Alice's exclusion entry.
+#[test]
+fn report_built_from_the_store_opens_verified() {
+    let ((da, a), (db, b)) = pair();
+    let out_a = da.path().join("out");
+    let out_b = db.path().join("out");
+    ok(&a, &["send", "bob", "première", "--out", path_arg(&out_a)]);
+    ok(&a, &["send", "bob", "seconde", "--out", path_arg(&out_a)]);
+    for p in packets(&out_a) {
+        ok(&b, &["receive", path_arg(&p), "--out", path_arg(&out_b)]);
+    }
+    let (kdir, key_file, _keyid, _public, _text) = new_key("moderation");
+    let public_file = kdir.path().join("moderation.pub");
+    let public = ok(&b, &["keys", "public", path_arg(&key_file)]);
+    fs::write(&public_file, public).unwrap();
+    let report = db.path().join(barking_core::report::FILE_NAME);
+    ok(
+        &b,
+        &[
+            "report",
+            "new",
+            "alice",
+            "--key",
+            path_arg(&public_file),
+            "--category",
+            "harassment",
+            "--out",
+            path_arg(&report),
+        ],
+    );
+    // Never overwritten.
+    barking(&b)
+        .args([
+            "report",
+            "new",
+            "alice",
+            "--key",
+            path_arg(&public_file),
+            "--out",
+            path_arg(&report),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+
+    // Opened with no data directory at all.
+    let nowhere = tempfile::tempdir().unwrap();
+    let opened = ok(
+        &nowhere.path().join("none"),
+        &[
+            "report",
+            "open",
+            path_arg(&report),
+            "--key",
+            path_arg(&key_file),
+        ],
+    );
+    assert!(
+        opened.contains("Category: harassment or threats"),
+        "{opened}"
+    );
+    assert!(opened.contains("(Alice)"), "{opened}");
+    assert!(opened.contains("Message 1/2"), "{opened}");
+    assert!(opened.contains("| première"), "{opened}");
+    assert!(opened.contains("| seconde"), "{opened}");
+    assert!(opened.contains("Verified: 2/2"), "{opened}");
+    assert!(!opened.contains("NOT VERIFIED"), "{opened}");
+    let alice_fp = ok(&a, &["whoami"]).trim().to_owned();
+    let raw = data_encoding::BASE32_NOPAD
+        .decode(alice_fp.replace('-', "").to_ascii_uppercase().as_bytes())
+        .unwrap();
+    let fp = barking_core::identity::Fingerprint(raw.try_into().unwrap());
+    let entry = data_encoding::HEXLOWER.encode(&barking_core::moderation::exclusion_entry(&fp));
+    assert!(
+        opened.contains(&format!(
+            "Exclusion entry: {{ \"id\": \"{entry}\", \"since\": \""
+        )),
+        "{opened}"
+    );
+    assert!(
+        opened.contains(&format!("Reported: {alice_fp} ")),
+        "{opened}"
+    );
+
+    // Another moderation key opens nothing.
+    let (_odir, other, _, _, _) = new_key("moderation");
+    barking(&nowhere.path().join("none"))
+        .args([
+            "report",
+            "open",
+            path_arg(&report),
+            "--key",
+            path_arg(&other),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("does not open with this key"));
+}

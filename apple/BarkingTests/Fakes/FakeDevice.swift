@@ -793,6 +793,32 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func markRequestOpened(fingerprint: String) throws {
         lock.withLock { _openedRequests.append(fingerprint) }
     }
+
+    // MARK: Reports
+
+    /// What `reportableMessages` returns, per contact.
+    var reportable: [String: [ReportableMessage]] {
+        get { lock.withLock { _reportable } }
+        set { lock.withLock { _reportable = newValue } }
+    }
+    private var _reportable: [String: [ReportableMessage]] = [:]
+    /// Each report built: `(contact or requester, message ids, category,
+    /// from a request)`, in order.
+    var builtReports: [(String, [Int64], ReportCategory, Bool)] { lock.withLock { _builtReports } }
+    private var _builtReports: [(String, [Int64], ReportCategory, Bool)] = []
+    func reportableMessages(contact: String) throws -> [ReportableMessage] {
+        lock.withLock { _reportable[contact] ?? [] }
+    }
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile {
+        lock.withLock { _builtReports.append((contact, messageIds, category, false)) }
+        return ReportFile(name: "signalement.barkingreport", bytes: Data([1, 2, 3]))
+    }
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile {
+        lock.withLock { _builtReports.append((fingerprint, [], category, true)) }
+        return ReportFile(name: "signalement.barkingreport", bytes: Data([1, 2, 3]))
+    }
     /// Run after a successful `invite`: a test records the invitation the
     /// way the core would (its contact's line, its status).
     var onInvite: ((String) -> Void)?

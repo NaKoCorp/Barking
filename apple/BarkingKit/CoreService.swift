@@ -333,6 +333,31 @@ public actor CoreService {
     public func requestSafetyNumber(_ fp: String) async throws -> [String] {
         try await call("request-safety") { try $0.requestSafetyNumber(fingerprint: fp) }
     }
+
+    // MARK: Reports (anti-abuse spec §5)
+
+    /// Received messages of `contact` a report can carry, oldest first.
+    public func reportableMessages(_ contact: String) async throws -> [ReportableMessage] {
+        try await call("reportable") { try $0.reportableMessages(contact: contact) }
+    }
+    /// The sealed report file on `contact` with the messages `ids` (none
+    /// is allowed). Nothing is written: the caller attaches the bytes to
+    /// the e-mail the person sends.
+    public func buildReport(_ contact: String, messages ids: [Int64], category: ReportCategory,
+                            moderationPublic: Data) async throws -> ReportFile {
+        try await call("report") {
+            try $0.buildReport(contact: contact, messageIds: ids, category: category,
+                               moderationPublic: moderationPublic)
+        }
+    }
+    /// The sealed report file on the contact request of `fp`.
+    public func buildRequestReport(_ fp: String, category: ReportCategory,
+                                   moderationPublic: Data) async throws -> ReportFile {
+        try await call("report-request") {
+            try $0.buildRequestReport(fingerprint: fp, category: category,
+                                      moderationPublic: moderationPublic)
+        }
+    }
     /// The requester becomes a contact (not verified); returns its
     /// fingerprint. Its held messages show in its conversation. Accepting,
     /// refusing, blocking and inviting queue packets: a sync sends them now.

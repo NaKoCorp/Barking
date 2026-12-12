@@ -6,6 +6,7 @@ mod census;
 mod keys;
 mod nodes;
 mod passphrase;
+mod report;
 
 use std::fs;
 use std::io::{self, Read};
@@ -171,6 +172,10 @@ enum Command {
     /// their public halves. Needs no identity.
     #[command(subcommand)]
     Keys(keys::KeysCommand),
+    /// Builds a report file from my store, or opens one with the
+    /// moderation key (no identity needed to open).
+    #[command(subcommand)]
+    Report(report::ReportCommand),
 }
 
 #[derive(Subcommand)]
@@ -369,6 +374,9 @@ fn run(cli: Cli) -> CliResult<()> {
     }
     let cli = match cli.command {
         Command::Keys(cmd) => return keys::run(cmd),
+        Command::Report(report::ReportCommand::Open { file, key }) => {
+            return report::open(&file, &key);
+        }
         command => Cli { command, ..cli },
     };
     let home = match cli.home {
@@ -604,7 +612,22 @@ fn run(cli: Cli) -> CliResult<()> {
         Command::Link(cmd) => link(&home, cmd)?,
         Command::Node(cmd) => nodes::run(&home, cmd)?,
         Command::Sync => return sync(&home),
-        Command::Census { .. } | Command::Keys(_) => {
+        Command::Report(report::ReportCommand::New {
+            contact,
+            key,
+            category,
+            request,
+            out,
+        }) => {
+            let core = open_core(&home)?;
+            let fp = if request {
+                resolve_request(&core, &contact)?
+            } else {
+                resolve(&core, &contact)?
+            };
+            report::new(&core, fp, &key, category, request, &out)?;
+        }
+        Command::Census { .. } | Command::Keys(_) | Command::Report(_) => {
             unreachable!("handled before the data directory")
         }
     }

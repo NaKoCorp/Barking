@@ -123,6 +123,17 @@ public protocol DeviceHandle: ShareDevice {
     func takeRequestOverflow() throws -> RequestOverflow
     /// The request's page was opened: a full list never gives it up.
     func markRequestOpened(fingerprint: String) throws
+    /// Received messages of `contact` a report can carry, oldest first
+    /// (anti-abuse spec §5.1, step 2).
+    func reportableMessages(contact: String) throws -> [ReportableMessage]
+    /// The report file on `contact` with the messages `messageIds`, sealed
+    /// to the moderation key `moderationPublic`.
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile
+    /// The report file on the contact request of `fingerprint`: its card
+    /// and the proof of its invitation.
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile
     /// Again within 24 hours: `TooSoon(retryAt:)`.
     func invite(contact: String) throws
     func inviteStatus(contact: String) throws -> InviteStatus

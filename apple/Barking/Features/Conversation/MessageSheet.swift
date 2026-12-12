@@ -571,6 +571,11 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func markRequestsSeen() throws { throw Never() }
     func takeRequestOverflow() throws -> RequestOverflow { throw Never() }
     func markRequestOpened(fingerprint: String) throws { throw Never() }
+    func reportableMessages(contact: String) throws -> [ReportableMessage] { throw Never() }
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile { throw Never() }
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile { throw Never() }
     func invite(contact: String) throws { throw Never() }
     func inviteStatus(contact: String) throws -> InviteStatus { throw Never() }
     func setInviteNotifications(on: Bool) throws { throw Never() }

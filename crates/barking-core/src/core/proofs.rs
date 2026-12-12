@@ -60,7 +60,6 @@ pub(super) fn record(
 }
 
 /// The proof kept for the message `message_id`, if any.
-#[allow(dead_code)] // Read by the report (anti-abuse plan, lot 2) and the tests.
 pub(crate) fn get(q: &impl Queries, message_id: MessageId) -> Result<Option<Proof>> {
     type Raw = (Vec<u8>, Vec<u8>, i64, Vec<u8>, Vec<u8>, Vec<u8>);
     let raw: Option<Raw> = q
@@ -96,7 +95,6 @@ pub(crate) fn get(q: &impl Queries, message_id: MessageId) -> Result<Option<Proo
 }
 
 /// The certificate kept for the device `device`, while a proof names it.
-#[allow(dead_code)] // Read by the report (anti-abuse plan, lot 2) and the tests.
 pub(crate) fn device_certificate(
     q: &impl Queries,
     device: DeviceId,
@@ -116,7 +114,6 @@ pub(crate) fn device_certificate(
 
 /// The proof of the invitation held for the contact request of `fp`: its
 /// oldest held invite packet (anti-abuse spec §4.2).
-#[allow(dead_code)] // Read by the report (anti-abuse plan, lot 2) and the tests.
 pub(crate) fn invitation(q: &impl Queries, fp: Fingerprint) -> Result<Option<Proof>> {
     let raw: Option<Option<Vec<u8>>> = q
         .conn()

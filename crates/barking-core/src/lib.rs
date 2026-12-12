@@ -22,6 +22,7 @@ pub mod packet {
     pub use barking_packet::*;
 }
 pub mod ratchet;
+pub mod report;
 pub mod store;
 pub mod transparency;
 

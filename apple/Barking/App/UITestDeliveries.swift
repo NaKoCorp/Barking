@@ -875,6 +875,19 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func markRequestOpened(fingerprint: String) throws {
         if lock.withLock({ fakeRequests }) == nil { try device.markRequestOpened(fingerprint: fingerprint) }
     }
+    func reportableMessages(contact: String) throws -> [ReportableMessage] {
+        try device.reportableMessages(contact: contact)
+    }
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile {
+        try device.buildReport(contact: contact, messageIds: messageIds, category: category,
+                               moderationPublic: moderationPublic)
+    }
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile {
+        try device.buildRequestReport(fingerprint: fingerprint, category: category,
+                                      moderationPublic: moderationPublic)
+    }
     func invite(contact: String) throws {
         if let inviteFailure { throw inviteFailure }
         try device.invite(contact: contact)

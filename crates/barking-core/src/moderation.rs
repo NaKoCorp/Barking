@@ -118,6 +118,13 @@ pub fn key_id(public: &[u8; PUBLIC_KEY_LEN]) -> [u8; 8] {
     h[..8].try_into().expect("8-byte prefix")
 }
 
+/// The entry of the identity `fp` in the moderation bulletin's exclusions
+/// (spec §6.3): `blake3::derive_key(EXCLUSION_ENTRY, fingerprint)`, shown as
+/// 64 lowercase hex digits.
+pub fn exclusion_entry(fp: &crate::identity::Fingerprint) -> [u8; 32] {
+    blake3::derive_key(labels::EXCLUSION_ENTRY, &fp.0)
+}
+
 /// Can a file be sealed to `public`: its ML-KEM key decodes and its X25519
 /// key is not of low order?
 pub fn public_ok(public: &[u8; PUBLIC_KEY_LEN]) -> bool {

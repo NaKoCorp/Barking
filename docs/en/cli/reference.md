@@ -380,6 +380,39 @@ barking keys public <FILE>
 
 Prints the two lines of `keys new` again from a private key file. Any other file: `Not a moderation, bulletin or reserve key file`.
 
+## Reports
+
+A report file carries messages a contact sent, with the proof that they sent them. It is sealed to NakoCorp's moderation key: only NakoCorp opens it. The app builds one when you report a contact; these commands do the same from the command line, and let NakoCorp check one.
+
+### barking report new
+
+```text
+barking report new <CONTACT> --key <FILE> [--category <CATEGORY>] [--request] --out <FILE>
+```
+
+Writes a report file on `<CONTACT>` (alias or fingerprint) with every message of theirs that can be reported, the latest 100 at most. Only messages received from the contact, with their proof, can be. An attachment is described (type, size), never joined.
+
+| Option | Effect |
+|---|---|
+| `--key <FILE>` | The moderation key's public lines, as `barking keys public` prints them. |
+| `--category <CATEGORY>` | `illegal`, `harassment`, `intimate-images`, `spam` or `other` (default). |
+| `--request` | Reports a contact request instead of a contact: `<CONTACT>` is the requester's fingerprint. The file carries the requester's card and the proof of their invitation, not the held messages. |
+| `--out <FILE>` | The file to write. An existing file is never overwritten: `<FILE> already exists`. |
+
+### barking report open
+
+```text
+barking report open <FILE> --key <FILE>
+```
+
+Opens a report file with the moderation key's private file (`barking keys new moderation`). Needs no identity. Prints the reporter, the reported identity and its devices, then each message with its date, its device and its verdict: `verified`, or `NOT VERIFIED` with the reason (unknown device, device of another identity, certificate, or a frank that does not match the content, date, device or recipient). It ends with the exclusion entry of the reported identity, ready for the moderation bulletin:
+
+```text
+Exclusion entry: { "id": "<64 hexadecimal characters>", "since": "<today>" }
+```
+
+Another key, or an altered file: `The report does not open with this key (wrong key or altered file)`. A file over 512 KiB: `Report file too large`.
+
 ## Environment variables
 
 | Variable | Used by | Effect |
