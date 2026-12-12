@@ -5,6 +5,7 @@ pub mod error;
 pub mod fragment;
 mod header;
 pub mod labels;
+pub mod proof;
 
 use curve25519_dalek::Scalar;
 use curve25519_dalek::edwards::CompressedEdwardsY;

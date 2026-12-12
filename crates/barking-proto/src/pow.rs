@@ -28,18 +28,7 @@ pub const POW_CONTEXT: &str = "barking/v0/deposit-pow";
 pub const DEFAULT_POW_BITS: u8 = 18;
 pub const MAX_POW_BITS: u8 = 24;
 
-/// Number of leading zero bits in `bytes`.
-pub fn leading_zero_bits(bytes: &[u8]) -> u32 {
-    let mut n = 0;
-    for b in bytes {
-        if *b == 0 {
-            n += 8;
-        } else {
-            return n + b.leading_zeros();
-        }
-    }
-    n
-}
+pub use barking_packet::proof::leading_zero_bits;
 
 /// Difficulty bits added per tier: a large packet costs more
 /// storage, hence more work (S +0, M +2, L +6).

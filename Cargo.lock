@@ -408,6 +408,7 @@ dependencies = [
 name = "barking-packet"
 version = "0.13.1"
 dependencies = [
+ "argon2",
  "blake3",
  "curve25519-dalek",
  "ed25519-dalek",
