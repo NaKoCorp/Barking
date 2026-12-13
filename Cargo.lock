@@ -454,6 +454,7 @@ dependencies = [
  "rustls",
  "rustls-webpki",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror",
  "tokio",

@@ -294,6 +294,136 @@ pub fn verify_proof(
         .map_err(|_| AdmissionError::BadPacketSig)
 }
 
+/// Most gates and day keys a bulletin's admission section may list.
+pub const MAX_GATES: usize = 4;
+/// Day keys a bulletin carries: the 8 past days (copies of packets whose
+/// token is that old, spec §8.4) and the 14 ahead (§8.5), with today.
+pub const MAX_DAY_KEYS: usize = 8 + 1 + 14;
+
+/// Where a gate is reached and the key requests are sealed to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateRef {
+    pub id: crate::node_id::NodeId,
+    pub host: String,
+    pub port: u16,
+    pub seal: Box<[u8; crate::push::SEAL_PUBLIC_LEN]>,
+}
+
+/// The bulletin's `admission` section (spec §8.5), checked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Section {
+    /// The signed opening: nodes accept deposits without proof.
+    pub open: bool,
+    pub gates: Vec<GateRef>,
+    /// Sorted by day, one per day.
+    pub keys: Vec<DayKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectionJson {
+    open: bool,
+    #[serde(default)]
+    gates: Vec<GateJson>,
+    #[serde(default)]
+    keys: Vec<KeyJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GateJson {
+    id: String,
+    host: String,
+    port: u16,
+    seal: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyJson {
+    day: u32,
+    n: String,
+}
+
+impl Section {
+    /// From a bulletin's `admission` value; `None` for a malformed one
+    /// (an unknown field, a bad key, a gate that cannot be sealed to, more
+    /// than the caps, days unsorted or repeated). A bulletin without the
+    /// section (`null`) has no admission: `Section::default()`, closed with
+    /// no key, which a node reads as open (§8.6, no key for today).
+    pub fn parse(value: Option<&serde_json::Value>) -> Option<Section> {
+        let Some(v) = value.filter(|v| !v.is_null()) else {
+            return Some(Section::default());
+        };
+        let j: SectionJson = serde_json::from_value(v.clone()).ok()?;
+        if j.gates.len() > MAX_GATES || j.keys.len() > MAX_DAY_KEYS {
+            return None;
+        }
+        let b64 = data_encoding::BASE64URL_NOPAD;
+        let gates = j
+            .gates
+            .into_iter()
+            .map(|g| {
+                let id: crate::node_id::NodeId = g.id.parse().ok()?;
+                let seal: Box<[u8; crate::push::SEAL_PUBLIC_LEN]> =
+                    b64.decode(g.seal.as_bytes()).ok()?.try_into().ok()?;
+                let r = crate::push::RelayRef {
+                    host: g.host.clone(),
+                    port: g.port,
+                    id,
+                };
+                (r.well_formed() && crate::push::relay_public_ok(&seal)).then_some(GateRef {
+                    id,
+                    host: g.host,
+                    port: g.port,
+                    seal,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let keys = j
+            .keys
+            .into_iter()
+            .map(|k| DayKey::from_modulus(k.day, &b64.decode(k.n.as_bytes()).ok()?).ok())
+            .collect::<Option<Vec<_>>>()?;
+        if keys.windows(2).any(|w| w[0].day >= w[1].day) {
+            return None;
+        }
+        Some(Section {
+            open: j.open,
+            gates,
+            keys,
+        })
+    }
+
+    /// The key of `day`, if listed.
+    pub fn key(&self, day: u32) -> Option<&DayKey> {
+        self.keys
+            .binary_search_by(|k| k.day.cmp(&day))
+            .ok()
+            .map(|i| &self.keys[i])
+    }
+
+    /// The gate of `id`, if listed.
+    pub fn gate(&self, id: &crate::node_id::NodeId) -> Option<&GateRef> {
+        self.gates.iter().find(|g| &g.id == id)
+    }
+
+    /// The section as the site writes it (JSON value).
+    pub fn to_json(&self) -> serde_json::Value {
+        let b64 = data_encoding::BASE64URL_NOPAD;
+        serde_json::json!({
+            "open": self.open,
+            "gates": self.gates.iter().map(|g| serde_json::json!({
+                "id": g.id.to_string(), "host": g.host, "port": g.port,
+                "seal": b64.encode(&g.seal[..]),
+            })).collect::<Vec<_>>(),
+            "keys": self.keys.iter().map(|k| serde_json::json!({
+                "day": k.day, "n": b64.encode(&k.modulus()),
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
 /// Serde for byte arrays of any length, as a tuple: postcard writes them
 /// raw, with no length.
 pub(crate) mod fixed_bytes {
@@ -607,6 +737,46 @@ mod tests {
             verify_proof(&secret.public().unwrap(), &proof, &[1; 32]),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_section_parses_round_trips_and_refuses_odd_ones() {
+        assert_eq!(Section::parse(None), Some(Section::default()));
+        assert_eq!(
+            Section::parse(Some(&serde_json::Value::Null)),
+            Some(Section::default())
+        );
+        let k1 = DaySecret::generate(10).unwrap().public().unwrap();
+        let k2 = DaySecret::generate(11).unwrap().public().unwrap();
+        let seal = crate::push::SealKey::from_secret(&[4; 32]);
+        let gate = GateRef {
+            id: crate::node_id::NodeId([9; 32]),
+            host: "gate.example.org".into(),
+            port: 7700,
+            seal: Box::new(*seal.public()),
+        };
+        let s = Section {
+            open: true,
+            gates: vec![gate.clone()],
+            keys: vec![k1.clone(), k2.clone()],
+        };
+        let back = Section::parse(Some(&s.to_json())).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.key(11), Some(&k2));
+        assert_eq!(back.key(12), None);
+        assert_eq!(back.gate(&gate.id), Some(&gate));
+        // Days out of order, a stray field, a short modulus.
+        let swapped = Section {
+            keys: vec![k2, k1],
+            ..s.clone()
+        };
+        assert_eq!(Section::parse(Some(&swapped.to_json())), None);
+        let mut extra = s.to_json();
+        extra["more"] = serde_json::json!(1);
+        assert_eq!(Section::parse(Some(&extra)), None);
+        let mut short = s.to_json();
+        short["keys"][0]["n"] = serde_json::json!("AAAA");
+        assert_eq!(Section::parse(Some(&short)), None);
     }
 
     #[test]
