@@ -156,6 +156,7 @@ Full guide: [nakocorp.com/en/docs/security/verify](https://www.nakocorp.com/en/d
 - [x] Server side of iOS background wake-ups
 - [ ] Android and iOS apps
 - [ ] Mesh transports: Bluetooth LE, Wi-Fi, LoRa
+- [ ] Optional direct peer-to-peer delivery of messages and attachments, falling back to relays
 - [ ] Groups and media attachments
 - [ ] Tor / mixnet integration to hide client IPs from relays
 - [ ] External security audit
