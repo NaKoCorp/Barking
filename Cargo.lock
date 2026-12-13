@@ -338,6 +338,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "barking-gate"
+version = "0.13.1"
+dependencies = [
+ "barking-core",
+ "barking-proto",
+ "clap",
+ "data-encoding",
+ "ed25519-dalek",
+ "quinn",
+ "rand",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "barking-hybrid"
 version = "0.13.1"
 dependencies = [

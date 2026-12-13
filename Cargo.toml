@@ -14,6 +14,7 @@ argon2 = "0.6.0"
 assert_cmd = "2.2.2"
 barking-core = { path = "crates/barking-core" }
 barking-dht = { path = "crates/barking-dht" }
+barking-gate = { path = "crates/barking-gate" }
 barking-hybrid = { path = "crates/barking-hybrid" }
 barking-net = { path = "crates/barking-net" }
 barking-node = { path = "crates/barking-node" }
@@ -108,6 +109,16 @@ opt-level = 3
 [profile.dev.package.sha3]
 opt-level = 3
 [profile.dev.package.chacha20]
+opt-level = 3
+# RSA-2048 key generation and blind signatures (admission, the gate's day
+# keys) take seconds each without optimization.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.blind-rsa-signatures]
 opt-level = 3
 [profile.dev.package.poly1305]
 opt-level = 3
