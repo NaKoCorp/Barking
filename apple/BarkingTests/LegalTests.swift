@@ -221,4 +221,107 @@ final class LegalTests: XCTestCase {
         XCTAssertEqual(w.progress?.ready, true)
         XCTAssertFalse(w.preparing)
     }
+
+    // MARK: Report sheet (anti-abuse spec §5.1)
+
+    private func reportable() -> [ReportableMessage] {
+        [ReportableMessage(id: 1, at: 100, sentAt: 90, text: "first", emojis: [], attachments: []),
+         ReportableMessage(id: 2, at: 200, sentAt: 190, text: nil, emojis: [],
+                           attachments: [ReportAttachment(kind: 5, mime: "image/jpeg", size: 2_411_725,
+                                                          durationMs: nil, fileName: nil)]),
+         ReportableMessage(id: 3, at: 300, sentAt: 290, text: "third", emojis: [], attachments: [])]
+    }
+
+    /// None chosen at first; a tap chooses, a second unchooses; an id that
+    /// is not offered is ignored; the chosen keep the conversation's order.
+    func testReportSelection() async {
+        let d = FakeDevice()
+        d.reportable = ["sam": reportable()]
+        let m = ReportModel(target: .contact(fingerprint: "sam"), core: CoreService(device: d, runner: DirectRunner()),
+                            key: Data(repeating: 1, count: 1216))
+        await m.load()
+        XCTAssertEqual(m.messages.count, 3)
+        XCTAssertTrue(m.selection.isEmpty, "none chosen by default")
+        m.toggle(3); m.toggle(1); m.toggle(99)
+        XCTAssertEqual(m.chosen.map(\.id), [1, 3])
+        m.toggle(1)
+        XCTAssertEqual(m.chosen.map(\.id), [3])
+    }
+
+    /// The reason opens the next step, the consent the last; a request has
+    /// no message step; the file carries the chosen ids and the reason.
+    func testReportStepsAndBuild() async {
+        let d = FakeDevice()
+        d.reportable = ["sam": reportable()]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let m = ReportModel(target: .contact(fingerprint: "sam"), core: core, key: Data(repeating: 1, count: 1216))
+        await m.load()
+        XCTAssertFalse(m.canContinue)
+        m.next()
+        XCTAssertEqual(m.step, .reason, "no reason, no next step")
+        m.category = .harassment
+        m.next()
+        XCTAssertEqual(m.step, .messages)
+        XCTAssertEqual(m.position.index, 2)
+        m.toggle(2)
+        m.next()
+        XCTAssertEqual(m.step, .recap)
+        XCTAssertFalse(m.canContinue, "the consent gates the e-mail")
+        let none = await m.build()
+        XCTAssertNil(none)
+        XCTAssertTrue(d.builtReports.isEmpty, "nothing built before the consent")
+        m.consent = true
+        let file = await m.build()
+        XCTAssertEqual(file?.name, "signalement.barkingreport")
+        XCTAssertEqual(d.builtReports.first?.1, [2])
+        XCTAssertEqual(d.builtReports.first?.2, .harassment)
+        XCTAssertTrue(m.back())
+        XCTAssertEqual(m.step, .messages)
+
+        let r = ReportModel(target: .request(fingerprint: "zab2"), core: core, key: Data(repeating: 1, count: 1216))
+        XCTAssertEqual(r.steps, [.reason, .recap])
+        r.category = .spam
+        r.next()
+        XCTAssertEqual(r.step, .recap)
+        r.consent = true
+        _ = await r.build()
+        XCTAssertEqual(d.builtReports.last?.0, "zab2")
+        XCTAssertEqual(d.builtReports.last?.3, true)
+    }
+
+    /// The recap lists what the file carries; the e-mail's body says the
+    /// code and the reason; an attachment is described, never attached.
+    func testReportRecapAndMail() async throws {
+        let en = try lang("en"), fr = try lang("fr")
+        let d = FakeDevice()
+        d.reportable = [fingerprint: reportable()]
+        let m = ReportModel(target: .contact(fingerprint: fingerprint), core: CoreService(device: d, runner: DirectRunner()),
+                            key: Data(repeating: 1, count: 1216))
+        await m.load()
+        m.category = .harassment
+        m.toggle(1)
+        let recap = m.recap(bundle: en.bundle, locale: en.locale)
+        XCTAssertEqual(recap.first, "Their code: zab2 2ccf · kzfa fsms · q7ws a2bd · 3k1x pp0e")
+        XCTAssertEqual(recap.last, "1 message in clear, with its date")
+        XCTAssertTrue(recap.contains { $0.hasPrefix("Your code: ") })
+        m.toggle(3)
+        XCTAssertEqual(m.recap(bundle: fr.bundle, locale: fr.locale).last, "2 messages en clair, avec leurs dates")
+        XCTAssertEqual(m.mailBody(bundle: en.bundle, locale: en.locale),
+                       "Contact’s code: zab2 2ccf · kzfa fsms · q7ws a2bd · 3k1x pp0e\nReason: Harassment or threats\n\nDescribe the problem here:\n")
+        let photo = ReportAttachment(kind: 5, mime: "image/jpeg", size: 2_411_725, durationMs: nil, fileName: nil)
+        XCTAssertEqual(ReportModel.attachmentLine(photo, bundle: en.bundle, locale: en.locale), "Photo · 2.3 MB · not attached")
+        XCTAssertEqual(ReportModel.attachmentLine(photo, bundle: fr.bundle, locale: fr.locale), "Photo · 2,3 Mo · non jointe")
+        let gif = ReportAttachment(kind: 1, mime: "", size: 0, durationMs: nil, fileName: nil)
+        XCTAssertEqual(ReportModel.attachmentLine(gif, bundle: en.bundle, locale: en.locale), "GIF · not attached")
+    }
+
+    /// The pinned key: 1216 bytes in hex, or nothing (the plain e-mail).
+    func testModerationKey() {
+        let hex = String(repeating: "aB", count: 1216)
+        XCTAssertEqual(ModerationKey.current(info: ["BarkingModerationPublic": hex], arguments: [])?.count, 1216)
+        XCTAssertNil(ModerationKey.current(info: ["BarkingModerationPublic": ""], arguments: []))
+        XCTAssertNil(ModerationKey.current(info: ["BarkingModerationPublic": String(repeating: "ab", count: 32)], arguments: []))
+        XCTAssertNil(ModerationKey.current(info: ["BarkingModerationPublic": String(repeating: "zz", count: 1216)], arguments: []))
+        XCTAssertNil(ModerationKey.current(info: [:], arguments: []))
+    }
 }

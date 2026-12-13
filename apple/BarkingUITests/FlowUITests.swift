@@ -774,8 +774,8 @@ final class SafetyCodeUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     /// Opens Sam's safety code (Sam is seeded).
-    private func openSafetyCode() throws -> XCUIApplication {
-        let app = XCUIApplication.seeded()
+    private func openSafetyCode(extra: [String] = []) throws -> XCUIApplication {
+        let app = XCUIApplication.seeded(extra: extra)
         app.launch()
         openSamChat(app)
         app.staticTexts["Sam"].firstMatch.tap()
@@ -944,6 +944,56 @@ final class SafetyCodeUITests: XCTestCase {
             add.tap()
             XCTAssertTrue(app.staticTexts["Preparing your identity…"].firstMatch.waitForExistence(timeout: 5),
                           "no banner on the add-contact screen with \(look)")
+            app.terminate()
+        }
+    }
+
+    // MARK: Report sheet (anti-abuse spec §5.1)
+
+    /// From a contact's page: the reason, the messages (none chosen), the
+    /// recap gated by the consent, then (no mail account here) the share
+    /// sheet's fallback; at the largest accessibility size too.
+    func testReportSheetFromAContact() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = try openSafetyCode(extra: ["-BarkingUITestModerationKey"] + look)
+            let report = app.buttons["contact.report"]
+            for _ in 0..<8 where !report.isHittable { app.swipeUp() }
+            report.tap()
+            XCTAssertTrue(app.staticTexts["Why are you reporting?"].waitForExistence(timeout: 5), "\(look)")
+            XCTAssertTrue(app.staticTexts["Child sexual abuse, or someone in danger now?"].exists, "emergency first")
+            let next = app.buttons["report.continue"]
+            XCTAssertFalse(next.isEnabled, "no reason chosen yet")
+            let harassment = app.buttons["report.category.1"]
+            for _ in 0..<6 where !harassment.isHittable { app.swipeUp() }
+            harassment.tap()
+            XCTAssertTrue(next.isEnabled)
+            next.tap()
+            XCTAssertTrue(app.staticTexts["Messages to attach"].waitForExistence(timeout: 5))
+            let photo = app.buttons["report.message.9002"]
+            XCTAssertTrue(photo.waitForExistence(timeout: 5))
+            // The decimal separator follows the simulator's region.
+            XCTAssertTrue(photo.label.contains("Photo · 2") && photo.label.hasSuffix("MB · not attached"), photo.label)
+            XCTAssertFalse(photo.isSelected, "none chosen by default")
+            let threat = app.buttons["report.message.9001"]
+            threat.tap()
+            XCTAssertTrue(threat.isSelected)
+            next.tap()
+            XCTAssertTrue(app.staticTexts["What leaves"].waitForExistence(timeout: 5))
+            let recap = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+                                                                             "1 message in clear, with its date")).firstMatch
+            XCTAssertTrue(recap.waitForExistence(timeout: 5), "the recap counts the chosen message")
+            XCTAssertFalse(next.isEnabled, "the consent gates the e-mail")
+            let consent = app.switches["report.consent"]
+            for _ in 0..<8 where !consent.isHittable { app.swipeUp() }
+            consent.switches.firstMatch.tap()
+            XCTAssertTrue(next.waitUntil({ $0.isEnabled }))
+            next.tap()
+            XCTAssertTrue(app.buttons["report.share"].waitForExistence(timeout: 5), "no mail account: the share fallback")
+            app.buttons["report.fallback.done"].tap()
+            // Sent without the block: the renewal is offered.
+            let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+            XCTAssertTrue(later.waitForExistence(timeout: 5))
+            later.tap()
             app.terminate()
         }
     }

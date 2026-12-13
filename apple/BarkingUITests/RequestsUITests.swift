@@ -225,4 +225,37 @@ final class RequestsUITests: XCTestCase {
         XCTAssertTrue(line.waitForExistence(timeout: 10), "the changed-device line")
         XCTAssertTrue(line.label.hasPrefix("Sam changed device · "), line.label)
     }
+
+    /// The report sheet from a request (anti-abuse spec §5.1): no message
+    /// step, the recap names the requester's card, "Block this contact too"
+    /// blocks it once the report is handed over.
+    func testReportSheetFromARequest() throws {
+        let app = XCUIApplication.seeded(extra: ["-BarkingUITestRequests", "-BarkingUITestModerationKey"])
+        app.launch()
+        let row = app.buttons["chats.request.a11ce000"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let report = app.buttons["request.report"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        for _ in 0..<8 where !report.isHittable { app.swipeUp() }
+        report.tap()
+        XCTAssertTrue(app.staticTexts["Step 1 of 2"].waitForExistence(timeout: 5))
+        app.buttons["report.category.3"].tap()
+        app.buttons["report.continue"].tap()
+        XCTAssertTrue(app.staticTexts["What leaves"].waitForExistence(timeout: 5))
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+            "Their card, with the name they declare, and the proof of their invitation")).firstMatch
+        XCTAssertTrue(card.exists)
+        let consent = app.switches["report.consent"]
+        for _ in 0..<8 where !consent.isHittable { app.swipeUp() }
+        consent.switches.firstMatch.tap()
+        app.switches["report.block"].switches.firstMatch.tap()
+        app.buttons["report.continue"].tap()
+        XCTAssertTrue(app.buttons["report.share"].waitForExistence(timeout: 5))
+        app.buttons["report.fallback.done"].tap()
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "blocked: the renewal is offered")
+        later.tap()
+        XCTAssertTrue(row.waitUntil({ !$0.exists }), "the blocked requester's row left the list")
+    }
 }
