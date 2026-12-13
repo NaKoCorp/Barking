@@ -21,6 +21,13 @@ struct SafetyCodeView: View {
     @State private var reportUnopened = false
     /// After a block or a report: "Renew your card too?" (anti-abuse §7.2).
     @State private var offersRenewal = false
+    /// The report sheet (anti-abuse §5.1), when the app has the moderation
+    /// key; without it, the plain e-mail of `ContactReport`.
+    @State private var reporting = false
+    /// How the sheet ended, acted on once it is gone: an alert asked while
+    /// it slides away is never shown.
+    @State private var reportOutcome = ReportOutcome.cancelled
+    private let moderationKey = ModerationKey.current()
     /// The block went through: the page closes once the offer is answered.
     @State private var closesAfterOffer = false
     @State private var showsMismatch = false
@@ -81,9 +88,11 @@ struct SafetyCodeView: View {
             if !model.devices.isEmpty { devicesSection }
             DangerZone {
                 DangerButton("Report this contact",
-                             hint: "Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached.",
+                             hint: moderationKey == nil
+                                 ? "Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached."
+                                 : "Opens a report to NakoCorp: you choose the messages to attach.",
                              identifier: "contact.report") {
-                    confirmReport = true
+                    if moderationKey != nil { reporting = true } else { confirmReport = true }
                 }
                 DangerButton("Block this contact", hint: "Their messages stop reaching you. They are not told.",
                              identifier: "contact.block") {
@@ -152,6 +161,20 @@ struct SafetyCodeView: View {
         }
         .supportAddressAlert(isPresented: $reportUnopened, code: ContactReport.code(model.contact)) { afterReport() }
         .renewCardOffer(isPresented: $offersRenewal, core: core) { if closesAfterOffer { dismiss() } }
+        .sheet(isPresented: $reporting, onDismiss: {
+            if case .sent(let block) = reportOutcome {
+                blockAfterReport = block
+                afterReport()
+            }
+            reportOutcome = .cancelled
+        }) {
+            if let moderationKey {
+                ReportSheet(core: core, target: .contact(fingerprint: model.contact), key: moderationKey) { outcome in
+                    reportOutcome = outcome
+                    reporting = false
+                }
+            }
+        }
         .sheet(isPresented: $showsMismatch) { MismatchSheet() }
         .sheet(isPresented: $showsMyCode) { myCode }
     }

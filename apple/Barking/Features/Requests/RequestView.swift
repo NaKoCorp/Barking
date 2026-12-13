@@ -20,6 +20,13 @@ struct RequestView: View {
     @State private var reportUnopened = false
     /// After a block or a report: "Renew your card too?" (anti-abuse §7.2).
     @State private var offersRenewal = false
+    /// The report sheet (anti-abuse §5.1), when the app has the moderation
+    /// key; without it, the plain e-mail of `ContactReport`.
+    @State private var reporting = false
+    /// How the sheet ended, acted on once it is gone: an alert asked while
+    /// it slides away is never shown.
+    @State private var reportOutcome = ReportOutcome.cancelled
+    private let moderationKey = ModerationKey.current()
     /// The block went through: the page closes once the offer is answered.
     @State private var closesAfterOffer = false
     @Environment(\.dismiss) private var dismiss
@@ -57,9 +64,11 @@ struct RequestView: View {
                 }
                 // Not held back by `canAct`: a report only opens an e-mail.
                 DangerButton("Report",
-                             hint: "Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached.",
+                             hint: moderationKey == nil
+                                 ? "Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached."
+                                 : "Opens a report to NakoCorp: you choose the messages to attach.",
                              identifier: "request.report") {
-                    confirmReport = true
+                    if moderationKey != nil { reporting = true } else { confirmReport = true }
                 }
             }
         }
@@ -103,6 +112,20 @@ struct RequestView: View {
         }
         .supportAddressAlert(isPresented: $reportUnopened, code: ContactReport.code(model.fingerprint)) { afterReport() }
         .renewCardOffer(isPresented: $offersRenewal, core: core) { if closesAfterOffer { finish(true) } }
+        .sheet(isPresented: $reporting, onDismiss: {
+            if case .sent(let block) = reportOutcome {
+                blockAfterReport = block
+                afterReport()
+            }
+            reportOutcome = .cancelled
+        }) {
+            if let moderationKey {
+                ReportSheet(core: core, target: .request(fingerprint: model.fingerprint), key: moderationKey) { outcome in
+                    reportOutcome = outcome
+                    reporting = false
+                }
+            }
+        }
     }
 
     /// Opens the report in the mail app; with none, the address is shown
