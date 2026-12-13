@@ -72,6 +72,7 @@ struct SettingsView: View {
                         FormRow("Blocked contacts", subtitle: "Their messages no longer reach you", icon: "hand.raised") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.blocked")
+                    RenewCardRow(core: core)
                     NavigationLink { TransparencyView(core: core) } label: {
                         FormRow("Transparency", subtitle: "What this phone did, and who could see it", icon: "eye") { RowGlyph() }
                     }

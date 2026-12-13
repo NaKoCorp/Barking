@@ -19,6 +19,10 @@ struct SafetyCodeView: View {
     @State private var blockAfterReport = false
     /// No mail app took the report: the address and the code are shown.
     @State private var reportUnopened = false
+    /// After a block or a report: "Renew your card too?" (anti-abuse §7.2).
+    @State private var offersRenewal = false
+    /// The block went through: the page closes once the offer is answered.
+    @State private var closesAfterOffer = false
     @State private var showsMismatch = false
     @State private var showsMyCode = false
     /// A resend is under way: a second tap must not start another.
@@ -147,6 +151,7 @@ struct SafetyCodeView: View {
             Text(verbatim: ContactReport.message(bundle: .strings(for: locale), locale: locale))
         }
         .supportAddressAlert(isPresented: $reportUnopened, code: ContactReport.code(model.contact)) { afterReport() }
+        .renewCardOffer(isPresented: $offersRenewal, core: core) { if closesAfterOffer { dismiss() } }
         .sheet(isPresented: $showsMismatch) { MismatchSheet() }
         .sheet(isPresented: $showsMyCode) { myCode }
     }
@@ -201,7 +206,8 @@ struct SafetyCodeView: View {
             if await model.block() {
                 deleted = true
                 Haptic.success.play()
-                dismiss()
+                closesAfterOffer = true
+                offersRenewal = true
             } else {
                 blockFailed = true
                 Haptic.error.play()
@@ -219,7 +225,10 @@ struct SafetyCodeView: View {
     }
 
     private func afterReport() {
-        guard blockAfterReport else { return }
+        guard blockAfterReport else {
+            offersRenewal = true
+            return
+        }
         blockAfterReport = false
         block()
     }

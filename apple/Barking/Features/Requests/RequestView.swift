@@ -18,6 +18,10 @@ struct RequestView: View {
     @State private var blockAfterReport = false
     /// No mail app took the report: the address and the code are shown.
     @State private var reportUnopened = false
+    /// After a block or a report: "Renew your card too?" (anti-abuse §7.2).
+    @State private var offersRenewal = false
+    /// The block went through: the page closes once the offer is answered.
+    @State private var closesAfterOffer = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
@@ -81,7 +85,7 @@ struct RequestView: View {
         }
         .confirmationDialog(Text(verbatim: confirmation(.block).title), isPresented: $confirmBlock,
                             titleVisibility: RequestConfirmation.titleVisibility) {
-            Button("Block", role: .destructive) { Task { finish(await model.block()) } }
+            Button("Block", role: .destructive) { Task { blocked(await model.block()) } }
                 .accessibilityIdentifier("request.block.confirm")
         } message: {
             Text(verbatim: confirmation(.block).message)
@@ -98,6 +102,7 @@ struct RequestView: View {
             Text(verbatim: confirmation(.report).message)
         }
         .supportAddressAlert(isPresented: $reportUnopened, code: ContactReport.code(model.fingerprint)) { afterReport() }
+        .renewCardOffer(isPresented: $offersRenewal, core: core) { if closesAfterOffer { finish(true) } }
     }
 
     /// Opens the report in the mail app; with none, the address is shown
@@ -110,9 +115,19 @@ struct RequestView: View {
     }
 
     private func afterReport() {
-        guard blockAfterReport else { return }
+        guard blockAfterReport else {
+            offersRenewal = true
+            return
+        }
         blockAfterReport = false
-        Task { finish(await model.block()) }
+        Task { blocked(await model.block()) }
+    }
+
+    /// Blocked: the renewal is offered, then the page closes.
+    private func blocked(_ done: Bool) {
+        guard done else { return finish(false) }
+        closesAfterOffer = true
+        offersRenewal = true
     }
 
     /// The dialog's words in the app's language, naming the person as the
