@@ -214,6 +214,14 @@ final class ConversationModel {
     /// What the header says (U-20).
     var trust: Trust { Trust(verified: verified) }
     private(set) var keyChanged = false
+    /// Since when NakoCorp excludes this contact (`YYYY-MM-DD`, anti-abuse
+    /// spec §6.6): the conversation stays readable, nothing can be sent.
+    private(set) var excludedSince: String?
+    var excluded: Bool { excludedSince != nil }
+    /// My own identity is excluded (§6.6): nothing can be sent, to anyone.
+    private(set) var identityExcluded = false
+    /// The composer gives way to a note: one of the two is excluded.
+    var sendingClosed: Bool { excluded || identityExcluded }
     /// The contact's latest device change of the last 7 days (§7.7): a
     /// quiet line, not a warning, since the root key did not change.
     private(set) var deviceChangedAt: Date?
@@ -503,7 +511,7 @@ final class ConversationModel {
     var lastMessageId: Int64? { items.last?.id }
     var showsCounter: Bool { byteCount >= Self.counterFrom }
     var canSend: Bool {
-        !sending && !removed && byteCount <= Self.maxBytes
+        !sending && !removed && !sendingClosed && byteCount <= Self.maxBytes
             && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -516,6 +524,7 @@ final class ConversationModel {
         await loadDraft()
         await pruneVoiceDrafts()
         await reload()
+        await refreshExclusion()
         let changes = (try? await core.keyChanges(since: 0)) ?? []
         keyChanged = !verified && changes.contains { $0.contact == contact }
         await loadDeviceChange()
@@ -691,16 +700,45 @@ final class ConversationModel {
         case .contacts:
             await refreshContact()
             await refreshAwaiting()
-        // An acceptance brings no message, only the end of a sync.
-        case .network where invitePending:
-            await refreshContact()
-            await refreshAwaiting()
+        // An acceptance brings no message, only the end of a sync; a new
+        // bulletin comes with one too.
+        case .network:
+            await refreshExclusion()
+            if invitePending {
+                await refreshContact()
+                await refreshAwaiting()
+            }
         case .expired(let ids) where items.contains(where: { ids.contains($0.id) }): await reload()
         // Published every 250 ms while a transfer run goes: one read at a
         // time, never a queue of them (final review M4).
         case .transfers: await transferTicks.run { await refreshTransfers() }
         default: break
         }
+    }
+
+    /// A failed read keeps what was known: an exclusion never lifts for an error.
+    private func refreshExclusion() async {
+        do { excludedSince = try await core.contactExcludedSince(contact) } catch {}
+        if let status = try? await core.moderationStatus() { identityExcluded = status.identityExcluded }
+    }
+
+    /// "NakoCorp excluded this identity from Barking on 11 December 2026.",
+    /// in the app's language; nil when it is not excluded.
+    func excludedTitle(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        guard let excludedSince else { return nil }
+        let day = Self.excludedDay(excludedSince, locale: locale)
+        return String(localized: "NakoCorp excluded this identity from Barking on \(day).", bundle: bundle, locale: locale)
+    }
+
+    /// The bulletin's `YYYY-MM-DD` as a date in words; the raw text if it
+    /// does not parse.
+    static func excludedDay(_ since: String, locale: Locale) -> String {
+        var parser = Date.ISO8601FormatStyle().year().month().day()
+        parser.timeZone = TimeZone(identifier: "UTC")!
+        guard let date = try? parser.parse(since) else { return since }
+        var style = Date.FormatStyle(date: .long, time: .omitted, locale: locale)
+        style.timeZone = TimeZone(identifier: "UTC")!
+        return date.formatted(style)
     }
 
     private func refreshContact() async {
@@ -1185,9 +1223,13 @@ final class ConversationModel {
             }
         } catch {
             draft = text
-            if case .StaleCard? = error as? BarkingError {
+            switch error as? BarkingError {
+            case .StaleCard?:
                 sendError = Self.staleCardText
-            } else {
+            case .IdentityExcluded?, .ContactExcluded?:
+                // A bulletin came in since the screen read it.
+                await refreshExclusion()
+            default:
                 sendError = "Not sent. Try again in a moment."
             }
             // A disappear during the send skipped its save: store it now.

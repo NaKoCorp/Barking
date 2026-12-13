@@ -2000,3 +2000,56 @@ private actor Evicted {
     private(set) var paths: [String] = []
     func add(_ more: [String]) { paths += more }
 }
+
+/// A contact, or my identity, excluded by the moderation bulletin
+/// (anti-abuse spec §6.6).
+@MainActor
+final class ConversationExclusionTests: XCTestCase {
+    func make(_ d: FakeDevice) -> ConversationModel {
+        d.contactList = [Contact(fingerprint: "b", alias: "bob", displayName: "Bob", verified: false, inviteLine: .none)]
+        return ConversationModel(contact: "b", core: CoreService(device: d, runner: DirectRunner()))
+    }
+
+
+    /// A contact the bulletin excludes: the date in words, in both
+    /// languages, and nothing can be sent; lifted at the next sync.
+    func testExcludedContactClosesSending() async throws {
+        let d = FakeDevice()
+        d.excludedContacts = ["b": "2026-12-11"]
+        let m = make(d)
+        await m.onAppear()
+        XCTAssertEqual(m.excludedSince, "2026-12-11")
+        m.draft = "hello"
+        XCTAssertFalse(m.canSend)
+        await m.send()
+        XCTAssertTrue(d.sent.isEmpty)
+        let en = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let fr = try XCTUnwrap(Bundle.main.path(forResource: "fr", ofType: "lproj").flatMap(Bundle.init(path:)))
+        XCTAssertEqual(m.excludedTitle(bundle: en, locale: Locale(identifier: "en_US")),
+                       "NakoCorp excluded this identity from Barking on December 11, 2026.")
+        XCTAssertEqual(m.excludedTitle(bundle: fr, locale: Locale(identifier: "fr_FR")),
+                       "NakoCorp a exclu cette identité de Barking le 11 décembre 2026.")
+        d.excludedContacts = [:]
+        await m.handle(.network)
+        XCTAssertNil(m.excludedSince)
+        XCTAssertTrue(m.canSend, "lifting restores sending")
+    }
+
+    /// My own identity excluded: the composer gives way for every contact.
+    func testOwnExclusionClosesSending() async {
+        let d = FakeDevice()
+        d.moderation = ModerationStatus(issuedAt: 1, expiresAt: 2, exclusions: 1, stale: false, identityExcluded: true)
+        let m = make(d)
+        await m.onAppear()
+        XCTAssertTrue(m.identityExcluded)
+        XCTAssertTrue(m.sendingClosed)
+        XCTAssertNil(m.excludedSince)
+        m.draft = "hello"
+        XCTAssertFalse(m.canSend)
+    }
+
+    /// A date the bulletin wrote oddly is shown as it is, never dropped.
+    func testExcludedDayFallsBackToTheRawText() {
+        XCTAssertEqual(ConversationModel.excludedDay("bientôt", locale: Locale(identifier: "fr_FR")), "bientôt")
+    }
+}
