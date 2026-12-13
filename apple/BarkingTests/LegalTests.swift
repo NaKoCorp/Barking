@@ -326,5 +326,8 @@ final class LegalTests: XCTestCase {
         XCTAssertNil(ModerationKey.current(info: ["BarkingModerationPublic": String(repeating: "ab", count: 32)], arguments: []))
         XCTAssertNil(ModerationKey.current(info: ["BarkingModerationPublic": String(repeating: "zz", count: 1216)], arguments: []))
         XCTAssertNil(ModerationKey.current(info: [:], arguments: []))
+        // UI tests see the plain e-mail whatever Local.xcconfig holds, unless they ask for the sheet.
+        XCTAssertNil(ModerationKey.current(info: ["BarkingModerationPublic": hex], arguments: ["-BarkingUITestReset"]))
+        XCTAssertEqual(ModerationKey.current(info: [:], arguments: ["-BarkingUITestModerationKey"])?.count, 1216)
     }
 }
