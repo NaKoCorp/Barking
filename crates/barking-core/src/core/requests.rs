@@ -1957,7 +1957,8 @@ fn on_contact_device(
         now,
     )?;
     sync::send_own_card(q, device, fp, &added, now, rng)?;
-    if q.block_state(fp)?.drops(sent.at) {
+    if let Some(reason) = exclusion::refusal(q, fp, sent.at)? {
+        exclusion::log_dropped(q, limiter, packet, now, reason)?;
         return Ok(ReceiveOutcome::Ignored);
     }
     hold_invitation(q, first, fp, peer, sent.id)?;
