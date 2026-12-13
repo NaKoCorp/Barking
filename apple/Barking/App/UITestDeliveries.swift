@@ -925,7 +925,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         if Self.bulletin || Self.identityExcluded {
             let issued = UInt64(Date().timeIntervalSince1970) - 2 * 3_600
             status = ModerationStatus(issuedAt: issued, expiresAt: issued + 72 * 3_600, exclusions: 3,
-                                      stale: false, identityExcluded: Self.identityExcluded)
+                                      stale: false, identityExcluded: Self.identityExcluded,
+                                      identityExcludedSince: Self.identityExcluded ? "2026-12-11" : nil)
         }
         return status
     }

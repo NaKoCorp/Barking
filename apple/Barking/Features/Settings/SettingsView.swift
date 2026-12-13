@@ -15,8 +15,9 @@ struct SettingsView: View {
     @State private var media: MediaSettingsModel
     /// Shared with Settings › Contacts backup: the row's subtitle follows it.
     @State private var backup: BackupModel
-    /// My own identity excluded: the banner with Contest heads the screen.
+    /// My own identity excluded: the banner heads the screen and opens its screen.
     @State private var exclusion: ExclusionWatch
+    @State private var showingExclusion = false
 
     init(core: CoreService, openNetwork: @escaping () -> Void = {}) {
         self.core = core
@@ -31,7 +32,7 @@ struct SettingsView: View {
         NavigationStack {
             Group {
                 RemovedBanner(core: core)
-                if exclusion.excluded { ExcludedBanner(core: core) }
+                if exclusion.excluded { ExcludedBanner { showingExclusion = true } }
                 VStack(alignment: .leading, spacing: Space.s2) {
                     SectionLabel("Appearance")
                     AppearanceSegments()
@@ -150,6 +151,7 @@ struct SettingsView: View {
             await backup.load()
         }
         .task { await exclusion.watch() }
+        .sheet(isPresented: $showingExclusion) { ExcludedIdentityView(core: core, since: exclusion.since) }
     }
 
     /// "On · Klipy sees your IP address", the provider named by the core

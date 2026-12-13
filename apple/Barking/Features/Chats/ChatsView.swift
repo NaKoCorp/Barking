@@ -18,8 +18,10 @@ struct ChatsView: View {
     /// The app's voice drafts, handed to each conversation (nil in previews).
     @Environment(VoiceDraftStore.self) private var voiceDrafts: VoiceDraftStore?
     @State private var model: ChatsModel
-    /// My own identity excluded: the banner with Contest heads the list.
+    /// My own identity excluded: the banner heads the list, and its screen
+    /// opens once by itself.
     @State private var exclusion: ExclusionWatch
+    @State private var showingExclusion = false
     /// "Preparing your identity…" while my card's stamp is searched: the
     /// first screen after the onboarding.
     @State private var stamp: StampWatch
@@ -54,7 +56,8 @@ struct ChatsView: View {
             List {
                 RemovedBanner(core: core).listRowSeparator(.hidden).listRowBackground(Color.surface)
                 if exclusion.excluded {
-                    ExcludedBanner(core: core).listRowSeparator(.hidden).listRowBackground(Color.surface)
+                    ExcludedBanner { showingExclusion = true }
+                        .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if stamp.preparing {
                     IdentityPreparationBanner(fraction: stamp.fraction)
@@ -119,6 +122,13 @@ struct ChatsView: View {
             }
             .listStyle(.plain)
             .task { await exclusion.watch() }
+            // The first time this exclusion is seen, its screen says what it means.
+            .onChange(of: exclusion.unseen) { _, unseen in
+                guard unseen, !adding, !composing else { return }
+                exclusion.markSeen()
+                showingExclusion = true
+            }
+            .sheet(isPresented: $showingExclusion) { ExcludedIdentityView(core: core, since: exclusion.since) }
             .task { await stamp.watch() }
             .scrollContentBackground(.hidden)
             .background(Color.surface)
