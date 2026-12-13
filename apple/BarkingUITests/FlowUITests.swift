@@ -989,8 +989,22 @@ final class SafetyCodeUITests: XCTestCase {
             // At AX5 the recap runs several screens long, and XCUI calls the
             // switch hittable while the button bar still covers it.
             for _ in 0..<14 where !consent.isHittable || consent.frame.maxY > next.frame.minY { app.swipeUp() }
-            consent.switches.firstMatch.tap()
-            XCTAssertTrue(next.waitUntil({ $0.isEnabled }))
+            // A swipe moves about 400 pt and may overshoot past the top: a drag
+            // of the exact distance brings the row just under the navigation bar.
+            let top = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0
+            if consent.frame.minY < top || consent.frame.maxY > next.frame.minY {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: top + 16 - consent.frame.minY)))
+                _ = consent.waitUntilStill()
+            }
+            // The knob sits at the trailing edge; a tap that lands while the
+            // swipe still scrolls is lost, so one more try.
+            for _ in 0..<2 where !next.isEnabled {
+                _ = consent.waitUntilStill()
+                consent.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+                _ = next.waitUntil({ $0.isEnabled }, timeout: 3)
+            }
+            XCTAssertTrue(next.isEnabled, "the consent turns the e-mail on")
             next.tap()
             XCTAssertTrue(app.buttons["report.share"].waitForExistence(timeout: 5), "no mail account: the share fallback")
             app.buttons["report.fallback.done"].tap()
