@@ -23,6 +23,13 @@ enum LegalLinks {
                                      : "https://www.nakocorp.com/en/terms/")!
     }
 
+    /// How NakoCorp moderates (anti-abuse spec §9.2): what an exclusion
+    /// is, the figures, how to check the bulletin and how to contest.
+    static func moderation(for locale: Locale) -> URL {
+        URL(string: isFrench(locale) ? "https://www.nakocorp.com/fr/moderation/"
+                                     : "https://www.nakocorp.com/en/moderation/")!
+    }
+
     private static func isFrench(_ locale: Locale) -> Bool {
         locale.language.languageCode?.identifier == "fr"
     }
