@@ -200,26 +200,41 @@ final class ReportModel {
             .formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale))
     }
 
+    /// One line of the recap, with the symbol that says what it is.
+    struct RecapLine: Hashable {
+        let symbol: String
+        let text: String
+    }
+
     /// The recap's list (spec §5.1 step 3): exactly what the file carries.
     func recap(bundle: Bundle = .main, locale: Locale = .current) -> [String] {
-        var out = [String(localized: "Their code: \(ContactReport.code(target.fingerprint))", bundle: bundle, locale: locale)]
+        recapLines(bundle: bundle, locale: locale).map(\.text)
+    }
+
+    func recapLines(bundle: Bundle = .main, locale: Locale = .current) -> [RecapLine] {
+        var out = [RecapLine(symbol: "person.text.rectangle",
+                             text: String(localized: "Their code: \(ContactReport.code(target.fingerprint))", bundle: bundle, locale: locale))]
         switch target {
         case .contact:
             if !devices.isEmpty {
-                out.append(String(localized: "The names of their devices: \(devices.joined(separator: ", "))",
-                                  bundle: bundle, locale: locale))
+                out.append(RecapLine(symbol: "iphone",
+                                     text: String(localized: "The names of their devices: \(devices.joined(separator: ", "))",
+                                                  bundle: bundle, locale: locale)))
             }
         case .request:
-            out.append(String(localized: "Their card, with the name they declare, and the proof of their invitation",
-                              bundle: bundle, locale: locale))
+            out.append(RecapLine(symbol: "person.crop.rectangle",
+                                 text: String(localized: "Their card, with the name they declare, and the proof of their invitation",
+                                              bundle: bundle, locale: locale)))
         }
         if !myFingerprint.isEmpty {
-            out.append(String(localized: "Your code: \(ContactReport.code(myFingerprint))", bundle: bundle, locale: locale))
+            out.append(RecapLine(symbol: "person.crop.circle",
+                                 text: String(localized: "Your code: \(ContactReport.code(myFingerprint))", bundle: bundle, locale: locale)))
         }
         if case .contact = target {
-            out.append(chosen.isEmpty
-                ? String(localized: "No message", bundle: bundle, locale: locale)
-                : String(localized: "\(chosen.count) messages in clear, with their dates", bundle: bundle, locale: locale))
+            out.append(RecapLine(symbol: "text.bubble",
+                                 text: chosen.isEmpty
+                                     ? String(localized: "No message", bundle: bundle, locale: locale)
+                                     : String(localized: "\(chosen.count) messages in clear, with their dates", bundle: bundle, locale: locale)))
         }
         return out
     }
