@@ -883,17 +883,28 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         if lock.withLock({ fakeRequests }) == nil { try device.markRequestOpened(fingerprint: fingerprint) }
     }
     func reportableMessages(contact: String) throws -> [ReportableMessage] {
-        try device.reportableMessages(contact: contact)
+        guard Self.fakeReports else { return try device.reportableMessages(contact: contact) }
+        let at = UInt64(Date().timeIntervalSince1970) - 3_600
+        return [ReportableMessage(id: 9_001, at: at, sentAt: at, text: "You will regret this.", emojis: [],
+                                  attachments: []),
+                ReportableMessage(id: 9_002, at: at + 60, sentAt: at + 60, text: nil, emojis: [],
+                                  attachments: [ReportAttachment(kind: 5, mime: "image/jpeg", size: 2_411_725,
+                                                                 durationMs: nil, fileName: nil)])]
     }
+    /// `-BarkingUITestModerationKey`: the stand-in key cannot seal, so the
+    /// file is a stand-in too, and Sam has two received messages to choose.
+    static var fakeReports: Bool { flag("-BarkingUITestModerationKey") }
     func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
                      moderationPublic: Data) throws -> ReportFile {
-        try device.buildReport(contact: contact, messageIds: messageIds, category: category,
-                               moderationPublic: moderationPublic)
+        if Self.fakeReports { return ReportFile(name: "signalement.barkingreport", bytes: Data([0xBA, 0x4C])) }
+        return try device.buildReport(contact: contact, messageIds: messageIds, category: category,
+                                      moderationPublic: moderationPublic)
     }
     func buildRequestReport(fingerprint: String, category: ReportCategory,
                             moderationPublic: Data) throws -> ReportFile {
-        try device.buildRequestReport(fingerprint: fingerprint, category: category,
-                                      moderationPublic: moderationPublic)
+        if Self.fakeReports { return ReportFile(name: "signalement.barkingreport", bytes: Data([0xBA, 0x4C])) }
+        return try device.buildRequestReport(fingerprint: fingerprint, category: category,
+                                             moderationPublic: moderationPublic)
     }
     // MARK: Moderation (`-BarkingUITestExcluded`, `-BarkingUITestExcludedContact`,
     // `-BarkingUITestBulletin`)
@@ -906,7 +917,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// A bulletin issued two hours ago, with three exclusions, shows as applied.
     static var bulletin: Bool { flag("-BarkingUITestBulletin") }
     static var moderationFlags: Bool {
-        identityExcluded || contactsExcluded || bulletin || flag("-BarkingUITestStampPending")
+        identityExcluded || contactsExcluded || bulletin || flag("-BarkingUITestStampPending") || fakeReports
     }
 
     func moderationStatus() throws -> ModerationStatus {
