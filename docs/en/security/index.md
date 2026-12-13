@@ -77,6 +77,40 @@ The app can show GIFs, stickers, clips and memes from Klipy, a US company. They 
 - **The identity stamp.** Argon2id over the root public key and a nonce, with 8 MiB of memory, one pass, one lane, until enough leading bits are zero: about a minute on the oldest supported iPhone, sometimes four. It is in the card and verifies on its own. **Cost: an entry cost**, about a minute before the first contact request. It prices mass-produced identities; it does not make an identity rare.
 - **The introduction secret.** A 16-byte secret in the card, shared by all your devices, enters the derivation of your introduction mailbox. Renewing your card draws a new one: whoever saw an old card can no longer find where to leave you a first message.
 
+### The moderation keys
+
+Three keys were created at the key ceremony (`scripts/moderation-key-ceremony.sh`). Their private halves are held by NakoCorp; the public halves are below. A key id is the first 8 bytes of the SHA-256 of the public key, in hex.
+
+| Key | Role | Key id |
+|---|---|---|
+| Moderation | Report files are sealed to it (X25519 + ML-KEM-768, 1216 bytes) | `69f70909cf6ecbdc` |
+| Bulletin | Signs every moderation bulletin, in the site's deployment (Ed25519) | `43d9b95e045eff10` |
+| Reserve | Kept offline; signs only a bulletin that retires the bulletin key (Ed25519) | `91f6be137a901075` |
+
+Bulletin key:
+
+```text
+a7fdf7d1be6d66c08417120d8da081f06f6281d4cf9a08a32c48bb7a48aa6cfe
+```
+
+Reserve key:
+
+```text
+7fefc93e248d3d38fa459915a18f0da92eae2afaaf6bf8c556e7c42a04c6d897
+```
+
+Moderation key:
+
+```text
+c24b4b7c0579ebfd3df94094832af635730b25a07a28f7cefcfd5705ea45a34598163e8b824053d16c8299859feaa7f9945de590c91be3668530935fe51a000d3844fa7b2772baf06cb87de50494b3b33dca72ccc617e726419b505b59503a143aa421dc293f3a42cac095923594c6f5121f712312b7960bf195771307932a955ca2b17f7946b81abfb0158ac44a5de8902eddc8c133164c45535675fc7c9e31496fb17aa9576233d02be408512229368d83a069a30d1f7a7e2bfc2f36b07e385524e56aa3774a2012a81f90000928aa7fdd249cb5600a064a1cfdc46c3572a78a85c0bfaabff81605f64ab7985a635ec1852b6605d98638dc58b0ad2516125066f23ab02db96699691cefb98d7ef26a38141eb52121ab123656cc36f9f680b9405465a079af9940f31ca85453c8c1ec93d91a7d4f35a5f7eb625b67a77272aabcf905a013443a797ce599b4283b3fab316cad25cf43ac0b1cb4473c0bc786ccb7c91474ce610ca4f074654640296440e2b819f920105d7857d47ccf95330d0c2744a3911c5a6abd84e41456810df42a4e63187bc7eb2e6c9926d22a2223365c4b0070fd3264b3a2c24d0824a40cb1458b12a090532b235c762988ad402f9eca30fd9c5d245c0c5e2917fe0651d8fb25031b79f9e4217b58b8b64b43736ba48226553436ae00e86bef491ebb433b997945d6499fd32934da588c5fd380d3b0058ca44932b1161ab56620b650248007bccc11197b7ecfc6a8822ca60ef74e2ea249b5723ae0252422f70f0e7097983c684eda5dd8409e7f069ed5164678d752951b6a7b617106f8b792249fec8ab8dffa06a9db1517281144c02d70c7069d507a44e1c613d48ea778386e273378f02e7e21cbd2fa27c067b8cb83cdae92c37e91c36df4272be22f98307a968b721312933703cf54f9ce436acec8a7283bd624384110a383a8cf5305f41abd14804a4634430d1312fb1351409138af8bc1483a2ca22934d64618a7b5a34f4a1e4736b7f2d5ab74770f28250c556a6ffc32391c232bd44b8b9980af82585ca2456807281d957951110b31cc02ba12dc6842149de7e70165e13d9da11f81ca6799021e2f7c2a994bbb9d808a7025bf0a1436ca4a63dbd9a96794ae9013bf512b53a85a969fd5647d113a2aaa9db4a83e0167782152c89404871236b055f8b74ba63cef9319b25110415c60c26c5378a88b76cc942ffc3fb2b9a8b94709571b721f344707c69d4ad3ac1977a87cd659155abc121c9e01ba83e37583ba020025cb756fca9e4935491f7c8dfb1a2151c8b707f1093dbc1eb76a92bcd1aa1a87ad68d260ef8298ea928792a9b07b0c719d839882dc3f41d122966668e2780bd30aacada2943a89b8da0c776d98ce7777c0ed242c92760870ebae2279a7460425f7bc6104a41cfbe061cb1c60b0dccee458ae1e5487d2e1702ea274a6676cf9f41e7c88c992e5272d00390962ca8686b5d22c078f9bc75348706161c677e824ebe92f2f29594641a5fc994e6838b88bccaf479228ca9600dc12a056d17899769dbf818ed59926f7782deae058e7a30d46c821314085b2f86904a97c08e814ff050a9d5b89c54626865643f616ae7c9204c0bcc8a19b4323e0752e55afae62343ae499a0e833ecbb03749b42e9d99228f736a3c0c24c88a564efe001def7794c885fede98c436bee0859125c45340f88c28fb60d7139a2cd
+```
+
+The bulletin and reserve keys are built into the app, the relays and the CLI (`PINNED_KEYS` in `crates/barking-packet/src/bulletin.rs`); the moderation key is in the iPhone app's `Info.plist` (`BarkingModerationPublic`). To check a key id yourself:
+
+```sh
+printf '%s' <public key in hex> | xxd -r -p | shasum -a 256 | cut -c1-16
+```
+
 ## The release pipeline
 
 No maintainer key signs a release. Binaries and images are built by the release workflow on GitHub, which attests them. GitHub is therefore the root of trust of the checksums and attestations, and the reproducible build is the counter-check: anyone can rebuild a release from its tag and must get the same bytes. See [Verify a release](verify.md).

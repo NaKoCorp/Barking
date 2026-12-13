@@ -77,6 +77,40 @@ L'app peut afficher des GIF, stickers, clips et mèmes de Klipy, une entreprise 
 - **Le timbre d'identité.** Argon2id sur la clé publique racine et un nonce, avec 8 Mio de mémoire, une passe, une voie, jusqu'à ce qu'assez de bits de tête soient à zéro : environ une minute sur le plus ancien iPhone pris en charge, parfois quatre. Il est dans la carte et se vérifie seul. **Coût : un coût d'entrée**, environ une minute avant la première demande de contact. Il donne un prix aux identités fabriquées en masse ; il ne rend pas une identité rare.
 - **Le secret d'introduction.** Un secret de 16 octets dans la carte, partagé par tous vos appareils, entre dans le calcul de votre boîte d'introduction. Renouveler votre carte en tire un nouveau : qui a vu une ancienne carte ne trouve plus où vous laisser un premier message.
 
+### Les clés de modération
+
+Trois clés ont été créées lors de la cérémonie des clés (`scripts/moderation-key-ceremony.sh`). NakoCorp détient leurs parties privées ; leurs parties publiques figurent ci-dessous. L'identifiant d'une clé est fait des 8 premiers octets du SHA-256 de la clé publique, en hexadécimal.
+
+| Clé | Rôle | Identifiant |
+|---|---|---|
+| Modération | Les fichiers de signalement lui sont scellés (X25519 + ML-KEM-768, 1216 octets) | `69f70909cf6ecbdc` |
+| Bulletin | Signe chaque bulletin de modération, dans le déploiement du site (Ed25519) | `43d9b95e045eff10` |
+| Réserve | Gardée hors ligne ; ne signe qu'un bulletin qui retire la clé de bulletin (Ed25519) | `91f6be137a901075` |
+
+Clé de bulletin :
+
+```text
+a7fdf7d1be6d66c08417120d8da081f06f6281d4cf9a08a32c48bb7a48aa6cfe
+```
+
+Clé de réserve :
+
+```text
+7fefc93e248d3d38fa459915a18f0da92eae2afaaf6bf8c556e7c42a04c6d897
+```
+
+Clé de modération :
+
+```text
+c24b4b7c0579ebfd3df94094832af635730b25a07a28f7cefcfd5705ea45a34598163e8b824053d16c8299859feaa7f9945de590c91be3668530935fe51a000d3844fa7b2772baf06cb87de50494b3b33dca72ccc617e726419b505b59503a143aa421dc293f3a42cac095923594c6f5121f712312b7960bf195771307932a955ca2b17f7946b81abfb0158ac44a5de8902eddc8c133164c45535675fc7c9e31496fb17aa9576233d02be408512229368d83a069a30d1f7a7e2bfc2f36b07e385524e56aa3774a2012a81f90000928aa7fdd249cb5600a064a1cfdc46c3572a78a85c0bfaabff81605f64ab7985a635ec1852b6605d98638dc58b0ad2516125066f23ab02db96699691cefb98d7ef26a38141eb52121ab123656cc36f9f680b9405465a079af9940f31ca85453c8c1ec93d91a7d4f35a5f7eb625b67a77272aabcf905a013443a797ce599b4283b3fab316cad25cf43ac0b1cb4473c0bc786ccb7c91474ce610ca4f074654640296440e2b819f920105d7857d47ccf95330d0c2744a3911c5a6abd84e41456810df42a4e63187bc7eb2e6c9926d22a2223365c4b0070fd3264b3a2c24d0824a40cb1458b12a090532b235c762988ad402f9eca30fd9c5d245c0c5e2917fe0651d8fb25031b79f9e4217b58b8b64b43736ba48226553436ae00e86bef491ebb433b997945d6499fd32934da588c5fd380d3b0058ca44932b1161ab56620b650248007bccc11197b7ecfc6a8822ca60ef74e2ea249b5723ae0252422f70f0e7097983c684eda5dd8409e7f069ed5164678d752951b6a7b617106f8b792249fec8ab8dffa06a9db1517281144c02d70c7069d507a44e1c613d48ea778386e273378f02e7e21cbd2fa27c067b8cb83cdae92c37e91c36df4272be22f98307a968b721312933703cf54f9ce436acec8a7283bd624384110a383a8cf5305f41abd14804a4634430d1312fb1351409138af8bc1483a2ca22934d64618a7b5a34f4a1e4736b7f2d5ab74770f28250c556a6ffc32391c232bd44b8b9980af82585ca2456807281d957951110b31cc02ba12dc6842149de7e70165e13d9da11f81ca6799021e2f7c2a994bbb9d808a7025bf0a1436ca4a63dbd9a96794ae9013bf512b53a85a969fd5647d113a2aaa9db4a83e0167782152c89404871236b055f8b74ba63cef9319b25110415c60c26c5378a88b76cc942ffc3fb2b9a8b94709571b721f344707c69d4ad3ac1977a87cd659155abc121c9e01ba83e37583ba020025cb756fca9e4935491f7c8dfb1a2151c8b707f1093dbc1eb76a92bcd1aa1a87ad68d260ef8298ea928792a9b07b0c719d839882dc3f41d122966668e2780bd30aacada2943a89b8da0c776d98ce7777c0ed242c92760870ebae2279a7460425f7bc6104a41cfbe061cb1c60b0dccee458ae1e5487d2e1702ea274a6676cf9f41e7c88c992e5272d00390962ca8686b5d22c078f9bc75348706161c677e824ebe92f2f29594641a5fc994e6838b88bccaf479228ca9600dc12a056d17899769dbf818ed59926f7782deae058e7a30d46c821314085b2f86904a97c08e814ff050a9d5b89c54626865643f616ae7c9204c0bcc8a19b4323e0752e55afae62343ae499a0e833ecbb03749b42e9d99228f736a3c0c24c88a564efe001def7794c885fede98c436bee0859125c45340f88c28fb60d7139a2cd
+```
+
+Les clés de bulletin et de réserve sont intégrées à l'app, aux relais et à la CLI (`PINNED_KEYS` dans `crates/barking-packet/src/bulletin.rs`) ; la clé de modération est dans l'`Info.plist` de l'app iPhone (`BarkingModerationPublic`). Pour vérifier vous-même un identifiant :
+
+```sh
+printf '%s' <clé publique en hexadécimal> | xxd -r -p | shasum -a 256 | cut -c1-16
+```
+
 ## La chaîne de release
 
 Aucune clé de mainteneur ne signe une release. Binaires et images sont produits par le workflow de release sur GitHub, qui les atteste. GitHub est donc la racine de confiance des sommes de contrôle et des attestations, et la compilation reproductible sert de contre-vérification : n'importe qui peut recompiler une release depuis son tag et doit obtenir les mêmes octets. Voir [Vérifier une release](verify.md).
