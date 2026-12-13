@@ -2064,3 +2064,39 @@ fn report_built_from_the_store_opens_verified() {
         .failure()
         .stderr(predicate::str::contains("does not open with this key"));
 }
+
+/// `barking appeal new` then `verify` (anti-abuse spec §6.7): the appeal
+/// proves the identity; one altered after signing is refused.
+#[test]
+fn appeal_new_then_verify() {
+    let (dir, home) = party("tel-a");
+    let me = ok(&home, &["whoami"]).trim().to_owned();
+    let file = dir.path().join("appeal.txt");
+    ok(&home, &["appeal", "new", "--out", file.to_str().unwrap()]);
+    // Never overwritten.
+    barking(&home)
+        .args(["appeal", "new", "--out"])
+        .arg(&file)
+        .assert()
+        .failure();
+    let verify = |f: &Path| {
+        let mut c = Command::cargo_bin("barking").unwrap();
+        c.args(["appeal", "verify"]).arg(f);
+        c
+    };
+    verify(&file)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!("identity={me}")))
+        .stdout(predicate::str::contains("device=tel-a"));
+    let text = fs::read_to_string(&file).unwrap();
+    let mut bytes = text.trim().as_bytes().to_vec();
+    let last = bytes.len() - 2;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+    let bad = dir.path().join("bad.txt");
+    fs::write(&bad, &bytes).unwrap();
+    verify(&bad)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Appeal refused"));
+}

@@ -401,6 +401,22 @@ barking bulletin sign-reserve --key <FILE> --payload <FILE> --out <FILE>
 
 Signs a bulletin by hand with the reserve key, after the bulletin key was compromised. `<FILE>` after `--payload` holds the JSON to sign; its `retired_keys` must name at least one key, otherwise the reserve key does not sign: `The reserve key only signs a bulletin that retires a key`. An existing output file is never overwritten.
 
+### barking appeal new
+
+```text
+barking appeal new --out <FILE>
+```
+
+Writes my appeal against an exclusion of my identity: one line, dated now and signed by this device with my identity's device list. It proves that its author controls the excluded identity. Paste it into the mail to `support@nakocorp.com`. An existing output file is never overwritten.
+
+### barking appeal verify
+
+```text
+barking appeal verify <FILE>
+```
+
+Checks an appeal and prints the identity it proves (`identity=`), its exclusion entry (`entry=`, as in the bulletin), its date (`at=`) and the name of the device that signed it (`device=`). Needs no identity. A refused appeal prints the reason: `Appeal refused: …`.
+
 ## Reports
 
 A report file carries messages a contact sent, with the proof that they sent them. It is sealed to NakoCorp's moderation key: only NakoCorp opens it. The app builds one when you report a contact; these commands do the same from the command line, and let NakoCorp check one.

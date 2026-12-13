@@ -2,6 +2,7 @@
 //! packet = one `.pkt` file) and the network (`barking sync`, through
 //! `barking-net`).
 
+mod appeal;
 mod bulletin;
 mod census;
 mod keys;
@@ -181,6 +182,10 @@ enum Command {
     /// moderation key (no identity needed to open).
     #[command(subcommand)]
     Report(report::ReportCommand),
+    /// Writes my appeal against an exclusion, or checks one (no identity
+    /// needed to check).
+    #[command(subcommand)]
+    Appeal(appeal::AppealCommand),
 }
 
 #[derive(Subcommand)]
@@ -392,6 +397,7 @@ fn run(cli: Cli) -> CliResult<()> {
     let cli = match cli.command {
         Command::Keys(cmd) => return keys::run(cmd),
         Command::Bulletin(cmd) => return bulletin::run(cmd),
+        Command::Appeal(appeal::AppealCommand::Verify { file }) => return appeal::verify(&file),
         Command::Report(report::ReportCommand::Open { file, key }) => {
             return report::open(&file, &key);
         }
@@ -647,7 +653,14 @@ fn run(cli: Cli) -> CliResult<()> {
             };
             report::new(&core, fp, &key, category, request, &out)?;
         }
-        Command::Census { .. } | Command::Keys(_) | Command::Bulletin(_) | Command::Report(_) => {
+        Command::Appeal(appeal::AppealCommand::New { out }) => {
+            appeal::new(&open_core(&home)?, &out)?;
+        }
+        Command::Census { .. }
+        | Command::Keys(_)
+        | Command::Bulletin(_)
+        | Command::Report(_)
+        | Command::Appeal(_) => {
             unreachable!("handled before the data directory")
         }
     }

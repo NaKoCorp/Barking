@@ -401,6 +401,22 @@ barking bulletin sign-reserve --key <FICHIER> --payload <FICHIER> --out <FICHIER
 
 Signe un bulletin à la main avec la clé de réserve, après la compromission de la clé de bulletin. Le fichier donné à `--payload` contient le JSON à signer ; son `retired_keys` doit nommer au moins une clé, sinon la clé de réserve ne signe pas : `The reserve key only signs a bulletin that retires a key`. Un fichier de sortie existant n'est jamais écrasé.
 
+### barking appeal new
+
+```text
+barking appeal new --out <FICHIER>
+```
+
+Écrit mon recours contre une exclusion de mon identité : une ligne, datée de maintenant et signée par cet appareil avec la liste d'appareils de mon identité. Il prouve que son auteur contrôle l'identité exclue. Colle-le dans l'e-mail à `support@nakocorp.com`. Un fichier de sortie existant n'est jamais écrasé.
+
+### barking appeal verify
+
+```text
+barking appeal verify <FICHIER>
+```
+
+Vérifie un recours et affiche l'identité qu'il prouve (`identity=`), son entrée d'exclusion (`entry=`, comme dans le bulletin), sa date (`at=`) et le nom de l'appareil qui l'a signé (`device=`). Ne demande aucune identité. Un recours refusé affiche la raison : `Appeal refused: …`.
+
 ## Signalements
 
 Un dossier de signalement contient des messages qu'un contact a envoyés, avec la preuve qu'il les a envoyés. Il est scellé pour la clé de modération de NakoCorp : seule NakoCorp l'ouvre. L'app en construit un quand tu signales un contact ; ces commandes font de même en ligne de commande, et permettent à NakoCorp d'en vérifier un.
