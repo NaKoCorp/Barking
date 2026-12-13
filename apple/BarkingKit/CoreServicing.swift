@@ -138,6 +138,19 @@ public protocol DeviceHandle: ShareDevice {
     /// and the proof of its invitation.
     func buildRequestReport(fingerprint: String, category: ReportCategory,
                             moderationPublic: Data) throws -> ReportFile
+    /// The moderation bulletin applied and whether it excludes my identity
+    /// (anti-abuse spec §6.5, §6.6).
+    func moderationStatus() throws -> ModerationStatus
+    /// Since when `contact` is excluded (`YYYY-MM-DD`); nil when it is not.
+    /// Its conversation stays readable; sending to it fails with
+    /// `ContactExcluded`.
+    func contactExcludedSince(contact: String) throws -> String?
+    /// My appeal against an exclusion (spec §6.7): one line, dated now and
+    /// signed by this device, for the Contest e-mail.
+    func appeal() throws -> String
+    /// A new introduction secret (spec §7.2): every card given out before
+    /// stops working; my contacts that are not blocked get the new one.
+    func renewCard() throws
     /// Again within 24 hours: `TooSoon(retryAt:)`.
     func invite(contact: String) throws
     func inviteStatus(contact: String) throws -> InviteStatus

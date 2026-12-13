@@ -830,6 +830,29 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         lock.withLock { _builtReports.append((fingerprint, [], category, true)) }
         return ReportFile(name: "signalement.barkingreport", bytes: Data([1, 2, 3]))
     }
+    // MARK: Moderation
+
+    /// What `moderationStatus` returns.
+    var moderation: ModerationStatus {
+        get { lock.withLock { _moderation } }
+        set { lock.withLock { _moderation = newValue } }
+    }
+    private var _moderation = ModerationStatus(issuedAt: nil, expiresAt: nil, exclusions: 0,
+                                               stale: false, identityExcluded: false)
+    /// What `contactExcludedSince` answers, per contact (absent: not excluded).
+    var excludedContacts: [String: String] {
+        get { lock.withLock { _excludedContacts } }
+        set { lock.withLock { _excludedContacts = newValue } }
+    }
+    private var _excludedContacts: [String: String] = [:]
+    /// How many times `renewCard` ran.
+    var renewals: Int { lock.withLock { _renewals } }
+    private var _renewals = 0
+    func moderationStatus() throws -> ModerationStatus { moderation }
+    func contactExcludedSince(contact: String) throws -> String? { excludedContacts[contact] }
+    func appeal() throws -> String { "barking-appeal1:FAKE" }
+    func renewCard() throws { lock.withLock { _renewals += 1 } }
+
     /// Run after a successful `invite`: a test records the invitation the
     /// way the core would (its contact's line, its status).
     var onInvite: ((String) -> Void)?

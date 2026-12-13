@@ -362,6 +362,35 @@ public actor CoreService {
                                       moderationPublic: moderationPublic)
         }
     }
+    // MARK: Moderation (anti-abuse spec §6.5 to §6.7)
+
+    /// The bulletin applied and whether it excludes my identity. Read after
+    /// each sync (`.network`): the bulletin arrives with one.
+    public func moderationStatus() async throws -> ModerationStatus {
+        try await call("moderation") { try $0.moderationStatus() }
+    }
+    /// Since when `contact` is excluded (`YYYY-MM-DD`); nil when it is
+    /// not. Its conversation stays readable, its composer is off.
+    public func contactExcludedSince(_ contact: String) async throws -> String? {
+        try await call("contact-excluded") { try $0.contactExcludedSince(contact: contact) }
+    }
+    /// My appeal, dated now and signed by this device: the line the
+    /// Contest e-mail carries.
+    public func appeal() async throws -> String {
+        try await call("appeal") { try $0.appeal() }
+    }
+
+    // MARK: Card (anti-abuse spec §7.2)
+
+    /// A new introduction secret: every card given out before stops
+    /// working. The new card goes to my contacts that are not blocked and
+    /// to my other devices with the sync that follows.
+    public func renewCard() async throws {
+        try await call("renew-card") { try $0.renewCard() }
+        publish(.identity)
+        _ = await sync(reason: .afterSend)
+    }
+
     /// The requester becomes a contact (not verified); returns its
     /// fingerprint. Its held messages show in its conversation. Accepting,
     /// refusing, blocking and inviting queue packets: a sync sends them now.

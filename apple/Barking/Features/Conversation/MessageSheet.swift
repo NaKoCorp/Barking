@@ -577,6 +577,10 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
                      moderationPublic: Data) throws -> ReportFile { throw Never() }
     func buildRequestReport(fingerprint: String, category: ReportCategory,
                             moderationPublic: Data) throws -> ReportFile { throw Never() }
+    func moderationStatus() throws -> ModerationStatus { throw Never() }
+    func contactExcludedSince(contact: String) throws -> String? { throw Never() }
+    func appeal() throws -> String { throw Never() }
+    func renewCard() throws { throw Never() }
     func invite(contact: String) throws { throw Never() }
     func inviteStatus(contact: String) throws -> InviteStatus { throw Never() }
     func setInviteNotifications(on: Bool) throws { throw Never() }

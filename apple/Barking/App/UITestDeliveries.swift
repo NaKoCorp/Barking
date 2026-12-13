@@ -313,7 +313,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let albumSent = arguments.contains("-BarkingUITestAlbumSent")
         guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
-            || gifResults || fakeGifs || gifUsage || albumSent else {
+            || gifResults || fakeGifs || gifUsage || albumSent || moderationFlags else {
             return device
         }
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
@@ -889,6 +889,33 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         try device.buildRequestReport(fingerprint: fingerprint, category: category,
                                       moderationPublic: moderationPublic)
     }
+    // MARK: Moderation (`-BarkingUITestExcluded`, `-BarkingUITestExcludedContact`,
+    // `-BarkingUITestBulletin`)
+
+    private static func flag(_ name: String) -> Bool { ProcessInfo.processInfo.arguments.contains(name) }
+    /// My identity shows as excluded.
+    static var identityExcluded: Bool { flag("-BarkingUITestExcluded") }
+    /// Every contact shows as excluded.
+    static var contactsExcluded: Bool { flag("-BarkingUITestExcludedContact") }
+    /// A bulletin issued two hours ago, with three exclusions, shows as applied.
+    static var bulletin: Bool { flag("-BarkingUITestBulletin") }
+    static var moderationFlags: Bool { identityExcluded || contactsExcluded || bulletin }
+
+    func moderationStatus() throws -> ModerationStatus {
+        var status = try device.moderationStatus()
+        if Self.bulletin || Self.identityExcluded {
+            let issued = UInt64(Date().timeIntervalSince1970) - 2 * 3_600
+            status = ModerationStatus(issuedAt: issued, expiresAt: issued + 72 * 3_600, exclusions: 3,
+                                      stale: false, identityExcluded: Self.identityExcluded)
+        }
+        return status
+    }
+    func contactExcludedSince(contact: String) throws -> String? {
+        if Self.contactsExcluded { return "2026-12-11" }
+        return try device.contactExcludedSince(contact: contact)
+    }
+    func appeal() throws -> String { try device.appeal() }
+    func renewCard() throws { try device.renewCard() }
     func invite(contact: String) throws {
         if let inviteFailure { throw inviteFailure }
         try device.invite(contact: contact)
