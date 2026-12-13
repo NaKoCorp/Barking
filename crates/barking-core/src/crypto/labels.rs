@@ -181,6 +181,17 @@ pub const EXCLUSION_ENTRY: &str = "barking/v0/exclusion-entry";
 /// Signature domain of an appeal against an exclusion, by a device of the
 /// excluded identity (anti-abuse spec §6.7).
 pub const APPEAL: &[u8] = b"barking/v0/appeal";
+/// Context of a token request sealed to a gate (spec §8.3): the HKDF info
+/// prefix of the moderation seal's layout.
+pub const GATE_SEAL: &[u8] = b"barking/v0/gate-seal";
+/// Derivation of the gate seal key's X25519 half from its secret.
+pub const GATE_SEAL_X25519: &[u8] = b"barking/v0/gate-seal/x25519";
+/// Derivation of the gate seal key's ML-KEM half from its secret.
+pub const GATE_SEAL_MLKEM: &[u8] = b"barking/v0/gate-seal/mlkem";
+/// A device's signature of a token request (spec §8.3).
+pub const ADMISSION_ISSUE: &[u8] = b"barking/v0/admission-issue";
+/// The gate's answer, encrypted with the request's reply key.
+pub const ADMISSION_REPLY: &[u8] = b"barking/v0/admission-reply";
 
 /// BLAKE3 context of the first introduction secret of an identity, derived
 /// from its first device's secret keys (`contact::Intro::first`).

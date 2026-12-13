@@ -1,5 +1,6 @@
 //! barking-core: core of the Barking messenger (no network, no platform).
 
+pub mod admission;
 pub mod attachment;
 pub mod contact;
 pub mod content;

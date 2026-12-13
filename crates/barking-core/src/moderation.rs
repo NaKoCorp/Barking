@@ -57,11 +57,11 @@ impl ModerationKey {
     }
 
     pub fn from_secret(secret: &[u8; 32]) -> ModerationKey {
-        let x25519 = derive_x25519(secret, labels::MODERATION_SEAL_X25519);
-        let (mlkem, ek) = kem_from_seed(&derive_kem_seed(secret, labels::MODERATION_SEAL_MLKEM));
-        let mut public = Box::new([0u8; PUBLIC_KEY_LEN]);
-        public[..32].copy_from_slice(PublicKey::from(&x25519).as_bytes());
-        public[32..].copy_from_slice(&ek);
+        let (x25519, mlkem, public) = hybrid_key(
+            secret,
+            labels::MODERATION_SEAL_X25519,
+            labels::MODERATION_SEAL_MLKEM,
+        );
         ModerationKey {
             x25519,
             mlkem,
@@ -77,18 +77,13 @@ impl ModerationKey {
     /// Opens a file sealed by [`seal`] to this key. Wrong version, wrong
     /// key, truncated or altered: `Crypto`.
     pub fn open(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        if sealed.len() < SEAL_HEADER_LEN || sealed[0] != SEAL_VERSION {
-            return Err(CoreError::Crypto);
-        }
-        let eph: [u8; 32] = sealed[1..33].try_into().map_err(|_| CoreError::Crypto)?;
-        let kem_ct = &sealed[33..SEAL_HEADER_LEN];
-        let dh = Zeroizing::new(self.x25519.diffie_hellman(&PublicKey::from(eph)).to_bytes());
-        if dh.iter().all(|&b| b == 0) {
-            return Err(CoreError::Crypto);
-        }
-        let ikm = decapsulate(&dh, &self.mlkem, kem_ct).map_err(|_| CoreError::Crypto)?;
-        let key = aead_key(&ikm, &eph, kem_ct, &self.public)?;
-        aead::open(&key, &[0; 12], &[], &sealed[SEAL_HEADER_LEN..]).map(Zeroizing::new)
+        open_under(
+            labels::MODERATION_SEAL,
+            &self.x25519,
+            &self.mlkem,
+            &self.public,
+            sealed,
+        )
     }
 
     /// The private key file: one line, `SECRET_PREFIX` then the secret in
@@ -149,10 +144,61 @@ pub fn seal(
     plaintext: &[u8],
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<u8>> {
+    seal_under(labels::MODERATION_SEAL, public, plaintext, rng)
+}
+
+/// A hybrid key derived one-way from `secret` under two labels: the
+/// X25519 half, the ML-KEM half, and the public key `x25519_pub ||
+/// mlkem_ek`.
+pub(crate) fn hybrid_key(
+    secret: &[u8; 32],
+    x25519_label: &[u8],
+    mlkem_label: &[u8],
+) -> (StaticSecret, DecapsulationKey, Box<[u8; PUBLIC_KEY_LEN]>) {
+    let x25519 = derive_x25519(secret, x25519_label);
+    let (mlkem, ek) = kem_from_seed(&derive_kem_seed(secret, mlkem_label));
+    let mut public = Box::new([0u8; PUBLIC_KEY_LEN]);
+    public[..32].copy_from_slice(PublicKey::from(&x25519).as_bytes());
+    public[32..].copy_from_slice(&ek);
+    (x25519, mlkem, public)
+}
+
+/// Opens what [`seal_under`] sealed under `context` to the key whose
+/// halves are given. Wrong version, wrong key, truncated or altered:
+/// `Crypto`.
+pub(crate) fn open_under(
+    context: &[u8],
+    x25519: &StaticSecret,
+    mlkem: &DecapsulationKey,
+    public: &[u8; PUBLIC_KEY_LEN],
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    if sealed.len() < SEAL_HEADER_LEN || sealed[0] != SEAL_VERSION {
+        return Err(CoreError::Crypto);
+    }
+    let eph: [u8; 32] = sealed[1..33].try_into().map_err(|_| CoreError::Crypto)?;
+    let kem_ct = &sealed[33..SEAL_HEADER_LEN];
+    let dh = Zeroizing::new(x25519.diffie_hellman(&PublicKey::from(eph)).to_bytes());
+    if dh.iter().all(|&b| b == 0) {
+        return Err(CoreError::Crypto);
+    }
+    let ikm = decapsulate(&dh, mlkem, kem_ct).map_err(|_| CoreError::Crypto)?;
+    let key = aead_key(context, &ikm, &eph, kem_ct, public)?;
+    aead::open(&key, &[0; 12], &[], &sealed[SEAL_HEADER_LEN..]).map(Zeroizing::new)
+}
+
+/// [`seal`] under another `context` (the HKDF info's prefix): the layout
+/// of this module, for another key and purpose.
+pub(crate) fn seal_under(
+    context: &[u8],
+    public: &[u8; PUBLIC_KEY_LEN],
+    plaintext: &[u8],
+    rng: &mut impl CryptoRng,
+) -> Result<Vec<u8>> {
     let (x, ek) = public.split_at(32);
     let x: &[u8; 32] = x.try_into().expect("32-byte prefix");
     let enc = encapsulate(x, ek, rng).map_err(|_| CoreError::Crypto)?;
-    let key = aead_key(&enc.ikm, &enc.eph, &enc.kem_ct, public)?;
+    let key = aead_key(context, &enc.ikm, &enc.eph, &enc.kem_ct, public)?;
     let ct = aead::seal(&key, &[0; 12], &[], plaintext);
     let mut out = Vec::with_capacity(SEAL_HEADER_LEN + ct.len());
     out.push(SEAL_VERSION);
@@ -163,14 +209,15 @@ pub fn seal(
 }
 
 fn aead_key(
+    context: &[u8],
     ikm: &[u8; 64],
     eph: &[u8; 32],
     kem_ct: &[u8],
     public: &[u8; PUBLIC_KEY_LEN],
 ) -> Result<Zeroizing<[u8; 32]>> {
     let (x, ek) = public.split_at(32);
-    let mut info = Vec::with_capacity(labels::MODERATION_SEAL.len() + 32 + kem_ct.len() + 64);
-    info.extend_from_slice(labels::MODERATION_SEAL);
+    let mut info = Vec::with_capacity(context.len() + 32 + kem_ct.len() + 64);
+    info.extend_from_slice(context);
     info.extend_from_slice(eph);
     info.extend_from_slice(kem_ct);
     info.extend_from_slice(x);
