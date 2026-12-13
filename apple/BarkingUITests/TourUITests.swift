@@ -552,6 +552,9 @@ final class TourUITests: XCTestCase {
         let confirmBlock = app.buttons["request.block.confirm"].firstMatch
         XCTAssertTrue(confirmBlock.waitForExistence(timeout: 10))
         confirmBlock.tap()
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 10))
+        later.tap()
         XCTAssertTrue(long.waitUntil({ !$0.exists }))
         XCTAssertTrue(app.tabBars.buttons[L.settings].waitForExistence(timeout: 10))
         app.tabBars.buttons[L.settings].tap()

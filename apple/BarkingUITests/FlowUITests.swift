@@ -821,6 +821,11 @@ final class SafetyCodeUITests: XCTestCase {
             format: "label BEGINSWITH %@", "Write to support@nakocorp.com and give this contact’s code: ")).firstMatch
         XCTAssertTrue(fallback.waitForExistence(timeout: 5))
         app.alerts.buttons["OK"].tap()
+        // Reported, the renewal of my card is offered (anti-abuse §7.2).
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "no renewal offered after the report")
+        XCTAssertTrue(app.alerts.staticTexts["Renew your card too?"].exists)
+        later.tap()
         XCTAssertTrue(app.buttons["contact.block"].waitForExistence(timeout: 3), "still on the contact's page: not blocked")
     }
 
@@ -895,6 +900,50 @@ final class SafetyCodeUITests: XCTestCase {
                                                                             "Moderation list updated ")).firstMatch
             XCTAssertTrue(line.waitForExistence(timeout: 10), "no bulletin age with \(look)")
             XCTAssertTrue(line.label.contains(" ago"), line.label)
+            app.terminate()
+        }
+    }
+
+    // MARK: Renew my card, preparing the identity (anti-abuse spec §7.2, §7.3)
+
+    /// Settings › Renew my card warns before it acts, then says it is done;
+    /// at the default size and the largest accessibility size.
+    func testRenewMyCardWarnsFirst() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = XCUIApplication.seeded(extra: look)
+            app.launch()
+            XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+            app.tabBars.buttons["Settings"].tap()
+            let row = app.buttons["settings.renewCard"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            for _ in 0..<10 where !row.isHittable { app.swipeUp() }
+            row.tap()
+            XCTAssertTrue(app.alerts.staticTexts["Renew your card?"].waitForExistence(timeout: 5), "\(look)")
+            XCTAssertTrue(app.alerts.staticTexts.matching(NSPredicate(format: "label == %@",
+                "Whoever saw your card can no longer send you invitations. The QR codes and links you already shared stop working. Your contacts get the new card.")).firstMatch.exists)
+            app.alerts.buttons["Renew my card"].firstMatch.tap()
+            XCTAssertTrue(row.waitUntil({ $0.label.contains("Renewed: your contacts get the new card.") }), row.label)
+            app.terminate()
+        }
+    }
+
+    /// While the stamp is searched, the chats and the add-contact screen say
+    /// so, with the progress; at the largest accessibility size too.
+    func testPreparingYourIdentityShowsTheProgress() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            // No contact yet: the chats offer "Add a contact".
+            let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestStampPending"] + look)
+            app.launch()
+            let title = app.staticTexts["Preparing your identity…"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 10), "no banner on the chats with \(look)")
+            let bar = app.progressIndicators["Preparing your identity…"].firstMatch
+            XCTAssertTrue(bar.exists)
+            XCTAssertEqual(bar.value as? String, "30 percent")
+            let add = app.buttons["Add a contact"].firstMatch
+            for _ in 0..<6 where !add.isHittable { app.swipeUp() }
+            add.tap()
+            XCTAssertTrue(app.staticTexts["Preparing your identity…"].firstMatch.waitForExistence(timeout: 5),
+                          "no banner on the add-contact screen with \(look)")
             app.terminate()
         }
     }

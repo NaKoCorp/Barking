@@ -159,6 +159,10 @@ final class RequestsUITests: XCTestCase {
         let confirm = app.buttons["request.block.confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
+        // Blocked, the renewal of my card is offered (anti-abuse §7.2).
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "no renewal offered after the block")
+        later.tap()
         XCTAssertTrue(row.waitUntil({ !$0.exists }), "the request row left the list")
 
         XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
@@ -195,6 +199,9 @@ final class RequestsUITests: XCTestCase {
             "Write to support@nakocorp.com and give this contact’s code: ", "a11c e000")).firstMatch
         XCTAssertTrue(fallback.waitForExistence(timeout: 5))
         app.alerts.buttons["OK"].tap()
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "no renewal offered after the block")
+        later.tap()
         XCTAssertTrue(app.buttons["chats.invitations"].waitForExistence(timeout: 5), "back on the chats")
         XCTAssertTrue(row.waitUntil({ !$0.exists }), "the blocked requester's row left the list")
     }

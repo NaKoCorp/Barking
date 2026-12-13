@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import Barking
+@testable import BarkingKit
 
 /// App Review 5.1.1 and 1.2: the legal pages and the support address behind
 /// the Settings rows, the terms line of Welcome, and the e-mail a report opens.
@@ -169,5 +170,55 @@ final class LegalTests: XCTestCase {
         let frParts = try XCTUnwrap(URLComponents(url: frURL, resolvingAgainstBaseURL: false))
         XCTAssertEqual(frParts.queryItems?.first?.value, "Barking\u{00A0}: contester mon exclusion")
         XCTAssertTrue(frParts.queryItems?.last?.value?.hasSuffix("\r\n" + appeal) == true)
+    }
+
+    // MARK: Renew my card, preparing the identity (anti-abuse spec §7.2, §7.3)
+
+    /// The renewal: once per tap, "renewed" after, "failed" on an error;
+    /// the warning in both languages.
+    func testRenewCard() async throws {
+        let d = FakeDevice()
+        let m = RenewCardModel(core: CoreService(device: d, runner: DirectRunner()))
+        await m.renew()
+        XCTAssertEqual(d.renewals, 1)
+        XCTAssertTrue(m.renewed)
+        XCTAssertFalse(m.failed)
+        d.renewError = .Locked
+        await m.renew()
+        XCTAssertTrue(m.failed)
+        XCTAssertEqual(d.renewals, 1)
+        let en = try lang("en"), fr = try lang("fr")
+        XCTAssertEqual(RenewCardModel.warning(bundle: en.bundle, locale: en.locale),
+                       "Whoever saw your card can no longer send you invitations. The QR codes and links you already shared stop working. Your contacts get the new card.")
+        XCTAssertEqual(RenewCardModel.warning(bundle: fr.bundle, locale: fr.locale),
+                       "Qui a vu ta carte ne pourra plus t’envoyer d’invitation. Les QR codes et les liens déjà partagés cessent de fonctionner. Tes contacts reçoivent la nouvelle carte.")
+    }
+
+    /// The progress against the search's average, held under the end; none
+    /// before the first slice, whole once ready.
+    func testStampFraction() {
+        XCTAssertEqual(StampWatch.fraction(nil), 0)
+        XCTAssertEqual(StampWatch.fraction(StampProgress(ready: false, found: false, evaluated: 30, expected: 100)), 0.3,
+                       accuracy: 1e-9)
+        XCTAssertEqual(StampWatch.fraction(StampProgress(ready: false, found: false, evaluated: 400, expected: 100)), 0.95)
+        XCTAssertEqual(StampWatch.fraction(StampProgress(ready: false, found: false, evaluated: 5, expected: 0)), 0)
+        XCTAssertEqual(StampWatch.fraction(StampProgress(ready: true, found: true, evaluated: 0, expected: 0)), 1)
+    }
+
+    /// The banner follows the slices, and goes once the stamp is found.
+    func testStampWatchFollowsTheSlices() async throws {
+        let d = FakeDevice()
+        let pending = StampProgress(ready: false, found: false, evaluated: 10, expected: 100)
+        d.stampSlices = [pending, StampProgress(ready: true, found: true, evaluated: 0, expected: 0)]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let w = StampWatch(core: core)
+        XCTAssertFalse(w.preparing, "nothing before the first slice")
+        let watching = Task { await w.watch() }
+        defer { watching.cancel() }
+        try await Task.sleep(for: .milliseconds(50))
+        await core.prepareStamp()
+        for _ in 0..<50 where w.progress?.ready != true { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(w.progress?.ready, true)
+        XCTAssertFalse(w.preparing)
     }
 }
