@@ -25,9 +25,11 @@ use barking_packet::proof::{self, ProofParams, Prover};
 use crate::crypto::labels;
 use crate::identity::RootPublic;
 
-/// Leading zero bits of a stamp (anti-abuse plan, lot 0.2: a median of 68 s
-/// on an iPhone 13 Pro, one search in twenty past about five minutes).
-pub const STAMP_BITS: u8 = 15;
+/// Leading zero bits of a stamp (anti-abuse plan, lot 0.2): a median of
+/// 34 s on an iPhone 13 Pro, one search in twenty past about two and a half
+/// minutes; about a minute expected on the slower A13 of the oldest
+/// supported iPhone, which was not measured. The maintainer's choice.
+pub const STAMP_BITS: u8 = 14;
 /// Working memory of one evaluation, in KiB: 8 MiB, so that the
 /// notification extension checks a stamp within its memory budget
 /// (lot 0.3: a peak of 11.6 MB).
