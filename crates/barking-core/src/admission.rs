@@ -104,8 +104,8 @@ impl IssueRequest {
     }
 
     /// The blinded tokens, one by one.
-    pub fn blinded_tokens(&self) -> impl Iterator<Item = &[u8]> {
-        self.blinded.chunks_exact(BLINDED_BYTES)
+    pub fn blinded_tokens(&self) -> impl Iterator<Item = &[u8; BLINDED_BYTES]> {
+        self.blinded.as_chunks::<BLINDED_BYTES>().0.iter()
     }
 
     /// The identity's entry in the bulletin's exclusions
