@@ -737,6 +737,9 @@ fn sync(home: &Path) -> CliResult<()> {
         report.avoided.len(),
         report.view_size,
     );
+    if let Some(status) = &report.admission {
+        println!("admission: {}", admission_line(status));
+    }
     if report.view_size == 0 {
         return fail("no known node: add a contact or a node");
     }
@@ -744,6 +747,20 @@ fn sync(home: &Path) -> CliResult<()> {
         println!("network unreachable, nothing is lost");
     }
     Ok(())
+}
+
+/// What the token request of a sync came to, in one line.
+fn admission_line(status: &barking_net::admission::AdmissionStatus) -> String {
+    use barking_net::admission::AdmissionStatus as S;
+    match status {
+        S::Issued { day } => format!("tokens issued for day {day}"),
+        S::Refused(reason) => {
+            format!("the gate refused ({reason:?}): no request before tomorrow (UTC)")
+        }
+        S::GateUnreachable => "the gate was not reached, tried again at the next sync".into(),
+        S::BadAnswer => "the gate's answer did not verify".into(),
+        S::NoRelay => "no node relayed the request".into(),
+    }
 }
 
 /// Key maintenance at the start of `barking sync`, as the app does when it
