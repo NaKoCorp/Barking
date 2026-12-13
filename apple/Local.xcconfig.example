@@ -13,6 +13,9 @@ DEVELOPMENT_TEAM = ABCDE12345
 // BARKING_RELAY_ID = <52-character base32 node identifier>
 // BARKING_RELAY_SEAL_ID = 3
 // BARKING_RELAY_SEAL_PUBLIC = <2432 hex characters>
+// NakoCorp's moderation key, 2432 hex characters (anti-abuse plan K.2);
+// empty, a report is the plain e-mail with the contact's code.
+// BARKING_MODERATION_PUBLIC = <2432 hex characters>
 
 // Optional: nodes the app adds at start, so that a new install reaches the
 // network (Release builds have no screen to add one). Entries
