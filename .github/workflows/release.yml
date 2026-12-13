@@ -249,3 +249,27 @@ jobs:
           subject-name: ghcr.io/nakocorp/barking-${{ matrix.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+
+  # The site (NaKoCorp/Website) documents every Barking release: rebuild it now rather than at
+  # its next hourly run. WEBSITE_DISPATCH_TOKEN is a fine-grained token limited to that repository,
+  # with Actions: write only, stored in the release environment. Never fails the release.
+  website:
+    name: rebuild the website
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-26.04
+    environment:
+      name: release
+      deployment: false
+    permissions: {}
+    continue-on-error: true
+    steps:
+      - name: Run the website's Pages workflow
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::no WEBSITE_DISPATCH_TOKEN: the website picks up this release at its next hourly run"
+            exit 0
+          fi
+          gh workflow run pages.yml -R NaKoCorp/Website --ref main
