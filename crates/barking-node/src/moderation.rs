@@ -164,29 +164,43 @@ impl Moderation {
     }
 }
 
-/// Fetches `url` now, then every `REFRESH`, until `stop`.
+/// Fetches `url` now, then every `REFRESH`, until `stop`. After a failed
+/// fetch or a refused bulletin, the next try comes sooner
+/// (`bulletin_fetch::next_wait`).
 pub async fn refresh_loop(
     moderation: Arc<Moderation>,
     url: String,
     mut stop: watch::Receiver<bool>,
 ) {
+    let mut failures = 0u32;
     loop {
-        refresh(&moderation, &url).await;
+        failures = if refresh(&moderation, &url).await {
+            0
+        } else {
+            failures.saturating_add(1)
+        };
+        let wait = barking_proto::bulletin_fetch::next_wait(failures, REFRESH);
         tokio::select! {
-            () = tokio::time::sleep(REFRESH) => {}
+            () = tokio::time::sleep(wait) => {}
             _ = stop.changed() => return,
         }
     }
 }
 
-async fn refresh(moderation: &Moderation, url: &str) {
+/// One fetch; false when it failed or the bulletin was refused.
+async fn refresh(moderation: &Moderation, url: &str) -> bool {
     match barking_proto::bulletin_fetch::fetch(url).await {
-        Ok(bytes) => {
-            if let Err(e) = moderation.accept(&bytes, unix_now()) {
+        Ok(bytes) => match moderation.accept(&bytes, unix_now()) {
+            Ok(_) => true,
+            Err(e) => {
                 tracing::warn!("moderation: bulletin refused ({e}), previous one kept");
+                false
             }
+        },
+        Err(e) => {
+            tracing::warn!("moderation: bulletin not fetched ({e}), previous one kept");
+            false
         }
-        Err(e) => tracing::warn!("moderation: bulletin not fetched ({e}), previous one kept"),
     }
 }
 

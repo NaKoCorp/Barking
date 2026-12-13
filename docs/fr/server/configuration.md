@@ -198,7 +198,7 @@ Le bulletin de modération : la liste des identités que NakoCorp a exclues de B
 
 L'adresse HTTPS où le bulletin est récupéré. Par défaut : `https://www.nakocorp.com/moderation/bulletin.json`. Vide (`""`) : aucune récupération, le nœud ne sert pas de bulletin.
 
-Le nœud le récupère au démarrage, puis toutes les 15 minutes, et garde en mémoire le dernier accepté ; un redémarrage le récupère à nouveau. Un bulletin n'est accepté que s'il est signé par une clé intégrée et qu'il n'est pas plus ancien que celui détenu. Une récupération qui échoue, ou un bulletin qui ne se vérifie pas, conserve le précédent et écrit une ligne de journal avec la raison, jamais l'adresse. Les clients demandent le bulletin sur des connexions déjà ouvertes ; le nœud répond depuis la mémoire et n'écrit rien sur celui qui demande. L'hébergeur du site voit l'adresse du nœud, que le nœud publie déjà.
+Le nœud le récupère au démarrage, puis toutes les 15 minutes, et garde en mémoire le dernier accepté ; un redémarrage le récupère à nouveau. Un bulletin n'est accepté que s'il est signé par une clé intégrée et qu'il n'est pas plus ancien que celui détenu. Une récupération qui échoue (y compris un fichier vide, comme un relais de CDN peut en servir un moment après un déploiement), ou un bulletin qui ne se vérifie pas, conserve le précédent et écrit une ligne de journal avec la raison, jamais l'adresse. Le nœud réessaie alors plus tôt : après 1, 2, 4 et 8 minutes, puis toutes les 15 minutes. Les clients demandent le bulletin sur des connexions déjà ouvertes ; le nœud répond depuis la mémoire et n'écrit rien sur celui qui demande. L'hébergeur du site voit l'adresse du nœud, que le nœud publie déjà.
 
 ```toml
 [moderation]

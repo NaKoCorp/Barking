@@ -30,7 +30,8 @@ fn unix_now() -> u64 {
 
 /// Fetches the bulletin from `url` now and every `REFRESH`, keeps its
 /// exclusions, and slides the day keys, until `stop`. A bad fetch keeps the
-/// previous exclusions.
+/// previous exclusions and is tried again sooner
+/// (`bulletin_fetch::next_wait`): the day keys slide on that rhythm too.
 pub async fn refresh_loop(
     issuer: Arc<Issuer>,
     url: Option<String>,
@@ -39,8 +40,10 @@ pub async fn refresh_loop(
 ) {
     let mut last: Option<u64> = None;
     let mut retired: Vec<[u8; 8]> = Vec::new();
+    let mut failures = 0u32;
     loop {
         if let Some(url) = &url {
+            failures = failures.saturating_add(1);
             match barking_proto::bulletin_fetch::fetch(url).await {
                 Ok(bytes) => {
                     let trust = Trust {
@@ -50,11 +53,12 @@ pub async fn refresh_loop(
                     };
                     match bulletin::verify(&bytes, trust, unix_now()) {
                         Ok(b) => {
+                            failures = 0;
                             last = Some(b.issued_at);
                             retired.extend(b.retired_keys.iter().copied());
                             issuer.set_exclusions(b.exclusions.iter().map(|e| e.entry));
                         }
-                        Err(bulletin::Refusal::Older) => {}
+                        Err(bulletin::Refusal::Older) => failures = 0,
                         Err(e) => tracing::warn!("bulletin refused ({e}), previous one kept"),
                     }
                 }
@@ -67,8 +71,9 @@ pub async fn refresh_loop(
             Ok(Err(e)) => tracing::error!("day keys not created: {e}"),
             _ => {}
         }
+        let wait = barking_proto::bulletin_fetch::next_wait(failures, REFRESH);
         tokio::select! {
-            () = tokio::time::sleep(REFRESH) => {}
+            () = tokio::time::sleep(wait) => {}
             _ = stop.changed() => return,
         }
     }

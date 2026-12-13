@@ -38,6 +38,26 @@ pub enum FetchError {
     Status(u16),
     #[error("bulletin too large")]
     TooLarge,
+    /// A 200 with no body: a CDN edge can serve one for a while after a
+    /// deploy.
+    #[error("bulletin empty")]
+    Empty,
+}
+
+/// The first wait after a failed fetch.
+pub const RETRY_FIRST: Duration = Duration::from_secs(60);
+
+/// The wait before the next fetch, after `failures` failed fetches in a row
+/// (a refused bulletin counts as one): `period` when the last one went
+/// well, else 1, 2, 4… minutes, never more than `period`. A fetch that
+/// failed for a moment (an empty file from a CDN edge after a deploy) is
+/// tried again within minutes, not at the next period.
+pub fn next_wait(failures: u32, period: Duration) -> Duration {
+    if failures == 0 {
+        return period;
+    }
+    let doublings = (failures - 1).min(16);
+    RETRY_FIRST.saturating_mul(1 << doublings).min(period)
 }
 
 /// The body of `url`, at most `MAX_BYTES`.
@@ -114,6 +134,9 @@ async fn get(uri: &Uri) -> Result<Vec<u8>, FetchError> {
             body.extend_from_slice(&chunk);
         }
     }
+    if body.is_empty() {
+        return Err(FetchError::Empty);
+    }
     Ok(body)
 }
 
@@ -135,6 +158,15 @@ fn tls_config() -> Result<rustls::ClientConfig, FetchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_fetch_is_tried_again_sooner() {
+        let period = Duration::from_secs(15 * 60);
+        assert_eq!(next_wait(0, period), period);
+        let waits: Vec<u64> = (1..=6).map(|n| next_wait(n, period).as_secs()).collect();
+        assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
+        assert_eq!(next_wait(u32::MAX, period), period);
+    }
 
     #[tokio::test]
     async fn only_https_is_fetched() {
