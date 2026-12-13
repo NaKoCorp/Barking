@@ -196,7 +196,7 @@ final class ChatsModel {
 final class AddContactModel {
     enum AddError: Equatable {
         case notACard, ownCard, blocked, failed
-        /// A `barking1:` card (the old format): refused, a new one is needed.
+        /// A `barking1:` or `barking2:` card (an old format): refused, a new one is needed.
         case staleCard
         /// A device of the card already belongs to this contact (spec B4):
         /// its declared name and fingerprint, for `DeclaredName.quoted`.
@@ -258,10 +258,11 @@ final class AddContactModel {
         return s.hasPrefix(prefix) ? String(s.dropFirst(prefix.count)) : nil
     }
 
-    /// A card of the old format, bare or in a link: the core refuses it.
+    /// A card of an old format, bare or in a link: the core refuses it
+    /// (barking-core `OLD_CARD_PREFIXES`).
     private static func isOldCard(_ s: String) -> Bool {
-        let body = cardText(inLink: s) ?? s
-        return body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("barking1:")
+        let body = (cardText(inLink: s) ?? s).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["barking1:", "barking2:"].contains { body.hasPrefix($0) }
     }
 
     private func oldCard() {

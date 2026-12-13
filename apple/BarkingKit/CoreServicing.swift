@@ -42,6 +42,10 @@ public protocol DeviceHandle: ShareDevice {
     /// rotation when due, then the new bundle queued for my contacts. Never
     /// from the notification extension.
     func maintainPrekeys() throws
+    /// Searches my identity's stamp for at most `budgetMs` (anti-abuse spec
+    /// F3 §7.3), then records it: `ready` once found, after which the
+    /// invitations that waited for it go out at the next sync.
+    func computeStamp(budgetMs: UInt32) throws -> StampProgress
     func sync(deadlineMs: UInt64) throws -> SyncSummary
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary
     /// After a recovery: reads the contacts back from the backup, within `deadlineMs`.

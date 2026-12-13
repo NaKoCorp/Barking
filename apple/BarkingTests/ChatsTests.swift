@@ -80,13 +80,13 @@ final class QRPayloadTests: XCTestCase {
 final class AddContactModelTests: XCTestCase {
     func testForeignLinkShowsNotACard() async throws {
         let m = AddContactModel(core: CoreService(device: try tempDevice(), runner: DirectRunner()))
-        await m.opened(link: "barking2:garbage")
+        await m.opened(link: "barking3:garbage")
         XCTAssertEqual(m.error, .notACard)
         XCTAssertNil(m.preview)
     }
 
-    /// A `barking1:` card (old format), as a link, bare text or a QR text,
-    /// says the card is too old rather than "not a Barking card".
+    /// A `barking1:` or `barking2:` card (old formats), as a link, bare text
+    /// or a QR text, says the card is too old rather than "not a Barking card".
     func testOldFormatCardShowsStaleCard() async throws {
         let m = AddContactModel(core: CoreService(device: try tempDevice(), runner: DirectRunner()))
         await m.opened(link: "barking1:AAAA")
@@ -97,6 +97,10 @@ final class AddContactModelTests: XCTestCase {
         await m.scannedText("barking://card#barking1:AAAA")
         XCTAssertEqual(m.error, .staleCard)
         await m.scanned(Data("barking://card#barking1:AAAA".utf8))
+        XCTAssertEqual(m.error, .staleCard)
+        await m.opened(link: "barking2:AAAA")
+        XCTAssertEqual(m.error, .staleCard)
+        await m.scannedText("barking://card#barking2:AAAA")
         XCTAssertEqual(m.error, .staleCard)
     }
 

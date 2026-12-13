@@ -443,6 +443,17 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// `setPush`, `maintainPrekeys` and `sync` calls interleaved, in call order.
     var order: [String] { lock.withLock { _order } }
     func maintainPrekeys() throws { lock.withLock { _order.append("maintainPrekeys") } }
+    /// What each `computeStamp` call returns, in order; ready once spent.
+    var stampSlices: [StampProgress] = []
+    private var _stampCalls = 0
+    var stampCalls: Int { lock.withLock { _stampCalls } }
+    func computeStamp(budgetMs: UInt32) throws -> StampProgress {
+        lock.withLock {
+            _stampCalls += 1
+            _order.append("computeStamp")
+            return stampSlices.isEmpty ? StampProgress(ready: true, found: false, evaluated: 0, expected: 0) : stampSlices.removeFirst()
+        }
+    }
     func setPush(settings: PushSettings?) throws {
         lock.withLock { _pushSettings.append(settings); _order.append("setPush") }
     }

@@ -34,6 +34,10 @@ public enum Budget {
     /// Below this, a transfer run is not worth starting: it waits for the
     /// next sync.
     public static let minTransferMs: UInt64 = 2_000
+    /// One slice of the identity stamp's search (anti-abuse spec F3 §7.3).
+    /// The search runs outside the database lock; a slice bounds the work
+    /// left running once the app goes to the background.
+    public static let stampSliceMs: UInt32 = 3_000
     /// Lock wait in the extension (spec iOS push §6.1).
     public static let extensionLockMs: UInt64 = 2_000
     /// The extension's work from its start; 5 s of margin on the 25 s.

@@ -61,6 +61,9 @@ final class SyncLoop {
                   beforeForeground: {
                       await push.apply(to: core)
                       await core.maintainPrekeys()
+                      // Beside the syncs, never ahead of them: a minute on
+                      // first launch, nothing once found.
+                      Task { await core.prepareStamp(while: { await SyncLoop.inForeground() }) }
                   },
                   onBackground: { BackgroundRefresh.schedule() })
     }
@@ -88,6 +91,11 @@ final class SyncLoop {
         default:
             break
         }
+    }
+
+    /// The app is not in the background: the stamp's search goes on.
+    static func inForeground() async -> Bool {
+        await MainActor.run { UIApplication.shared.applicationState != .background }
     }
 
     func stop() {

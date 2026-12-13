@@ -21,6 +21,9 @@ use crate::{BarkingError, guard};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct StampProgress {
     pub ready: bool,
+    /// This `compute_stamp` call found it: the invitations that waited for
+    /// it are queued, a sync now sends them.
+    pub found: bool,
     /// Evaluations run so far on this device (0 once ready).
     pub evaluated: u64,
     /// Evaluations a search takes on average.
@@ -30,6 +33,7 @@ pub struct StampProgress {
 impl StampProgress {
     const READY: StampProgress = StampProgress {
         ready: true,
+        found: false,
         evaluated: 0,
         expected: 0,
     };
@@ -45,6 +49,7 @@ impl From<StampState> for StampProgress {
                 ..
             } => StampProgress {
                 ready: false,
+                found: false,
                 evaluated,
                 expected,
             },
@@ -245,10 +250,14 @@ impl Device {
             let searched = barking_core::stamp::search(&root, rand::random(), Some(deadline));
             self.with_core(|core| {
                 core.record_stamp_progress(searched.evaluated)?;
-                if let Some(nonce) = searched.found {
-                    core.record_stamp(nonce, now(), &mut rand::rng())?;
-                }
-                Ok(core.stamp_state()?.into())
+                let Some(nonce) = searched.found else {
+                    return Ok(core.stamp_state()?.into());
+                };
+                core.record_stamp(nonce, now(), &mut rand::rng())?;
+                Ok(StampProgress {
+                    found: true,
+                    ..StampProgress::READY
+                })
             })
         })
     }

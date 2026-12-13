@@ -27,6 +27,10 @@ public actor CoreService {
     private var pendingDelivery: [String: Set<Int64>] = [:]
     private var deliveryFlush: Task<Void, Never>?
     public private(set) var lastSync: SyncOutcome?
+    /// Where my identity's stamp stood after the last slice (nil before any).
+    public private(set) var stampProgress: StampProgress?
+    /// `prepareStamp` is running.
+    private var stamping = false
     public private(set) var lastSyncAt: Date?
     /// A sync is running now, whoever started it.
     public var isSyncing: Bool { inFlight != nil }
@@ -623,6 +627,29 @@ public actor CoreService {
     /// the front. The notification extension never calls it.
     public func maintainPrekeys() async {
         _ = try? await rawCall("maintain-prekeys") { try $0.maintainPrekeys() }
+    }
+
+    /// Searches my identity's stamp (anti-abuse spec F3 §7.3) in slices of
+    /// `Budget.stampSliceMs` while `keepGoing` holds, until it is found;
+    /// then a sync sends the invitations that waited for it. Until then no
+    /// invitation leaves. One run at a time: a call during a run returns at
+    /// once. A failed slice ends the run; the next return to the front
+    /// starts another, which loses nothing (each slice starts afresh).
+    /// The app only, in the foreground: background priority costs a factor
+    /// 12 (anti-abuse plan lot 0.2).
+    public func prepareStamp(while keepGoing: @escaping @Sendable () async -> Bool = { true }) async {
+        guard !stamping else { return }
+        stamping = true
+        defer { stamping = false }
+        while !closed, await keepGoing() {
+            guard let progress = try? await rawCall("stamp", { try $0.computeStamp(budgetMs: Budget.stampSliceMs) })
+            else { return }
+            stampProgress = progress
+            if progress.ready {
+                if progress.found { _ = await sync(reason: .afterSend) }
+                return
+            }
+        }
     }
 
     /// One sync at a time: a request during a full sync gets that sync's
