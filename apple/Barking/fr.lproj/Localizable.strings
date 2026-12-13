@@ -1147,3 +1147,15 @@
 "No moderation list yet" = "Pas encore de liste de modération";
 "Moderation list updated %@" = "Liste de modération mise à jour %@";
 "Moderation list out of date, updated %@" = "Liste de modération périmée, mise à jour %@";
+
+/* Anti-abuse: renew my card (spec §7.2), preparing the identity (§7.3) */
+"Renew my card" = "Renouveler ma carte";
+"Renew your card?" = "Renouveler ta carte ?";
+"Renew your card too?" = "Renouveler aussi ta carte ?";
+"Whoever saw your card can no longer send you invitations. The QR codes and links you already shared stop working. Your contacts get the new card." = "Qui a vu ta carte ne pourra plus t’envoyer d’invitation. Les QR codes et les liens déjà partagés cessent de fonctionner. Tes contacts reçoivent la nouvelle carte.";
+"Your card could not be renewed. Try again." = "Ta carte n’a pas pu être renouvelée. Réessaie.";
+"Renewed: your contacts get the new card." = "Renouvelée : tes contacts reçoivent la nouvelle carte.";
+"Old QR codes and links stop working" = "Les anciens QR codes et liens cessent de fonctionner";
+"Preparing your identity…" = "Préparation de ton identité…";
+"Invitations leave as soon as it is ready, usually within a minute or two. Keep Barking open." = "Les invitations partent dès qu’elle est prête, en général en une ou deux minutes. Garde Barking ouvert.";
+"%lld percent" = "%lld pour cent";
