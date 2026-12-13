@@ -69,7 +69,9 @@
 //!    (`Core::check_bulletin`); the newest valid one is applied
 //!    (`Core::accept_bulletin`). A node serving a bulletin that does not
 //!    verify takes a failure; one serving a valid but older bulletin is
-//!    only behind.
+//!    only behind. When it brings an admission section that this sync did
+//!    not have (the first sync, a gate newly listed), the token request of
+//!    the deposit stage runs again right after it.
 //! 9. `mark_polled` only if every session mailbox was fetched in full.
 //! 10. **Cover read** of my contacts backup's slot (`slots::cover_read`),
 //!     once the state is saved, when due (at most daily, on the device that
@@ -2068,6 +2070,7 @@ where
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "reaction resend failed"),
         }
+        let had_admission = self.admission_section().is_some();
         if !self.over() {
             self.admission_stage().await;
         }
@@ -2110,6 +2113,12 @@ where
 
         if !self.over() {
             self.bulletin_stage().await;
+        }
+        // The bulletin just brought an admission section (the first sync,
+        // or a gate newly listed): ask the gate now rather than at the next
+        // sync, through the nodes that answered this one.
+        if !had_admission && !self.over() && self.admission_section().is_some() {
+            self.admission_stage().await;
         }
 
         // With no session mailbox, "all polled" also needs a node that

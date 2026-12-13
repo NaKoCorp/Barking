@@ -201,10 +201,17 @@ async fn admitted_delivers_excluded_is_refused_open_lets_everyone_through() {
         .add_contact(&card_b, Some("bob"), now(), rng)
         .unwrap();
 
-    // First syncs: the view, then the bulletin (last stage), from the nodes.
-    sync_on(&mut alice, &nodes[0]).await;
-    sync_on(&mut bob, &nodes[1]).await;
+    // First syncs: the view, then the bulletin (last stage), from the nodes,
+    // and the first batch right after it, in the same sync.
+    let today = day_of(now());
+    let r = sync_on(&mut alice, &nodes[0]).await;
     assert!(alice.core.bulletin_admission().unwrap().is_some());
+    assert_eq!(
+        r.admission,
+        Some(AdmissionStatus::Issued { day: today }),
+        "the first sync asks once the bulletin lists the gate: {r:?}"
+    );
+    sync_on(&mut bob, &nodes[1]).await;
 
     // 8.3: a gate the bulletin does not list is refused by the node.
     let mut s = anon(&nodes[0]).await;
@@ -215,12 +222,11 @@ async fn admitted_delivers_excluded_is_refused_open_lets_everyone_through() {
 
     // An admitted client delivers: a batch through a node, one token per
     // packet, the same proof on every node that takes it.
-    let today = day_of(now());
     alice.core.send_text(&fb, "admitted", now(), rng).unwrap();
     let r = sync_on(&mut alice, &nodes[0]).await;
-    assert_eq!(
-        r.admission,
-        Some(AdmissionStatus::Issued { day: today }),
+    // Today's batch is in hand; tomorrow's may come, after its random delay.
+    assert!(
+        r.admission.is_none() || r.admission == Some(AdmissionStatus::Issued { day: today + 1 }),
         "{r:?}"
     );
     assert_eq!(r.refused, 0, "{r:?}");
