@@ -66,7 +66,7 @@ use crate::slot::{self, PutSlot, SlotPart, SlotRead, part_fits};
 use crate::{NodeId, PROTOCOL_VERSION, max_expiry_secs, pow, tls};
 
 /// Oldest protocol version this client can speak.
-pub const MIN_PROTOCOL_VERSION: u16 = 8;
+pub const MIN_PROTOCOL_VERSION: u16 = 9;
 /// Round trip samples a session keeps (the most recent).
 pub const MAX_RTT_SAMPLES: usize = 8;
 /// Maximum number of items accepted per `fetch` call.
@@ -685,6 +685,7 @@ fn timed(req: &Request) -> bool {
             | Request::SubscribeOwned { .. }
             | Request::Unsubscribe { .. }
             | Request::Deposit { .. }
+            | Request::GateKeys
     )
 }
 
@@ -861,13 +862,23 @@ impl Session {
         &mut self,
         packet: &[u8],
     ) -> Result<core::result::Result<(), ErrorReason>> {
+        self.deposit_admitted(packet, None).await
+    }
+
+    /// `deposit` with the packet's admission proof (protocol 9, spec §8.4),
+    /// the same on every node that receives the packet.
+    pub async fn deposit_admitted(
+        &mut self,
+        packet: &[u8],
+        admission: Option<&crate::admission::AdmissionProof>,
+    ) -> Result<core::result::Result<(), ErrorReason>> {
         // An unreadable packet goes out without proof: the node will answer `Malformed`.
         let target = match Packet::decode(packet) {
             Ok(p) if p.kind == Kind::Message => Some((p.mailbox, p.tier)),
             _ => None,
         };
         let Some((mailbox, tier)) = target else {
-            return self.deposit_once(packet, 0).await;
+            return self.deposit_once(packet, 0, admission).await;
         };
         let content = pow::content_hash(packet);
         let mut bits = self
@@ -876,7 +887,7 @@ impl Session {
             .min(pow::MAX_POW_BITS);
         loop {
             let nonce = self.prove(content, mailbox, bits).await?;
-            match self.deposit_once(packet, nonce).await? {
+            match self.deposit_once(packet, nonce, admission).await? {
                 Err(ErrorReason::PowTooWeak) if bits < pow::MAX_POW_BITS => {
                     bits = retry_bits(bits);
                 }
@@ -897,6 +908,44 @@ impl Session {
         }
         self.pow_spent = self.pow_spent.saturating_add(work);
         solve(content, mailbox, bits).await
+    }
+
+    /// Sends a sealed issuance request to `gate` through this node (protocol
+    /// 9, spec §8.3), with work at the base difficulty. `Ok(Ok(sealed))`:
+    /// the gate's sealed answer; `Ok(Err(reason))`: the node's refusal
+    /// (`UnknownGate`, `GateUnreachable`, ...).
+    pub async fn issue(
+        &mut self,
+        gate: NodeId,
+        sealed: &[u8],
+    ) -> Result<core::result::Result<Vec<u8>, ErrorReason>> {
+        let (content, mailbox) = crate::admission::issue_pow_target(&gate, sealed);
+        let mut bits = self.pow_bits;
+        loop {
+            let pow = self.prove(content, mailbox, bits).await?;
+            let req = Request::Issue {
+                gate,
+                sealed: sealed.to_vec(),
+                pow,
+            };
+            match self.request(&req).await? {
+                Response::Issued { sealed } => return Ok(Ok(sealed)),
+                Response::Error(ErrorReason::PowTooWeak) if bits < pow::MAX_POW_BITS => {
+                    bits = retry_bits(bits);
+                }
+                Response::Error(r) => return Ok(Err(r)),
+                _ => return Err(ClientError::Protocol("unexpected response to Issue")),
+            }
+        }
+    }
+
+    /// The public day keys of the gate at the other end (protocol 9).
+    pub async fn gate_keys(&self) -> Result<Vec<crate::msg::GateDayKey>> {
+        match self.request(&Request::GateKeys).await? {
+            Response::GateKeys(keys) => Ok(keys),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to GateKeys")),
+        }
     }
 
     /// Registers a wake subscription with this node. The proof of work is
@@ -1345,10 +1394,12 @@ impl Session {
         &self,
         packet: &[u8],
         pow: u64,
+        admission: Option<&crate::admission::AdmissionProof>,
     ) -> Result<core::result::Result<(), ErrorReason>> {
         let req = Request::Deposit {
             packet: packet.to_vec(),
             pow,
+            admission: admission.cloned(),
         };
         match self.request(&req).await? {
             Response::Ok => Ok(Ok(())),

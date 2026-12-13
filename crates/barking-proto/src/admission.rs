@@ -294,6 +294,24 @@ pub fn verify_proof(
         .map_err(|_| AdmissionError::BadPacketSig)
 }
 
+/// Context of the work over an issuance request (`Request::Issue`).
+pub const ISSUE_POW_CONTEXT: &str = "barking/v0/issue";
+
+/// What the work of `Request::Issue` covers: `SHA-256(ISSUE_POW_CONTEXT ||
+/// sealed)`, bound to the gate (the first 16 bytes of its id in place of a
+/// mailbox), so that a proof serves one request to one gate.
+pub fn issue_pow_target(
+    gate: &crate::node_id::NodeId,
+    sealed: &[u8],
+) -> ([u8; 32], barking_packet::MailboxId) {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(ISSUE_POW_CONTEXT.as_bytes());
+    h.update(sealed);
+    let mailbox = barking_packet::MailboxId(gate.0[..16].try_into().expect("16-byte prefix"));
+    (h.finalize().into(), mailbox)
+}
+
 /// Most gates and day keys a bulletin's admission section may list.
 pub const MAX_GATES: usize = 4;
 /// Day keys a bulletin carries: the 8 past days (copies of packets whose

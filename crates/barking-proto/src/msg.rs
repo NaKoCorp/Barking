@@ -45,6 +45,10 @@ pub enum Request {
     Deposit {
         packet: Vec<u8>,
         pow: u64,
+        /// Proof that the packet's sender was admitted for a day (protocol
+        /// 9, spec §8.4); `None` for an acknowledgement or a node in open
+        /// mode.
+        admission: Option<crate::admission::AdmissionProof>,
     },
     Fetch {
         mailboxes: Vec<MailboxId>,
@@ -67,6 +71,9 @@ pub enum Request {
     Store {
         packet: Vec<u8>,
         pow: u64,
+        /// The deposit's admission proof, kept with the packet so that a
+        /// peer checks it too (protocol 9).
+        admission: Option<crate::admission::AdmissionProof>,
     },
     /// Fingerprints of the packets held for a mailbox, by pages.
     FindValue {
@@ -169,6 +176,32 @@ pub enum Request {
         have: u64,
         part: u16,
     },
+    /// A request for admission tokens, sealed to the gate `gate` (protocol
+    /// 9, spec §8.3). The node forwards it to that gate only if its
+    /// bulletin lists it, and returns the sealed answer: it reads neither.
+    /// `pow` proves work over `SHA-256(sealed)` at the base difficulty,
+    /// like a subscription.
+    Issue {
+        gate: NodeId,
+        sealed: Vec<u8>,
+        pow: u64,
+    },
+    /// The public day keys a gate holds (protocol 9), asked of the gate
+    /// itself by the site's build (`barking gate-keys`).
+    GateKeys,
+}
+
+/// Largest sealed issuance request (`Request::Issue`): a full batch of
+/// blinded tokens, a certificate and the seal's header, under the request
+/// frame.
+pub const MAX_ISSUE_SEALED: usize = 40 * 1024;
+
+/// One public day key of a gate (`Response::GateKeys`): the RSA-2048
+/// modulus of `day`, big-endian.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateDayKey {
+    pub day: u32,
+    pub n: Vec<u8>,
 }
 
 /// Bytes of a bulletin part: a full bulletin (`bulletin::MAX_BYTES`) does
@@ -260,6 +293,13 @@ pub enum Response {
     /// Answer to `Request::Bulletin` (protocol 8): `None` when the node
     /// holds nothing issued after `have`.
     Bulletin(Option<BulletinPart>),
+    /// Answer to `Request::Issue` (protocol 9): the gate's answer, sealed
+    /// to the request's reply key.
+    Issued {
+        sealed: Vec<u8>,
+    },
+    /// Answer to `Request::GateKeys` (protocol 9), sorted by day.
+    GateKeys(Vec<GateDayKey>),
 }
 
 /// How full a resource is, coarsely: exact figures stay private.
@@ -399,6 +439,14 @@ pub enum ErrorReason {
     /// A slot write larger than the slot may hold yet (protocol 6): a new
     /// slot holds the smallest bucket, and grows one bucket a day.
     SlotTooLarge,
+    /// A deposit without a valid admission proof for a node that requires
+    /// one (protocol 9, spec §8.4).
+    NotAdmitted,
+    /// An issuance request for a gate the node's bulletin does not list
+    /// (protocol 9).
+    UnknownGate,
+    /// The gate did not answer the node (protocol 9).
+    GateUnreachable,
 }
 
 impl ErrorReason {
@@ -424,6 +472,9 @@ impl ErrorReason {
             ErrorReason::NotFound => "the node holds no such slot",
             ErrorReason::SlotProofRequired => "the slot write needs a valid slot proof",
             ErrorReason::SlotTooLarge => "the slot cannot grow that much yet",
+            ErrorReason::NotAdmitted => "the node requires an admission proof for this packet",
+            ErrorReason::UnknownGate => "the node does not know this gate",
+            ErrorReason::GateUnreachable => "the gate did not answer",
         }
     }
 }
@@ -455,7 +506,24 @@ mod tests {
         rt(Request::Deposit {
             packet: vec![1, 2, 3],
             pow: 42,
+            admission: None,
         });
+        rt(Request::Deposit {
+            packet: vec![1, 2, 3],
+            pow: 42,
+            admission: Some(crate::admission::AdmissionProof {
+                day: 20_800,
+                admit_key: [3; 32],
+                token: [4; 256],
+                packet_sig: [5; 64],
+            }),
+        });
+        rt(Request::Issue {
+            gate: NodeId([6; 32]),
+            sealed: vec![7; 40],
+            pow: 8,
+        });
+        rt(Request::GateKeys);
         rt(Request::Fetch {
             mailboxes: vec![MailboxId([3; 16])],
             cursor: Some(7),
@@ -481,6 +549,7 @@ mod tests {
         rt(Request::Store {
             packet: vec![5; 10],
             pow: 77,
+            admission: None,
         });
         rt(Request::FindValue {
             mailbox: MailboxId([4; 16]),
@@ -531,6 +600,14 @@ mod tests {
 
     #[test]
     fn response_roundtrip_all_variants() {
+        rt(Response::Issued {
+            sealed: vec![1; 30],
+        });
+        rt(Response::GateKeys(vec![GateDayKey {
+            day: 20_800,
+            n: vec![2; 256],
+        }]));
+        rt(Response::Error(ErrorReason::NotAdmitted));
         rt(Response::Hello {
             version: 0,
             min_version: 0,
