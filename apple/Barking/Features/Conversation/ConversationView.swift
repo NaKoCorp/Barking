@@ -170,6 +170,9 @@ struct ConversationView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16).padding(.vertical, 12)
+                    // The composer's own ground and hairline: the bar stays in place.
+                    .background(Color.surfaceCard)
+                    .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
                     .accessibilityIdentifier("conversation.excludedComposer")
             } else {
                 ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
