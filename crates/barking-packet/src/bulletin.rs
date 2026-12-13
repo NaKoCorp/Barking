@@ -495,6 +495,27 @@ mod tests {
         }
     }
 
+    /// A bulletin the website signed (Website `lib/moderation.js`, served at
+    /// nakocorp.com on 2026-12-13): the site's JSON, base64url and keyid
+    /// match what this module reads, against the real pinned keys.
+    #[test]
+    fn the_website_bulletin_verifies_against_the_pinned_keys() {
+        let file = include_bytes!("fixtures/site-bulletin.json");
+        let keys = pinned_keys();
+        let trust = Trust {
+            keys: &keys,
+            retired: &[],
+            last_issued_at: None,
+        };
+        let b = verify(file, trust, 1_797_182_125).unwrap();
+        assert_eq!((b.issued_at, b.expires_at), (1_797_182_125, 1_797_441_325));
+        assert!(b.exclusions.is_empty());
+        let mut altered = file.to_vec();
+        let at = altered.iter().position(|&c| c == b'e').unwrap();
+        altered[at] = b'f';
+        assert!(verify(&altered, trust, 1_797_182_125).is_err());
+    }
+
     #[test]
     fn a_signed_bulletin_is_accepted() {
         let k = keys();
