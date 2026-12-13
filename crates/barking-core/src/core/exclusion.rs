@@ -26,6 +26,8 @@ use crate::{CoreError, Result};
 
 /// The last accepted bulletin (`Held`), under this meta key.
 const META_BULLETIN: &str = "bulletin";
+/// The applied bulletin's `admission` section, as JSON text (spec §8.5).
+const META_ADMISSION: &str = "bulletin_admission";
 /// `issued_at` of the bulletin whose staleness was last logged (`u64`).
 const META_STALE_LOGGED: &str = "bulletin_stale_logged";
 /// A bulletin older than this is asked for again (spec §6.5).
@@ -107,6 +109,39 @@ impl Core {
         Ok(held(&self.store)?.map(|h| h.issued_at))
     }
 
+    /// The applied bulletin's `admission` section as JSON text (spec §8.5),
+    /// if it has one: the gates and day keys the network client parses.
+    pub fn bulletin_admission(&self) -> Result<Option<String>> {
+        Ok(self
+            .store
+            .get_meta::<Option<String>>(META_ADMISSION)?
+            .flatten())
+    }
+
+    /// A token request for `day` over `blinded` (spec §8.3), signed by this
+    /// device under its certificate, with my stamp. No stamp yet:
+    /// `InvalidStamp`; a device not in my list (or a link pending):
+    /// `DeviceRemoved` / `LinkPending`.
+    pub fn issue_request(
+        &self,
+        day: u32,
+        blinded: Vec<u8>,
+        rng: &mut impl rand_core::CryptoRng,
+    ) -> Result<crate::admission::IssueRequest> {
+        if self.pending {
+            return Err(CoreError::LinkPending);
+        }
+        let stamp = super::identity_stamp::my_stamp(&self.store)?.ok_or(CoreError::InvalidStamp)?;
+        let me = self.device.public();
+        let cert = self
+            .devices
+            .certs
+            .iter()
+            .find(|c| c.device == me)
+            .ok_or(CoreError::DeviceRemoved)?;
+        crate::admission::IssueRequest::sign(cert, &self.device, stamp, day, blinded, rng)
+    }
+
     /// No bulletin yet, or mine is more than an hour old: a sync asks.
     pub fn bulletin_due(&self, now: u64) -> Result<bool> {
         Ok(match held(&self.store)? {
@@ -173,6 +208,13 @@ impl Core {
                     expires_at: b.expires_at,
                     retired,
                 },
+            )?;
+            tx.put_meta(
+                META_ADMISSION,
+                &b.admission
+                    .as_ref()
+                    .filter(|v| !v.is_null())
+                    .map(|v| v.to_string()),
             )?;
             let change = BulletinChange {
                 added: u32::try_from(added).unwrap_or(u32::MAX),

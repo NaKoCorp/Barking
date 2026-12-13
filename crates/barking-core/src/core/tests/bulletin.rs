@@ -311,3 +311,36 @@ fn an_excluded_contact_cannot_be_written_to_until_lifted() {
     p.a.send_message(&b, "hi", None, None, NOW + 10, &mut p.rng)
         .unwrap();
 }
+
+#[test]
+fn the_admission_section_is_kept_and_a_token_request_verifies() {
+    let (_d, mut a) = party("a", 1);
+    trusting(&mut a);
+    assert_eq!(a.bulletin_admission().unwrap(), None);
+    let admission = serde_json::json!({"open": true, "gates": [], "keys": []});
+    let payload = serde_json::json!({
+        "schema": 1, "issued_at": NOW, "expires_at": NOW + 3600,
+        "exclusions": [], "stats": {}, "retired_keys": [], "admission": admission
+    });
+    let file = format::sign_file(&serde_json::to_vec(&payload).unwrap(), &[&signer()]);
+    apply(&mut a, &file, NOW).unwrap();
+    let kept: serde_json::Value =
+        serde_json::from_str(&a.bulletin_admission().unwrap().unwrap()).unwrap();
+    assert_eq!(kept, admission);
+    // A bulletin without the section clears it.
+    apply(
+        &mut a,
+        &bulletin_file(&signer(), NOW + 1, &[], &[]),
+        NOW + 1,
+    )
+    .unwrap();
+    assert_eq!(a.bulletin_admission().unwrap(), None);
+    // A request signed by this device, with my stamp, under my certificate.
+    let req = a.issue_request(7, vec![1; 256], &mut rand::rng()).unwrap();
+    req.verify_signature().unwrap();
+    assert!(req.stamp_ok());
+    assert_eq!(
+        req.exclusion_entry(),
+        crate::moderation::exclusion_entry(&a.fingerprint())
+    );
+}
