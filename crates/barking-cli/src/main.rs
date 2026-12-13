@@ -186,6 +186,14 @@ enum Command {
     /// needed to check).
     #[command(subcommand)]
     Appeal(appeal::AppealCommand),
+    /// Prints the public day keys of an admission gate as JSON (the
+    /// bulletin's `admission.keys`). Needs no identity.
+    GateKeys {
+        /// The gate's address, `host:port`.
+        address: String,
+        /// The gate's identifier.
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -397,6 +405,7 @@ fn run(cli: Cli) -> CliResult<()> {
     let cli = match cli.command {
         Command::Keys(cmd) => return keys::run(cmd),
         Command::Bulletin(cmd) => return bulletin::run(cmd),
+        Command::GateKeys { address, id } => return bulletin::gate_keys(&address, &id),
         Command::Appeal(appeal::AppealCommand::Verify { file }) => return appeal::verify(&file),
         Command::Report(report::ReportCommand::Open { file, key }) => {
             return report::open(&file, &key);
@@ -657,6 +666,7 @@ fn run(cli: Cli) -> CliResult<()> {
             appeal::new(&open_core(&home)?, &out)?;
         }
         Command::Census { .. }
+        | Command::GateKeys { .. }
         | Command::Keys(_)
         | Command::Bulletin(_)
         | Command::Report(_)

@@ -143,3 +143,46 @@ fn parse_public(hex: &str) -> CliResult<VerifyingKey> {
         None => fail("Not an Ed25519 public key (64 hex)"),
     }
 }
+
+/// `barking gate-keys`: the public day keys of the gate at `address`
+/// (`host:port`, resolved), whose identity is `id`, as the JSON list the
+/// site's build writes into the bulletin's `admission.keys` (spec §8.5).
+pub fn gate_keys(address: &str, id: &str) -> CliResult<()> {
+    let id: barking_proto::NodeId = match id.parse() {
+        Ok(id) => id,
+        Err(_) => return fail("Invalid gate identifier".to_owned()),
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let keys = rt.block_on(async {
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(address).await?.collect();
+        let mut last = String::from("no address");
+        for addr in addrs {
+            match barking_proto::client::Client::connect(addr, id).await {
+                Ok(session) => match session.gate_keys().await {
+                    Ok(keys) => return Ok(keys),
+                    Err(e) => last = e.to_string(),
+                },
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(std::io::Error::other(last))
+    });
+    let keys = match keys {
+        Ok(k) => k,
+        Err(e) => return fail(format!("Gate not reached: {e}")),
+    };
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        // Only keys clients and nodes accept (RSA-2048, e = 65537).
+        if barking_proto::admission::DayKey::from_modulus(k.day, &k.n).is_err() {
+            return fail(format!("The gate sent an invalid key for day {}", k.day));
+        }
+        out.push(serde_json::json!({
+            "day": k.day, "n": data_encoding::BASE64URL_NOPAD.encode(&k.n),
+        }));
+    }
+    println!("{}", serde_json::Value::Array(out));
+    Ok(())
+}
