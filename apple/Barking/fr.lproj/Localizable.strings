@@ -1130,3 +1130,20 @@
 "Barking: report a contact" = "Barking : signaler un contact";
 "Contact’s code: %@" = "Code du contact : %@";
 "Describe the problem here:" = "Décris le problème ici :";
+
+/* Anti-abuse: exclusion (spec §6.6, §6.7) */
+"NakoCorp excluded this identity from Barking on %@." = "NakoCorp a exclu cette identité de Barking le %@.";
+"Its messages are no longer delivered, and yours can no longer reach it." = "Ses messages ne sont plus remis, et les tiens ne peuvent plus l’atteindre.";
+"You can no longer send messages to this contact." = "Tu ne peux plus envoyer de messages à ce contact.";
+"NakoCorp excluded your identity from Barking. You can no longer send messages." = "NakoCorp a exclu ton identité de Barking. Tu ne peux plus envoyer de messages.";
+"Barking: contest my exclusion" = "Barking : contester mon exclusion";
+"Why should the exclusion be lifted?" = "Pourquoi l’exclusion devrait-elle être levée ?";
+"Leave the line below as it is: it proves this identity is yours." = "Laisse la ligne ci-dessous telle quelle : elle prouve que cette identité est la tienne.";
+"NakoCorp excluded your identity from Barking" = "NakoCorp a exclu ton identité de Barking";
+"You still receive messages, but can no longer send any. If you think this is a mistake, contest it: NakoCorp answers by e-mail within 7 days." = "Tu reçois toujours des messages, mais tu ne peux plus en envoyer. Si tu penses que c’est une erreur, conteste : NakoCorp répond par e-mail sous 7 jours.";
+"Contest" = "Contester";
+"Opens an e-mail to NakoCorp with proof that this identity is yours." = "Ouvre un e-mail à NakoCorp avec la preuve que cette identité est la tienne.";
+"The appeal could not be prepared. Try again." = "Le recours n’a pas pu être préparé. Réessaie.";
+"No moderation list yet" = "Pas encore de liste de modération";
+"Moderation list updated %@" = "Liste de modération mise à jour %@";
+"Moderation list out of date, updated %@" = "Liste de modération périmée, mise à jour %@";
