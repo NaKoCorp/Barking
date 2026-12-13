@@ -24,6 +24,8 @@ struct ReportSheet: View {
     @State private var sharing: ReportFileItem?
     /// That folder, removed once the share sheet closes.
     @State private var sharedDir: URL?
+    /// The recap's symbol column grows with the text.
+    @ScaledMetric(relativeTo: .subheadline) private var recapTile: CGFloat = 24
 
     init(core: CoreService, target: ReportTarget, key: Data, alsoBlock: Bool = false,
          onDone: @escaping (ReportOutcome) -> Void) {
@@ -35,8 +37,6 @@ struct ReportSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.section) {
-                    Text("Step \(model.position.index) of \(model.position.count)")
-                        .font(.bMeta).foregroundStyle(Color.fgSoft)
                     switch model.step {
                     case .reason: reasonStep
                     case .messages: messagesStep
@@ -48,9 +48,11 @@ struct ReportSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .safeAreaInset(edge: .bottom) { footer }
+            .ctaBar { footer }
             .background(Color.surface)
             .navigationTitle(Text(title))
+            // Where the person stands, under the title: not a kicker above the content.
+            .navigationSubtitle(Text("Step \(model.position.index) of \(model.position.count)"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -171,43 +173,49 @@ struct ReportSheet: View {
             Text("The file is sealed: only NakoCorp can open it. Nothing leaves until you send the e-mail.")
                 .font(.bBody).foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
-            Card {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    ForEach(Array(model.recap(bundle: strings, locale: locale).enumerated()), id: \.offset) { _, line in
-                        Label { Text(verbatim: line).fixedSize(horizontal: false, vertical: true) } icon: {
-                            Image(systemName: "doc.text").foregroundStyle(Color.accent)
-                        }
-                        .font(.bBody).foregroundStyle(Color.fg)
-                    }
-                    if let category = model.category {
-                        Label {
-                            Text(verbatim: String(localized: "Reason: \(ReportModel.title(category, bundle: strings, locale: locale))",
-                                                  bundle: strings, locale: locale))
-                        } icon: { Image(systemName: "tag").foregroundStyle(Color.accent) }
-                        .font(.bBody).foregroundStyle(Color.fg)
-                    }
+            // What the file carries, one line each, each with its own symbol.
+            FormCard {
+                ForEach(model.recapLines(bundle: strings, locale: locale), id: \.self) { line in
+                    recapRow(symbol: line.symbol, text: line.text)
                 }
-                .accessibilityIdentifier("report.recap")
+                if let category = model.category {
+                    recapRow(symbol: "flag",
+                             text: String(localized: "Reason: \(ReportModel.title(category, bundle: strings, locale: locale))",
+                                          bundle: strings, locale: locale))
+                }
             }
+            .accessibilityIdentifier("report.recap")
             if !model.chosen.isEmpty {
-                FormCard {
-                    ForEach(model.chosen, id: \.id) { message in
-                        messageText(message).padding(FormRowMetrics.inset)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    SectionLabel("Messages attached")
+                    FormCard {
+                        ForEach(model.chosen, id: \.id) { message in
+                            messageText(message).padding(FormRowMetrics.inset)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
             }
             FormCard {
                 Toggle(isOn: $model.consent) {
                     Text("I agree that NakoCorp reads these messages").font(.bBody).foregroundStyle(Color.fg)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .tint(Color.accent)
+                .tint(Color.toggleOn)
                 .padding(FormRowMetrics.inset)
                 .accessibilityIdentifier("report.consent")
+            }
+            // The block is a choice of its own, apart from the consent.
+            FormCard {
                 Toggle(isOn: $model.alsoBlock) {
-                    Text("Block this contact too").font(.bBody).foregroundStyle(Color.fg)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Block this contact too").font(.bBody).foregroundStyle(Color.fg)
+                        Text("Once the e-mail is sent. They aren’t told.")
+                            .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .tint(Color.accent)
+                .tint(Color.toggleOn)
                 .padding(FormRowMetrics.inset)
                 .accessibilityIdentifier("report.block")
             }
@@ -217,17 +225,39 @@ struct ReportSheet: View {
         }
     }
 
+    /// A recap line: the symbol tile of a `FormRow`, the text in body weight.
+    private func recapRow(symbol: String, text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+            Image(systemName: symbol).font(.bSymbol(15, relativeTo: .subheadline, maximum: 22))
+                .foregroundStyle(Color.fgMuted)
+                .frame(width: min(recapTile, 32))
+                .accessibilityHidden(true)
+            Text(verbatim: text).font(.bBody).foregroundStyle(Color.fg)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, FormRowMetrics.inset)
+        .padding(.vertical, Space.s3)
+    }
+
     // MARK: Footer
 
+    /// Disabled, the button says what is missing (design system: never a
+    /// silent grey button).
     private var footer: some View {
         PrimaryButton(model.step == .recap ? "Open the e-mail" : "Continue",
-                      enabled: model.canContinue, isLoading: model.building) {
+                      enabled: model.canContinue, isLoading: model.building,
+                      reason: missing, identifier: "report.continue") {
             if model.step == .recap { Task { await send() } } else { model.next() }
         }
-        .accessibilityIdentifier("report.continue")
-        .padding(.horizontal, Space.gutter)
-        .padding(.vertical, Space.s3)
-        .background(Color.surface)
+    }
+
+    private var missing: LocalizedStringKey? {
+        switch model.step {
+        case .reason: model.category == nil ? "Choose a reason to continue" : nil
+        case .messages: nil
+        case .recap: model.consent ? nil : "Turn on the agreement to open the e-mail"
+        }
     }
 
     private func send() async {
@@ -281,25 +311,26 @@ struct ReportShareFallback: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                Text("No mail account is set up on this iPhone. Share the report with the app you write e-mails with, to \(LegalLinks.supportAddress).")
-                    .font(.bBody).foregroundStyle(Color.fg)
-                    .fixedSize(horizontal: false, vertical: true)
-                ShareLink(item: url) {
-                    Label("Share the report", systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity)
+            // Scrolls: at the largest text sizes the buttons grow instead of truncating.
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Text("No mail account is set up on this iPhone. Share the report with the app you write e-mails with, to \(LegalLinks.supportAddress).")
+                        .font(.bBody).foregroundStyle(Color.fg)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ShareLink(item: url) {
+                        ButtonLabel(title: "Share the report", kind: .primary, state: .enabled)
+                    }
+                    .buttonStyle(BarkingButtonStyle(kind: .primary, state: .enabled))
+                    .accessibilityIdentifier("report.share")
+                    SecondaryButton(copied ? "Address copied" : "Copy the address") {
+                        UIPasteboard.general.string = LegalLinks.supportAddress
+                        copied = true
+                    }
+                    .accessibilityIdentifier("report.copyAddress")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.accentFill)
-                .accessibilityIdentifier("report.share")
-                SecondaryButton(copied ? "Address copied" : "Copy the address") {
-                    UIPasteboard.general.string = LegalLinks.supportAddress
-                    copied = true
-                }
-                .accessibilityIdentifier("report.copyAddress")
-                Spacer()
+                .padding(Space.gutter)
             }
-            .padding(Space.gutter)
+            .scrollBounceBehavior(.basedOnSize)
             .background(Color.surface)
             .navigationTitle(Text("Send the report"))
             .navigationBarTitleDisplayMode(.inline)
