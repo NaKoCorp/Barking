@@ -216,7 +216,8 @@ fn photo(size: u64) -> MediaRef {
     MediaRef {
         kind: MediaKind::Photo as u8,
         source: MediaSource::Attachment(Box::new(AttachmentRef {
-            key: FileKey([0xA7; 32]),
+            key: FileKey::from_bytes(&[0xA7; 32]),
+            plain_hash: [0x5C; 32],
             chunks: chunk_count(padded),
             padded_size: padded,
             size,
@@ -277,6 +278,10 @@ fn an_attachment_is_described_without_its_key() {
     assert!(
         !plain.windows(32).any(|w| w == [0xA7; 32]),
         "the file key left the phone"
+    );
+    assert!(
+        !plain.windows(32).any(|w| w == [0x5C; 32]),
+        "the plaintext hash left: it would confirm a guessed file"
     );
     assert!(
         !plain.windows(8).any(|w| w == b"LEHV6nWB"),

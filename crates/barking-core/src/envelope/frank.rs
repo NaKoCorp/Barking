@@ -13,11 +13,13 @@
 //! ```
 //!
 //! The redacted body is the postcard of the `Body` in which each attachment
-//! reference has its file key zeroed (`FileKey::zero`) and its waveform and
-//! BlurHash preview removed (`None`); the reserved part is what was taken
-//! out, in order (`postcard((key, waveform, blurhash))` per attachment). A
+//! reference has its file key and plaintext hash zeroed (`FileKey::zero`,
+//! `[0; 32]`) and its waveform and BlurHash preview removed (`None`); the
+//! reserved part is what was taken out, in order
+//! (`postcard((key, plain_hash, waveform, blurhash))` per attachment). A
 //! text's reserved part is empty. A report can so open an attachment's
-//! description without its key (spec §2, decision 3).
+//! description without its key (spec §2, decision 3), nor a hash that would
+//! confirm a guessed file.
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -166,12 +168,18 @@ pub fn redact(body: &Body) -> Result<Redacted> {
     };
     for media in refs {
         if let MediaSource::Attachment(a) = &mut media.source {
-            let taken = (a.key.0, a.waveform.take(), a.blurhash.take());
+            let taken = (
+                *a.key.as_bytes(),
+                a.plain_hash,
+                a.waveform.take(),
+                a.blurhash.take(),
+            );
             let bytes = Zeroizing::new(
                 postcard::to_allocvec(&taken).map_err(|_| CoreError::Malformed("body"))?,
             );
             reserved.extend_from_slice(&bytes);
             a.key = FileKey::zero();
+            a.plain_hash = [0; 32];
         }
     }
     let Body::Ext { data: redacted, .. } = content.to_body() else {

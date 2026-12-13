@@ -15,7 +15,7 @@
 //!
 //! Postcard, then sealed by [`crate::moderation::seal`]. An item carries the
 //! redacted body and the digest of its reserved part (an attachment's key,
-//! waveform and preview): the frank verifies without them, so no key leaves
+//! plaintext hash, waveform and preview): the frank verifies without them, so no key leaves
 //! the phone. Caps: [`MAX_ITEMS`] messages, [`MAX_FILE_LEN`] bytes sealed.
 
 use serde::{Deserialize, Serialize};

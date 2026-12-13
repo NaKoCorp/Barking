@@ -2116,7 +2116,7 @@ mod tests {
             MediaKind::File,
         ] {
             let one = attachment(kind, 9000);
-            let other = with_ref(one.clone(), |a| a.key = FileKey([9; 32]));
+            let other = with_ref(one.clone(), |a| a.key = FileKey::from_bytes(&[9; 32]));
             let first = album(vec![one.clone(), one.clone()]).to_body();
             let second = album(vec![one.clone(), other]).to_body();
             assert_ne!(first, second);
