@@ -1188,6 +1188,10 @@
 "The file is sealed: only NakoCorp can open it. Nothing leaves until you send the e-mail." = "Le fichier est scellé : seul NakoCorp peut l’ouvrir. Rien ne part tant que tu n’envoies pas l’e-mail.";
 "I agree that NakoCorp reads these messages" = "J’accepte que NakoCorp lise ces messages";
 "Block this contact too" = "Bloquer aussi ce contact";
+"Once the e-mail is sent. They aren’t told." = "Une fois l’e-mail envoyé. Cette personne n’est pas prévenue.";
+"Messages attached" = "Messages joints";
+"Choose a reason to continue" = "Choisis un motif pour continuer";
+"Turn on the agreement to open the e-mail" = "Active l’accord pour ouvrir l’e-mail";
 "The report could not be prepared. Try again." = "Le signalement n’a pas pu être préparé. Réessaie.";
 "Open the e-mail" = "Ouvrir l’e-mail";
 "No mail account is set up on this iPhone. Share the report with the app you write e-mails with, to %@." = "Aucun compte mail n’est configuré sur cet iPhone. Partage le signalement avec l’app qui te sert à écrire tes e-mails, à %@.";
