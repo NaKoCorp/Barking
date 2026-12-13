@@ -11,7 +11,14 @@ publish.workspace = true
 server = ["dep:tracing-subscriber"]
 # HTTPS fetch of the moderation bulletin: the node and the CLI, never the
 # app (it gets the bulletin from the nodes).
-fetch = ["dep:reqwest", "dep:webpki-roots"]
+fetch = [
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:tokio-rustls",
+    "dep:webpki-roots",
+    "tokio/net",
+]
 
 [dependencies]
 argon2.workspace = true
@@ -22,9 +29,11 @@ chacha20poly1305.workspace = true
 data-encoding.workspace = true
 ed25519-dalek.workspace = true
 hkdf.workspace = true
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, features = ["client", "http1"], optional = true }
+hyper-util = { workspace = true, features = ["tokio"], optional = true }
 postcard.workspace = true
 quinn.workspace = true
-reqwest = { workspace = true, features = ["rustls-no-provider"], optional = true }
 rand_core.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
@@ -32,6 +41,7 @@ rustls-webpki.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio-rustls = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 x25519-dalek.workspace = true

@@ -2,14 +2,25 @@
 //! `barking bulletin verify <url>`. The app never calls it: it gets the
 //! bulletin from the nodes.
 //!
-//! The GIF client's settings (`barking-net` `HttpsTransport`): reqwest over
-//! rustls with `ring` and the webpki roots, HTTPS only, HTTP/1.1, no
-//! redirect, no proxy, no cookie, no connection kept, and a body capped at
-//! [`crate::bulletin::MAX_BYTES`]. Neither the URL nor a reqwest error is
-//! returned: the caller logs the kind only.
+//! A single HTTP/1.1 GET over rustls (`ring`, the webpki roots), written on
+//! hyper's connection API rather than reqwest: reqwest 0.13 brings
+//! `rustls-platform-verifier` and with it `openssl-probe`, which the node's
+//! build refuses (`scripts/repro-build.sh`). HTTPS only, no redirect, no
+//! proxy, no cookie, no connection kept, 20 s for the whole exchange, and a
+//! body capped at [`crate::bulletin::MAX_BYTES`]. Neither the URL nor an
+//! error's detail is returned: the caller logs the kind only.
 
 use std::sync::Arc;
 use std::time::Duration;
+
+use http_body_util::{BodyExt, Empty};
+use hyper::body::Bytes;
+use hyper::{Request, Uri, header};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
+use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsConnector;
 
 use crate::bulletin::MAX_BYTES;
 
@@ -31,38 +42,77 @@ pub enum FetchError {
 
 /// The body of `url`, at most `MAX_BYTES`.
 pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchError> {
-    if !url.starts_with("https://") {
+    let uri: Uri = url.parse().map_err(|_| FetchError::NotHttps)?;
+    if uri.scheme_str() != Some("https") || uri.host().is_none() {
         return Err(FetchError::NotHttps);
     }
-    let client = reqwest::Client::builder()
-        .tls_backend_preconfigured(tls_config()?)
-        .http1_only()
-        .https_only(true)
-        .user_agent(USER_AGENT)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .pool_max_idle_per_host(0)
-        .timeout(TIMEOUT)
-        .build()
+    tokio::time::timeout(TIMEOUT, get(&uri))
+        .await
+        .map_err(|_| FetchError::Unreachable)?
+}
+
+/// Stops the connection's task however [`get`] returns.
+struct Driver(JoinHandle<()>);
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn get(uri: &Uri) -> Result<Vec<u8>, FetchError> {
+    let unreachable = |_| FetchError::Unreachable;
+    let authority = uri.authority().ok_or(FetchError::NotHttps)?.as_str();
+    let host = uri
+        .host()
+        .ok_or(FetchError::NotHttps)?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| FetchError::Unreachable)?;
+    let tcp = TcpStream::connect((host, uri.port_u16().unwrap_or(443)))
+        .await
+        .map_err(unreachable)?;
+    let tls = TlsConnector::from(Arc::new(tls_config()?))
+        .connect(name, tcp)
+        .await
+        .map_err(unreachable)?;
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
         .map_err(|_| FetchError::Unreachable)?;
-    let mut resp = client
-        .get(url)
-        .send()
+    let _driver = Driver(tokio::spawn(async move {
+        let _ = conn.await;
+    }));
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let req = Request::get(path)
+        .header(header::HOST, authority)
+        .header(header::USER_AGENT, USER_AGENT)
+        .header(header::CONNECTION, "close")
+        .body(Empty::<Bytes>::new())
+        .map_err(|_| FetchError::Unreachable)?;
+    let mut resp = sender
+        .send_request(req)
         .await
         .map_err(|_| FetchError::Unreachable)?;
     let status = resp.status().as_u16();
     if status != 200 {
         return Err(FetchError::Status(status));
     }
-    if resp.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+    let declared = resp
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > MAX_BYTES as u64) {
         return Err(FetchError::TooLarge);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|_| FetchError::Unreachable)? {
-        if chunk.len() > MAX_BYTES - body.len() {
-            return Err(FetchError::TooLarge);
+    while let Some(frame) = resp.body_mut().frame().await {
+        let frame = frame.map_err(|_| FetchError::Unreachable)?;
+        if let Ok(chunk) = frame.into_data() {
+            if chunk.len() > MAX_BYTES - body.len() {
+                return Err(FetchError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
         }
-        body.extend_from_slice(&chunk);
     }
     Ok(body)
 }
@@ -88,9 +138,13 @@ mod tests {
 
     #[tokio::test]
     async fn only_https_is_fetched() {
-        assert_eq!(
-            fetch("http://www.nakocorp.com/moderation/bulletin.json").await,
-            Err(FetchError::NotHttps)
-        );
+        for url in [
+            "http://www.nakocorp.com/moderation/bulletin.json",
+            "www.nakocorp.com/moderation/bulletin.json",
+            "https:///moderation/bulletin.json",
+            "not a url",
+        ] {
+            assert_eq!(fetch(url).await, Err(FetchError::NotHttps), "{url}");
+        }
     }
 }
