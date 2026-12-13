@@ -115,6 +115,14 @@ struct NetworkView: View {
                 Text("last sync \(at.formatted(date: .omitted, time: .shortened))")
                     .font(.bMeta).foregroundStyle(Color.fgSoft)
             }
+            // Redrawn each minute, so the age keeps up.
+            TimelineView(.everyMinute) { context in
+                Text(verbatim: NetworkModel.bulletinLine(model.moderation, now: context.date,
+                                                         bundle: .strings(for: locale), locale: locale))
+                    .font(.bMeta)
+                    .foregroundStyle(model.moderation?.stale == true ? Color.warnFg : Color.fgSoft)
+            }
+            .accessibilityIdentifier("network.bulletin")
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.surfaceCard, in: .rect(cornerRadius: Radius.card))
