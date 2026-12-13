@@ -125,8 +125,8 @@ jobs:
 
       - name: The binaries carry the tag's version
         run: |
-          for f in release/barking-cli-* release/barking-node-* release/barking-push-*; do
-            case "$f" in "release/barking-cli-${VERSION}-"*|"release/barking-node-${VERSION}-"*|"release/barking-push-${VERSION}-"*) ;; *) echo "unexpected binary: $f" >&2; exit 1 ;; esac
+          for f in release/barking-cli-* release/barking-node-* release/barking-push-* release/barking-gate-*; do
+            case "$f" in "release/barking-cli-${VERSION}-"*|"release/barking-node-${VERSION}-"*|"release/barking-push-${VERSION}-"*|"release/barking-gate-${VERSION}-"*) ;; *) echo "unexpected binary: $f" >&2; exit 1 ;; esac
           done
           (cd release && sha256sum -c SHA256SUMS)
 
@@ -154,6 +154,7 @@ jobs:
             release/barking-cli-*
             release/barking-node-*
             release/barking-push-*
+            release/barking-gate-*
 
       - name: Attach the files and publish the release
         env:
@@ -168,7 +169,7 @@ jobs:
           fi
           # A previous run may have attached some of the files already: replace them.
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
-            release/barking-cli-* release/barking-node-* release/barking-push-* release/SHA256SUMS
+            release/barking-cli-* release/barking-node-* release/barking-push-* release/barking-gate-* release/SHA256SUMS
           # A pre-release (vX.Y.Z-rc.N) must not become the repository's latest release.
           case "$TAG" in
             *-*) gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease ;;
