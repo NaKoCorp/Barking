@@ -93,7 +93,7 @@ fn deposit_at(s: &mut NodeStore, p: &Packet, now: u64) {
     let bits = rules::required_pow_bits(s, &policy(), &p.mailbox, p.tier).unwrap();
     let nonce = pow::solve(&pow::content_hash(&p.encode()), &p.mailbox, bits).unwrap();
     assert_eq!(
-        rules::deposit(s, &policy(), &p.encode(), nonce, now).unwrap(),
+        rules::deposit(s, &policy(), &p.encode(), nonce, None, now).unwrap(),
         Ok(())
     );
 }
@@ -187,7 +187,7 @@ fn ack_marks_only_ack_subscribers() {
     deposit_at(&mut s, &m, NOW);
     assert_eq!(take_due(&mut s, NOW, 100).unwrap(), vec![order(&msgs)]);
     assert_eq!(
-        rules::deposit(&mut s, &policy(), &ack_of(&m).encode(), 0, NOW + 120).unwrap(),
+        rules::deposit(&mut s, &policy(), &ack_of(&m).encode(), 0, None, NOW + 120).unwrap(),
         Ok(())
     );
     assert_eq!(
@@ -214,13 +214,13 @@ fn replicated_ack_marks_once() {
     deposit_at(&mut s, &m, NOW);
     let a = ack_of(&m).encode();
     assert_eq!(
-        rules::deposit(&mut s, &policy(), &a, 0, NOW + 1).unwrap(),
+        rules::deposit(&mut s, &policy(), &a, 0, None, NOW + 1).unwrap(),
         Ok(())
     );
     assert_eq!(take_due(&mut s, NOW + 1, 100).unwrap(), vec![order(&acks)]);
     // The same ack arriving again by replication is already known.
     assert_eq!(
-        rules::store_copy(&mut s, &policy(), &a, 0, NOW + 120).unwrap(),
+        rules::store_copy(&mut s, &policy(), &a, 0, None, NOW + 120).unwrap(),
         Ok(())
     );
     assert!(take_due(&mut s, NOW + 120, 100).unwrap().is_empty());
@@ -233,7 +233,7 @@ fn ack_arriving_by_replication_marks_ack_subscribers() {
     let m = acked_message(1, NOW + 86_400);
     deposit_at(&mut s, &m, NOW);
     assert_eq!(
-        rules::store_copy(&mut s, &policy(), &ack_of(&m).encode(), 0, NOW + 1).unwrap(),
+        rules::store_copy(&mut s, &policy(), &ack_of(&m).encode(), 0, None, NOW + 1).unwrap(),
         Ok(())
     );
     assert_eq!(take_due(&mut s, NOW + 1, 100).unwrap(), vec![order(&acks)]);
@@ -267,7 +267,7 @@ fn acked_message_purge_does_not_mark() {
     let m = acked_message(1, NOW + 60);
     deposit_at(&mut s, &m, NOW);
     assert_eq!(
-        rules::deposit(&mut s, &policy(), &ack_of(&m).encode(), 0, NOW + 1).unwrap(),
+        rules::deposit(&mut s, &policy(), &ack_of(&m).encode(), 0, None, NOW + 1).unwrap(),
         Ok(())
     );
     assert_eq!(take_due(&mut s, NOW + 1, 100).unwrap(), vec![order(&acks)]);
@@ -352,7 +352,7 @@ fn known_packet_does_not_mark() {
     assert_eq!(take_due(&mut s, NOW, 100).unwrap().len(), 1);
     // The replicated copy of the same message is already known.
     assert_eq!(
-        rules::store_copy(&mut s, &policy(), &p.encode(), 0, NOW + 120).unwrap(),
+        rules::store_copy(&mut s, &policy(), &p.encode(), 0, None, NOW + 120).unwrap(),
         Ok(())
     );
     assert!(take_due(&mut s, NOW + 120, 100).unwrap().is_empty());

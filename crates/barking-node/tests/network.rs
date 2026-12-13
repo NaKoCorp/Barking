@@ -365,11 +365,11 @@ async fn old_version_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hello_v7_is_refused() {
-    // Protocol 8 is the oldest a node serves: an older peer is told so.
+async fn hello_v8_is_refused() {
+    // Protocol 9 is the oldest a node serves: an older peer is told so.
     let (_d, path) = db();
     let node = start(&path);
-    for (version, min_version) in [(2, 2), (7, 2), (7, 7)] {
+    for (version, min_version) in [(2, 2), (8, 2), (8, 8)] {
         let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
         let resp = client::request(
             &conn,
@@ -383,12 +383,12 @@ async fn hello_v7_is_refused() {
         assert_eq!(resp, Response::Error(ErrorReason::VersionTooOld));
         conn.close(0u32.into(), b"");
     }
-    // A peer that reaches 8 is served: the node announces 8 and its minimum, 8.
+    // A peer that reaches 9 is served: the node announces 9 and its minimum, 9.
     let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
     let resp = client::request(
         &conn,
         &Request::Hello {
-            version: 8,
+            version: 9,
             min_version: 2,
         },
     )
@@ -402,7 +402,7 @@ async fn hello_v7_is_refused() {
             ..
         } => {
             assert_eq!(version, PROTOCOL_VERSION);
-            assert_eq!(min_version, 8);
+            assert_eq!(min_version, 9);
             assert_eq!(node_id, node.id);
         }
         other => panic!("expected Hello, got {other:?}"),
@@ -614,6 +614,7 @@ async fn dht_requests_unsupported() {
         Request::Store {
             packet: message(1, 1),
             pow: 0,
+            admission: None,
         },
         Request::FindValue {
             mailbox: MailboxId([1; 16]),
@@ -1896,6 +1897,7 @@ async fn invalid_pow_never_takes_db_job() {
             .request(&Request::Deposit {
                 packet: p,
                 pow: bad,
+                admission: None,
             })
             .await
             .unwrap();
@@ -2120,7 +2122,7 @@ async fn info_request_answers_over_quic() {
         .unwrap()
         .expect("the node answers Info");
     assert_eq!(report.software, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.protocol, 8);
+    assert_eq!(report.protocol, 9);
     assert_eq!(report.protocol, PROTOCOL_VERSION);
     assert_eq!(report.uptime_secs % 3600, 0);
     assert_eq!(report.push_link, None);

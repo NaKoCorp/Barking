@@ -25,6 +25,7 @@
 //!   `ACK_BASE + seq` of acks.
 
 use barking_packet::{Kind, MailboxId, OVERHEAD, Packet, PacketId, Tier, ack};
+use barking_proto::admission::AdmissionProof;
 use barking_proto::{ErrorReason, pow};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -130,12 +131,40 @@ pub fn precheck(
     Ok(())
 }
 
+/// The admission check of a deposit (`copy`: false) or a copy (spec §8.4),
+/// after `precheck`, before the database: nothing under an open rule or for
+/// an acknowledgement; otherwise a valid proof for this packet.
+pub fn admit(
+    rule: &crate::moderation::Rule,
+    bytes: &[u8],
+    admission: Option<&AdmissionProof>,
+    now: u64,
+    copy: bool,
+) -> core::result::Result<(), ErrorReason> {
+    let crate::moderation::Rule::Closed(section) = rule else {
+        return Ok(());
+    };
+    let p = parse_checked(bytes, now)?;
+    if p.kind != Kind::Message {
+        return Ok(());
+    }
+    crate::moderation::check(
+        section,
+        admission,
+        &pow::content_hash(bytes),
+        u64::from(p.expires_at),
+        now,
+        copy,
+    )
+}
+
 /// Validates and records a deposit. `Err`: storage; `Ok(Err(reason))`: refusal.
 pub fn deposit(
     store: &mut NodeStore,
     policy: &Policy,
     bytes: &[u8],
     pow_nonce: u64,
+    admission: Option<&AdmissionProof>,
     now: u64,
 ) -> Result<core::result::Result<(), ErrorReason>> {
     let packet = match parse_checked(bytes, now) {
@@ -149,6 +178,7 @@ pub fn deposit(
             &packet,
             bytes,
             pow_nonce,
+            admission,
             now,
             Difficulty::Progressive,
         ),
@@ -222,12 +252,14 @@ enum Difficulty {
     Base,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deposit_message(
     store: &mut NodeStore,
     policy: &Policy,
     p: &Packet,
     bytes: &[u8],
     nonce: u64,
+    admission: Option<&AdmissionProof>,
     now: u64,
     difficulty: Difficulty,
 ) -> Result<core::result::Result<(), ErrorReason>> {
@@ -241,6 +273,18 @@ fn deposit_message(
     )?;
     if known {
         return Ok(Ok(()));
+    }
+    // An admission key serves one packet (spec §8.4): another packet under
+    // a key already stored is refused.
+    if let Some(a) = admission {
+        let reused: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM packets WHERE admit_key=?1)",
+            params![&a.admit_key[..]],
+            |r| r.get(0),
+        )?;
+        if reused {
+            return Ok(Err(ErrorReason::NotAdmitted));
+        }
     }
     let in_box: i64 = tx.query_row(
         "SELECT COUNT(*) FROM packets WHERE mailbox=?1",
@@ -263,7 +307,7 @@ fn deposit_message(
         return Ok(Err(ErrorReason::NodeFull));
     }
     tx.execute(
-        "INSERT INTO packets(id,mailbox,kind,tier,expires_at,received_at,hash,bytes,pow) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        "INSERT INTO packets(id,mailbox,kind,tier,expires_at,received_at,hash,bytes,pow,admission,admit_key) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             &p.id.0[..],
             &p.mailbox.0[..],
@@ -274,7 +318,9 @@ fn deposit_message(
             &hash[..],
             bytes,
             // The nonce is kept as is (reinterpreted as i64, losslessly).
-            nonce as i64
+            nonce as i64,
+            admission.map(|a| postcard::to_allocvec(a).expect("a proof always encodes")),
+            admission.map(|a| a.admit_key.to_vec()),
         ],
     )?;
     add_stored_bytes(&tx, i(len))?;
@@ -493,6 +539,7 @@ pub fn store_copy(
     policy: &Policy,
     packet: &[u8],
     pow_nonce: u64,
+    admission: Option<&AdmissionProof>,
     now: u64,
 ) -> Result<core::result::Result<(), ErrorReason>> {
     let p = match parse_checked(packet, now) {
@@ -500,9 +547,16 @@ pub fn store_copy(
         Err(r) => return Ok(Err(r)),
     };
     match p.kind {
-        Kind::Message => {
-            deposit_message(store, policy, &p, packet, pow_nonce, now, Difficulty::Base)
-        }
+        Kind::Message => deposit_message(
+            store,
+            policy,
+            &p,
+            packet,
+            pow_nonce,
+            admission,
+            now,
+            Difficulty::Base,
+        ),
         Kind::Ack => deposit_ack(store, policy, &p, packet, now),
     }
 }
@@ -575,6 +629,8 @@ pub struct CopyItem {
     pub is_ack: bool,
     /// Tier (ack: S; unreadable column: L, the strongest surcharge).
     pub tier: Tier,
+    /// The admission proof kept at deposit (protocol 9), if any.
+    pub admission: Option<AdmissionProof>,
 }
 
 /// Everything the node holds for `mailbox` that has not expired: acks
@@ -599,10 +655,11 @@ pub fn copy_items(
             hash,
             is_ack: true,
             tier: Tier::S,
+            admission: None,
         });
     }
     let mut st = conn.prepare_cached(
-        "SELECT bytes, pow, hash, tier FROM packets WHERE mailbox=?1 AND expires_at>?2 ORDER BY seq",
+        "SELECT bytes, pow, hash, tier, admission FROM packets WHERE mailbox=?1 AND expires_at>?2 ORDER BY seq",
     )?;
     let mut rows = st.query(params![&mailbox.0[..], now])?;
     while let Some(row) = rows.next()? {
@@ -614,12 +671,16 @@ pub fn copy_items(
             .ok()
             .and_then(tier_from_byte)
             .unwrap_or(Tier::L);
+        let admission = row
+            .get::<_, Option<Vec<u8>>>(4)?
+            .and_then(|b| postcard::from_bytes(&b).ok());
         out.push(CopyItem {
             bytes,
             pow: nonce as u64,
             hash,
             is_ack: false,
             tier,
+            admission,
         });
     }
     Ok(Ok(out))

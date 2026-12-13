@@ -4,12 +4,16 @@
 //!
 //! A bad fetch or a refused bulletin keeps the previous one. Serving logs
 //! nothing; a failed fetch logs its kind only, never the URL.
+//!
+//! The bulletin's `admission` section (spec §8.5, §8.6) decides whether a
+//! deposit needs an admission proof: [`Moderation::rule`].
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use barking_proto::admission::{self, AdmissionProof, Section, day_of};
 use barking_proto::bulletin::{self, Refusal, Trust};
-use barking_proto::{BULLETIN_PART_BYTES, BulletinPart};
+use barking_proto::{BULLETIN_PART_BYTES, BulletinPart, ErrorReason};
 use ed25519_dalek::VerifyingKey;
 use tokio::sync::watch;
 
@@ -29,6 +33,50 @@ struct State {
     issued_at: u64,
     bytes: Option<Arc<Vec<u8>>>,
     retired: Vec<[u8; 8]>,
+    /// The held bulletin's admission section; an absent or malformed one
+    /// lists no key.
+    admission: Arc<Section>,
+}
+
+/// Whether a deposit needs an admission proof (spec §8.6).
+#[derive(Clone, Debug)]
+pub enum Rule {
+    /// No proof needed: the signed opening, no bulletin ever held, or the
+    /// held bulletin, even expired, has no key for today.
+    Open,
+    /// A valid proof needed, checked against these keys.
+    Closed(Arc<Section>),
+}
+
+/// How far back a copy's token may date from its packet's expiry (spec
+/// §8.4): the bound of loss P7.
+pub const COPY_WINDOW_DAYS: u32 = 8;
+
+/// Checks the admission proof of a message (spec §8.4), after its shape and
+/// work: day, then token, then packet signature. `copy`: a replicated
+/// packet, whose token may date from up to `COPY_WINDOW_DAYS` before the
+/// day of `expires_at`; a deposit's day is today give or take one.
+pub fn check(
+    section: &Section,
+    proof: Option<&AdmissionProof>,
+    content_hash: &[u8; 32],
+    expires_at: u64,
+    now: u64,
+    copy: bool,
+) -> Result<(), ErrorReason> {
+    let proof = proof.ok_or(ErrorReason::NotAdmitted)?;
+    let today = day_of(now);
+    let day_ok = if copy {
+        let oldest = day_of(expires_at).saturating_sub(COPY_WINDOW_DAYS);
+        proof.day >= oldest && proof.day <= today.saturating_add(1)
+    } else {
+        proof.day.abs_diff(today) <= 1
+    };
+    if !day_ok {
+        return Err(ErrorReason::NotAdmitted);
+    }
+    let key = section.key(proof.day).ok_or(ErrorReason::NotAdmitted)?;
+    admission::verify_proof(key, proof, content_hash).map_err(|_| ErrorReason::NotAdmitted)
 }
 
 impl Moderation {
@@ -62,9 +110,27 @@ impl Moderation {
                 st.retired.push(id);
             }
         }
+        st.admission = Arc::new(Section::parse(b.admission.as_ref()).unwrap_or_else(|| {
+            tracing::warn!("moderation: admission section malformed, read as listing no key");
+            Section::default()
+        }));
         st.issued_at = b.issued_at;
         st.bytes = Some(Arc::new(b.bytes));
         Ok(true)
+    }
+
+    /// Whether a deposit at `now` needs an admission proof (spec §8.6).
+    pub fn rule(&self, now: u64) -> Rule {
+        let st = self.state.lock().expect("moderation lock");
+        if st.bytes.is_none() || st.admission.open || st.admission.key(day_of(now)).is_none() {
+            return Rule::Open;
+        }
+        Rule::Closed(Arc::clone(&st.admission))
+    }
+
+    /// The held bulletin's admission section (gates and keys).
+    pub fn admission(&self) -> Arc<Section> {
+        Arc::clone(&self.state.lock().expect("moderation lock").admission)
     }
 
     /// `issued_at` of the bulletin held, if any.
@@ -179,6 +245,144 @@ mod tests {
         assert_eq!(m.accept(&file(&key, NOW, 0), NOW), Ok(false));
         assert_eq!(m.accept(&file(&key, NOW + 5, 0), NOW), Ok(true));
         assert_eq!(m.issued_at(), Some(NOW + 5));
+    }
+
+    fn file_with(key: &SigningKey, issued_at: u64, admission: serde_json::Value) -> Vec<u8> {
+        let payload = serde_json::json!({
+            "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 3600,
+            "exclusions": [], "stats": {}, "retired_keys": [], "admission": admission
+        });
+        bulletin::sign_file(&serde_json::to_vec(&payload).unwrap(), &[key])
+    }
+
+    fn section(open: bool, keys: Vec<admission::DayKey>) -> serde_json::Value {
+        Section {
+            open,
+            gates: Vec::new(),
+            keys,
+        }
+        .to_json()
+    }
+
+    fn today() -> u32 {
+        day_of(NOW)
+    }
+
+    /// A proof for `packet` from a token of `secret`'s day.
+    fn proof_for(secret: &admission::DaySecret, packet: &[u8]) -> AdmissionProof {
+        let key = secret.public().unwrap();
+        let (pending, blinded) = admission::blind(&key, &mut rand::rng()).unwrap();
+        let token = pending
+            .finalize(&key, &secret.sign(&blinded).unwrap())
+            .unwrap();
+        token.prove(&barking_proto::pow::content_hash(packet))
+    }
+
+    #[test]
+    fn open_when_no_bulletin_was_ever_held() {
+        let (_, m) = setup();
+        assert!(matches!(m.rule(NOW), Rule::Open));
+    }
+
+    #[test]
+    fn open_when_the_bulletin_says_so_and_closed_again_with_keys() {
+        let (key, m) = setup();
+        let secret = admission::DaySecret::generate(today()).unwrap();
+        let k = secret.public().unwrap();
+        m.accept(&file_with(&key, NOW, section(true, vec![k.clone()])), NOW)
+            .unwrap();
+        assert!(matches!(m.rule(NOW), Rule::Open));
+        m.accept(&file_with(&key, NOW + 1, section(false, vec![k])), NOW)
+            .unwrap();
+        assert!(matches!(m.rule(NOW), Rule::Closed(_)));
+    }
+
+    #[test]
+    fn open_when_the_held_bulletin_has_no_key_for_today() {
+        let (key, m) = setup();
+        // No section at all: no key.
+        m.accept(&file(&key, NOW, 0), NOW).unwrap();
+        assert!(matches!(m.rule(NOW), Rule::Open));
+        // Keys for yesterday only: open today, closed yesterday.
+        let past = admission::DaySecret::generate(today() - 1).unwrap();
+        m.accept(
+            &file_with(&key, NOW + 1, section(false, vec![past.public().unwrap()])),
+            NOW,
+        )
+        .unwrap();
+        assert!(matches!(m.rule(NOW), Rule::Open));
+        assert!(matches!(m.rule(NOW - DAY), Rule::Closed(_)));
+    }
+
+    #[test]
+    fn an_expired_bulletin_with_keys_keeps_the_node_closed() {
+        let (key, m) = setup();
+        let secret = admission::DaySecret::generate(today()).unwrap();
+        m.accept(
+            &file_with(&key, NOW, section(false, vec![secret.public().unwrap()])),
+            NOW,
+        )
+        .unwrap();
+        // Past its expiry (one hour), no newer bulletin, same day: still
+        // closed.
+        assert_eq!(day_of(NOW + 5_000), today());
+        assert!(matches!(m.rule(NOW + 5_000), Rule::Closed(_)));
+    }
+
+    const DAY: u64 = 86_400;
+
+    #[test]
+    fn a_proof_is_checked_day_token_then_signature() {
+        let secret = admission::DaySecret::generate(today()).unwrap();
+        let other = admission::DaySecret::generate(today()).unwrap();
+        let s = Section {
+            open: false,
+            gates: Vec::new(),
+            keys: vec![secret.public().unwrap()],
+        };
+        let packet = b"a packet".to_vec();
+        let hash = barking_proto::pow::content_hash(&packet);
+        let exp = NOW + 7 * DAY;
+        let good = proof_for(&secret, &packet);
+        assert_eq!(check(&s, Some(&good), &hash, exp, NOW, false), Ok(()));
+        // No proof.
+        assert_eq!(
+            check(&s, None, &hash, exp, NOW, false),
+            Err(ErrorReason::NotAdmitted)
+        );
+        // Another packet.
+        let other_hash = barking_proto::pow::content_hash(b"another");
+        assert_eq!(
+            check(&s, Some(&good), &other_hash, exp, NOW, false),
+            Err(ErrorReason::NotAdmitted)
+        );
+        // A token signed by a key that is not the bulletin's.
+        let forged = proof_for(&other, &packet);
+        assert_eq!(
+            check(&s, Some(&forged), &hash, exp, NOW, false),
+            Err(ErrorReason::NotAdmitted)
+        );
+        // A bad packet signature.
+        let mut bad_sig = good.clone();
+        bad_sig.packet_sig[0] ^= 1;
+        assert_eq!(
+            check(&s, Some(&bad_sig), &hash, exp, NOW, false),
+            Err(ErrorReason::NotAdmitted)
+        );
+        // Wrong day: a deposit two days later is refused, a copy is not.
+        assert_eq!(
+            check(&s, Some(&good), &hash, exp, NOW + 2 * DAY, false),
+            Err(ErrorReason::NotAdmitted)
+        );
+        assert_eq!(
+            check(&s, Some(&good), &hash, exp, NOW + 2 * DAY, true),
+            Ok(())
+        );
+        // A copy whose token is older than 8 days before the expiry.
+        assert_eq!(
+            check(&s, Some(&good), &hash, NOW + 10 * DAY, NOW + 2 * DAY, true),
+            Err(ErrorReason::NotAdmitted)
+        );
     }
 
     #[test]

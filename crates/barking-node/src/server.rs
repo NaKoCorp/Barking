@@ -101,6 +101,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use barking_dht::DiversityLimits;
 use barking_packet::Tier;
+use barking_proto::client::Client;
 use barking_proto::client::MIN_PROTOCOL_VERSION;
 use barking_proto::frame::{self, FrameError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
 use barking_proto::push::RelayRef;
@@ -244,6 +245,10 @@ pub struct ServerConfig {
     /// would. Default: false.
     #[cfg(feature = "test-harness")]
     pub test_swallow_deposits: bool,
+    /// Tests only (feature `test-harness`): where every gate is reached,
+    /// in place of its listed host. Default: `None`.
+    #[cfg(feature = "test-harness")]
+    pub test_gate_addr: Option<SocketAddr>,
     /// Tests only (feature `test-harness`): delays every response (`Hello`
     /// included) by this much, as a slow link would. Default: `None`.
     #[cfg(feature = "test-harness")]
@@ -364,7 +369,7 @@ impl ReplicationStats {
 }
 
 /// Error reasons, in the order of `reason_index`.
-const REASONS: [ErrorReason; 17] = [
+const REASONS: [ErrorReason; 20] = [
     ErrorReason::VersionTooOld,
     ErrorReason::Malformed,
     ErrorReason::Expired,
@@ -382,6 +387,9 @@ const REASONS: [ErrorReason; 17] = [
     ErrorReason::NotFound,
     ErrorReason::SlotProofRequired,
     ErrorReason::SlotTooLarge,
+    ErrorReason::NotAdmitted,
+    ErrorReason::UnknownGate,
+    ErrorReason::GateUnreachable,
 ];
 
 fn reason_index(r: ErrorReason) -> usize {
@@ -404,6 +412,9 @@ fn reason_index(r: ErrorReason) -> usize {
         ErrorReason::NotFound => 14,
         ErrorReason::SlotProofRequired => 15,
         ErrorReason::SlotTooLarge => 16,
+        ErrorReason::NotAdmitted => 17,
+        ErrorReason::UnknownGate => 18,
+        ErrorReason::GateUnreachable => 19,
     }
 }
 
@@ -690,6 +701,8 @@ impl ServerConfig {
             #[cfg(feature = "test-harness")]
             test_swallow_deposits: false,
             #[cfg(feature = "test-harness")]
+            test_gate_addr: None,
+            #[cfg(feature = "test-harness")]
             test_response_delay: None,
             #[cfg(feature = "test-harness")]
             test_send_rate: None,
@@ -750,7 +763,12 @@ pub(crate) struct Shared {
     /// Attachment chunks (protocol 7).
     pub(crate) chunks: Chunks,
     /// The moderation bulletin (protocol 8).
-    moderation: Arc<Moderation>,
+    pub(crate) moderation: Arc<Moderation>,
+    /// This node's certificate, presented to a gate (`Request::Issue`).
+    gate_identity: tls::NodeIdentity,
+    /// Tests only: see `ServerConfig::test_gate_addr`.
+    #[cfg(feature = "test-harness")]
+    test_gate_addr: Option<SocketAddr>,
     /// Tests only: see `ServerConfig::test_swallow_deposits`.
     #[cfg(feature = "test-harness")]
     swallow_deposits: bool,
@@ -1141,6 +1159,9 @@ pub async fn run(
         info: Arc::clone(&info),
         chunks,
         moderation: Arc::clone(&config.moderation),
+        gate_identity: tls::NodeIdentity::new(&config.key),
+        #[cfg(feature = "test-harness")]
+        test_gate_addr: config.test_gate_addr,
         #[cfg(feature = "test-harness")]
         swallow_deposits: config.test_swallow_deposits,
         #[cfg(feature = "test-harness")]
@@ -1803,15 +1824,31 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
         Request::Deposit { .. } | Request::Store { .. } if shared.swallows_deposits() => {
             Stored::Done(Response::Ok)
         }
-        Request::Deposit { packet, pow } => {
-            // Shape, expiry and proof at the base difficulty are checked before
-            // taking a slot in the database queue.
-            if let Err(r) = rules::precheck(&shared.policy, &packet, pow, unix_now()) {
+        Request::Deposit {
+            packet,
+            pow,
+            admission,
+        } => {
+            // Shape, expiry, proof at the base difficulty, then admission
+            // (spec §8.4), are checked before taking a slot in the database
+            // queue.
+            let now = unix_now();
+            if let Err(r) = rules::precheck(&shared.policy, &packet, pow, now) {
                 return Stored::Done(Response::Error(r));
             }
+            let rule = shared.moderation.rule(now);
+            if let Err(r) = rules::admit(&rule, &packet, admission.as_ref(), now, false) {
+                return Stored::Done(Response::Error(r));
+            }
+            // Under an open rule a proof is not checked, so not kept: a copy
+            // carries only proofs that were verified.
+            let admission = match rule {
+                moderation::Rule::Closed(_) => admission,
+                moderation::Rule::Open => None,
+            };
             match shared
                 .with_store(false, Some(group), move |s, p| {
-                    rules::deposit(s, p, &packet, pow, unix_now())
+                    rules::deposit(s, p, &packet, pow, admission.as_ref(), unix_now())
                 })
                 .await
             {
@@ -2005,6 +2042,16 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
         Request::Bulletin { have, part } => {
             Stored::Done(Response::Bulletin(shared.moderation.answer(have, part)))
         }
+        // Relayed to a listed gate, behind the base work; nothing logged
+        // (spec §8.3, §8.7).
+        Request::Issue { gate, sealed, pow } => {
+            Stored::Done(match issue(shared, gate, sealed, pow).await {
+                Ok(sealed) => Response::Issued { sealed },
+                Err(r) => Response::Error(r),
+            })
+        }
+        // Asked of a gate, not of a node.
+        Request::GateKeys => Stored::Done(Response::Error(ErrorReason::Unsupported)),
         Request::Ping { .. }
         | Request::FindNode { .. }
         | Request::Store { .. }
@@ -2015,6 +2062,69 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
                     .await
             }
         },
+    }
+}
+
+/// Time to reach a gate and get its answer.
+pub const GATE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Relays a sealed issuance request to `gate` if the held bulletin lists
+/// it (spec §8.3): the base work over the request first, then one
+/// connection with this node's certificate. The answer stays sealed.
+async fn issue(
+    shared: &Arc<Shared>,
+    gate: NodeId,
+    sealed: Vec<u8>,
+    pow: u64,
+) -> core::result::Result<Vec<u8>, ErrorReason> {
+    if sealed.is_empty() || sealed.len() > barking_proto::MAX_ISSUE_SEALED {
+        return Err(ErrorReason::Malformed);
+    }
+    let (content, mailbox) = barking_proto::admission::issue_pow_target(&gate, &sealed);
+    if !barking_proto::pow::check(&content, &mailbox, pow, shared.policy.pow_bits) {
+        return Err(ErrorReason::PowTooWeak);
+    }
+    let section = shared.moderation.admission();
+    let Some(listed) = section.gate(&gate) else {
+        return Err(ErrorReason::UnknownGate);
+    };
+    let addrs = gate_addresses(shared, &listed.host, listed.port).await;
+    let ask = async {
+        for addr in addrs {
+            let Ok(session) = Client::connect_as(addr, gate, &shared.gate_identity).await else {
+                continue;
+            };
+            let req = Request::Issue {
+                gate,
+                sealed: sealed.clone(),
+                pow: 0,
+            };
+            return match session.request(&req).await {
+                Ok(Response::Issued { sealed }) => Ok(sealed),
+                _ => Err(ErrorReason::GateUnreachable),
+            };
+        }
+        Err(ErrorReason::GateUnreachable)
+    };
+    timeout(GATE_TIMEOUT, ask)
+        .await
+        .unwrap_or(Err(ErrorReason::GateUnreachable))
+}
+
+/// The addresses of a gate: its listed host resolved, or the test override.
+async fn gate_addresses(shared: &Shared, host: &str, port: u16) -> Vec<SocketAddr> {
+    #[cfg(feature = "test-harness")]
+    if let Some(addr) = shared.test_gate_addr {
+        return vec![addr];
+    }
+    let _ = shared;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match tokio::net::lookup_host((host, port)).await {
+        Ok(found) => found.collect(),
+        Err(_) => Vec::new(),
     }
 }
 

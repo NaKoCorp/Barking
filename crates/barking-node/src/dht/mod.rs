@@ -297,7 +297,11 @@ impl Dht {
                         .closest_diverse(&target, MAX_NODES_PER_RESPONSE),
                 })
             }
-            Request::Store { packet, pow } => {
+            Request::Store {
+                packet,
+                pow,
+                admission,
+            } => {
                 // §5.2: 1. authenticated caller; 2. rate.
                 let Some(id) = peer else {
                     return err(ErrorReason::Unsupported);
@@ -309,6 +313,16 @@ impl Dht {
                 if let Err(r) = self.check_store(&shared.policy, &id, &packet, pow, unix_now()) {
                     return err(r);
                 }
+                // Admission (spec §8.4): a copy's token may be older.
+                let now = unix_now();
+                let rule = shared.moderation.rule(now);
+                if let Err(r) = rules::admit(&rule, &packet, admission.as_ref(), now, true) {
+                    return err(r);
+                }
+                let admission = match rule {
+                    crate::moderation::Rule::Closed(_) => admission,
+                    crate::moderation::Rule::Open => None,
+                };
                 // 6. and 7. acknowledgement and storage, with the identifier's
                 // share of the queue, held by the blocking task.
                 let Some(job) = self.limiter.try_db_job(&id, self.db_jobs_per_peer) else {
@@ -317,7 +331,7 @@ impl Dht {
                 match shared
                     .with_store(false, Some(group), move |s, p| {
                         let _job = job;
-                        rules::store_copy(s, p, &packet, pow, unix_now())
+                        rules::store_copy(s, p, &packet, pow, admission.as_ref(), unix_now())
                     })
                     .await
                 {
@@ -369,6 +383,8 @@ impl Dht {
             | Request::PutChunk { .. }
             | Request::GetChunk { .. }
             | Request::DeleteChunks { .. }
+            | Request::Issue { .. }
+            | Request::GateKeys
             | Request::Bulletin { .. } => err(ErrorReason::Malformed),
         }
     }
