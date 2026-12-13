@@ -2,7 +2,7 @@
 //! node identity, pinned TLS and QUIC client.
 
 pub mod addr;
-pub mod bulletin;
+pub use barking_packet::bulletin;
 #[cfg(feature = "fetch")]
 pub mod bulletin_fetch;
 pub mod chunk;

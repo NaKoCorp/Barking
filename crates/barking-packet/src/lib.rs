@@ -1,6 +1,7 @@
 //! Universal packet: 40-byte cleartext header, three size tiers.
 
 pub mod ack;
+pub mod bulletin;
 pub mod error;
 pub mod fragment;
 mod header;
