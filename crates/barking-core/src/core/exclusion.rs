@@ -81,6 +81,12 @@ impl Core {
         excluded(&self.store, &self.fingerprint())
     }
 
+    /// Since when my own identity is excluded (the entry's `since`,
+    /// `YYYY-MM-DD`); `None` when it is not.
+    pub fn identity_excluded_since(&self) -> Result<Option<String>> {
+        self.contact_excluded_since(&self.fingerprint())
+    }
+
     /// Since when `contact` is excluded by the bulletin applied (the
     /// entry's `since`, `YYYY-MM-DD`); `None` when it is not.
     pub fn contact_excluded_since(&self, contact: &Fingerprint) -> Result<Option<String>> {

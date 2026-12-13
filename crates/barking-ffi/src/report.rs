@@ -140,6 +140,9 @@ pub struct ModerationStatus {
     /// My identity is excluded: nothing can be sent (`IdentityExcluded`),
     /// reception goes on.
     pub identity_excluded: bool,
+    /// Since when (`YYYY-MM-DD`, as the bulletin dates it), for the
+    /// "identity excluded" screen; set exactly when `identity_excluded`.
+    pub identity_excluded_since: Option<String>,
 }
 
 #[uniffi::export]
@@ -151,12 +154,14 @@ impl Device {
         guard(|| {
             self.with_core_read(|core| {
                 let status = core.bulletin_status(now())?;
+                let since = core.identity_excluded_since()?;
                 Ok(ModerationStatus {
                     issued_at: status.map(|s| s.issued_at),
                     expires_at: status.map(|s| s.expires_at),
                     exclusions: status.map_or(0, |s| s.exclusions),
                     stale: status.is_some_and(|s| s.stale),
-                    identity_excluded: core.identity_excluded()?,
+                    identity_excluded: since.is_some(),
+                    identity_excluded_since: since,
                 })
             })
         })

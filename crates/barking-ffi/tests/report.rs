@@ -237,6 +237,7 @@ mod moderation {
         let before = p.alice.moderation_status().unwrap();
         assert_eq!(before.issued_at, None);
         assert!(!before.identity_excluded);
+        assert_eq!(before.identity_excluded_since, None);
         assert_eq!(p.alice.contact_excluded_since(p.fb.clone()).unwrap(), None);
 
         let me = p.alice.fingerprint().unwrap();
@@ -245,6 +246,10 @@ mod moderation {
         let status = p.alice.moderation_status().unwrap();
         assert_eq!((status.issued_at, status.exclusions), (Some(t), 2));
         assert!(status.identity_excluded && !status.stale);
+        assert_eq!(
+            status.identity_excluded_since.as_deref(),
+            Some("2026-12-11")
+        );
         assert_eq!(
             p.alice
                 .contact_excluded_since(p.fb.clone())
@@ -262,7 +267,9 @@ mod moderation {
 
         // Lifted for me only: the contact's exclusion still refuses.
         exclude(&p.da, 1, &[&p.fb], t + 1);
-        assert!(!p.alice.moderation_status().unwrap().identity_excluded);
+        let lifted = p.alice.moderation_status().unwrap();
+        assert!(!lifted.identity_excluded);
+        assert_eq!(lifted.identity_excluded_since, None);
         assert!(matches!(
             p.alice.send_text(p.fb.clone(), "hi".into(), None, None),
             Err(BarkingError::ContactExcluded)
