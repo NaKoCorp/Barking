@@ -376,6 +376,7 @@ version = "0.13.1"
 dependencies = [
  "barking-core",
  "barking-dht",
+ "barking-gate",
  "barking-node",
  "barking-packet",
  "barking-proto",
