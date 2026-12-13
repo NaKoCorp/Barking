@@ -62,13 +62,21 @@
 //!    missing or `INFO_REFRESH_SECS` old; about the push relay when push is
 //!    on and the node holds one of this device's subscriptions (any other
 //!    node is asked about itself). Neither scores nor the log are touched.
-//! 8. `mark_polled` only if every session mailbox was fetched in full.
-//! 9. **Cover read** of my contacts backup's slot (`slots::cover_read`),
-//!    once the state is saved, when due (at most daily, on the device that
-//!    holds the root with the backup on), a node having answered and
-//!    `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
-//!    read of the slot is then no longer a signal. Its own dials, as a
-//!    restore's.
+//! 8. **Moderation bulletin** (anti-abuse spec §6.5), with the time left,
+//!    when mine is more than an hour old (`Core::bulletin_due`): asked of
+//!    `BULLETIN_NODES` nodes at most, at random among the sessions still
+//!    open (never a dial of its own). Each answer is checked
+//!    (`Core::check_bulletin`); the newest valid one is applied
+//!    (`Core::accept_bulletin`). A node serving a bulletin that does not
+//!    verify takes a failure; one serving a valid but older bulletin is
+//!    only behind.
+//! 9. `mark_polled` only if every session mailbox was fetched in full.
+//! 10. **Cover read** of my contacts backup's slot (`slots::cover_read`),
+//!     once the state is saved, when due (at most daily, on the device that
+//!     holds the root with the backup on), a node having answered and
+//!     `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
+//!     read of the slot is then no longer a signal. Its own dials, as a
+//!     restore's.
 //!
 //! **Latency.** The round trip times each session measured
 //! (`Connector::rtt_samples`) are recorded once per session at the end of
@@ -205,6 +213,8 @@ pub const REPLICATION_SLACK_SECS: u64 = 7_200;
 /// A node's cached report (`Info`) older than this is asked again, on a
 /// session the sync opened for another reason.
 pub const INFO_REFRESH_SECS: u64 = 86_400;
+/// Nodes asked for the moderation bulletin in one sync (spec §6.5).
+pub const BULLETIN_NODES: usize = 3;
 /// Longest synchronization.
 pub const SYNC_DEADLINE: Duration = Duration::from_secs(180);
 /// Longest quick sync (the notification extension's), closing included.
@@ -805,6 +815,50 @@ where
             }
         }
         self.save();
+    }
+
+    /// The moderation bulletin (stage 8 of the module documentation).
+    async fn bulletin_stage(&mut self) {
+        let now = self.now;
+        if !self.core.bulletin_due(now).unwrap_or(false) {
+            return;
+        }
+        let have = self.core.bulletin_have().ok().flatten().unwrap_or(0);
+        let mut ids: Vec<NodeId> = self.conns.keys().copied().collect();
+        ids.sort_unstable_by_key(|id| id.0);
+        rand::seq::SliceRandom::shuffle(&mut ids[..], &mut rand::rng());
+        ids.truncate(BULLETIN_NODES);
+        let mut best: Option<barking_proto::bulletin::Bulletin> = None;
+        for id in ids {
+            if self.over() {
+                break;
+            }
+            let Some(mut conn) = self.conns.remove(&id) else {
+                continue;
+            };
+            self.unused.remove(&id);
+            let request = self.dialer.bulletin(&mut conn, have);
+            let Ok(Ok(served)) = tokio::time::timeout_at(self.deadline, request).await else {
+                continue;
+            };
+            self.keep_conn(id, conn);
+            let Some(bytes) = served else {
+                continue;
+            };
+            match self.core.check_bulletin(&bytes, now) {
+                Ok(b) => {
+                    if best.as_ref().is_none_or(|x| b.issued_at > x.issued_at) {
+                        best = Some(b);
+                    }
+                }
+                Err(_) => self.score(id, ScoreEvent::Failure),
+            }
+        }
+        if let Some(b) = best
+            && let Err(e) = self.core.accept_bulletin(&b, now)
+        {
+            tracing::warn!("moderation bulletin not applied: {e}");
+        }
     }
 
     /// Stage 1 (view), shared by both modes: a quick sync bootstraps only
@@ -1820,6 +1874,10 @@ where
         if !self.over() {
             self.info_stage(opts.push.as_ref().map(|c| c.relay.id))
                 .await;
+        }
+
+        if !self.over() {
+            self.bulletin_stage().await;
         }
 
         // With no session mailbox, "all polled" also needs a node that

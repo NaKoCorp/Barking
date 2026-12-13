@@ -40,6 +40,8 @@ enum Call {
     /// A slot part written, read.
     PutSlot(NodeId),
     GetSlot(NodeId),
+    /// A moderation bulletin asked for.
+    Bulletin(NodeId),
 }
 
 /// In-memory network of the test nodes; every call is logged.
@@ -118,6 +120,8 @@ struct Net {
     page_confirmed: HashSet<NodeId>,
     /// Page size each fetch started from.
     pages: Mutex<Vec<(NodeId, u32)>>,
+    /// The moderation bulletin file that node serves.
+    bulletins: HashMap<NodeId, Vec<u8>>,
     /// Nodes that do not announce wake support in their `Hello`.
     no_wake: HashSet<NodeId>,
     /// Subscriptions on that node are refused with this reason.
@@ -280,6 +284,12 @@ impl Connector for Net {
         self.log(Call::Info(conn.id, relay));
         self.log_on(conn.n, Call::Info(conn.id, relay));
         Ok(self.info.get(&conn.id).cloned())
+    }
+
+    async fn bulletin(&self, conn: &mut Conn, _have: u64) -> Result<Option<Vec<u8>>, DialError> {
+        self.log(Call::Bulletin(conn.id));
+        self.log_on(conn.n, Call::Bulletin(conn.id));
+        Ok(self.bulletins.get(&conn.id).cloned())
     }
 }
 
@@ -4683,7 +4693,8 @@ fn calls_to(calls: &[Call], node: NodeId) -> Vec<Call> {
             | Call::Info(n, _)
             | Call::Close(n)
             | Call::PutSlot(n)
-            | Call::GetSlot(n) => *n == node,
+            | Call::GetSlot(n)
+            | Call::Bulletin(n) => *n == node,
         })
         .cloned()
         .collect()
@@ -5192,4 +5203,106 @@ async fn sync_cover_reads_the_backup_after_a_write() {
     net.on_conn.lock().unwrap().clear();
     sync(&mut core, &net, later).await;
     assert!(slot_read_sessions(&net).is_empty());
+}
+
+// Moderation bulletin (anti-abuse plan lot 5.3, spec §6.5).
+
+fn bulletin_signer() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[77; 32])
+}
+
+/// A bulletin file excluding nobody, issued at `issued_at`.
+fn bulletin_file(issued_at: u64) -> Vec<u8> {
+    let payload = serde_json::json!({
+        "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 72 * 3600,
+        "exclusions": [], "stats": {}, "retired_keys": [], "admission": null
+    });
+    barking_packet::bulletin::sign_file(
+        &serde_json::to_vec(&payload).unwrap(),
+        &[&bulletin_signer()],
+    )
+}
+
+fn bulletin_asks(calls: &[Call]) -> Vec<NodeId> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Bulletin(n) => Some(*n),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn bulletin_is_asked_on_sessions_already_open() {
+    let (_dir, mut core, net) = setup();
+    sync(&mut core, &net, opts()).await;
+    let control = connects(&net.calls());
+
+    let (_dir, mut core, mut net) = setup();
+    core.set_bulletin_keys(vec![bulletin_signer().verifying_key()]);
+    for n in 0..NODES {
+        net.bulletins.insert(id_of(n), bulletin_file(NOW - 60));
+    }
+    sync(&mut core, &net, opts()).await;
+    let calls = net.calls();
+    assert_eq!(connects(&calls), control, "no dial just for the bulletin");
+    let asked = bulletin_asks(&calls);
+    assert!(!asked.is_empty() && asked.len() <= 3, "{asked:?}");
+    for n in &asked {
+        let i = calls.iter().position(|c| *c == Call::Bulletin(*n)).unwrap();
+        assert!(calls[..i].contains(&Call::Connect(*n)));
+    }
+    assert_eq!(core.bulletin_have().unwrap(), Some(NOW - 60));
+
+    // Held and fresh: the next sync does not ask again.
+    let net = setup_with(&mut core);
+    sync(&mut core, &net, opts()).await;
+    assert!(bulletin_asks(&net.calls()).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn newer_bulletin_wins_over_an_older_one() {
+    let older = NOW - 7_200;
+    let newer = NOW - 60;
+    // The 3 nodes asked are drawn at random: retry until they served both.
+    for _ in 0..50 {
+        let (_dir, mut core, mut net) = setup();
+        core.set_bulletin_keys(vec![bulletin_signer().verifying_key()]);
+        for n in 0..NODES {
+            let at = if n % 2 == 0 { older } else { newer };
+            net.bulletins.insert(id_of(n), bulletin_file(at));
+        }
+        sync(&mut core, &net, opts()).await;
+        let asked = bulletin_asks(&net.calls());
+        let odd = |id: &NodeId| (0..NODES).any(|n| n % 2 == 1 && id_of(n) == *id);
+        if asked.iter().any(odd) && !asked.iter().all(odd) {
+            assert_eq!(core.bulletin_have().unwrap(), Some(newer));
+            return;
+        }
+    }
+    panic!("the asked nodes never mixed older and newer bulletins");
+}
+
+#[tokio::test(start_paused = true)]
+async fn node_serving_a_bad_bulletin_is_scored_as_failing() {
+    let (_dir, mut core, net) = setup();
+    sync(&mut core, &net, opts()).await;
+    let control: Vec<f32> = (0..NODES).map(|n| score_of(&mut core, &id_of(n))).collect();
+
+    let (_dir, mut core, mut net) = setup();
+    core.set_bulletin_keys(vec![bulletin_signer().verifying_key()]);
+    for n in 0..NODES {
+        net.bulletins.insert(id_of(n), b"not a bulletin".to_vec());
+    }
+    sync(&mut core, &net, opts()).await;
+    let asked = bulletin_asks(&net.calls());
+    assert!(!asked.is_empty());
+    for (n, before) in control.iter().enumerate() {
+        let id = id_of(n);
+        if asked.contains(&id) {
+            assert!(score_of(&mut core, &id) < *before, "{n}");
+        }
+    }
+    assert_eq!(core.bulletin_have().unwrap(), None);
 }

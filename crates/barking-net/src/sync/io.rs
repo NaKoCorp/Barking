@@ -108,6 +108,17 @@ pub trait Connector {
     ) -> impl Future<Output = Result<Option<NodeInfoReport>, DialError>> + Send {
         async { Ok(None) }
     }
+
+    /// The moderation bulletin the node holds, if issued after `have`
+    /// (see `Session::bulletin`), unchecked: `None` when it holds nothing
+    /// newer or refuses the request. `None` by default.
+    fn bulletin(
+        &self,
+        _conn: &mut Self::Conn,
+        _have: u64,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, DialError>> + Send {
+        async { Ok(None) }
+    }
 }
 
 /// Fetches on a kept connection (see `Session::fetch_resumable`).
@@ -223,6 +234,14 @@ impl Connector for QuicDialer {
         relay: Option<NodeId>,
     ) -> Result<Option<NodeInfoReport>, DialError> {
         conn.info(relay).await.map_err(dial_error)
+    }
+
+    async fn bulletin(&self, conn: &mut Session, have: u64) -> Result<Option<Vec<u8>>, DialError> {
+        match conn.bulletin(have).await {
+            // A node of an earlier protocol does not know the request.
+            Err(ClientError::Refused(_)) => Ok(None),
+            other => other.map_err(dial_error),
+        }
     }
 }
 
