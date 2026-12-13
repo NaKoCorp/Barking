@@ -963,6 +963,7 @@ final class SafetyCodeUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Child sexual abuse, or someone in danger now?"].exists, "emergency first")
             let next = app.buttons["report.continue"]
             XCTAssertFalse(next.isEnabled, "no reason chosen yet")
+            XCTAssertEqual(next.value as? String, "Choose a reason to continue", "the disabled button says why")
             let harassment = app.buttons["report.category.1"]
             for _ in 0..<6 where !harassment.isHittable { app.swipeUp() }
             harassment.tap()
@@ -983,8 +984,11 @@ final class SafetyCodeUITests: XCTestCase {
                                                                              "1 message in clear, with its date")).firstMatch
             XCTAssertTrue(recap.waitForExistence(timeout: 5), "the recap counts the chosen message")
             XCTAssertFalse(next.isEnabled, "the consent gates the e-mail")
+            XCTAssertEqual(next.value as? String, "Turn on the agreement to open the e-mail")
             let consent = app.switches["report.consent"]
-            for _ in 0..<8 where !consent.isHittable { app.swipeUp() }
+            // At AX5 the recap runs several screens long, and XCUI calls the
+            // switch hittable while the button bar still covers it.
+            for _ in 0..<14 where !consent.isHittable || consent.frame.maxY > next.frame.minY { app.swipeUp() }
             consent.switches.firstMatch.tap()
             XCTAssertTrue(next.waitUntil({ $0.isEnabled }))
             next.tap()
