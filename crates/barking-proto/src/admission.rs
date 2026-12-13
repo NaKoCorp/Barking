@@ -713,10 +713,14 @@ mod tests {
             verify_proof(&today.public().unwrap(), &bad, &hash),
             Err(AdmissionError::BadToken)
         );
-        // A blind signature from another day's key does not finalize.
+        // A blind signature from another day's key does not finalize. The
+        // two moduli are random: a message blinded under today's key can
+        // also be too large for tomorrow's, which then refuses to sign.
         let (pending, blinded) = blind(&today.public().unwrap(), &mut rng).unwrap();
-        let wrong = tomorrow.sign(&blinded).unwrap();
-        assert!(pending.finalize(&today.public().unwrap(), &wrong).is_err());
+        match tomorrow.sign(&blinded) {
+            Ok(wrong) => assert!(pending.finalize(&today.public().unwrap(), &wrong).is_err()),
+            Err(e) => assert_eq!(e, AdmissionError::BadInput),
+        }
     }
 
     #[test]
