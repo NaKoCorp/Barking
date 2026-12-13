@@ -186,9 +186,9 @@ impl Core {
         })
     }
 
-    /// The bulletin applied, if any. Logs `BulletinStale` once per bulletin
-    /// the first time it is seen past its expiry.
-    pub fn bulletin_status(&mut self, now: u64) -> Result<Option<BulletinStatus>> {
+    /// The bulletin applied, if any. A read only: the app asks it during a
+    /// sync, on the read connection (`note_stale_bulletin` logs).
+    pub fn bulletin_status(&self, now: u64) -> Result<Option<BulletinStatus>> {
         let Some(h) = held(&self.store)? else {
             return Ok(None);
         };
@@ -197,8 +197,24 @@ impl Core {
             .conn()
             .query_row("SELECT count(*) FROM exclusions", [], |r| r.get(0))
             .map_err(map_err)?;
-        let stale = now >= h.expires_at;
-        if stale && self.store.get_meta::<u64>(META_STALE_LOGGED)? != Some(h.issued_at) {
+        Ok(Some(BulletinStatus {
+            issued_at: h.issued_at,
+            expires_at: h.expires_at,
+            exclusions,
+            stale: now >= h.expires_at,
+        }))
+    }
+
+    /// Logs `BulletinStale` once per bulletin, the first time it is seen
+    /// past its expiry (spec §6.6). Each sync asks, before it looks for a
+    /// newer one.
+    pub fn note_stale_bulletin(&mut self, now: u64) -> Result<()> {
+        let Some(h) = held(&self.store)? else {
+            return Ok(());
+        };
+        if now >= h.expires_at
+            && self.store.get_meta::<u64>(META_STALE_LOGGED)? != Some(h.issued_at)
+        {
             self.store.transaction(|tx| {
                 tx.put_meta(META_STALE_LOGGED, &h.issued_at)?;
                 log(
@@ -211,12 +227,7 @@ impl Core {
                 )
             })?;
         }
-        Ok(Some(BulletinStatus {
-            issued_at: h.issued_at,
-            expires_at: h.expires_at,
-            exclusions,
-            stale,
-        }))
+        Ok(())
     }
 }
 

@@ -145,10 +145,11 @@ pub struct ModerationStatus {
 #[uniffi::export]
 impl Device {
     /// The bulletin applied and my exclusion, for the Network tab and the
-    /// "identity excluded" screen. Logs a stale bulletin once.
+    /// "identity excluded" screen. A read: answered during a sync too (the
+    /// sync logs a stale bulletin).
     pub fn moderation_status(&self) -> Result<ModerationStatus, BarkingError> {
         guard(|| {
-            self.with_core(|core| {
+            self.with_core_read(|core| {
                 let status = core.bulletin_status(now())?;
                 Ok(ModerationStatus {
                     issued_at: status.map(|s| s.issued_at),

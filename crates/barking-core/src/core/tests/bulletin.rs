@@ -168,7 +168,14 @@ fn an_expired_bulletin_still_applies_and_is_logged_stale_once() {
     let status = a.bulletin_status(later).unwrap().unwrap();
     assert!(status.stale);
     assert_eq!(status.exclusions, 1);
-    a.bulletin_status(later + 1).unwrap();
+    assert!(
+        bulletin_events(&a)
+            .iter()
+            .all(|e| !matches!(e, TransparencyEvent::BulletinStale { .. })),
+        "reading the status logs nothing"
+    );
+    a.note_stale_bulletin(later).unwrap();
+    a.note_stale_bulletin(later + 1).unwrap();
     let stale = bulletin_events(&a)
         .into_iter()
         .filter(|e| matches!(e, TransparencyEvent::BulletinStale { .. }))

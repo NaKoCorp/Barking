@@ -820,6 +820,9 @@ where
     /// The moderation bulletin (stage 8 of the module documentation).
     async fn bulletin_stage(&mut self) {
         let now = self.now;
+        if let Err(e) = self.core.note_stale_bulletin(now) {
+            tracing::warn!("stale bulletin not logged: {e}");
+        }
         if !self.core.bulletin_due(now).unwrap_or(false) {
             return;
         }
