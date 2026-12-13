@@ -68,7 +68,7 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchError> {
 }
 
 fn tls_config() -> Result<rustls::ClientConfig, FetchError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls::ring_provider());
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
