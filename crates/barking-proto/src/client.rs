@@ -58,7 +58,8 @@ use tokio::time::timeout;
 use crate::chunk::{self, ChunkRead, MAX_CHUNK_BYTES, PutChunk};
 use crate::frame::{self, FrameError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
 use crate::msg::{
-    ACK_CURSOR_BASE, ErrorReason, Limits, MAX_PAGE_ITEMS, NodeInfoReport, Request, Response,
+    ACK_CURSOR_BASE, BULLETIN_PART_BYTES, ErrorReason, Limits, MAX_PAGE_ITEMS, NodeInfoReport,
+    Request, Response,
 };
 use crate::push::{OwnerProof, Subscription, subscription_hash};
 use crate::slot::{self, PutSlot, SlotPart, SlotRead, part_fits};
@@ -814,6 +815,41 @@ impl Session {
             Response::Info(report) => Ok(report.sanitized()),
             Response::Error(_) => Ok(None),
             _ => Err(ClientError::Protocol("unexpected response to Info")),
+        }
+    }
+
+    /// The bulletin file the node holds, if issued after `have` (spec §6.5),
+    /// read part by part; unchecked: the caller verifies it. A node whose
+    /// bulletin changes between two parts, or whose parts do not add up,
+    /// is a protocol error.
+    pub async fn bulletin(&self, have: u64) -> Result<Option<Vec<u8>>> {
+        let max_parts = crate::bulletin::MAX_BYTES.div_ceil(BULLETIN_PART_BYTES);
+        let mut bytes = Vec::new();
+        let mut first: Option<(u64, u16)> = None;
+        let mut part = 0u16;
+        loop {
+            let got = match self.request(&Request::Bulletin { have, part }).await? {
+                Response::Bulletin(None) if part == 0 => return Ok(None),
+                Response::Bulletin(Some(p)) => p,
+                Response::Error(r) => return Err(ClientError::Refused(r)),
+                _ => return Err(ClientError::Protocol("unexpected response to Bulletin")),
+            };
+            let (issued_at, parts) = *first.get_or_insert((got.issued_at, got.parts));
+            if got.issued_at != issued_at
+                || got.parts != parts
+                || parts == 0
+                || got.part != part
+                || usize::from(parts) > max_parts
+                || got.data.len() > BULLETIN_PART_BYTES
+                || bytes.len() + got.data.len() > crate::bulletin::MAX_BYTES
+            {
+                return Err(ClientError::Protocol("bulletin parts do not add up"));
+            }
+            bytes.extend_from_slice(&got.data);
+            part += 1;
+            if part >= parts {
+                return Ok(Some(bytes));
+            }
         }
     }
 

@@ -190,6 +190,21 @@ probe_relays = ["<relay identifier>@push.example.org:4434"]
 
 The list never comes from the subscriptions. `Info` is public: a state derived from them would tell anyone which relays this node's users subscribe through, and when they come or go. The list itself is visible from outside, since anyone can ask about a relay and see `Ok`, so list only relays you are willing to be seen checking. Expect outgoing QUIC connections (UDP) to those relays every 5 minutes.
 
+## [moderation]
+
+The moderation bulletin: the list of identities NakoCorp excluded from Barking, signed with keys built into the node and the app. The node fetches it, checks it and serves it to the clients, which never contact NakoCorp's site themselves.
+
+### `bulletin_url`
+
+Where the bulletin is fetched over HTTPS. Default: `https://www.nakocorp.com/moderation/bulletin.json`. Empty (`""`): no fetch, the node serves no bulletin.
+
+The node fetches it at startup, then every 15 minutes, and keeps the last accepted one in memory; a restart fetches it again. A bulletin is accepted only if a built-in key signed it and it is not older than the one held. A fetch that fails, or a bulletin that does not verify, keeps the previous one and logs one line with the reason, never the address. Clients ask for the bulletin on connections they already have open; the node answers from memory and logs nothing about who asked. The site's host sees the node's address, which the node already publishes.
+
+```toml
+[moderation]
+bulletin_url = "https://www.nakocorp.com/moderation/bulletin.json"
+```
+
 ## Next
 
 - [Network](network.md), to join the hash table.

@@ -206,6 +206,23 @@ impl TryFrom<InfoToml> for InfoConfig {
     }
 }
 
+/// `[moderation]` section: the moderation bulletin the node serves
+/// (spec §6.5).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModerationConfig {
+    /// Fetched every 15 minutes; empty: no fetch, nothing served.
+    pub bulletin_url: String,
+}
+
+impl Default for ModerationConfig {
+    fn default() -> Self {
+        ModerationConfig {
+            bulletin_url: crate::moderation::DEFAULT_BULLETIN_URL.to_string(),
+        }
+    }
+}
+
 /// The address rules of a subscription's relay (`RelayRef::well_formed`):
 /// a DNS name, or a routable IP literal; a private IP literal too with
 /// `dht.allow_private_addrs`, as for wake-ups.
@@ -271,6 +288,8 @@ pub struct Config {
     pub dht: Option<DhtConfig>,
     /// Wake subscriptions for the iOS push relay.
     pub wake: WakeConfig,
+    /// Moderation bulletin served to clients.
+    pub moderation: ModerationConfig,
     /// Public self-report of the node.
     pub info: InfoConfig,
     /// `[dht]` present without `public_addr`: table disabled, to be reported
@@ -307,6 +326,7 @@ impl Default for Config {
             log_interval_secs: 60,
             dht: None,
             wake: WakeConfig::default(),
+            moderation: ModerationConfig::default(),
             info: InfoConfig::default(),
             dht_without_public_addr: false,
         }
@@ -478,6 +498,8 @@ impl Config {
         cfg.wake = self.wake.clone();
         cfg.origin_lookup = self.info.origin_lookup;
         cfg.probe_relays = self.info.probe_relays.clone();
+        let url = self.moderation.bulletin_url.trim();
+        cfg.bulletin_url = (!url.is_empty()).then(|| url.to_string());
         cfg.max_response_bytes_in_flight = self.max_response_bytes_in_flight;
         cfg.max_response_bytes_per_ip = self.max_response_bytes_per_ip;
         cfg.max_db_jobs = self.max_db_jobs;
@@ -509,6 +531,27 @@ mod tests {
         assert_eq!(c.max_response_bytes_per_ip, 4 << 20);
         assert_eq!(c.max_db_jobs, 64);
         assert_eq!(c.min_send_rate, 32 * 1024);
+    }
+
+    #[test]
+    fn moderation_section_sets_or_disables_the_bulletin_fetch() {
+        let key = || SigningKey::from_bytes(&[1; 32]);
+        let url = |text: &str| {
+            Config::parse(text)
+                .unwrap()
+                .server_config(vec![], key())
+                .bulletin_url
+        };
+        assert_eq!(
+            url("").as_deref(),
+            Some(crate::moderation::DEFAULT_BULLETIN_URL)
+        );
+        assert_eq!(
+            url("[moderation]\nbulletin_url = \"https://example.org/b.json\"\n").as_deref(),
+            Some("https://example.org/b.json")
+        );
+        assert_eq!(url("[moderation]\nbulletin_url = \"\"\n"), None);
+        assert!(Config::parse("[moderation]\nurl = \"x\"\n").is_err());
     }
 
     #[test]
@@ -712,6 +755,23 @@ mod tests {
             let e = Config::parse(&text).expect_err(&text);
             assert!(!e.to_string().contains("example.org"), "{e}");
         }
+    }
+
+    #[test]
+    fn deploy_example_parses_with_moderation_section() {
+        let text = include_str!("../../../docs/deploy/barking-node.toml");
+        let on: String = text
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(r) if r == "[moderation]" || r.starts_with("bulletin_url") => r,
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            Config::parse(&on).unwrap().moderation,
+            ModerationConfig::default()
+        );
     }
 
     #[test]

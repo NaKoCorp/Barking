@@ -368,7 +368,8 @@ impl Dht {
             | Request::DeleteSlot { .. }
             | Request::PutChunk { .. }
             | Request::GetChunk { .. }
-            | Request::DeleteChunks { .. } => err(ErrorReason::Malformed),
+            | Request::DeleteChunks { .. }
+            | Request::Bulletin { .. } => err(ErrorReason::Malformed),
         }
     }
 

@@ -123,3 +123,9 @@ pow_bits = 18
 # probing. At most 32 entries, 4 hosts per identifier; routable addresses
 # only, unless [dht] allow_private_addrs. Default: none, no probe.
 # probe_relays = ["A4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQ@push.example.org:4434"]
+
+# Moderation bulletin: the signed list of identities NakoCorp excluded,
+# fetched every 15 minutes and served to the clients from memory. A bulletin
+# that does not verify keeps the previous one. Empty: no fetch, nothing served.
+# [moderation]
+# bulletin_url = "https://www.nakocorp.com/moderation/bulletin.json"

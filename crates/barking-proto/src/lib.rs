@@ -21,9 +21,10 @@ pub mod tls;
 pub use addr::embeds_ipv4;
 pub use chunk::{ChunkRead, MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, PutChunk};
 pub use msg::{
-    ACK_CURSOR_BASE, ErrorReason, FillTier, Limits, MAX_AS_NAME_LEN, MAX_HOLDINGS_PER_PAGE,
-    MAX_NODES_PER_RESPONSE, MAX_PAGE_ITEMS, MAX_SOFTWARE_LEN, MAX_WAKE_ITEMS, MIN_PAGE_BYTES,
-    NodeInfoReport, NodeOrigin, PushLink, Request, Response,
+    ACK_CURSOR_BASE, BULLETIN_PART_BYTES, BulletinPart, ErrorReason, FillTier, Limits,
+    MAX_AS_NAME_LEN, MAX_HOLDINGS_PER_PAGE, MAX_NODES_PER_RESPONSE, MAX_PAGE_ITEMS,
+    MAX_SOFTWARE_LEN, MAX_WAKE_ITEMS, MIN_PAGE_BYTES, NodeInfoReport, NodeOrigin, PushLink,
+    Request, Response,
 };
 pub use node_id::{NodeId, generate_node_key};
 pub use record::{NodeRecord, RecordError, RecordPolicy, routable};
@@ -33,7 +34,8 @@ pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart, SlotRead};
 /// 5: the public `Info` request. 6: durable encrypted slots (`PutSlot`,
 /// `GetSlot`, `DeleteSlot`). 7: attachment chunks (`PutChunk`, `GetChunk`,
 /// `DeleteChunks`). 8: the owner proof of a push subscription carries the
-/// day key of the identity's introduction secret (`OwnerProof::day_key`).
+/// day key of the identity's introduction secret (`OwnerProof::day_key`),
+/// and the node serves the moderation bulletin (`Request::Bulletin`).
 pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Message lifetime a protocol 4 node accepts: 7 days. Fixed by the

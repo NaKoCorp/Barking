@@ -19,7 +19,7 @@ test-harness = ["dep:tempfile"]
 barking-dht.workspace = true
 blake3.workspace = true
 barking-packet.workspace = true
-barking-proto = { workspace = true, features = ["server"] }
+barking-proto = { workspace = true, features = ["server", "fetch"] }
 clap.workspace = true
 data-encoding.workspace = true
 hickory-resolver.workspace = true
@@ -46,5 +46,6 @@ barking-core = { workspace = true, features = ["light-stamp"] }
 # This crate's own tests use the harness.
 barking-node = { workspace = true, features = ["test-harness"] }
 rustls.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "test-util"] }

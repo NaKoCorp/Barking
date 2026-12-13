@@ -2074,6 +2074,40 @@ async fn fetch_rate_limited_after_pages() {
     node.stop().await;
 }
 
+/// Spec §6.5: the node serves the bulletin it holds, part by part, to a
+/// client that has an older one, and nothing to one that has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulletin_is_served_newer_than_have() {
+    use barking_node::moderation::Moderation;
+    use barking_proto::bulletin;
+    let signer = SigningKey::from_bytes(&[42; 32]);
+    let moderation = Arc::new(Moderation::new(vec![signer.verifying_key()]));
+    let (_d, db) = db();
+    let held = Arc::clone(&moderation);
+    let node = start_with(&db, key(0), policy(), move |c| c.moderation = held);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    assert_eq!(timeout(LONG, s.bulletin(0)).await.unwrap().unwrap(), None);
+    let issued_at = now();
+    // Larger than one part: served in two.
+    let payload = serde_json::json!({
+        "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 3600,
+        "exclusions": [], "stats": {"pad": "x".repeat(barking_proto::BULLETIN_PART_BYTES)},
+        "retired_keys": [], "admission": null
+    });
+    let file = bulletin::sign_file(&serde_json::to_vec(&payload).unwrap(), &[&signer]);
+    assert_eq!(moderation.accept(&file, issued_at), Ok(true));
+    let got = timeout(LONG, s.bulletin(issued_at - 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(&file[..]));
+    assert_eq!(
+        timeout(LONG, s.bulletin(issued_at)).await.unwrap().unwrap(),
+        None
+    );
+    node.stop().await;
+}
+
 /// `Info` is answered with the public report: software, protocol, no origin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn info_request_answers_over_quic() {

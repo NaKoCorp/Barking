@@ -124,6 +124,7 @@ use crate::info::{InfoState, info_loop};
 use crate::limits::{
     ChunkLimits, ConnectionSlot, GroupDbJob, GroupTokens, LimitConfig, Limiter, SlotLimits,
 };
+use crate::moderation::{self, Moderation};
 use crate::origin::{HickoryLookup, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
 use crate::store::{
@@ -154,6 +155,8 @@ pub const MAX_WRITE_DEADLINE: Duration = Duration::from_secs(60);
 const SMALL_RESPONSE_BYTES: usize = 4 * 1024;
 /// Reservation of a `Slot` response: one part and the encoding margin.
 const SLOT_RESPONSE_BYTES: usize = MAX_SLOT_PART + 1024;
+/// A bulletin part and its frame.
+const BULLETIN_RESPONSE_BYTES: usize = barking_proto::BULLETIN_PART_BYTES + 1024;
 /// Reservation of a `Nodes` response (20 records of under 200 bytes).
 const NODES_RESPONSE_BYTES: usize = 8 * 1024;
 /// Reservation of a `Holdings` page: 1,024 fingerprints and the encoding
@@ -229,6 +232,12 @@ pub struct ServerConfig {
     /// `[info] probe_relays`: the push relays whose link the node probes
     /// and reports; default: none.
     pub probe_relays: Vec<RelayRef>,
+    /// The moderation bulletin served to clients (spec §6.5); default: an
+    /// empty one trusting the pinned keys. Tests keep a handle to fill it.
+    pub moderation: Arc<Moderation>,
+    /// `[moderation] bulletin_url`: fetched every 15 minutes; default: none
+    /// (tests never fetch).
+    pub bulletin_url: Option<String>,
     /// Tests only (feature `test-harness`, never in a production build),
     /// never read from the configuration: answers `Ok` to `Deposit` and
     /// `Store` without keeping anything, as a node that loses messages
@@ -676,6 +685,8 @@ impl ServerConfig {
             wake_allow_private: false,
             origin_lookup: false,
             probe_relays: Vec::new(),
+            moderation: Arc::new(Moderation::new(barking_proto::bulletin::pinned_keys())),
+            bulletin_url: None,
             #[cfg(feature = "test-harness")]
             test_swallow_deposits: false,
             #[cfg(feature = "test-harness")]
@@ -738,6 +749,8 @@ pub(crate) struct Shared {
     info: Arc<InfoState>,
     /// Attachment chunks (protocol 7).
     pub(crate) chunks: Chunks,
+    /// The moderation bulletin (protocol 8).
+    moderation: Arc<Moderation>,
     /// Tests only: see `ServerConfig::test_swallow_deposits`.
     #[cfg(feature = "test-harness")]
     swallow_deposits: bool,
@@ -1127,6 +1140,7 @@ pub async fn run(
         wake_sender,
         info: Arc::clone(&info),
         chunks,
+        moderation: Arc::clone(&config.moderation),
         #[cfg(feature = "test-harness")]
         swallow_deposits: config.test_swallow_deposits,
         #[cfg(feature = "test-harness")]
@@ -1151,6 +1165,13 @@ pub async fn run(
         ));
     }
     tasks.spawn(purge_loop(Arc::clone(&shared), stop_rx.clone()));
+    if let Some(url) = config.bulletin_url.clone() {
+        tasks.spawn(moderation::refresh_loop(
+            Arc::clone(&config.moderation),
+            url,
+            stop_rx.clone(),
+        ));
+    }
     if let Some(store) = info_store {
         // The push link probes (`wake::probe`) cover the relays of
         // `[info] probe_relays` only, never those subscriptions name; their
@@ -1706,6 +1727,7 @@ async fn serve_stream(
         Ok(Request::FindNode { .. }) if shared.dht.is_some() => NODES_RESPONSE_BYTES,
         Ok(Request::FindValue { .. }) if shared.dht.is_some() => HOLDINGS_RESPONSE_BYTES,
         Ok(Request::GetSlot { .. }) => SLOT_RESPONSE_BYTES,
+        Ok(Request::Bulletin { .. }) => BULLETIN_RESPONSE_BYTES,
         _ => SMALL_RESPONSE_BYTES,
     };
     let (bytes, held) = match Reservation::try_new(&shared, &state, reserve) {
@@ -1980,6 +2002,9 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
         }
         // From memory, through the same limiters as any request; not logged.
         Request::Info { relay } => Stored::Done(Response::Info(shared.info.snapshot(relay))),
+        Request::Bulletin { have, part } => {
+            Stored::Done(Response::Bulletin(shared.moderation.answer(have, part)))
+        }
         Request::Ping { .. }
         | Request::FindNode { .. }
         | Request::Store { .. }

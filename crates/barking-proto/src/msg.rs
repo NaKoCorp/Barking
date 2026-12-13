@@ -162,6 +162,27 @@ pub enum Request {
         sig: [u8; 64],
         pow: u64,
     },
+    /// Part `part` of the moderation bulletin the node holds, if it was
+    /// issued after `have` (protocol 8, spec §6.5). Served from memory,
+    /// never logged.
+    Bulletin {
+        have: u64,
+        part: u16,
+    },
+}
+
+/// Bytes of a bulletin part: a full bulletin (`bulletin::MAX_BYTES`) does
+/// not fit one response frame.
+pub const BULLETIN_PART_BYTES: usize = 512 * 1024;
+
+/// One part of the bulletin file (`Response::Bulletin`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulletinPart {
+    /// The bulletin's `issued_at`: parts of different bulletins never mix.
+    pub issued_at: u64,
+    pub part: u16,
+    pub parts: u16,
+    pub data: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +257,9 @@ pub enum Response {
         len: u32,
         expires_at: u64,
     },
+    /// Answer to `Request::Bulletin` (protocol 8): `None` when the node
+    /// holds nothing issued after `have`.
+    Bulletin(Option<BulletinPart>),
 }
 
 /// How full a resource is, coarsely: exact figures stay private.
