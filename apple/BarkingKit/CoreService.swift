@@ -674,6 +674,7 @@ public actor CoreService {
             guard let progress = try? await rawCall("stamp", { try $0.computeStamp(budgetMs: Budget.stampSliceMs) })
             else { return }
             stampProgress = progress
+            publish(.stamp)
             if progress.ready {
                 if progress.found { _ = await sync(reason: .afterSend) }
                 return

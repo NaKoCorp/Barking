@@ -280,6 +280,9 @@ public enum CoreChange: Sendable, Equatable {
     case syncStarted
     case devices
     case identity
+    /// A slice of my identity's stamp search ended (`CoreService.stampProgress`):
+    /// "Preparing your identity…" moves, or goes once it is ready.
+    case stamp
     /// Ephemeral rows erased (`Message.id`): the expiry names no contact,
     /// so each screen checks whether it shows one of them.
     case expired(ids: [Int64])
