@@ -237,7 +237,7 @@ mod moderation {
         let before = p.alice.moderation_status().unwrap();
         assert_eq!(before.issued_at, None);
         assert!(!before.identity_excluded);
-        assert!(!p.alice.contact_excluded(p.fb.clone()).unwrap());
+        assert_eq!(p.alice.contact_excluded_since(p.fb.clone()).unwrap(), None);
 
         let me = p.alice.fingerprint().unwrap();
         let t = now() - 60;
@@ -245,7 +245,13 @@ mod moderation {
         let status = p.alice.moderation_status().unwrap();
         assert_eq!((status.issued_at, status.exclusions), (Some(t), 2));
         assert!(status.identity_excluded && !status.stale);
-        assert!(p.alice.contact_excluded(p.fb.clone()).unwrap());
+        assert_eq!(
+            p.alice
+                .contact_excluded_since(p.fb.clone())
+                .unwrap()
+                .as_deref(),
+            Some("2026-12-11")
+        );
         assert!(matches!(
             p.alice.send_text(p.fb.clone(), "hi".into(), None, None),
             Err(BarkingError::IdentityExcluded)

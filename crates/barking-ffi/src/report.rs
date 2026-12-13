@@ -161,13 +161,15 @@ impl Device {
         })
     }
 
-    /// Is `contact` (alias or fingerprint) excluded? Its conversation stays
-    /// readable; sending to it is refused (`ContactExcluded`).
-    pub fn contact_excluded(&self, contact: String) -> Result<bool, BarkingError> {
+    /// Since when `contact` (alias or fingerprint) is excluded
+    /// (`YYYY-MM-DD`, as the bulletin dates it); `None` when it is not. Its
+    /// conversation stays readable; sending to it is refused
+    /// (`ContactExcluded`).
+    pub fn contact_excluded_since(&self, contact: String) -> Result<Option<String>, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
                 let fp = core.resolve(&contact)?;
-                Ok(core.contact_excluded(&fp)?)
+                Ok(core.contact_excluded_since(&fp)?)
             })
         })
     }

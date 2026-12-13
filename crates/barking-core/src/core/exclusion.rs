@@ -81,9 +81,18 @@ impl Core {
         excluded(&self.store, &self.fingerprint())
     }
 
-    /// Is `contact` excluded by the bulletin applied?
-    pub fn contact_excluded(&self, contact: &Fingerprint) -> Result<bool> {
-        excluded(&self.store, contact)
+    /// Since when `contact` is excluded by the bulletin applied (the
+    /// entry's `since`, `YYYY-MM-DD`); `None` when it is not.
+    pub fn contact_excluded_since(&self, contact: &Fingerprint) -> Result<Option<String>> {
+        self.store
+            .conn()
+            .query_row(
+                "SELECT since FROM exclusions WHERE entry = ?1",
+                params![crate::moderation::exclusion_entry(contact).as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_err)
     }
 
     /// `issued_at` of the bulletin applied, if any: what to tell a node
