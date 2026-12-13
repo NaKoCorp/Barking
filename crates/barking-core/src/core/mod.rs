@@ -24,6 +24,7 @@ mod backup;
 mod contacts;
 pub(crate) mod delivery;
 pub(crate) mod ephemeral;
+mod exclusion;
 mod frames;
 mod history;
 mod identity_stamp;
@@ -90,6 +91,7 @@ pub use backup::{
 };
 pub use contacts::{ContactSummary, parse_fingerprint};
 pub use delivery::{AwaitingVerdict, DeleteOutcome, MAX_NOTED_CHANGES};
+pub use exclusion::{BULLETIN_REFRESH_SECS, BulletinChange, BulletinStatus};
 pub use frames::{FRAME_REJECT_LOG_INTERVAL_SECS, FRAME_TTL_SECS, MAX_PENDING_FRAMES};
 pub use history::{HistoryArchive, MAX_ARCHIVE_BYTES};
 pub use identity_stamp::StampState;
@@ -101,9 +103,9 @@ pub use log_limit::NOISY_EVENT_LOG_INTERVAL_SECS;
 pub use media::{MediaUsageDay, MediaUse, local_day};
 pub use reactions::{ME_REACTOR, ReactionChip, ReactionResend};
 pub use receive::{
-    R_AMBIGUOUS_SENDER, R_BAD_CONTENT, R_BLOCKED, R_HANDSHAKE, R_ID_MISMATCH, R_ID_REUSED,
-    R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE, R_UNEXPECTED, R_UNKNOWN_SENDER,
-    R_UNREADABLE,
+    R_AMBIGUOUS_SENDER, R_BAD_CONTENT, R_BLOCKED, R_EXCLUDED, R_HANDSHAKE, R_ID_MISMATCH,
+    R_ID_REUSED, R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE, R_UNEXPECTED,
+    R_UNKNOWN_SENDER, R_UNREADABLE,
 };
 pub use remove::LeaveState;
 pub use removed::Removed;
@@ -437,6 +439,8 @@ pub struct Core {
     /// The share extension's staging folder (`set_share_inbox`): when set, a
     /// queued source must lie under it (`share_queue`). In memory.
     share_inbox: Option<PathBuf>,
+    /// The keys a moderation bulletin is checked against (`exclusion`).
+    bulletin_keys: Vec<ed25519_dalek::VerifyingKey>,
 }
 
 impl fmt::Debug for Core {
@@ -567,6 +571,7 @@ impl Core {
             intro_memo: crate::mailbox::IntroMemo::default(),
             attachment_files: None,
             share_inbox: None,
+            bulletin_keys: Core::default_bulletin_keys(),
         })
     }
 

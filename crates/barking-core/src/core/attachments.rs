@@ -16,6 +16,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
+use super::exclusion;
 use super::log_limit::log_per_contact;
 use super::send::{SealTime, Target, new_message_id, quote_ref, seal_for, stored_bodies};
 use super::{Core, delivery, ephemeral, route, share_queue, sync};
@@ -114,7 +115,7 @@ impl Core {
         if !content::ttl_in_bounds(ttl_secs) {
             return Err(CoreError::InvalidTtl);
         }
-        check_album(&self.store, to, items.len(), caption)?;
+        check_album(&self.store, &self.fingerprint(), to, items.len(), caption)?;
         let reference = reply_to
             .map(|id| quote_ref(&self.store, &to[0], id, now))
             .transpose()?;
@@ -321,6 +322,7 @@ const META_SWEEP_DUE: &str = "attachment_sweep_due";
 /// bytes (`TooLarge`).
 pub(super) fn check_album(
     q: &impl Queries,
+    me: &Fingerprint,
     to: &[Fingerprint],
     items: usize,
     caption: &str,
@@ -339,9 +341,7 @@ pub(super) fn check_album(
     }
     for fp in to {
         q.get_contact(*fp)?.ok_or(CoreError::UnknownContact)?;
-        if q.block_state(*fp)?.blocked {
-            return Err(CoreError::ContactBlocked);
-        }
+        exclusion::may_send(q, me, fp)?;
     }
     Ok(())
 }

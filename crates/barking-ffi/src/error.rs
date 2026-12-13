@@ -106,6 +106,14 @@ pub enum BarkingError {
     /// onboarding again. Added last.
     #[error("database from an earlier version")]
     IncompatibleStore,
+    /// My identity is excluded by the moderation bulletin (anti-abuse spec
+    /// §6.6): nothing is sent; reception goes on. Added last.
+    #[error("identity excluded")]
+    IdentityExcluded,
+    /// The contact's identity is excluded by the moderation bulletin:
+    /// nothing is sent to it. Added last.
+    #[error("contact excluded")]
+    ContactExcluded,
 }
 
 /// Why a media call failed (spec GIF §6.6, §7; spec media §6.4).
@@ -231,6 +239,8 @@ impl From<CoreError> for BarkingError {
             CoreError::NothingToRetry => BarkingError::NothingToRetry,
             CoreError::NoSession => BarkingError::NoSession,
             CoreError::ContactBlocked => BarkingError::ContactBlocked,
+            CoreError::IdentityExcluded => BarkingError::IdentityExcluded,
+            CoreError::ContactExcluded => BarkingError::ContactExcluded,
             CoreError::TooManyEmoji => BarkingError::TooManyEmoji,
             CoreError::InvalidEmoji => BarkingError::InvalidEmoji,
             CoreError::MessageNotFound => BarkingError::MessageNotFound,

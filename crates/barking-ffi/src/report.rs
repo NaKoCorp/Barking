@@ -2,6 +2,10 @@
 //! can carry, and the sealed report file of a contact or of a contact
 //! request. The file is returned, never written: the app attaches it to
 //! the e-mail the person sends (spec §5.1, nothing leaves before).
+//!
+//! Also the moderation bulletin as the app shows it (spec §6.5, §6.6):
+//! its age, whether my identity or a contact is excluded, and my appeal
+//! (§6.7), the text the Contest mail carries.
 
 use barking_core::moderation::{PUBLIC_KEY_LEN, public_ok};
 use barking_core::parse_fingerprint;
@@ -122,8 +126,58 @@ fn file(bytes: Vec<u8>) -> ReportFile {
     }
 }
 
+/// The moderation bulletin this device applies (spec §6.5), and whether it
+/// excludes my identity.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ModerationStatus {
+    /// `issued_at` of the bulletin applied (Unix seconds); `None` before
+    /// the first one: nothing is excluded.
+    pub issued_at: Option<u64>,
+    pub expires_at: Option<u64>,
+    pub exclusions: u32,
+    /// Past its expiry: still applied, its age shown.
+    pub stale: bool,
+    /// My identity is excluded: nothing can be sent (`IdentityExcluded`),
+    /// reception goes on.
+    pub identity_excluded: bool,
+}
+
 #[uniffi::export]
 impl Device {
+    /// The bulletin applied and my exclusion, for the Network tab and the
+    /// "identity excluded" screen. Logs a stale bulletin once.
+    pub fn moderation_status(&self) -> Result<ModerationStatus, BarkingError> {
+        guard(|| {
+            self.with_core(|core| {
+                let status = core.bulletin_status(now())?;
+                Ok(ModerationStatus {
+                    issued_at: status.map(|s| s.issued_at),
+                    expires_at: status.map(|s| s.expires_at),
+                    exclusions: status.map_or(0, |s| s.exclusions),
+                    stale: status.is_some_and(|s| s.stale),
+                    identity_excluded: core.identity_excluded()?,
+                })
+            })
+        })
+    }
+
+    /// Is `contact` (alias or fingerprint) excluded? Its conversation stays
+    /// readable; sending to it is refused (`ContactExcluded`).
+    pub fn contact_excluded(&self, contact: String) -> Result<bool, BarkingError> {
+        guard(|| {
+            self.with_core_read(|core| {
+                let fp = core.resolve(&contact)?;
+                Ok(core.contact_excluded(&fp)?)
+            })
+        })
+    }
+
+    /// My appeal against an exclusion (spec §6.7), dated now and signed by
+    /// this device: one line for the Contest mail to support.
+    pub fn appeal(&self) -> Result<String, BarkingError> {
+        guard(|| self.with_core_read(|core| Ok(core.appeal(now())?)))
+    }
+
     /// The messages of `contact` a report can carry: received from them,
     /// with their proof, oldest first.
     pub fn reportable_messages(

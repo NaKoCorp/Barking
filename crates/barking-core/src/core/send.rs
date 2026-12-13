@@ -7,6 +7,7 @@ use zeroize::Zeroize;
 
 use super::attachment_jobs::{ResendReady, attachments_ready};
 use super::auto_resend;
+use super::exclusion;
 use super::log_limit::log_per_contact;
 use super::media::MediaUse;
 use super::{
@@ -612,9 +613,7 @@ impl Core {
         now: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<Packet>> {
-        if self.store.block_state(*to)?.blocked {
-            return Err(CoreError::ContactBlocked);
-        }
+        exclusion::may_send(&self.store, &self.fingerprint(), to)?;
         let Core { store, device, .. } = self;
         store.transaction(|tx| {
             let reference = reply_to.map(|id| quote_ref(tx, to, id, now)).transpose()?;

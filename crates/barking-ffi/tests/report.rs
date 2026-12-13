@@ -190,3 +190,76 @@ fn a_request_report_carries_the_invitation() {
         Err(BarkingError::InvalidInput { .. })
     ));
 }
+
+/// The moderation bulletin through the FFI (anti-abuse plan, lots 5.4 to
+/// 5.6): the status the app shows, the exclusions it enforces, the appeal.
+mod moderation {
+    use super::*;
+    use barking_core::moderation::Appeal;
+    use barking_core::packet::bulletin::sign_file;
+    use ed25519_dalek::SigningKey;
+
+    fn signer() -> SigningKey {
+        SigningKey::from_bytes(&[77; 32])
+    }
+
+    /// Applies, on the device in `dir`, a bulletin excluding `fps`.
+    fn exclude(dir: &tempfile::TempDir, key_byte: u8, fps: &[&str], issued_at: u64) {
+        let mut ids: Vec<[u8; 32]> = fps
+            .iter()
+            .map(|f| {
+                let fp = barking_core::parse_fingerprint(f).unwrap();
+                barking_core::moderation::exclusion_entry(&fp)
+            })
+            .collect();
+        ids.sort_unstable();
+        let exclusions: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+                serde_json::json!({"id": hex, "since": "2026-12-11"})
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 72 * 3600,
+            "exclusions": exclusions, "stats": {}, "retired_keys": [], "admission": null
+        });
+        let file = sign_file(&serde_json::to_vec(&payload).unwrap(), &[&signer()]);
+        let mut core = open(dir, key_byte);
+        core.set_bulletin_keys(vec![signer().verifying_key()]);
+        let b = core.check_bulletin(&file, now()).unwrap();
+        core.accept_bulletin(&b, now()).unwrap();
+    }
+
+    #[test]
+    fn status_exclusions_and_appeal() {
+        let p = paired();
+        let before = p.alice.moderation_status().unwrap();
+        assert_eq!(before.issued_at, None);
+        assert!(!before.identity_excluded);
+        assert!(!p.alice.contact_excluded(p.fb.clone()).unwrap());
+
+        let me = p.alice.fingerprint().unwrap();
+        let t = now() - 60;
+        exclude(&p.da, 1, &[&me, &p.fb], t);
+        let status = p.alice.moderation_status().unwrap();
+        assert_eq!((status.issued_at, status.exclusions), (Some(t), 2));
+        assert!(status.identity_excluded && !status.stale);
+        assert!(p.alice.contact_excluded(p.fb.clone()).unwrap());
+        assert!(matches!(
+            p.alice.send_text(p.fb.clone(), "hi".into(), None, None),
+            Err(BarkingError::IdentityExcluded)
+        ));
+
+        let check = Appeal::verify_text(&p.alice.appeal().unwrap()).unwrap();
+        assert_eq!(check.identity.to_string(), me);
+
+        // Lifted for me only: the contact's exclusion still refuses.
+        exclude(&p.da, 1, &[&p.fb], t + 1);
+        assert!(!p.alice.moderation_status().unwrap().identity_excluded);
+        assert!(matches!(
+            p.alice.send_text(p.fb.clone(), "hi".into(), None, None),
+            Err(BarkingError::ContactExcluded)
+        ));
+    }
+}

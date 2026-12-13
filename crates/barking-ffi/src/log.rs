@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use barking_core::Core;
 use barking_core::attachment::{STRIPPED_DATE, STRIPPED_DEVICE, STRIPPED_LOCATION};
 use barking_core::core::{
-    R_AMBIGUOUS_SENDER, R_AWAITING_CARD, R_BAD_CONTENT, R_BLOCKED, R_CARD_MISMATCH, R_HANDSHAKE,
-    R_ID_MISMATCH, R_ID_REUSED, R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE, R_UNDECRYPTABLE,
-    R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE,
+    R_AMBIGUOUS_SENDER, R_AWAITING_CARD, R_BAD_CONTENT, R_BLOCKED, R_CARD_MISMATCH, R_EXCLUDED,
+    R_HANDSHAKE, R_ID_MISMATCH, R_ID_REUSED, R_PENDING_REQUEST, R_REQUEST_FORGED, R_STALE,
+    R_UNDECRYPTABLE, R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE,
 };
 use barking_core::fragment::{REASON_BAD_HASH, REASON_CONTRADICTORY};
 use barking_core::identity::root::Fingerprint;
@@ -47,7 +47,7 @@ pub struct LogEntry {
 
 /// Number of variants of `TransparencyEvent`: one more than the last
 /// position `index` gives.
-const VARIANTS: usize = 46;
+const VARIANTS: usize = 48;
 
 /// Every key `LogEntry::key` can take, one per `TransparencyEvent` variant,
 /// in the order of `index`. The key of an event is `KEYS[index(event)]`: there
@@ -99,6 +99,8 @@ const KEYS: [&str; VARIANTS] = [
     "log.auto_reinvited",
     "log.attachment_stored",
     "log.attachment_erased",
+    "log.bulletin_accepted",
+    "log.bulletin_stale",
 ];
 
 /// Position of a variant in `KEYS`. No wildcard: a new variant does not
@@ -152,6 +154,8 @@ fn index(e: &TransparencyEvent) -> usize {
         E::AutoReinvited { .. } => 43,
         E::AttachmentStored { .. } => 44,
         E::AttachmentErased { .. } => 45,
+        E::BulletinAccepted { .. } => 46,
+        E::BulletinStale { .. } => 47,
     }
 }
 
@@ -192,6 +196,7 @@ const TOKENS: &[&str] = &[
     "reason_stale",
     "reason_id_reused",
     "reason_blocked",
+    "reason_excluded",
     "reason_request_forged",
     "reason_pending_request",
     "reason_bad_hash",
@@ -265,6 +270,7 @@ fn reason_token(r: &str) -> String {
         R_STALE => "reason_stale",
         R_ID_REUSED => "reason_id_reused",
         R_BLOCKED => "reason_blocked",
+        R_EXCLUDED => "reason_excluded",
         R_REQUEST_FORGED => "reason_request_forged",
         // An invite waiting for its card is a pending request; a card
         // that does not match its first packet, a forged one (no new
@@ -525,6 +531,19 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
             ],
         ),
         E::AttachmentErased { nodes, .. } => ("node", vec![nodes.to_string()]),
+        E::BulletinAccepted {
+            issued_at,
+            added,
+            removed,
+        } => (
+            "security",
+            vec![
+                issued_at.to_string(),
+                added.to_string(),
+                removed.to_string(),
+            ],
+        ),
+        E::BulletinStale { issued_at } => ("security", vec![issued_at.to_string()]),
         E::RescueReceived { from, outcome } => {
             let how = if *outcome == RESCUE_HELD {
                 "rescue_held"
@@ -797,6 +816,14 @@ mod tests {
                 contact: fp(1),
                 nodes: 3,
             },
+            E::BulletinAccepted {
+                issued_at: 1_700_000_000,
+                added: 2,
+                removed: 1,
+            },
+            E::BulletinStale {
+                issued_at: 1_700_000_000,
+            },
         ]
     }
 
@@ -887,6 +914,29 @@ mod tests {
         );
     }
 
+    /// Anti-abuse spec §6.6: a bulletin's entries carry its date and counts,
+    /// never an exclusion entry or a fingerprint.
+    #[test]
+    fn bulletin_args() {
+        let names = HashMap::new();
+        let accepted = TransparencyEvent::BulletinAccepted {
+            issued_at: 1_700_000_000,
+            added: 2,
+            removed: 1,
+        };
+        let e = entry_of(1, 1, &accepted, &names);
+        assert_eq!(e.key, "log.bulletin_accepted");
+        assert_eq!(e.args, ["1700000000", "2", "1"]);
+        let stale = TransparencyEvent::BulletinStale {
+            issued_at: 1_700_000_000,
+        };
+        let e = entry_of(1, 1, &stale, &names);
+        assert_eq!(
+            (e.key.as_str(), e.args),
+            ("log.bulletin_stale", vec!["1700000000".to_owned()])
+        );
+    }
+
     /// Spec §5.1: the log says a deletion came from another of my devices.
     #[test]
     fn deletion_says_where_it_was_asked() {
@@ -928,6 +978,7 @@ mod tests {
             R_STALE,
             R_ID_REUSED,
             R_BLOCKED,
+            R_EXCLUDED,
             R_REQUEST_FORGED,
             R_PENDING_REQUEST,
             R_AWAITING_CARD,

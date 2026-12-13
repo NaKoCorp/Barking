@@ -36,6 +36,8 @@
 "log.auto_reinvited" = "Invitation sent again automatically to %1$@ (attempt %2$@ of 3): it was not accepted before its packets expired.";
 "log.attachment_stored" = "%1$@ on %2$@ nodes until %3$@ (%4$@ before compression, %5$@ sent; removed: %6$@).";
 "log.attachment_erased" = "Attachment removed from %1$@ nodes: every expected device received it.";
+"log.bulletin_accepted" = "Moderation bulletin of %1$@ applied: %2$@ exclusions added, %3$@ lifted.";
+"log.bulletin_stale" = "The moderation bulletin of %1$@ has expired and no newer one arrived: it still applies.";
 "log.admin_transfer_started" = "The root key was sent, encrypted, to your device %1$@. This device keeps it until that device confirms, then erases it.";
 "log.admin_transferred" = "Your device %1$@ is now the administrator. This device erased its copy of the root key.";
 "log.admin_received" = "This device is now the administrator: it received the root key from another of your devices.";
@@ -71,6 +73,7 @@
 "log.arg.reason_unexpected" = "unexpected content for this mailbox";
 "log.arg.reason_undecryptable" = "it could not be decrypted";
 "log.arg.reason_blocked" = "blocked contact";
+"log.arg.reason_excluded" = "identity excluded by NakoCorp";
 "log.arg.reason_request_forged" = "contact request not signed by its sender";
 "log.arg.reason_pending_request" = "held until you answer the contact request";
 "log.arg.request_accepted" = "accepted, its waiting messages were opened";
@@ -145,6 +148,8 @@
 "log.title.auto_reinvited" = "Invitation sent again to %1$@";
 "log.title.attachment_stored" = "Attachment stored on nodes";
 "log.title.attachment_erased" = "Attachment removed from nodes";
+"log.title.bulletin_accepted" = "Moderation bulletin applied";
+"log.title.bulletin_stale" = "Moderation bulletin expired";
 "log.title.admin_transfer_started" = "Root key sent to %1$@";
 "log.title.admin_transferred" = "Admin is now %1$@";
 "log.title.admin_received" = "This device is the admin";

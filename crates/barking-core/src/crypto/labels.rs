@@ -178,6 +178,10 @@ pub const MODERATION_SEAL_MLKEM: &[u8] = b"barking/v0/moderation-seal/mlkem";
 /// bulletin (spec §6.3): `derive_key(EXCLUSION_ENTRY, fingerprint)`.
 pub const EXCLUSION_ENTRY: &str = "barking/v0/exclusion-entry";
 
+/// Signature domain of an appeal against an exclusion, by a device of the
+/// excluded identity (anti-abuse spec §6.7).
+pub const APPEAL: &[u8] = b"barking/v0/appeal";
+
 /// BLAKE3 context of the first introduction secret of an identity, derived
 /// from its first device's secret keys (`contact::Intro::first`).
 pub const INTRO_FIRST: &str = "barking/v3/intro-first";

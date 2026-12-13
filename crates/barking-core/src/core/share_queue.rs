@@ -159,7 +159,7 @@ impl Core {
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<i64>> {
         self.ensure_active()?;
-        check_album(&self.store, to, items.len(), caption)?;
+        check_album(&self.store, &self.fingerprint(), to, items.len(), caption)?;
         let files = self
             .attachment_files
             .clone()

@@ -1,4 +1,4 @@
-//! SQL storage schema (v17; v17 changes no table: the stored cards carry the introduction secret), created whole in a new database.
+//! SQL storage schema (v18: the exclusions of the moderation bulletin), created whole in a new database.
 //!
 //! Blank slate (anti-abuse spec §3.3): a database written by an earlier
 //! version (a lower `schema_version`, or tables without a version) is
@@ -7,7 +7,7 @@
 
 use rusqlite::{Connection, params};
 
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// The whole schema.
 ///
@@ -451,6 +451,16 @@ BEGIN
 END;
 ";
 
+/// The exclusions of the last accepted moderation bulletin (v18,
+/// anti-abuse spec §6.6): the entry (`exclusion_entry` of a fingerprint)
+/// and the day it was decided. Replaced whole by each bulletin.
+const EXCLUSIONS: &str = "
+CREATE TABLE exclusions (
+    entry BLOB PRIMARY KEY NOT NULL,
+    since TEXT NOT NULL
+) WITHOUT ROWID;
+";
+
 /// Creates the whole schema in an empty database and sets its
 /// `schema_version`. The caller holds the transaction (`Store::open`:
 /// `BEGIN IMMEDIATE`, emptiness checked inside).
@@ -458,6 +468,7 @@ pub fn create(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
     conn.execute_batch(SHARE_QUEUE)?;
     conn.execute_batch(PROOFS)?;
+    conn.execute_batch(EXCLUSIONS)?;
     let version = postcard::to_allocvec(&SCHEMA_VERSION).unwrap_or_default();
     conn.execute(
         "INSERT INTO meta(k, v) VALUES ('schema_version', ?1)",

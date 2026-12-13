@@ -9,6 +9,10 @@
 //! SHA-256(mlkem_ek)`). The key is unique per seal (fresh ephemeral and
 //! encapsulation), hence the zero nonce. This is the construction of the
 //! push relay's sealed token (`barking_proto::push`), under its own labels.
+//!
+//! Also the appeal against an exclusion (spec §6.7): a dated statement
+//! signed by a device of the excluded identity, with the identity's signed
+//! device list, which proves its author controls that identity.
 
 use barking_hybrid::{
     DecapsulationKey, MLKEM_CT_LEN, PUBLIC_LEN, decapsulate, derive_kem_seed, derive_x25519,
@@ -20,7 +24,12 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 use crate::crypto::{aead, kdf::hkdf_sha256, labels};
+use crate::identity::root::labelled;
+use crate::identity::{DeviceKeys, DeviceList, Fingerprint};
 use crate::{CoreError, Result};
+
+/// Prefix of an appeal's text form.
+pub const APPEAL_PREFIX: &str = "barking-appeal1:";
 
 /// Public half of the moderation key: `x25519_pub (32) || mlkem_ek (1184)`.
 pub const PUBLIC_KEY_LEN: usize = PUBLIC_LEN;
@@ -171,11 +180,162 @@ fn aead_key(
     Ok(key)
 }
 
+/// An appeal against an exclusion (spec §6.7): `device`, listed in the
+/// identity's signed device list `list`, states at `at` that it contests
+/// the exclusion of that identity.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Appeal {
+    pub list: DeviceList,
+    /// Index in `list.certs` of the signing device.
+    pub device: u8,
+    pub at: u64,
+    #[serde(with = "crate::crypto::bytes64")]
+    pub sig: [u8; 64],
+}
+
+/// What a verified appeal proves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppealCheck {
+    pub identity: Fingerprint,
+    /// The bulletin entry the appeal is about (`exclusion_entry`).
+    pub entry: [u8; 32],
+    pub at: u64,
+    /// The signing device's declared name.
+    pub device_name: String,
+}
+
+/// Bytes an appeal signs: postcard of `(root, version, device index, at)`.
+fn appeal_bytes(list: &DeviceList, device: u8, at: u64) -> Result<Vec<u8>> {
+    postcard::to_allocvec(&(&list.root, list.version, device, at))
+        .map_err(|_| CoreError::Malformed("appeal not serializable"))
+}
+
+impl Appeal {
+    /// The appeal `device` signs at `now`; `device` must be in `list`.
+    pub fn sign(list: &DeviceList, device: &DeviceKeys, now: u64) -> Result<Appeal> {
+        let me = device.public();
+        let index = list
+            .certs
+            .iter()
+            .position(|c| c.device == me)
+            .and_then(|i| u8::try_from(i).ok())
+            .ok_or(CoreError::DeviceRemoved)?;
+        let sig = device.sign(labels::APPEAL, &appeal_bytes(list, index, now)?);
+        Ok(Appeal {
+            list: list.clone(),
+            device: index,
+            at: now,
+            sig,
+        })
+    }
+
+    /// The text form mailed to NakoCorp: `APPEAL_PREFIX` then
+    /// base64url(postcard), unpadded.
+    pub fn to_text(&self) -> Result<String> {
+        let bytes = postcard::to_allocvec(self)
+            .map_err(|_| CoreError::Malformed("appeal not serializable"))?;
+        Ok(format!(
+            "{APPEAL_PREFIX}{}",
+            data_encoding::BASE64URL_NOPAD.encode(&bytes)
+        ))
+    }
+
+    /// Reads and verifies an appeal's text form: the device list signed by
+    /// its root, the device listed, its signature.
+    pub fn verify_text(text: &str) -> Result<AppealCheck> {
+        let body = text
+            .trim()
+            .strip_prefix(APPEAL_PREFIX)
+            .ok_or(CoreError::Malformed("not an appeal"))?;
+        let bytes = data_encoding::BASE64URL_NOPAD
+            .decode(body.as_bytes())
+            .map_err(|_| CoreError::Malformed("appeal encoding"))?;
+        let appeal: Appeal =
+            postcard::from_bytes(&bytes).map_err(|_| CoreError::Malformed("appeal"))?;
+        appeal.verify()
+    }
+
+    /// Verifies the appeal: see `verify_text`.
+    pub fn verify(&self) -> Result<AppealCheck> {
+        self.list.verify()?;
+        let cert = self
+            .list
+            .certs
+            .get(usize::from(self.device))
+            .ok_or(CoreError::InvalidSignature)?;
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&cert.device.sig)
+            .map_err(|_| CoreError::InvalidSignature)?;
+        let data = labelled(
+            labels::APPEAL,
+            &appeal_bytes(&self.list, self.device, self.at)?,
+        );
+        key.verify_strict(&data, &ed25519_dalek::Signature::from_bytes(&self.sig))
+            .map_err(|_| CoreError::InvalidSignature)?;
+        let identity = self.list.root.fingerprint();
+        Ok(AppealCheck {
+            identity,
+            entry: exclusion_entry(&identity),
+            at: self.at,
+            device_name: cert.name.clone(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
+
+    fn identity(seed: u64) -> (DeviceList, DeviceKeys) {
+        use crate::identity::{DeviceCertificate, RootIdentity};
+        let mut rng = StdRng::seed_from_u64(seed);
+        let (root, _) = RootIdentity::generate(&mut rng);
+        let device = DeviceKeys::generate(&mut rng);
+        let cert = DeviceCertificate::issue(&root, &device, "phone", 1_700_000_000).unwrap();
+        let list = DeviceList::sign(&root, 1, vec![cert]).unwrap();
+        (list, device)
+    }
+
+    #[test]
+    fn appeal_roundtrip_proves_the_identity() {
+        let (list, device) = identity(10);
+        let text = Appeal::sign(&list, &device, 1_800_000_000)
+            .unwrap()
+            .to_text()
+            .unwrap();
+        let check = Appeal::verify_text(&text).unwrap();
+        assert_eq!(check.identity, list.root.fingerprint());
+        assert_eq!(check.entry, exclusion_entry(&list.root.fingerprint()));
+        assert_eq!(
+            (check.at, check.device_name.as_str()),
+            (1_800_000_000, "phone")
+        );
+    }
+
+    #[test]
+    fn appeal_by_a_device_outside_the_identity_fails() {
+        let (list, device) = identity(11);
+        let (_, stranger) = identity(12);
+        // Not in the list: nothing to sign with.
+        assert_eq!(
+            Appeal::sign(&list, &stranger, 1_800_000_000).err(),
+            Some(CoreError::DeviceRemoved)
+        );
+        // Signed by the stranger under the listed device's index.
+        let mut forged = Appeal::sign(&list, &device, 1_800_000_000).unwrap();
+        forged.sig = stranger.sign(
+            labels::APPEAL,
+            &appeal_bytes(&forged.list, forged.device, forged.at).unwrap(),
+        );
+        assert_eq!(forged.verify().err(), Some(CoreError::InvalidSignature));
+        // A date changed after signing.
+        let mut redated = Appeal::sign(&list, &device, 1_800_000_000).unwrap();
+        redated.at += 1;
+        assert_eq!(redated.verify().err(), Some(CoreError::InvalidSignature));
+        assert!(Appeal::verify_text("barking-appeal1:AAAA").is_err());
+        assert!(Appeal::verify_text("hello").is_err());
+    }
 
     #[test]
     fn seal_open_roundtrip() {

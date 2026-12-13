@@ -22920,5 +22920,6 @@ mod frank;
 
 mod report;
 
+mod bulletin;
 mod intro;
 mod stamp;

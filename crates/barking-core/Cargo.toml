@@ -36,8 +36,12 @@ libc.workspace = true
 # its stamp at once. Enabled by the dev dependencies of the crates whose
 # tests create identities, never by a build that ships.
 light-stamp = []
+# Tests only: `Core::set_bulletin_keys`, to trust a test key in place of
+# the pinned bulletin keys. Enabled by dev dependencies only.
+test-keys = []
 
 [dev-dependencies]
+serde_json.workspace = true
 # This crate's own integration tests use light stamps.
 barking-core = { workspace = true, features = ["light-stamp"] }
 chacha20.workspace = true

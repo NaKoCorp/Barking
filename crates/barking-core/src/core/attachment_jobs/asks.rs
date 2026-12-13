@@ -12,7 +12,7 @@ use crate::core::attachments::{
     attachment_of, clamp_expiry, known, log_stored, rebuild_ref, store_ref,
 };
 use crate::core::send::{Target, nothing_sealed};
-use crate::core::{Core, sync};
+use crate::core::{Core, exclusion, sync};
 use crate::identity::{DeviceKeys, Fingerprint};
 use crate::media::HolderNode;
 use crate::store::{AttachmentState, Direction, Queries, arr, map_err, to_i64, to_u64};
@@ -81,9 +81,7 @@ impl Core {
             if tx.get_contact(sender)?.is_none() {
                 return Err(CoreError::UnknownContact);
             }
-            if tx.block_state(sender)?.blocked {
-                return Err(CoreError::ContactBlocked);
-            }
+            exclusion::may_send(tx, &me, &sender)?;
             let body = ExtContent::AttachmentAsk { id: row.wire_id }.to_body();
             if sync::seal_rowless(tx, device, &Target::Contact(sender), &body, now, rng)?.is_empty()
             {

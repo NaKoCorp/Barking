@@ -1283,10 +1283,10 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 }
 
 #[test]
-fn fresh_database_is_v17() {
+fn fresh_database_is_v18() {
     let (_d, path, store) = open_tmp();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(17));
-    assert_eq!(schema::SCHEMA_VERSION, 17);
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(18));
+    assert_eq!(schema::SCHEMA_VERSION, 18);
     for t in V10_TABLES {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1298,6 +1298,7 @@ fn fresh_database_is_v17() {
         "share_batches",
         "message_proofs",
         "proof_devices",
+        "exclusions",
     ] {
         assert!(table_exists(store.conn(), t), "{t}");
     }
@@ -1326,10 +1327,10 @@ fn fresh_database_is_v17() {
             .unwrap();
         assert!(present, "{table}.{column}");
     }
-    // Reopened: nothing to do, still v16.
+    // Reopened: nothing to do, still v18.
     drop(store);
     let store = Store::open(&path, &KEY).unwrap();
-    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(17));
+    assert_eq!(store.get_meta::<u32>("schema_version").unwrap(), Some(18));
 }
 
 /// Partie B's tables, partie E's `played_at` and the share queue: each

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::delivery;
+use super::exclusion;
 use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::proofs;
 use super::route::{self, RouteStep};
@@ -46,6 +47,8 @@ pub const R_ID_MISMATCH: &str = "inconsistent packet identifier";
 pub const R_STALE: &str = "message too old or dated in the future";
 pub const R_ID_REUSED: &str = "packet identifier already used";
 pub const R_BLOCKED: &str = "blocked contact";
+/// A sender the moderation bulletin excludes (anti-abuse spec §6.6).
+pub const R_EXCLUDED: &str = "excluded identity";
 /// An invite whose card does not list the device that sealed it.
 pub const R_REQUEST_FORGED: &str = "contact request not signed by its sender";
 /// A first packet held until its sender's contact request is resolved.
@@ -984,13 +987,16 @@ fn accept(
             let id = Some(authenticated_id);
             return reject_authenticated(q, limiter, packet, o, now, R_UNEXPECTED, id);
         }
-        // A blocked contact's text: dropped like a refused packet (ratchet
-        // kept, marked seen, no ack), so its sender sees it undelivered.
-        (Body::Text(_), false) if q.block_state(o.row.contact_fp)?.drops(env.sent_at) => {
-            let id = Some(authenticated_id);
-            return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+        // A blocked or excluded contact's text: dropped like a refused
+        // packet (ratchet kept, marked seen, no ack), so its sender sees it
+        // undelivered.
+        (Body::Text(t), false) => {
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                let id = Some(authenticated_id);
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
+            }
+            t.clone()
         }
-        (Body::Text(t), false) => t.clone(),
         // My devices do not exchange texts with each other: a text coming from me
         // is unexpected (copies go through `SyncSent`).
         (Body::Text(_), true) => {
@@ -1226,8 +1232,8 @@ fn accept_ext(
     let reason = match (content, from_me) {
         (ExtContent::Reply { text, reply_to }, false) => {
             // Blocked: dropped like a text (ratchet kept, no ack).
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return record_message(
                 q,
@@ -1255,8 +1261,8 @@ fn accept_ext(
             false,
         ) => {
             // Blocked: dropped like a text (ratchet kept, no ack).
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return record_message(
                 q,
@@ -1284,8 +1290,8 @@ fn accept_ext(
             false,
         ) => {
             // Blocked: dropped like a text (ratchet kept, no ack).
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return record_message(
                 q,
@@ -1314,8 +1320,8 @@ fn accept_ext(
             false,
         ) => {
             // Blocked: dropped like a text (ratchet kept, no ack).
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return record_message(
                 q,
@@ -1336,8 +1342,8 @@ fn accept_ext(
         }
         (ExtContent::Reaction { target, emojis }, false) => {
             // Blocked: dropped like a text (ratchet kept, no ack).
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return accept_reaction(
                 q, limiter, packet, o, env, target, emojis, transport, now, rng,
@@ -1346,8 +1352,8 @@ fn accept_ext(
         // An invite from a contact: a known kind without effect (spec
         // §7.6). A held invite replayed after acceptance opens its session here.
         (ExtContent::ContactRequest { .. } | ExtContent::ContactRequestCard { .. }, false) => {
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
         }
@@ -1355,8 +1361,8 @@ fn accept_ext(
         // were replayed there, whatever their state here. Only from a
         // contact: from one of my devices it falls to `R_UNEXPECTED`.
         (ExtContent::RequestAccepted { replayed }, false) => {
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return accept_answer(q, limiter, packet, o, env, &replayed, transport, now, rng);
         }
@@ -1365,8 +1371,8 @@ fn accept_ext(
         // way: acked like any content from a contact. From one of my
         // devices it falls to `R_UNEXPECTED`: rescue keys never travel there.
         (ExtContent::RescueKey { cert }, false) => {
-            if q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-                return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+            if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+                return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             rescue::on_rescue_key(q, o.row.contact_fp, cert, now)?;
             return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
@@ -1600,9 +1606,9 @@ fn accept_attachment_note(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
-    if !from_me && q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
+    if !from_me && let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
         let id = Some(ack::packet_id_for(&env.ack_secret));
-        return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+        return reject_authenticated(q, limiter, packet, o, now, reason, id);
     }
     let device = o.row.contact_device;
     let (row, _) = commit_session(q, o, now)?;
@@ -1656,9 +1662,9 @@ fn accept_unknown(
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
     let id = Some(ack::packet_id_for(&env.ack_secret));
-    // A blocked contact's content is dropped like its texts.
-    if !from_me && q.block_state(o.row.contact_fp)?.drops(env.sent_at) {
-        return reject_authenticated(q, limiter, packet, o, now, R_BLOCKED, id);
+    // A blocked or excluded contact's content is dropped like its texts.
+    if !from_me && let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
+        return reject_authenticated(q, limiter, packet, o, now, reason, id);
     }
     let (row, _) = commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
@@ -1764,7 +1770,7 @@ fn accept_card_update(
     };
     // Applied, never acked (spec B6): the sender must not learn that it
     // got through, nor when.
-    let blocked = q.block_state(fp)?.drops(env.sent_at);
+    let blocked = exclusion::refusal(q, fp, env.sent_at)?.is_some();
     commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     q.record_inbound(packet.id, MessageId::incoming(&fp, &env.message_id), fp)?;
@@ -1889,7 +1895,7 @@ fn accept_bundle_update(
             ReceiveOutcome::Duplicate
         }
     };
-    if !q.block_state(fp)?.drops(env.sent_at) {
+    if exclusion::refusal(q, fp, env.sent_at)?.is_none() {
         emit_ack(q, packet, env, now, rng)?;
     }
     Ok(outcome)
@@ -1920,7 +1926,7 @@ fn accept_own_card(
     let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
     let removal = removed::is_removal(&own.list, &device.public(), card);
     // From a blocked contact: applied, never acked (spec B6).
-    let blocked = q.block_state(fp)?.drops(env.sent_at);
+    let blocked = exclusion::refusal(q, fp, env.sent_at)?.is_some();
     commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     q.record_inbound(packet.id, MessageId::incoming(&fp, &env.message_id), fp)?;

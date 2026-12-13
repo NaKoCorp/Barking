@@ -18,6 +18,7 @@ use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::auto_resend::AUTO_RESEND_MAX;
+use super::exclusion;
 use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::receive::{
     HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_PENDING_REQUEST, R_REQUEST_FORGED,
@@ -1681,8 +1682,9 @@ fn hold_message(
     let Some((fp, _)) = request_of_device(q, &first.init.ik, peer.sig)? else {
         return queue(q, limiter, first, message_id);
     };
-    if q.block_state(fp)?.drops(env.sent_at) {
+    if let Some(reason) = exclusion::refusal(q, fp, env.sent_at)? {
         q.mark_seen(first.packet.id, first.now)?;
+        exclusion::log_dropped(q, limiter, first.packet, first.now, reason)?;
         return Ok(ReceiveOutcome::Ignored);
     }
     if count_pending_for_fp(q, fp)? < MAX_PACKETS_PER_REQUEST {
@@ -1817,7 +1819,11 @@ fn on_invitation(
     if block.blocked {
         drop_queued_of_card(q, card, now)?;
     }
-    if block.drops(sent.at)
+    let refused = exclusion::refusal(q, fp, sent.at)?;
+    if let Some(reason) = refused {
+        exclusion::log_dropped(q, limiter, packet, now, reason)?;
+    }
+    if refused.is_some()
         || get_refusal(q, fp)?.is_some_and(|at| sent.at <= at)
         || invite_refused(q, fp, sent.id)?
     {
@@ -2516,9 +2522,7 @@ impl Core {
         if self.store.get_contact(fp)?.is_none() {
             return Err(CoreError::UnknownContact);
         }
-        if self.store.block_state(fp)?.blocked {
-            return Err(CoreError::ContactBlocked);
-        }
+        exclusion::may_send(&self.store, &self.fingerprint(), &fp)?;
         // Without my stamp, my card would be refused: the invitation goes
         // once it exists (`record_stamp`).
         if super::identity_stamp::my_stamp(&self.store)?.is_none() {
@@ -2674,9 +2678,7 @@ impl Core {
         self.ensure_active()?;
         let fp = *fp;
         let row = get_request(&self.store, fp)?.ok_or(CoreError::UnknownContact)?;
-        if self.store.block_state(fp)?.blocked {
-            return Err(CoreError::ContactBlocked);
-        }
+        exclusion::may_send(&self.store, &self.fingerprint(), &fp)?;
         let card = load_card(&row.card)?;
         let via_rescue = request_via_rescue(&self.store, fp)?;
         let Core { store, device, .. } = self;
