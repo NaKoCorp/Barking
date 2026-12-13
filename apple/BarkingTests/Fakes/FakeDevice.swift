@@ -851,7 +851,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func moderationStatus() throws -> ModerationStatus { moderation }
     func contactExcludedSince(contact: String) throws -> String? { excludedContacts[contact] }
     func appeal() throws -> String { "barking-appeal1:FAKE" }
-    func renewCard() throws { lock.withLock { _renewals += 1 } }
+    /// Thrown by `renewCard` when set.
+    var renewError: BarkingError?
+    func renewCard() throws {
+        if let renewError { throw renewError }
+        lock.withLock { _renewals += 1 }
+    }
 
     /// Run after a successful `invite`: a test records the invitation the
     /// way the core would (its contact's line, its status).

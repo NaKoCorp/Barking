@@ -766,7 +766,13 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }
     func maintainPrekeys() throws { try device.maintainPrekeys() }
-    func computeStamp(budgetMs: UInt32) throws -> StampProgress { try device.computeStamp(budgetMs: budgetMs) }
+    /// `-BarkingUITestStampPending`: the search never ends, a third of the
+    /// way through; each slice takes half a second, as a real one would.
+    func computeStamp(budgetMs: UInt32) throws -> StampProgress {
+        guard Self.flag("-BarkingUITestStampPending") else { return try device.computeStamp(budgetMs: budgetMs) }
+        Thread.sleep(forTimeInterval: 0.5)
+        return StampProgress(ready: false, found: false, evaluated: 30, expected: 100)
+    }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
         seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
@@ -899,7 +905,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     static var contactsExcluded: Bool { flag("-BarkingUITestExcludedContact") }
     /// A bulletin issued two hours ago, with three exclusions, shows as applied.
     static var bulletin: Bool { flag("-BarkingUITestBulletin") }
-    static var moderationFlags: Bool { identityExcluded || contactsExcluded || bulletin }
+    static var moderationFlags: Bool {
+        identityExcluded || contactsExcluded || bulletin || flag("-BarkingUITestStampPending")
+    }
 
     func moderationStatus() throws -> ModerationStatus {
         var status = try device.moderationStatus()
