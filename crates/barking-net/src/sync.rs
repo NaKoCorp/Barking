@@ -182,6 +182,7 @@ use barking_proto::push::{OwnerProof, SubKind, Subscription, subscription_hash};
 use barking_proto::{ErrorReason, NodeId, NodeRecord};
 use tokio::time::Instant;
 
+use crate::admission::{AdmissionStatus, Batch, Reserve};
 use crate::discover::{self, DialError, Dialer};
 use crate::plan::{self, plan_packet_deposits, record_outcome};
 use crate::push::{
@@ -198,8 +199,8 @@ mod io;
 
 pub use barking_proto::client::FetchStop;
 pub use io::{
-    Connector, DepositOutcome, DepositReply, Depositor, FetchReply, Fetcher, LinkPage,
-    SubscribeReply, Subscriber,
+    Connector, DepositOutcome, DepositReply, Depositor, FetchReply, Fetcher, IssueOutcome,
+    IssueReply, LinkPage, SubscribeReply, Subscriber,
 };
 use io::{Observation, Observed};
 
@@ -459,6 +460,10 @@ pub struct SyncReport {
     pub state_reset: bool,
     /// The network state could not be saved at least once during the sync.
     pub state_unsaved: bool,
+    /// What the last request for admission tokens came to, if one was made
+    /// (anti-abuse spec §8.3): a refusal tells the app why sends may soon
+    /// be refused.
+    pub admission: Option<AdmissionStatus>,
     /// Wake subscriptions accepted by a node.
     pub subscribed: usize,
     /// Wake subscriptions cancelled.
@@ -602,6 +607,8 @@ impl<'a, D: Connector> Run<'a, D> {
             now,
             deadline,
             pow_left: pow_budget,
+            reserve: None,
+            admission_retried: HashSet::new(),
             stats: BTreeMap::new(),
             verdict_boxes: HashSet::new(),
             verdict_packets: HashMap::new(),
@@ -682,6 +689,10 @@ struct Run<'a, D: Connector> {
     now: u64,
     deadline: Instant,
     pow_left: u64,
+    /// The admission tokens, read on first use (`crate::admission`).
+    reserve: Option<Reserve>,
+    /// Packets whose proof a node refused this sync: one new proof each.
+    admission_retried: HashSet<[u8; 32]>,
     stats: BTreeMap<[u8; 32], (NodeId, NodeStats)>,
     /// Mailboxes of my deposited packets past their expiry
     /// (`Core::awaiting_verdict`): read from their start, so that a packet
@@ -1460,6 +1471,10 @@ where
             live.extend(awaiting.into_iter().map(|a| a.bytes));
         }
         plan::prune(&mut self.state.ledger, &live, now);
+        if self.reserve.is_some() || !acks_only {
+            let hashes: HashSet<[u8; 32]> = live.iter().map(|b| content_hash(b)).collect();
+            self.reserve().prune(&hashes);
+        }
         let mut pow_exhausted = false;
         let mut not_responsible: HashMap<MailboxId, HashSet<NodeId>> = HashMap::new();
         let mut fallback_tried: HashSet<MailboxId> = HashSet::new();
@@ -1518,7 +1533,16 @@ where
                     {
                         tracing::warn!("deposit try not recorded: {e}");
                     }
-                    let deposit = self.dialer.deposit(&mut conn, &d.bytes, self.pow_left);
+                    // The packet's admission proof, the same on every node
+                    // (receipts need none).
+                    let proof = if d.is_ack {
+                        None
+                    } else {
+                        self.reserve().proof(content_hash(&d.bytes), now)
+                    };
+                    let deposit =
+                        self.dialer
+                            .deposit(&mut conn, &d.bytes, proof.as_ref(), self.pow_left);
                     let Ok(reply) = tokio::time::timeout_at(self.deadline, deposit).await else {
                         break 'plan;
                     };
@@ -1527,6 +1551,21 @@ where
                         Err(e) if !fresh && !redialled && dead_session(e) => redialled = true,
                         _ => break (conn, reply),
                     }
+                };
+                // A refused proof (a lapsed token, a node that learned a
+                // newer bulletin): one fresh token, one more try.
+                let refused_proof =
+                    reply.outcome == Ok(DepositOutcome::Answered(Err(ErrorReason::NotAdmitted)));
+                let (conn, reply) = if !d.is_ack
+                    && refused_proof
+                    && self.admission_retried.insert(content_hash(&d.bytes))
+                {
+                    match self.redeposit_admitted(d.node, conn, &d.bytes, reply).await {
+                        Some(again) => again,
+                        None => break 'plan,
+                    }
+                } else {
+                    (conn, reply)
                 };
                 let node_max = self.dialer.max_expiry_secs(&conn);
                 let result = match reply.outcome {
@@ -1595,6 +1634,193 @@ where
             }
             break;
         }
+        if self.reserve.is_some() {
+            self.save_reserve();
+        }
+    }
+
+    /// The bulletin's admission section, when it lists a gate.
+    fn admission_section(&self) -> Option<barking_proto::admission::Section> {
+        let json = self.core.bulletin_admission().ok().flatten()?;
+        let value: serde_json::Value = serde_json::from_str(&json).ok()?;
+        barking_proto::admission::Section::parse(Some(&value)).filter(|s| !s.gates.is_empty())
+    }
+
+    /// The admission reserve, read on first use, past days dropped.
+    fn reserve(&mut self) -> &mut Reserve {
+        let now = self.now;
+        let core = &*self.core;
+        self.reserve.get_or_insert_with(|| {
+            let bytes = core
+                .transport_state(crate::admission::STATE_KEY)
+                .ok()
+                .flatten();
+            let mut r = Reserve::decode(bytes.as_deref());
+            r.discard_past(day_of(now));
+            r
+        })
+    }
+
+    fn save_reserve(&mut self) {
+        let Some(r) = &self.reserve else {
+            return;
+        };
+        if let Err(e) = self
+            .core
+            .set_transport_state(crate::admission::STATE_KEY, &r.encode())
+        {
+            tracing::warn!("admission reserve not saved: {e}");
+        }
+    }
+
+    /// Asks for the batch of tokens the reserve is due, if any (anti-abuse
+    /// spec §8.3).
+    async fn admission_stage(&mut self) {
+        let Some(section) = self.admission_section() else {
+            return;
+        };
+        let now = self.now;
+        if let Some(day) = self.reserve().due(now, &section, &mut rand::rng()) {
+            self.request_tokens(&section, day, None).await;
+        }
+        self.save_reserve();
+    }
+
+    /// Asks a batch of `day` of one of the bulletin's gates, through a node
+    /// picked at random among those that answered during this sync, gates
+    /// and `skip` aside (spec §8.7: the gate's operator should not also
+    /// see the address). Nothing about the request is logged. True if
+    /// tokens came.
+    async fn request_tokens(
+        &mut self,
+        section: &barking_proto::admission::Section,
+        day: u32,
+        skip: Option<NodeId>,
+    ) -> bool {
+        let now = self.now;
+        let Some(key) = section.key(day).cloned() else {
+            return false;
+        };
+        if section.gates.is_empty() || self.reserve().refused_today(now) {
+            return false;
+        }
+        let gates: HashSet<NodeId> = section.gates.iter().map(|g| g.id).collect();
+        let mut relays: Vec<NodeId> = self
+            .answerers
+            .iter()
+            .filter(|n| !gates.contains(n) && Some(**n) != skip)
+            .filter(|n| !self.failed.contains(n) && !self.limited.contains(n))
+            .copied()
+            .collect();
+        relays.sort_unstable_by_key(|n| n.0);
+        let mut rng = rand::rng();
+        let pick = |len: usize, rng: &mut rand::rngs::ThreadRng| {
+            (rand_core::Rng::next_u64(rng) % len as u64) as usize
+        };
+        if relays.is_empty() {
+            self.report.admission = Some(AdmissionStatus::NoRelay);
+            return false;
+        }
+        let relay = relays[pick(relays.len(), &mut rng)];
+        let gate = section.gates[pick(section.gates.len(), &mut rng)].clone();
+        let Some(batch) = Batch::new(&key, &mut rng) else {
+            return false;
+        };
+        let request = match self
+            .core
+            .issue_request(day, batch.blinded.clone(), &mut rng)
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("token request not made: {e}");
+                return false;
+            }
+        };
+        let Ok(sealed) = request.seal(&gate.seal, &mut rng) else {
+            return false;
+        };
+        let Some((mut conn, _)) = self.take_conn(relay).await else {
+            self.report.admission = Some(AdmissionStatus::NoRelay);
+            return false;
+        };
+        let call = self
+            .dialer
+            .issue(&mut conn, gate.id, &sealed, self.pow_left);
+        let Ok(reply) = tokio::time::timeout_at(self.deadline, call).await else {
+            return false;
+        };
+        self.pow_left = self.pow_left.saturating_sub(reply.pow_spent);
+        let status = match reply.outcome {
+            Ok(IssueOutcome::Answered(result)) => {
+                self.answered(relay);
+                self.keep_conn(relay, conn);
+                match result {
+                    Ok(sealed) => {
+                        match barking_core::admission::IssueAnswer::open(
+                            &request.reply_key,
+                            &sealed,
+                        ) {
+                            Ok(answer) => match batch.finish(&key, answer) {
+                                Ok(tokens) => {
+                                    self.reserve().add(day, tokens);
+                                    AdmissionStatus::Issued { day }
+                                }
+                                Err(status) => status,
+                            },
+                            Err(_) => AdmissionStatus::BadAnswer,
+                        }
+                    }
+                    Err(_) => AdmissionStatus::GateUnreachable,
+                }
+            }
+            Ok(IssueOutcome::PowBudget) => {
+                self.keep_conn(relay, conn);
+                self.report.pow_exhausted = true;
+                return false;
+            }
+            Err(_) => {
+                self.fail(relay);
+                return false;
+            }
+        };
+        if matches!(status, AdmissionStatus::Refused(_)) {
+            self.reserve().refused(now);
+        }
+        self.report.admission = Some(status);
+        self.save_reserve();
+        matches!(status, AdmissionStatus::Issued { .. })
+    }
+
+    /// Deposits again on `conn` a packet whose proof `node` refused, with a
+    /// fresh token, after asking for a batch of today when none is left.
+    /// No token to be had: the first answer stands. `None`: the deadline
+    /// passed.
+    async fn redeposit_admitted(
+        &mut self,
+        node: NodeId,
+        mut conn: D::Conn,
+        bytes: &[u8],
+        first: DepositReply,
+    ) -> Option<(D::Conn, DepositReply)> {
+        let now = self.now;
+        let hash = content_hash(bytes);
+        self.reserve().forget(&hash);
+        let today = day_of(now);
+        let r = self.reserve();
+        if r.count(today) + r.count(today + 1) == 0
+            && let Some(section) = self.admission_section()
+        {
+            self.request_tokens(&section, today, Some(node)).await;
+        }
+        let Some(proof) = self.reserve().proof(hash, now) else {
+            return Some((conn, first));
+        };
+        let call = self
+            .dialer
+            .deposit(&mut conn, bytes, Some(&proof), self.pow_left);
+        let reply = tokio::time::timeout_at(self.deadline, call).await.ok()?;
+        self.pow_left = self.pow_left.saturating_sub(reply.pow_spent);
+        Some((conn, reply))
     }
 
     /// Counts a deposit's outcome. An accepted one is recorded in the core
@@ -1841,6 +2067,9 @@ where
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "reaction resend failed"),
+        }
+        if !self.over() {
+            self.admission_stage().await;
         }
         self.deposit_stage(false).await;
 

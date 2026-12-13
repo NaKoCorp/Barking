@@ -414,7 +414,26 @@ impl Depositor for Net {
         barking_proto::max_expiry_secs(version)
     }
 
-    async fn deposit(&self, session: &mut Conn, packet: &[u8], pow_left: u64) -> DepositReply {
+    async fn issue(
+        &self,
+        _session: &mut Conn,
+        _gate: NodeId,
+        _sealed: &[u8],
+        _pow_left: u64,
+    ) -> IssueReply {
+        IssueReply {
+            outcome: Ok(IssueOutcome::Answered(Err(ErrorReason::Unsupported))),
+            pow_spent: 0,
+        }
+    }
+
+    async fn deposit(
+        &self,
+        session: &mut Conn,
+        packet: &[u8],
+        _admission: Option<&barking_proto::admission::AdmissionProof>,
+        pow_left: u64,
+    ) -> DepositReply {
         let conn = &session.id;
         let n = {
             let mut calls = self.calls.lock().unwrap();

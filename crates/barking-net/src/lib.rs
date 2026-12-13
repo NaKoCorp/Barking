@@ -3,6 +3,7 @@
 //! and the deposit plan, the state kept between synchronizations and the
 //! synchronization itself (the only part doing I/O, through traits).
 
+pub mod admission;
 pub mod attachments;
 pub mod census;
 pub mod discover;
@@ -31,9 +32,9 @@ pub use plan::{Ledger, PlannedDeposit};
 pub use score::{Score, ScoreEvent};
 pub use state::NetState;
 pub use sync::{
-    Connector, DepositOutcome, DepositReply, Depositor, FetchReply, FetchStop, Fetcher, LinkPage,
-    QUICK_DEADLINE, QuickOptions, SubscribeReply, Subscriber, SyncOptions, SyncReport, quick_sync,
-    sync,
+    Connector, DepositOutcome, DepositReply, Depositor, FetchReply, FetchStop, Fetcher,
+    IssueOutcome, IssueReply, LinkPage, QUICK_DEADLINE, QuickOptions, SubscribeReply, Subscriber,
+    SyncOptions, SyncReport, quick_sync, sync,
 };
 pub use view::{NodeEntry, View};
 

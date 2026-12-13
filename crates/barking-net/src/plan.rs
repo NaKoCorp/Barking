@@ -25,6 +25,9 @@ pub const REDEPOSIT_AFTER_SECS: u64 = 86_400;
 pub const FULL_RETRY_SECS: u64 = 600;
 /// Delay after a receipt that arrived before its packet (`UnknownAckTarget`).
 pub const DEFERRED_ACK_RETRY_SECS: u64 = 3_600;
+/// Delay after a refused admission proof (`NotAdmitted`): the bulletin is
+/// asked again hourly, and may open the nodes or bring new day keys.
+pub const NOT_ADMITTED_RETRY_SECS: u64 = 3_600;
 /// A message this close to expiry is not checked for losses: a node whose
 /// clock runs ahead may already have purged it.
 pub const LOSS_GRACE_SECS: u64 = 3_600;
@@ -234,6 +237,7 @@ pub fn record_outcome(
             (FULL_RETRY_SECS, ScoreEvent::Neutral)
         }
         Err(ErrorReason::UnknownAckTarget) => (DEFERRED_ACK_RETRY_SECS, ScoreEvent::Neutral),
+        Err(ErrorReason::NotAdmitted) => (NOT_ADMITTED_RETRY_SECS, ScoreEvent::Neutral),
         Err(_) => (REDEPOSIT_AFTER_SECS, ScoreEvent::Neutral),
     };
     let state = ledger.packets.entry(hash).or_default();
