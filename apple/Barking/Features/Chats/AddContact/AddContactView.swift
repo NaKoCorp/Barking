@@ -16,6 +16,8 @@ struct AddContactView: View {
     @State private var model: AddContactModel
     @State private var tab = 0
     @State private var alias = ""
+    /// "Preparing your identity…" while my card's stamp is searched.
+    @State private var stamp: StampWatch
 
     init(core: CoreService, link: String?, onAdded: @escaping (String) -> Void = { _ in },
          onDone: @escaping () -> Void) {
@@ -24,6 +26,7 @@ struct AddContactView: View {
         self.onAdded = onAdded
         self.onDone = onDone
         _model = State(initialValue: AddContactModel(core: core))
+        _stamp = State(initialValue: StampWatch(core: core))
     }
 
     var body: some View {
@@ -43,6 +46,7 @@ struct AddContactView: View {
         }
         .presentationBackground(Color.surface)
         .task { if let link { await model.opened(link: link) } }
+        .task { await stamp.watch() }
     }
 
     private var entry: some View {
@@ -53,6 +57,7 @@ struct AddContactView: View {
                 VStack(spacing: Space.s4) {
                     BarkingSegmented("Add a contact", selection: $tab, options: [(0, LocalizedStringKey("Scan")), (1, LocalizedStringKey("My code"))],
                                      labelAtAXSizes: true)
+                    if stamp.preparing { IdentityPreparationBanner(fraction: stamp.fraction) }
                     if let e = model.error { errorText(e) }
                     if tab == 0 {
                         ScannerView(onBytes: { data, text in Task { await model.scanned(data, text: text) } },
