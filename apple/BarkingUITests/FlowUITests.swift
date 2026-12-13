@@ -11,6 +11,27 @@ final class OnboardingUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Recovery phrase not confirmed"].exists)
     }
 
+    /// The stamp search starts with the identity: "Preparing your
+    /// identity…" sits under the title of the phrase screens (anti-abuse
+    /// spec §7.3), at the default size and at AX5.
+    func testPhraseScreensShowIdentityPreparation() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = XCUIApplication.fresh(extra: ["-BarkingUITestStampPending"] + look)
+            app.launch()
+            app.buttons["Create my identity"].firstMatch.tap()
+            let name = app.textFields["create.name"]
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            name.tap()
+            name.typeText("Alice")
+            app.buttons["Create my identity"].firstMatch.tap()
+            let preparing = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                                 "Preparing your identity…")).firstMatch
+            XCTAssertTrue(preparing.waitForExistence(timeout: 10), "no progress on the phrase screen with \(look)")
+            XCTAssertTrue(preparing.label.contains("30"), preparing.label)
+            app.terminate()
+        }
+    }
+
     /// A field's footer is its VoiceOver hint, not a second element read
     /// again after the field (UI review B3 carry).
     func testFieldFooterIsReadOnce() throws {
@@ -867,24 +888,39 @@ final class SafetyCodeUITests: XCTestCase {
         }
     }
 
-    /// My identity excluded: the chats and Settings say it, and Contest
-    /// opens the e-mail (here, no mail app: the address instead).
+    /// My identity excluded: its screen opens by itself once, says since
+    /// when and what still works, and Contest opens the e-mail (here, no
+    /// mail app: the address instead). Closed, the banner stays on the
+    /// chats and in Settings, and its Details opens the screen again.
     func testOwnExclusionOffersToContest() throws {
         for look in Self.looks {
             let app = XCUIApplication.seeded(extra: ["-BarkingUITestExcluded"] + look)
             app.launch()
-            XCTAssertTrue(app.staticTexts["NakoCorp excluded your identity from Barking"].waitForExistence(timeout: 10),
-                          "no banner on the chats with \(look)")
-            let contest = app.buttons["Contest"].firstMatch
-            for _ in 0..<4 where !contest.isHittable { app.swipeUp() }
-            XCTAssertTrue(contest.isHittable, "\(look)")
+            let screen = app.descendants(matching: .any)["excluded.screen"]
+            XCTAssertTrue(screen.waitForExistence(timeout: 10), "the screen did not open by itself with \(look)")
+            // The day in words, whatever the simulator's region writes first.
+            let lead = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                            "NakoCorp excluded it from Barking on ")).firstMatch
+            XCTAssertTrue(lead.exists && lead.label.contains("December") && lead.label.contains("2026"),
+                          "\(lead.label) with \(look)")
+            XCTAssertTrue(app.staticTexts["You still receive messages"].exists, "\(look)")
+            let contest = app.buttons["excluded.contest"]
+            XCTAssertTrue(contest.isHittable, "Contest under the bar with \(look)")
             contest.tap()
             XCTAssertTrue(app.alerts.staticTexts["Write to support@nakocorp.com from any mailbox."].waitForExistence(timeout: 5),
                           "\(look)")
             app.alerts.buttons["OK"].tap()
-            app.tabBars.buttons["Settings"].tap()
+            app.buttons["excluded.close"].tap()
+            XCTAssertTrue(screen.waitForNonExistence(timeout: 5), "\(look)")
             XCTAssertTrue(app.staticTexts["NakoCorp excluded your identity from Barking"].waitForExistence(timeout: 5),
-                          "no banner in Settings with \(look)")
+                          "no banner on the chats with \(look)")
+            app.tabBars.buttons["Settings"].tap()
+            let details = app.buttons["Details"].firstMatch
+            XCTAssertTrue(details.waitForExistence(timeout: 5), "no banner in Settings with \(look)")
+            for _ in 0..<4 where !details.isHittable { app.swipeUp() }
+            details.tap()
+            XCTAssertTrue(screen.waitForExistence(timeout: 5), "Details did not open the screen with \(look)")
+            app.buttons["excluded.close"].tap()
             app.terminate()
         }
     }
