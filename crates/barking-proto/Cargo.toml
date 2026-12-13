@@ -9,6 +9,9 @@ publish.workspace = true
 # Log filter shared by the relay and the node; the client library (and the
 # FFI) do not pull `tracing-subscriber`.
 server = ["dep:tracing-subscriber"]
+# HTTPS fetch of the moderation bulletin: the node and the CLI, never the
+# app (it gets the bulletin from the nodes).
+fetch = ["dep:reqwest", "dep:webpki-roots"]
 
 [dependencies]
 argon2.workspace = true
@@ -21,21 +24,24 @@ ed25519-dalek.workspace = true
 hkdf.workspace = true
 postcard.workspace = true
 quinn.workspace = true
+reqwest = { workspace = true, features = ["rustls-no-provider"], optional = true }
 rand_core.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 x25519-dalek.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "time", "rt"] }
 
 [dev-dependencies]
 tracing.workspace = true
-barking-proto = { path = ".", features = ["server"] }
+barking-proto = { path = ".", features = ["server", "fetch"] }
 hex-literal.workspace = true
 rand.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt", "rt-multi-thread", "macros", "time", "sync"] }

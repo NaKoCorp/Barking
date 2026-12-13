@@ -14,7 +14,7 @@ argon2.workspace = true
 barking-core.workspace = true
 barking-dht.workspace = true
 barking-net.workspace = true
-barking-proto.workspace = true
+barking-proto = { workspace = true, features = ["fetch"] }
 clap.workspace = true
 data-encoding.workspace = true
 ed25519-dalek.workspace = true

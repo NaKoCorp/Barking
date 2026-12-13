@@ -2,6 +2,7 @@
 //! packet = one `.pkt` file) and the network (`barking sync`, through
 //! `barking-net`).
 
+mod bulletin;
 mod census;
 mod keys;
 mod nodes;
@@ -172,6 +173,10 @@ enum Command {
     /// their public halves. Needs no identity.
     #[command(subcommand)]
     Keys(keys::KeysCommand),
+    /// Checks a moderation bulletin, or signs one with the reserve key.
+    /// Needs no identity.
+    #[command(subcommand)]
+    Bulletin(bulletin::BulletinCommand),
     /// Builds a report file from my store, or opens one with the
     /// moderation key (no identity needed to open).
     #[command(subcommand)]
@@ -386,6 +391,7 @@ fn run(cli: Cli) -> CliResult<()> {
     }
     let cli = match cli.command {
         Command::Keys(cmd) => return keys::run(cmd),
+        Command::Bulletin(cmd) => return bulletin::run(cmd),
         Command::Report(report::ReportCommand::Open { file, key }) => {
             return report::open(&file, &key);
         }
@@ -641,7 +647,7 @@ fn run(cli: Cli) -> CliResult<()> {
             };
             report::new(&core, fp, &key, category, request, &out)?;
         }
-        Command::Census { .. } | Command::Keys(_) | Command::Report(_) => {
+        Command::Census { .. } | Command::Keys(_) | Command::Bulletin(_) | Command::Report(_) => {
             unreachable!("handled before the data directory")
         }
     }

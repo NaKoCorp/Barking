@@ -380,6 +380,27 @@ barking keys public <FILE>
 
 Prints the two lines of `keys new` again from a private key file. Any other file: `Not a moderation, bulletin or reserve key file`.
 
+### barking bulletin verify
+
+```text
+barking bulletin verify <FILE|URL> [--key <HEX>]... [--after <SECS>]
+```
+
+Checks a moderation bulletin, from a file or an `https://` address, and prints its date (`issued_at`), its expiry (`expires_at`), its number of exclusions, the keys it retires and whether it is stale. A refused bulletin prints the reason: `Bulletin refused: …`.
+
+| Option | Effect |
+|---|---|
+| `--key <HEX>` | A trusted public key (64 hexadecimal characters, the `public=` line of `keys public`), instead of the keys built into Barking. Repeatable. |
+| `--after <SECS>` | The date of the last accepted bulletin: an older one is refused. |
+
+### barking bulletin sign-reserve
+
+```text
+barking bulletin sign-reserve --key <FILE> --payload <FILE> --out <FILE>
+```
+
+Signs a bulletin by hand with the reserve key, after the bulletin key was compromised. `<FILE>` after `--payload` holds the JSON to sign; its `retired_keys` must name at least one key, otherwise the reserve key does not sign: `The reserve key only signs a bulletin that retires a key`. An existing output file is never overwritten.
+
 ## Reports
 
 A report file carries messages a contact sent, with the proof that they sent them. It is sealed to NakoCorp's moderation key: only NakoCorp opens it. The app builds one when you report a contact; these commands do the same from the command line, and let NakoCorp check one.

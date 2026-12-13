@@ -3,6 +3,8 @@
 
 pub mod addr;
 pub mod bulletin;
+#[cfg(feature = "fetch")]
+pub mod bulletin_fetch;
 pub mod chunk;
 pub mod client;
 pub mod frame;

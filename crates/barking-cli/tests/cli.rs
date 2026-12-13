@@ -1890,6 +1890,66 @@ fn keys_bulletin_and_reserve_sign_verify_roundtrip() {
     }
 }
 
+/// Lot 5.1: the reserve key signs a bulletin that retires the bulletin
+/// key, which `bulletin verify` accepts against the two public keys; it
+/// refuses to sign one that retires nothing, and `verify` refuses a
+/// bulletin older than `--after` or checked against the wrong key.
+#[test]
+fn bulletin_sign_reserve_then_verify() {
+    let (_rd, reserve_file, _rid, reserve_pub, _) = new_key("reserve");
+    let (dir, _bf, bulletin_id, bulletin_pub, _) = new_key("bulletin");
+    let hex = |k: &[u8]| data_encoding::HEXLOWER.encode(k);
+    let payload = |retired: &[&str]| {
+        serde_json::json!({
+            "schema": 1, "issued_at": 1_700_000_000u64, "expires_at": 1_700_000_000u64 + 3600,
+            "exclusions": [{"id": "ab".repeat(32), "since": "2026-12-11"}],
+            "stats": {}, "retired_keys": retired, "admission": null
+        })
+        .to_string()
+    };
+    let retiring = dir.path().join("retiring.json");
+    fs::write(&retiring, payload(&[&bulletin_id])).unwrap();
+    let out = dir.path().join("bulletin.json");
+    let sign = |p: &PathBuf, out: &PathBuf| {
+        let mut c = Command::cargo_bin("barking").unwrap();
+        c.args(["bulletin", "sign-reserve", "--key"])
+            .arg(&reserve_file)
+            .arg("--payload")
+            .arg(p)
+            .arg("--out")
+            .arg(out);
+        c
+    };
+    sign(&retiring, &out).assert().success();
+    let verify = |extra: &[&str]| {
+        let mut c = Command::cargo_bin("barking").unwrap();
+        c.args(["bulletin", "verify"]).arg(&out).args(extra);
+        c
+    };
+    verify(&["--key", &hex(&bulletin_pub), "--key", &hex(&reserve_pub)])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("exclusions=1"))
+        .stdout(predicate::str::contains(format!("retired={bulletin_id}")));
+    verify(&["--key", &hex(&bulletin_pub)])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no signature by a trusted key"));
+    verify(&["--key", &hex(&reserve_pub), "--after", "1700000001"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("older"));
+    // Nothing retired: the reserve key does not sign.
+    let plain = dir.path().join("plain.json");
+    fs::write(&plain, payload(&[])).unwrap();
+    sign(&plain, &dir.path().join("plain-bulletin.json"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "only signs a bulletin that retires",
+        ));
+}
+
 #[test]
 fn keys_public_refuses_other_files() {
     let dir = tempfile::tempdir().unwrap();

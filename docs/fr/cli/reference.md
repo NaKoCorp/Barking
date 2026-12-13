@@ -380,6 +380,27 @@ barking keys public <FICHIER>
 
 Réaffiche les deux lignes de `keys new` à partir d'un fichier de clé privée. Tout autre fichier : `Not a moderation, bulletin or reserve key file`.
 
+### barking bulletin verify
+
+```text
+barking bulletin verify <FICHIER|URL> [--key <HEX>]... [--after <SECS>]
+```
+
+Vérifie un bulletin de modération, depuis un fichier ou une adresse `https://`, et affiche sa date (`issued_at`), son expiration (`expires_at`), son nombre d'exclusions, les clés qu'il retire et s'il est périmé. Un bulletin refusé affiche la raison : `Bulletin refused: …`.
+
+| Option | Effet |
+|---|---|
+| `--key <HEX>` | Une clé publique de confiance (64 caractères hexadécimaux, la ligne `public=` de `keys public`), à la place des clés intégrées à Barking. Répétable. |
+| `--after <SECS>` | La date du dernier bulletin accepté : un bulletin plus ancien est refusé. |
+
+### barking bulletin sign-reserve
+
+```text
+barking bulletin sign-reserve --key <FICHIER> --payload <FICHIER> --out <FICHIER>
+```
+
+Signe un bulletin à la main avec la clé de réserve, après la compromission de la clé de bulletin. Le fichier donné à `--payload` contient le JSON à signer ; son `retired_keys` doit nommer au moins une clé, sinon la clé de réserve ne signe pas : `The reserve key only signs a bulletin that retires a key`. Un fichier de sortie existant n'est jamais écrasé.
+
 ## Signalements
 
 Un dossier de signalement contient des messages qu'un contact a envoyés, avec la preuve qu'il les a envoyés. Il est scellé pour la clé de modération de NakoCorp : seule NakoCorp l'ouvre. L'app en construit un quand tu signales un contact ; ces commandes font de même en ligne de commande, et permettent à NakoCorp d'en vérifier un.
