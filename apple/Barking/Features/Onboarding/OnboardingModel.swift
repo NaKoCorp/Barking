@@ -88,6 +88,9 @@ final class OnboardingModel {
     var errorText: String?
     /// The identity just created, handed to the router once the phrase is done.
     private(set) var createdCore: CoreService?
+    /// Its stamp search, started as soon as it exists (anti-abuse spec
+    /// §7.3), shown under the title of the phrase screens.
+    private(set) var stamp: StampWatch?
     /// Where the restore of the contacts stands; nil outside a restore.
     private(set) var restoreState: RestoreState?
     /// The recovered identity, kept while the restore screen is up: the app
@@ -223,6 +226,10 @@ final class OnboardingModel {
             phrase = created.recoveryPhrase.split(separator: " ").map(String.init)
             defaults.set(false, forKey: Self.confirmedKey)
             createdCore = core
+            // About a minute, while the person writes the words down. The app's
+            // own run, once ready, finds this one going and leaves it be.
+            stamp = StampWatch(core: core)
+            Task { await core.prepareStamp(while: { await SyncLoop.inForeground() }) }
             return core
         } catch {
             errorText = "Something went wrong. Your data is safe."

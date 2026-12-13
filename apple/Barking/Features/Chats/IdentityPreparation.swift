@@ -52,3 +52,30 @@ struct IdentityPreparationBanner: View {
         .accessibilityIdentifier("identity.preparing")
     }
 }
+
+/// "Preparing your identity… 30 %" under the bar's title of the onboarding's
+/// phrase screens, while the stamp of the identity just created is searched.
+/// A subtitle, not a banner: those screens are for the 24 words, and the
+/// search needs nothing from the person. VoiceOver reads it with the title.
+struct IdentityPreparationSubtitle: ViewModifier {
+    let stamp: StampWatch?
+    @Environment(\.locale) private var locale
+
+    func body(content: Content) -> some View {
+        content
+            .navigationSubtitle(subtitle)
+            .task { await stamp?.watch() }
+    }
+
+    private var subtitle: Text {
+        guard let stamp, stamp.preparing else { return Text(verbatim: "") }
+        let percent = stamp.fraction.formatted(.percent.precision(.fractionLength(0)).locale(locale))
+        return Text("Preparing your identity… \(percent)")
+    }
+}
+
+extension View {
+    func identityPreparation(_ stamp: StampWatch?) -> some View {
+        modifier(IdentityPreparationSubtitle(stamp: stamp))
+    }
+}

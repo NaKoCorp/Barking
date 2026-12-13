@@ -105,6 +105,7 @@ struct PhraseView: View {
         // draws no bar behind the back button and the words scroll under it.
         .navigationTitle(Text("Recovery phrase"))
         .toolbarTitleDisplayMode(.inline)
+        .identityPreparation(model.stamp)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
             screenshotWarning = true
         }
@@ -252,6 +253,7 @@ struct PhraseConfirmView: View {
         // in the content.
         .navigationTitle(Text("Recovery phrase"))
         .toolbarTitleDisplayMode(.inline)
+        .identityPreparation(model.stamp)
         .sensoryFeedback(Haptic.error.feedback, trigger: wrongConfirms)
         .sheet(isPresented: $showingWords) { PhraseWordsSheet(words: model.phrase ?? []) }
         .onAppear { if model.quiz == nil { model.startQuiz() } }
