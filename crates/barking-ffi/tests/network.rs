@@ -624,17 +624,17 @@ async fn refresh_node_info_against_test_node() {
         ));
         d.add_node(id.clone(), addr).unwrap();
         let detail = d.refresh_node_info(id.clone()).unwrap();
-        let report = detail.report.clone().expect("a protocol 8 node reports");
-        assert_eq!(report.protocol, 8);
+        let report = detail.report.clone().expect("a node reports");
+        assert_eq!(report.protocol, barking_proto::PROTOCOL_VERSION);
         assert!(!report.software.is_empty());
-        assert_eq!(detail.peer_version, Some(8));
+        assert_eq!(detail.peer_version, Some(barking_proto::PROTOCOL_VERSION));
         assert!(detail.fetched_at.is_some());
         assert!(detail.node.latency_ms.is_some());
         assert_eq!(detail.node.id, id);
         // Cached: the detail reads it back without a dial.
         let cached = d.node_detail(id.clone()).unwrap();
         assert_eq!(cached.report, Some(report));
-        assert_eq!(cached.peer_version, Some(8));
+        assert_eq!(cached.peer_version, Some(barking_proto::PROTOCOL_VERSION));
         // The node answered as itself.
         assert_ne!(cached.node.reliability, Reliability::New);
         // The address it answered on is kept beside its report: its
