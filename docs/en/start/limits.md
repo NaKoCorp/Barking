@@ -44,15 +44,18 @@ The app works without notifications: it then fetches messages while it is open, 
 
 ## What the anti-abuse measures cost
 
-Reports, exclusions and the identity stamp let NakoCorp act against abuse without reading your conversations. They cost five things:
+Reports, exclusions, the identity stamp and admission to the relays let NakoCorp act against abuse without reading your conversations. They cost eight things:
 
 - **Deniability.** Each message carries its sender's signed commitment (the frank). Whoever receives a message holds a proof, transferable to anyone, that you wrote it.
 - **A central power.** NakoCorp can cut an identity off from every user of the official app. The bulletin is public, so is its history, and an exclusion can be contested.
 - **An online key.** The bulletin is signed in NakoCorp's site pipeline. Someone who compromises that repository or its CI can exclude anyone until the key is retired; an offline reserve key and the public history limit the damage.
 - **Published identifiers.** The bulletin publishes one hash per excluded identity: whoever knows a fingerprint can tell whether it is excluded.
 - **An entry cost.** About a minute of computation on the phone before the first contact request leaves.
+- **A central online service.** From protocol 9, the app asks NakoCorp's admission gate for tokens every day. The gate sees which identities are active each day and, in steps of 128 packets, how much they send. It sees no address and no contact. See [Admission](../server/admission.md).
+- **A point of failure.** If the gate is down for more than a day, sending stops until NakoCorp signs the bulletin's open switch, or for at most 14 days without it.
+- **Size.** Each message is 80 bytes larger (the frank), and each packet a relay stores 354 bytes larger (the admission proof).
 
-A modified client can ignore the bulletin: these measures hold in the official app.
+A modified client can ignore the bulletin. Relays on protocol 9 enforce the exclusion too, while the bulletin is closed: tokens obtained before an exclusion still work for a day or two, and relays may copy the messages they carried for up to 8 days.
 
 ## What is missing
 
