@@ -78,6 +78,30 @@ enum ContactReport {
     }
 }
 
+/// Contesting my own identity's exclusion (anti-abuse spec §6.7): an
+/// e-mail to the support address carrying the appeal, a dated statement my
+/// device signs, which proves I control the excluded identity. Nothing
+/// leaves until the person sends it.
+enum ExclusionAppeal {
+    static func subject(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "Barking: contest my exclusion", bundle: bundle, locale: locale)
+    }
+
+    /// Room for the reasons, then the appeal on its own line, whole.
+    static func body(appeal: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        [String(localized: "Why should the exclusion be lifted?", bundle: bundle, locale: locale),
+         "",
+         "",
+         String(localized: "Leave the line below as it is: it proves this identity is yours.", bundle: bundle, locale: locale),
+         appeal].joined(separator: "\n")
+    }
+
+    static func mail(appeal: String, bundle: Bundle = .main, locale: Locale = .current) -> URL {
+        LegalLinks.mail(subject: subject(bundle: bundle, locale: locale),
+                        body: body(appeal: appeal, bundle: bundle, locale: locale))
+    }
+}
+
 extension View {
     /// No app took the e-mail (no mail app on this iPhone): the address is
     /// shown and can be copied, with the reported contact's `code` when the

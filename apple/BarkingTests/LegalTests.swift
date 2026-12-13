@@ -150,4 +150,24 @@ final class LegalTests: XCTestCase {
             XCTAssertEqual(fr[key] as? String, value, key)
         }
     }
+
+    // MARK: Contesting an exclusion (anti-abuse spec §6.7)
+
+    /// The appeal goes whole on its own line, after room for the reasons,
+    /// in both languages.
+    func testAppealMail() throws {
+        let en = try lang("en"), fr = try lang("fr")
+        let appeal = "barking-appeal1:AbC-_9"
+        let url = ExclusionAppeal.mail(appeal: appeal, bundle: en.bundle, locale: en.locale)
+        let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(parts.path, "support@nakocorp.com")
+        XCTAssertEqual(parts.queryItems?.first?.value, "Barking: contest my exclusion")
+        XCTAssertEqual(parts.queryItems?.last?.value,
+                       "Why should the exclusion be lifted?\r\n\r\n\r\nLeave the line below as it is: it proves this identity is yours.\r\n"
+                       + appeal)
+        let frURL = ExclusionAppeal.mail(appeal: appeal, bundle: fr.bundle, locale: fr.locale)
+        let frParts = try XCTUnwrap(URLComponents(url: frURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(frParts.queryItems?.first?.value, "Barking\u{00A0}: contester mon exclusion")
+        XCTAssertTrue(frParts.queryItems?.last?.value?.hasSuffix("\r\n" + appeal) == true)
+    }
 }

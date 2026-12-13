@@ -18,6 +18,8 @@ struct ChatsView: View {
     /// The app's voice drafts, handed to each conversation (nil in previews).
     @Environment(VoiceDraftStore.self) private var voiceDrafts: VoiceDraftStore?
     @State private var model: ChatsModel
+    /// My own identity excluded: the banner with Contest heads the list.
+    @State private var exclusion: ExclusionWatch
     @State private var adding = false
     /// The "New message" picker is open.
     @State private var composing = false
@@ -40,12 +42,16 @@ struct ChatsView: View {
     init(core: CoreService) {
         self.core = core
         _model = State(initialValue: ChatsModel(core: core))
+        _exclusion = State(initialValue: ExclusionWatch(core: core))
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 RemovedBanner(core: core).listRowSeparator(.hidden).listRowBackground(Color.surface)
+                if exclusion.excluded {
+                    ExcludedBanner(core: core).listRowSeparator(.hidden).listRowBackground(Color.surface)
+                }
                 if PhraseBanner.current != .hidden {
                     PhraseBanner().listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
@@ -104,6 +110,7 @@ struct ChatsView: View {
                 }
             }
             .listStyle(.plain)
+            .task { await exclusion.watch() }
             .scrollContentBackground(.hidden)
             .background(Color.surface)
             .refreshable {
