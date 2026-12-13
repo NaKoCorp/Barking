@@ -222,6 +222,45 @@ final class LegalTests: XCTestCase {
         XCTAssertFalse(w.preparing)
     }
 
+    // MARK: Identity excluded screen (anti-abuse spec §6.6)
+
+    /// The screen opens by itself once per exclusion: seen, it waits for a
+    /// new one (another `since`, after a lift), and never when not excluded.
+    func testExclusionScreenOpensOncePerExclusion() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "ExclusionWatchTests"))
+        defaults.removePersistentDomain(forName: "ExclusionWatchTests")
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner())
+        let w = ExclusionWatch(core: core, defaults: defaults)
+        await w.load()
+        XCTAssertFalse(w.unseen, "not excluded")
+        d.moderation = ModerationStatus(issuedAt: 1, expiresAt: 2, exclusions: 1, stale: false,
+                                        identityExcluded: true, identityExcludedSince: "2026-12-11")
+        await w.load()
+        XCTAssertEqual(w.since, "2026-12-11")
+        XCTAssertTrue(w.unseen)
+        w.markSeen()
+        XCTAssertFalse(w.unseen)
+        d.moderation = ModerationStatus(issuedAt: 3, expiresAt: 4, exclusions: 1, stale: false,
+                                        identityExcluded: true, identityExcludedSince: "2026-12-20")
+        await w.load()
+        XCTAssertTrue(w.unseen, "a new exclusion opens it again")
+    }
+
+    /// The day under the title, in words and in the app's language.
+    func testExcludedDayInWords() {
+        XCTAssertEqual(ConversationModel.excludedDay("2026-12-11", locale: Locale(identifier: "fr_FR")), "11 décembre 2026")
+        XCTAssertEqual(ConversationModel.excludedDay("2026-12-11", locale: Locale(identifier: "en_US")), "December 11, 2026")
+    }
+
+    /// The moderation page in the app's language.
+    func testModerationLink() {
+        XCTAssertEqual(LegalLinks.moderation(for: Locale(identifier: "fr_FR")).absoluteString,
+                       "https://www.nakocorp.com/fr/moderation/")
+        XCTAssertEqual(LegalLinks.moderation(for: Locale(identifier: "en_US")).absoluteString,
+                       "https://www.nakocorp.com/en/moderation/")
+    }
+
     // MARK: Report sheet (anti-abuse spec §5.1)
 
     private func reportable() -> [ReportableMessage] {

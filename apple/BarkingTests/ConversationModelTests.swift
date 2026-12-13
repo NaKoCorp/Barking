@@ -2038,7 +2038,7 @@ final class ConversationExclusionTests: XCTestCase {
     /// My own identity excluded: the composer gives way for every contact.
     func testOwnExclusionClosesSending() async {
         let d = FakeDevice()
-        d.moderation = ModerationStatus(issuedAt: 1, expiresAt: 2, exclusions: 1, stale: false, identityExcluded: true)
+        d.moderation = ModerationStatus(issuedAt: 1, expiresAt: 2, exclusions: 1, stale: false, identityExcluded: true, identityExcludedSince: "2026-12-11")
         let m = make(d)
         await m.onAppear()
         XCTAssertTrue(m.identityExcluded)

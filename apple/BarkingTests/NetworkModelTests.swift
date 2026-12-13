@@ -396,10 +396,10 @@ final class NodeListTests: XCTestCase {
     func testBulletinLine() throws {
         let en = try lang("en"), fr = try lang("fr")
         let fresh = ModerationStatus(issuedAt: t0 - 7200, expiresAt: t0 + 3600, exclusions: 3, stale: false,
-                                     identityExcluded: false)
+                                     identityExcluded: false, identityExcludedSince: nil)
         let stale = ModerationStatus(issuedAt: t0 - 3 * 86400, expiresAt: t0 - 86400, exclusions: 3, stale: true,
-                                     identityExcluded: false)
-        let none = ModerationStatus(issuedAt: nil, expiresAt: nil, exclusions: 0, stale: false, identityExcluded: false)
+                                     identityExcluded: false, identityExcludedSince: nil)
+        let none = ModerationStatus(issuedAt: nil, expiresAt: nil, exclusions: 0, stale: false, identityExcluded: false, identityExcludedSince: nil)
         XCTAssertEqual(NetworkModel.bulletinLine(fresh, now: now, bundle: en.bundle, locale: en.locale),
                        "Moderation list updated 2 hours ago")
         XCTAssertEqual(NetworkModel.bulletinLine(stale, now: now, bundle: en.bundle, locale: en.locale),
@@ -413,7 +413,7 @@ final class NodeListTests: XCTestCase {
         XCTAssertEqual(NetworkModel.bulletinLine(stale, now: now, bundle: fr.bundle, locale: fr.locale),
                        "Liste de modération périmée, mise à jour il y a 3 jours")
         let future = ModerationStatus(issuedAt: t0 + 600, expiresAt: t0 + 7200, exclusions: 0, stale: false,
-                                      identityExcluded: false)
+                                      identityExcluded: false, identityExcludedSince: nil)
         XCTAssertFalse(NetworkModel.bulletinLine(future, now: now, bundle: en.bundle, locale: en.locale).contains("in "),
                        "a clock behind the issuer never says 'in 10 minutes'")
     }
@@ -421,7 +421,7 @@ final class NodeListTests: XCTestCase {
     /// The tab reads the bulletin with the rest.
     func testLoadReadsTheBulletin() async {
         let d = FakeDevice()
-        d.moderation = ModerationStatus(issuedAt: t0, expiresAt: t0 + 1, exclusions: 2, stale: false, identityExcluded: false)
+        d.moderation = ModerationStatus(issuedAt: t0, expiresAt: t0 + 1, exclusions: 2, stale: false, identityExcluded: false, identityExcludedSince: nil)
         let m = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
         await m.load()
         XCTAssertEqual(m.moderation?.issuedAt, t0)

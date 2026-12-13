@@ -838,7 +838,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         set { lock.withLock { _moderation = newValue } }
     }
     private var _moderation = ModerationStatus(issuedAt: nil, expiresAt: nil, exclusions: 0,
-                                               stale: false, identityExcluded: false)
+                                               stale: false, identityExcluded: false, identityExcludedSince: nil)
     /// What `contactExcludedSince` answers, per contact (absent: not excluded).
     var excludedContacts: [String: String] {
         get { lock.withLock { _excludedContacts } }
