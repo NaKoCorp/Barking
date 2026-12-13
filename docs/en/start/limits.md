@@ -42,6 +42,18 @@ The app works without notifications: it then fetches messages while it is open, 
 
 - **GIFs, stickers, clips and memes** (iPhone) come from Klipy and are off by default. Once you turn them on, Klipy sees your IP address, your searches, and which items you send and show. See [Security](../security/index.md#gifs-stickers-clips-and-memes-iphone-off-by-default).
 
+## What the anti-abuse measures cost
+
+Reports, exclusions and the identity stamp let NakoCorp act against abuse without reading your conversations. They cost five things:
+
+- **Deniability.** Each message carries its sender's signed commitment (the frank). Whoever receives a message holds a proof, transferable to anyone, that you wrote it.
+- **A central power.** NakoCorp can cut an identity off from every user of the official app. The bulletin is public, so is its history, and an exclusion can be contested.
+- **An online key.** The bulletin is signed in NakoCorp's site pipeline. Someone who compromises that repository or its CI can exclude anyone until the key is retired; an offline reserve key and the public history limit the damage.
+- **Published identifiers.** The bulletin publishes one hash per excluded identity: whoever knows a fingerprint can tell whether it is excluded.
+- **An entry cost.** About a minute of computation on the phone before the first contact request leaves.
+
+A modified client can ignore the bulletin: these measures hold in the official app.
+
 ## What is missing
 
 - **An external security audit.**

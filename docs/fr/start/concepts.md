@@ -33,6 +33,8 @@ Une carte ne contient aucune clé privée. La partager permet de vous écrire, p
 
 Une carte porte aussi un secret d'introduction, le même pour tous vos appareils. Sans lui, personne ne trouve où vous laisser un premier message. Renouveler votre carte en tire un nouveau : toutes les cartes données avant cessent de fonctionner, y compris un code imprimé ou un lien publié, et une demande envoyée avec une ancienne carte est perdue. Les contacts que vous avez déjà, et que vous n'avez pas bloqués, reçoivent la nouvelle carte d'eux-mêmes.
 
+Une carte porte aussi un **timbre d'identité** : la preuve qu'environ une minute de calcul (Argon2id avec 8 Mio de mémoire) a été consacrée à cette identité. Votre appareil le calcule une fois, en tâche de fond, juste après la création ou la récupération de l'identité ; tant qu'il n'est pas prêt, l'app affiche « Préparation de ton identité… » et les invitations attendent. Une carte ou une demande de contact sans timbre valide est refusée. Le timbre donne un coût à la fabrication d'identités en masse ; il ne rend pas une identité rare.
+
 ## Invitation et demandes de contact
 
 Ajouter quelqu'un à partir de sa carte lui envoie une **invitation** : les premiers paquets d'une session, trois par appareil (un qui annonce la carte, la carte, et un remplissage). De son côté, elle apparaît comme une **demande de contact** jusqu'à ce qu'il décide.
@@ -81,6 +83,16 @@ Tant que son accusé n'est pas revenu, un message reste dans la file d'envoi. `b
 ## Appareils liés
 
 Une identité peut compter jusqu'à huit appareils. Un nouvel appareil la rejoint par un échange de fichiers avec un appareil qui la détient déjà (offre, demande, acceptation, finalisation), et peut recevoir au passage l'historique chiffré. Les appareils se tiennent ensuite à jour : messages envoyés, contacts ajoutés ou retirés, liste des appareils. Retirer un appareil de la liste signée le révoque.
+
+## Signalements
+
+Vous pouvez signaler un contact ou une demande de contact à NakoCorp, l'éditeur de l'app. L'app prépare un **dossier de signalement** et ouvre un e-mail à NakoCorp avec ce fichier en pièce jointe ; rien ne part avant que vous envoyiez l'e-mail. Le dossier contient la carte du contact, votre empreinte et les messages reçus que vous choisissez (aucun par défaut), en clair, et il est scellé pour que seule la clé de modération de NakoCorp l'ouvre. Les pièces jointes sont décrites, jamais jointes.
+
+Chaque message reçu porte un **cachet** : un engagement signé par l'appareil de l'expéditeur, qui permet à NakoCorp de vérifier que le message signalé est bien celui que ce contact a envoyé. Le prix est le déni : quiconque reçoit un message détient une preuve, transmissible à n'importe qui, que son expéditeur l'a écrit. Voir [Limites](limits.md#ce-que-coûtent-les-mesures-anti-abus).
+
+## Bulletin de modération
+
+NakoCorp publie, sur nakocorp.com, un **bulletin de modération** : une liste signée en Ed25519 des identités qu'elle exclut, un haché par identité. Les relais le servent aux clients, qui vérifient sa signature avec des clés livrées dans l'app et l'appliquent : les messages et les demandes d'une identité exclue sont jetés, et on ne peut plus lui écrire. Un contact exclu affiche un bandeau qui le dit, et depuis quand. Une identité exclue lit toujours ce qu'elle reçoit, mais ne peut plus envoyer, et peut contester l'exclusion par e-mail avec un recours signé. Un bulletin périmé continue de s'appliquer ; l'onglet Réseau affiche son âge.
 
 ## Journal de transparence
 

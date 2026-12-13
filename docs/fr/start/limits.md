@@ -42,6 +42,18 @@ L'app fonctionne sans notifications : elle récupère alors les messages quand e
 
 - **Les GIF, stickers, clips et mèmes** (iPhone) viennent de Klipy et sont désactivés par défaut. Une fois activés, Klipy voit votre adresse IP, vos recherches, et les éléments que vous envoyez et affichez. Voir [Sécurité](../security/index.md#gif-stickers-clips-et-mèmes-iphone-désactivés-par-défaut).
 
+## Ce que coûtent les mesures anti-abus
+
+Le signalement, l'exclusion et le timbre d'identité permettent à NakoCorp d'agir contre les abus sans lire vos conversations. Ils coûtent cinq choses :
+
+- **Le déni.** Chaque message porte l'engagement signé de son expéditeur (le cachet). Qui reçoit un message détient une preuve, transmissible à n'importe qui, que vous l'avez écrit.
+- **Un pouvoir central.** NakoCorp peut couper une identité de tous les utilisateurs de l'app officielle. Le bulletin est public, son historique aussi, et une exclusion se conteste.
+- **Une clé en ligne.** Le bulletin est signé dans la chaîne de publication du site de NakoCorp. Qui compromet ce dépôt ou sa CI peut exclure n'importe qui jusqu'au retrait de la clé ; une clé de réserve hors ligne et l'historique public limitent les dégâts.
+- **Des identifiants publiés.** Le bulletin publie un haché par identité exclue : qui connaît une empreinte peut savoir si elle est exclue.
+- **Un coût d'entrée.** Environ une minute de calcul sur le téléphone avant que la première demande de contact parte.
+
+Un client modifié peut ignorer le bulletin : ces mesures valent dans l'app officielle.
+
 ## Ce qui manque
 
 - **Un audit de sécurité externe.**
