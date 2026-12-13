@@ -16,6 +16,7 @@ A relay node is the `barking-node` program. It holds sealed packets for their ma
 - **Keeps acknowledgements.** When a recipient acknowledges a message, the acknowledgement replaces the message on the node.
 - **Joins the hash table.** With a public address set in `[dht] public_addr`, the node publishes a signed record, answers lookups, and copies the packets of the mailboxes it is responsible for to the other responsible nodes (5 per mailbox). Without a public address, it stays a plain relay. See [Network](network.md).
 - **Sends wake-ups.** An iPhone can leave a sealed wake-up token on the node that holds its mailbox. When a message arrives there, the node hands the token to the push relay that the app named. The node cannot open the token. See [Push relay](push.md).
+- **Checks admission.** From protocol 9, a deposited message carries a token from NakoCorp's admission gate, which the node checks against the bulletin's day keys; the node also relays sealed token requests to the gate. See [Admission](admission.md).
 - **Answers `Info`.** A public self-report (version, how full the node is in coarse tiers, its origin) that the app shows in its node list. See [Configuration](configuration.md#info).
 
 Clients reach the node over QUIC, on UDP port 4433 by default, and check its identity against its node identifier: no certificate authority is involved.
@@ -60,5 +61,6 @@ Then:
 - [Network](network.md): join the hash table, appear on the network map, open the firewall.
 - [Operate](operate.md): status, peers, logs, upgrades, backups, resources.
 - [Push relay](push.md): `barking-push` and Apple's push service.
+- [Admission](admission.md): admission tokens, open mode, and what the gate sees.
 - [Troubleshooting](troubleshooting.md): error messages and what they mean.
 - [Reference](reference.md): every command and option of `barking-node` and `barking-push`.
