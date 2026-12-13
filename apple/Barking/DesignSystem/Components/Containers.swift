@@ -174,21 +174,27 @@ struct FormRow<Accessory: View>: View {
     private let title: Text
     private let subtitle: Text?
     private let icon: String?
+    /// The glyph's colour: `accent`, or `danger` for a row that says what
+    /// no longer works.
+    private let iconTint: Color
     private let accessory: Accessory
     /// The icon tile grows with the text, up to 48 pt.
     @ScaledMetric(relativeTo: .subheadline) private var tile: CGFloat = 32
 
     init(_ title: LocalizedStringKey, subtitle: LocalizedStringKey? = nil, icon: String? = nil,
-         @ViewBuilder accessory: () -> Accessory) {
-        self.init(title: Text(title), subtitle: subtitle.map { Text($0) }, icon: icon, accessory: accessory)
+         iconTint: Color = .accent, @ViewBuilder accessory: () -> Accessory) {
+        self.init(title: Text(title), subtitle: subtitle.map { Text($0) }, icon: icon, iconTint: iconTint,
+                  accessory: accessory)
     }
 
     /// Title or subtitle from data or with a custom look (a device name, a
     /// fingerprint).
-    init(title: Text, subtitle: Text? = nil, icon: String? = nil, @ViewBuilder accessory: () -> Accessory) {
+    init(title: Text, subtitle: Text? = nil, icon: String? = nil, iconTint: Color = .accent,
+         @ViewBuilder accessory: () -> Accessory) {
         self.title = title
         self.subtitle = subtitle
         self.icon = icon
+        self.iconTint = iconTint
         self.accessory = accessory()
     }
 
@@ -196,7 +202,7 @@ struct FormRow<Accessory: View>: View {
         HStack(spacing: Space.s3) {
             if let icon {
                 Image(systemName: icon).font(.bSymbol(15, relativeTo: .subheadline, maximum: 22))
-                    .foregroundStyle(Color.accent)
+                    .foregroundStyle(iconTint)
                     .frame(width: min(tile, 48), height: min(tile, 48))
                     .background(Color.wash, in: .rect(cornerRadius: Radius.tile))
                     .accessibilityHidden(true)
@@ -218,8 +224,9 @@ struct FormRow<Accessory: View>: View {
 }
 
 extension FormRow where Accessory == EmptyView {
-    init(_ title: LocalizedStringKey, subtitle: LocalizedStringKey? = nil, icon: String? = nil) {
-        self.init(title, subtitle: subtitle, icon: icon) { EmptyView() }
+    init(_ title: LocalizedStringKey, subtitle: LocalizedStringKey? = nil, icon: String? = nil,
+         iconTint: Color = .accent) {
+        self.init(title, subtitle: subtitle, icon: icon, iconTint: iconTint) { EmptyView() }
     }
 }
 
