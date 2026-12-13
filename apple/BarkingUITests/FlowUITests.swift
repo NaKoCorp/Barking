@@ -833,4 +833,69 @@ final class SafetyCodeUITests: XCTestCase {
         delete.tap()
         XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 3))
     }
+
+    // MARK: Exclusion (anti-abuse spec §6.6, §6.7)
+
+    /// Light, dark, and the largest accessibility size.
+    private static let looks: [[String]] = [
+        ["-barking.appearance", "light"],
+        ["-barking.appearance", "dark"],
+        ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+    ]
+
+    /// An excluded contact: the conversation says since when, pinned above
+    /// the thread, and the composer gives way to a note.
+    func testExcludedContactShowsTheBannerAndNoComposer() throws {
+        for look in Self.looks {
+            let app = XCUIApplication.seeded(extra: ["-BarkingUITestExcludedContact"] + look)
+            app.launch()
+            openSamConversation(app)
+            // The date follows the simulator's region: only its words are checked.
+            let banner = app.staticTexts["conversation.excluded"]
+            XCTAssertTrue(banner.waitForExistence(timeout: 5), "no banner with \(look)")
+            XCTAssertTrue(banner.label.hasPrefix("NakoCorp excluded this identity from Barking on "), banner.label)
+            XCTAssertTrue(banner.label.contains("2026"), banner.label)
+            XCTAssertTrue(app.staticTexts["You can no longer send messages to this contact."].exists, "\(look)")
+            XCTAssertFalse(app.textFields["Message"].exists, "the composer is gone with \(look)")
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(banner.frame), "banner off screen with \(look)")
+            app.terminate()
+        }
+    }
+
+    /// My identity excluded: the chats and Settings say it, and Contest
+    /// opens the e-mail (here, no mail app: the address instead).
+    func testOwnExclusionOffersToContest() throws {
+        for look in Self.looks {
+            let app = XCUIApplication.seeded(extra: ["-BarkingUITestExcluded"] + look)
+            app.launch()
+            XCTAssertTrue(app.staticTexts["NakoCorp excluded your identity from Barking"].waitForExistence(timeout: 10),
+                          "no banner on the chats with \(look)")
+            let contest = app.buttons["Contest"].firstMatch
+            for _ in 0..<4 where !contest.isHittable { app.swipeUp() }
+            XCTAssertTrue(contest.isHittable, "\(look)")
+            contest.tap()
+            XCTAssertTrue(app.alerts.staticTexts["Write to support@nakocorp.com from any mailbox."].waitForExistence(timeout: 5),
+                          "\(look)")
+            app.alerts.buttons["OK"].tap()
+            app.tabBars.buttons["Settings"].tap()
+            XCTAssertTrue(app.staticTexts["NakoCorp excluded your identity from Barking"].waitForExistence(timeout: 5),
+                          "no banner in Settings with \(look)")
+            app.terminate()
+        }
+    }
+
+    /// The Network tab shows the bulletin's age.
+    func testNetworkShowsTheBulletinAge() throws {
+        for look in Self.looks {
+            let app = XCUIApplication.seeded(extra: ["-BarkingUITestBulletin"] + look)
+            app.launch()
+            app.tabBars.buttons["Network"].tap()
+            // The Internet card is one VoiceOver element: its label holds the line.
+            let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+                                                                            "Moderation list updated ")).firstMatch
+            XCTAssertTrue(line.waitForExistence(timeout: 10), "no bulletin age with \(look)")
+            XCTAssertTrue(line.label.contains(" ago"), line.label)
+            app.terminate()
+        }
+    }
 }
