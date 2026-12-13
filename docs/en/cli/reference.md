@@ -401,6 +401,14 @@ barking bulletin sign-reserve --key <FILE> --payload <FILE> --out <FILE>
 
 Signs a bulletin by hand with the reserve key, after the bulletin key was compromised. `<FILE>` after `--payload` holds the JSON to sign; its `retired_keys` must name at least one key, otherwise the reserve key does not sign: `The reserve key only signs a bulletin that retires a key`. An existing output file is never overwritten.
 
+### barking gate-keys
+
+```text
+barking gate-keys <HOST:PORT> <ID>
+```
+
+Asks an admission gate for its public day keys and prints them as JSON, one entry per day (`day`, `n`): what the site's build writes into the bulletin's `admission.keys`. `<ID>` is the gate's identifier, from its entry in the bulletin. Every key is checked before it is printed. Needs no identity. A gate that does not answer prints `Gate not reached: …`.
+
 ### barking appeal new
 
 ```text

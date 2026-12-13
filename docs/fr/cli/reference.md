@@ -401,6 +401,14 @@ barking bulletin sign-reserve --key <FICHIER> --payload <FICHIER> --out <FICHIER
 
 Signe un bulletin à la main avec la clé de réserve, après la compromission de la clé de bulletin. Le fichier donné à `--payload` contient le JSON à signer ; son `retired_keys` doit nommer au moins une clé, sinon la clé de réserve ne signe pas : `The reserve key only signs a bulletin that retires a key`. Un fichier de sortie existant n'est jamais écrasé.
 
+### barking gate-keys
+
+```text
+barking gate-keys <HÔTE:PORT> <ID>
+```
+
+Demande à un guichet d'admission ses clés publiques du jour et les affiche en JSON, une entrée par jour (`day`, `n`) : ce que la construction du site écrit dans le champ `admission.keys` du bulletin. `<ID>` est l'identifiant du guichet, tiré de son entrée dans le bulletin. Chaque clé est vérifiée avant d'être affichée. Aucune identité n'est requise. Un guichet qui ne répond pas affiche `Gate not reached: …`.
+
 ### barking appeal new
 
 ```text
