@@ -14,6 +14,11 @@ struct SafetyCodeView: View {
     @State private var confirmDelete = false
     @State private var confirmBlock = false
     @State private var blockFailed = false
+    @State private var confirmReport = false
+    /// "Report and block": the block follows the e-mail.
+    @State private var blockAfterReport = false
+    /// No mail app took the report: the address and the code are shown.
+    @State private var reportUnopened = false
     @State private var showsMismatch = false
     @State private var showsMyCode = false
     /// A resend is under way: a second tap must not start another.
@@ -25,6 +30,7 @@ struct SafetyCodeView: View {
     private let onMessage: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
 
     init(core: CoreService, contact: String, inviteResult: AddContactModel.InviteResult? = nil,
          onMessage: (() -> Void)? = nil) {
@@ -70,6 +76,11 @@ struct SafetyCodeView: View {
             if model.showsInvite { inviteSection }
             if !model.devices.isEmpty { devicesSection }
             DangerZone {
+                DangerButton("Report this contact",
+                             hint: "Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached.",
+                             identifier: "contact.report") {
+                    confirmReport = true
+                }
                 DangerButton("Block this contact", hint: "Their messages stop reaching you. They are not told.",
                              identifier: "contact.block") {
                     confirmBlock = true
@@ -121,22 +132,21 @@ struct SafetyCodeView: View {
         // Blocked, the contact leaves the chats: the chats list closes its
         // conversation once the change is published.
         .alert(Text("Block \(model.name)?"), isPresented: $confirmBlock) {
-            Button("Block", role: .destructive) {
-                Task {
-                    if await model.block() {
-                        deleted = true
-                        Haptic.success.play()
-                        dismiss()
-                    } else {
-                        blockFailed = true
-                        Haptic.error.play()
-                    }
-                }
-            }
+            Button("Block", role: .destructive) { block() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Their messages will no longer reach you and they leave your chats, on all your devices. They are not told. You can unblock them in Settings.")
         }
+        // A report is an e-mail the person sends (`ContactReport`); the
+        // block is offered with it, never done without being asked.
+        .alert(Text("Report \(model.name)?"), isPresented: $confirmReport) {
+            Button("Report") { report(thenBlock: false) }
+            Button("Report and block", role: .destructive) { report(thenBlock: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: ContactReport.message(bundle: .strings(for: locale), locale: locale))
+        }
+        .supportAddressAlert(isPresented: $reportUnopened, code: ContactReport.code(model.contact)) { afterReport() }
         .sheet(isPresented: $showsMismatch) { MismatchSheet() }
         .sheet(isPresented: $showsMyCode) { myCode }
     }
@@ -185,6 +195,34 @@ struct SafetyCodeView: View {
     }
 
     private func feelFailure() { if model.saveFailed { Haptic.error.play() } }
+
+    private func block() {
+        Task {
+            if await model.block() {
+                deleted = true
+                Haptic.success.play()
+                dismiss()
+            } else {
+                blockFailed = true
+                Haptic.error.play()
+            }
+        }
+    }
+
+    /// Opens the report in the mail app; with none, the address is shown
+    /// first. The block, when asked for, comes after either.
+    private func report(thenBlock: Bool) {
+        blockAfterReport = thenBlock
+        openURL(ContactReport.mail(fingerprint: model.contact, bundle: .strings(for: locale), locale: locale)) { opened in
+            if opened { afterReport() } else { reportUnopened = true }
+        }
+    }
+
+    private func afterReport() {
+        guard blockAfterReport else { return }
+        blockAfterReport = false
+        block()
+    }
 
     /// The numbers, the fingerprint, and what the person found.
     private var verifySection: some View {

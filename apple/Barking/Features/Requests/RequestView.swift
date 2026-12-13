@@ -13,8 +13,14 @@ struct RequestView: View {
     @State private var alias = ""
     @State private var confirmRefuse = false
     @State private var confirmBlock = false
+    @State private var confirmReport = false
+    /// "Report and block": the block follows the e-mail.
+    @State private var blockAfterReport = false
+    /// No mail app took the report: the address and the code are shown.
+    @State private var reportUnopened = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
 
     init(core: CoreService, fingerprint: String, onAccepted: @escaping (String) -> Void) {
         self.core = core
@@ -45,6 +51,12 @@ struct RequestView: View {
                              identifier: "request.block", enabled: model.canAct) {
                     confirmBlock = true
                 }
+                // Not held back by `canAct`: a report only opens an e-mail.
+                DangerButton("Report",
+                             hint: "Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached.",
+                             identifier: "request.report") {
+                    confirmReport = true
+                }
             }
         }
         .barkingScreen()
@@ -74,6 +86,33 @@ struct RequestView: View {
         } message: {
             Text(verbatim: confirmation(.block).message)
         }
+        // A report is an e-mail the person sends (`ContactReport`); the
+        // block is offered with it, never done without being asked.
+        .confirmationDialog(Text(verbatim: confirmation(.report).title), isPresented: $confirmReport,
+                            titleVisibility: RequestConfirmation.titleVisibility) {
+            Button("Report") { report(thenBlock: false) }
+                .accessibilityIdentifier("request.report.confirm")
+            Button("Report and block", role: .destructive) { report(thenBlock: true) }
+                .accessibilityIdentifier("request.report.block")
+        } message: {
+            Text(verbatim: confirmation(.report).message)
+        }
+        .supportAddressAlert(isPresented: $reportUnopened, code: ContactReport.code(model.fingerprint)) { afterReport() }
+    }
+
+    /// Opens the report in the mail app; with none, the address is shown
+    /// first. The block, when asked for, comes after either.
+    private func report(thenBlock: Bool) {
+        blockAfterReport = thenBlock
+        openURL(ContactReport.mail(fingerprint: model.fingerprint, bundle: .strings(for: locale), locale: locale)) { opened in
+            if opened { afterReport() } else { reportUnopened = true }
+        }
+    }
+
+    private func afterReport() {
+        guard blockAfterReport else { return }
+        blockAfterReport = false
+        Task { finish(await model.block()) }
     }
 
     /// The dialog's words in the app's language, naming the person as the
@@ -170,19 +209,21 @@ struct RequestView: View {
     }
 }
 
-/// What Refuse and Block ask before they act (invitations/rescue §11.2): a
-/// visible title naming the person, then what follows for them.
+/// What Refuse, Block and Report ask before they act (invitations/rescue
+/// §11.2): a visible title naming the person, then what follows for them.
 enum RequestConfirmation {
-    case refuse, block
+    case refuse, block, report
 
     /// Always shown: the title says whom the answer is for.
     static let titleVisibility: Visibility = .visible
 
-    /// "Decline “Léa”’s invitation?", "Block “Léa”?". `name` is quoted already.
+    /// "Decline “Léa”’s invitation?", "Block “Léa”?", "Report “Léa”?". `name`
+    /// is quoted already.
     func title(name: String, bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch self {
         case .refuse: String(localized: "Decline \(name)’s invitation?", bundle: bundle, locale: locale)
         case .block: String(localized: "Block \(name)?", bundle: bundle, locale: locale)
+        case .report: String(localized: "Report \(name)?", bundle: bundle, locale: locale)
         }
     }
 
@@ -194,6 +235,8 @@ enum RequestConfirmation {
         case .block:
             String(localized: "No more invitations or messages from them. They aren’t told. You can unblock them in Settings.",
                    bundle: bundle, locale: locale)
+        case .report:
+            ContactReport.message(bundle: bundle, locale: locale)
         }
     }
 }

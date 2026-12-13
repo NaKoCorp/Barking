@@ -40,6 +40,33 @@ final class OnboardingUITests: XCTestCase {
         assertNoDotOverWelcomeText(large, shots: 2)
     }
 
+    /// App Review 1.2: Welcome says that going on accepts the terms and that
+    /// abuse is not tolerated, above the three buttons, in the app's
+    /// language and still at the largest text size (where Welcome scrolls).
+    func testWelcomeSaysTheTermsBeforeTheButtons() throws {
+        let ax5 = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        let cases: [(language: String, extra: [String], create: String, words: [String])] = [
+            ("en", [], "Create my identity", ["Terms of use", "Privacy policy", "Abusive or illegal content is not tolerated."]),
+            ("fr", [], "Créer mon identité", ["Conditions d’utilisation", "Politique de confidentialité",
+                                              "Les contenus abusifs ou illégaux ne sont pas tolérés."]),
+            ("fr", ax5, "Créer mon identité", ["Conditions d’utilisation", "Politique de confidentialité"]),
+        ]
+        for c in cases {
+            let app = XCUIApplication.fresh(language: c.language, extra: c.extra)
+            app.launch()
+            let create = app.buttons[c.create].firstMatch
+            XCTAssertTrue(create.waitForExistence(timeout: 5), c.create)
+            let terms = app.descendants(matching: .any)["welcome.terms"].firstMatch
+            XCTAssertTrue(terms.exists, "no terms line (\(c.language))")
+            for word in c.words { XCTAssertTrue(terms.label.contains(word), "\(word) not in: \(terms.label)") }
+            XCTAssertLessThanOrEqual(terms.frame.maxY, create.frame.minY, "the terms come before the first button")
+            let window = app.windows.firstMatch.frame
+            XCTAssertGreaterThanOrEqual(terms.frame.minX, window.minX)
+            XCTAssertLessThanOrEqual(terms.frame.maxX, window.maxX, "the terms line is cut: \(terms.frame)")
+            app.terminate()
+        }
+    }
+
     /// Review B4 #1: VoiceOver hears the word typed in a Recover tile.
     func testRecoverTileSaysItsWord() throws {
         let app = XCUIApplication.fresh()
@@ -315,6 +342,28 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Créer mon identité"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Français"].exists)
         XCTAssertFalse(app.buttons["English"].exists)
+    }
+
+    /// App Review 5.1.1 and 1.2: Settings links the privacy policy and the
+    /// terms of use, and gives the support address. The simulator has no
+    /// mail app: the address is then shown, to be copied.
+    func testLegalRowsAndSupport() throws {
+        let app = XCUIApplication.seeded()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
+        let support = app.buttons["settings.support"]
+        XCTAssertTrue(support.waitForExistence(timeout: 5))
+        for _ in 0..<6 where !support.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.buttons["settings.privacy"].exists)
+        XCTAssertTrue(app.buttons["settings.privacy"].label.contains("Privacy policy"))
+        XCTAssertTrue(app.buttons["settings.terms"].exists)
+        XCTAssertTrue(app.buttons["settings.terms"].label.contains("Terms of use"))
+        XCTAssertTrue(support.label.contains("support@nakocorp.com"), support.label)
+        support.tap()
+        XCTAssertTrue(app.alerts.staticTexts["Write to support@nakocorp.com from any mailbox."].waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(support.waitForExistence(timeout: 3))
     }
 
     /// The theme picked on the welcome screen survives a relaunch.
@@ -754,6 +803,25 @@ final class SafetyCodeUITests: XCTestCase {
             format: "label BEGINSWITH %@ AND label CONTAINS %@", "The numbers do not match", "Don't send anything sensitive yet.")).firstMatch
         XCTAssertTrue(banner.waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["Close"].exists)
+    }
+
+    /// App Review 1.2: Report sits with Block, says what it does before it
+    /// acts, and offers the block. The simulator has no mail app: the
+    /// address and the contact's code are shown, and nothing was blocked.
+    func testReportAsksThenShowsTheAddress() throws {
+        let app = try openSafetyCode()
+        let report = app.buttons["contact.report"]
+        for _ in 0..<5 where !report.isHittable { app.swipeUp() }
+        XCTAssertTrue(report.isHittable)
+        report.tap()
+        XCTAssertTrue(app.alerts.buttons["Report and block"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.alerts.staticTexts["An e-mail to NakoCorp opens with this contact’s code. Nothing leaves until you send it, and your messages are not attached."].exists)
+        app.alerts.buttons["Report"].tap()
+        let fallback = app.alerts.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Write to support@nakocorp.com and give this contact’s code: ")).firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["contact.block"].waitForExistence(timeout: 3), "still on the contact's page: not blocked")
     }
 
     /// U-2: Delete is an outlined danger button in its own zone, and asks first.

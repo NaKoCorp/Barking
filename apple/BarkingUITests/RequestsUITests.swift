@@ -175,6 +175,30 @@ final class RequestsUITests: XCTestCase {
         XCTAssertFalse(app.buttons["blocked.unblock"].exists)
     }
 
+    /// App Review 1.2: a requester can be reported, and blocked with it.
+    /// The simulator has no mail app: the address and the code are shown,
+    /// then the block asked for is done.
+    func testReportAndBlock() throws {
+        let app = launch()
+        let row = app.buttons["chats.request.a11ce000"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let report = app.buttons["request.report"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        for _ in 0..<8 where !report.isHittable { app.swipeUp() }
+        report.tap()
+        XCTAssertTrue(app.buttons["request.report.confirm"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Report \u{201C}\u{2068}Alice\u{2069}\u{201D}?"].exists, "the confirmation's title")
+        app.buttons["request.report.block"].firstMatch.tap()
+        let fallback = app.alerts.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@",
+            "Write to support@nakocorp.com and give this contact’s code: ", "a11c e000")).firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["chats.invitations"].waitForExistence(timeout: 5), "back on the chats")
+        XCTAssertTrue(row.waitUntil({ !$0.exists }), "the blocked requester's row left the list")
+    }
+
     /// A contact who changed device: its conversation says so in a quiet
     /// line, built in the app's language (§7.7).
     func testChangedDeviceLine() throws {

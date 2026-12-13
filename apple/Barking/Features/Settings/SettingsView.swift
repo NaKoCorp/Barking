@@ -7,7 +7,10 @@ struct SettingsView: View {
     let core: CoreService
     let openNetwork: () -> Void
     @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var locale
     @State private var model: SettingsModel
+    /// No mail app took the support e-mail: the address is shown instead.
+    @State private var supportUnopened = false
     /// Shared with Settings › Media: the row's subtitle follows the switch.
     @State private var media: MediaSettingsModel
     /// Shared with Settings › Contacts backup: the row's subtitle follows it.
@@ -87,20 +90,36 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.licenses")
                 }
-                // Both rows leave the app for github.com: nothing is fetched
-                // from here, so GitHub only sees whoever taps (no star count,
-                // no sponsor list).
+                // The pages open in the browser and the e-mail in the mail app,
+                // as the GitHub row below: nothing is fetched from here, so
+                // nakocorp.com only sees whoever taps.
+                FormCard {
+                    Button { openURL(LegalLinks.privacy(for: locale)) } label: {
+                        FormRow("Privacy policy", subtitle: "What Barking and NakoCorp can and cannot see",
+                                icon: "lock.doc") { RowGlyph(symbol: "arrow.up.forward") }
+                    }
+                    .accessibilityIdentifier("settings.privacy")
+                    Button { openURL(LegalLinks.terms(for: locale)) } label: {
+                        FormRow("Terms of use", subtitle: "What you accepted by using Barking",
+                                icon: "doc.plaintext") { RowGlyph(symbol: "arrow.up.forward") }
+                    }
+                    .accessibilityIdentifier("settings.terms")
+                    Button {
+                        openURL(LegalLinks.support) { opened in if !opened { supportUnopened = true } }
+                    } label: {
+                        FormRow(title: Text("Contact support"), subtitle: Text(verbatim: LegalLinks.supportAddress),
+                                icon: "envelope") { RowGlyph(symbol: "arrow.up.forward") }
+                    }
+                    .accessibilityIdentifier("settings.support")
+                }
+                // The row leaves the app for github.com: nothing is fetched
+                // from here, so GitHub only sees whoever taps (no star count).
                 FormCard {
                     Button { openURL(Self.repository) } label: {
                         FormRow("Star Barking on GitHub", subtitle: "Its code is open: a star helps others find it",
                                 icon: "star") { RowGlyph(symbol: "arrow.up.forward") }
                     }
                     .accessibilityIdentifier("settings.github")
-                    Button { openURL(Self.sponsors) } label: {
-                        FormRow("Sponsor Barking", subtitle: "Fund its development through GitHub Sponsors",
-                                icon: "heart") { RowGlyph(symbol: "arrow.up.forward") }
-                    }
-                    .accessibilityIdentifier("settings.github.sponsor")
                 }
                 #if BARKING_DEV
                 FormCard {
@@ -118,6 +137,7 @@ struct SettingsView: View {
             }
             .barkingScreen(tabRoot: true)
             .navigationTitle(Text("Settings"))
+            .supportAddressAlert(isPresented: $supportUnopened)
         }
         .task {
             await model.load()
@@ -139,9 +159,6 @@ struct SettingsView: View {
     /// The public repository: the code, and the Star button (a star needs a
     /// GitHub account, which Barking never holds).
     static let repository = URL(string: "https://github.com/NaKoCorp/Barking")!
-
-    /// NaKoCorp's GitHub Sponsors page (the account in .github/FUNDING.yml).
-    static let sponsors = URL(string: "https://github.com/sponsors/NaKoCorp")!
 
     /// The language the app shows, in that language ("Français", "English").
     static var languageName: String {

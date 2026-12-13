@@ -704,11 +704,9 @@
 "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0 license" = "IP Geolocation by DB-IP (https://db-ip.com), licence CC BY 4.0";
 "Fira Code font" = "Police Fira Code";
 
-/* Settings › GitHub: a star on the public repository, and its GitHub Sponsors page. */
+/* Settings › GitHub: a star on the public repository. */
 "Star Barking on GitHub" = "Mettre une étoile à Barking sur GitHub";
 "Its code is open: a star helps others find it" = "Son code est ouvert : une étoile aide d’autres personnes à le trouver";
-"Sponsor Barking" = "Soutenir Barking";
-"Fund its development through GitHub Sponsors" = "Finance son développement avec GitHub Sponsors";
 
 /* Contact requests: the chat list, the Invitations entry and screen. */
 "Invitation" = "Invitation";
@@ -1112,3 +1110,23 @@
 
 /* The preview and share sheets' count, a limit and not a page (partie H, H-V7). */
 "%lld of %lld max" = "%1$lld sur %2$lld max";
+
+/* App Review 5.1.1 and 1.2: the legal pages and the support address (Settings), the terms line of Welcome, and reporting a contact by e-mail. */
+"Privacy policy" = "Politique de confidentialité";
+"What Barking and NakoCorp can and cannot see" = "Ce que Barking et NakoCorp peuvent voir ou non";
+"Terms of use" = "Conditions d’utilisation";
+"What you accepted by using Barking" = "Ce que tu as accepté en utilisant Barking";
+"Contact support" = "Contacter le support";
+"No mail app could open" = "Aucune app de mail n’a pu s’ouvrir";
+"Write to %@ from any mailbox." = "Écris à %@ depuis n’importe quelle boîte mail.";
+"Write to %@ and give this contact’s code: %@" = "Écris à %1$@ en donnant le code de ce contact : %2$@";
+"By continuing, you accept the [Terms of use](%@) and the [Privacy policy](%@). Abusive or illegal content is not tolerated." = "En continuant, tu acceptes les [Conditions d’utilisation](%1$@) et la [Politique de confidentialité](%2$@). Les contenus abusifs ou illégaux ne sont pas tolérés.";
+"Report this contact" = "Signaler ce contact";
+"Report" = "Signaler";
+"Report and block" = "Signaler et bloquer";
+"Report %@?" = "Signaler %@ ?";
+"Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached." = "Ouvre un e-mail à NakoCorp avec le code de ce contact. Tes messages ne sont pas joints.";
+"An e-mail to NakoCorp opens with this contact’s code. Nothing leaves until you send it, and your messages are not attached." = "Un e-mail à NakoCorp s’ouvre avec le code de ce contact. Rien ne part tant que tu ne l’envoies pas, et tes messages ne sont pas joints.";
+"Barking: report a contact" = "Barking : signaler un contact";
+"Contact’s code: %@" = "Code du contact : %@";
+"Describe the problem here:" = "Décris le problème ici :";
