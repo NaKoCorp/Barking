@@ -42,15 +42,19 @@ dir="$tmp/assets"; mkdir -p "$dir"
 resoudre_repo "$repo_arg" "$racine"
 if [ -n "$from_dir" ]; then
   [ -d "$from_dir" ] || erreur "directory not found: $from_dir"
-  for f in "$from_dir"/SHA256SUMS "$from_dir"/barking-cli-* "$from_dir"/barking-node-* "$from_dir"/barking-push-*; do
-    [ -e "$f" ] || continue
-    cp "$f" "$dir/"
+  [ ! -e "$from_dir/SHA256SUMS" ] || cp "$from_dir/SHA256SUMS" "$dir/"
+  for p in $PROGRAMMES_PUBLIES; do
+    for f in "$from_dir/$p"-*; do
+      [ -e "$f" ] || continue
+      cp "$f" "$dir/"
+    done
   done
 else
   command -v gh >/dev/null 2>&1 || erreur "gh is required to download release v$version"
   exiger_repo
-  gh release download "v$version" -R "$REPO" --dir "$dir" \
-    --pattern 'SHA256SUMS' --pattern 'barking-cli-*' --pattern 'barking-node-*' --pattern 'barking-push-*' \
+  motifs=(--pattern 'SHA256SUMS')
+  for p in $PROGRAMMES_PUBLIES; do motifs+=(--pattern "$p-*"); done
+  gh release download "v$version" -R "$REPO" --dir "$dir" "${motifs[@]}" \
     || erreur "downloading the assets of v$version failed"
 fi
 

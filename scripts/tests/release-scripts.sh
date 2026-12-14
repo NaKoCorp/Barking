@@ -61,12 +61,16 @@ exit 0
 STUB
 chmod 755 "$tmp/bin/gh"
 
+# The published programs, from the single list of release-lib.sh.
+programmes="$(sed -n 's/^PROGRAMMES_PUBLIES="\(.*\)"$/\1/p' "$racine/scripts/release-lib.sh")"
+[ -n "$programmes" ] || { echo "error: PROGRAMMES_PUBLIES not found in release-lib.sh" >&2; exit 1; }
+
 compteur=0
 # Creates a dummy release directory: $1 = directory. The « binaries » are small files.
 faire_dist() {
   mkdir -p "$1"
   for t in "$t_x86" "$t_arm" "$t_mac"; do
-    for b in barking-cli barking-node barking-push; do
+    for b in $programmes; do
       printf 'dummy binary %s %s\n%s\n' "$b" "$t" "$$-$compteur" > "$1/$b-$version-$t"
       chmod 755 "$1/$b-$version-$t"
     done
@@ -74,7 +78,7 @@ faire_dist() {
   regenerer_sommes "$1"
 }
 regenerer_sommes() {
-  (cd "$1" && for f in barking-cli-* barking-node-* barking-push-*; do [ -e "$f" ] || continue; printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"; done \
+  (cd "$1" && for p in $programmes; do for f in "$p"-*; do [ -e "$f" ] || continue; printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"; done; done \
     | LC_ALL=C sort -k2 > SHA256SUMS)
 }
 # New workspace: $D (release to publish), $R (identical rebuild output).
@@ -129,7 +133,7 @@ cas_attestation_binds_tag_commit() {
     && attendre_log "--signer-workflow owner/repo/.github/workflows/release.yml" \
     && attendre_log "-R owner/repo" || return 1
   # Every published binary is verified, not just one of them.
-  [ "$(grep -c "attestation verify" "$tmp/gh.log")" -eq 9 ] || { echo "expected 9 attestation checks"; return 1; }
+  [ "$(grep -c "attestation verify" "$tmp/gh.log")" -eq 12 ] || { echo "expected 12 attestation checks (4 programs, 3 targets)"; return 1; }
 }
 cas_attestation_without_local_tag() {
   nouveau
@@ -190,7 +194,7 @@ cas_node_binary_checked_like_cli() {
   verifier; attendre_code 1 && attendre_texte "missing file"
 }
 cas_push_binary_checked_like_cli() {
-  # Complete set accepted: barking-cli, barking-node and barking-push for each published target.
+  # Complete set accepted: every published program for each published target.
   nouveau
   verifier --rebuilt-dir "$R"; attendre_code 0 || return 1
   # A set without barking-push (file and line removed) is refused.
@@ -214,11 +218,26 @@ cas_push_binary_checked_like_cli() {
   cp "$D/barking-push-$version-$t_x86" "$D/barking-push-$version-extra"
   verifier; attendre_code 1 && attendre_texte "extra file"
 }
+cas_gate_binary_required_and_checked() {
+  # The release ships barking-gate for each published target: a set without it is refused.
+  nouveau
+  verifier --rebuilt-dir "$R"; attendre_code 0 || return 1
+  nouveau
+  rm "$D/barking-gate-$version-$t_x86" "$D/barking-gate-$version-$t_arm" "$D/barking-gate-$version-$t_mac"
+  regenerer_sommes "$D"
+  verifier; attendre_code 1 && attendre_texte "incomplete set: barking-gate-" || return 1
+  nouveau
+  printf 'X' >> "$D/barking-gate-$version-$t_mac"
+  verifier; attendre_code 1 && attendre_texte "incorrect checksum for barking-gate-" || return 1
+  nouveau
+  printf 'other\n' > "$R/barking-gate-$version-$t_x86"
+  verifier --rebuilt-dir "$R"; attendre_code 1 && attendre_texte "differs from the published binary for barking-gate-"
+}
 cas_mixed_version_or_unknown_name_refused() {
   # A binary of another version, or an unknown name, listed in SHA256SUMS: refused even if the
   # checksums and the file are consistent.
   local autre
-  for autre in "barking-node-9.9.9-$t_x86" "barking-cli-9.9.9-$t_x86" "barking-push-9.9.9-$t_x86" "barking-relay-$version-$t_x86" "barking-node-$version-" "barking-push-$version-"; do
+  for autre in "barking-node-9.9.9-$t_x86" "barking-cli-9.9.9-$t_x86" "barking-push-9.9.9-$t_x86" "barking-gate-9.9.9-$t_x86" "barking-relay-$version-$t_x86" "barking-node-$version-" "barking-push-$version-"; do
     nouveau
     printf 'intruder\n' > "$D/$autre"
     regenerer_sommes "$D"
@@ -261,7 +280,7 @@ echecs=0
 for cas in verify_ok verify_rebuild_ok attestation_rejected gh_missing attestation_binds_tag_commit \
            attestation_without_local_tag removed_options_refused unsigned_leftover_ignored \
            tampered_binary_rejected tampered_sums_rejected extra_or_missing_binary_rejected \
-           node_binary_checked_like_cli push_binary_checked_like_cli mixed_version_or_unknown_name_refused \
+           node_binary_checked_like_cli push_binary_checked_like_cli gate_binary_required_and_checked mixed_version_or_unknown_name_refused \
            incomplete_or_unknown_target_set_refused verify_rebuilt_mismatch_rejected \
            rebuild_refuses_tag_without_build_env; do
   if "cas_$cas"; then echo "PASS $cas"; else echo "FAIL $cas"; echecs=$((echecs + 1)); fi

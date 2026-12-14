@@ -3,14 +3,14 @@ title: Vérifier une release
 description: Vérifier qu'un binaire ou une image de conteneur Barking vient du code source public, le recompiler soi-même, et devenir reconstructeur indépendant.
 ---
 
-Cette page explique comment vérifier qu'un binaire `barking-cli`, `barking-node` ou `barking-push` (le relais de notifications iOS) publié, ou une image de conteneur publiée, a bien été produit par le workflow de release du projet à partir du code source public, et comment le recompiler vous-même. Elle explique aussi comment devenir reconstructeur indépendant.
+Cette page explique comment vérifier qu'un binaire `barking-cli`, `barking-node`, `barking-push` (le relais de notifications iOS) ou `barking-gate` (le guichet d'admission) publié, ou une image de conteneur publiée, a bien été produit par le workflow de release du projet à partir du code source public, et comment le recompiler vous-même. Elle explique aussi comment devenir reconstructeur indépendant.
 
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe, et les relais voient l'adresse IP des clients qui s'y connectent. Vérifier une release prouve d'où vient un binaire, pas que le code est exempt de failles.
 
 ## Ce qui est vérifié
 
-Chaque release `vX.Y.Z` publiée sur GitHub contient, pour chaque cible, trois binaires, `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>` et `barking-push-<version>-<cible>` (même version pour les trois), ainsi que `SHA256SUMS`. Les cibles sont `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` et `aarch64-apple-darwin` (macOS, non notarisé).
+Chaque release `vX.Y.Z` publiée sur GitHub contient, pour chaque cible, quatre binaires, `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>`, `barking-push-<version>-<cible>` et `barking-gate-<version>-<cible>` (même version pour les quatre), ainsi que `SHA256SUMS`. Les cibles sont `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` et `aarch64-apple-darwin` (macOS, non notarisé).
 
 <!-- figure: release-verify -->
 
@@ -86,7 +86,7 @@ scripts/repro-build.sh --target <cible> --ref v<version> --out <dossier>
 scripts/verify-release.sh <version> --rebuilt-dir <dossier>
 ```
 
-`repro-build.sh` écrit les binaires `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>` et `barking-push-<version>-<cible>` et `SHA256SUMS` dans `<dossier>` (`dist/` par défaut), et affiche la somme de contrôle.
+`repro-build.sh` écrit les binaires `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>`, `barking-push-<version>-<cible>` et `barking-gate-<version>-<cible>` et `SHA256SUMS` dans `<dossier>` (`dist/` par défaut), et affiche la somme de contrôle.
 
 Si vous ne compilez qu'une seule cible, comparez à la main : compilez avec `scripts/repro-build.sh --target <cible> --ref v<version> --out <dossier>`, puis comparez les sommes affichées (une par binaire, ou celles de `<dossier>/SHA256SUMS`) aux lignes correspondantes du `SHA256SUMS` de la release.
 
@@ -166,4 +166,4 @@ Les mises à jour automatiques n'existent pas encore. Quand elles existeront, un
 - **Android.** L'APK sera reproductible quand l'app Android sortira. Son contenu sera comparé hors bloc de signature, comme le fait F-Droid.
 - **iOS.** Une app installée depuis l'App Store **ne peut pas être vérifiée**. Apple chiffre chaque binaire puis le re-signe avec ses propres clés : la somme de contrôle de ce que vous installez ne peut pas être comparée à celle du code source. Ce que fait le projet à la place : documenter cette limite ici, et publier, pour les auditeurs, une version iOS compilée depuis le code public. Elle permettra d'auditer ce code, mais pas de prouver que la version de l'App Store en vient.
 
-Aucune de ces deux apps n'est encore sortie. Aujourd'hui, les releases contiennent `barking-cli`, `barking-node` et `barking-push`.
+Aucune de ces deux apps n'est encore sortie. Aujourd'hui, les releases contiennent `barking-cli`, `barking-node`, `barking-push` et `barking-gate`.

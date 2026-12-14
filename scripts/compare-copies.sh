@@ -4,7 +4,7 @@
 #
 # Usage: compare-copies.sh --copies <dir> --out <dir>
 #   <dir>/build-<target>-a and <dir>/build-<target>-b exist for each target of CIBLES_PUBLIEES,
-#   each holding one barking-cli-*, one barking-node-* and one barking-push-* binary plus SHA256SUMS.
+#   each holding one binary per program of PROGRAMMES_PUBLIES (release-lib.sh) plus SHA256SUMS.
 #   <out> is created; it must be absent or empty.
 # Exits with 1 and a message at the first anomaly. Compatible with bash 3.2 (macOS).
 set -euo pipefail
@@ -49,7 +49,7 @@ mkdir -p "$sortie"
 for t in $CIBLES_PUBLIEES; do
   a="$copies/build-$t-a"; b="$copies/build-$t-b"
   { [ -d "$a" ] && [ -d "$b" ]; } || erreur "missing copies for $t"
-  for prog in barking-cli barking-node barking-push; do
+  for prog in $PROGRAMMES_PUBLIES; do
     bins_a="$(cd "$a" && ls "$prog"-* 2>/dev/null || true)"
     bins_b="$(cd "$b" && ls "$prog"-* 2>/dev/null || true)"
     if [ -z "$bins_a" ] || [ "$(printf '%s\n' "$bins_a" | wc -l | tr -d ' ')" -ne 1 ]; then
@@ -64,15 +64,17 @@ for t in $CIBLES_PUBLIEES; do
   verifier_sommes "$a"
 done
 
-for prog in barking-cli barking-node barking-push; do
+nb_cibles=0
+for t in $CIBLES_PUBLIEES; do nb_cibles=$((nb_cibles + 1)); done
+for prog in $PROGRAMMES_PUBLIES; do
   n="$(find "$sortie" -maxdepth 1 -type f -name "$prog-*" | wc -l | tr -d ' ')"
-  [ "$n" -eq 3 ] || erreur "3 $prog binaries expected, found $n"
+  [ "$n" -eq "$nb_cibles" ] || erreur "$nb_cibles $prog binaries expected, found $n"
+  chmod 755 "$sortie/$prog"-*
 done
-chmod 755 "$sortie"/barking-cli-* "$sortie"/barking-node-* "$sortie"/barking-push-*
 
 # Merged SHA256SUMS, sorted by file name, then checked again.
-for f in "$sortie"/barking-cli-* "$sortie"/barking-node-* "$sortie"/barking-push-*; do
+for prog in $PROGRAMMES_PUBLIES; do for f in "$sortie/$prog"-*; do
   printf '%s  %s\n' "$(sha256_de "$f")" "$(basename "$f")"
-done | LC_ALL=C sort -k2 > "$sortie/SHA256SUMS"
+done; done | LC_ALL=C sort -k2 > "$sortie/SHA256SUMS"
 verifier_sommes "$sortie"
 cat "$sortie/SHA256SUMS"

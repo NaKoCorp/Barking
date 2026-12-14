@@ -49,13 +49,13 @@ TOML
 # --- compare-copies.sh ---
 # The cases below keep their temporary directory in the global d: the EXIT trap runs after the
 # function has returned, when its locals are gone.
-# Fake copies: <dir>/build-<target>-{a,b} with three tiny binaries and a SHA256SUMS each.
+# Fake copies: <dir>/build-<target>-{a,b} with one tiny binary per published program and a SHA256SUMS each.
 faire_copies() { # $1 = directory
   local t c p f
   for t in $CIBLES_PUBLIEES; do
     for c in a b; do
       mkdir -p "$1/build-$t-$c"
-      for p in barking-cli barking-node barking-push; do
+      for p in $PROGRAMMES_PUBLIES; do
         printf '%s %s\n' "$p" "$t" > "$1/build-$t-$c/$p-1.0.0-$t"
       done
       for f in "$1/build-$t-$c"/barking-*; do
@@ -84,9 +84,13 @@ cas_compare_identical() {
   faire_copies "$d/copies"
   lancer_compare "$d"
   [ "$RC" -eq 0 ] || { echo "expected success, got $RC: $SORTIE" >&2; return 1; }
+  # 4 programs (cli, node, push, gate) for 3 targets.
   n="$(find "$d/out" -maxdepth 1 -type f -name 'barking-*' | wc -l | tr -d ' ')"
-  [ "$n" -eq 9 ] || { echo "expected 9 binaries, got $n" >&2; return 1; }
-  [ "$(wc -l < "$d/out/SHA256SUMS" | tr -d ' ')" -eq 9 ] || { echo "expected 9 lines in SHA256SUMS" >&2; return 1; }
+  [ "$n" -eq 12 ] || { echo "expected 12 binaries, got $n" >&2; return 1; }
+  [ "$(wc -l < "$d/out/SHA256SUMS" | tr -d ' ')" -eq 12 ] || { echo "expected 12 lines in SHA256SUMS" >&2; return 1; }
+  for t in $CIBLES_PUBLIEES; do
+    [ -x "$d/out/barking-gate-1.0.0-$t" ] || { echo "barking-gate missing for $t" >&2; return 1; }
+  done
   LC_ALL=C sort -k2 -c "$d/out/SHA256SUMS" || { echo "SHA256SUMS is not sorted" >&2; return 1; }
   [ ! -x "$d/out/SHA256SUMS" ] || { echo "SHA256SUMS must not be executable" >&2; return 1; }
   for f in "$d"/out/barking-*; do
@@ -326,6 +330,31 @@ cas_gate_fetch_error_runs() {
   faire_depot_gate "$d"
   GH_API_OUT=8 lancer_gate "$d" "$SHA"
   attendre_gate "${FUNCNAME[0]}" "run=true" || return 1
+}
+
+# --- the published programs, the same everywhere ---
+# A program built by repro-build.sh but missing from PROGRAMMES_PUBLIES is dropped by
+# compare-copies.sh, and the release fails at publication (barking-push, then barking-gate).
+# repro-build.sh names each binary « nom_<x>="<program>-${version}-${cible}" ».
+cas_published_programs_match_repro_build_and_release() {
+  local construits attendus p n_ref n
+  # shellcheck disable=SC2016  # ${version} and ${cible} are literal text of repro-build.sh
+  construits="$(sed -n 's/^nom[a-z_]*="\(barking-[a-z]*\)-\${version}-\${cible}"$/\1/p' "$racine/scripts/repro-build.sh" | sort | tr '\n' ' ')"
+  attendus="$(for p in $PROGRAMMES_PUBLIES; do echo "$p"; done | sort | tr '\n' ' ')"
+  [ "$construits" = "$attendus" ] \
+    || { echo "repro-build.sh builds « $construits », PROGRAMMES_PUBLIES lists « $attendus »" >&2; return 1; }
+  # release.yml names every program in each of its steps (version check, attestation, upload):
+  # as many « release/<program>-* » as for barking-cli, and no other program.
+  wf="$racine/.github/workflows/release.yml"
+  n_ref="$(grep -o 'release/barking-cli-' "$wf" | wc -l | tr -d ' ')"
+  [ "$n_ref" -gt 0 ] || { echo "release.yml never names release/barking-cli-*" >&2; return 1; }
+  for p in $PROGRAMMES_PUBLIES; do
+    n="$(grep -o "release/$p-" "$wf" | wc -l | tr -d ' ')"
+    [ "$n" -eq "$n_ref" ] || { echo "release.yml names release/$p-* $n times, release/barking-cli-* $n_ref times" >&2; return 1; }
+  done
+  while IFS= read -r p; do
+    case " $PROGRAMMES_PUBLIES " in *" $p "*) ;; *) echo "release.yml ships $p, absent from PROGRAMMES_PUBLIES" >&2; return 1 ;; esac
+  done < <(grep -o 'release/barking-[a-z]*-' "$wf" | sed 's|release/||; s|-$||' | sort -u)
 }
 
 # --- runner ---
