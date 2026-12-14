@@ -28,7 +28,7 @@ Un nœud accepte tous les messages, comme avant le protocole 9, quand :
 - le bulletin qu'il tient dit `"open": true` : NakoCorp signe cet interrupteur le temps d'essayer le guichet ou pendant une panne ;
 - le bulletin qu'il tient, même périmé, n'a pas de clé pour le jour courant.
 
-Un nœud dont la relève du bulletin est bloquée garde son dernier bulletin et reste fermé jusqu'à l'épuisement de ses clés, en 14 jours au plus. Bloquer la relève ne l'ouvre pas plus tôt.
+Un nœud dont la relève du bulletin est bloquée garde son dernier bulletin et reste fermé jusqu'à l'épuisement de ses clés, en 14 jours au plus. Bloquer la relève ne l'ouvre pas plus tôt, tant que le nœud tourne : il ne garde le bulletin qu'en mémoire. Un nœud redémarré pendant que la relève échoue n'en tient aucun : il accepte alors tous les messages, et ne sert pas de bulletin, jusqu'à une relève réussie. Il réessaie après 1, 2, 4 et 8 minutes, puis toutes les 15 minutes. Garder le bulletin d'un redémarrage à l'autre, c'est [#165](https://github.com/NaKoCorp/Barking/issues/165).
 
 ## Relayer les demandes de jetons
 

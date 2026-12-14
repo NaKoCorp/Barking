@@ -13,8 +13,9 @@ enum ModerationKey {
         #if BARKING_DEV
         // UI tests: a stand-in key; `UITestDeliveries` builds the file.
         if arguments.contains("-BarkingUITestModerationKey") { return Data(repeating: 0x5E, count: length) }
-        // Any other UI test run takes the plain e-mail, as on CI where no key
-        // is set: a key in Local.xcconfig must not change what tests see.
+        // Any other UI test run takes the plain e-mail, whatever key the
+        // build carries (Configs/Moderation.xcconfig, Local.xcconfig): the
+        // key must not change what tests see.
         if arguments.contains(where: { $0.hasPrefix("-BarkingUITest") }) { return nil }
         #endif
         guard let hex = info["BarkingModerationPublic"] as? String, let key = bytes(hex: hex),

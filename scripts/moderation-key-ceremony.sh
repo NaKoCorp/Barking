@@ -211,7 +211,7 @@ ENV_FILE="$REPO/moderation-keys.public"
 WEBSITE_REPO="NaKoCorp/Website"
 WEBSITE_ENV="github-pages"
 BARKING="$REPO/target/release/barking"
-XCCONFIG="$REPO/apple/Local.xcconfig"
+XCCONFIG="$REPO/apple/Configs/Moderation.xcconfig"
 BULLETIN_RS="$REPO/crates/barking-packet/src/bulletin.rs"
 
 # make_key KIND FILE PREFIX: creates the pair (or reads an existing private
@@ -323,10 +323,9 @@ note "The temporary copy on this Mac is removed."
 
 # ── 7 ─────────────────────────────────────────────────────────────────────
 stage "Barking: pin the public halves"
-step "apple/Local.xcconfig ← BARKING_MODERATION_PUBLIC (the report sheet turns on)"
+step "apple/Configs/Moderation.xcconfig ← BARKING_MODERATION_PUBLIC (every build seals reports to it)"
 step "crates/barking-packet/src/bulletin.rs ← PINNED_KEYS: the bulletin key, then the reserve key"
 if confirm "Write both files now?"; then
-  [[ -e "$XCCONFIG" ]] || cp "$REPO/apple/Local.xcconfig.example" "$XCCONFIG"
   tmp=$(mktemp)
   grep -vE '^[[:space:]]*BARKING_MODERATION_PUBLIC[[:space:]]*=' "$XCCONFIG" > "$tmp" || true
   printf 'BARKING_MODERATION_PUBLIC = %s\n' "$MODERATION_PUBLIC" >> "$tmp"
@@ -348,7 +347,7 @@ open(path, "w").write(new)
 PY
   printf '  %s✓ wrote%s PINNED_KEYS → %s\n' "$GREEN" "$RESET" "$BULLETIN_RS"
 else
-  SKIPPED+=("BARKING_MODERATION_PUBLIC in apple/Local.xcconfig and PINNED_KEYS in bulletin.rs (values in moderation-keys.public)")
+  SKIPPED+=("BARKING_MODERATION_PUBLIC in apple/Configs/Moderation.xcconfig and PINNED_KEYS in bulletin.rs (values in moderation-keys.public)")
 fi
 
 # ── 8 ─────────────────────────────────────────────────────────────────────
@@ -356,7 +355,7 @@ stage "Put the offline medium away"
 say "On the offline medium:"
 ls -l "$OFFLINE_DIR"
 step "Eject it (Finder → ⏏) and store it apart from this Mac."
-step "Commit moderation-keys.public and bulletin.rs: they hold public halves only."
+step "Commit moderation-keys.public, bulletin.rs and Moderation.xcconfig: they hold public halves only."
 step "Next: plan K.3 (publish the keys in docs/en/security and docs/fr) and lot 4 (the site pins the same keys)."
 pause "Ejected? Press Enter"
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import XCTest
 @testable import Barking
@@ -368,5 +369,14 @@ final class LegalTests: XCTestCase {
         // UI tests see the plain e-mail whatever Local.xcconfig holds, unless they ask for the sheet.
         XCTAssertNil(ModerationKey.current(info: ["BarkingModerationPublic": hex], arguments: ["-BarkingUITestReset"]))
         XCTAssertEqual(ModerationKey.current(info: [:], arguments: ["-BarkingUITestModerationKey"])?.count, 1216)
+    }
+
+    /// Every build carries NakoCorp's key (Configs/Moderation.xcconfig), CI
+    /// and store builds included: the report sheet seals. Its id is the one
+    /// docs/en/security/index.md publishes.
+    func testBuildCarriesTheModerationKey() throws {
+        let key = try XCTUnwrap(ModerationKey.current(info: Bundle.main.infoDictionary ?? [:], arguments: []))
+        let id = SHA256.hash(data: key).prefix(8).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(id, "69f70909cf6ecbdc", "BARKING_MODERATION_PUBLIC overridden in apple/Local.xcconfig?")
     }
 }

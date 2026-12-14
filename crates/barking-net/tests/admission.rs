@@ -281,3 +281,48 @@ async fn admitted_delivers_excluded_is_refused_open_lets_everyone_through() {
 
     stop_all(nodes).await;
 }
+
+/// Open mode with a gate whose answers never come back (#164: the OVH
+/// firewall dropped them): every token request ends `GateUnreachable`
+/// after the node's `GATE_TIMEOUT`, and messages still go out without a
+/// proof and are delivered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_mode_delivers_while_the_gate_is_unreachable() {
+    let signer = format::generate(&mut rand::rng());
+    let gate = start_gate();
+    // The nodes reach a socket that never answers.
+    let hole = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let hole_addr = hole.local_addr().unwrap();
+    let vk = signer.verifying_key();
+    let nodes = network_with(0..3, |spec| {
+        spec.bulletin_keys = Some(vec![vk]);
+        spec.gate_addr = Some(hole_addr);
+    })
+    .await;
+    publish(&nodes, &bulletin(&signer, now(), &[], &gate, true));
+
+    let mut alice = client("alice", 1, &signer);
+    let mut bob = client("bob", 2, &signer);
+    let card_a = alice.core.contact_card("Alice").unwrap();
+    let card_b = bob.core.contact_card("Bob").unwrap();
+    let rng = &mut rand::rng();
+    let fa = bob
+        .core
+        .add_contact(&card_a, Some("alice"), now(), rng)
+        .unwrap();
+    let fb = alice
+        .core
+        .add_contact(&card_b, Some("bob"), now(), rng)
+        .unwrap();
+    let r = sync_on(&mut alice, &nodes[0]).await;
+    assert_eq!(r.admission, Some(AdmissionStatus::GateUnreachable), "{r:?}");
+    sync_on(&mut bob, &nodes[1]).await;
+
+    alice.core.send_text(&fb, "gate down", now(), rng).unwrap();
+    let r = sync_on(&mut alice, &nodes[0]).await;
+    assert_eq!(r.refused, 0, "{r:?}");
+    assert!(r.first_copies > 0, "{r:?}");
+    wait_for(&mut bob, &nodes[1], &fa, "gate down").await;
+    drop(hole);
+    stop_all(nodes).await;
+}

@@ -2,4 +2,5 @@
 // APNs environment of the entitlement and of the tokens given to the relay:
 // TestFlight and App Store builds get production tokens.
 BARKING_APS_ENVIRONMENT = production
+#include "Moderation.xcconfig"
 #include? "../Local.xcconfig"
