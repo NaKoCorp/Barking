@@ -264,8 +264,8 @@ impl NodeStore {
 
     /// Read-only opening (`status`): no write, neither schema nor persistent
     /// pragma. The database must exist and have the right schema: a
-    /// version 5 database, which must be migrated first, yields
-    /// `SchemaVersion(5)`.
+    /// version 6 database, which must be migrated first, yields
+    /// `SchemaVersion(6)`.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<NodeStore> {
         let conn = Connection::open_with_flags(
             path,

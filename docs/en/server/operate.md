@@ -89,7 +89,7 @@ What the logs never contain: IP addresses, mailboxes, packet identifiers, tokens
    - Compose: set `BARKING_VERSION` in `deploy/.env`, then `docker compose -f deploy/compose.yaml up -d --build`. See [Docker Compose](compose.md#update).
 3. **Check the log.** `node <identifier> started` with the same identifier, then the periodic counters.
 
-The key and the database are kept. A database of the previous schema (5) is migrated when the node starts, which empties its list of known peers (it refills from the network); until then, `status` and `peers` stop with `incompatible database (schema_version 5)`. A database of schema 4 or older is no longer migrated: the node stops with `incompatible database (schema_version 4)`; keep `node.key`, move `node.db` aside and let the node create a new one.
+The key and the database are kept. A database of the previous schema (6, releases 0.13) is migrated when the node starts: the packets it holds gain empty admission columns. Until then, `status` and `peers` stop with `incompatible database (schema_version 6)`. A database of schema 5 or older (release 0.12 and earlier) is no longer migrated: the node stops with `incompatible database (schema_version 5)`. Keep `node.key`, move `node.db` aside and let the node create a new one. The node keeps its identifier; the packets in the old database are not carried over.
 
 Releases with post-quantum transport connect only with the hybrid TLS group `X25519MLKEM768`: they neither reach nor accept nodes, relays and clients of earlier releases. When you move to such a release from an earlier one, update your nodes and push relays together, and expect clients of earlier releases to lose them.
 

@@ -28,7 +28,7 @@ A node accepts every message, as before protocol 9, when:
 - the bulletin it holds says `"open": true`: NakoCorp signs this switch while the gate is tried out or down;
 - the bulletin it holds, even past its expiry, has no key for the current day.
 
-A node whose bulletin fetch is blocked keeps its last bulletin and stays closed until that bulletin's keys run out, within 14 days. Blocking the fetch does not open it sooner.
+A node whose bulletin fetch is blocked keeps its last bulletin and stays closed until that bulletin's keys run out, within 14 days. Blocking the fetch does not open it sooner, as long as the node keeps running: it holds the bulletin in memory only. A node restarted while the fetch fails holds none, so it accepts every message, and serves no bulletin, until a fetch succeeds. It tries again after 1, 2, 4 and 8 minutes, then every 15 minutes. Keeping the bulletin across restarts is [#165](https://github.com/NaKoCorp/Barking/issues/165).
 
 ## Relaying token requests
 
