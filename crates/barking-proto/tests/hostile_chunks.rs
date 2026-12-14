@@ -52,8 +52,8 @@ fn spawn_server(key: &SigningKey) -> (SocketAddr, Arc<AtomicUsize>, Endpoint) {
                         };
                         let resp = match req {
                             Request::Hello { .. } => Response::Hello {
-                                version: 7,
-                                min_version: 7,
+                                version: barking_proto::PROTOCOL_VERSION,
+                                min_version: barking_proto::PROTOCOL_VERSION,
                                 node_id,
                                 pow_bits: 4,
                                 limits: Limits {

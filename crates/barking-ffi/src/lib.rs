@@ -18,6 +18,7 @@ mod net;
 mod nodes;
 mod push;
 mod reactions;
+mod report;
 mod requests;
 mod route;
 
@@ -60,6 +61,9 @@ pub use nodes::{
 };
 pub use push::{NotificationPrefs, PushPreview, PushSettings, WakeNode, WakeStatus};
 pub use reactions::{NewReaction, Quote, ReactionChip, excerpt};
+pub use report::{
+    ModerationStatus, ReportAttachment, ReportCategory, ReportFile, ReportableMessage,
+};
 pub use requests::{ContactRequestInfo, InviteLine, InviteStatus, RequestOverflow};
 pub use route::RouteStepInfo;
 

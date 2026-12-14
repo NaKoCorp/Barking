@@ -704,11 +704,9 @@
 "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0 license" = "IP Geolocation by DB-IP (https://db-ip.com), licence CC BY 4.0";
 "Fira Code font" = "Police Fira Code";
 
-/* Settings › GitHub: a star on the public repository, and its GitHub Sponsors page. */
+/* Settings › GitHub: a star on the public repository. */
 "Star Barking on GitHub" = "Mettre une étoile à Barking sur GitHub";
 "Its code is open: a star helps others find it" = "Son code est ouvert : une étoile aide d’autres personnes à le trouver";
-"Sponsor Barking" = "Soutenir Barking";
-"Fund its development through GitHub Sponsors" = "Finance son développement avec GitHub Sponsors";
 
 /* Contact requests: the chat list, the Invitations entry and screen. */
 "Invitation" = "Invitation";
@@ -1112,3 +1110,108 @@
 
 /* The preview and share sheets' count, a limit and not a page (partie H, H-V7). */
 "%lld of %lld max" = "%1$lld sur %2$lld max";
+
+/* App Review 5.1.1 and 1.2: the legal pages and the support address (Settings), the terms line of Welcome, and reporting a contact by e-mail. */
+"Privacy policy" = "Politique de confidentialité";
+"What Barking and NakoCorp can and cannot see" = "Ce que Barking et NakoCorp peuvent voir ou non";
+"Terms of use" = "Conditions d’utilisation";
+"What you accepted by using Barking" = "Ce que tu as accepté en utilisant Barking";
+"Contact support" = "Contacter le support";
+"No mail app could open" = "Aucune app de mail n’a pu s’ouvrir";
+"Write to %@ from any mailbox." = "Écris à %@ depuis n’importe quelle boîte mail.";
+"Write to %@ and give this contact’s code: %@" = "Écris à %1$@ en donnant le code de ce contact : %2$@";
+"By continuing, you accept the [Terms of use](%@) and the [Privacy policy](%@). Abusive or illegal content is not tolerated." = "En continuant, tu acceptes les [Conditions d’utilisation](%1$@) et la [Politique de confidentialité](%2$@). Les contenus abusifs ou illégaux ne sont pas tolérés.";
+"Report this contact" = "Signaler ce contact";
+"Report" = "Signaler";
+"Report and block" = "Signaler et bloquer";
+"Report %@?" = "Signaler %@ ?";
+"Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached." = "Ouvre un e-mail à NakoCorp avec le code de ce contact. Tes messages ne sont pas joints.";
+"An e-mail to NakoCorp opens with this contact’s code. Nothing leaves until you send it, and your messages are not attached." = "Un e-mail à NakoCorp s’ouvre avec le code de ce contact. Rien ne part tant que tu ne l’envoies pas, et tes messages ne sont pas joints.";
+"Barking: report a contact" = "Barking : signaler un contact";
+"Contact’s code: %@" = "Code du contact : %@";
+"Describe the problem here:" = "Décris le problème ici :";
+
+/* Anti-abuse: exclusion (spec §6.6, §6.7) */
+"NakoCorp excluded this identity from Barking on %@." = "NakoCorp a exclu cette identité de Barking le %@.";
+"Its messages are no longer delivered, and yours can no longer reach it." = "Ses messages ne sont plus remis, et les tiens ne peuvent plus l’atteindre.";
+"You can no longer send messages to this contact." = "Tu ne peux plus envoyer de messages à ce contact.";
+"NakoCorp excluded your identity from Barking. You can no longer send messages." = "NakoCorp a exclu ton identité de Barking. Tu ne peux plus envoyer de messages.";
+"Barking: contest my exclusion" = "Barking : contester mon exclusion";
+"Why should the exclusion be lifted?" = "Pourquoi l’exclusion devrait-elle être levée ?";
+"Leave the line below as it is: it proves this identity is yours." = "Laisse la ligne ci-dessous telle quelle : elle prouve que cette identité est la tienne.";
+"NakoCorp excluded your identity from Barking" = "NakoCorp a exclu ton identité de Barking";
+"You still receive messages, but can no longer send any." = "Tu reçois toujours des messages, mais tu ne peux plus en envoyer.";
+"Explains the exclusion and how to contest it." = "Explique l’exclusion et comment la contester.";
+"Contest" = "Contester";
+"Your identity is excluded" = "Ton identité est exclue";
+"NakoCorp excluded it from Barking on %@." = "NakoCorp l’a exclue de Barking le %@.";
+"NakoCorp excluded it from Barking." = "NakoCorp l’a exclue de Barking.";
+"On this iPhone" = "Sur cet iPhone";
+"You still receive messages" = "Tu reçois toujours des messages";
+"From your contacts, as before" = "De tes contacts, comme avant";
+"Your conversations stay readable" = "Tes conversations restent lisibles";
+"You can’t send anything" = "Tu ne peux plus rien envoyer";
+"No message, invitation or file leaves" = "Aucun message, aucune invitation, aucun fichier ne part";
+"If you think this is a mistake, write to NakoCorp. The e-mail carries a signed line that proves this identity is yours, and none of your messages. NakoCorp answers within 7 days, with the reason." = "Si tu penses que c’est une erreur, écris à NakoCorp. L’e-mail contient une ligne signée qui prouve que cette identité est la tienne, et aucun de tes messages. NakoCorp répond sous 7 jours, avec le motif.";
+"How moderation works" = "Comment fonctionne la modération";
+"Opens nakocorp.com" = "Ouvre nakocorp.com";
+"Contest by e-mail" = "Contester par e-mail";
+"Opens an e-mail to NakoCorp with proof that this identity is yours." = "Ouvre un e-mail à NakoCorp avec la preuve que cette identité est la tienne.";
+"The appeal could not be prepared. Try again." = "Le recours n’a pas pu être préparé. Réessaie.";
+"No moderation list yet" = "Pas encore de liste de modération";
+"Moderation list updated %@" = "Liste de modération mise à jour %@";
+"Moderation list out of date, updated %@" = "Liste de modération périmée, mise à jour %@";
+
+/* Anti-abuse: renew my card (spec §7.2), preparing the identity (§7.3) */
+"Renew my card" = "Renouveler ma carte";
+"Renew your card?" = "Renouveler ta carte ?";
+"Renew your card too?" = "Renouveler aussi ta carte ?";
+"Whoever saw your card can no longer send you invitations. The QR codes and links you already shared stop working. Your contacts get the new card." = "Qui a vu ta carte ne pourra plus t’envoyer d’invitation. Les QR codes et les liens déjà partagés cessent de fonctionner. Tes contacts reçoivent la nouvelle carte.";
+"Your card could not be renewed. Try again." = "Ta carte n’a pas pu être renouvelée. Réessaie.";
+"Renewed: your contacts get the new card." = "Renouvelée : tes contacts reçoivent la nouvelle carte.";
+"Old QR codes and links stop working" = "Les anciens QR codes et liens cessent de fonctionner";
+"Preparing your identity…" = "Préparation de ton identité…";
+"Preparing your identity… %@" = "Préparation de ton identité… %@";
+"Invitations leave as soon as it is ready, usually within a minute or two. Keep Barking open." = "Les invitations partent dès qu’elle est prête, en général en une ou deux minutes. Garde Barking ouvert.";
+"%lld percent" = "%lld pour cent";
+
+/* Anti-abuse: the report sheet (spec §5.1) */
+"Illegal content" = "Contenu illégal";
+"Harassment or threats" = "Harcèlement ou menaces";
+"Intimate images shared without consent" = "Images intimes partagées sans consentement";
+"Spam" = "Spam";
+"Something else" = "Autre chose";
+"Video" = "Vidéo";
+"Attachment" = "Pièce jointe";
+"not attached" = "non jointe";
+"Their code: %@" = "Son code : %@";
+"The names of their devices: %@" = "Le nom de ses appareils : %@";
+"Their card, with the name they declare, and the proof of their invitation" = "Sa carte, avec le nom qu’il ou elle déclare, et la preuve de son invitation";
+"Your code: %@" = "Ton code : %@";
+"No message" = "Aucun message";
+"Reason: %@" = "Motif : %@";
+"Step %lld of %lld" = "Étape %1$lld sur %2$lld";
+"Why are you reporting?" = "Pourquoi signales-tu ?";
+"Messages to attach" = "Messages à joindre";
+"What leaves" = "Ce qui part";
+"Child sexual abuse, or someone in danger now?" = "Pédocriminalité, ou quelqu’un en danger maintenant ?";
+"Call 112 first (17 for the police in France), and report the content on PHAROS, the French authorities’ platform." = "Appelle d’abord le 112 (le 17 pour la police en France), et signale le contenu sur PHAROS, la plateforme des autorités françaises.";
+"Open PHAROS" = "Ouvrir PHAROS";
+"Opens internet-signalement.gouv.fr in Safari." = "Ouvre internet-signalement.gouv.fr dans Safari.";
+"Choose the messages NakoCorp may read. None is chosen: you can also report without any." = "Choisis les messages que NakoCorp pourra lire. Aucun n’est coché : tu peux aussi signaler sans message.";
+"They sent you no message a report can carry." = "Ce contact ne t’a envoyé aucun message qu’un signalement puisse joindre.";
+"The file is sealed: only NakoCorp can open it. Nothing leaves until you send the e-mail." = "Le fichier est scellé : seul NakoCorp peut l’ouvrir. Rien ne part tant que tu n’envoies pas l’e-mail.";
+"I agree that NakoCorp reads these messages" = "J’accepte que NakoCorp lise ces messages";
+"Block this contact too" = "Bloquer aussi ce contact";
+"Once the e-mail is sent. They aren’t told." = "Une fois l’e-mail envoyé. Cette personne n’est pas prévenue.";
+"Messages attached" = "Messages joints";
+"Choose a reason to continue" = "Choisis un motif pour continuer";
+"Turn on the agreement to open the e-mail" = "Active l’accord pour ouvrir l’e-mail";
+"The report could not be prepared. Try again." = "Le signalement n’a pas pu être préparé. Réessaie.";
+"Open the e-mail" = "Ouvrir l’e-mail";
+"No mail account is set up on this iPhone. Share the report with the app you write e-mails with, to %@." = "Aucun compte mail n’est configuré sur cet iPhone. Partage le signalement avec l’app qui te sert à écrire tes e-mails, à %@.";
+"Share the report" = "Partager le signalement";
+"Copy the address" = "Copier l’adresse";
+"Address copied" = "Adresse copiée";
+"Send the report" = "Envoyer le signalement";
+"Opens a report to NakoCorp: you choose the messages to attach." = "Ouvre un signalement à NakoCorp : tu choisis les messages à joindre.";

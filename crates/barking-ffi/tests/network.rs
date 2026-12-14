@@ -71,6 +71,49 @@ async fn quick_sync_receives_message() {
     stop_all(nodes).await;
 }
 
+/// The notification extension's path (anti-abuse plan lot 3.4, spec F3
+/// §7.3): a contact request whose card carries a valid stamp, checked in
+/// the quick sync, is notified once; later syncs do not notify it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn quick_sync_notifies_a_stamped_request_once() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..3, |_| u64::MAX).await;
+    let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let alice = Device::create(config(&da, 1), "alice-phone".into())
+            .unwrap()
+            .device;
+        let bob = Device::create(config(&db, 2), "bob-phone".into())
+            .unwrap()
+            .device;
+        for d in [&alice, &bob] {
+            d.add_node(id.clone(), addr.clone()).unwrap();
+            assert!(d.stamp_progress().unwrap().ready);
+        }
+        assert!(bob.sync(30_000).unwrap().network_up);
+        alice.contact_card("Alice".into()).unwrap();
+        let fb = alice
+            .add_contact(bob.contact_card("Bob".into()).unwrap(), Some("bob".into()))
+            .unwrap();
+        alice.invite(fb).unwrap();
+        assert!(alice.sync(30_000).unwrap().network_up);
+        let fa = alice.fingerprint().unwrap();
+        let first = bob.quick_sync(20_000).unwrap();
+        assert_eq!(first.error, None);
+        assert_eq!(first.new_requests.len(), 1, "{first:?}");
+        assert_eq!(first.new_requests[0].contact, fa);
+        let again = bob.quick_sync(20_000).unwrap();
+        assert!(again.new_requests.is_empty(), "{again:?}");
+        let full = bob.sync(30_000).unwrap();
+        assert!(full.new_requests.is_empty(), "{full:?}");
+        assert_eq!(bob.requests().unwrap().len(), 1);
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
 #[test]
 fn bad_node_input_is_invalid() {
     let dir = tempfile::tempdir().unwrap();
@@ -581,17 +624,17 @@ async fn refresh_node_info_against_test_node() {
         ));
         d.add_node(id.clone(), addr).unwrap();
         let detail = d.refresh_node_info(id.clone()).unwrap();
-        let report = detail.report.clone().expect("a protocol 7 node reports");
-        assert_eq!(report.protocol, 7);
+        let report = detail.report.clone().expect("a node reports");
+        assert_eq!(report.protocol, barking_proto::PROTOCOL_VERSION);
         assert!(!report.software.is_empty());
-        assert_eq!(detail.peer_version, Some(7));
+        assert_eq!(detail.peer_version, Some(barking_proto::PROTOCOL_VERSION));
         assert!(detail.fetched_at.is_some());
         assert!(detail.node.latency_ms.is_some());
         assert_eq!(detail.node.id, id);
         // Cached: the detail reads it back without a dial.
         let cached = d.node_detail(id.clone()).unwrap();
         assert_eq!(cached.report, Some(report));
-        assert_eq!(cached.peer_version, Some(7));
+        assert_eq!(cached.peer_version, Some(barking_proto::PROTOCOL_VERSION));
         // The node answered as itself.
         assert_ne!(cached.node.reliability, Reliability::New);
         // The address it answered on is kept beside its report: its

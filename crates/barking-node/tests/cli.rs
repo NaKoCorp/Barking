@@ -439,7 +439,7 @@ fn fill_dht_base(dir: &Path) -> Vec<NodeId> {
     let packet = message(3, mailbox);
     let bits = rules::pow_bits_for(&policy, 0, Tier::S, 0);
     let nonce = pow::solve(&pow::content_hash(&packet), &MailboxId(mailbox), bits).unwrap();
-    rules::store_copy(&mut store, &policy, &packet, nonce, now)
+    rules::store_copy(&mut store, &policy, &packet, nonce, None, now)
         .unwrap()
         .unwrap();
     store.set_replicated(now, 12_345).unwrap();

@@ -42,6 +42,21 @@ L'app fonctionne sans notifications : elle récupère alors les messages quand e
 
 - **Les GIF, stickers, clips et mèmes** (iPhone) viennent de Klipy et sont désactivés par défaut. Une fois activés, Klipy voit votre adresse IP, vos recherches, et les éléments que vous envoyez et affichez. Voir [Sécurité](../security/index.md#gif-stickers-clips-et-mèmes-iphone-désactivés-par-défaut).
 
+## Ce que coûtent les mesures anti-abus
+
+Le signalement, l'exclusion, le timbre d'identité et l'admission aux relais permettent à NakoCorp d'agir contre les abus sans lire vos conversations. Ils coûtent huit choses :
+
+- **Le déni.** Chaque message porte l'engagement signé de son expéditeur (le cachet). Qui reçoit un message détient une preuve, transmissible à n'importe qui, que vous l'avez écrit.
+- **Un pouvoir central.** NakoCorp peut couper une identité de tous les utilisateurs de l'app officielle. Le bulletin est public, son historique aussi, et une exclusion se conteste.
+- **Une clé en ligne.** Le bulletin est signé dans la chaîne de publication du site de NakoCorp. Qui compromet ce dépôt ou sa CI peut exclure n'importe qui jusqu'au retrait de la clé ; une clé de réserve hors ligne et l'historique public limitent les dégâts.
+- **Des identifiants publiés.** Le bulletin publie un haché par identité exclue : qui connaît une empreinte peut savoir si elle est exclue.
+- **Un coût d'entrée.** Environ une minute de calcul sur le téléphone avant que la première demande de contact parte.
+- **Un service central en ligne.** À partir du protocole 9, l'app demande chaque jour des jetons au guichet d'admission de NakoCorp. Le guichet voit quelles identités sont actives chaque jour et, par tranches de 128 paquets, combien elles envoient. Il ne voit ni adresse ni contact. Voir [Admission](../server/admission.md).
+- **Un point de panne.** Si le guichet est arrêté plus d'un jour, les envois s'arrêtent jusqu'à ce que NakoCorp signe l'interrupteur d'ouverture du bulletin, ou 14 jours au plus sans cela.
+- **De la taille.** Chaque message pèse 80 octets de plus (le cachet), et chaque paquet qu'un relais stocke 354 octets de plus (la preuve d'admission).
+
+Un client modifié peut ignorer le bulletin. Les relais du protocole 9 appliquent aussi l'exclusion, tant que le bulletin est fermé : des jetons obtenus avant une exclusion servent encore un jour ou deux, et les relais peuvent recopier les messages qu'ils portaient pendant 8 jours au plus.
+
 ## Ce qui manque
 
 - **Un audit de sécurité externe.**

@@ -76,10 +76,16 @@ final class AppRouter {
         if let unfinished = afterResume({ try Wipe.resumeIfNeeded() }) { return AppRouter(start: unfinished) }
         #if BARKING_DEV
         let args = ProcessInfo.processInfo.arguments
+        // Tests (UI and unit) stamp their identities with the light stamp,
+        // before any is created or opened (anti-abuse spec F3 §7.3).
+        if UITestNetwork.isolated || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            _ = useLightStamps()
+        }
         if args.contains("-BarkingUITestReset") {
             // A failure leaves the marker: creating an identity finishes it first.
             try? DeviceFactory.resetIdentity()
-            for key in [OnboardingModel.confirmedKey, "barking.appearance", MediaPickerModel.tabKey] {
+            for key in [OnboardingModel.confirmedKey, "barking.appearance", MediaPickerModel.tabKey,
+                        ExclusionWatch.seenKey] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
         }

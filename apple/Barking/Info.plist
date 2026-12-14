@@ -28,6 +28,8 @@
 	<string>$(BARKING_RELAY_SEAL_ID)</string>
 	<key>BarkingRelaySealPublic</key>
 	<string>$(BARKING_RELAY_SEAL_PUBLIC)</string>
+	<key>BarkingModerationPublic</key>
+	<string>$(BARKING_MODERATION_PUBLIC)</string>
 	<key>BarkingRootKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleDevelopmentRegion</key>

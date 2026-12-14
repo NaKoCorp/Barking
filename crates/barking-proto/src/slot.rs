@@ -23,11 +23,11 @@
 
 use std::time::Instant;
 
-use argon2::{Algorithm, Argon2, Block, Params, Version};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use barking_packet::MailboxId;
+use barking_packet::proof;
 
 use crate::msg::{ErrorReason, Request};
 use crate::pow;
@@ -55,37 +55,7 @@ pub const SLOT_BUCKETS: [u32; 4] = [16 << 10, 64 << 10, 256 << 10, 1 << 20];
 pub const SLOT_PROOF_CONTEXT: &[u8] = b"barking/v1/slot-proof";
 /// A slot proof holds for the seqs of one epoch: `seq >> SLOT_EPOCH_SHIFT`.
 pub const SLOT_EPOCH_SHIFT: u32 = 21;
-/// Most leading zero bits a slot proof may be asked: no solve beyond.
-pub const MAX_PROOF_BITS: u8 = 16;
-
-/// Cost of the slot proof: Argon2id over `mem_kib` KiB, one pass, one
-/// lane, and `bits` leading zero bits of its 32-byte output (`2^bits`
-/// evaluations to solve on average, one to check). Node and client must
-/// agree: `SLOT` on the network, `LIGHT` between test nodes and clients.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProofParams {
-    pub mem_kib: u32,
-    pub bits: u8,
-}
-
-impl ProofParams {
-    /// The network's: 16 MiB, 7 bits.
-    pub const SLOT: ProofParams = ProofParams {
-        mem_kib: 16 * 1024,
-        bits: 7,
-    };
-    /// Tests only: 8 KiB, 2 bits.
-    pub const LIGHT: ProofParams = ProofParams {
-        mem_kib: 8,
-        bits: 2,
-    };
-}
-
-impl Default for ProofParams {
-    fn default() -> Self {
-        ProofParams::SLOT
-    }
-}
+pub use barking_packet::proof::{MAX_PROOF_BITS, ProofParams};
 
 /// The epoch of a slot write's `seq`: the proof it needs is that epoch's.
 pub fn proof_epoch(seq: u64) -> u64 {
@@ -103,57 +73,6 @@ pub fn proof_salt(slot: &[u8; 32], owner: &[u8; 32], epoch: u64) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-/// Evaluates the slot proof of one slot, owner and epoch, nonce after
-/// nonce, in one working memory.
-pub struct SlotProver {
-    argon: Argon2<'static>,
-    memory: Vec<Block>,
-    salt: [u8; 32],
-    bits: u8,
-}
-
-impl SlotProver {
-    /// `None` if `params` are not valid Argon2 parameters (below 8 KiB)
-    /// or ask more than `MAX_PROOF_BITS`.
-    pub fn new(
-        params: ProofParams,
-        slot: &[u8; 32],
-        owner: &[u8; 32],
-        epoch: u64,
-    ) -> Option<SlotProver> {
-        if params.bits > MAX_PROOF_BITS {
-            return None;
-        }
-        let argon_params = Params::new(params.mem_kib, 1, 1, Some(32)).ok()?;
-        let blocks = argon_params.block_count();
-        Some(SlotProver {
-            argon: Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params),
-            memory: vec![Block::default(); blocks],
-            salt: proof_salt(slot, owner, epoch),
-            bits: params.bits,
-        })
-    }
-
-    /// The 32-byte Argon2id output for `nonce` (one evaluation).
-    pub fn output(&mut self, nonce: u64) -> [u8; 32] {
-        let mut out = [0; 32];
-        // Cannot fail: the parameters were checked by `new`, the salt is
-        // 32 bytes, the output 32 and the memory sized for them.
-        let _ = self.argon.hash_password_into_with_memory(
-            &nonce.to_le_bytes(),
-            &self.salt,
-            &mut out,
-            &mut self.memory,
-        );
-        out
-    }
-
-    /// True if `nonce` solves the proof (one evaluation).
-    pub fn passes(&mut self, nonce: u64) -> bool {
-        pow::leading_zero_bits(&self.output(nonce)) >= u32::from(self.bits)
-    }
-}
-
 /// True if `nonce` is the slot proof of `slot`, `owner` and `epoch` at
 /// `params`: one Argon2id evaluation (a node runs it off its async loop).
 pub fn check_proof(
@@ -163,13 +82,11 @@ pub fn check_proof(
     epoch: u64,
     nonce: u64,
 ) -> bool {
-    SlotProver::new(params, slot, owner, epoch).is_some_and(|mut p| p.passes(nonce))
+    proof::check(params, proof_salt(slot, owner, epoch), nonce)
 }
 
-/// Searches a slot proof from nonce `start` on (a random one, so that a
-/// search cut short is not run again over the same nonces), until
-/// `deadline`; `None` past it or for invalid `params`. Pure computation,
-/// about `2^bits` evaluations: run it outside an async loop.
+/// Searches a slot proof from nonce `start` on until `deadline`
+/// (`barking_packet::proof::solve`).
 pub fn solve_proof(
     params: ProofParams,
     slot: &[u8; 32],
@@ -178,17 +95,7 @@ pub fn solve_proof(
     start: u64,
     deadline: Option<Instant>,
 ) -> Option<u64> {
-    let mut prover = SlotProver::new(params, slot, owner, epoch)?;
-    let mut nonce = start;
-    loop {
-        if prover.passes(nonce) {
-            return Some(nonce);
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return None;
-        }
-        nonce = nonce.wrapping_add(1);
-    }
+    proof::solve(params, proof_salt(slot, owner, epoch), start, deadline)
 }
 
 /// Identifier of the slot of `owner`: `BLAKE3(BACKUP_SLOT || owner)`.
@@ -659,7 +566,8 @@ mod tests {
             hex(&salt),
             "4f846b4ada31edb07302981c85b57f98aa71646830b1d93d849bd6bcd99dc02f"
         );
-        let mut prover = SlotProver::new(ProofParams::SLOT, &slot, &owner, epoch).unwrap();
+        let mut prover =
+            proof::Prover::new(ProofParams::SLOT, proof_salt(&slot, &owner, epoch)).unwrap();
         assert_eq!(
             hex(&prover.output(42)),
             "d637f42681963fafd268adbcecf7ac63ddbe8c6966efa55aed9420b2172632c1"

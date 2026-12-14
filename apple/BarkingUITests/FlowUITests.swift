@@ -11,6 +11,27 @@ final class OnboardingUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Recovery phrase not confirmed"].exists)
     }
 
+    /// The stamp search starts with the identity: "Preparing your
+    /// identity…" sits under the title of the phrase screens (anti-abuse
+    /// spec §7.3), at the default size and at AX5.
+    func testPhraseScreensShowIdentityPreparation() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = XCUIApplication.fresh(extra: ["-BarkingUITestStampPending"] + look)
+            app.launch()
+            app.buttons["Create my identity"].firstMatch.tap()
+            let name = app.textFields["create.name"]
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            name.tap()
+            name.typeText("Alice")
+            app.buttons["Create my identity"].firstMatch.tap()
+            let preparing = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                                 "Preparing your identity…")).firstMatch
+            XCTAssertTrue(preparing.waitForExistence(timeout: 10), "no progress on the phrase screen with \(look)")
+            XCTAssertTrue(preparing.label.contains("30"), preparing.label)
+            app.terminate()
+        }
+    }
+
     /// A field's footer is its VoiceOver hint, not a second element read
     /// again after the field (UI review B3 carry).
     func testFieldFooterIsReadOnce() throws {
@@ -38,6 +59,33 @@ final class OnboardingUITests: XCTestCase {
                                                   "UICTContentSizeCategoryAccessibilityXL"])
         large.launch()
         assertNoDotOverWelcomeText(large, shots: 2)
+    }
+
+    /// App Review 1.2: Welcome says that going on accepts the terms and that
+    /// abuse is not tolerated, above the three buttons, in the app's
+    /// language and still at the largest text size (where Welcome scrolls).
+    func testWelcomeSaysTheTermsBeforeTheButtons() throws {
+        let ax5 = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        let cases: [(language: String, extra: [String], create: String, words: [String])] = [
+            ("en", [], "Create my identity", ["Terms of use", "Privacy policy", "Abusive or illegal content is not tolerated."]),
+            ("fr", [], "Créer mon identité", ["Conditions d’utilisation", "Politique de confidentialité",
+                                              "Les contenus abusifs ou illégaux ne sont pas tolérés."]),
+            ("fr", ax5, "Créer mon identité", ["Conditions d’utilisation", "Politique de confidentialité"]),
+        ]
+        for c in cases {
+            let app = XCUIApplication.fresh(language: c.language, extra: c.extra)
+            app.launch()
+            let create = app.buttons[c.create].firstMatch
+            XCTAssertTrue(create.waitForExistence(timeout: 5), c.create)
+            let terms = app.descendants(matching: .any)["welcome.terms"].firstMatch
+            XCTAssertTrue(terms.exists, "no terms line (\(c.language))")
+            for word in c.words { XCTAssertTrue(terms.label.contains(word), "\(word) not in: \(terms.label)") }
+            XCTAssertLessThanOrEqual(terms.frame.maxY, create.frame.minY, "the terms come before the first button")
+            let window = app.windows.firstMatch.frame
+            XCTAssertGreaterThanOrEqual(terms.frame.minX, window.minX)
+            XCTAssertLessThanOrEqual(terms.frame.maxX, window.maxX, "the terms line is cut: \(terms.frame)")
+            app.terminate()
+        }
     }
 
     /// Review B4 #1: VoiceOver hears the word typed in a Recover tile.
@@ -315,6 +363,28 @@ final class SettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Créer mon identité"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Français"].exists)
         XCTAssertFalse(app.buttons["English"].exists)
+    }
+
+    /// App Review 5.1.1 and 1.2: Settings links the privacy policy and the
+    /// terms of use, and gives the support address. The simulator has no
+    /// mail app: the address is then shown, to be copied.
+    func testLegalRowsAndSupport() throws {
+        let app = XCUIApplication.seeded()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
+        let support = app.buttons["settings.support"]
+        XCTAssertTrue(support.waitForExistence(timeout: 5))
+        for _ in 0..<6 where !support.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.buttons["settings.privacy"].exists)
+        XCTAssertTrue(app.buttons["settings.privacy"].label.contains("Privacy policy"))
+        XCTAssertTrue(app.buttons["settings.terms"].exists)
+        XCTAssertTrue(app.buttons["settings.terms"].label.contains("Terms of use"))
+        XCTAssertTrue(support.label.contains("support@nakocorp.com"), support.label)
+        support.tap()
+        XCTAssertTrue(app.alerts.staticTexts["Write to support@nakocorp.com from any mailbox."].waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(support.waitForExistence(timeout: 3))
     }
 
     /// The theme picked on the welcome screen survives a relaunch.
@@ -725,8 +795,8 @@ final class SafetyCodeUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     /// Opens Sam's safety code (Sam is seeded).
-    private func openSafetyCode() throws -> XCUIApplication {
-        let app = XCUIApplication.seeded()
+    private func openSafetyCode(extra: [String] = []) throws -> XCUIApplication {
+        let app = XCUIApplication.seeded(extra: extra)
         app.launch()
         openSamChat(app)
         app.staticTexts["Sam"].firstMatch.tap()
@@ -756,6 +826,30 @@ final class SafetyCodeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Close"].exists)
     }
 
+    /// App Review 1.2: Report sits with Block, says what it does before it
+    /// acts, and offers the block. The simulator has no mail app: the
+    /// address and the contact's code are shown, and nothing was blocked.
+    func testReportAsksThenShowsTheAddress() throws {
+        let app = try openSafetyCode()
+        let report = app.buttons["contact.report"]
+        for _ in 0..<5 where !report.isHittable { app.swipeUp() }
+        XCTAssertTrue(report.isHittable)
+        report.tap()
+        XCTAssertTrue(app.alerts.buttons["Report and block"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.alerts.staticTexts["An e-mail to NakoCorp opens with this contact’s code. Nothing leaves until you send it, and your messages are not attached."].exists)
+        app.alerts.buttons["Report"].tap()
+        let fallback = app.alerts.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Write to support@nakocorp.com and give this contact’s code: ")).firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        // Reported, the renewal of my card is offered (anti-abuse §7.2).
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "no renewal offered after the report")
+        XCTAssertTrue(app.alerts.staticTexts["Renew your card too?"].exists)
+        later.tap()
+        XCTAssertTrue(app.buttons["contact.block"].waitForExistence(timeout: 3), "still on the contact's page: not blocked")
+    }
+
     /// U-2: Delete is an outlined danger button in its own zone, and asks first.
     func testDeleteIsInTheDangerZone() throws {
         let app = try openSafetyCode()
@@ -764,5 +858,197 @@ final class SafetyCodeUITests: XCTestCase {
         XCTAssertTrue(delete.isHittable)
         delete.tap()
         XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 3))
+    }
+
+    // MARK: Exclusion (anti-abuse spec §6.6, §6.7)
+
+    /// Light, dark, and the largest accessibility size.
+    private static let looks: [[String]] = [
+        ["-barking.appearance", "light"],
+        ["-barking.appearance", "dark"],
+        ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+    ]
+
+    /// An excluded contact: the conversation says since when, pinned above
+    /// the thread, and the composer gives way to a note.
+    func testExcludedContactShowsTheBannerAndNoComposer() throws {
+        for look in Self.looks {
+            let app = XCUIApplication.seeded(extra: ["-BarkingUITestExcludedContact"] + look)
+            app.launch()
+            openSamConversation(app)
+            // The date follows the simulator's region: only its words are checked.
+            let banner = app.staticTexts["conversation.excluded"]
+            XCTAssertTrue(banner.waitForExistence(timeout: 5), "no banner with \(look)")
+            XCTAssertTrue(banner.label.hasPrefix("NakoCorp excluded this identity from Barking on "), banner.label)
+            XCTAssertTrue(banner.label.contains("2026"), banner.label)
+            XCTAssertTrue(app.staticTexts["You can no longer send messages to this contact."].exists, "\(look)")
+            XCTAssertFalse(app.textFields["Message"].exists, "the composer is gone with \(look)")
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(banner.frame), "banner off screen with \(look)")
+            app.terminate()
+        }
+    }
+
+    /// My identity excluded: its screen opens by itself once, says since
+    /// when and what still works, and Contest opens the e-mail (here, no
+    /// mail app: the address instead). Closed, the banner stays on the
+    /// chats and in Settings, and its Details opens the screen again.
+    func testOwnExclusionOffersToContest() throws {
+        for look in Self.looks {
+            let app = XCUIApplication.seeded(extra: ["-BarkingUITestExcluded"] + look)
+            app.launch()
+            let screen = app.descendants(matching: .any)["excluded.screen"]
+            XCTAssertTrue(screen.waitForExistence(timeout: 10), "the screen did not open by itself with \(look)")
+            // The day in words, whatever the simulator's region writes first.
+            let lead = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                            "NakoCorp excluded it from Barking on ")).firstMatch
+            XCTAssertTrue(lead.exists && lead.label.contains("December") && lead.label.contains("2026"),
+                          "\(lead.label) with \(look)")
+            XCTAssertTrue(app.staticTexts["You still receive messages"].exists, "\(look)")
+            let contest = app.buttons["excluded.contest"]
+            XCTAssertTrue(contest.isHittable, "Contest under the bar with \(look)")
+            contest.tap()
+            XCTAssertTrue(app.alerts.staticTexts["Write to support@nakocorp.com from any mailbox."].waitForExistence(timeout: 5),
+                          "\(look)")
+            app.alerts.buttons["OK"].tap()
+            app.buttons["excluded.close"].tap()
+            XCTAssertTrue(screen.waitForNonExistence(timeout: 5), "\(look)")
+            XCTAssertTrue(app.staticTexts["NakoCorp excluded your identity from Barking"].waitForExistence(timeout: 5),
+                          "no banner on the chats with \(look)")
+            app.tabBars.buttons["Settings"].tap()
+            let details = app.buttons["Details"].firstMatch
+            XCTAssertTrue(details.waitForExistence(timeout: 5), "no banner in Settings with \(look)")
+            for _ in 0..<4 where !details.isHittable { app.swipeUp() }
+            details.tap()
+            XCTAssertTrue(screen.waitForExistence(timeout: 5), "Details did not open the screen with \(look)")
+            app.buttons["excluded.close"].tap()
+            app.terminate()
+        }
+    }
+
+    /// The Network tab shows the bulletin's age.
+    func testNetworkShowsTheBulletinAge() throws {
+        for look in Self.looks {
+            let app = XCUIApplication.seeded(extra: ["-BarkingUITestBulletin"] + look)
+            app.launch()
+            app.tabBars.buttons["Network"].tap()
+            // The Internet card is one VoiceOver element: its label holds the line.
+            let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+                                                                            "Moderation list updated ")).firstMatch
+            XCTAssertTrue(line.waitForExistence(timeout: 10), "no bulletin age with \(look)")
+            XCTAssertTrue(line.label.contains(" ago"), line.label)
+            app.terminate()
+        }
+    }
+
+    // MARK: Renew my card, preparing the identity (anti-abuse spec §7.2, §7.3)
+
+    /// Settings › Renew my card warns before it acts, then says it is done;
+    /// at the default size and the largest accessibility size.
+    func testRenewMyCardWarnsFirst() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = XCUIApplication.seeded(extra: look)
+            app.launch()
+            XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+            app.tabBars.buttons["Settings"].tap()
+            let row = app.buttons["settings.renewCard"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            for _ in 0..<10 where !row.isHittable { app.swipeUp() }
+            row.tap()
+            XCTAssertTrue(app.alerts.staticTexts["Renew your card?"].waitForExistence(timeout: 5), "\(look)")
+            XCTAssertTrue(app.alerts.staticTexts.matching(NSPredicate(format: "label == %@",
+                "Whoever saw your card can no longer send you invitations. The QR codes and links you already shared stop working. Your contacts get the new card.")).firstMatch.exists)
+            app.alerts.buttons["Renew my card"].firstMatch.tap()
+            XCTAssertTrue(row.waitUntil({ $0.label.contains("Renewed: your contacts get the new card.") }), row.label)
+            app.terminate()
+        }
+    }
+
+    /// While the stamp is searched, the chats and the add-contact screen say
+    /// so, with the progress; at the largest accessibility size too.
+    func testPreparingYourIdentityShowsTheProgress() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            // No contact yet: the chats offer "Add a contact".
+            let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestStampPending"] + look)
+            app.launch()
+            let title = app.staticTexts["Preparing your identity…"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 10), "no banner on the chats with \(look)")
+            let bar = app.progressIndicators["Preparing your identity…"].firstMatch
+            XCTAssertTrue(bar.exists)
+            XCTAssertEqual(bar.value as? String, "30 percent")
+            let add = app.buttons["Add a contact"].firstMatch
+            for _ in 0..<6 where !add.isHittable { app.swipeUp() }
+            add.tap()
+            XCTAssertTrue(app.staticTexts["Preparing your identity…"].firstMatch.waitForExistence(timeout: 5),
+                          "no banner on the add-contact screen with \(look)")
+            app.terminate()
+        }
+    }
+
+    // MARK: Report sheet (anti-abuse spec §5.1)
+
+    /// From a contact's page: the reason, the messages (none chosen), the
+    /// recap gated by the consent, then (no mail account here) the share
+    /// sheet's fallback; at the largest accessibility size too.
+    func testReportSheetFromAContact() throws {
+        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = try openSafetyCode(extra: ["-BarkingUITestModerationKey"] + look)
+            let report = app.buttons["contact.report"]
+            for _ in 0..<8 where !report.isHittable { app.swipeUp() }
+            report.tap()
+            XCTAssertTrue(app.staticTexts["Why are you reporting?"].waitForExistence(timeout: 5), "\(look)")
+            XCTAssertTrue(app.staticTexts["Child sexual abuse, or someone in danger now?"].exists, "emergency first")
+            let next = app.buttons["report.continue"]
+            XCTAssertFalse(next.isEnabled, "no reason chosen yet")
+            XCTAssertEqual(next.value as? String, "Choose a reason to continue", "the disabled button says why")
+            let harassment = app.buttons["report.category.1"]
+            for _ in 0..<6 where !harassment.isHittable { app.swipeUp() }
+            harassment.tap()
+            XCTAssertTrue(next.isEnabled)
+            next.tap()
+            XCTAssertTrue(app.staticTexts["Messages to attach"].waitForExistence(timeout: 5))
+            let photo = app.buttons["report.message.9002"]
+            XCTAssertTrue(photo.waitForExistence(timeout: 5))
+            // The decimal separator follows the simulator's region.
+            XCTAssertTrue(photo.label.contains("Photo · 2") && photo.label.hasSuffix("MB · not attached"), photo.label)
+            XCTAssertFalse(photo.isSelected, "none chosen by default")
+            let threat = app.buttons["report.message.9001"]
+            threat.tap()
+            XCTAssertTrue(threat.isSelected)
+            next.tap()
+            XCTAssertTrue(app.staticTexts["What leaves"].waitForExistence(timeout: 5))
+            let recap = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+                                                                             "1 message in clear, with its date")).firstMatch
+            XCTAssertTrue(recap.waitForExistence(timeout: 5), "the recap counts the chosen message")
+            XCTAssertFalse(next.isEnabled, "the consent gates the e-mail")
+            XCTAssertEqual(next.value as? String, "Turn on the agreement to open the e-mail")
+            let consent = app.switches["report.consent"]
+            // At AX5 the recap runs several screens long, and XCUI calls the
+            // switch hittable while the button bar still covers it.
+            for _ in 0..<14 where !consent.isHittable || consent.frame.maxY > next.frame.minY { app.swipeUp() }
+            // A swipe moves about 400 pt and may overshoot past the top: a drag
+            // of the exact distance brings the row just under the navigation bar.
+            let top = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0
+            if consent.frame.minY < top || consent.frame.maxY > next.frame.minY {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: top + 16 - consent.frame.minY)))
+                _ = consent.waitUntilStill()
+            }
+            // The knob sits at the trailing edge; a tap that lands while the
+            // swipe still scrolls is lost, so one more try.
+            for _ in 0..<2 where !next.isEnabled {
+                _ = consent.waitUntilStill()
+                consent.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+                _ = next.waitUntil({ $0.isEnabled }, timeout: 3)
+            }
+            XCTAssertTrue(next.isEnabled, "the consent turns the e-mail on")
+            next.tap()
+            XCTAssertTrue(app.buttons["report.share"].waitForExistence(timeout: 5), "no mail account: the share fallback")
+            app.buttons["report.fallback.done"].tap()
+            // Sent without the block: the renewal is offered.
+            let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+            XCTAssertTrue(later.waitForExistence(timeout: 5))
+            later.tap()
+            app.terminate()
+        }
     }
 }

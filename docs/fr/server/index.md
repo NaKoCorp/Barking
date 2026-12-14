@@ -16,6 +16,7 @@ Un nœud relais, c'est le programme `barking-node`. Il garde les paquets scellé
 - **Il garde les accusés de réception.** Quand un destinataire accuse réception d'un message, l'accusé remplace le message sur le nœud.
 - **Il rejoint la table de hachage.** Avec une adresse publique dans `[dht] public_addr`, le nœud publie une fiche signée, répond aux recherches et recopie les paquets des boîtes dont il est responsable vers les autres nœuds responsables (5 par boîte). Sans adresse publique, il reste un simple relais. Voir [Réseau](network.md).
 - **Il envoie des réveils.** Un iPhone peut laisser un jeton de réveil scellé sur le nœud qui tient sa boîte aux lettres. Quand un message y arrive, le nœud transmet le jeton au relais de push désigné par l'app. Le nœud ne peut pas ouvrir le jeton. Voir [Relais de push](push.md).
+- **Il vérifie l'admission.** À partir du protocole 9, un message déposé porte un jeton du guichet d'admission de NakoCorp, que le nœud vérifie avec les clés de jour du bulletin ; le nœud relaie aussi les demandes de jetons scellées vers le guichet. Voir [Admission](admission.md).
 - **Il répond à `Info`.** Un bilan public (version, remplissage du nœud par grands paliers, origine) que l'app affiche dans sa liste de nœuds. Voir [Configuration](configuration.md#info).
 
 Les clients joignent le nœud en QUIC, sur le port UDP 4433 par défaut, et vérifient son identité d'après son identifiant de nœud : aucune autorité de certification n'intervient.
@@ -60,5 +61,6 @@ Ensuite :
 - [Réseau](network.md) : rejoindre la table de hachage, apparaître sur la carte du réseau, ouvrir le pare-feu.
 - [Exploiter](operate.md) : état, pairs, journaux, mises à jour, sauvegardes, ressources.
 - [Relais de push](push.md) : `barking-push` et le service de notifications d'Apple.
+- [Admission](admission.md) : les jetons d'admission, le mode ouvert, et ce que voit le guichet.
 - [Dépannage](troubleshooting.md) : les messages d'erreur et ce qu'ils veulent dire.
 - [Référence](reference.md) : chaque commande et chaque option de `barking-node` et `barking-push`.

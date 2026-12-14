@@ -180,6 +180,7 @@ mod tests {
         let req = Request::Deposit {
             packet: vec![7; 300],
             pow: 9,
+            admission: None,
         };
         let mut buf = Vec::new();
         write(&mut buf, &req, MAX_REQUEST_BYTES).await.unwrap();

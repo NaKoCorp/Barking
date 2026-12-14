@@ -25,7 +25,6 @@ final class LocalizationTests: XCTestCase {
                     "Looking for your backup on the nodes…", "Continue without",
                     "Internet relay · %@", "%@'s phone", "Path not recorded",
                     "Star Barking on GitHub", "Its code is open: a star helps others find it",
-                    "Sponsor Barking", "Fund its development through GitHub Sponsors",
                     "Your identity is locked: the key that opened it on this iPhone is gone.",
                     "Lock your identity on this iPhone", "Use Face ID", "step 3 of 3",
                     "Set a passcode on the iPhone to lock it",
@@ -42,6 +41,8 @@ final class LocalizationTests: XCTestCase {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
         XCTAssertNil(fr["Contacts and history are not restored"], "the old banner key is gone")
+        // App Review 3.1.1: no row that funds the developer outside in-app purchase.
+        XCTAssertNil(fr["Sponsor Barking"], "the sponsor row is gone")
         // R47: no phrase export outside onboarding, where the backup is off.
         XCTAssertNil(fr["Your contacts backup is also encrypted with your phrase"], "the phrase-export line is gone")
     }

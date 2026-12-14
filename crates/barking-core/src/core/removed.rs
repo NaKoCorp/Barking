@@ -127,7 +127,15 @@ mod tests {
                 crate::handshake::VersionedBundle::sign(d, b, 0, 1)
             })
             .collect();
-        ContactCard::sign(root, "", list, bundles, Vec::new()).unwrap()
+        ContactCard::sign(
+            root,
+            "",
+            list,
+            bundles,
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap()
     }
 
     #[test]

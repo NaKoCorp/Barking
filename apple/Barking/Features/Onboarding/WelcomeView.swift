@@ -4,11 +4,13 @@ import SwiftUI
 /// Screen 1 of the mockup. The galaxy lives in the gap between the header
 /// and the text, never over them (UI review B5, U-32). When the text is too
 /// tall for the screen (accessibility sizes, French), the screen scrolls
-/// instead of truncating.
+/// instead of truncating. The terms line sits above the three buttons: at
+/// any text size it is read before a button that goes on.
 struct WelcomeView: View {
     let onCreate: () -> Void
     let onRecover: () -> Void
     let onLink: () -> Void
+    @Environment(\.locale) private var locale
 
     /// The galaxy's band, in the content's coordinates.
     @State private var bandTop: CGFloat = 0
@@ -54,6 +56,14 @@ struct WelcomeView: View {
             .accessibilityIdentifier("welcome.text")
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { bandBottom = $0 }
             VStack(spacing: 12) {
+                // Both links leave the app for the browser.
+                Text(Self.terms(bundle: .strings(for: locale), locale: locale))
+                    .font(BarkingFont.sans(.footnote, size: 13))
+                    .foregroundStyle(Color.fgMuted)
+                    .tint(Color.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 4)
+                    .accessibilityIdentifier("welcome.terms")
                 PrimaryButton("Create my identity", action: onCreate)
                 SecondaryButton("Recover with 24 words", action: onRecover)
                 Button(action: onLink) {
@@ -80,6 +90,20 @@ struct WelcomeView: View {
     }
 
     private static let space = "welcome"
+
+    /// Creating, recovering or linking an identity accepts the terms: the
+    /// line says so, and that abuse is not tolerated, with the two pages in
+    /// `locale`'s language. The links are underlined: colour is not their
+    /// only signal.
+    static func terms(bundle: Bundle = .main, locale: Locale = .current) -> AttributedString {
+        let text = String(localized: "By continuing, you accept the [Terms of use](\(LegalLinks.terms(for: locale).absoluteString)) and the [Privacy policy](\(LegalLinks.privacy(for: locale).absoluteString)). Abusive or illegal content is not tolerated.",
+                          bundle: bundle, locale: locale)
+        guard var line = try? AttributedString(markdown: text) else { return AttributedString(text) }
+        for run in line.runs where run.link != nil {
+            line[run.range].underlineStyle = .single
+        }
+        return line
+    }
 
     private struct Check: View {
         let text: LocalizedStringKey

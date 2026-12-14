@@ -205,6 +205,71 @@ async fn deposit_then_fetch_roundtrip() {
     node.stop().await;
 }
 
+/// Anti-abuse lot 1.5: the frank travels inside the sealed envelope, so a
+/// node sees the same packets as before: each one exactly its tier's size,
+/// accepted, and served back byte for byte. An empty text (S), a short one
+/// (M), the longest (L) and the acks (S).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn franked_packets_keep_their_tier_sizes() {
+    let (_d, path) = db();
+    let node = start(&path);
+    let t = now();
+    let mut rng = StdRng::seed_from_u64(11);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut alice, _) =
+        Core::create(&dir.path().join("a.db"), &[1; 32], "alice", t, &mut rng).unwrap();
+    let (mut bob, _) =
+        Core::create(&dir.path().join("b.db"), &[2; 32], "bob", t, &mut rng).unwrap();
+    let ca = alice.contact_card("Alice").unwrap();
+    let cb = bob.contact_card("Bob").unwrap();
+    let bob_fp = alice.add_contact(&cb, Some("bob"), t, &mut rng).unwrap();
+    let alice_fp = bob.add_contact(&ca, Some("alice"), t, &mut rng).unwrap();
+    // One exchange first: a session opening is never sent below tier L.
+    for p in alice.send_text(&bob_fp, "a", t, &mut rng).unwrap() {
+        bob.receive(&p.encode(), "t", t, &mut rng).unwrap();
+    }
+    for p in bob.send_text(&alice_fp, "b", t, &mut rng).unwrap() {
+        alice.receive(&p.encode(), "t", t, &mut rng).unwrap();
+    }
+
+    let longest = "x".repeat(barking_core::envelope::MAX_TEXT_LEN);
+    let mut packets = Vec::new();
+    for text in ["", "salut", longest.as_str()] {
+        packets.extend(alice.send_text(&bob_fp, text, t, &mut rng).unwrap());
+    }
+    let mut tiers = std::collections::BTreeSet::new();
+    let mut sa = Client::connect(node.addr, node.id).await.unwrap();
+    for p in &packets {
+        let bytes = p.encode();
+        assert_eq!(bytes.len(), p.tier.size());
+        assert_eq!(sa.deposit(&bytes).await.unwrap(), Ok(()));
+        tiers.insert(p.tier as u8);
+    }
+    let mut sb = Client::connect(node.addr, node.id).await.unwrap();
+    let items = sb.fetch(&bob.watched_mailboxes(t).unwrap()).await.unwrap();
+    for p in &packets {
+        assert!(items.contains(&p.encode()));
+    }
+    let mut texts = Vec::new();
+    for it in &items {
+        if let ReceiveOutcome::Message { text, ack, .. } =
+            bob.receive(it, "node", t, &mut rng).unwrap()
+        {
+            texts.push(text);
+            let bytes = ack.encode();
+            assert_eq!((ack.tier, bytes.len()), (Tier::S, Tier::S.size()));
+            assert_eq!(sb.deposit(&bytes).await.unwrap(), Ok(()));
+            tiers.insert(ack.tier as u8);
+        }
+    }
+    assert_eq!(texts.len(), 3);
+    assert_eq!(
+        tiers.into_iter().collect::<Vec<_>>(),
+        [Tier::S as u8, Tier::M as u8, Tier::L as u8]
+    );
+    node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_node_id_refused_by_client() {
     let (_d, path) = db();
@@ -300,11 +365,11 @@ async fn old_version_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hello_v6_is_refused() {
-    // Protocol 7 is the oldest a node serves: an older peer is told so.
+async fn hello_v8_is_refused() {
+    // Protocol 9 is the oldest a node serves: an older peer is told so.
     let (_d, path) = db();
     let node = start(&path);
-    for (version, min_version) in [(2, 2), (6, 2), (6, 6)] {
+    for (version, min_version) in [(2, 2), (8, 2), (8, 8)] {
         let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
         let resp = client::request(
             &conn,
@@ -318,12 +383,12 @@ async fn hello_v6_is_refused() {
         assert_eq!(resp, Response::Error(ErrorReason::VersionTooOld));
         conn.close(0u32.into(), b"");
     }
-    // A peer that reaches 7 is served: the node announces 7 and its minimum, 7.
+    // A peer that reaches 9 is served: the node announces 9 and its minimum, 9.
     let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
     let resp = client::request(
         &conn,
         &Request::Hello {
-            version: 7,
+            version: 9,
             min_version: 2,
         },
     )
@@ -337,7 +402,7 @@ async fn hello_v6_is_refused() {
             ..
         } => {
             assert_eq!(version, PROTOCOL_VERSION);
-            assert_eq!(min_version, 7);
+            assert_eq!(min_version, 9);
             assert_eq!(node_id, node.id);
         }
         other => panic!("expected Hello, got {other:?}"),
@@ -549,6 +614,7 @@ async fn dht_requests_unsupported() {
         Request::Store {
             packet: message(1, 1),
             pow: 0,
+            admission: None,
         },
         Request::FindValue {
             mailbox: MailboxId([1; 16]),
@@ -1831,6 +1897,7 @@ async fn invalid_pow_never_takes_db_job() {
             .request(&Request::Deposit {
                 packet: p,
                 pow: bad,
+                admission: None,
             })
             .await
             .unwrap();
@@ -2009,6 +2076,40 @@ async fn fetch_rate_limited_after_pages() {
     node.stop().await;
 }
 
+/// Spec §6.5: the node serves the bulletin it holds, part by part, to a
+/// client that has an older one, and nothing to one that has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulletin_is_served_newer_than_have() {
+    use barking_node::moderation::Moderation;
+    use barking_proto::bulletin;
+    let signer = SigningKey::from_bytes(&[42; 32]);
+    let moderation = Arc::new(Moderation::new(vec![signer.verifying_key()]));
+    let (_d, db) = db();
+    let held = Arc::clone(&moderation);
+    let node = start_with(&db, key(0), policy(), move |c| c.moderation = held);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    assert_eq!(timeout(LONG, s.bulletin(0)).await.unwrap().unwrap(), None);
+    let issued_at = now();
+    // Larger than one part: served in two.
+    let payload = serde_json::json!({
+        "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 3600,
+        "exclusions": [], "stats": {"pad": "x".repeat(barking_proto::BULLETIN_PART_BYTES)},
+        "retired_keys": [], "admission": null
+    });
+    let file = bulletin::sign_file(&serde_json::to_vec(&payload).unwrap(), &[&signer]);
+    assert_eq!(moderation.accept(&file, issued_at), Ok(true));
+    let got = timeout(LONG, s.bulletin(issued_at - 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.as_deref(), Some(&file[..]));
+    assert_eq!(
+        timeout(LONG, s.bulletin(issued_at)).await.unwrap().unwrap(),
+        None
+    );
+    node.stop().await;
+}
+
 /// `Info` is answered with the public report: software, protocol, no origin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn info_request_answers_over_quic() {
@@ -2021,7 +2122,7 @@ async fn info_request_answers_over_quic() {
         .unwrap()
         .expect("the node answers Info");
     assert_eq!(report.software, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.protocol, 7);
+    assert_eq!(report.protocol, 9);
     assert_eq!(report.protocol, PROTOCOL_VERSION);
     assert_eq!(report.uptime_secs % 3600, 0);
     assert_eq!(report.push_link, None);

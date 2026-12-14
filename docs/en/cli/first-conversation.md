@@ -74,7 +74,7 @@ Every output below comes from a real run of `barking` 0.13.1 (for the relay part
    barking --home bob card --display-name Bob > bob.card
    ```
 
-   A card is one line of text that starts with `barking2:`. It holds no secret.
+   A card is one line of text that starts with `barking3:`. It holds no private key.
 
 ## Alice writes to Bob
 

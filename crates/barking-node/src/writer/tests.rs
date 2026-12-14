@@ -218,7 +218,10 @@ async fn full_disk_never_acknowledges_lost_writes() {
         let w = w.clone();
         set.spawn(async move {
             let r = w
-                .run(move |s, p| rules::deposit(s, p, &bytes, nonce, now()), ())
+                .run(
+                    move |s, p| rules::deposit(s, p, &bytes, nonce, None, now()),
+                    (),
+                )
                 .await;
             (id, matches!(r, Some(Ok(Ok(())))))
         });
@@ -331,7 +334,10 @@ async fn bench_group_commit() {
             set.spawn(async move {
                 for (bytes, nonce, _) in chunk {
                     let r = w
-                        .run(move |s, p| rules::deposit(s, p, &bytes, nonce, now()), ())
+                        .run(
+                            move |s, p| rules::deposit(s, p, &bytes, nonce, None, now()),
+                            (),
+                        )
                         .await;
                     assert!(matches!(r, Some(Ok(Ok(())))));
                 }

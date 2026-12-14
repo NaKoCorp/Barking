@@ -340,7 +340,8 @@ async fn third_party_cannot_lock_intro_mailbox() {
     let signing = SigningKey::from_bytes(&[0x0A; 32]);
     let sig = signing.verifying_key().to_bytes();
     let day = today();
-    let mailbox = intro_mailbox(&sig, day).unwrap();
+    let intro = [0x44; 16];
+    let mailbox = intro_mailbox(&sig, day, &intro).unwrap();
 
     for i in 0..4u8 {
         subscribe(&node, &subscription(&attacker_relay, mailbox, 0x20 + i)).await;
@@ -358,6 +359,7 @@ async fn third_party_cannot_lock_intro_mailbox() {
     let owner = OwnerProof {
         day,
         blinded,
+        day_key: barking_packet::intro_day_key(&intro, day),
         sig: proof,
     };
     assert_eq!(

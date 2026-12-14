@@ -102,7 +102,7 @@ extension ButtonStyle where Self == BarkingButtonStyle {
 }
 
 /// The label and, while loading, a spinner in the label's colour.
-private struct ButtonLabel: View {
+struct ButtonLabel: View {
     let title: LocalizedStringKey
     let kind: ButtonKind
     let state: ButtonState

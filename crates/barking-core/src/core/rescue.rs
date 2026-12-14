@@ -44,6 +44,8 @@ use rusqlite::params;
 use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use zeroize::Zeroizing;
 
+use super::exclusion;
+use super::receive::R_EXCLUDED;
 use super::receive::{
     HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_REQUEST_FORGED, R_UNDECRYPTABLE,
     R_UNEXPECTED, R_UNREADABLE, RxOut, check_envelope, quarantine, trial_open,
@@ -584,7 +586,8 @@ pub enum RescueOutcome {
     /// From someone who is not a contact: its request was created or
     /// updated, and this many messages were newly held with it.
     Held(u32),
-    /// Dropped in silence: no request, no notification, no log.
+    /// Dropped in silence: no request, no notification, no log (but an
+    /// exclusion, logged without the sender, `exclusion::log_dropped`).
     Dropped(DropReason),
 }
 
@@ -596,6 +599,8 @@ pub enum DropReason {
     Forged,
     /// The sender is blocked.
     Blocked,
+    /// The moderation bulletin excludes the sender (anti-abuse spec §6.6).
+    Excluded,
     /// The sender was removed (`contact_clock.removed`, not a contact, not
     /// blocked).
     Removed,
@@ -642,6 +647,7 @@ pub(super) fn rx_rescue(
     device: &DeviceKeys,
     keys: &RescueKeys,
     packet: &Packet,
+    my_fp: &Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
@@ -659,13 +665,17 @@ pub(super) fn rx_rescue(
             packet,
             (&ek, &kem_ct, &sealed_init),
             &msg,
+            my_fp,
             now,
         ),
-        Ok(Wire::Normal { msg }) => rescue_next(q, limiter, device, keys, packet, &msg, now, rng),
+        Ok(Wire::Normal { msg }) => {
+            rescue_next(q, limiter, device, keys, packet, &msg, my_fp, now, rng)
+        }
     }
 }
 
 /// Step 1 of `rx_rescue`.
+#[allow(clippy::too_many_arguments)]
 fn rescue_first(
     q: &impl Queries,
     limiter: &mut LogLimiter,
@@ -673,6 +683,7 @@ fn rescue_first(
     packet: &Packet,
     (ek, kem_ct, sealed_init): (&[u8; 32], &[u8], &[u8]),
     msg: &crate::ratchet::RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
 ) -> Result<RxOut> {
     // The rescue bundle's fixed ML-KEM key (spec §5.8): never rotated.
@@ -690,6 +701,7 @@ fn rescue_first(
         &init,
         &sender,
         msg,
+        my_fp,
         now,
     )? {
         Ok(opened) => opened,
@@ -772,6 +784,7 @@ fn rescue_next(
     keys: &RescueKeys,
     packet: &Packet,
     msg: &crate::ratchet::RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
@@ -800,7 +813,12 @@ fn rescue_next(
         let Ok(env) = envelope::decode(&pt) else {
             return quarantine(q, limiter, packet, now, R_BAD_CONTENT);
         };
-        if let Err(reason) = check_envelope(q, packet, &env, now)? {
+        let me = crate::envelope::Recipient {
+            to: my_fp,
+            device: keys.device.public().id(),
+            own: false,
+        };
+        if let Err(reason) = check_envelope(q, packet, &env, now, &sender, me)? {
             return quarantine(q, limiter, packet, now, reason);
         }
         let hash_ok = |card: &ContactCard| content::card_hash(card).as_slice() == copy.card_hash;
@@ -846,7 +864,10 @@ fn rescue_next(
                         params![copy.packet_id],
                     )
                     .map_err(map_err)?;
-                rescue_complete(q, device, sender, card, messages, env.sent_at, now, rng)
+                let at = env.sent_at;
+                rescue_complete(
+                    q, limiter, packet, device, sender, card, messages, at, now, rng,
+                )
             }
             (Err(()), _) => quarantine(q, limiter, packet, now, R_BAD_CONTENT),
             _ => quarantine(q, limiter, packet, now, R_UNEXPECTED),
@@ -859,6 +880,8 @@ fn rescue_next(
 #[allow(clippy::too_many_arguments)]
 fn rescue_complete(
     q: &impl Queries,
+    limiter: &mut LogLimiter,
+    packet: &Packet,
     device: &DeviceKeys,
     sender: DevicePublic,
     card: ContactCard,
@@ -891,6 +914,10 @@ fn rescue_complete(
                 resent: before.is_some(),
                 notify: after.map(|r| r.last_notified) != before.map(|r| r.last_notified),
             }
+        }
+        RescueOutcome::Dropped(DropReason::Excluded) => {
+            exclusion::log_dropped(q, limiter, packet, now, R_EXCLUDED)?;
+            ReceiveOutcome::Ignored
         }
         RescueOutcome::Dropped(_) => ReceiveOutcome::Ignored,
     };
@@ -970,7 +997,7 @@ pub(super) fn on_rescue(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RescueOutcome> {
-    use DropReason::{Blocked, Caps, Forged, Refused, Removed};
+    use DropReason::{Blocked, Caps, Excluded, Forged, Refused, Removed};
     // A carried message is dated within the rescue window before the copy
     // was sealed: an earlier or later date is taken at the bound, so that a
     // sender cannot slip messages years back into the conversation
@@ -997,8 +1024,10 @@ pub(super) fn on_rescue(
         }
     }
     let block = q.block_state(fp)?;
-    if block.drops(sent_at) {
-        return Ok(RescueOutcome::Dropped(Blocked));
+    match exclusion::refusal(q, fp, sent_at)? {
+        Some(R_EXCLUDED) => return Ok(RescueOutcome::Dropped(Excluded)),
+        Some(_) => return Ok(RescueOutcome::Dropped(Blocked)),
+        None => {}
     }
     if contact.is_none() && !block.blocked && q.contact_clock(fp)?.is_some_and(|c| c.removed) {
         return Ok(RescueOutcome::Dropped(Removed));

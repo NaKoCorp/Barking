@@ -8,6 +8,7 @@ pub mod dht;
 pub mod info;
 pub mod limits;
 pub mod logging;
+pub mod moderation;
 pub mod origin;
 pub mod rules;
 pub mod server;

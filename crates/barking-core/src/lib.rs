@@ -1,5 +1,6 @@
 //! barking-core: core of the Barking messenger (no network, no platform).
 
+pub mod admission;
 pub mod attachment;
 pub mod contact;
 pub mod content;
@@ -16,11 +17,14 @@ pub mod handshake;
 pub mod identity;
 pub mod mailbox;
 pub mod media;
+pub mod moderation;
 pub mod packet {
     //! Universal packet: re-exported from `barking-packet`.
     pub use barking_packet::*;
 }
 pub mod ratchet;
+pub mod report;
+pub mod stamp;
 pub mod store;
 pub mod transparency;
 

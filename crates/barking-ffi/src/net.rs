@@ -82,6 +82,49 @@ pub struct SyncSummary {
     /// each once, in arrival order: the requests list reloads.
     #[uniffi(default = [])]
     pub request_contacts: Vec<String>,
+    /// What the sync's request for admission tokens came to, if it made
+    /// one (anti-abuse spec §8.3): a refusal means sends may soon be
+    /// refused by the nodes.
+    #[uniffi(default = None)]
+    pub admission: Option<AdmissionState>,
+}
+
+/// The outcome of a request for admission tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AdmissionState {
+    /// Tokens came.
+    Issued,
+    /// The identity is excluded (the bulletin's exclusions).
+    Excluded,
+    /// The identity has had its tokens for the day.
+    Quota,
+    /// The gate is full for the day.
+    Busy,
+    /// The gate refused the request as malformed, out of day, or badly
+    /// signed or stamped: a fault of this app.
+    Invalid,
+    /// The gate could not be reached, or answered nonsense.
+    GateUnreachable,
+    /// No node could relay the request.
+    NoRelay,
+}
+
+impl From<barking_net::admission::AdmissionStatus> for AdmissionState {
+    fn from(s: barking_net::admission::AdmissionStatus) -> AdmissionState {
+        use barking_core::admission::IssueRefusal as R;
+        use barking_net::admission::AdmissionStatus as S;
+        match s {
+            S::Issued { .. } => AdmissionState::Issued,
+            S::Refused(R::Excluded) => AdmissionState::Excluded,
+            S::Refused(R::Quota) => AdmissionState::Quota,
+            S::Refused(R::Busy) => AdmissionState::Busy,
+            S::Refused(R::Malformed | R::WrongDay | R::BadSignature | R::BadStamp) => {
+                AdmissionState::Invalid
+            }
+            S::GateUnreachable | S::BadAnswer => AdmissionState::GateUnreachable,
+            S::NoRelay => AdmissionState::NoRelay,
+        }
+    }
 }
 
 /// A contact request to notify.
@@ -471,6 +514,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
         expired,
         new_requests,
         request_contacts,
+        admission: report.admission.map(AdmissionState::from),
     }
 }
 

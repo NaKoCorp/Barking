@@ -18,6 +18,13 @@ struct ChatsView: View {
     /// The app's voice drafts, handed to each conversation (nil in previews).
     @Environment(VoiceDraftStore.self) private var voiceDrafts: VoiceDraftStore?
     @State private var model: ChatsModel
+    /// My own identity excluded: the banner heads the list, and its screen
+    /// opens once by itself.
+    @State private var exclusion: ExclusionWatch
+    @State private var showingExclusion = false
+    /// "Preparing your identity…" while my card's stamp is searched: the
+    /// first screen after the onboarding.
+    @State private var stamp: StampWatch
     @State private var adding = false
     /// The "New message" picker is open.
     @State private var composing = false
@@ -40,12 +47,22 @@ struct ChatsView: View {
     init(core: CoreService) {
         self.core = core
         _model = State(initialValue: ChatsModel(core: core))
+        _exclusion = State(initialValue: ExclusionWatch(core: core))
+        _stamp = State(initialValue: StampWatch(core: core))
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 RemovedBanner(core: core).listRowSeparator(.hidden).listRowBackground(Color.surface)
+                if exclusion.excluded {
+                    ExcludedBanner { showingExclusion = true }
+                        .listRowSeparator(.hidden).listRowBackground(Color.surface)
+                }
+                if stamp.preparing {
+                    IdentityPreparationBanner(fraction: stamp.fraction)
+                        .listRowSeparator(.hidden).listRowBackground(Color.surface)
+                }
                 if PhraseBanner.current != .hidden {
                     PhraseBanner().listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
@@ -104,6 +121,15 @@ struct ChatsView: View {
                 }
             }
             .listStyle(.plain)
+            .task { await exclusion.watch() }
+            // The first time this exclusion is seen, its screen says what it means.
+            .onChange(of: exclusion.unseen) { _, unseen in
+                guard unseen, !adding, !composing else { return }
+                exclusion.markSeen()
+                showingExclusion = true
+            }
+            .sheet(isPresented: $showingExclusion) { ExcludedIdentityView(core: core, since: exclusion.since) }
+            .task { await stamp.watch() }
             .scrollContentBackground(.hidden)
             .background(Color.surface)
             .refreshable {

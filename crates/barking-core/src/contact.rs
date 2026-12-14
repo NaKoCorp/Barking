@@ -10,10 +10,10 @@ use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// Prefix of the text format (card v3).
-pub const CARD_PREFIX: &str = "barking2:";
-/// Prefix of the text format of earlier cards: refused.
-const OLD_CARD_PREFIX: &str = "barking1:";
+/// Prefix of the text format (card v3 with its introduction secret).
+pub const CARD_PREFIX: &str = "barking3:";
+/// Prefixes of the text format of earlier cards: refused.
+const OLD_CARD_PREFIXES: [&str; 2] = ["barking1:", "barking2:"];
 /// First byte of a binary card v3. An earlier card started with the
 /// postcard length of its name (at most `MAX_NAME_LEN` < 0x80, one byte),
 /// never with this one.
@@ -167,6 +167,59 @@ impl ContactAvatar {
     }
 }
 
+/// An identity's introduction secret (spec F3 §7.2): the same on all its
+/// devices, carried by its card outside the root signature so that any of
+/// them can renew it. Without the current one, nobody finds the
+/// introduction mailboxes of its devices. `at` is when it was drawn (Unix
+/// seconds): of two secrets, the one with the greater `(at, secret)` is the
+/// newer, on every device that compares them, whatever the order they
+/// arrived in. A secret drawn by a recovery from the phrase supersedes the
+/// lost device's the same way. It tells a card holder nothing the device
+/// list does not: its version and certificates are dates too.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct Intro {
+    pub secret: [u8; barking_packet::INTRO_SECRET_LEN],
+    pub at: u64,
+}
+
+impl Intro {
+    /// A secret drawn at `now`.
+    pub fn generate(rng: &mut impl rand_core::CryptoRng, now: u64) -> Intro {
+        let mut secret = [0u8; barking_packet::INTRO_SECRET_LEN];
+        rng.fill_bytes(&mut secret);
+        Intro { secret, at: now }
+    }
+
+    /// The first secret of a new or recovered identity, at `now`: derived
+    /// from the secret keys of its first device (`device_secret`, which
+    /// never leaves it), so that nobody else can compute it, and without
+    /// drawing from the caller's generator. Renewals draw.
+    pub fn first(device_secret: &[u8], now: u64) -> Intro {
+        let full = blake3::derive_key(crate::crypto::labels::INTRO_FIRST, device_secret);
+        let mut secret = [0u8; barking_packet::INTRO_SECRET_LEN];
+        secret.copy_from_slice(&full[..barking_packet::INTRO_SECRET_LEN]);
+        Intro { secret, at: now }
+    }
+
+    /// A new secret, drawn at `now`, that supersedes this one even when
+    /// the clock is behind its date.
+    pub fn renewed(&self, rng: &mut impl rand_core::CryptoRng, now: u64) -> Intro {
+        Intro::generate(rng, now.max(self.at.saturating_add(1)))
+    }
+
+    /// True if this secret supersedes `other`.
+    pub fn newer_than(&self, other: &Intro) -> bool {
+        (self.at, self.secret) > (other.at, other.secret)
+    }
+}
+
+/// The introduction secret of the cards the unit tests sign.
+#[cfg(test)]
+pub(crate) const TEST_INTRO: Intro = Intro {
+    secret: [0x1A; barking_packet::INTRO_SECRET_LEN],
+    at: 0,
+};
+
 /// A contact card. Serialized with serde (inside a message body or the
 /// encrypted store) as the length-prefixed bytes of [`ContactCard::encode`],
 /// so that every decode goes through [`ContactCard::decode`] (v3 only).
@@ -180,6 +233,14 @@ pub struct ContactCard {
     /// [`MAX_NODE_HINT_BYTES`] bytes), covered by the signature. The core
     /// never decodes them.
     pub nodes: Vec<Vec<u8>>,
+    /// The identity's introduction secret. Not covered by the signature:
+    /// any device of the identity renews it.
+    pub intro: Intro,
+    /// The identity's stamp (`crate::stamp`), once computed. Not covered
+    /// by the signature: it is bound to the root key alone. A card without
+    /// a valid one is refused (`check_card`), unless the stored card of the
+    /// same contact has one.
+    pub stamp: Option<u64>,
 }
 
 /// Card v3: `CARD_V3_MARKER || postcard(CardV3)`.
@@ -191,6 +252,8 @@ struct CardV3 {
     #[serde(with = "bytes64")]
     sig: [u8; 64],
     nodes: Vec<Vec<u8>>,
+    intro: Intro,
+    stamp: Option<u64>,
 }
 
 pub(crate) fn check_nodes(nodes: &[Vec<u8>]) -> Result<()> {
@@ -260,6 +323,7 @@ impl ContactCard {
         devices: DeviceList,
         bundles: Vec<VersionedBundle>,
         nodes: Vec<Vec<u8>>,
+        intro: Intro,
     ) -> Result<Self> {
         if name.len() > MAX_NAME_LEN {
             return Err(CoreError::TooLarge);
@@ -276,6 +340,8 @@ impl ContactCard {
             bundles,
             sig,
             nodes,
+            intro,
+            stamp: None,
         })
     }
 
@@ -290,6 +356,8 @@ impl ContactCard {
                 bundles: self.bundles.clone(),
                 sig: self.sig,
                 nodes: self.nodes.clone(),
+                intro: self.intro,
+                stamp: self.stamp,
             },
             vec![CARD_V3_MARKER],
         )
@@ -314,6 +382,8 @@ impl ContactCard {
             bundles: c.bundles,
             sig: c.sig,
             nodes: c.nodes,
+            intro: c.intro,
+            stamp: c.stamp,
         })
     }
 
@@ -361,11 +431,11 @@ impl ContactCard {
         )
     }
 
-    /// Imports a card from its text: `barking2:` (v3) only, verified. A
-    /// `barking1:` card is `Malformed("old card format")`.
+    /// Imports a card from its text: `barking3:` only, verified. A
+    /// `barking1:` or `barking2:` card is `Malformed("old card format")`.
     pub fn from_text(s: &str) -> Result<Self> {
         let s = s.trim();
-        if s.starts_with(OLD_CARD_PREFIX) {
+        if OLD_CARD_PREFIXES.iter().any(|p| s.starts_with(p)) {
             return Err(CoreError::Malformed("old card format"));
         }
         let body = s
@@ -448,11 +518,19 @@ mod tests {
 
     fn card(f: &Fixture) -> ContactCard {
         let b = vbundle(f, &f.dev, false);
-        ContactCard::sign(&f.root, "Alice", f.list.clone(), vec![b], Vec::new()).unwrap()
+        ContactCard::sign(
+            &f.root,
+            "Alice",
+            f.list.clone(),
+            vec![b],
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap()
     }
 
-    /// Text of the v3 card of `fixture()` / `card()`, frozen at its
-    /// introduction.
+    /// Text of the v3 card of `fixture()` / `card()`, frozen when the
+    /// introduction secret and the stamp came in (`barking3:`).
     const CARD_V3_TEXT: &str = include_str!("../tests/data/card_v3.txt");
 
     #[test]
@@ -464,7 +542,7 @@ mod tests {
         assert_eq!(bytes[0], CARD_V3_MARKER);
         assert_eq!(ContactCard::decode(&bytes).unwrap(), c);
         let t = c.to_text();
-        assert!(t.starts_with("barking2:"));
+        assert!(t.starts_with("barking3:"));
         assert_eq!(ContactCard::from_text(&t).unwrap(), c);
         assert_eq!(c.fingerprint(), f.root.public().fingerprint());
         // Inside a message body (serde form, length-prefixed).
@@ -495,13 +573,13 @@ mod tests {
         let old = Err(CoreError::Malformed("old card format"));
         assert_eq!(ContactCard::from_text("  barking1:AAAA "), old);
         // Even with v3 bytes behind the old prefix.
-        let v3 = card(&fixture())
-            .to_text()
-            .replacen("barking2:", "barking1:", 1);
-        assert_eq!(ContactCard::from_text(&v3), old);
+        for prefix in ["barking1:", "barking2:"] {
+            let current = card(&fixture()).to_text().replacen("barking3:", prefix, 1);
+            assert_eq!(ContactCard::from_text(&current), old, "{prefix}");
+        }
         let unknown = card(&fixture())
             .to_text()
-            .replacen("barking2:", "barking3:", 1);
+            .replacen("barking3:", "barking4:", 1);
         assert_eq!(
             ContactCard::from_text(&unknown),
             Err(CoreError::Malformed("unknown card prefix"))
@@ -564,7 +642,15 @@ mod tests {
         let f = fixture();
         let refused = Err(CoreError::Malformed("display name"));
         assert_eq!(
-            ContactCard::sign(&f.root, "Mom\u{200B}", f.list.clone(), vec![], vec![]).map(|_| ()),
+            ContactCard::sign(
+                &f.root,
+                "Mom\u{200B}",
+                f.list.clone(),
+                vec![],
+                vec![],
+                crate::contact::TEST_INTRO
+            )
+            .map(|_| ()),
             refused
         );
         // A card signed elsewhere with such a name does not verify.
@@ -583,6 +669,8 @@ mod tests {
             bundles,
             sig: f.root.sign(labels::CONTACT_CARD, &bytes),
             nodes: Vec::new(),
+            intro: TEST_INTRO,
+            stamp: None,
         }
     }
 
@@ -592,7 +680,15 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(11);
         let other = DeviceKeys::generate(&mut rng);
         let b = vbundle(&f, &other, false);
-        let c = ContactCard::sign(&f.root, "Alice", f.list.clone(), vec![b], Vec::new()).unwrap();
+        let c = ContactCard::sign(
+            &f.root,
+            "Alice",
+            f.list.clone(),
+            vec![b],
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         assert!(c.verify().is_err());
         assert!(ContactCard::from_text(&c.to_text()).is_err());
     }
@@ -602,7 +698,15 @@ mod tests {
         let f = fixture();
         let b = vbundle(&f, &f.dev, true);
         assert!(b.bundle.opk.is_some());
-        let c = ContactCard::sign(&f.root, "Alice", f.list.clone(), vec![b], Vec::new()).unwrap();
+        let c = ContactCard::sign(
+            &f.root,
+            "Alice",
+            f.list.clone(),
+            vec![b],
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         assert!(c.verify().is_err());
     }
 
@@ -618,27 +722,57 @@ mod tests {
         // Only the first device's bundle: refused, whoever signed it.
         let one = vec![vbundle(&f, &f.dev, false)];
         assert_eq!(require_bundles(&list, &one), missing);
-        let c = ContactCard::sign(&f.root, "Alice", list.clone(), one.clone(), Vec::new()).unwrap();
+        let c = ContactCard::sign(
+            &f.root,
+            "Alice",
+            list.clone(),
+            one.clone(),
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         assert_eq!(c.verify(), missing);
         assert_eq!(ContactCard::from_text(&c.to_text()).map(|_| ()), missing);
-        let none = ContactCard::sign(&f.root, "Alice", list.clone(), vec![], vec![]).unwrap();
+        let none = ContactCard::sign(
+            &f.root,
+            "Alice",
+            list.clone(),
+            vec![],
+            vec![],
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         assert_eq!(none.verify(), missing);
         // Both: accepted.
         let mut both = one;
         both.push(vbundle(&f, &second, false));
         require_bundles(&list, &both).unwrap();
-        ContactCard::sign(&f.root, "Alice", list, both, Vec::new())
-            .unwrap()
-            .verify()
-            .unwrap();
+        ContactCard::sign(
+            &f.root,
+            "Alice",
+            list,
+            both,
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap()
+        .verify()
+        .unwrap();
     }
 
     #[test]
     fn duplicate_bundle_rejected() {
         let f = fixture();
         let b = vbundle(&f, &f.dev, false);
-        let c = ContactCard::sign(&f.root, "A", f.list.clone(), vec![b.clone(), b], Vec::new())
-            .unwrap();
+        let c = ContactCard::sign(
+            &f.root,
+            "A",
+            f.list.clone(),
+            vec![b.clone(), b],
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         assert!(c.verify().is_err());
     }
 
@@ -651,7 +785,15 @@ mod tests {
             issued_at: 0,
             sig: [0; 64],
         };
-        let c = ContactCard::sign(&f.root, "Alice", f.list.clone(), vec![b], Vec::new()).unwrap();
+        let c = ContactCard::sign(
+            &f.root,
+            "Alice",
+            f.list.clone(),
+            vec![b],
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         assert_eq!(c.verify(), Err(CoreError::InvalidSignature));
         assert_eq!(
             ContactCard::from_text(&c.to_text()),
@@ -687,7 +829,17 @@ mod tests {
     fn long_name_rejected() {
         let f = fixture();
         let long = "x".repeat(65);
-        assert!(ContactCard::sign(&f.root, &long, f.list.clone(), vec![], Vec::new()).is_err());
+        assert!(
+            ContactCard::sign(
+                &f.root,
+                &long,
+                f.list.clone(),
+                vec![],
+                Vec::new(),
+                crate::contact::TEST_INTRO
+            )
+            .is_err()
+        );
         let mut c = card(&f);
         c.display_name = long;
         assert!(c.verify().is_err());
@@ -711,7 +863,15 @@ mod tests {
         let nodes = (0..MAX_CARD_NODES)
             .map(|i| vec![i as u8; MAX_NODE_HINT_BYTES])
             .collect();
-        ContactCard::sign(&root, &"x".repeat(MAX_NAME_LEN), list, bundles, nodes).unwrap()
+        ContactCard::sign(
+            &root,
+            &"x".repeat(MAX_NAME_LEN),
+            list,
+            bundles,
+            nodes,
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -748,8 +908,15 @@ mod tests {
         let f = fixture();
         let b = vbundle(&f, &f.dev, false);
         let nodes = vec![vec![1, 2, 3], vec![9; 192]];
-        let c =
-            ContactCard::sign(&f.root, "Alice", f.list.clone(), vec![b], nodes.clone()).unwrap();
+        let c = ContactCard::sign(
+            &f.root,
+            "Alice",
+            f.list.clone(),
+            vec![b],
+            nodes.clone(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         c.verify().unwrap();
         let back = ContactCard::from_text(&c.to_text()).unwrap();
         assert_eq!(back.nodes, nodes);
@@ -766,6 +933,7 @@ mod tests {
             f.list.clone(),
             vec![b],
             vec![vec![1, 2, 3]],
+            crate::contact::TEST_INTRO,
         )
         .unwrap();
         c.nodes[0][1] ^= 1;
@@ -783,7 +951,14 @@ mod tests {
     fn card_nodes_limits() {
         let f = fixture();
         let sign = |nodes: Vec<Vec<u8>>| {
-            ContactCard::sign(&f.root, "Alice", f.list.clone(), vec![], nodes)
+            ContactCard::sign(
+                &f.root,
+                "Alice",
+                f.list.clone(),
+                vec![],
+                nodes,
+                crate::contact::TEST_INTRO,
+            )
         };
         assert_eq!(sign(vec![vec![0]; 4]).map(|_| ()), Err(CoreError::TooLarge));
         assert_eq!(
@@ -805,8 +980,54 @@ mod tests {
 
     #[test]
     fn oversized_text_rejected_early() {
-        let t = format!("barking2:{}", "A".repeat(200_000));
+        let t = format!("barking3:{}", "A".repeat(200_000));
         assert_eq!(ContactCard::from_text(&t), Err(CoreError::TooLarge));
+    }
+
+    /// The introduction secret is outside the root signature (spec F3
+    /// §7.2): a device without the root renews it in the stored card, and
+    /// the card still verifies, carrying the new secret.
+    #[test]
+    fn intro_is_outside_the_signature() {
+        let mut c = card(&fixture());
+        let renewed = c.intro.renewed(&mut StdRng::seed_from_u64(3), 5);
+        assert!(renewed.newer_than(&c.intro));
+        assert!(!c.intro.newer_than(&renewed));
+        c.intro = renewed;
+        c.verify().unwrap();
+        let back = ContactCard::from_text(&c.to_text()).unwrap();
+        assert_eq!(back.intro, renewed);
+    }
+
+    /// The stamp is outside the signature too, and travels with the card.
+    #[test]
+    fn stamp_is_outside_the_signature() {
+        let mut c = card(&fixture());
+        assert_eq!(c.stamp, None);
+        c.stamp = Some(0x0102_0304_0506_0708);
+        c.verify().unwrap();
+        let back = ContactCard::from_text(&c.to_text()).unwrap();
+        assert_eq!(back.stamp, c.stamp);
+    }
+
+    /// Of two secrets, the later draw wins; the clock behind the last one
+    /// still yields a newer one; equal dates fall to the secret's bytes.
+    #[test]
+    fn intro_order() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let first = Intro::generate(&mut rng, 100);
+        let behind = first.renewed(&mut rng, 50);
+        assert_eq!(behind.at, 101);
+        assert!(behind.newer_than(&first));
+        let a = Intro {
+            secret: [1; 16],
+            at: 7,
+        };
+        let b = Intro {
+            secret: [2; 16],
+            at: 7,
+        };
+        assert!(b.newer_than(&a) && !a.newer_than(&b) && !a.newer_than(&a));
     }
 
     #[test]
@@ -818,7 +1039,7 @@ mod tests {
             ContactCard::decode(&bytes),
             Err(CoreError::Malformed("extra bytes after the card"))
         );
-        let t = format!("barking2:{}", data_encoding::BASE64URL_NOPAD.encode(&bytes));
+        let t = format!("barking3:{}", data_encoding::BASE64URL_NOPAD.encode(&bytes));
         assert!(ContactCard::from_text(&t).is_err());
     }
 
@@ -830,7 +1051,7 @@ mod tests {
 
         #[test]
         fn from_text_prefixed_garbage_never_panics(s in "[A-Za-z0-9_=-]{0,400}") {
-            let _ = ContactCard::from_text(&format!("barking2:{s}"));
+            let _ = ContactCard::from_text(&format!("barking3:{s}"));
         }
 
         #[test]

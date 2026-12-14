@@ -190,6 +190,21 @@ probe_relays = ["<identifiant du relais>@push.example.org:4434"]
 
 La liste ne vient jamais des abonnements. `Info` est public : un état tiré des abonnements dirait à n'importe qui par quels relais passent les utilisateurs de ce nœud, et quand ils arrivent ou partent. La liste elle-même se voit de l'extérieur, puisque n'importe qui peut demander l'état d'un relais et lire `Ok` : n'y mettez que des relais dont vous acceptez qu'on vous voie vérifier l'état. Attendez-vous à des connexions QUIC sortantes (UDP) vers ces relais toutes les 5 minutes.
 
+## [moderation]
+
+Le bulletin de modération : la liste des identités que NakoCorp a exclues de Barking, signée par des clés intégrées au nœud et à l'app. Le nœud le récupère, le vérifie et le sert aux clients, qui ne contactent jamais eux-mêmes le site de NakoCorp.
+
+### `bulletin_url`
+
+L'adresse HTTPS où le bulletin est récupéré. Par défaut : `https://www.nakocorp.com/moderation/bulletin.json`. Vide (`""`) : aucune récupération, le nœud ne sert pas de bulletin.
+
+Le nœud le récupère au démarrage, puis toutes les 15 minutes, et garde en mémoire le dernier accepté ; un redémarrage le récupère à nouveau. Un bulletin n'est accepté que s'il est signé par une clé intégrée et qu'il n'est pas plus ancien que celui détenu. Une récupération qui échoue (y compris un fichier vide, comme un relais de CDN peut en servir un moment après un déploiement), ou un bulletin qui ne se vérifie pas, conserve le précédent et écrit une ligne de journal avec la raison, jamais l'adresse. Le nœud réessaie alors plus tôt : après 1, 2, 4 et 8 minutes, puis toutes les 15 minutes. Les clients demandent le bulletin sur des connexions déjà ouvertes ; le nœud répond depuis la mémoire et n'écrit rien sur celui qui demande. L'hébergeur du site voit l'adresse du nœud, que le nœud publie déjà.
+
+```toml
+[moderation]
+bulletin_url = "https://www.nakocorp.com/moderation/bulletin.json"
+```
+
 ## Pour la suite
 
 - [Réseau](network.md), pour rejoindre la table de hachage.

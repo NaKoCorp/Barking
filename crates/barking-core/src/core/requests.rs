@@ -18,11 +18,12 @@ use rusqlite::{OptionalExtension, params};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::auto_resend::AUTO_RESEND_MAX;
+use super::exclusion;
 use super::log_limit::{LogLimiter, log_limited, log_per_contact};
 use super::receive::{
     HeldResponder, PrekeySource, R_BAD_CONTENT, R_HANDSHAKE, R_PENDING_REQUEST, R_REQUEST_FORGED,
-    R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut, quarantine,
-    rx_packet, trial_open,
+    R_STAMP, R_UNEXPECTED, R_UNKNOWN_SENDER, R_UNREADABLE, REPLAY_TRANSPORT, Rx, RxClock, RxOut,
+    quarantine, rx_packet, trial_open,
 };
 use super::send::{SealTime, Sealed, Target, refuse_if_stale, seal_for, seal_split};
 use super::{
@@ -190,6 +191,10 @@ pub(super) struct PendingInitial {
     /// An invite whose card has not arrived yet: the hash it announced
     /// (spec, "Tailles"). It waits in the queue of unknown senders.
     pub card_hash: Option<[u8; 32]>,
+    /// The packet's own proof (`envelope::Proof`, postcard), verified on
+    /// arrival: an invitation keeps its frank with its request (anti-abuse
+    /// spec §4.2).
+    pub proof: Option<Vec<u8>>,
 }
 
 impl core::fmt::Debug for PendingInitial {
@@ -701,7 +706,7 @@ pub(super) fn count_requests(q: &impl Queries) -> Result<u32> {
 }
 
 const PENDING_COLUMNS: &str = "packet_id, ik, fp, session_id, message_id, bytes, received_at, \
-     invite, sealer, state, card_hash";
+     invite, sealer, state, card_hash, proof";
 
 type PendingRaw = (
     Vec<u8>,
@@ -714,6 +719,7 @@ type PendingRaw = (
     bool,
     Vec<u8>,
     Vec<u8>,
+    Option<Vec<u8>>,
     Option<Vec<u8>>,
 );
 
@@ -731,6 +737,7 @@ fn pending_at(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<PendingRa
         r.get(first + 8)?,
         r.get(first + 9)?,
         r.get(first + 10)?,
+        r.get(first + 11)?,
     ))
 }
 
@@ -751,6 +758,7 @@ fn into_pending(raw: PendingRaw) -> Result<PendingInitial> {
         sealer,
         state,
         card_hash,
+        proof,
     ) = raw;
     Ok(PendingInitial {
         packet_id: PacketId(arr(packet_id)?),
@@ -764,6 +772,7 @@ fn into_pending(raw: PendingRaw) -> Result<PendingInitial> {
         sealer: DeviceId(arr(sealer)?),
         state,
         card_hash: card_hash.map(arr).transpose()?,
+        proof,
     })
 }
 
@@ -781,7 +790,7 @@ pub(super) fn insert_pending_initial(q: &impl Queries, p: &PendingInitial) -> Re
         .execute(
             &format!(
                 "INSERT OR IGNORE INTO pending_initials ({PENDING_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
             ),
             params![
                 p.packet_id.0.as_slice(),
@@ -795,6 +804,7 @@ pub(super) fn insert_pending_initial(q: &impl Queries, p: &PendingInitial) -> Re
                 p.sealer.0.as_slice(),
                 p.state,
                 p.card_hash.map(|h| h.to_vec()),
+                p.proof,
             ],
         )
         .map_err(map_err)?;
@@ -1291,6 +1301,8 @@ struct First<'a> {
     session: [u8; 16],
     sealer: DeviceId,
     state: Zeroizing<Vec<u8>>,
+    /// Its proof (`envelope::Proof`, postcard).
+    proof: Option<Vec<u8>>,
     now: u64,
 }
 
@@ -1309,6 +1321,7 @@ impl First<'_> {
             sealer: self.sealer,
             state: self.state.to_vec(),
             card_hash: None,
+            proof: self.proof.clone(),
         }
     }
 }
@@ -1340,6 +1353,7 @@ pub(super) fn on_unknown_initial(
     packet: &Packet,
     init: &InitialMessage,
     msg: &RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
 ) -> Result<RxOut> {
     // A held packet's identifier was bound to its content when it was
@@ -1348,11 +1362,20 @@ pub(super) fn on_unknown_initial(
         return duplicate(q, limiter, packet, now);
     }
     let peer = init.initiator();
-    let (env, held) =
-        match trial_open(q, device, PrekeySource::Ring, packet, init, &peer, msg, now)? {
-            Ok(opened) => opened,
-            Err(reason) => return quarantine(q, limiter, packet, now, reason),
-        };
+    let (env, held) = match trial_open(
+        q,
+        device,
+        PrekeySource::Ring,
+        packet,
+        init,
+        &peer,
+        msg,
+        my_fp,
+        now,
+    )? {
+        Ok(opened) => opened,
+        Err(reason) => return quarantine(q, limiter, packet, now, reason),
+    };
     let first = First {
         device,
         packet,
@@ -1360,6 +1383,10 @@ pub(super) fn on_unknown_initial(
         session: session_id(&init.ek),
         sealer: peer.id(),
         state: held.encode()?,
+        proof: crate::envelope::Proof::of(&env, peer.id(), &device.public().id())?
+            .map(|proof| postcard::to_allocvec(&proof))
+            .transpose()
+            .map_err(|_| CoreError::Store("serialization".into()))?,
         now,
     };
     let card_hash = match &env.body {
@@ -1458,12 +1485,14 @@ fn make_room_for_card(q: &impl Queries, ik: &[u8; 32], now: u64) -> Result<()> {
 /// `drop_unlisted_on_supersede`), run now, before the request is shown or
 /// updated. Unless it was refused there, the card packet is marked seen:
 /// never acked, it would otherwise be taken in again on every poll.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_intro_normal(
     q: &impl Queries,
     limiter: &mut LogLimiter,
     device: &DeviceKeys,
     packet: &Packet,
     msg: &RatchetMessage,
+    my_fp: &Fingerprint,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<Option<RxOut>> {
@@ -1484,10 +1513,19 @@ pub(super) fn on_intro_normal(
         let Some(pt) = state.open_next(device, held.sealer, msg, now) else {
             continue;
         };
+        // The device its Initial named, which the held state authenticated.
+        let Ok(sealer) = state.init().map(|i| i.initiator()) else {
+            continue;
+        };
         let Ok(env) = envelope::decode(&pt) else {
             return quarantine(q, limiter, packet, now, R_BAD_CONTENT).map(Some);
         };
-        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now)? {
+        let me = crate::envelope::Recipient {
+            to: my_fp,
+            device: device.public().id(),
+            own: false,
+        };
+        if let Err(reason) = super::receive::check_envelope(q, packet, &env, now, &sealer, me)? {
             return quarantine(q, limiter, packet, now, reason).map(Some);
         }
         let content = match &env.body {
@@ -1577,6 +1615,7 @@ fn on_card(
         session: held.session_id,
         sealer: held.sealer,
         state: Zeroizing::new(held.state.clone()),
+        proof: held.proof.clone(),
         now,
     };
     let sent = Sent {
@@ -1643,8 +1682,9 @@ fn hold_message(
     let Some((fp, _)) = request_of_device(q, &first.init.ik, peer.sig)? else {
         return queue(q, limiter, first, message_id);
     };
-    if q.block_state(fp)?.drops(env.sent_at) {
+    if let Some(reason) = exclusion::refusal(q, fp, env.sent_at)? {
         q.mark_seen(first.packet.id, first.now)?;
+        exclusion::log_dropped(q, limiter, first.packet, first.now, reason)?;
         return Ok(ReceiveOutcome::Ignored);
     }
     if count_pending_for_fp(q, fp)? < MAX_PACKETS_PER_REQUEST {
@@ -1767,6 +1807,7 @@ fn on_invitation(
     match contacts::check_card(q, card) {
         Ok(_) => {}
         Err(e @ (CoreError::Store(_) | CoreError::StoreLocked)) => return Err(e),
+        Err(CoreError::InvalidStamp) => return quarantine(q, limiter, packet, now, R_STAMP),
         Err(_) => return quarantine(q, limiter, packet, now, contacts::R_CARD_REFUSED),
     }
     if !lists(card, peer) || old_card_from_unlisted(q, card, peer)? {
@@ -1778,7 +1819,11 @@ fn on_invitation(
     if block.blocked {
         drop_queued_of_card(q, card, now)?;
     }
-    if block.drops(sent.at)
+    let refused = exclusion::refusal(q, fp, sent.at)?;
+    if let Some(reason) = refused {
+        exclusion::log_dropped(q, limiter, packet, now, reason)?;
+    }
+    if refused.is_some()
         || get_refusal(q, fp)?.is_some_and(|at| sent.at <= at)
         || invite_refused(q, fp, sent.id)?
     {
@@ -1912,7 +1957,8 @@ fn on_contact_device(
         now,
     )?;
     sync::send_own_card(q, device, fp, &added, now, rng)?;
-    if q.block_state(fp)?.drops(sent.at) {
+    if let Some(reason) = exclusion::refusal(q, fp, sent.at)? {
+        exclusion::log_dropped(q, limiter, packet, now, reason)?;
         return Ok(ReceiveOutcome::Ignored);
     }
     hold_invitation(q, first, fp, peer, sent.id)?;
@@ -2460,7 +2506,9 @@ impl Core {
     /// before the contact was removed and added again) is less than
     /// `INVITE_INTERVAL_SECS` old, `TooLarge` if my card does not fit in a
     /// packet. No device reachable: `Ok(vec![])`, nothing written, or
-    /// `StaleCard` if the contact's card is too old to open a session. An
+    /// `StaleCard` if the contact's card is too old to open a session.
+    /// Before my identity's stamp exists: `Ok(vec![])`, the contact
+    /// remembered, and invited by `record_stamp` (spec F3 §7.3). An
     /// acceptance that belongs to a former contact (removed and added
     /// again, no device answered since: `acceptance_outlived`) is
     /// forgotten too.
@@ -2475,8 +2523,12 @@ impl Core {
         if self.store.get_contact(fp)?.is_none() {
             return Err(CoreError::UnknownContact);
         }
-        if self.store.block_state(fp)?.blocked {
-            return Err(CoreError::ContactBlocked);
+        exclusion::may_send(&self.store, &self.fingerprint(), &fp)?;
+        // Without my stamp, my card would be refused: the invitation goes
+        // once it exists (`record_stamp`).
+        if super::identity_stamp::my_stamp(&self.store)?.is_none() {
+            super::identity_stamp::wait_for_stamp(&self.store, fp)?;
+            return Ok(Vec::new());
         }
         if let Some(last) = get_invite(&self.store, fp)? {
             let retry_at = last.at.saturating_add(INVITE_INTERVAL_SECS);
@@ -2627,9 +2679,7 @@ impl Core {
         self.ensure_active()?;
         let fp = *fp;
         let row = get_request(&self.store, fp)?.ok_or(CoreError::UnknownContact)?;
-        if self.store.block_state(fp)?.blocked {
-            return Err(CoreError::ContactBlocked);
-        }
+        exclusion::may_send(&self.store, &self.fingerprint(), &fp)?;
         let card = load_card(&row.card)?;
         let via_rescue = request_via_rescue(&self.store, fp)?;
         let Core { store, device, .. } = self;
@@ -2911,6 +2961,7 @@ mod tests {
             sealer: DeviceId([ik; 16]),
             state: vec![id; 3],
             card_hash: None,
+            proof: None,
         }
     }
 

@@ -18,6 +18,8 @@ barking init --name laptop
 
 `init` demande deux fois une phrase de passe. Celle-ci chiffre la base de données locale : la clé en est dérivée avec Argon2id (64 Mio, 3 passes) et un sel aléatoire de 16 octets. Une phrase de passe oubliée ne se récupère pas ; la phrase de récupération restaure l'identité, pas la base.
 
+`init` calcule ensuite le timbre de votre identité et affiche pendant ce temps `Preparing your identity (about a minute)...`. Le timbre est une preuve de travail, coûteuse en mémoire, que porte votre carte : une carte sans timbre est refusée, si bien que chaque nouvelle identité coûte une minute de calcul. `recover` le calcule de nouveau.
+
 ```text
 Identity created.
 Fingerprint: 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q
@@ -79,13 +81,13 @@ L'empreinte est un condensé de votre clé racine publique, en base32 par groupe
 barking card --display-name Alice
 ```
 
-La carte tient sur une ligne de texte qui commence par `barking2:`. Donnez-la aux personnes qui doivent pouvoir vous écrire : par message, par e-mail, sous forme de QR code que vous générez vous-même, ou sur papier. Elle ne contient aucun secret.
+La carte tient sur une ligne de texte qui commence par `barking3:`. Donnez-la aux personnes qui doivent pouvoir vous écrire : par message, par e-mail, sous forme de QR code que vous générez vous-même, ou sur papier. Elle ne contient aucune clé privée.
 
 `--display-name` est le nom que vous présentez à vos contacts. Il est obligatoire, il est enregistré, et il figure dans les invitations que vous enverrez ensuite. Lancez `card` une fois avec votre nom avant d'ajouter votre premier contact ; sinon vos invitations portent un nom vide.
 
 La carte liste aussi vos appareils et, après quelques synchronisations, jusqu'à trois relais par lesquels vos contacts peuvent rejoindre le réseau. Réaffichez-la après avoir lié un appareil ou quand vos relais changent. Un contact qui vous connaît déjà reçoit tout seul les mises à jour de votre liste d'appareils ; la carte compte pour les nouveaux contacts.
 
-Les clés qu'une carte porte pour ouvrir une première session changent tous les 7 jours, à chaque `barking sync`, et une carte de plus de 37 jours est refusée pour un premier contact. Affichez une carte récente pour chaque nouveau contact plutôt que d'en réutiliser une ancienne. Les cartes des versions antérieures à `barking2:` sont refusées.
+Les clés qu'une carte porte pour ouvrir une première session changent tous les 7 jours, à chaque `barking sync`, et une carte de plus de 37 jours est refusée pour un premier contact. Affichez une carte récente pour chaque nouveau contact plutôt que d'en réutiliser une ancienne. Les cartes des versions antérieures à `barking3:` sont refusées.
 
 ## Pour la suite
 

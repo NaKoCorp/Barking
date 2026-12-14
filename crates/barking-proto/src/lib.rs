@@ -2,6 +2,10 @@
 //! node identity, pinned TLS and QUIC client.
 
 pub mod addr;
+pub mod admission;
+pub use barking_packet::bulletin;
+#[cfg(feature = "fetch")]
+pub mod bulletin_fetch;
 pub mod chunk;
 pub mod client;
 pub mod frame;
@@ -18,9 +22,10 @@ pub mod tls;
 pub use addr::embeds_ipv4;
 pub use chunk::{ChunkRead, MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, PutChunk};
 pub use msg::{
-    ACK_CURSOR_BASE, ErrorReason, FillTier, Limits, MAX_AS_NAME_LEN, MAX_HOLDINGS_PER_PAGE,
-    MAX_NODES_PER_RESPONSE, MAX_PAGE_ITEMS, MAX_SOFTWARE_LEN, MAX_WAKE_ITEMS, MIN_PAGE_BYTES,
-    NodeInfoReport, NodeOrigin, PushLink, Request, Response,
+    ACK_CURSOR_BASE, BULLETIN_PART_BYTES, BulletinPart, ErrorReason, FillTier, GateDayKey, Limits,
+    MAX_AS_NAME_LEN, MAX_HOLDINGS_PER_PAGE, MAX_ISSUE_SEALED, MAX_NODES_PER_RESPONSE,
+    MAX_PAGE_ITEMS, MAX_SOFTWARE_LEN, MAX_WAKE_ITEMS, MIN_PAGE_BYTES, NodeInfoReport, NodeOrigin,
+    PushLink, Request, Response,
 };
 pub use node_id::{NodeId, generate_node_key};
 pub use record::{NodeRecord, RecordError, RecordPolicy, routable};
@@ -29,8 +34,12 @@ pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart, SlotRead};
 /// Protocol version. 4: messages may live `P4_LIFETIME_SECS` (7 days).
 /// 5: the public `Info` request. 6: durable encrypted slots (`PutSlot`,
 /// `GetSlot`, `DeleteSlot`). 7: attachment chunks (`PutChunk`, `GetChunk`,
-/// `DeleteChunks`).
-pub const PROTOCOL_VERSION: u16 = 7;
+/// `DeleteChunks`). 8: the owner proof of a push subscription carries the
+/// day key of the identity's introduction secret (`OwnerProof::day_key`),
+/// and the node serves the moderation bulletin (`Request::Bulletin`).
+/// 9: admission (spec §8): `Deposit` and `Store` carry an admission proof,
+/// and the node relays `Request::Issue` to a gate.
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// Message lifetime a protocol 4 node accepts: 7 days. Fixed by the
 /// protocol, not by the client's `DEFAULT_TTL_SECS`: shortening the client

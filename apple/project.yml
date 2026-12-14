@@ -108,6 +108,10 @@ targets:
         BarkingRelayId: $(BARKING_RELAY_ID)
         BarkingRelaySealId: $(BARKING_RELAY_SEAL_ID)
         BarkingRelaySealPublic: $(BARKING_RELAY_SEAL_PUBLIC)
+        # NakoCorp's moderation key (anti-abuse spec §5.2), the same 1216-byte
+        # hybrid form in hex (`barking moderation keygen`, plan K.2). Empty:
+        # a report is the plain e-mail with the contact's code.
+        BarkingModerationPublic: $(BARKING_MODERATION_PUBLIC)
         BarkingApnsEnvironment: $(BARKING_APS_ENVIRONMENT)
         # Nodes added at first start (empty: none); set in Local.xcconfig.
         BarkingBootstrapNodes: $(BARKING_BOOTSTRAP_NODES)

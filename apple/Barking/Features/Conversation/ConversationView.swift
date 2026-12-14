@@ -160,9 +160,25 @@ struct ConversationView: View {
             if let e = model.sendError {
                 Text(LocalizedStringKey(e)).font(.footnote).foregroundStyle(Color.danger).padding(.horizontal, 16)
             }
-            ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
-                         onCamera: CameraAccess.hasCamera ? { openCamera() } : nil,
-                         onFile: { pickingFile = true }, recorder: recorder)
+            if model.sendingClosed {
+                // Nothing can go to, or from, an excluded identity
+                // (anti-abuse spec §6.6): the thread stays readable, the
+                // composer gives way.
+                Text(model.identityExcluded ? "NakoCorp excluded your identity from Barking. You can no longer send messages."
+                                            : "You can no longer send messages to this contact.")
+                    .font(.footnote).foregroundStyle(Color.fgMuted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    // The composer's own ground and hairline: the bar stays in place.
+                    .background(Color.surfaceCard)
+                    .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
+                    .accessibilityIdentifier("conversation.excludedComposer")
+            } else {
+                ComposerView(model: model, onMedia: { openMedia() }, onPhotos: { pickingPhotos = true },
+                             onCamera: CameraAccess.hasCamera ? { openCamera() } : nil,
+                             onFile: { pickingFile = true }, recorder: recorder)
+            }
         }
         // The tallest seen at this width: a keyboard only takes height away,
         // so it never moves the banners' share; a rotation (a new width)
@@ -190,19 +206,20 @@ struct ConversationView: View {
 
     /// The conversation's banners, for where each one goes.
     enum BannerKind: CaseIterable {
-        case keyChanged, unverified, pendingInvite, noInvitation, notice
+        case excluded, keyChanged, unverified, pendingInvite, noInvitation, notice
     }
 
     /// Only the persistent, non-urgent ones scroll with the thread at
     /// accessibility sizes (not verified, the invitation). A failure notice
     /// must be seen where the user is, at the bottom of the thread, and a
     /// key change is a security warning that can come mid-session: both
-    /// stay pinned above the thread at every size.
+    /// stay pinned above the thread at every size, as does an exclusion,
+    /// which explains why the composer is gone.
     static func scrollsWithThread(_ kind: BannerKind, at size: DynamicTypeSize) -> Bool {
         guard bannersScroll(size) else { return false }
         switch kind {
         case .unverified, .pendingInvite, .noInvitation: return true
-        case .keyChanged, .notice: return false
+        case .excluded, .keyChanged, .notice: return false
         }
     }
 
@@ -260,10 +277,17 @@ struct ConversationView: View {
         }
     }
 
-    /// Key changed or not verified, then the invitation, then a notice:
-    /// those of one place (`scrollsWithThread`).
+    /// An exclusion, then key changed or not verified, then the
+    /// invitation, then a notice: those of one place (`scrollsWithThread`).
     private func banners(inThread: Bool) -> some View {
         VStack(spacing: 0) {
+            if let title = model.excludedTitle(bundle: .strings(for: locale), locale: locale),
+               shows(.excluded, inThread: inThread) {
+                Banner(kind: .danger, verbatim: title,
+                       message: "Its messages are no longer delivered, and yours can no longer reach it.")
+                    .padding(.horizontal, 16).padding(.top, 8)
+                    .accessibilityIdentifier("conversation.excluded")
+            }
             if model.keyChanged {
                 if shows(.keyChanged, inThread: inThread) {
                     Banner(kind: .danger, title: "\(model.name)'s key changed.",

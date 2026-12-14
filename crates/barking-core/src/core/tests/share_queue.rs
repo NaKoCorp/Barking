@@ -10,7 +10,7 @@ use crate::core::{
 };
 use crate::envelope::MAX_TEXT_LEN;
 use crate::media::{HolderNode, MediaKind};
-use crate::store::{MessageStatus, Store};
+use crate::store::MessageStatus;
 use std::path::{Path, PathBuf};
 
 fn input(path: PathBuf, kind: MediaKind, file_name: Option<&str>, mime: &str) -> QueuedInput {
@@ -694,50 +694,6 @@ fn share_targets_newest_first() {
             (d.fingerprint(), None),
         ]
     );
-}
-
-#[test]
-fn migration_14_to_15() {
-    let (dir, a) = party("a", 1);
-    drop(a);
-    let path = dir.path().join("db");
-    {
-        // The v14 schema: no share queue.
-        let store = Store::open(&path, &[1; 32]).unwrap();
-        store
-            .conn()
-            .execute_batch(
-                "DROP INDEX attachments_batch; \
-                 ALTER TABLE attachments DROP COLUMN batch; \
-                 DROP TABLE share_batches;",
-            )
-            .unwrap();
-        store.put_meta("schema_version", &14u32).unwrap();
-    }
-    // Read only, before the writer migrated it: an error, never an old
-    // database to erase.
-    assert!(matches!(
-        Store::open_read(&path, &[1; 32]),
-        Err(CoreError::Store(_))
-    ));
-    let mut a = Core::open(&path, &[1; 32], NOW).unwrap();
-    assert_eq!(a.store.get_meta::<u32>("schema_version").unwrap(), Some(15));
-    a.set_attachments_dir(dir.path().join("att"));
-    let (_db, b) = befriend(&mut a, "b", 2);
-    let src = prepared(dir.path(), "p.jpg", 10);
-    let rows = a
-        .queue_attachments(
-            &[b.fingerprint()],
-            vec![input(src, MediaKind::Photo, None, "image/jpeg")],
-            "",
-            NOW,
-            &mut StdRng::seed_from_u64(3),
-        )
-        .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(a.queued_batches(NOW).unwrap().len(), 1);
-    drop(a);
-    assert!(Store::open_read(&path, &[1; 32]).is_ok());
 }
 
 /// The prepared files move in under the write lock (as the sources do in

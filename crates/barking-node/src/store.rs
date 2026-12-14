@@ -51,9 +51,13 @@
 //! `chunk_groups`, in the same transactions as the rows, against
 //! `attachments_max_bytes` and its per-group shares.
 //!
-//! The node migrates one schema back only: a schema 5 database gains the
-//! chunk tables and loses its `peers` rows (the node records changed form);
-//! an older one is refused (`SchemaVersion`).
+//! A message keeps its admission proof (protocol 9, spec §8.4): postcard in
+//! `admission`, the admission key apart in `admit_key`, indexed, so that a
+//! second packet under the same key is refused.
+//!
+//! The node migrates one schema back only: a schema 6 database gains the
+//! `admission` and `admit_key` columns, empty for the packets it holds; an
+//! older one is refused (`SchemaVersion`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -69,9 +73,9 @@ use crate::{Error, Result};
 /// Index of the largest of `SLOT_BUCKETS`, the bucket of a legacy slot.
 const LAST_BUCKET: usize = SLOT_BUCKETS.len() - 1;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 /// Previous schema, migrated at startup by `NodeStore::open`.
-const PREVIOUS_SCHEMA_VERSION: i64 = 5;
+const PREVIOUS_SCHEMA_VERSION: i64 = 6;
 /// Maximum number of rows kept in `peers` (spec §7).
 pub const MAX_PEER_ROWS: usize = 1024;
 /// Wait for a lock held by another process (`status` during `run`).
@@ -207,6 +211,7 @@ CREATE TABLE IF NOT EXISTS packets(
     tier INTEGER NOT NULL, expires_at INTEGER NOT NULL,
     received_at INTEGER NOT NULL, hash BLOB NOT NULL, bytes BLOB NOT NULL,
     pow INTEGER NOT NULL DEFAULT 0,
+    admission BLOB, admit_key BLOB,
     UNIQUE(id, hash));
 CREATE INDEX IF NOT EXISTS packets_mailbox ON packets(mailbox);
 CREATE INDEX IF NOT EXISTS packets_expires ON packets(expires_at);
@@ -332,10 +337,16 @@ impl NodeStore {
         // free to grow (legacy slots); `slot_count` is recounted. A schema 5
         // database gains `chunks` and loses its `peers` rows, signed in a
         // form protocol 7 no longer verifies; the table refills from the
-        // network. `SCHEMA` does not touch existing tables.
-        let migration = if migrate { "DELETE FROM peers;" } else { "" };
+        // network. `SCHEMA` does not touch existing tables: a schema 6
+        // database gains the admission columns here, then their index.
+        let migration = if migrate {
+            "ALTER TABLE packets ADD COLUMN admission BLOB; ALTER TABLE packets ADD COLUMN admit_key BLOB;"
+        } else {
+            ""
+        };
         conn.execute_batch(&format!(
             "BEGIN; {SCHEMA} {migration}
+             CREATE INDEX IF NOT EXISTS packets_admit ON packets(admit_key) WHERE admit_key IS NOT NULL;
              INSERT OR IGNORE INTO meta(k,v) VALUES('schema_version', {SCHEMA_VERSION}), ('stored_bytes', 0);
              INSERT OR IGNORE INTO meta(k,v) VALUES
                  ('slot_bytes', (SELECT COALESCE(SUM(length(data)), 0) FROM slot_parts)),
@@ -1320,49 +1331,13 @@ mod tests {
     }
 
     /// Schema 5 as it was before the migration (no `chunks`).
-    const SCHEMA_V5: &str = "
-        CREATE TABLE IF NOT EXISTS packets(
-            seq INTEGER PRIMARY KEY AUTOINCREMENT,
-            id BLOB NOT NULL, mailbox BLOB NOT NULL, kind INTEGER NOT NULL,
-            tier INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-            received_at INTEGER NOT NULL, hash BLOB NOT NULL, bytes BLOB NOT NULL,
-            pow INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(id, hash));
-        CREATE INDEX IF NOT EXISTS packets_mailbox ON packets(mailbox);
-        CREATE INDEX IF NOT EXISTS packets_expires ON packets(expires_at);
-        CREATE TABLE IF NOT EXISTS acks(
-            seq INTEGER PRIMARY KEY AUTOINCREMENT,
-            packet_id BLOB NOT NULL, mailbox BLOB NOT NULL,
-            expires_at INTEGER NOT NULL, bytes BLOB NOT NULL,
-            UNIQUE(packet_id, mailbox));
-        CREATE INDEX IF NOT EXISTS acks_packet ON acks(packet_id);
-        CREATE INDEX IF NOT EXISTS acks_mailbox ON acks(mailbox);
-        CREATE INDEX IF NOT EXISTS acks_expires ON acks(expires_at);
-        CREATE TABLE IF NOT EXISTS peers(
-            node_id BLOB PRIMARY KEY, record BLOB NOT NULL,
-            first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS subscriptions(
-            mailbox BLOB NOT NULL, relay BLOB NOT NULL, sealed BLOB NOT NULL,
-            cancel_hash BLOB NOT NULL, expires_day INTEGER NOT NULL,
-            last_wake INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0,
-            kind INTEGER NOT NULL DEFAULT 0, owned INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(mailbox, cancel_hash));
-        CREATE INDEX IF NOT EXISTS subscriptions_mailbox ON subscriptions(mailbox);
-        CREATE INDEX IF NOT EXISTS subscriptions_pending ON subscriptions(pending, last_wake);
-        CREATE TABLE IF NOT EXISTS slots(
-            slot BLOB PRIMARY KEY, owner BLOB NOT NULL, seq INTEGER NOT NULL,
-            parts INTEGER NOT NULL, stored_at INTEGER NOT NULL, sig BLOB);
-        CREATE INDEX IF NOT EXISTS slots_stored ON slots(stored_at);
-        CREATE TABLE IF NOT EXISTS slot_parts(
-            slot BLOB, seq INTEGER, part INTEGER, data BLOB, received_at INTEGER, sig BLOB,
-            PRIMARY KEY(slot, seq, part));
-        CREATE INDEX IF NOT EXISTS slot_parts_received ON slot_parts(received_at);
-        CREATE TABLE IF NOT EXISTS slot_meta(
-            slot BLOB PRIMARY KEY, created_at INTEGER NOT NULL, proven_epoch INTEGER NOT NULL,
-            bucket INTEGER NOT NULL, grown_at INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS slot_meta_created ON slot_meta(created_at);
-        INSERT INTO meta VALUES('schema_version', 5), ('stored_bytes', 0);";
+    /// A schema 6 database: today's schema without the admission columns.
+    fn schema_v6() -> String {
+        format!(
+            "{}\nINSERT INTO meta(k,v) VALUES('schema_version', 6), ('stored_bytes', 0);",
+            SCHEMA.replace("    admission BLOB, admit_key BLOB,\n", "")
+        )
+    }
 
     const T0: u64 = 1_800_000_000;
 
@@ -2200,14 +2175,14 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v5_to_v6() {
+    fn migrates_v6_to_v7() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("v5.db");
+        let path = dir.path().join("v6.db");
         let p = sample_packet();
         let bytes = p.encode();
         {
             let c = Connection::open(&path).unwrap();
-            c.execute_batch(SCHEMA_V5).unwrap();
+            c.execute_batch(&schema_v6()).unwrap();
             c.execute(
                 "INSERT INTO packets(id,mailbox,kind,tier,expires_at,received_at,hash,bytes,pow) VALUES(?1,?2,0,0,?3,0,?4,?5,7)",
                 params![
@@ -2224,17 +2199,12 @@ mod tests {
                 params![bytes.len() as i64],
             )
             .unwrap();
-            c.execute(
-                "INSERT INTO peers(node_id,record,first_seen,last_seen) VALUES(?1,x'0102',5,6)",
-                params![&[3u8; 32][..]],
-            )
-            .unwrap();
         }
-        // `status` refuses version 5 without modifying it.
+        // `status` refuses version 6 without modifying it.
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(
             NodeStore::open_read_only(&path),
-            Err(Error::SchemaVersion(5))
+            Err(Error::SchemaVersion(6))
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let s = NodeStore::open(&path).unwrap();
@@ -2245,21 +2215,17 @@ mod tests {
             })
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 6);
-        // The peer records changed form: the table starts empty.
-        assert!(s.load_peers().unwrap().is_empty());
-        // The chunk table exists, empty, with its counter.
-        let chunks: i64 = s
-            .conn()
-            .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(chunks, 0);
-        assert_eq!(s.chunk_bytes().unwrap(), 0);
-        // Packets are kept.
+        assert_eq!(SCHEMA_VERSION, 7);
+        // Packets are kept, without a proof, and copy as such.
         let (page, _) = crate::rules::fetch(&s, &[p.mailbox], None, 1 << 20)
             .unwrap()
             .unwrap();
         assert_eq!(page, vec![bytes.clone()]);
+        let copies = crate::rules::copy_items(&s, &p.mailbox, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].admission, None);
         assert_eq!(s.stats().unwrap().bytes, bytes.len() as u64);
         // Same shape as a fresh database (columns and indexes).
         assert_eq!(shape(&s), shape(&NodeStore::open_in_memory().unwrap()));
@@ -2298,21 +2264,21 @@ mod tests {
     #[test]
     fn unknown_schema_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("v7.db");
+        let path = dir.path().join("v8.db");
         {
             let s = NodeStore::open(&path).unwrap();
             s.conn()
-                .execute("UPDATE meta SET v=7 WHERE k='schema_version'", [])
+                .execute("UPDATE meta SET v=8 WHERE k='schema_version'", [])
                 .unwrap();
         }
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(
             NodeStore::open(&path),
-            Err(Error::SchemaVersion(7))
+            Err(Error::SchemaVersion(8))
         ));
         assert!(matches!(
             NodeStore::open_read_only(&path),
-            Err(Error::SchemaVersion(7))
+            Err(Error::SchemaVersion(8))
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
@@ -2338,7 +2304,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                deposit(&mut s, &pol, &p.encode(), nonce, T0).unwrap(),
+                deposit(&mut s, &pol, &p.encode(), nonce, None, T0).unwrap(),
                 Ok(())
             );
         }

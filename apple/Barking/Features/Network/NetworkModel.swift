@@ -63,6 +63,9 @@ final class NetworkModel {
     /// The rest of the view, behind "Other known nodes", in the same order.
     private(set) var others: [NodeInfo] = []
     private(set) var blockedCount = 0
+    /// The moderation bulletin applied (anti-abuse spec §6.6): its age is
+    /// shown, a stale one still applies. Nil until read.
+    private(set) var moderation: ModerationStatus?
     /// Default nodes the user removed: "Restore the default nodes" shows
     /// only above zero.
     private(set) var dismissedDefaults = 0
@@ -108,6 +111,25 @@ final class NetworkModel {
             : String(localized: "\(count) packets pending", bundle: bundle, locale: locale)
     }
 
+    /// "Moderation list updated 2 hours ago", "out of date" past its expiry
+    /// (it still applies), or "No moderation list yet" before the first.
+    static func bulletinLine(_ status: ModerationStatus?, now: Date = Date(),
+                             bundle: Bundle = .main, locale: Locale = .current) -> String {
+        guard let issued = status?.issuedAt else {
+            return String(localized: "No moderation list yet", bundle: bundle, locale: locale)
+        }
+        let at = Date(timeIntervalSince1970: TimeInterval(issued))
+        let relative = RelativeDateTimeFormatter()
+        relative.locale = locale
+        relative.unitsStyle = .full
+        // "now" rather than "in 0 seconds"; "2 hours ago" stays in numbers.
+        relative.dateTimeStyle = .named
+        let age = relative.localizedString(for: min(at, now), relativeTo: now)
+        return status?.stale == true
+            ? String(localized: "Moderation list out of date, updated \(age)", bundle: bundle, locale: locale)
+            : String(localized: "Moderation list updated \(age)", bundle: bundle, locale: locale)
+    }
+
     /// Reads what the tab shows. A read that fails keeps what was shown (a
     /// database held by the notification extension, say) and sets
     /// `loadFailed`: the relays never vanish behind "No relay yet".
@@ -127,6 +149,7 @@ final class NetworkModel {
         }
         if let n = await read({ try await core.blockedNodes().count }) { blockedCount = n }
         if let n = await read({ try await core.dismissedDefaultsCount() }) { dismissedDefaults = n }
+        if let m = await read({ try await core.moderationStatus() }) { moderation = m }
         loadFailed = failed
     }
 

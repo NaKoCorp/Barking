@@ -443,6 +443,17 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// `setPush`, `maintainPrekeys` and `sync` calls interleaved, in call order.
     var order: [String] { lock.withLock { _order } }
     func maintainPrekeys() throws { lock.withLock { _order.append("maintainPrekeys") } }
+    /// What each `computeStamp` call returns, in order; ready once spent.
+    var stampSlices: [StampProgress] = []
+    private var _stampCalls = 0
+    var stampCalls: Int { lock.withLock { _stampCalls } }
+    func computeStamp(budgetMs: UInt32) throws -> StampProgress {
+        lock.withLock {
+            _stampCalls += 1
+            _order.append("computeStamp")
+            return stampSlices.isEmpty ? StampProgress(ready: true, found: false, evaluated: 0, expected: 0) : stampSlices.removeFirst()
+        }
+    }
     func setPush(settings: PushSettings?) throws {
         lock.withLock { _pushSettings.append(settings); _order.append("setPush") }
     }
@@ -793,6 +804,60 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func markRequestOpened(fingerprint: String) throws {
         lock.withLock { _openedRequests.append(fingerprint) }
     }
+
+    // MARK: Reports
+
+    /// What `reportableMessages` returns, per contact.
+    var reportable: [String: [ReportableMessage]] {
+        get { lock.withLock { _reportable } }
+        set { lock.withLock { _reportable = newValue } }
+    }
+    private var _reportable: [String: [ReportableMessage]] = [:]
+    /// Each report built: `(contact or requester, message ids, category,
+    /// from a request)`, in order.
+    var builtReports: [(String, [Int64], ReportCategory, Bool)] { lock.withLock { _builtReports } }
+    private var _builtReports: [(String, [Int64], ReportCategory, Bool)] = []
+    func reportableMessages(contact: String) throws -> [ReportableMessage] {
+        lock.withLock { _reportable[contact] ?? [] }
+    }
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile {
+        lock.withLock { _builtReports.append((contact, messageIds, category, false)) }
+        return ReportFile(name: "signalement.barkingreport", bytes: Data([1, 2, 3]))
+    }
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile {
+        lock.withLock { _builtReports.append((fingerprint, [], category, true)) }
+        return ReportFile(name: "signalement.barkingreport", bytes: Data([1, 2, 3]))
+    }
+    // MARK: Moderation
+
+    /// What `moderationStatus` returns.
+    var moderation: ModerationStatus {
+        get { lock.withLock { _moderation } }
+        set { lock.withLock { _moderation = newValue } }
+    }
+    private var _moderation = ModerationStatus(issuedAt: nil, expiresAt: nil, exclusions: 0,
+                                               stale: false, identityExcluded: false, identityExcludedSince: nil)
+    /// What `contactExcludedSince` answers, per contact (absent: not excluded).
+    var excludedContacts: [String: String] {
+        get { lock.withLock { _excludedContacts } }
+        set { lock.withLock { _excludedContacts = newValue } }
+    }
+    private var _excludedContacts: [String: String] = [:]
+    /// How many times `renewCard` ran.
+    var renewals: Int { lock.withLock { _renewals } }
+    private var _renewals = 0
+    func moderationStatus() throws -> ModerationStatus { moderation }
+    func contactExcludedSince(contact: String) throws -> String? { excludedContacts[contact] }
+    func appeal() throws -> String { "barking-appeal1:FAKE" }
+    /// Thrown by `renewCard` when set.
+    var renewError: BarkingError?
+    func renewCard() throws {
+        if let renewError { throw renewError }
+        lock.withLock { _renewals += 1 }
+    }
+
     /// Run after a successful `invite`: a test records the invitation the
     /// way the core would (its contact's line, its status).
     var onInvite: ((String) -> Void)?

@@ -509,6 +509,7 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func contactDevices(contact: String) throws -> [MyDeviceInfo] { throw Never() }
     func sync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
     func maintainPrekeys() throws { throw Never() }
+    func computeStamp(budgetMs: UInt32) throws -> StampProgress { throw Never() }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary { throw Never() }
     func abandonRestore() throws { throw Never() }
@@ -571,6 +572,15 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func markRequestsSeen() throws { throw Never() }
     func takeRequestOverflow() throws -> RequestOverflow { throw Never() }
     func markRequestOpened(fingerprint: String) throws { throw Never() }
+    func reportableMessages(contact: String) throws -> [ReportableMessage] { throw Never() }
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile { throw Never() }
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile { throw Never() }
+    func moderationStatus() throws -> ModerationStatus { throw Never() }
+    func contactExcludedSince(contact: String) throws -> String? { throw Never() }
+    func appeal() throws -> String { throw Never() }
+    func renewCard() throws { throw Never() }
     func invite(contact: String) throws { throw Never() }
     func inviteStatus(contact: String) throws -> InviteStatus { throw Never() }
     func setInviteNotifications(on: Bool) throws { throw Never() }

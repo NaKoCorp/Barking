@@ -14,6 +14,22 @@ struct SafetyCodeView: View {
     @State private var confirmDelete = false
     @State private var confirmBlock = false
     @State private var blockFailed = false
+    @State private var confirmReport = false
+    /// "Report and block": the block follows the e-mail.
+    @State private var blockAfterReport = false
+    /// No mail app took the report: the address and the code are shown.
+    @State private var reportUnopened = false
+    /// After a block or a report: "Renew your card too?" (anti-abuse §7.2).
+    @State private var offersRenewal = false
+    /// The report sheet (anti-abuse §5.1), when the app has the moderation
+    /// key; without it, the plain e-mail of `ContactReport`.
+    @State private var reporting = false
+    /// How the sheet ended, acted on once it is gone: an alert asked while
+    /// it slides away is never shown.
+    @State private var reportOutcome = ReportOutcome.cancelled
+    private let moderationKey = ModerationKey.current()
+    /// The block went through: the page closes once the offer is answered.
+    @State private var closesAfterOffer = false
     @State private var showsMismatch = false
     @State private var showsMyCode = false
     /// A resend is under way: a second tap must not start another.
@@ -25,6 +41,7 @@ struct SafetyCodeView: View {
     private let onMessage: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
 
     init(core: CoreService, contact: String, inviteResult: AddContactModel.InviteResult? = nil,
          onMessage: (() -> Void)? = nil) {
@@ -70,6 +87,13 @@ struct SafetyCodeView: View {
             if model.showsInvite { inviteSection }
             if !model.devices.isEmpty { devicesSection }
             DangerZone {
+                DangerButton("Report this contact",
+                             hint: moderationKey == nil
+                                 ? "Opens an e-mail to NakoCorp with this contact’s code. Your messages are not attached."
+                                 : "Opens a report to NakoCorp: you choose the messages to attach.",
+                             identifier: "contact.report") {
+                    if moderationKey != nil { reporting = true } else { confirmReport = true }
+                }
                 DangerButton("Block this contact", hint: "Their messages stop reaching you. They are not told.",
                              identifier: "contact.block") {
                     confirmBlock = true
@@ -121,21 +145,35 @@ struct SafetyCodeView: View {
         // Blocked, the contact leaves the chats: the chats list closes its
         // conversation once the change is published.
         .alert(Text("Block \(model.name)?"), isPresented: $confirmBlock) {
-            Button("Block", role: .destructive) {
-                Task {
-                    if await model.block() {
-                        deleted = true
-                        Haptic.success.play()
-                        dismiss()
-                    } else {
-                        blockFailed = true
-                        Haptic.error.play()
-                    }
-                }
-            }
+            Button("Block", role: .destructive) { block() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Their messages will no longer reach you and they leave your chats, on all your devices. They are not told. You can unblock them in Settings.")
+        }
+        // A report is an e-mail the person sends (`ContactReport`); the
+        // block is offered with it, never done without being asked.
+        .alert(Text("Report \(model.name)?"), isPresented: $confirmReport) {
+            Button("Report") { report(thenBlock: false) }
+            Button("Report and block", role: .destructive) { report(thenBlock: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: ContactReport.message(bundle: .strings(for: locale), locale: locale))
+        }
+        .supportAddressAlert(isPresented: $reportUnopened, code: ContactReport.code(model.contact)) { afterReport() }
+        .renewCardOffer(isPresented: $offersRenewal, core: core) { if closesAfterOffer { dismiss() } }
+        .sheet(isPresented: $reporting, onDismiss: {
+            if case .sent(let block) = reportOutcome {
+                blockAfterReport = block
+                afterReport()
+            }
+            reportOutcome = .cancelled
+        }) {
+            if let moderationKey {
+                ReportSheet(core: core, target: .contact(fingerprint: model.contact), key: moderationKey) { outcome in
+                    reportOutcome = outcome
+                    reporting = false
+                }
+            }
         }
         .sheet(isPresented: $showsMismatch) { MismatchSheet() }
         .sheet(isPresented: $showsMyCode) { myCode }
@@ -185,6 +223,38 @@ struct SafetyCodeView: View {
     }
 
     private func feelFailure() { if model.saveFailed { Haptic.error.play() } }
+
+    private func block() {
+        Task {
+            if await model.block() {
+                deleted = true
+                Haptic.success.play()
+                closesAfterOffer = true
+                offersRenewal = true
+            } else {
+                blockFailed = true
+                Haptic.error.play()
+            }
+        }
+    }
+
+    /// Opens the report in the mail app; with none, the address is shown
+    /// first. The block, when asked for, comes after either.
+    private func report(thenBlock: Bool) {
+        blockAfterReport = thenBlock
+        openURL(ContactReport.mail(fingerprint: model.contact, bundle: .strings(for: locale), locale: locale)) { opened in
+            if opened { afterReport() } else { reportUnopened = true }
+        }
+    }
+
+    private func afterReport() {
+        guard blockAfterReport else {
+            offersRenewal = true
+            return
+        }
+        blockAfterReport = false
+        block()
+    }
 
     /// The numbers, the fingerprint, and what the person found.
     private var verifySection: some View {

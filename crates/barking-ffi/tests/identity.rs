@@ -5,6 +5,45 @@ mod common;
 use barking_ffi::{BarkingError, Device, LeaveState, bip39_words, recover_device};
 use common::{config, device};
 
+/// Renewing my card (anti-abuse plan, lot 3.2) draws a new introduction
+/// secret into the card I give out, and queues it for my contact.
+#[test]
+fn renew_card_changes_the_secret_and_queues_the_update() {
+    use barking_core::contact::ContactCard;
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let alice = device(&da, 1, "Alice");
+    let bob = device(&db, 2, "Bob");
+    alice
+        .add_contact_bytes(bob.contact_card_bytes().unwrap(), None)
+        .unwrap();
+    bob.add_contact_bytes(alice.contact_card_bytes().unwrap(), None)
+        .unwrap();
+    let card = || ContactCard::decode(&bob.contact_card_bytes().unwrap()).unwrap();
+    let old = card();
+    let queued = bob.pending_count().unwrap();
+    bob.renew_card().unwrap();
+    let new = card();
+    assert!(new.intro.newer_than(&old.intro));
+    assert_eq!(new.devices, old.devices);
+    assert!(bob.pending_count().unwrap() > queued);
+}
+
+/// In tests the stamp is light and computed with the identity: ready at
+/// once, carried by the card; a further search does nothing.
+#[test]
+fn a_new_identity_has_its_stamp() {
+    use barking_core::contact::ContactCard;
+    let d = tempfile::tempdir().unwrap();
+    let alice = device(&d, 1, "Alice");
+    assert!(alice.stamp_progress().unwrap().ready);
+    assert!(alice.compute_stamp(10).unwrap().ready);
+    let card = ContactCard::decode(&alice.contact_card_bytes().unwrap()).unwrap();
+    assert!(barking_core::stamp::check(
+        &card.devices.root,
+        card.stamp.unwrap()
+    ));
+}
+
 #[test]
 fn recover_restores_fingerprint() {
     let dir = tempfile::tempdir().unwrap();

@@ -313,7 +313,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let albumSent = arguments.contains("-BarkingUITestAlbumSent")
         guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
-            || gifResults || fakeGifs || gifUsage || albumSent else {
+            || gifResults || fakeGifs || gifUsage || albumSent || moderationFlags else {
             return device
         }
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
@@ -766,6 +766,13 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }
     func maintainPrekeys() throws { try device.maintainPrekeys() }
+    /// `-BarkingUITestStampPending`: the search never ends, a third of the
+    /// way through; each slice takes half a second, as a real one would.
+    func computeStamp(budgetMs: UInt32) throws -> StampProgress {
+        guard Self.flag("-BarkingUITestStampPending") else { return try device.computeStamp(budgetMs: budgetMs) }
+        Thread.sleep(forTimeInterval: 0.5)
+        return StampProgress(ready: false, found: false, evaluated: 30, expected: 100)
+    }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
         seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
@@ -875,6 +882,60 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func markRequestOpened(fingerprint: String) throws {
         if lock.withLock({ fakeRequests }) == nil { try device.markRequestOpened(fingerprint: fingerprint) }
     }
+    func reportableMessages(contact: String) throws -> [ReportableMessage] {
+        guard Self.fakeReports else { return try device.reportableMessages(contact: contact) }
+        let at = UInt64(Date().timeIntervalSince1970) - 3_600
+        return [ReportableMessage(id: 9_001, at: at, sentAt: at, text: "You will regret this.", emojis: [],
+                                  attachments: []),
+                ReportableMessage(id: 9_002, at: at + 60, sentAt: at + 60, text: nil, emojis: [],
+                                  attachments: [ReportAttachment(kind: 5, mime: "image/jpeg", size: 2_411_725,
+                                                                 durationMs: nil, fileName: nil)])]
+    }
+    /// `-BarkingUITestModerationKey`: the stand-in key cannot seal, so the
+    /// file is a stand-in too, and Sam has two received messages to choose.
+    static var fakeReports: Bool { flag("-BarkingUITestModerationKey") }
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile {
+        if Self.fakeReports { return ReportFile(name: "signalement.barkingreport", bytes: Data([0xBA, 0x4C])) }
+        return try device.buildReport(contact: contact, messageIds: messageIds, category: category,
+                                      moderationPublic: moderationPublic)
+    }
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile {
+        if Self.fakeReports { return ReportFile(name: "signalement.barkingreport", bytes: Data([0xBA, 0x4C])) }
+        return try device.buildRequestReport(fingerprint: fingerprint, category: category,
+                                             moderationPublic: moderationPublic)
+    }
+    // MARK: Moderation (`-BarkingUITestExcluded`, `-BarkingUITestExcludedContact`,
+    // `-BarkingUITestBulletin`)
+
+    private static func flag(_ name: String) -> Bool { ProcessInfo.processInfo.arguments.contains(name) }
+    /// My identity shows as excluded.
+    static var identityExcluded: Bool { flag("-BarkingUITestExcluded") }
+    /// Every contact shows as excluded.
+    static var contactsExcluded: Bool { flag("-BarkingUITestExcludedContact") }
+    /// A bulletin issued two hours ago, with three exclusions, shows as applied.
+    static var bulletin: Bool { flag("-BarkingUITestBulletin") }
+    static var moderationFlags: Bool {
+        identityExcluded || contactsExcluded || bulletin || flag("-BarkingUITestStampPending") || fakeReports
+    }
+
+    func moderationStatus() throws -> ModerationStatus {
+        var status = try device.moderationStatus()
+        if Self.bulletin || Self.identityExcluded {
+            let issued = UInt64(Date().timeIntervalSince1970) - 2 * 3_600
+            status = ModerationStatus(issuedAt: issued, expiresAt: issued + 72 * 3_600, exclusions: 3,
+                                      stale: false, identityExcluded: Self.identityExcluded,
+                                      identityExcludedSince: Self.identityExcluded ? "2026-12-11" : nil)
+        }
+        return status
+    }
+    func contactExcludedSince(contact: String) throws -> String? {
+        if Self.contactsExcluded { return "2026-12-11" }
+        return try device.contactExcludedSince(contact: contact)
+    }
+    func appeal() throws -> String { try device.appeal() }
+    func renewCard() throws { try device.renewCard() }
     func invite(contact: String) throws {
         if let inviteFailure { throw inviteFailure }
         try device.invite(contact: contact)

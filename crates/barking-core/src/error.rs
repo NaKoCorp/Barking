@@ -105,6 +105,18 @@ pub enum CoreError {
     /// Added last.
     #[error("not found")]
     NotFound,
+    /// A card without a valid identity stamp (anti-abuse spec F3 §7.3):
+    /// not added. Added last.
+    #[error("card without a valid identity stamp")]
+    InvalidStamp,
+    /// My identity is excluded by the moderation bulletin (anti-abuse spec
+    /// §6.6): nothing is sent; reception goes on. Added last.
+    #[error("identity excluded")]
+    IdentityExcluded,
+    /// The contact's identity is excluded by the moderation bulletin:
+    /// nothing is sent to it; its conversation stays readable. Added last.
+    #[error("contact excluded")]
+    ContactExcluded,
 }
 
 impl From<barking_packet::PacketError> for CoreError {

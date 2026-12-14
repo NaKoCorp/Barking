@@ -62,7 +62,7 @@ Affiche l'empreinte de l'identité.
 barking card --display-name <NAME>
 ```
 
-Affiche votre carte de contact (`barking2:…`) et enregistre le nom affiché, que porteront vos prochaines invitations. Voir [Identité](identity.md#afficher-votre-carte-de-contact).
+Affiche votre carte de contact (`barking3:…`) et enregistre le nom affiché, que porteront vos prochaines invitations. Voir [Identité](identity.md#afficher-votre-carte-de-contact).
 
 | Option | Description |
 |---|---|
@@ -346,6 +346,117 @@ Parcourt le réseau à partir des nœuds de `BARKING_SEEDS` et écrit en JSON, s
 | `--out <FILE>` | Fichier de sortie. Par défaut : la sortie standard. |
 | `--deadline <SECS>` | Durée maximale de l'ensemble, en secondes. Par défaut : `600`. |
 | `--ipdb <FILE>` | Base d'adresses IP (`ipdb.bin`) pour situer chaque nœud d'après l'adresse sur laquelle il a répondu. |
+
+## Clés de modération
+
+Ces commandes créent les clés dont NakoCorp se sert pour la modération. Elles n'ont besoin d'aucune identité, et une personne qui utilise Barking n'a jamais à les lancer.
+
+### barking keys new
+
+```text
+barking keys new <moderation|bulletin|reserve> --out <FICHIER>
+```
+
+Crée une paire de clés, écrit sa moitié privée dans `<FICHIER>` (une ligne, permissions `0600`) et affiche sa moitié publique. Un fichier existant n'est jamais écrasé : `<FICHIER> already exists`.
+
+| Type | Clé | Moitié publique |
+|---|---|---|
+| `moderation` | Clé hybride X25519 + ML-KEM-768 pour laquelle les dossiers de signalement sont scellés. | 1 216 octets |
+| `bulletin` | Clé Ed25519 qui signe le bulletin de modération à chaque déploiement du site. | 32 octets |
+| `reserve` | Clé Ed25519 gardée hors ligne. Elle ne signe qu'un bulletin qui retire la clé de bulletin. | 32 octets |
+
+La moitié publique s'affiche sur deux lignes :
+
+```text
+keyid=<16 caractères hexadécimaux : les 8 premiers octets du SHA-256 de la clé publique>
+public=<la clé publique en hexadécimal>
+```
+
+### barking keys public
+
+```text
+barking keys public <FICHIER>
+```
+
+Réaffiche les deux lignes de `keys new` à partir d'un fichier de clé privée. Tout autre fichier : `Not a moderation, bulletin or reserve key file`.
+
+### barking bulletin verify
+
+```text
+barking bulletin verify <FICHIER|URL> [--key <HEX>]... [--after <SECS>]
+```
+
+Vérifie un bulletin de modération, depuis un fichier ou une adresse `https://`, et affiche sa date (`issued_at`), son expiration (`expires_at`), son nombre d'exclusions, les clés qu'il retire et s'il est périmé. Un bulletin refusé affiche la raison : `Bulletin refused: …`.
+
+| Option | Effet |
+|---|---|
+| `--key <HEX>` | Une clé publique de confiance (64 caractères hexadécimaux, la ligne `public=` de `keys public`), à la place des clés intégrées à Barking. Répétable. |
+| `--after <SECS>` | La date du dernier bulletin accepté : un bulletin plus ancien est refusé. |
+
+### barking bulletin sign-reserve
+
+```text
+barking bulletin sign-reserve --key <FICHIER> --payload <FICHIER> --out <FICHIER>
+```
+
+Signe un bulletin à la main avec la clé de réserve, après la compromission de la clé de bulletin. Le fichier donné à `--payload` contient le JSON à signer ; son `retired_keys` doit nommer au moins une clé, sinon la clé de réserve ne signe pas : `The reserve key only signs a bulletin that retires a key`. Un fichier de sortie existant n'est jamais écrasé.
+
+### barking gate-keys
+
+```text
+barking gate-keys <HÔTE:PORT> <ID>
+```
+
+Demande à un guichet d'admission ses clés publiques du jour et les affiche en JSON, une entrée par jour (`day`, `n`) : ce que la construction du site écrit dans le champ `admission.keys` du bulletin. `<ID>` est l'identifiant du guichet, tiré de son entrée dans le bulletin. Chaque clé est vérifiée avant d'être affichée. Aucune identité n'est requise. Un guichet qui ne répond pas affiche `Gate not reached: …`.
+
+### barking appeal new
+
+```text
+barking appeal new --out <FICHIER>
+```
+
+Écrit mon recours contre une exclusion de mon identité : une ligne, datée de maintenant et signée par cet appareil avec la liste d'appareils de mon identité. Il prouve que son auteur contrôle l'identité exclue. Colle-le dans l'e-mail à `support@nakocorp.com`. Un fichier de sortie existant n'est jamais écrasé.
+
+### barking appeal verify
+
+```text
+barking appeal verify <FICHIER>
+```
+
+Vérifie un recours et affiche l'identité qu'il prouve (`identity=`), son entrée d'exclusion (`entry=`, comme dans le bulletin), sa date (`at=`) et le nom de l'appareil qui l'a signé (`device=`). Ne demande aucune identité. Un recours refusé affiche la raison : `Appeal refused: …`.
+
+## Signalements
+
+Un dossier de signalement contient des messages qu'un contact a envoyés, avec la preuve qu'il les a envoyés. Il est scellé pour la clé de modération de NakoCorp : seule NakoCorp l'ouvre. L'app en construit un quand tu signales un contact ; ces commandes font de même en ligne de commande, et permettent à NakoCorp d'en vérifier un.
+
+### barking report new
+
+```text
+barking report new <CONTACT> --key <FICHIER> [--category <MOTIF>] [--request] --out <FICHIER>
+```
+
+Écrit un dossier de signalement sur `<CONTACT>` (alias ou empreinte) avec tous ses messages qui peuvent être signalés, les 100 plus récents au plus. Seuls les messages reçus de ce contact, avec leur preuve, peuvent l'être. Une pièce jointe est décrite (type, taille), jamais jointe.
+
+| Option | Effet |
+|---|---|
+| `--key <FICHIER>` | Les lignes publiques de la clé de modération, telles que `barking keys public` les affiche. |
+| `--category <MOTIF>` | `illegal`, `harassment`, `intimate-images`, `spam` ou `other` (par défaut). |
+| `--request` | Signale une demande de contact au lieu d'un contact : `<CONTACT>` est l'empreinte du demandeur. Le dossier contient la carte du demandeur et la preuve de son invitation, pas les messages en attente. |
+| `--out <FICHIER>` | Le fichier à écrire. Un fichier existant n'est jamais écrasé : `<FICHIER> already exists`. |
+
+### barking report open
+
+```text
+barking report open <FICHIER> --key <FICHIER>
+```
+
+Ouvre un dossier de signalement avec le fichier privé de la clé de modération (`barking keys new moderation`). N'a besoin d'aucune identité. Affiche le signaleur, l'identité signalée et ses appareils, puis chaque message avec sa date, son appareil et son verdict : `verified`, ou `NOT VERIFIED` avec le motif (appareil inconnu, appareil d'une autre identité, certificat, ou cachet qui ne correspond pas au contenu, à la date, à l'appareil ou au destinataire). Il finit par l'entrée d'exclusion de l'identité signalée, prête pour le bulletin de modération :
+
+```text
+Exclusion entry: { "id": "<64 caractères hexadécimaux>", "since": "<date du jour>" }
+```
+
+Une autre clé, ou un fichier modifié : `The report does not open with this key (wrong key or altered file)`. Un fichier de plus de 512 Kio : `Report file too large`.
 
 ## Variables d'environnement
 

@@ -612,6 +612,7 @@ async fn copy_to(
         let req = Request::Store {
             packet: item.bytes.clone(),
             pow: item.pow,
+            admission: item.admission.clone(),
         };
         match call(dht, peer, &req, report).await {
             Call::Answer(Response::Ok) => report.sent += 1,
@@ -673,6 +674,7 @@ mod tests {
             hash,
             is_ack: false,
             tier: barking_packet::Tier::S,
+            admission: None,
         }
     }
 

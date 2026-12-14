@@ -2,9 +2,13 @@
 //! packet = one `.pkt` file) and the network (`barking sync`, through
 //! `barking-net`).
 
+mod appeal;
+mod bulletin;
 mod census;
+mod keys;
 mod nodes;
 mod passphrase;
+mod report;
 
 use std::fs;
 use std::io::{self, Read};
@@ -165,6 +169,30 @@ enum Command {
         /// Global deadline, in seconds.
         #[arg(long, value_name = "SECS", default_value_t = 600)]
         deadline: u64,
+    },
+    /// Creates the moderation, bulletin and reserve key pairs and prints
+    /// their public halves. Needs no identity.
+    #[command(subcommand)]
+    Keys(keys::KeysCommand),
+    /// Checks a moderation bulletin, or signs one with the reserve key.
+    /// Needs no identity.
+    #[command(subcommand)]
+    Bulletin(bulletin::BulletinCommand),
+    /// Builds a report file from my store, or opens one with the
+    /// moderation key (no identity needed to open).
+    #[command(subcommand)]
+    Report(report::ReportCommand),
+    /// Writes my appeal against an exclusion, or checks one (no identity
+    /// needed to check).
+    #[command(subcommand)]
+    Appeal(appeal::AppealCommand),
+    /// Prints the public day keys of an admission gate as JSON (the
+    /// bulletin's `admission.keys`). Needs no identity.
+    GateKeys {
+        /// The gate's address, `host:port`.
+        address: String,
+        /// The gate's identifier.
+        id: String,
     },
 }
 
@@ -349,6 +377,18 @@ fn open_core(home: &Path) -> CliResult<Core> {
     Ok(Core::open(&home.join(DB_FILE), &key, now())?)
 }
 
+/// Computes the identity's stamp (anti-abuse spec F3 §7.3) before the
+/// identity is used: without it, no contact would accept my card. About a
+/// minute on a phone, often less on a computer.
+fn prepare_stamp(core: &mut Core) -> CliResult<()> {
+    if core.stamp_state()? == barking_core::core::StampState::Ready {
+        return Ok(());
+    }
+    eprintln!("Preparing your identity (about a minute)...");
+    core.compute_stamp(None, now(), &mut rand::rng())?;
+    Ok(())
+}
+
 fn show_created(core: &Core) {
     println!("Fingerprint: {}", core.fingerprint());
 }
@@ -362,6 +402,16 @@ fn run(cli: Cli) -> CliResult<()> {
     {
         return census::run(ipdb.as_deref(), out.as_deref(), *deadline);
     }
+    let cli = match cli.command {
+        Command::Keys(cmd) => return keys::run(cmd),
+        Command::Bulletin(cmd) => return bulletin::run(cmd),
+        Command::GateKeys { address, id } => return bulletin::gate_keys(&address, &id),
+        Command::Appeal(appeal::AppealCommand::Verify { file }) => return appeal::verify(&file),
+        Command::Report(report::ReportCommand::Open { file, key }) => {
+            return report::open(&file, &key);
+        }
+        command => Cli { command, ..cli },
+    };
     let home = match cli.home {
         Some(h) => h,
         None => default_home()?,
@@ -372,8 +422,9 @@ fn run(cli: Cli) -> CliResult<()> {
             let pass = read_passphrase(true)?;
             let salt = prepare_new_home(&home)?;
             let key = passphrase::derive_key(&pass, &salt);
-            let (core, phrase) =
+            let (mut core, phrase) =
                 Core::create(&home.join(DB_FILE), &key, &name, now(), &mut rand::rng())?;
+            prepare_stamp(&mut core)?;
             println!("Identity created.");
             show_created(&core);
             println!();
@@ -389,7 +440,7 @@ fn run(cli: Cli) -> CliResult<()> {
             let pass = read_passphrase(true)?;
             let salt = prepare_new_home(&home)?;
             let key = passphrase::derive_key(&pass, &salt);
-            let core = Core::recover(
+            let mut core = Core::recover(
                 &home.join(DB_FILE),
                 &key,
                 phrase.trim(),
@@ -397,6 +448,7 @@ fn run(cli: Cli) -> CliResult<()> {
                 now(),
                 &mut rand::rng(),
             )?;
+            prepare_stamp(&mut core)?;
             println!("Identity recovered.");
             show_created(&core);
             println!("Contacts are not restored: add them again.");
@@ -595,7 +647,32 @@ fn run(cli: Cli) -> CliResult<()> {
         Command::Link(cmd) => link(&home, cmd)?,
         Command::Node(cmd) => nodes::run(&home, cmd)?,
         Command::Sync => return sync(&home),
-        Command::Census { .. } => unreachable!("handled before the data directory"),
+        Command::Report(report::ReportCommand::New {
+            contact,
+            key,
+            category,
+            request,
+            out,
+        }) => {
+            let core = open_core(&home)?;
+            let fp = if request {
+                resolve_request(&core, &contact)?
+            } else {
+                resolve(&core, &contact)?
+            };
+            report::new(&core, fp, &key, category, request, &out)?;
+        }
+        Command::Appeal(appeal::AppealCommand::New { out }) => {
+            appeal::new(&open_core(&home)?, &out)?;
+        }
+        Command::Census { .. }
+        | Command::GateKeys { .. }
+        | Command::Keys(_)
+        | Command::Bulletin(_)
+        | Command::Report(_)
+        | Command::Appeal(_) => {
+            unreachable!("handled before the data directory")
+        }
     }
     Ok(())
 }
@@ -660,6 +737,9 @@ fn sync(home: &Path) -> CliResult<()> {
         report.avoided.len(),
         report.view_size,
     );
+    if let Some(status) = &report.admission {
+        println!("admission: {}", admission_line(status));
+    }
     if report.view_size == 0 {
         return fail("no known node: add a contact or a node");
     }
@@ -667,6 +747,20 @@ fn sync(home: &Path) -> CliResult<()> {
         println!("network unreachable, nothing is lost");
     }
     Ok(())
+}
+
+/// What the token request of a sync came to, in one line.
+fn admission_line(status: &barking_net::admission::AdmissionStatus) -> String {
+    use barking_net::admission::AdmissionStatus as S;
+    match status {
+        S::Issued { day } => format!("tokens issued for day {day}"),
+        S::Refused(reason) => {
+            format!("the gate refused ({reason:?}): no request before tomorrow (UTC)")
+        }
+        S::GateUnreachable => "the gate was not reached, tried again at the next sync".into(),
+        S::BadAnswer => "the gate's answer did not verify".into(),
+        S::NoRelay => "no node relayed the request".into(),
+    }
 }
 
 /// Key maintenance at the start of `barking sync`, as the app does when it

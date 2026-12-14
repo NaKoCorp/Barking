@@ -406,7 +406,9 @@ pub(super) struct Checked {
 
 /// All the checks of a contact card, without writing anything:
 /// signature, not my identity nor one of my devices, no device of
-/// another contact, list identical to or newer than the known one.
+/// another contact, a valid identity stamp (its own or the stored card's:
+/// `InvalidStamp` otherwise), list identical to or newer than the known
+/// one.
 pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked> {
     card.verify()?;
     let fp = card.fingerprint();
@@ -423,7 +425,6 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
     {
         return Err(CoreError::Malformed("card claiming one of my devices"));
     }
-    let bytes = card.encode();
     // A device (its full `DeviceId`) belongs to a single contact only:
     // otherwise a contact could get itself attributed another's messages.
     // Its X25519 key alone proves nothing (spec B4): two contacts listing
@@ -432,25 +433,35 @@ pub(super) fn check_card(q: &impl Queries, card: &ContactCard) -> Result<Checked
         return Err(CoreError::DeviceTaken { by });
     }
     let old = q.get_contact(fp)?;
+    let old_card = old.as_ref().map(|o| load_card(&o.card)).transpose()?;
+    // Stored with the newer introduction secret, and the stamp of the card
+    // stored when this one has none (`intro::keep_newest`), which must be
+    // the identity's (spec F3 §7.3): one evaluation, remembered.
+    let kept = super::intro::keep_newest(old_card.as_ref(), card);
+    if !kept
+        .stamp
+        .is_some_and(|nonce| crate::stamp::check(&card.devices.root, nonce))
+    {
+        return Err(CoreError::InvalidStamp);
+    }
+    let bytes = kept.encode();
     let mut revoked = Vec::new();
-    if let Some(old) = &old {
-        let old_card = load_card(&old.card)?;
-        if card.devices != old_card.devices {
-            if !card.devices.supersedes(&old_card.devices) {
-                return Err(CoreError::Malformed(
-                    "device list older than or diverging from the known one",
-                ));
-            }
-            let kept: HashSet<DeviceId> =
-                card.devices.certs.iter().map(|c| c.device.id()).collect();
-            revoked = old_card
-                .devices
-                .certs
-                .iter()
-                .map(|c| c.device.id())
-                .filter(|id| !kept.contains(id))
-                .collect();
+    if let Some(old_card) = &old_card
+        && card.devices != old_card.devices
+    {
+        if !card.devices.supersedes(&old_card.devices) {
+            return Err(CoreError::Malformed(
+                "device list older than or diverging from the known one",
+            ));
         }
+        let kept: HashSet<DeviceId> = card.devices.certs.iter().map(|c| c.device.id()).collect();
+        revoked = old_card
+            .devices
+            .certs
+            .iter()
+            .map(|c| c.device.id())
+            .filter(|id| !kept.contains(id))
+            .collect();
     }
     Ok(Checked {
         fp,
@@ -564,7 +575,8 @@ pub(super) fn upsert_in(
     };
     let (bytes, revoked) = if keep_known {
         let old = known.ok_or(CoreError::UnknownContact)?;
-        (old.card, Vec::new())
+        let kept = super::intro::keep_newest(Some(card), &load_card(&old.card)?);
+        (kept.encode(), Vec::new())
     } else {
         let c = check_card(q, card)?;
         (c.bytes, c.revoked)

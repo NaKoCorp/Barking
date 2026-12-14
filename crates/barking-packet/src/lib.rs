@@ -1,10 +1,12 @@
 //! Universal packet: 40-byte cleartext header, three size tiers.
 
 pub mod ack;
+pub mod bulletin;
 pub mod error;
 pub mod fragment;
 mod header;
 pub mod labels;
+pub mod proof;
 
 use curve25519_dalek::Scalar;
 use curve25519_dalek::edwards::CompressedEdwardsY;
@@ -95,8 +97,18 @@ pub fn default_expiry(now: u64) -> u32 {
 pub const INTRO_BLIND_LABEL: &[u8] = b"barking/v2/intro-blind";
 /// SHA-512 label of the daily nonce prefix of the blinded secret key.
 pub const INTRO_BLIND_PREFIX_LABEL: &[u8] = b"barking/v2/intro-blind-prefix";
-/// BLAKE3 context of the introduction mailbox (first message).
-pub const INTRO_MAILBOX_CONTEXT: &str = "barking/v2/intro-mailbox";
+/// BLAKE3 context of the introduction mailbox (first message), spec F3 §7.2.
+pub const INTRO_MAILBOX_CONTEXT: &str = "barking/v3/intro-mailbox";
+/// BLAKE3 context of the day key of an introduction secret: what the
+/// mailbox takes in place of the secret, so that a node shown one day's key
+/// (a push subscription) can neither link the days nor compute another.
+pub const INTRO_DAY_CONTEXT: &str = "barking/v3/intro-day";
+/// BLAKE3 context of a rescue device's introduction mailbox: derived from
+/// its blinded key alone. Only the holders of its certificate (my
+/// contacts) know that key, so no secret is needed.
+pub const RESCUE_MAILBOX_CONTEXT: &str = "barking/v2/intro-mailbox";
+/// Size of an identity's introduction secret, carried by its card.
+pub const INTRO_SECRET_LEN: usize = 16;
 
 /// Daily blinding factor of the device signing key `a` (Tor v3 style key
 /// blinding, spec B3): `h_d = SHA-512(INTRO_BLIND_LABEL || a || day LE)`,
@@ -123,24 +135,53 @@ pub fn blind_public(a: &[u8; 32], day: u32) -> Option<[u8; 32]> {
     Some((blind_factor(a, day) * point).compress().to_bytes())
 }
 
-/// Introduction mailbox of the day's blinded key `a_d` (`blind_public`):
-/// `BLAKE3 derive_key(INTRO_MAILBOX_CONTEXT, a_d || day LE)`, first 16
-/// bytes. What a node checks an owner proof against: it never sees `A`.
-pub fn intro_mailbox_blinded(a_d: &[u8; 32], day: u32) -> MailboxId {
-    let mut input = [0u8; 36];
-    input[..32].copy_from_slice(a_d);
-    input[32..].copy_from_slice(&day.to_le_bytes());
-    let full = blake3::derive_key(INTRO_MAILBOX_CONTEXT, &input);
+/// Day key of the introduction secret `intro`:
+/// `BLAKE3 derive_key(INTRO_DAY_CONTEXT, intro || day LE)`.
+pub fn intro_day_key(intro: &[u8; INTRO_SECRET_LEN], day: u32) -> [u8; 32] {
+    let mut input = [0u8; INTRO_SECRET_LEN + 4];
+    input[..INTRO_SECRET_LEN].copy_from_slice(intro);
+    input[INTRO_SECRET_LEN..].copy_from_slice(&day.to_le_bytes());
+    blake3::derive_key(INTRO_DAY_CONTEXT, &input)
+}
+
+fn first_16(full: &[u8; 32]) -> MailboxId {
     let mut out = [0u8; 16];
     out.copy_from_slice(&full[..16]);
     MailboxId(out)
 }
 
-/// Introduction mailbox of the device whose signing key is `a`, for `day`:
-/// `intro_mailbox_blinded(blind_public(a, day), day)`. The key-agreement
-/// key no longer enters. `None` for a key `blind_public` refuses.
-pub fn intro_mailbox(a: &[u8; 32], day: u32) -> Option<MailboxId> {
-    blind_public(a, day).map(|a_d| intro_mailbox_blinded(&a_d, day))
+/// Introduction mailbox of the day's blinded key `a_d` (`blind_public`)
+/// under the day key `k_d` (`intro_day_key`):
+/// `BLAKE3 derive_key(INTRO_MAILBOX_CONTEXT, a_d || day LE || k_d)`, first
+/// 16 bytes. What a node checks an owner proof against: it never sees `A`
+/// nor the secret.
+pub fn intro_mailbox_blinded(a_d: &[u8; 32], day: u32, k_d: &[u8; 32]) -> MailboxId {
+    let mut input = [0u8; 68];
+    input[..32].copy_from_slice(a_d);
+    input[32..36].copy_from_slice(&day.to_le_bytes());
+    input[36..].copy_from_slice(k_d);
+    first_16(&blake3::derive_key(INTRO_MAILBOX_CONTEXT, &input))
+}
+
+/// Introduction mailbox of the device whose signing key is `a`, for `day`,
+/// under its identity's introduction secret `intro`: without the current
+/// secret, nobody finds it. `None` for a key `blind_public` refuses.
+pub fn intro_mailbox(a: &[u8; 32], day: u32, intro: &[u8; INTRO_SECRET_LEN]) -> Option<MailboxId> {
+    blind_public(a, day).map(|a_d| intro_mailbox_blinded(&a_d, day, &intro_day_key(intro, day)))
+}
+
+/// Introduction mailbox of a rescue device whose signing key is `a`, for
+/// `day`: `BLAKE3 derive_key(RESCUE_MAILBOX_CONTEXT, a_d || day LE)`, first
+/// 16 bytes. `None` for a key `blind_public` refuses.
+pub fn rescue_mailbox(a: &[u8; 32], day: u32) -> Option<MailboxId> {
+    let a_d = blind_public(a, day)?;
+    let mut input = [0u8; 36];
+    input[..32].copy_from_slice(&a_d);
+    input[32..].copy_from_slice(&day.to_le_bytes());
+    Some(first_16(&blake3::derive_key(
+        RESCUE_MAILBOX_CONTEXT,
+        &input,
+    )))
 }
 
 /// Signs `msg` with the device key `dev` blinded for `day`; returns the

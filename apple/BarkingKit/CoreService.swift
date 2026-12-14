@@ -27,6 +27,10 @@ public actor CoreService {
     private var pendingDelivery: [String: Set<Int64>] = [:]
     private var deliveryFlush: Task<Void, Never>?
     public private(set) var lastSync: SyncOutcome?
+    /// Where my identity's stamp stood after the last slice (nil before any).
+    public private(set) var stampProgress: StampProgress?
+    /// `prepareStamp` is running.
+    private var stamping = false
     public private(set) var lastSyncAt: Date?
     /// A sync is running now, whoever started it.
     public var isSyncing: Bool { inFlight != nil }
@@ -333,6 +337,60 @@ public actor CoreService {
     public func requestSafetyNumber(_ fp: String) async throws -> [String] {
         try await call("request-safety") { try $0.requestSafetyNumber(fingerprint: fp) }
     }
+
+    // MARK: Reports (anti-abuse spec §5)
+
+    /// Received messages of `contact` a report can carry, oldest first.
+    public func reportableMessages(_ contact: String) async throws -> [ReportableMessage] {
+        try await call("reportable") { try $0.reportableMessages(contact: contact) }
+    }
+    /// The sealed report file on `contact` with the messages `ids` (none
+    /// is allowed). Nothing is written: the caller attaches the bytes to
+    /// the e-mail the person sends.
+    public func buildReport(_ contact: String, messages ids: [Int64], category: ReportCategory,
+                            moderationPublic: Data) async throws -> ReportFile {
+        try await call("report") {
+            try $0.buildReport(contact: contact, messageIds: ids, category: category,
+                               moderationPublic: moderationPublic)
+        }
+    }
+    /// The sealed report file on the contact request of `fp`.
+    public func buildRequestReport(_ fp: String, category: ReportCategory,
+                                   moderationPublic: Data) async throws -> ReportFile {
+        try await call("report-request") {
+            try $0.buildRequestReport(fingerprint: fp, category: category,
+                                      moderationPublic: moderationPublic)
+        }
+    }
+    // MARK: Moderation (anti-abuse spec §6.5 to §6.7)
+
+    /// The bulletin applied and whether it excludes my identity. Read after
+    /// each sync (`.network`): the bulletin arrives with one.
+    public func moderationStatus() async throws -> ModerationStatus {
+        try await call("moderation") { try $0.moderationStatus() }
+    }
+    /// Since when `contact` is excluded (`YYYY-MM-DD`); nil when it is
+    /// not. Its conversation stays readable, its composer is off.
+    public func contactExcludedSince(_ contact: String) async throws -> String? {
+        try await call("contact-excluded") { try $0.contactExcludedSince(contact: contact) }
+    }
+    /// My appeal, dated now and signed by this device: the line the
+    /// Contest e-mail carries.
+    public func appeal() async throws -> String {
+        try await call("appeal") { try $0.appeal() }
+    }
+
+    // MARK: Card (anti-abuse spec §7.2)
+
+    /// A new introduction secret: every card given out before stops
+    /// working. The new card goes to my contacts that are not blocked and
+    /// to my other devices with the sync that follows.
+    public func renewCard() async throws {
+        try await call("renew-card") { try $0.renewCard() }
+        publish(.identity)
+        _ = await sync(reason: .afterSend)
+    }
+
     /// The requester becomes a contact (not verified); returns its
     /// fingerprint. Its held messages show in its conversation. Accepting,
     /// refusing, blocking and inviting queue packets: a sync sends them now.
@@ -598,6 +656,30 @@ public actor CoreService {
     /// the front. The notification extension never calls it.
     public func maintainPrekeys() async {
         _ = try? await rawCall("maintain-prekeys") { try $0.maintainPrekeys() }
+    }
+
+    /// Searches my identity's stamp (anti-abuse spec F3 §7.3) in slices of
+    /// `Budget.stampSliceMs` while `keepGoing` holds, until it is found;
+    /// then a sync sends the invitations that waited for it. Until then no
+    /// invitation leaves. One run at a time: a call during a run returns at
+    /// once. A failed slice ends the run; the next return to the front
+    /// starts another, which loses nothing (each slice starts afresh).
+    /// The app only, in the foreground: background priority costs a factor
+    /// 12 (anti-abuse plan lot 0.2).
+    public func prepareStamp(while keepGoing: @escaping @Sendable () async -> Bool = { true }) async {
+        guard !stamping else { return }
+        stamping = true
+        defer { stamping = false }
+        while !closed, await keepGoing() {
+            guard let progress = try? await rawCall("stamp", { try $0.computeStamp(budgetMs: Budget.stampSliceMs) })
+            else { return }
+            stampProgress = progress
+            publish(.stamp)
+            if progress.ready {
+                if progress.found { _ = await sync(reason: .afterSend) }
+                return
+            }
+        }
     }
 
     /// One sync at a time: a request during a full sync gets that sync's

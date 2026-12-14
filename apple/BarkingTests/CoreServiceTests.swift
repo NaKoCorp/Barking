@@ -84,6 +84,41 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(d.syncCalls, 2)
     }
 
+    /// The stamp's search runs slice after slice until found, then a sync
+    /// sends the invitations that waited for it (anti-abuse spec F3 §7.3).
+    func testPrepareStampRunsUntilFoundThenSyncs() async {
+        let d = FakeDevice()
+        let pending = StampProgress(ready: false, found: false, evaluated: 10, expected: 100)
+        d.stampSlices = [pending, pending, StampProgress(ready: true, found: true, evaluated: 0, expected: 0)]
+        let core = CoreService(device: d, runner: DirectRunner())
+        await core.prepareStamp()
+        XCTAssertEqual(d.stampCalls, 3)
+        XCTAssertEqual(d.syncCalls, 1)
+        let last = await core.stampProgress
+        XCTAssertEqual(last?.ready, true)
+    }
+
+    /// A stamp found earlier: one call, no sync of its own.
+    func testPrepareStampAlreadyReadyDoesNotSync() async {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner())
+        await core.prepareStamp()
+        XCTAssertEqual(d.stampCalls, 1)
+        XCTAssertEqual(d.syncCalls, 0)
+    }
+
+    /// The app gone to the background: the search stops between slices.
+    func testPrepareStampStopsWhenToldTo() async {
+        let d = FakeDevice()
+        let pending = StampProgress(ready: false, found: false, evaluated: 10, expected: 100)
+        d.stampSlices = [pending, pending, pending]
+        let core = CoreService(device: d, runner: DirectRunner())
+        let allowed = Allowance(2)
+        await core.prepareStamp(while: { await allowed.take() })
+        XCTAssertEqual(d.stampCalls, 2)
+        XCTAssertEqual(d.syncCalls, 0)
+    }
+
     /// Reset of a removed device: `close` waits for the sync in flight, then
     /// no call reaches the device any more.
     func testCloseWaitsForSyncThenRefusesCalls() async {
@@ -627,4 +662,15 @@ final class FakeNetwork: NetworkWatching, @unchecked Sendable {
     }
     func cancel() {}
     func change() { lock.withLock { changed }?() }
+}
+
+/// Lets `take` answer true `n` times, then false.
+private actor Allowance {
+    private var left: Int
+    init(_ n: Int) { left = n }
+    func take() -> Bool {
+        guard left > 0 else { return false }
+        left -= 1
+        return true
+    }
 }

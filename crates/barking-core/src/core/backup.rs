@@ -1494,7 +1494,8 @@ impl Core {
     pub fn send_restore_invites(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<u32> {
         self.ensure_active()?;
         let due = due_invites(&self.store, now)?;
-        if due.is_empty() {
+        // My card goes in each: it waits for my stamp (spec F3 §7.3).
+        if due.is_empty() || super::identity_stamp::my_stamp(&self.store)?.is_none() {
             return Ok(0);
         }
         let card = self.current_card()?;

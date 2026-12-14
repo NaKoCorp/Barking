@@ -118,8 +118,8 @@ pub const MAX_SYNC_DELETE_IDS: usize = 32;
 
 /// Most entries in one `SyncSeen`: each takes 49 bytes plus its date (5
 /// bytes today, 10 at most: identifier, contact, date), and 14 keep the
-/// packet in tier M (1 024 bytes) whatever the dates
-/// (`sync_seen_cap_fits_tier_m`); 15 fit only with today's dates, 16 never.
+/// packet in tier M (1 024 bytes) whatever the dates; it goes to my own
+/// devices only, so it carries no frank (`sync_seen_cap_fits_tier_m`).
 /// More go in several packets.
 pub const MAX_SYNC_SEEN: usize = 14;
 
@@ -134,8 +134,9 @@ pub const MAX_REPLAYED: usize = 4;
 ///
 /// On the wire: one raw byte (`0` Ignore, `1` ShowUpdate), inside the frozen
 /// `Body::Ext`. A value this version does not know (a policy added later)
-/// reads as `ShowUpdate`, never as an error: the envelope still decodes and
-/// the user is asked to update rather than losing the content silently.
+/// reads as `Later`, handled as `ShowUpdate`, never as an error: the
+/// envelope still decodes and the user is asked to update rather than
+/// losing the content silently.
 /// A kind never gains fields: new fields need a new kind (`ExtContent`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UnknownPolicy {
@@ -143,6 +144,19 @@ pub enum UnknownPolicy {
     Ignore,
     /// Show a placeholder asking the user to update the app.
     ShowUpdate,
+    /// A policy of a later version, kept as received so that the body
+    /// re-encodes to the bytes its frank commits to (spec §4.2); handled as
+    /// `ShowUpdate`.
+    Later(u8),
+}
+
+impl UnknownPolicy {
+    /// Whether a kind this version does not know shows a placeholder: any
+    /// policy but `Ignore`.
+    #[must_use]
+    pub fn shows_update(self) -> bool {
+        self != UnknownPolicy::Ignore
+    }
 }
 
 impl UnknownPolicy {
@@ -155,6 +169,7 @@ impl Serialize for UnknownPolicy {
         s.serialize_u8(match self {
             UnknownPolicy::Ignore => Self::IGNORE,
             UnknownPolicy::ShowUpdate => Self::SHOW_UPDATE,
+            UnknownPolicy::Later(b) => *b,
         })
     }
 }
@@ -163,8 +178,8 @@ impl<'de> Deserialize<'de> for UnknownPolicy {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> core::result::Result<Self, D::Error> {
         Ok(match u8::deserialize(d)? {
             Self::IGNORE => UnknownPolicy::Ignore,
-            // `SHOW_UPDATE` and any later value.
-            _ => UnknownPolicy::ShowUpdate,
+            Self::SHOW_UPDATE => UnknownPolicy::ShowUpdate,
+            later => UnknownPolicy::Later(later),
         })
     }
 }
@@ -1182,8 +1197,12 @@ mod tests {
         let read = |b: u8| postcard::from_bytes::<UnknownPolicy>(&[b]).unwrap();
         assert_eq!(read(0), UnknownPolicy::Ignore);
         assert_eq!(read(1), UnknownPolicy::ShowUpdate);
+        // Kept as read, so that the re-encoded body still matches its
+        // frank digest; shown as an update all the same.
         for b in [2, 7, 0x7f, 0x80, 0xff] {
-            assert_eq!(read(b), UnknownPolicy::ShowUpdate, "{b}");
+            assert_eq!(read(b), UnknownPolicy::Later(b), "{b}");
+            assert!(read(b).shows_update(), "{b}");
+            assert_eq!(postcard::to_allocvec(&read(b)).unwrap(), [b], "{b}");
         }
     }
 
@@ -1356,7 +1375,15 @@ mod tests {
         let list = DeviceList::sign(&root, 1, vec![cert]).unwrap();
         let bundle = crate::handshake::PrekeySecrets::generate(&mut rng, 0).bundle(&device, false);
         let bundle = crate::handshake::VersionedBundle::sign(&device, bundle, 0, 1);
-        ContactCard::sign(&root, "Alice", list, vec![bundle], Vec::new()).unwrap()
+        ContactCard::sign(
+            &root,
+            "Alice",
+            list,
+            vec![bundle],
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap()
     }
 
     fn request_contents() -> [(ExtContent, u16); 5] {
@@ -2061,6 +2088,71 @@ mod tests {
         };
         f(a);
         media
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// Anti-abuse lot 1.1: what a frank commits to. A text is encoded whole
+    /// with an empty reserved part; an album's keys, waveforms and previews
+    /// go to the reserved part, so that two albums differing only by a file
+    /// key share their redacted encoding and differ in digest; the digest
+    /// survives an encode/decode.
+    #[test]
+    fn frank_digest_reserves_attachment_secrets() {
+        use crate::attachment::crypto::FileKey;
+        use crate::envelope::{digest_of, redact};
+        let text = Body::Text("bonjour".into());
+        let r = redact(&text).unwrap();
+        assert!(r.reserved.is_empty());
+        assert_eq!(r.body, postcard::to_allocvec(&text).unwrap());
+        assert_eq!(r.digest(), digest_of(&r.body, &r.reserved_digest()));
+
+        for kind in [
+            MediaKind::Photo,
+            MediaKind::Video,
+            MediaKind::Voice,
+            MediaKind::File,
+        ] {
+            let one = attachment(kind, 9000);
+            let other = with_ref(one.clone(), |a| a.key = FileKey::from_bytes(&[9; 32]));
+            let first = album(vec![one.clone(), one.clone()]).to_body();
+            let second = album(vec![one.clone(), other]).to_body();
+            assert_ne!(first, second);
+            let (r1, r2) = (redact(&first).unwrap(), redact(&second).unwrap());
+            assert_eq!(r1.body, r2.body, "{kind:?}");
+            assert!(!r1.reserved.is_empty());
+            assert_ne!(r1.reserved_digest(), r2.reserved_digest(), "{kind:?}");
+            assert_ne!(r1.digest(), r2.digest(), "{kind:?}");
+            // Nothing secret left in the redacted encoding.
+            assert!(!contains(&r1.body, &[7; 32]), "{kind:?}");
+            assert!(contains(&r1.reserved, &[7; 32]), "{kind:?}");
+            let MediaSource::Attachment(a) = &one.source else {
+                unreachable!()
+            };
+            if let Some(w) = a.waveform {
+                assert!(!contains(&r1.body, &w), "{kind:?}");
+            }
+            if let Some(b) = &a.blurhash {
+                assert!(!contains(&r1.body, b.as_bytes()), "{kind:?}");
+            }
+            // The redacted body still decodes, its kind and caption kept.
+            let back: Body = postcard::from_bytes(&r1.body).unwrap();
+            let Body::Ext { kind: k, data, .. } = &back else {
+                panic!("ext expected")
+            };
+            let Some(ExtContent::Attachments { caption, items, .. }) =
+                ExtContent::decode(*k, data).unwrap()
+            else {
+                panic!("attachments expected")
+            };
+            assert_eq!((caption.as_str(), items.len()), ("Vacances", 2));
+            // Stable across encode/decode.
+            let wire = postcard::to_allocvec(&first).unwrap();
+            let decoded: Body = postcard::from_bytes(&wire).unwrap();
+            assert_eq!(redact(&decoded).unwrap().digest(), r1.digest(), "{kind:?}");
+        }
     }
 
     fn album(items: Vec<MediaRef>) -> ExtContent {

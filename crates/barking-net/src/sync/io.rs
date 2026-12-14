@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use barking_packet::MailboxId;
+use barking_proto::admission::AdmissionProof;
 use barking_proto::client::{Client, ClientError, FetchResume, FetchStop, Session};
 use barking_proto::push::{OwnerProof, Subscription};
 use barking_proto::{ErrorReason, NodeId, NodeInfoReport, NodeRecord};
@@ -69,6 +70,23 @@ pub struct DepositReply {
     pub pow_spent: u64,
 }
 
+/// What happened to a token request that reached the node or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueOutcome {
+    /// The node answered: the gate's sealed answer, or the node's refusal
+    /// (`UnknownGate`, `GateUnreachable`, `Unsupported` from an older node).
+    Answered(Result<Vec<u8>, ErrorReason>),
+    /// Proof-of-work budget exhausted: nothing sent.
+    PowBudget,
+}
+
+/// Answer to a token request, with the proof work it spent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueReply {
+    pub outcome: Result<IssueOutcome, DialError>,
+    pub pow_spent: u64,
+}
+
 /// A connection to a node kept for the whole sync.
 pub trait Connector {
     type Conn: Send;
@@ -108,6 +126,17 @@ pub trait Connector {
     ) -> impl Future<Output = Result<Option<NodeInfoReport>, DialError>> + Send {
         async { Ok(None) }
     }
+
+    /// The moderation bulletin the node holds, if issued after `have`
+    /// (see `Session::bulletin`), unchecked: `None` when it holds nothing
+    /// newer or refuses the request. `None` by default.
+    fn bulletin(
+        &self,
+        _conn: &mut Self::Conn,
+        _have: u64,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, DialError>> + Send {
+        async { Ok(None) }
+    }
 }
 
 /// Fetches on a kept connection (see `Session::fetch_resumable`).
@@ -133,13 +162,25 @@ pub trait Depositor: Connector {
     /// protocol 4: the message lifetime plus one hour).
     fn max_expiry_secs(&self, conn: &Self::Conn) -> u64;
 
-    /// Deposits `packet`, spending at most `pow_left` proof work.
+    /// Deposits `packet` with its admission proof if any (protocol 9),
+    /// spending at most `pow_left` proof work.
     fn deposit(
         &self,
         conn: &mut Self::Conn,
         packet: &[u8],
+        admission: Option<&AdmissionProof>,
         pow_left: u64,
     ) -> impl Future<Output = DepositReply> + Send;
+
+    /// Has the node relay the sealed token request to `gate` (anti-abuse
+    /// spec §8.3), spending at most `pow_left` proof work.
+    fn issue(
+        &self,
+        conn: &mut Self::Conn,
+        gate: NodeId,
+        sealed: &[u8],
+        pow_left: u64,
+    ) -> impl Future<Output = IssueReply> + Send;
 }
 
 /// Answer to a subscription, with the proof work it spent (even on
@@ -224,6 +265,14 @@ impl Connector for QuicDialer {
     ) -> Result<Option<NodeInfoReport>, DialError> {
         conn.info(relay).await.map_err(dial_error)
     }
+
+    async fn bulletin(&self, conn: &mut Session, have: u64) -> Result<Option<Vec<u8>>, DialError> {
+        match conn.bulletin(have).await {
+            // A node of an earlier protocol does not know the request.
+            Err(ClientError::Refused(_)) => Ok(None),
+            other => other.map_err(dial_error),
+        }
+    }
 }
 
 impl Fetcher for QuicDialer {
@@ -263,15 +312,41 @@ impl Depositor for QuicDialer {
         conn.max_expiry_secs()
     }
 
-    async fn deposit(&self, conn: &mut Session, packet: &[u8], pow_left: u64) -> DepositReply {
+    async fn deposit(
+        &self,
+        conn: &mut Session,
+        packet: &[u8],
+        admission: Option<&AdmissionProof>,
+        pow_left: u64,
+    ) -> DepositReply {
         let before = conn.pow_spent();
         conn.set_pow_budget(Some(before.saturating_add(pow_left)));
-        let outcome = match conn.deposit(packet).await {
+        let outcome = match conn.deposit_admitted(packet, admission).await {
             Ok(result) => Ok(DepositOutcome::Answered(result)),
             Err(ClientError::PowBudget) => Ok(DepositOutcome::PowBudget),
             Err(e) => Err(dial_error(e)),
         };
         DepositReply {
+            outcome,
+            pow_spent: conn.pow_spent().saturating_sub(before),
+        }
+    }
+
+    async fn issue(
+        &self,
+        conn: &mut Session,
+        gate: NodeId,
+        sealed: &[u8],
+        pow_left: u64,
+    ) -> IssueReply {
+        let before = conn.pow_spent();
+        conn.set_pow_budget(Some(before.saturating_add(pow_left)));
+        let outcome = match conn.issue(gate, sealed).await {
+            Ok(result) => Ok(IssueOutcome::Answered(result)),
+            Err(ClientError::PowBudget) => Ok(IssueOutcome::PowBudget),
+            Err(e) => Err(dial_error(e)),
+        };
+        IssueReply {
             outcome,
             pow_spent: conn.pow_spent().saturating_sub(before),
         }

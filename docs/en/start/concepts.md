@@ -25,11 +25,15 @@ Each device has its own keys (an Ed25519 signing key and an X25519 key agreement
 
 ## Contact card
 
-The contact card is what you give someone so they can write to you. It is signed by your root key and holds your public keys, the list of your devices, the keys needed to open a first session with each device, and up to three relay hints. As text, it starts with `barking2:`. `barking card` prints yours.
+The contact card is what you give someone so they can write to you. It is signed by your root key and holds your public keys, the list of your devices, the keys needed to open a first session with each device, and up to three relay hints. As text, it starts with `barking3:`. `barking card` prints yours.
 
 The keys for a first session rotate every week, so a card is valid for about a month: past 37 days, it is no longer used to write to you, and the app says the card is too old. Contacts you already have learn your new keys on their own.
 
-A card carries no secret. Sharing it lets someone write to you; it does not let them read your messages.
+A card carries no private key. Sharing it lets someone write to you; it does not let them read your messages.
+
+A card also carries an introduction secret, the same for all your devices. Without it, nobody finds where to leave you a first message. Renewing your card draws a new one: every card given out before stops working, including a printed code or a published link, and a request sent with an old card is lost. Contacts you already have and have not blocked receive the new card on their own.
+
+A card carries an **identity stamp** too: proof that about a minute of computation (Argon2id with 8 MiB of memory) went into this identity. Your device computes it once, in the background, right after you create or recover the identity; until it is done, the app shows "Preparing your identity…" and invitations wait. A card or a contact request without a valid stamp is refused. The stamp makes mass-produced identities cost something; it does not make one rare.
 
 ## Invitation and contact requests
 
@@ -79,6 +83,16 @@ Until its receipt comes back, a message stays in the outgoing queue. `barking ou
 ## Linked devices
 
 One identity can have up to eight devices. A new device joins through an exchange of files between it and a device that already holds the identity (offer, request, acceptance, finish), and can receive the encrypted history at the same time. Devices then keep each other up to date: messages sent, contacts added or removed, the list of devices. Removing a device from the signed list revokes it.
+
+## Reports
+
+You can report a contact or a contact request to NakoCorp, the publisher of the app. The app builds a **report file** and opens an e-mail to NakoCorp with it attached; nothing leaves before you send the e-mail. The file holds the contact's card, your fingerprint and the received messages you choose (none by default), in clear, and it is sealed so that only NakoCorp's moderation key opens it. Attachments are described, never attached.
+
+Each message you receive carries a **frank**: a commitment signed by the sender's device, which lets NakoCorp check that the reported message is the one that contact sent. The price is deniability: anyone who receives a message holds a proof, transferable to anyone, that its sender wrote it. See [Limits](limits.md#what-the-anti-abuse-measures-cost).
+
+## Moderation bulletin
+
+NakoCorp publishes, on nakocorp.com, a **moderation bulletin**: a list signed with Ed25519 of the identities it excludes, one hash per identity. Relays serve it to the clients, which check its signature against keys built into the app and apply it: messages and requests from an excluded identity are dropped, and you can no longer write to it. A contact who was excluded shows a banner that says so and since when. An excluded identity can still read what it receives, but can no longer send, and can contest the exclusion by e-mail with a signed appeal. A stale bulletin keeps applying; the Network tab shows its age.
 
 ## Transparency log
 

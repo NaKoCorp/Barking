@@ -14,12 +14,16 @@ argon2 = "0.6.0"
 assert_cmd = "2.2.2"
 barking-core = { path = "crates/barking-core" }
 barking-dht = { path = "crates/barking-dht" }
+barking-gate = { path = "crates/barking-gate" }
 barking-hybrid = { path = "crates/barking-hybrid" }
 barking-net = { path = "crates/barking-net" }
 barking-node = { path = "crates/barking-node" }
 barking-packet = { path = "crates/barking-packet" }
 barking-proto = { path = "crates/barking-proto" }
 bip39 = { version = "3.0.0", features = ["zeroize"] }
+# RSA blind signatures (RFC 9474) for admission tokens: accepted in plan 0.4,
+# unaudited; the RFC vectors go through our wrapper (barking-proto admission).
+blind-rsa-signatures = { version = "=0.19.0", default-features = false }
 blake3 = "1.8.7"
 chacha20 = { version = "0.10.2", features = ["rng"] }
 chacha20poly1305 = "0.11.0"
@@ -61,6 +65,8 @@ sha2 = "0.11.1"
 tempfile = "3.20.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false }
+# Bulletin fetch (node, CLI): TLS over tokio with the `ring` provider (no aws-lc).
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
 tracing = "0.1.44"
 # Node logs: text output only, filter by target (no env-filter nor
 # ANSI, no `log` bridge).
@@ -103,6 +109,16 @@ opt-level = 3
 [profile.dev.package.sha3]
 opt-level = 3
 [profile.dev.package.chacha20]
+opt-level = 3
+# RSA-2048 key generation and blind signatures (admission, the gate's day
+# keys) take seconds each without optimization.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.blind-rsa-signatures]
 opt-level = 3
 [profile.dev.package.poly1305]
 opt-level = 3

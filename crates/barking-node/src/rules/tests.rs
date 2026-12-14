@@ -51,7 +51,7 @@ fn nonce_for(s: &NodeStore, pol: &Policy, p: &Packet) -> u64 {
 }
 
 fn put(s: &mut NodeStore, p: &Packet) -> core::result::Result<(), ErrorReason> {
-    deposit(s, &policy(), &p.encode(), nonce(p), NOW).unwrap()
+    deposit(s, &policy(), &p.encode(), nonce(p), None, NOW).unwrap()
 }
 
 fn ok_msg(n: u8, mailbox: u8) -> Packet {
@@ -78,7 +78,7 @@ fn msg_and_ack(n: u8, mailbox: u8) -> (Packet, [u8; 16], Packet) {
 }
 
 fn put_ack(s: &mut NodeStore, a: &Packet) -> core::result::Result<(), ErrorReason> {
-    deposit(s, &policy(), &a.encode(), 0, NOW).unwrap()
+    deposit(s, &policy(), &a.encode(), 0, None, NOW).unwrap()
 }
 
 #[test]
@@ -93,12 +93,12 @@ fn deposit_inside_open_transaction() {
 #[test]
 fn rejects_malformed() {
     let (_d, mut s) = store();
-    let r = deposit(&mut s, &policy(), &[1, 2, 3], 0, NOW).unwrap();
+    let r = deposit(&mut s, &policy(), &[1, 2, 3], 0, None, NOW).unwrap();
     assert_eq!(r, Err(ErrorReason::Malformed));
     let mut bytes = ok_msg(1, 1).encode();
     bytes[0] = 9; // version inconnue
     assert_eq!(
-        deposit(&mut s, &policy(), &bytes, 0, NOW).unwrap(),
+        deposit(&mut s, &policy(), &bytes, 0, None, NOW).unwrap(),
         Err(ErrorReason::Malformed)
     );
 }
@@ -147,13 +147,13 @@ fn rejects_wrong_tier() {
     let mut bytes = p.encode();
     bytes.push(0); // 246 bytes for tier S
     assert_eq!(
-        deposit(&mut s, &policy(), &bytes, nonce(&p), NOW).unwrap(),
+        deposit(&mut s, &policy(), &bytes, nonce(&p), None, NOW).unwrap(),
         Err(ErrorReason::WrongTier)
     );
     let mut short = p.encode();
     short.truncate(200);
     assert_eq!(
-        deposit(&mut s, &policy(), &short, nonce(&p), NOW).unwrap(),
+        deposit(&mut s, &policy(), &short, nonce(&p), None, NOW).unwrap(),
         Err(ErrorReason::WrongTier)
     );
 }
@@ -166,7 +166,7 @@ fn rejects_weak_pow() {
         pow_bits: 20,
         ..policy()
     };
-    let r = deposit(&mut s, &strict, &p.encode(), nonce(&p), NOW).unwrap();
+    let r = deposit(&mut s, &strict, &p.encode(), nonce(&p), None, NOW).unwrap();
     assert_eq!(r, Err(ErrorReason::PowTooWeak));
     assert_eq!(s.stats().unwrap().packets, 0);
 }
@@ -181,19 +181,19 @@ fn rejects_full_mailbox() {
     for n in 1..=2 {
         let p = ok_msg(n, 1);
         assert_eq!(
-            deposit(&mut s, &pol, &p.encode(), nonce(&p), NOW).unwrap(),
+            deposit(&mut s, &pol, &p.encode(), nonce(&p), None, NOW).unwrap(),
             Ok(())
         );
     }
     let p = ok_msg(3, 1);
     assert_eq!(
-        deposit(&mut s, &pol, &p.encode(), nonce(&p), NOW).unwrap(),
+        deposit(&mut s, &pol, &p.encode(), nonce(&p), None, NOW).unwrap(),
         Err(ErrorReason::MailboxFull)
     );
     // Another mailbox stays open.
     let q = ok_msg(4, 2);
     assert_eq!(
-        deposit(&mut s, &pol, &q.encode(), nonce(&q), NOW).unwrap(),
+        deposit(&mut s, &pol, &q.encode(), nonce(&q), None, NOW).unwrap(),
         Ok(())
     );
 }
@@ -210,7 +210,7 @@ fn rejects_when_node_full() {
         assert_eq!(
             {
                 let n = nonce_for(&s, &pol, &p);
-                deposit(&mut s, &pol, &p.encode(), n, NOW)
+                deposit(&mut s, &pol, &p.encode(), n, None, NOW)
             }
             .unwrap(),
             Ok(())
@@ -221,7 +221,7 @@ fn rejects_when_node_full() {
     assert_eq!(
         {
             let n = nonce_for(&s, &pol, &p);
-            deposit(&mut s, &pol, &p.encode(), n, NOW)
+            deposit(&mut s, &pol, &p.encode(), n, None, NOW)
         }
         .unwrap(),
         Err(ErrorReason::NodeFull)
@@ -287,7 +287,7 @@ fn ack_needs_no_pow() {
         ..policy()
     };
     assert_eq!(
-        deposit(&mut s, &strict, &a.encode(), 0, NOW).unwrap(),
+        deposit(&mut s, &strict, &a.encode(), 0, None, NOW).unwrap(),
         Ok(())
     );
 }
@@ -457,7 +457,7 @@ fn short_expiry_ack_cannot_resurrect_message() {
     let later = u64::from(m.expires_at);
     s.purge_expired(later).unwrap();
     assert_eq!(s.stats().unwrap().acks, 1);
-    let r = deposit(&mut s, &policy(), &m.encode(), nonce(&m), later).unwrap();
+    let r = deposit(&mut s, &policy(), &m.encode(), nonce(&m), None, later).unwrap();
     assert_eq!(r, Err(ErrorReason::Expired));
     s.purge_expired(later + barking_packet::ACK_GRACE_SECS)
         .unwrap();
@@ -509,9 +509,12 @@ fn ack_respects_node_full() {
         ..policy()
     };
     let (m, _sec, a) = msg_and_ack(1, 1);
-    let r = deposit(&mut s, &pol, &m.encode(), nonce(&m), NOW).unwrap();
+    let r = deposit(&mut s, &pol, &m.encode(), nonce(&m), None, NOW).unwrap();
     assert_eq!(r, Ok(()));
-    assert_eq!(deposit(&mut s, &pol, &a.encode(), 0, NOW).unwrap(), Ok(()));
+    assert_eq!(
+        deposit(&mut s, &pol, &a.encode(), 0, None, NOW).unwrap(),
+        Ok(())
+    );
     // Positive delta: cap lowered below an ack's size, but the acknowledged
     // packet is smaller than the ack (empty payload in tier S = 245 bytes
     // too, so we simulate via a reduced cap after deposit).
@@ -529,7 +532,7 @@ fn ack_respects_node_full() {
         ..policy()
     };
     assert_eq!(
-        deposit(&mut s2, &tiny, &a2.encode(), 0, NOW).unwrap(),
+        deposit(&mut s2, &tiny, &a2.encode(), 0, None, NOW).unwrap(),
         Err(ErrorReason::NodeFull)
     );
     assert_eq!(s2.stats().unwrap().packets, 1);
@@ -617,12 +620,12 @@ fn pow_is_progressive_per_mailbox() {
         .find(|n| pow::check(&h, &p.mailbox, *n, BITS) && !pow::check(&h, &p.mailbox, *n, BITS + 1))
         .unwrap();
     assert_eq!(
-        deposit(&mut s2, &pol, &p.encode(), weak, NOW).unwrap(),
+        deposit(&mut s2, &pol, &p.encode(), weak, None, NOW).unwrap(),
         Err(ErrorReason::PowTooWeak)
     );
     let strong = pow::solve(&h, &p.mailbox, BITS + 1).unwrap();
     assert_eq!(
-        deposit(&mut s2, &pol, &p.encode(), strong, NOW).unwrap(),
+        deposit(&mut s2, &pol, &p.encode(), strong, None, NOW).unwrap(),
         Ok(())
     );
     let _ = &mut s;
@@ -633,7 +636,7 @@ fn received_at_rounded_to_minute() {
     let (_d, mut s) = store();
     let p = ok_msg(1, 1);
     let now = NOW + 37; // NOW is a multiple of 60
-    deposit(&mut s, &policy(), &p.encode(), nonce(&p), now)
+    deposit(&mut s, &policy(), &p.encode(), nonce(&p), None, now)
         .unwrap()
         .unwrap();
     let r: i64 = s
@@ -681,11 +684,11 @@ fn pow_is_bound_to_content() {
         })
         .unwrap();
     assert_eq!(
-        deposit(&mut s, &policy(), &other.encode(), n, NOW).unwrap(),
+        deposit(&mut s, &policy(), &other.encode(), n, None, NOW).unwrap(),
         Err(ErrorReason::PowTooWeak)
     );
     assert_eq!(
-        deposit(&mut s, &policy(), &real.encode(), n, NOW).unwrap(),
+        deposit(&mut s, &policy(), &real.encode(), n, None, NOW).unwrap(),
         Ok(())
     );
     assert_eq!(s.stats().unwrap().packets, 1);
@@ -911,14 +914,14 @@ fn pow_surcharge_by_tier() {
         if extra > 0 {
             let weak = exact_nonce(&p, BITS + extra - 1);
             assert_eq!(
-                deposit(&mut s, &policy(), &bytes, weak, NOW).unwrap(),
+                deposit(&mut s, &policy(), &bytes, weak, None, NOW).unwrap(),
                 Err(ErrorReason::PowTooWeak),
                 "{tier:?}"
             );
         }
         let ok = exact_nonce(&p, BITS + extra);
         assert_eq!(
-            deposit(&mut s, &policy(), &bytes, ok, NOW).unwrap(),
+            deposit(&mut s, &policy(), &bytes, ok, None, NOW).unwrap(),
             Ok(()),
             "{tier:?}"
         );
@@ -948,14 +951,14 @@ fn pow_surcharge_by_global_fill() {
         if extra > 0 {
             let weak = exact_nonce(&p, BITS + extra - 1);
             assert_eq!(
-                deposit(&mut s, &pol, &bytes, weak, NOW).unwrap(),
+                deposit(&mut s, &pol, &bytes, weak, None, NOW).unwrap(),
                 Err(ErrorReason::PowTooWeak),
                 "stored={stored}"
             );
         }
         let ok = exact_nonce(&p, BITS + extra);
         assert_eq!(
-            deposit(&mut s, &pol, &bytes, ok, NOW).unwrap(),
+            deposit(&mut s, &pol, &bytes, ok, None, NOW).unwrap(),
             Ok(()),
             "stored={stored}"
         );
@@ -979,7 +982,7 @@ fn base_only_nonce(p: &Packet) -> u64 {
 }
 
 fn copy(s: &mut NodeStore, p: &Packet, pow_nonce: u64) -> core::result::Result<(), ErrorReason> {
-    store_copy(s, &policy(), &p.encode(), pow_nonce, NOW).unwrap()
+    store_copy(s, &policy(), &p.encode(), pow_nonce, None, NOW).unwrap()
 }
 
 #[test]
@@ -1008,7 +1011,7 @@ fn store_copy_requires_only_base_pow() {
     assert!(required_pow_bits(&s, &policy(), &p.mailbox, p.tier).unwrap() > BITS);
     // The deposit requires the progressive proof, replication only the base.
     assert_eq!(
-        deposit(&mut s, &policy(), &p.encode(), weak, NOW).unwrap(),
+        deposit(&mut s, &policy(), &p.encode(), weak, None, NOW).unwrap(),
         Err(ErrorReason::PowTooWeak)
     );
     assert_eq!(copy_pow_ok(&policy(), &p.encode(), weak), Ok(()));
@@ -1029,7 +1032,7 @@ fn copy_pow_too_weak() {
     );
     let (_d, mut s) = store();
     assert_eq!(
-        store_copy(&mut s, &strict, &p.encode(), nonce(&p), NOW).unwrap(),
+        store_copy(&mut s, &strict, &p.encode(), nonce(&p), None, NOW).unwrap(),
         Err(ErrorReason::PowTooWeak)
     );
     // An ack requires no proof; unreadable bytes are refused.
@@ -1090,11 +1093,11 @@ fn store_copy_respects_quotas() {
     let a = ok_msg(1, 1);
     let b = ok_msg(2, 1);
     assert_eq!(
-        store_copy(&mut s, &small, &a.encode(), nonce(&a), NOW).unwrap(),
+        store_copy(&mut s, &small, &a.encode(), nonce(&a), None, NOW).unwrap(),
         Ok(())
     );
     assert_eq!(
-        store_copy(&mut s, &small, &b.encode(), nonce(&b), NOW).unwrap(),
+        store_copy(&mut s, &small, &b.encode(), nonce(&b), None, NOW).unwrap(),
         Err(ErrorReason::MailboxFull)
     );
     let tiny = Policy {
@@ -1103,7 +1106,7 @@ fn store_copy_respects_quotas() {
     };
     let c = ok_msg(3, 2);
     assert_eq!(
-        store_copy(&mut s, &tiny, &c.encode(), nonce(&c), NOW).unwrap(),
+        store_copy(&mut s, &tiny, &c.encode(), nonce(&c), None, NOW).unwrap(),
         Err(ErrorReason::NodeFull)
     );
 }
@@ -1125,7 +1128,7 @@ fn holdings_pages_and_hashes() {
         m.id = ack::packet_id_for(&secret);
         m.payload = secret.to_vec();
         assert_eq!(
-            store_copy(&mut s, &pol, &m.encode(), nonce(&m), NOW).unwrap(),
+            store_copy(&mut s, &pol, &m.encode(), nonce(&m), None, NOW).unwrap(),
             Ok(())
         );
         all.push((m, secret));
@@ -1143,7 +1146,7 @@ fn holdings_pages_and_hashes() {
             payload,
         };
         assert_eq!(
-            store_copy(&mut s, &pol, &a.encode(), 0, NOW).unwrap(),
+            store_copy(&mut s, &pol, &a.encode(), 0, None, NOW).unwrap(),
             Ok(())
         );
     }
@@ -1199,4 +1202,107 @@ fn copy_items_acks_first() {
             .is_empty()
     );
     assert!(copy_items(&s, &mb(2), NOW).unwrap().unwrap().is_empty());
+}
+
+/// An admission proof for `p` under a token of a fresh day key, and that
+/// key's section (closed).
+fn admitted(p: &Packet) -> (barking_proto::admission::Section, AdmissionProof) {
+    use barking_proto::admission::{DaySecret, Section, blind, day_of};
+    let secret = DaySecret::generate(day_of(NOW)).unwrap();
+    let key = secret.public().unwrap();
+    let (pending, blinded) = blind(&key, &mut rand::rng()).unwrap();
+    let token = pending
+        .finalize(&key, &secret.sign(&blinded).unwrap())
+        .unwrap();
+    let section = Section {
+        open: false,
+        gates: Vec::new(),
+        keys: vec![key],
+    };
+    (section, token.prove(&pow::content_hash(&p.encode())))
+}
+
+#[test]
+fn a_proof_is_kept_copied_and_never_fetched() {
+    let (_d, mut s) = store();
+    let p = ok_msg(1, 1);
+    let (section, proof) = admitted(&p);
+    let rule = crate::moderation::Rule::Closed(std::sync::Arc::new(section));
+    let bytes = p.encode();
+    assert_eq!(admit(&rule, &bytes, Some(&proof), NOW, false), Ok(()));
+    assert_eq!(
+        deposit(&mut s, &policy(), &bytes, nonce(&p), Some(&proof), NOW).unwrap(),
+        Ok(())
+    );
+    // A fetch returns the packet's bytes, the proof stays on the node.
+    let (page, _) = fetch(&s, &[p.mailbox], None, 1 << 20).unwrap().unwrap();
+    assert_eq!(page, vec![bytes.clone()]);
+    // A copy carries it, and it verifies on the peer.
+    let copies = copy_items(&s, &p.mailbox, NOW).unwrap().unwrap();
+    assert_eq!(copies[0].admission.as_ref(), Some(&proof));
+    let (_d2, mut peer) = store();
+    assert_eq!(
+        admit(
+            &rule,
+            &copies[0].bytes,
+            copies[0].admission.as_ref(),
+            NOW,
+            true
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        store_copy(
+            &mut peer,
+            &policy(),
+            &copies[0].bytes,
+            copies[0].pow,
+            copies[0].admission.as_ref(),
+            NOW
+        )
+        .unwrap(),
+        Ok(())
+    );
+    // The same packet again is no new use of the key.
+    assert_eq!(
+        deposit(&mut s, &policy(), &bytes, nonce(&p), Some(&proof), NOW).unwrap(),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_admission_key_serves_one_packet_and_acks_need_none() {
+    let (_d, mut s) = store();
+    let p = ok_msg(1, 1);
+    let (section, proof) = admitted(&p);
+    assert_eq!(
+        deposit(&mut s, &policy(), &p.encode(), nonce(&p), Some(&proof), NOW).unwrap(),
+        Ok(())
+    );
+    // Another packet under the same key: refused even with its own
+    // signature, by the store.
+    let q = ok_msg(2, 3);
+    assert_eq!(
+        deposit(&mut s, &policy(), &q.encode(), nonce(&q), Some(&proof), NOW).unwrap(),
+        Err(ErrorReason::NotAdmitted)
+    );
+    // Acknowledgements pass a closed rule without a proof.
+    let rule = crate::moderation::Rule::Closed(std::sync::Arc::new(section));
+    let (_m, _secret, a) = msg_and_ack(5, 1);
+    assert_eq!(admit(&rule, &a.encode(), None, NOW, false), Ok(()));
+    // An open rule asks nothing of a message.
+    assert_eq!(
+        admit(
+            &crate::moderation::Rule::Open,
+            &q.encode(),
+            None,
+            NOW,
+            false
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        admit(&rule, &q.encode(), None, NOW, false),
+        Err(ErrorReason::NotAdmitted)
+    );
 }

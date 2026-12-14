@@ -62,7 +62,7 @@ Prints the fingerprint of the identity.
 barking card --display-name <NAME>
 ```
 
-Prints your contact card (`barking2:…`) and stores the display name, which your next invitations carry. See [Identity](identity.md#show-your-contact-card).
+Prints your contact card (`barking3:…`) and stores the display name, which your next invitations carry. See [Identity](identity.md#show-your-contact-card).
 
 | Option | Description |
 |---|---|
@@ -346,6 +346,117 @@ Walks the network from the seeds of `BARKING_SEEDS` and writes the nodes that an
 | `--out <FILE>` | Output file. Default: standard output. |
 | `--deadline <SECS>` | Overall time limit, in seconds. Default: `600`. |
 | `--ipdb <FILE>` | IP base (`ipdb.bin`) to place each node by the address it answered on. |
+
+## Moderation keys
+
+These commands create the keys NakoCorp uses for moderation. They need no identity, and a user never runs them.
+
+### barking keys new
+
+```text
+barking keys new <moderation|bulletin|reserve> --out <FILE>
+```
+
+Creates a key pair, writes its private half to `<FILE>` (one line, permissions `0600`) and prints its public half. An existing file is never overwritten: `<FILE> already exists`.
+
+| Kind | Key | Public half |
+|---|---|---|
+| `moderation` | Hybrid X25519 + ML-KEM-768 key that report files are sealed to. | 1,216 bytes |
+| `bulletin` | Ed25519 key that signs the moderation bulletin at each deployment of the site. | 32 bytes |
+| `reserve` | Ed25519 key kept offline. It only signs a bulletin that retires the bulletin key. | 32 bytes |
+
+The public half is printed as two lines:
+
+```text
+keyid=<16 hexadecimal characters: the first 8 bytes of SHA-256 of the public key>
+public=<the public key in hexadecimal>
+```
+
+### barking keys public
+
+```text
+barking keys public <FILE>
+```
+
+Prints the two lines of `keys new` again from a private key file. Any other file: `Not a moderation, bulletin or reserve key file`.
+
+### barking bulletin verify
+
+```text
+barking bulletin verify <FILE|URL> [--key <HEX>]... [--after <SECS>]
+```
+
+Checks a moderation bulletin, from a file or an `https://` address, and prints its date (`issued_at`), its expiry (`expires_at`), its number of exclusions, the keys it retires and whether it is stale. A refused bulletin prints the reason: `Bulletin refused: …`.
+
+| Option | Effect |
+|---|---|
+| `--key <HEX>` | A trusted public key (64 hexadecimal characters, the `public=` line of `keys public`), instead of the keys built into Barking. Repeatable. |
+| `--after <SECS>` | The date of the last accepted bulletin: an older one is refused. |
+
+### barking bulletin sign-reserve
+
+```text
+barking bulletin sign-reserve --key <FILE> --payload <FILE> --out <FILE>
+```
+
+Signs a bulletin by hand with the reserve key, after the bulletin key was compromised. `<FILE>` after `--payload` holds the JSON to sign; its `retired_keys` must name at least one key, otherwise the reserve key does not sign: `The reserve key only signs a bulletin that retires a key`. An existing output file is never overwritten.
+
+### barking gate-keys
+
+```text
+barking gate-keys <HOST:PORT> <ID>
+```
+
+Asks an admission gate for its public day keys and prints them as JSON, one entry per day (`day`, `n`): what the site's build writes into the bulletin's `admission.keys`. `<ID>` is the gate's identifier, from its entry in the bulletin. Every key is checked before it is printed. Needs no identity. A gate that does not answer prints `Gate not reached: …`.
+
+### barking appeal new
+
+```text
+barking appeal new --out <FILE>
+```
+
+Writes my appeal against an exclusion of my identity: one line, dated now and signed by this device with my identity's device list. It proves that its author controls the excluded identity. Paste it into the mail to `support@nakocorp.com`. An existing output file is never overwritten.
+
+### barking appeal verify
+
+```text
+barking appeal verify <FILE>
+```
+
+Checks an appeal and prints the identity it proves (`identity=`), its exclusion entry (`entry=`, as in the bulletin), its date (`at=`) and the name of the device that signed it (`device=`). Needs no identity. A refused appeal prints the reason: `Appeal refused: …`.
+
+## Reports
+
+A report file carries messages a contact sent, with the proof that they sent them. It is sealed to NakoCorp's moderation key: only NakoCorp opens it. The app builds one when you report a contact; these commands do the same from the command line, and let NakoCorp check one.
+
+### barking report new
+
+```text
+barking report new <CONTACT> --key <FILE> [--category <CATEGORY>] [--request] --out <FILE>
+```
+
+Writes a report file on `<CONTACT>` (alias or fingerprint) with every message of theirs that can be reported, the latest 100 at most. Only messages received from the contact, with their proof, can be. An attachment is described (type, size), never joined.
+
+| Option | Effect |
+|---|---|
+| `--key <FILE>` | The moderation key's public lines, as `barking keys public` prints them. |
+| `--category <CATEGORY>` | `illegal`, `harassment`, `intimate-images`, `spam` or `other` (default). |
+| `--request` | Reports a contact request instead of a contact: `<CONTACT>` is the requester's fingerprint. The file carries the requester's card and the proof of their invitation, not the held messages. |
+| `--out <FILE>` | The file to write. An existing file is never overwritten: `<FILE> already exists`. |
+
+### barking report open
+
+```text
+barking report open <FILE> --key <FILE>
+```
+
+Opens a report file with the moderation key's private file (`barking keys new moderation`). Needs no identity. Prints the reporter, the reported identity and its devices, then each message with its date, its device and its verdict: `verified`, or `NOT VERIFIED` with the reason (unknown device, device of another identity, certificate, or a frank that does not match the content, date, device or recipient). It ends with the exclusion entry of the reported identity, ready for the moderation bulletin:
+
+```text
+Exclusion entry: { "id": "<64 hexadecimal characters>", "since": "<today>" }
+```
+
+Another key, or an altered file: `The report does not open with this key (wrong key or altered file)`. A file over 512 KiB: `Report file too large`.
 
 ## Environment variables
 

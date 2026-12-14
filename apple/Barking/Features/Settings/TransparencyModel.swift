@@ -6,7 +6,8 @@ import Observation
 /// translates, the core's English `describe()` is never shown.
 enum LogText {
     /// Args that are Unix seconds, by key: shown as a date.
-    private static let dateArgs: [String: Int] = ["log.packet_sealed": 2, "log.attachment_stored": 2]
+    private static let dateArgs: [String: Int] = ["log.packet_sealed": 2, "log.attachment_stored": 2,
+                                                  "log.bulletin_accepted": 0, "log.bulletin_stale": 0]
     /// Args that are sizes in bytes, by key: shown as a file size.
     private static let byteArgs: [String: Set<Int>] = ["log.attachment_stored": [3, 4]]
     /// Args that are counts, by key: the text has plural forms (stringsdict).
@@ -91,7 +92,7 @@ enum LogGlyph: Equatable {
              "log.attachment_stored", "log.attachment_erased": .sent
         case "log.packet_opened", "log.node_fetch", "log.duplicate_ignored", "log.rescue_received": .received
         case "log.ack_verified": .verified
-        case "log.contact_key_changed", "log.decrypt_failed", "log.rescue_key_refused": .warning
+        case "log.contact_key_changed", "log.decrypt_failed", "log.rescue_key_refused", "log.bulletin_stale": .warning
         case "log.node_avoided", "log.node_blocked", "log.node_unblocked": .node
         case "log.device_linked", "log.link_finished", "log.sync_applied", "log.sync_skipped",
              "log.contact_card_updated", "log.bundle_updated", "log.history_imported", "log.own_devices_updated", "log.seal_skipped",

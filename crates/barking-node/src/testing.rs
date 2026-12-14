@@ -160,6 +160,12 @@ pub struct NodeSpec {
     pub chunk_rate: Option<u64>,
     /// `ServerConfig::idle_timeout`; `None`: the spec's.
     pub idle_timeout: Option<Duration>,
+    /// Keys the node's moderation bulletins are checked against; `None`:
+    /// the pinned ones. The test feeds bulletins through
+    /// `TestNode::moderation`.
+    pub bulletin_keys: Option<Vec<ed25519_dalek::VerifyingKey>>,
+    /// `ServerConfig::test_gate_addr`.
+    pub gate_addr: Option<SocketAddr>,
 }
 
 impl NodeSpec {
@@ -185,6 +191,8 @@ impl NodeSpec {
             chunk_held_percent: 100,
             chunk_rate: None,
             idle_timeout: None,
+            bulletin_keys: None,
+            gate_addr: None,
         }
     }
 }
@@ -197,6 +205,8 @@ pub struct TestNode {
     pub v6: Option<SocketAddr>,
     pub id: NodeId,
     pub stats: Arc<ServerStats>,
+    /// The node's moderation bulletin, to feed with `Moderation::accept`.
+    pub moderation: Arc<crate::moderation::Moderation>,
     spec: NodeSpec,
     stop: oneshot::Sender<()>,
     task: JoinHandle<crate::Result<()>>,
@@ -410,6 +420,11 @@ fn launch(
     cfg.wake = spec.wake.clone();
     cfg.wake_allow_private = spec.wake_allow_private;
     cfg.version = spec.version;
+    if let Some(keys) = &spec.bulletin_keys {
+        cfg.moderation = Arc::new(crate::moderation::Moderation::new(keys.clone()));
+    }
+    cfg.test_gate_addr = spec.gate_addr;
+    let moderation = Arc::clone(&cfg.moderation);
     let stats = Arc::clone(&cfg.stats);
     let store = NodeStore::open(dir.path().join("node.db")).expect("node database");
     let (tx, rx) = oneshot::channel::<()>();
@@ -425,6 +440,7 @@ fn launch(
         v6: None,
         id,
         stats,
+        moderation,
         spec,
         stop: tx,
         task,

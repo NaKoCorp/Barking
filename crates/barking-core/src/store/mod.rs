@@ -938,15 +938,14 @@ impl Store {
         Ok(store)
     }
 
-    /// A new (empty) database gets the whole schema. A v14 one is migrated
-    /// (`schema::migrate_14`). Any other must be at `SCHEMA_VERSION`
-    /// (`check_version`): nothing older is migrated (blank slate, spec PQ
-    /// "Contraintes"). Nothing is written to a refused database.
+    /// A new (empty) database gets the whole schema. Any other must be at
+    /// `SCHEMA_VERSION` (`check_version`): nothing older is migrated (blank
+    /// slate, anti-abuse spec §3.3). Nothing is written to a refused
+    /// database.
     ///
-    /// The schema is created, or migrated, under `BEGIN IMMEDIATE`, the
-    /// emptiness or the version checked again inside: two first openings
-    /// at once (the app and its extension) create or migrate it once, the
-    /// second one then checks the version.
+    /// The schema is created under `BEGIN IMMEDIATE`, the emptiness checked
+    /// again inside: two first openings at once (the app and its extension)
+    /// create it once, the second one then checks the version.
     fn apply_schema(&self) -> Result<()> {
         if self.object_count()? == 0 {
             let tx = rusqlite::Transaction::new_unchecked(
@@ -959,25 +958,6 @@ impl Store {
                 .map_err(map_err)?;
             if empty == 0 {
                 schema::create(&tx).map_err(map_err)?;
-            }
-            tx.commit().map_err(map_err)?;
-        } else if self.has_meta()?
-            && self.get_meta::<u32>("schema_version")? == Some(schema::MIGRATED_FROM)
-        {
-            let tx = rusqlite::Transaction::new_unchecked(
-                &self.conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )
-            .map_err(map_err)?;
-            let version: Option<Vec<u8>> = tx
-                .query_row("SELECT v FROM meta WHERE k = 'schema_version'", [], |r| {
-                    r.get(0)
-                })
-                .optional()
-                .map_err(map_err)?;
-            let version = version.and_then(|v| postcard::from_bytes::<u32>(&v).ok());
-            if version == Some(schema::MIGRATED_FROM) {
-                schema::migrate_14(&tx).map_err(map_err)?;
             }
             tx.commit().map_err(map_err)?;
         }
@@ -1005,11 +985,9 @@ impl Store {
     /// Checks the schema version of a database that holds objects.
     /// `IncompatibleStore` only when an earlier version is positively shown:
     /// no `meta` table, no `schema_version` row, or a version below
-    /// `SCHEMA_VERSION` other than `MIGRATED_FROM`. A newer version is
-    /// `Store`, and so is a v14 one (`open_read` before the writer migrated
-    /// it: never erased); any read error (busy, I/O, an undecodable version)
-    /// is returned as it is, never taken for an old database: the app
-    /// erases an incompatible one.
+    /// `SCHEMA_VERSION`. A newer version is `Store`; any read error (busy,
+    /// I/O, an undecodable version) is returned as it is, never taken for an
+    /// old database: the app erases an incompatible one.
     fn check_version(&self) -> Result<()> {
         if !self.has_meta()? {
             return Err(CoreError::IncompatibleStore);
@@ -1019,9 +997,6 @@ impl Store {
             Some(v) if v > schema::SCHEMA_VERSION => Err(CoreError::Store(
                 "database newer than this version of Barking".into(),
             )),
-            Some(schema::MIGRATED_FROM) => {
-                Err(CoreError::Store("database schema not current".into()))
-            }
             Some(_) | None => Err(CoreError::IncompatibleStore),
         }
     }

@@ -163,3 +163,52 @@ pub const ATTACHMENT_AAD: &[u8] = b"barking/v1/attachment";
 
 /// Signature domain of a chunk deletion (shared with `barking-proto`).
 pub const CHUNK_DELETE: &[u8] = b"barking/v1/chunk-delete";
+
+/// HKDF info of the moderation seal (spec §5.2): the AEAD key of a file
+/// sealed to the moderation key (`moderation.rs`).
+pub const MODERATION_SEAL: &[u8] = b"barking/v0/moderation-seal";
+
+/// HKDF label deriving the moderation key's X25519 secret from its secret.
+pub const MODERATION_SEAL_X25519: &[u8] = b"barking/v0/moderation-seal/x25519";
+
+/// HKDF label deriving the moderation key's ML-KEM-768 seed from its secret.
+pub const MODERATION_SEAL_MLKEM: &[u8] = b"barking/v0/moderation-seal/mlkem";
+
+/// BLAKE3 context of an identity's exclusion entry in the moderation
+/// bulletin (spec §6.3): `derive_key(EXCLUSION_ENTRY, fingerprint)`.
+pub const EXCLUSION_ENTRY: &str = "barking/v0/exclusion-entry";
+
+/// Signature domain of an appeal against an exclusion, by a device of the
+/// excluded identity (anti-abuse spec §6.7).
+pub const APPEAL: &[u8] = b"barking/v0/appeal";
+/// Context of a token request sealed to a gate (spec §8.3): the HKDF info
+/// prefix of the moderation seal's layout.
+pub const GATE_SEAL: &[u8] = b"barking/v0/gate-seal";
+/// Derivation of the gate seal key's X25519 half from its secret.
+pub const GATE_SEAL_X25519: &[u8] = b"barking/v0/gate-seal/x25519";
+/// Derivation of the gate seal key's ML-KEM half from its secret.
+pub const GATE_SEAL_MLKEM: &[u8] = b"barking/v0/gate-seal/mlkem";
+/// A device's signature of a token request (spec §8.3).
+pub const ADMISSION_ISSUE: &[u8] = b"barking/v0/admission-issue";
+/// The gate's answer, encrypted with the request's reply key.
+pub const ADMISSION_REPLY: &[u8] = b"barking/v0/admission-reply";
+
+/// BLAKE3 context of the first introduction secret of an identity, derived
+/// from its first device's secret keys (`contact::Intro::first`).
+pub const INTRO_FIRST: &str = "barking/v3/intro-first";
+
+/// Prefix of the salt of an identity stamp (anti-abuse spec F3 §7.3):
+/// `BLAKE3(IDENTITY_STAMP || root key)` (`crate::stamp`).
+pub const IDENTITY_STAMP: &[u8] = b"barking/v0/identity-stamp";
+
+/// BLAKE3 context of the key of a frank's engagement, derived from its
+/// salt (spec §4.2).
+pub const FRANK_COMMIT: &str = "barking/v0/frank-commit";
+
+/// Key-derivation context of a frank's salt, derived from the message
+/// identifier and the recipient device, never sent (anti-abuse spec §4.2).
+pub const FRANK_SALT: &str = "barking/v0/frank-salt";
+
+/// Signature domain of a frank: the sending device signs `FRANK ||
+/// engagement` (spec §4.2).
+pub const FRANK: &[u8] = b"barking/v0/frank";

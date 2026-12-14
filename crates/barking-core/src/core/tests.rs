@@ -10,9 +10,15 @@ use crate::handshake::{PrekeyBundle, PrekeySecrets, VersionedBundle};
 use crate::identity::{
     DeviceCertificate, DeviceId, DeviceKeys, DeviceList, DevicePublic, RootIdentity,
 };
-use crate::mailbox::day_of;
+use crate::mailbox::{day_of, rescue_mailbox};
 use crate::packet::{ACK_GRACE_SECS, DEFAULT_HOPS, DEFAULT_TTL_SECS, Kind, Tier, ack};
 use crate::store::{Direction, MessageId, MessageStatus, ReactionRow, SessionRow};
+
+/// The introduction mailbox of `core`'s device for `day`, under its
+/// identity's current introduction secret.
+fn own_intro_mailbox(core: &Core, day: u32) -> Option<MailboxId> {
+    intro_mailbox(&core.device.public(), day, &core.intro().unwrap())
+}
 use crate::transparency::{SyncKind, TransparencyEvent};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -102,12 +108,46 @@ fn forge(from: &mut Core, pt: &[u8], id: PacketId, rng: &mut StdRng) -> Packet {
     }
 }
 
-fn envelope_bytes(secret: [u8; 16], sent_at: u64, text: &str) -> Vec<u8> {
+/// A frank by the device of `from` for the device `device` of the identity
+/// `to`, over these envelope fields.
+fn frank_for(
+    from: &Core,
+    to: &Fingerprint,
+    device: DeviceId,
+    id: [u8; 16],
+    sent_at: u64,
+    body: &Body,
+) -> crate::envelope::Frank {
+    crate::envelope::Frank::sign(&from.device, to, &device, &id, sent_at, body).unwrap()
+}
+
+/// The frank `seal_split` computes for a message from `from` to `to`.
+fn frank_by(
+    from: &Core,
+    to: &Core,
+    id: [u8; 16],
+    sent_at: u64,
+    body: &Body,
+) -> crate::envelope::Frank {
+    frank_for(
+        from,
+        &to.fingerprint(),
+        to.device.public().id(),
+        id,
+        sent_at,
+        body,
+    )
+}
+
+/// The plaintext of an envelope `from` sends to `to`: a text, franked.
+fn envelope_bytes(from: &Core, to: &Core, secret: [u8; 16], sent_at: u64, text: &str) -> Vec<u8> {
+    let body = Body::Text(text.into());
     postcard::to_allocvec(&Envelope {
         sent_at,
         ack_secret: secret,
         message_id: secret,
-        body: Body::Text(text.into()),
+        frank: Some(frank_by(from, to, secret, sent_at, &body)),
+        body,
     })
     .unwrap()
 }
@@ -216,7 +256,7 @@ fn authenticated_malformed_envelope_keeps_ratchet_and_quarantines() {
 fn packet_id_not_bound_to_ack_secret_quarantined() {
     let mut p = pair();
     let secret = ack::new_secret(&mut p.rng);
-    let env = envelope_bytes(secret, NOW, "x");
+    let env = envelope_bytes(&p.a, &p.b, secret, NOW, "x");
     let bad = forge(&mut p.a, &env, PacketId([9; 16]), &mut p.rng);
     let r = reason(p.b.receive(&bad.encode(), "t", NOW, &mut p.rng).unwrap());
     assert_eq!(r, "inconsistent packet identifier");
@@ -238,7 +278,7 @@ fn contact_reusing_my_packet_id_is_quarantined_not_err() {
     };
     let mut secret = [0u8; 16];
     secret.copy_from_slice(&ack_pkt.payload[16..32]);
-    let env = envelope_bytes(secret, NOW, "trap");
+    let env = envelope_bytes(&p.b, &p.a, secret, NOW, "trap");
     let evil = forge(&mut p.b, &env, mine.id, &mut p.rng);
     let out = p.a.receive(&evil.encode(), "t", NOW, &mut p.rng);
     assert_eq!(reason(out.unwrap()), "packet identifier already used");
@@ -249,7 +289,7 @@ fn stale_or_future_sent_at_quarantined() {
     let mut p = pair();
     for sent_at in [NOW - MAX_AGE_SECS - 1, NOW + MAX_FUTURE_SECS + 1] {
         let secret = ack::new_secret(&mut p.rng);
-        let env = envelope_bytes(secret, sent_at, "x");
+        let env = envelope_bytes(&p.a, &p.b, secret, sent_at, "x");
         let pkt = forge(&mut p.a, &env, ack::packet_id_for(&secret), &mut p.rng);
         let r = reason(p.b.receive(&pkt.encode(), "t", NOW, &mut p.rng).unwrap());
         assert_eq!(r, "message too old or dated in the future");
@@ -257,7 +297,7 @@ fn stale_or_future_sent_at_quarantined() {
     // At the exact limits, the message passes.
     for sent_at in [NOW - MAX_AGE_SECS, NOW + MAX_FUTURE_SECS] {
         let secret = ack::new_secret(&mut p.rng);
-        let env = envelope_bytes(secret, sent_at, "ok");
+        let env = envelope_bytes(&p.a, &p.b, secret, sent_at, "ok");
         let pkt = forge(&mut p.a, &env, ack::packet_id_for(&secret), &mut p.rng);
         assert!(matches!(
             p.b.receive(&pkt.encode(), "t", NOW, &mut p.rng).unwrap(),
@@ -327,7 +367,7 @@ fn seen_rows_are_purged_after_retention() {
         tier: Tier::S,
         id: PacketId([2; 16]),
         expires_at: u32::MAX,
-        mailbox: intro_mailbox(&me, day_of(later)).unwrap(),
+        mailbox: intro_mailbox(&me, day_of(later), &p.b.intro().unwrap()).unwrap(),
         payload: vec![1, 2, 3],
     };
     reason(p.b.receive(&junk.encode(), "t", later, &mut p.rng).unwrap());
@@ -469,8 +509,23 @@ fn mixed_card(
     b.sig = mkeys.sign(crate::crypto::labels::PREKEYS, &b.signed_bytes());
     b.verify().unwrap();
     let bundles = vec![VersionedBundle::sign(&mkeys, b, 0, NOW)];
-    let card = ContactCard::sign(&mroot, "Alice", list, bundles, Vec::new()).unwrap();
+    let card = ContactCard::sign(
+        &mroot,
+        "Alice",
+        list,
+        bundles,
+        Vec::new(),
+        crate::contact::TEST_INTRO,
+    )
+    .unwrap();
     card.verify().unwrap();
+    stamped(card)
+}
+
+/// `card` with its identity's stamp, at the test parameters: a card
+/// signed by hand for a new identity needs one to be added.
+pub(super) fn stamped(mut card: ContactCard) -> ContactCard {
+    card.stamp = crate::stamp::search(&card.devices.root, 0, None).found;
     card
 }
 
@@ -561,7 +616,7 @@ fn session_to_mixed_device_fails_at_its_real_owner() {
     // decryption step: the device identifiers bound to the associated data
     // (Mallory's, not Alice's) make it fail there.
     let mut q = p[0].clone();
-    q.mailbox = intro_mailbox(&alice.device.public(), day_of(NOW)).unwrap();
+    q.mailbox = own_intro_mailbox(&alice, day_of(NOW)).unwrap();
     assert!(alice.watched_mailboxes(NOW).unwrap().contains(&q.mailbox));
     assert_eq!(
         reason(alice.receive(&q.encode(), "t", NOW, &mut rng).unwrap()),
@@ -816,7 +871,7 @@ fn junk_to_intro(to: &Core, n: u32, now: u64) -> Vec<u8> {
         tier: Tier::S,
         id: PacketId(id),
         expires_at: u32::MAX,
-        mailbox: intro_mailbox(&to.device.public(), day_of(now)).unwrap(),
+        mailbox: own_intro_mailbox(to, day_of(now)).unwrap(),
         payload: vec![0xa5; 40],
     }
     .encode()
@@ -1023,6 +1078,7 @@ fn linked() -> (TempDir, Core, Core, StdRng) {
 /// so that `current_card` does not sign a fresh one in its place.
 fn use_stored_card(c: &mut Core, card: &ContactCard) {
     c.store.put_meta(link::META_OWN_CARD, card).unwrap();
+    c.store.put_meta(META_INTRO, &card.intro).unwrap();
     c.protect_root(&[9; 32]).unwrap();
     c.lock_root().unwrap();
 }
@@ -1337,7 +1393,16 @@ fn card_for(
         .filter(|b| Some(&b.bundle.device) != skip)
         .cloned()
         .collect();
-    ContactCard::sign(root, "", list, bundles, Vec::new()).unwrap()
+    ContactCard::sign(
+        root,
+        "",
+        list,
+        bundles,
+        Vec::new(),
+        crate::contact::TEST_INTRO,
+    )
+    .map(stamped)
+    .unwrap()
 }
 
 /// Key packets of all of A's devices.
@@ -1599,7 +1664,16 @@ fn max_card(n: usize, rng: &mut StdRng) -> ContactCard {
     let list = DeviceList::sign(&root, u64::MAX, certs).unwrap();
     let nodes =
         vec![vec![0xab; crate::contact::MAX_NODE_HINT_BYTES]; crate::contact::MAX_CARD_NODES];
-    ContactCard::sign(&root, &"x".repeat(64), list, bundles, nodes).unwrap()
+    ContactCard::sign(
+        &root,
+        &"x".repeat(64),
+        list,
+        bundles,
+        nodes,
+        crate::contact::TEST_INTRO,
+    )
+    .map(stamped)
+    .unwrap()
 }
 
 /// Heaviest contents that carry a card. A contact's card
@@ -1710,6 +1784,7 @@ fn max_wire_overhead_matches_real_packets() {
             ack_secret: [0; 16],
             message_id: [1; 16],
             body,
+            frank: Some(crate::envelope::Frank::ZERO),
         };
         let env_len = postcard::to_allocvec(&env).unwrap().len();
         let packet = &out[0].0;
@@ -1782,6 +1857,7 @@ fn max_normal_overhead_matches_real_packets() {
             ack_secret: [0; 16],
             message_id: [1; 16],
             body,
+            frank: Some(crate::envelope::Frank::ZERO),
         };
         let env_len = postcard::to_allocvec(&env).unwrap().len();
         let packet = &out[0].0;
@@ -1927,7 +2003,15 @@ fn trapped_card(b: &mut Core, trap: Trap, rng: &mut StdRng) -> (ContactCard, Dev
         b.own_bundle(&b.store).unwrap(),
         VersionedBundle::sign(&keys, bundle, 0, NOW),
     ];
-    let card = ContactCard::sign(&bob_root, "Bob", list, bundles, Vec::new()).unwrap();
+    let card = ContactCard::sign(
+        &bob_root,
+        "Bob",
+        list,
+        bundles,
+        Vec::new(),
+        crate::contact::TEST_INTRO,
+    )
+    .unwrap();
     b.root = Some(bob_root);
     (card, trap_id)
 }
@@ -2118,7 +2202,15 @@ fn card_update_refusals() {
         let mut certs = current.devices.certs.clone();
         certs.push(DeviceCertificate::issue(&root, extra, "vol", NOW).unwrap());
         let list = DeviceList::sign(&root, current.devices.version + 1, certs).unwrap();
-        ContactCard::sign(&root, "Alice", list, current.bundles.clone(), Vec::new()).unwrap()
+        ContactCard::sign(
+            &root,
+            "Alice",
+            list,
+            current.bundles.clone(),
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap()
     };
     let cases = [
         (carol_card.clone(), "card of another contact"),
@@ -2159,7 +2251,9 @@ fn card_update_removing_sender_device() {
         list,
         vec![a.own_bundle(&a.store).unwrap()],
         Vec::new(),
+        a.intro().unwrap(),
     )
+    .map(stamped)
     .unwrap();
     let p = card_update(&mut t, bob, card.clone(), &mut rng);
     assert!(matches!(
@@ -2244,7 +2338,15 @@ fn card_update_same_version_divergent_list_refused() {
         .collect();
     let list = DeviceList::sign(root, current.devices.version, certs).unwrap();
     let bundles = vec![a.own_bundle(&a.store).unwrap()];
-    let divergent = ContactCard::sign(root, "Alice", list, bundles, Vec::new()).unwrap();
+    let divergent = ContactCard::sign(
+        root,
+        "Alice",
+        list,
+        bundles,
+        Vec::new(),
+        crate::contact::TEST_INTRO,
+    )
+    .unwrap();
     // Superseded but invalid card (altered signature): refused too.
     let mut forged = current.clone();
     forged.sig[0] ^= 1;
@@ -2345,7 +2447,7 @@ fn watched_mailboxes_split_by_class() {
     // First contact: toward Bob's introduction mailbox, ack expected there.
     let p = a.send_text(&b.fingerprint(), "x", NOW, &mut rng).unwrap();
     let g = a.watched_mailbox_groups(NOW).unwrap();
-    let my_intro = intro_mailbox(&a.device.public(), day_of(NOW)).unwrap();
+    let my_intro = own_intro_mailbox(&a, day_of(NOW)).unwrap();
     assert!(g.intro.contains(&my_intro));
     assert!(g.intro.contains(&p[0].mailbox));
     assert!(!g.sessions.contains(&p[0].mailbox));
@@ -2540,7 +2642,7 @@ fn sign_intro_ownership_for_own_mailbox() {
     let me = p.a.device.public();
     let day = day_of(NOW);
     let hash = [0x5Au8; 32];
-    let mailbox = intro_mailbox(&me, day).unwrap();
+    let mailbox = intro_mailbox(&me, day, &p.a.intro().unwrap()).unwrap();
     let s =
         p.a.sign_intro_ownership(&mailbox, day, &hash)
             .expect("own intro mailbox");
@@ -2549,7 +2651,7 @@ fn sign_intro_ownership_for_own_mailbox() {
     assert_ne!(s.blinded, me.sig);
     assert_ne!(s.blinded, me.dh);
     assert_eq!(
-        barking_packet::intro_mailbox_blinded(&s.blinded, day),
+        barking_packet::intro_mailbox_blinded(&s.blinded, day, &s.day_key),
         mailbox
     );
     // Core signs the derived owner message, never the hash itself.
@@ -2577,14 +2679,14 @@ fn sender_and_owner_agree_on_mailbox() {
     let hash = [0x33u8; 32];
     for day in [day_of(NOW), day_of(NOW) + 1] {
         for cert in &card.devices.certs {
-            let sent_to = intro_mailbox(&cert.device, day).unwrap();
+            let sent_to = intro_mailbox(&cert.device, day, &card.intro).unwrap();
             if cert.device != p.a.device.public() {
                 continue;
             }
             assert!(p.a.own_intro_mailboxes(&[day]).contains(&sent_to));
             let s = p.a.sign_intro_ownership(&sent_to, day, &hash).unwrap();
             assert_eq!(
-                barking_packet::intro_mailbox_blinded(&s.blinded, day),
+                barking_packet::intro_mailbox_blinded(&s.blinded, day, &s.day_key),
                 sent_to
             );
             VerifyingKey::from_bytes(&s.blinded)
@@ -2612,13 +2714,12 @@ fn sign_intro_ownership_refuses_other_mailbox() {
     let hash = [0x5Au8; 32];
     // The mailbox of another day.
     assert!(
-        p.a.sign_intro_ownership(&intro_mailbox(&me, day + 1).unwrap(), day, &hash)
+        p.a.sign_intro_ownership(&own_intro_mailbox(&p.a, day + 1).unwrap(), day, &hash)
             .is_none()
     );
     // Another device's introduction mailbox.
-    let other = p.b.device.public();
     assert!(
-        p.a.sign_intro_ownership(&intro_mailbox(&other, day).unwrap(), day, &hash)
+        p.a.sign_intro_ownership(&own_intro_mailbox(&p.b, day).unwrap(), day, &hash)
             .is_none()
     );
     // A session mailbox.
@@ -2642,7 +2743,8 @@ fn sign_intro_ownership_refused_while_awaiting_link() {
     let (t, _req) =
         Core::begin_link(&dir.path().join("t"), &[2; 32], &offer, "t", NOW, &mut rng).unwrap();
     let day = day_of(NOW);
-    let mine = intro_mailbox(&t.device.public(), day).unwrap();
+    // Its identity's secret, which it learns with the link only.
+    let mine = intro_mailbox(&t.device.public(), day, &a.intro().unwrap()).unwrap();
     assert!(t.sign_intro_ownership(&mine, day, &[0x5A; 32]).is_none());
 }
 
@@ -2682,8 +2784,8 @@ fn own_mailboxes_cover_sessions_and_intro_per_day() {
         .iter()
         .flat_map(|&day| {
             let mut v = vec![
-                intro_mailbox(&me, day).unwrap(),
-                intro_mailbox(&rescue, day).unwrap(),
+                own_intro_mailbox(&p.a, day).unwrap(),
+                rescue_mailbox(&rescue, day).unwrap(),
             ];
             for s in p.a.store.all_sessions().unwrap() {
                 v.push(session_mailbox(&s.mailbox_secret, &my_id, day));
@@ -2702,10 +2804,10 @@ fn own_mailboxes_cover_sessions_and_intro_per_day() {
     assert_eq!(
         p.a.own_intro_mailboxes(&[d, d + 1, d]),
         vec![
-            intro_mailbox(&me, d).unwrap(),
-            intro_mailbox(&rescue, d).unwrap(),
-            intro_mailbox(&me, d + 1).unwrap(),
-            intro_mailbox(&rescue, d + 1).unwrap()
+            own_intro_mailbox(&p.a, d).unwrap(),
+            rescue_mailbox(&rescue, d).unwrap(),
+            own_intro_mailbox(&p.a, d + 1).unwrap(),
+            rescue_mailbox(&rescue, d + 1).unwrap()
         ]
     );
 }
@@ -2731,7 +2833,15 @@ fn card_without(c: &Core, version: u64, rng: &mut StdRng) -> ContactCard {
     let list = DeviceList::sign(root, version, vec![cert]).unwrap();
     let b = PrekeySecrets::generate(rng, 0).bundle(&other, false);
     let bundles = vec![VersionedBundle::sign(&other, b, 0, NOW)];
-    ContactCard::sign(root, "", list, bundles, Vec::new()).unwrap()
+    ContactCard::sign(
+        root,
+        "",
+        list,
+        bundles,
+        Vec::new(),
+        crate::contact::TEST_INTRO,
+    )
+    .unwrap()
 }
 
 /// `from` seals `body` for every device of contact `to` (as a relay would).
@@ -5415,6 +5525,7 @@ fn known_kind_malformed_is_quarantined() {
             unknown: UnknownPolicy::Ignore,
             data: vec![0xff],
         },
+        frank: Some(crate::envelope::Frank::ZERO),
     })
     .unwrap();
     let pk = forge(&mut p.a, &pt, ack::packet_id_for(&secret), &mut p.rng);
@@ -6760,25 +6871,33 @@ fn repeat_of_a_stored_message_is_a_visible_duplicate() {
 
 /// The plaintext of an `Ext` of unknown kind whose policy byte is `policy`,
 /// found as the one byte that differs between the two known policies.
-fn ext_with_policy_byte(secret: [u8; 16], policy: u8) -> Vec<u8> {
+/// The byte under a later policy is kept as received (`Later`), so the frank
+/// `from` made over it verifies.
+fn ext_with_policy_byte(from: &Core, to: &Core, secret: [u8; 16], policy: u8) -> Vec<u8> {
     let pt = |unknown| {
+        let body = ext(999, unknown);
         postcard::to_allocvec(&Envelope {
             sent_at: NOW,
             ack_secret: secret,
             message_id: secret,
-            body: ext(999, unknown),
+            frank: Some(frank_by(from, to, secret, NOW, &body)),
+            body,
         })
         .unwrap()
     };
     let (ignore, show) = (pt(UnknownPolicy::Ignore), pt(UnknownPolicy::ShowUpdate));
+    let later = pt(UnknownPolicy::Later(policy));
     let diff: Vec<usize> = (0..ignore.len())
         .filter(|&i| ignore[i] != show[i])
         .collect();
-    assert_eq!(diff.len(), 1, "one policy byte");
-    assert_eq!((ignore[diff[0]], show[diff[0]]), (0, 1));
-    let mut out = ignore;
-    out[diff[0]] = policy;
-    out
+    // The policy byte, then the frank's signature.
+    assert_eq!(
+        (ignore[diff[0]], show[diff[0]], later[diff[0]]),
+        (0, 1, policy)
+    );
+    let decoded = crate::envelope::decode(&later).unwrap();
+    assert_eq!(postcard::to_allocvec(&decoded).unwrap(), later);
+    later
 }
 
 #[test]
@@ -6786,7 +6905,7 @@ fn future_policy_shows_an_update_placeholder() {
     let mut p = pair();
     let a_fp = p.a.fingerprint();
     let secret = [0x51; 16];
-    let pt = ext_with_policy_byte(secret, 7);
+    let pt = ext_with_policy_byte(&p.a, &p.b, secret, 7);
     let pk = forge(&mut p.a, &pt, ack::packet_id_for(&secret), &mut p.rng);
     let before = p.b.messages_with(&a_fp, NOW).unwrap().len();
     let r = p.b.receive(&pk.encode(), "t", NOW, &mut p.rng).unwrap();
@@ -6859,15 +6978,17 @@ fn heart_with_or_without_fe0f_is_one_emoji_on_receive() {
     // Both spellings in one received set: a duplicate, refused (sealing
     // refuses it too: forged with the session state).
     let secret = [0x62; 16];
+    let body = Body::Ext {
+        kind: crate::content::KIND_REACTION,
+        unknown: UnknownPolicy::Ignore,
+        data: postcard::to_allocvec(&(target, emo(&["❤", "❤\u{FE0F}"]))).unwrap(),
+    };
     let pt = postcard::to_allocvec(&Envelope {
         sent_at: NOW,
         ack_secret: secret,
         message_id: secret,
-        body: Body::Ext {
-            kind: crate::content::KIND_REACTION,
-            unknown: UnknownPolicy::Ignore,
-            data: postcard::to_allocvec(&(target, emo(&["❤", "❤\u{FE0F}"]))).unwrap(),
-        },
+        frank: Some(frank_by(&p.a, &p.b, secret, NOW, &body)),
+        body,
     })
     .unwrap();
     let pk = forge(&mut p.a, &pt, ack::packet_id_for(&secret), &mut p.rng);
@@ -9306,7 +9427,7 @@ fn invite_seals_one_initial_per_device_in_tier_l() {
     assert_eq!(out.len(), 6);
     let intros: Vec<_> = [&b, &bt]
         .iter()
-        .map(|c| intro_mailbox(&c.device.public(), day_of(NOW)).unwrap())
+        .map(|c| own_intro_mailbox(c, day_of(NOW)).unwrap())
         .collect();
     for triple in out.chunks(3) {
         let [first, card, padding] = triple else {
@@ -9444,10 +9565,7 @@ fn invite_cap_is_shared_by_my_devices() {
     // Bob's device (the invite, its card and padding), then the
     // `SyncInvite` for the tablet.
     assert_eq!(out.len(), 4);
-    assert_eq!(
-        out[0].mailbox,
-        intro_mailbox(&b.device.public(), day_of(NOW)).unwrap()
-    );
+    assert_eq!(out[0].mailbox, own_intro_mailbox(&b, day_of(NOW)).unwrap());
     let got = t.receive(&out[3].encode(), "t", NOW, &mut rng).unwrap();
     assert!(
         !matches!(got, ReceiveOutcome::Quarantined { .. }),
@@ -9544,10 +9662,7 @@ fn bob_reinvites_after_removal(p: &mut Pair, at: u64) -> InvitePackets {
         parse_wire(&invite.payload).unwrap(),
         Wire::Initial { .. }
     ));
-    assert_eq!(
-        invite.mailbox,
-        intro_mailbox(&p.a.device.public(), day_of(at)).unwrap()
-    );
+    assert_eq!(invite.mailbox, own_intro_mailbox(&p.a, day_of(at)).unwrap());
     invite
 }
 
@@ -10064,7 +10179,9 @@ fn card_update_at_device_cap_reaches_a_device_without_session() {
     let list = DeviceList::sign(&root, b.devices.version + 1, certs).unwrap();
     let nodes =
         vec![vec![0xab; crate::contact::MAX_NODE_HINT_BYTES]; crate::contact::MAX_CARD_NODES];
-    let card = ContactCard::sign(&root, &"x".repeat(64), list, bundles, nodes).unwrap();
+    let intro = b.intro().unwrap();
+    let card =
+        stamped(ContactCard::sign(&root, &"x".repeat(64), list, bundles, nodes, intro).unwrap());
     b.root = Some(root);
     let body = Body::CardUpdate(Box::new(card.clone()));
     assert!(!crate::envelope::fits_initial(&body));
@@ -10481,6 +10598,7 @@ fn initial_claiming(
         ack_secret: [secret; 16],
         message_id: [secret; 16],
         body: Body::Text("old".into()),
+        frank: Some(crate::envelope::Frank::ZERO),
     };
     let peer = b.device.public();
     let pq_ek = own_bundle(&b.store, &b.device).unwrap().bundle.pq_ek;
@@ -10489,7 +10607,7 @@ fn initial_claiming(
         &mut ratchet,
         &row.ad,
         Some((&init, &peer.dh, &pq_ek)),
-        intro_mailbox(&peer, day_of(NOW)).unwrap(),
+        own_intro_mailbox(b, day_of(NOW)).unwrap(),
         NOW,
         rng,
     )
@@ -10516,14 +10634,14 @@ fn known_contact_new_device_invitation_updates_card() {
         .unwrap();
     let to_bob = |pkts: Vec<Packet>| {
         pkts.into_iter()
-            .find(|p| p.mailbox == intro_mailbox(&b.device.public(), day_of(NOW)).unwrap())
+            .find(|p| p.mailbox == own_intro_mailbox(&b, day_of(NOW)).unwrap())
             .unwrap()
     };
     let text = to_bob(
         t.send_text(&b.fingerprint(), "tablette", NOW, &mut rng)
             .unwrap(),
     );
-    let intro = intro_mailbox(&b.device.public(), day_of(NOW)).unwrap();
+    let intro = own_intro_mailbox(&b, day_of(NOW)).unwrap();
     let invite: Vec<Packet> = t
         .invite(&b.fingerprint(), NOW, &mut rng)
         .unwrap()
@@ -10966,7 +11084,7 @@ fn accept_on_one_device_resolves_on_the_other() {
     let packets = a.invite(&b1.fingerprint(), NOW, &mut rng).unwrap();
     assert_eq!(packets.len(), 6);
     for bob in [&mut b1, &mut b2] {
-        let mailbox = intro_mailbox(&bob.device.public(), day_of(NOW)).unwrap();
+        let mailbox = own_intro_mailbox(bob, day_of(NOW)).unwrap();
         let p = invite_in(&packets, mailbox);
         request_outcome(p.deliver(bob, NOW, &mut rng));
     }
@@ -11237,6 +11355,7 @@ fn unknown_packet(id: u8, received_at: u64) -> requests::PendingInitial {
         sealer: DeviceId([id; 16]),
         state: vec![id; 3],
         card_hash: None,
+        proof: None,
     }
 }
 
@@ -11246,7 +11365,7 @@ fn both_devices_have_request() -> (TempDir, TempDir, Core, Core, Core, StdRng) {
     let bob = b.fingerprint();
     let out = a.invite(&bob, NOW, &mut rng).unwrap();
     for target in [&mut b, &mut bt] {
-        let mailbox = intro_mailbox(&target.device.public(), day_of(NOW)).unwrap();
+        let mailbox = own_intro_mailbox(target, day_of(NOW)).unwrap();
         let invite = invite_in(&out, mailbox);
         // The first packet waits for its card; the card makes the request.
         let got = target
@@ -11374,7 +11493,7 @@ fn block_request_drops_later_invitations() {
     assert!(bt.requests().unwrap().is_empty());
     let later = NOW + 86_400;
     let resend = a.invite(&bob, later, &mut rng).unwrap();
-    let mine = intro_mailbox(&b.device.public(), day_of(later)).unwrap();
+    let mine = own_intro_mailbox(&b, day_of(later)).unwrap();
     let resend = invite_in(&resend, mine);
     let got = resend.deliver(&mut b, later, &mut rng);
     assert!(matches!(got, ReceiveOutcome::Ignored), "{got:?}");
@@ -11682,7 +11801,7 @@ fn invite_to_the_devices_still_waiting_keeps_the_acceptance() {
     let (_da, _db, mut a, mut b, _bt, mut rng) = alice_and_bob_with_tablet();
     let (alice, bob) = (a.fingerprint(), b.fingerprint());
     let out = a.invite(&bob, NOW, &mut rng).unwrap();
-    let mine = intro_mailbox(&b.device.public(), day_of(NOW)).unwrap();
+    let mine = own_intro_mailbox(&b, day_of(NOW)).unwrap();
     let to_phone = invite_in(&out, mine);
     request_outcome(to_phone.deliver(&mut b, NOW, &mut rng));
     let accepted = b.accept_request(&alice, None, NOW + 10, &mut rng).unwrap();
@@ -13830,7 +13949,7 @@ fn new_admin_derives_rescue_keys_after_transfer() {
     // mailbox, A no longer does; neither proves it owns it (R52).
     let rescue = *before.device();
     let day = day_of(NOW);
-    let mailbox = intro_mailbox(&rescue, day).unwrap();
+    let mailbox = rescue_mailbox(&rescue, day).unwrap();
     let hash = [0x5Au8; 32];
     assert!(
         t.watched_rescue_mailboxes(NOW)
@@ -14398,7 +14517,10 @@ fn rescue_sent_after_48h_without_ack() {
     assert_eq!(packets.len(), 3);
     let packet = &packets[2];
     for p in &packets {
-        assert_eq!(p.mailbox, intro_mailbox(cert.device(), day_of(at)).unwrap());
+        assert_eq!(
+            p.mailbox,
+            rescue_mailbox(cert.device(), day_of(at)).unwrap()
+        );
         assert_eq!(p.kind, Kind::Message);
         assert_eq!(p.expires_at, crate::envelope::sealed_expiry(at));
     }
@@ -14770,7 +14892,7 @@ fn rescue_degrades_to_fit_tier_l() {
         carried.len()
     };
     // The messages travel apart from the card (spec, "Tailles"): the four
-    // longest fit, whatever the card, the largest included.
+    // longest fit, whatever the card, the largest included, frank and all.
     let usual = rescue_of_four(false);
     assert_eq!(usual, 4);
     assert_eq!(rescue_of_four(true), usual);
@@ -15199,16 +15321,16 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
     let watched = a.watched_mailbox_groups(NOW).unwrap();
     for &d in &days {
         assert!(
-            watched.intro.contains(&intro_mailbox(&rescue, d).unwrap()),
+            watched.intro.contains(&rescue_mailbox(&rescue, d).unwrap()),
             "day {d}"
         );
         assert!(
             !watched
                 .sessions
-                .contains(&intro_mailbox(&rescue, d).unwrap())
+                .contains(&rescue_mailbox(&rescue, d).unwrap())
         );
     }
-    let rescue_today = intro_mailbox(&rescue, today).unwrap();
+    let rescue_today = rescue_mailbox(&rescue, today).unwrap();
     assert!(a.watched_mailboxes(NOW).unwrap().contains(&rescue_today));
     assert!(
         a.own_mailboxes(&[today])
@@ -15221,7 +15343,7 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
     let t_watched = t.watched_mailboxes(NOW).unwrap();
     for &d in &days {
         assert!(
-            !t_watched.contains(&intro_mailbox(&rescue, d).unwrap()),
+            !t_watched.contains(&rescue_mailbox(&rescue, d).unwrap()),
             "day {d}"
         );
     }
@@ -15233,10 +15355,9 @@ fn admin_watches_rescue_mailbox_linked_device_does_not() {
     );
     assert!(!t.own_intro_mailboxes(&[today]).contains(&rescue_today));
     // Its own intro mailbox is still there (control).
-    let t_me = t.device.public();
     assert!(
         t.own_intro_mailboxes(&[today])
-            .contains(&intro_mailbox(&t_me, today).unwrap())
+            .contains(&own_intro_mailbox(&t, today).unwrap())
     );
 }
 
@@ -15339,7 +15460,7 @@ fn rescue_mailbox_gets_no_wake_subscription_or_proof() {
     let rescue = *own_cert(&a).unwrap().device();
     let day = day_of(NOW);
     let hash = [0x5Au8; 32];
-    let mailbox = intro_mailbox(&rescue, day).unwrap();
+    let mailbox = rescue_mailbox(&rescue, day).unwrap();
     assert!(a.sign_intro_ownership(&mailbox, day, &hash).is_none());
     assert!(t.sign_intro_ownership(&mailbox, day, &hash).is_none());
     let days: Vec<u32> = (day..=day + 3).collect();
@@ -15348,16 +15469,16 @@ fn rescue_mailbox_gets_no_wake_subscription_or_proof() {
         assert!(
             !wake
                 .iter()
-                .any(|(m, _)| *m == intro_mailbox(&rescue, d).unwrap())
+                .any(|(m, _)| *m == rescue_mailbox(&rescue, d).unwrap())
         );
     }
     // Still polled (control), and this device's own intro mailbox still
     // gets its wake-up and its proof.
     assert!(a.own_mailboxes(&[day]).unwrap().contains(&(mailbox, day)));
     let me = a.device.public();
-    assert!(wake.contains(&(intro_mailbox(&me, day).unwrap(), day)));
+    assert!(wake.contains(&(own_intro_mailbox(&a, day).unwrap(), day)));
     let s = a
-        .sign_intro_ownership(&intro_mailbox(&me, day).unwrap(), day, &hash)
+        .sign_intro_ownership(&own_intro_mailbox(&a, day).unwrap(), day, &hash)
         .unwrap();
     assert_eq!(Some(s.blinded), barking_packet::blind_public(&me.sig, day));
 }
@@ -18538,7 +18659,16 @@ mod held_first {
         let mut bundles = current.bundles.clone();
         let b = PrekeySecrets::generate(rng, 0).bundle(extra, false);
         bundles.push(VersionedBundle::sign(extra, b, 0, NOW));
-        ContactCard::sign(root, &current.display_name, list, bundles, Vec::new()).unwrap()
+        ContactCard::sign(
+            root,
+            &current.display_name,
+            list,
+            bundles,
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .map(stamped)
+        .unwrap()
     }
 
     fn on_rescue_with(
@@ -18764,7 +18894,7 @@ mod held_first {
     fn superseding_invite_drops_held_packets_of_unlisted_devices() {
         let mut w = revoked_tablet();
         let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
-        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW)).unwrap();
+        let intro = own_intro_mailbox(&w.b, day_of(NOW)).unwrap();
         let to_bob = |pkts: Vec<Packet>| pkts.into_iter().find(|p| p.mailbox == intro).unwrap();
         // Before any request: the tablet's invite with the old card, then
         // three texts, fill the request.
@@ -18849,7 +18979,7 @@ mod held_first {
     fn old_card_invite_from_revoked_device_keeps_genuine_invite() {
         let mut w = revoked_tablet();
         let (alice, bob) = (w.a.fingerprint(), w.b.fingerprint());
-        let intro = intro_mailbox(&w.b.device.public(), day_of(NOW + 10)).unwrap();
+        let intro = own_intro_mailbox(&w.b, day_of(NOW + 10)).unwrap();
         let invite = invite_in(&w.a.invite(&bob, NOW + 10, &mut w.rng).unwrap(), intro);
         request_outcome(invite.deliver(&mut w.b, NOW + 10, &mut w.rng));
         let row = requests::get_request(&w.b.store, alice).unwrap().unwrap();
@@ -20465,10 +20595,18 @@ mod device_identity {
         certs.push(cert);
         let list = DeviceList::sign(&root, m.devices.version + 1, certs).unwrap();
         let bundles = vec![m.own_bundle(&m.store).unwrap(), bundle];
-        let card = ContactCard::sign(&root, "Mallory", list, bundles, Vec::new()).unwrap();
+        let card = ContactCard::sign(
+            &root,
+            "Mallory",
+            list,
+            bundles,
+            Vec::new(),
+            crate::contact::TEST_INTRO,
+        )
+        .unwrap();
         card.verify().unwrap();
         m.root = Some(root);
-        card
+        stamped(card)
     }
 
     /// Mallory's card listing, besides her own device, a device of hers
@@ -22777,3 +22915,11 @@ mod transparency;
 mod attachments;
 
 mod share_queue;
+
+mod frank;
+
+mod report;
+
+mod bulletin;
+mod intro;
+mod stamp;

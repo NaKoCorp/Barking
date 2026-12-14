@@ -29,6 +29,7 @@ use rand_core::CryptoRng;
 use rusqlite::{OptionalExtension, params};
 
 use super::delivery;
+use super::exclusion;
 use super::send::{SealTime, Target, nothing_sealed, quote_ref, refuse_if_stale, seal_for};
 use super::{Core, MAX_AGE_SECS, sync};
 use crate::content::{ExtContent, MessageRef};
@@ -105,9 +106,7 @@ impl Core {
             .message_by_row(row_id)?
             .ok_or(CoreError::MessageNotFound)?;
         let to = row.contact_fp;
-        if self.store.block_state(to)?.blocked {
-            return Err(CoreError::ContactBlocked);
-        }
+        exclusion::may_send(&self.store, &self.fingerprint(), &to)?;
         self.store
             .get_contact(to)?
             .ok_or(CoreError::UnknownContact)?;
@@ -330,9 +329,7 @@ impl Core {
             .message_by_row(row_id)?
             .ok_or(CoreError::MessageNotFound)?;
         let to = row.contact_fp;
-        if self.store.block_state(to)?.blocked {
-            return Err(CoreError::ContactBlocked);
-        }
+        exclusion::may_send(&self.store, &self.fingerprint(), &to)?;
         self.store
             .get_contact(to)?
             .ok_or(CoreError::UnknownContact)?;

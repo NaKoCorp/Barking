@@ -123,7 +123,22 @@ final class SyncLoopTests: XCTestCase {
         let loop = SyncLoop(core: core, push: push)
         loop.scenePhaseChanged(to: .active)
         await until({ d.syncCalls == 1 }, "launch sync")
-        XCTAssertEqual(d.order, ["setPush", "maintainPrekeys", "sync"])
+        XCTAssertEqual(d.order.filter { $0 != "computeStamp" }, ["setPush", "maintainPrekeys", "sync"])
+        loop.stop()
+    }
+
+    /// Anti-abuse spec F3 §7.3: the app coming to the front searches its
+    /// identity's stamp beside the sync, after the key maintenance.
+    func testForegroundPreparesStampAfterMaintenance() async {
+        let d = FakeDevice()
+        let core = CoreService(device: d, runner: DirectRunner())
+        let push = PushToken()
+        push.authorization = { .denied }
+        let loop = SyncLoop(core: core, push: push)
+        loop.scenePhaseChanged(to: .active)
+        await until({ d.stampCalls == 1 && d.syncCalls == 1 }, "stamp and launch sync")
+        let order = d.order
+        XCTAssertLessThan(order.firstIndex(of: "maintainPrekeys")!, order.firstIndex(of: "computeStamp")!)
         loop.stop()
     }
 

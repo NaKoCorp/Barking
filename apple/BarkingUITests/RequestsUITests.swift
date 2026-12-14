@@ -159,6 +159,10 @@ final class RequestsUITests: XCTestCase {
         let confirm = app.buttons["request.block.confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
+        // Blocked, the renewal of my card is offered (anti-abuse §7.2).
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "no renewal offered after the block")
+        later.tap()
         XCTAssertTrue(row.waitUntil({ !$0.exists }), "the request row left the list")
 
         XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
@@ -173,6 +177,33 @@ final class RequestsUITests: XCTestCase {
         unblock.tap()
         XCTAssertTrue(app.staticTexts["No blocked contacts"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["blocked.unblock"].exists)
+    }
+
+    /// App Review 1.2: a requester can be reported, and blocked with it.
+    /// The simulator has no mail app: the address and the code are shown,
+    /// then the block asked for is done.
+    func testReportAndBlock() throws {
+        let app = launch()
+        let row = app.buttons["chats.request.a11ce000"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let report = app.buttons["request.report"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        for _ in 0..<8 where !report.isHittable { app.swipeUp() }
+        report.tap()
+        XCTAssertTrue(app.buttons["request.report.confirm"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Report \u{201C}\u{2068}Alice\u{2069}\u{201D}?"].exists, "the confirmation's title")
+        app.buttons["request.report.block"].firstMatch.tap()
+        let fallback = app.alerts.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@",
+            "Write to support@nakocorp.com and give this contact’s code: ", "a11c e000")).firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "no renewal offered after the block")
+        later.tap()
+        XCTAssertTrue(app.buttons["chats.invitations"].waitForExistence(timeout: 5), "back on the chats")
+        XCTAssertTrue(row.waitUntil({ !$0.exists }), "the blocked requester's row left the list")
     }
 
     /// A contact who changed device: its conversation says so in a quiet
@@ -193,5 +224,38 @@ final class RequestsUITests: XCTestCase {
         let line = app.staticTexts["conversation.deviceChanged"]
         XCTAssertTrue(line.waitForExistence(timeout: 10), "the changed-device line")
         XCTAssertTrue(line.label.hasPrefix("Sam changed device · "), line.label)
+    }
+
+    /// The report sheet from a request (anti-abuse spec §5.1): no message
+    /// step, the recap names the requester's card, "Block this contact too"
+    /// blocks it once the report is handed over.
+    func testReportSheetFromARequest() throws {
+        let app = XCUIApplication.seeded(extra: ["-BarkingUITestRequests", "-BarkingUITestModerationKey"])
+        app.launch()
+        let row = app.buttons["chats.request.a11ce000"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let report = app.buttons["request.report"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        for _ in 0..<8 where !report.isHittable { app.swipeUp() }
+        report.tap()
+        XCTAssertTrue(app.staticTexts["Step 1 of 2"].waitForExistence(timeout: 5))
+        app.buttons["report.category.3"].tap()
+        app.buttons["report.continue"].tap()
+        XCTAssertTrue(app.staticTexts["What leaves"].waitForExistence(timeout: 5))
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+            "Their card, with the name they declare, and the proof of their invitation")).firstMatch
+        XCTAssertTrue(card.exists)
+        let consent = app.switches["report.consent"]
+        for _ in 0..<8 where !consent.isHittable { app.swipeUp() }
+        consent.switches.firstMatch.tap()
+        app.switches["report.block"].switches.firstMatch.tap()
+        app.buttons["report.continue"].tap()
+        XCTAssertTrue(app.buttons["report.share"].waitForExistence(timeout: 5))
+        app.buttons["report.fallback.done"].tap()
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5), "blocked: the renewal is offered")
+        later.tap()
+        XCTAssertTrue(row.waitUntil({ !$0.exists }), "the blocked requester's row left the list")
     }
 }

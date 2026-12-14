@@ -155,6 +155,7 @@ fn dht_requests() -> Vec<Request> {
         Request::Store {
             packet: message(1),
             pow: 0,
+            admission: None,
         },
         Request::FindValue {
             mailbox: MailboxId([1; 16]),
@@ -275,7 +276,8 @@ async fn store_and_find_value_from_peer() {
                 &peer,
                 &Request::Store {
                     packet: packet.clone(),
-                    pow: weak
+                    pow: weak,
+                    admission: None,
                 }
             )
             .await,
@@ -288,7 +290,8 @@ async fn store_and_find_value_from_peer() {
             &peer,
             &Request::Store {
                 packet: vec![1, 2, 3],
-                pow: good
+                pow: good,
+                admission: None,
             }
         )
         .await,
@@ -299,7 +302,8 @@ async fn store_and_find_value_from_peer() {
             &peer,
             &Request::Store {
                 packet: packet.clone(),
-                pow: good
+                pow: good,
+                admission: None,
             }
         )
         .await,

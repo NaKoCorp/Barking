@@ -42,6 +42,10 @@ public protocol DeviceHandle: ShareDevice {
     /// rotation when due, then the new bundle queued for my contacts. Never
     /// from the notification extension.
     func maintainPrekeys() throws
+    /// Searches my identity's stamp for at most `budgetMs` (anti-abuse spec
+    /// F3 §7.3), then records it: `ready` once found, after which the
+    /// invitations that waited for it go out at the next sync.
+    func computeStamp(budgetMs: UInt32) throws -> StampProgress
     func sync(deadlineMs: UInt64) throws -> SyncSummary
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary
     /// After a recovery: reads the contacts back from the backup, within `deadlineMs`.
@@ -123,6 +127,30 @@ public protocol DeviceHandle: ShareDevice {
     func takeRequestOverflow() throws -> RequestOverflow
     /// The request's page was opened: a full list never gives it up.
     func markRequestOpened(fingerprint: String) throws
+    /// Received messages of `contact` a report can carry, oldest first
+    /// (anti-abuse spec §5.1, step 2).
+    func reportableMessages(contact: String) throws -> [ReportableMessage]
+    /// The report file on `contact` with the messages `messageIds`, sealed
+    /// to the moderation key `moderationPublic`.
+    func buildReport(contact: String, messageIds: [Int64], category: ReportCategory,
+                     moderationPublic: Data) throws -> ReportFile
+    /// The report file on the contact request of `fingerprint`: its card
+    /// and the proof of its invitation.
+    func buildRequestReport(fingerprint: String, category: ReportCategory,
+                            moderationPublic: Data) throws -> ReportFile
+    /// The moderation bulletin applied and whether it excludes my identity
+    /// (anti-abuse spec §6.5, §6.6).
+    func moderationStatus() throws -> ModerationStatus
+    /// Since when `contact` is excluded (`YYYY-MM-DD`); nil when it is not.
+    /// Its conversation stays readable; sending to it fails with
+    /// `ContactExcluded`.
+    func contactExcludedSince(contact: String) throws -> String?
+    /// My appeal against an exclusion (spec §6.7): one line, dated now and
+    /// signed by this device, for the Contest e-mail.
+    func appeal() throws -> String
+    /// A new introduction secret (spec §7.2): every card given out before
+    /// stops working; my contacts that are not blocked get the new one.
+    func renewCard() throws
     /// Again within 24 hours: `TooSoon(retryAt:)`.
     func invite(contact: String) throws
     func inviteStatus(contact: String) throws -> InviteStatus
@@ -252,6 +280,9 @@ public enum CoreChange: Sendable, Equatable {
     case syncStarted
     case devices
     case identity
+    /// A slice of my identity's stamp search ended (`CoreService.stampProgress`):
+    /// "Preparing your identity…" moves, or goes once it is ready.
+    case stamp
     /// Ephemeral rows erased (`Message.id`): the expiry names no contact,
     /// so each screen checks whether it shows one of them.
     case expired(ids: [Int64])

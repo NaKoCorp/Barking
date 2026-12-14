@@ -275,6 +275,23 @@ pub fn create_device(
     Device::create(config, device_name)
 }
 
+/// Switches this process to the test stamp (`barking_core::stamp::LIGHT`):
+/// for an app run by its tests, before any identity is created or opened,
+/// since a card stamped one way fails the other's check. True if switched;
+/// a release build never switches and returns false.
+#[uniffi::export]
+pub fn use_light_stamps() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        barking_core::stamp::use_light_params();
+        true
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
 /// A database file is present (whether its key is right or not).
 #[uniffi::export]
 pub fn device_exists(mut config: DeviceConfig) -> bool {

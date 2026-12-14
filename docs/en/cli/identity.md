@@ -18,6 +18,8 @@ barking init --name laptop
 
 `init` asks for a passphrase twice. The passphrase encrypts the local database: the key is derived from it with Argon2id (64 MiB, 3 passes) and a 16-byte random salt. There is no way to recover a forgotten passphrase; the recovery phrase restores the identity, not the database.
 
+Then `init` computes your identity's stamp and prints `Preparing your identity (about a minute)...` meanwhile. The stamp is a proof of work, memory-hard, that your card carries: a card without one is refused, which makes each new identity cost a minute of computing. `recover` computes it again too.
+
 ```text
 Identity created.
 Fingerprint: 75pp-2dvr-a4w3-ufmd-6jvy-tviv-l63n-lhrd-aniw-h6hz-35kr-3f3l-444q
@@ -79,13 +81,13 @@ The fingerprint is a digest of your public root key, in base32 by groups of four
 barking card --display-name Alice
 ```
 
-The card is one line of text starting with `barking2:`. Give it to the people who should be able to write to you: by message, email, a QR code you generate yourself, or on paper. It holds no secret.
+The card is one line of text starting with `barking3:`. Give it to the people who should be able to write to you: by message, email, a QR code you generate yourself, or on paper. It holds no private key.
 
 `--display-name` is the name you present to contacts. It is required, it is stored, and it is written into the invitations you send afterwards. Run `card` once with your name before you add your first contact; otherwise your invitations carry an empty name.
 
 The card also lists your devices and, after a few syncs, up to three relays your contacts can use to reach the network. Print it again after you link a device or when your relays change. A contact who already has you gets your device list updates on their own; the card matters for new contacts.
 
-The keys a card carries to open a first session rotate every 7 days, at `barking sync`, and a card more than 37 days old is refused for a first contact. Print a fresh card for each new contact rather than reusing an old one. Cards from releases before `barking2:` are refused.
+The keys a card carries to open a first session rotate every 7 days, at `barking sync`, and a card more than 37 days old is refused for a first contact. Print a fresh card for each new contact rather than reusing an old one. Cards from releases before `barking3:` are refused.
 
 ## Next
 

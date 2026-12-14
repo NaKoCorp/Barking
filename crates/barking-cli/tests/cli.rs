@@ -1778,7 +1778,7 @@ mod census {
         for node in listed {
             assert_eq!(node["id"].as_str().unwrap().len(), 8);
             assert_eq!(node["in_table"], true);
-            assert_eq!(node["protocol"], 7);
+            assert_eq!(node["protocol"], barking_proto::PROTOCOL_VERSION);
             assert!(node.get("addr").is_none());
         }
         assert!(stderr.contains("3 nodes answered"), "{stderr}");
@@ -1797,4 +1797,306 @@ mod census {
         assert!(stderr.contains("entry 1"), "{stderr}");
         assert!(!stderr.contains("198.51.100.7"), "{stderr}");
     }
+}
+
+/// `barking keys new <kind> --out FILE`: the `keyid=` and `public=` lines it
+/// prints, and the private key file's text.
+fn new_key(kind: &str) -> (TempDir, PathBuf, String, Vec<u8>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(format!("{kind}.key"));
+    let out = Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "new", kind, "--out"])
+        .arg(&file)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    let mut lines = out.lines();
+    let keyid = lines
+        .next()
+        .unwrap()
+        .strip_prefix("keyid=")
+        .unwrap()
+        .to_owned();
+    let public = lines.next().unwrap().strip_prefix("public=").unwrap();
+    let public = data_encoding::HEXLOWER.decode(public.as_bytes()).unwrap();
+    assert_eq!(lines.next(), None);
+    assert_eq!(keyid.len(), 16);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    // `keys public` prints the same lines from the file.
+    Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "public"])
+        .arg(&file)
+        .assert()
+        .success()
+        .stdout(out.clone());
+    let text = fs::read_to_string(&file).unwrap();
+    (dir, file, keyid, public, text)
+}
+
+#[test]
+fn keys_moderation_seal_open_roundtrip() {
+    use barking_core::moderation::{self, ModerationKey, PUBLIC_KEY_LEN};
+    let (_dir, file, keyid, public, text) = new_key("moderation");
+    let public: [u8; PUBLIC_KEY_LEN] = public.try_into().unwrap();
+    assert_eq!(
+        keyid,
+        data_encoding::HEXLOWER.encode(&moderation::key_id(&public))
+    );
+    // Sealed to the printed public half, opened with the file.
+    let sealed = moderation::seal(&public, b"report", &mut rand::rng()).unwrap();
+    let key = ModerationKey::from_secret_text(&text).unwrap();
+    assert_eq!(key.open(&sealed).unwrap().as_slice(), b"report");
+    // Never overwritten.
+    Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "new", "moderation", "--out"])
+        .arg(&file)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn keys_bulletin_and_reserve_sign_verify_roundtrip() {
+    use barking_proto::bulletin::{self, KeyRole};
+    for (kind, role, other) in [
+        ("bulletin", KeyRole::Bulletin, KeyRole::Reserve),
+        ("reserve", KeyRole::Reserve, KeyRole::Bulletin),
+    ] {
+        let (_dir, _file, keyid, public, text) = new_key(kind);
+        let public = ed25519_dalek::VerifyingKey::from_bytes(&public.try_into().unwrap()).unwrap();
+        assert_eq!(
+            keyid,
+            data_encoding::HEXLOWER.encode(&bulletin::key_id(&public))
+        );
+        // Signed with the file, verified with the printed public half.
+        let key = bulletin::from_secret_text(role, &text).unwrap();
+        assert!(bulletin::from_secret_text(other, &text).is_none());
+        let sig = bulletin::sign_payload(&key, b"{\"schema\":1}");
+        assert!(bulletin::verify_payload(&public, b"{\"schema\":1}", &sig));
+    }
+}
+
+/// Lot 5.1: the reserve key signs a bulletin that retires the bulletin
+/// key, which `bulletin verify` accepts against the two public keys; it
+/// refuses to sign one that retires nothing, and `verify` refuses a
+/// bulletin older than `--after` or checked against the wrong key.
+#[test]
+fn bulletin_sign_reserve_then_verify() {
+    let (_rd, reserve_file, _rid, reserve_pub, _) = new_key("reserve");
+    let (dir, _bf, bulletin_id, bulletin_pub, _) = new_key("bulletin");
+    let hex = |k: &[u8]| data_encoding::HEXLOWER.encode(k);
+    let payload = |retired: &[&str]| {
+        serde_json::json!({
+            "schema": 1, "issued_at": 1_700_000_000u64, "expires_at": 1_700_000_000u64 + 3600,
+            "exclusions": [{"id": "ab".repeat(32), "since": "2026-12-11"}],
+            "stats": {}, "retired_keys": retired, "admission": null
+        })
+        .to_string()
+    };
+    let retiring = dir.path().join("retiring.json");
+    fs::write(&retiring, payload(&[&bulletin_id])).unwrap();
+    let out = dir.path().join("bulletin.json");
+    let sign = |p: &PathBuf, out: &PathBuf| {
+        let mut c = Command::cargo_bin("barking").unwrap();
+        c.args(["bulletin", "sign-reserve", "--key"])
+            .arg(&reserve_file)
+            .arg("--payload")
+            .arg(p)
+            .arg("--out")
+            .arg(out);
+        c
+    };
+    sign(&retiring, &out).assert().success();
+    let verify = |extra: &[&str]| {
+        let mut c = Command::cargo_bin("barking").unwrap();
+        c.args(["bulletin", "verify"]).arg(&out).args(extra);
+        c
+    };
+    verify(&["--key", &hex(&bulletin_pub), "--key", &hex(&reserve_pub)])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("exclusions=1"))
+        .stdout(predicate::str::contains(format!("retired={bulletin_id}")));
+    verify(&["--key", &hex(&bulletin_pub)])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no signature by a trusted key"));
+    verify(&["--key", &hex(&reserve_pub), "--after", "1700000001"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("older"));
+    // Nothing retired: the reserve key does not sign.
+    let plain = dir.path().join("plain.json");
+    fs::write(&plain, payload(&[])).unwrap();
+    sign(&plain, &dir.path().join("plain-bulletin.json"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "only signs a bulletin that retires",
+        ));
+}
+
+#[test]
+fn keys_public_refuses_other_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x.key");
+    fs::write(&file, "hello\n").unwrap();
+    Command::cargo_bin("barking")
+        .unwrap()
+        .args(["keys", "public"])
+        .arg(&file)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Not a moderation"));
+}
+
+/// Lot 2.2: Alice writes to Bob; Bob builds a report on Alice from his
+/// store; NakoCorp opens it with the moderation key, with no identity:
+/// each message verified, its text, and Alice's exclusion entry.
+#[test]
+fn report_built_from_the_store_opens_verified() {
+    let ((da, a), (db, b)) = pair();
+    let out_a = da.path().join("out");
+    let out_b = db.path().join("out");
+    ok(&a, &["send", "bob", "première", "--out", path_arg(&out_a)]);
+    ok(&a, &["send", "bob", "seconde", "--out", path_arg(&out_a)]);
+    for p in packets(&out_a) {
+        ok(&b, &["receive", path_arg(&p), "--out", path_arg(&out_b)]);
+    }
+    let (kdir, key_file, _keyid, _public, _text) = new_key("moderation");
+    let public_file = kdir.path().join("moderation.pub");
+    let public = ok(&b, &["keys", "public", path_arg(&key_file)]);
+    fs::write(&public_file, public).unwrap();
+    let report = db.path().join(barking_core::report::FILE_NAME);
+    ok(
+        &b,
+        &[
+            "report",
+            "new",
+            "alice",
+            "--key",
+            path_arg(&public_file),
+            "--category",
+            "harassment",
+            "--out",
+            path_arg(&report),
+        ],
+    );
+    // Never overwritten.
+    barking(&b)
+        .args([
+            "report",
+            "new",
+            "alice",
+            "--key",
+            path_arg(&public_file),
+            "--out",
+            path_arg(&report),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+
+    // Opened with no data directory at all.
+    let nowhere = tempfile::tempdir().unwrap();
+    let opened = ok(
+        &nowhere.path().join("none"),
+        &[
+            "report",
+            "open",
+            path_arg(&report),
+            "--key",
+            path_arg(&key_file),
+        ],
+    );
+    assert!(
+        opened.contains("Category: harassment or threats"),
+        "{opened}"
+    );
+    assert!(opened.contains("(Alice)"), "{opened}");
+    assert!(opened.contains("Message 1/2"), "{opened}");
+    assert!(opened.contains("| première"), "{opened}");
+    assert!(opened.contains("| seconde"), "{opened}");
+    assert!(opened.contains("Verified: 2/2"), "{opened}");
+    assert!(!opened.contains("NOT VERIFIED"), "{opened}");
+    let alice_fp = ok(&a, &["whoami"]).trim().to_owned();
+    let raw = data_encoding::BASE32_NOPAD
+        .decode(alice_fp.replace('-', "").to_ascii_uppercase().as_bytes())
+        .unwrap();
+    let fp = barking_core::identity::Fingerprint(raw.try_into().unwrap());
+    let entry = data_encoding::HEXLOWER.encode(&barking_core::moderation::exclusion_entry(&fp));
+    assert!(
+        opened.contains(&format!(
+            "Exclusion entry: {{ \"id\": \"{entry}\", \"since\": \""
+        )),
+        "{opened}"
+    );
+    assert!(
+        opened.contains(&format!("Reported: {alice_fp} ")),
+        "{opened}"
+    );
+
+    // Another moderation key opens nothing.
+    let (_odir, other, _, _, _) = new_key("moderation");
+    barking(&nowhere.path().join("none"))
+        .args([
+            "report",
+            "open",
+            path_arg(&report),
+            "--key",
+            path_arg(&other),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("does not open with this key"));
+}
+
+/// `barking appeal new` then `verify` (anti-abuse spec §6.7): the appeal
+/// proves the identity; one altered after signing is refused.
+#[test]
+fn appeal_new_then_verify() {
+    let (dir, home) = party("tel-a");
+    let me = ok(&home, &["whoami"]).trim().to_owned();
+    let file = dir.path().join("appeal.txt");
+    ok(&home, &["appeal", "new", "--out", file.to_str().unwrap()]);
+    // Never overwritten.
+    barking(&home)
+        .args(["appeal", "new", "--out"])
+        .arg(&file)
+        .assert()
+        .failure();
+    let verify = |f: &Path| {
+        let mut c = Command::cargo_bin("barking").unwrap();
+        c.args(["appeal", "verify"]).arg(f);
+        c
+    };
+    verify(&file)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!("identity={me}")))
+        .stdout(predicate::str::contains("device=tel-a"));
+    let text = fs::read_to_string(&file).unwrap();
+    let mut bytes = text.trim().as_bytes().to_vec();
+    let last = bytes.len() - 2;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+    let bad = dir.path().join("bad.txt");
+    fs::write(&bad, &bytes).unwrap();
+    verify(&bad)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Appeal refused"));
 }

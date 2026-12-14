@@ -388,4 +388,42 @@ final class NodeListTests: XCTestCase {
         XCTAssertEqual(flat(NodeLabels.resetMessage(1, lang: fr)),
                        "Le nœud fourni avec Barking que tu as retiré revient dans la liste. Les nœuds bloqués restent bloqués.")
     }
+
+    // MARK: Moderation bulletin (anti-abuse spec §6.6)
+
+    /// Its age in words, "out of date" past its expiry, and a line before
+    /// the first one; in both languages.
+    func testBulletinLine() throws {
+        let en = try lang("en"), fr = try lang("fr")
+        let fresh = ModerationStatus(issuedAt: t0 - 7200, expiresAt: t0 + 3600, exclusions: 3, stale: false,
+                                     identityExcluded: false, identityExcludedSince: nil)
+        let stale = ModerationStatus(issuedAt: t0 - 3 * 86400, expiresAt: t0 - 86400, exclusions: 3, stale: true,
+                                     identityExcluded: false, identityExcludedSince: nil)
+        let none = ModerationStatus(issuedAt: nil, expiresAt: nil, exclusions: 0, stale: false, identityExcluded: false, identityExcludedSince: nil)
+        XCTAssertEqual(NetworkModel.bulletinLine(fresh, now: now, bundle: en.bundle, locale: en.locale),
+                       "Moderation list updated 2 hours ago")
+        XCTAssertEqual(NetworkModel.bulletinLine(stale, now: now, bundle: en.bundle, locale: en.locale),
+                       "Moderation list out of date, updated 3 days ago")
+        XCTAssertEqual(NetworkModel.bulletinLine(none, now: now, bundle: en.bundle, locale: en.locale),
+                       "No moderation list yet")
+        XCTAssertEqual(NetworkModel.bulletinLine(nil, now: now, bundle: en.bundle, locale: en.locale),
+                       "No moderation list yet")
+        XCTAssertEqual(NetworkModel.bulletinLine(fresh, now: now, bundle: fr.bundle, locale: fr.locale),
+                       "Liste de modération mise à jour il y a 2 heures")
+        XCTAssertEqual(NetworkModel.bulletinLine(stale, now: now, bundle: fr.bundle, locale: fr.locale),
+                       "Liste de modération périmée, mise à jour il y a 3 jours")
+        let future = ModerationStatus(issuedAt: t0 + 600, expiresAt: t0 + 7200, exclusions: 0, stale: false,
+                                      identityExcluded: false, identityExcludedSince: nil)
+        XCTAssertFalse(NetworkModel.bulletinLine(future, now: now, bundle: en.bundle, locale: en.locale).contains("in "),
+                       "a clock behind the issuer never says 'in 10 minutes'")
+    }
+
+    /// The tab reads the bulletin with the rest.
+    func testLoadReadsTheBulletin() async {
+        let d = FakeDevice()
+        d.moderation = ModerationStatus(issuedAt: t0, expiresAt: t0 + 1, exclusions: 2, stale: false, identityExcluded: false, identityExcludedSince: nil)
+        let m = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
+        await m.load()
+        XCTAssertEqual(m.moderation?.issuedAt, t0)
+    }
 }

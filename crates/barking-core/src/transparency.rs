@@ -290,6 +290,19 @@ pub enum TransparencyEvent {
         contact: Fingerprint,
         nodes: u8,
     },
+    /// A moderation bulletin was accepted (anti-abuse spec §6.6): its date,
+    /// and how many exclusions it added and lifted. No entry, no
+    /// fingerprint. Routine. Added last.
+    BulletinAccepted {
+        issued_at: u64,
+        added: u32,
+        removed: u32,
+    },
+    /// The bulletin applied is past its expiry: it keeps applying, and no
+    /// newer one reached this device. Once per bulletin. Routine. Added last.
+    BulletinStale {
+        issued_at: u64,
+    },
 }
 
 /// Why automatic resends to a contact stopped (`AutoResendStopped`).
@@ -836,6 +849,18 @@ impl TransparencyEvent {
             Self::AttachmentErased { nodes, .. } => {
                 format!("Attachment removed from {nodes} nodes: every expected device received it.")
             }
+            Self::BulletinAccepted {
+                issued_at,
+                added,
+                removed,
+            } => format!(
+                "Moderation bulletin of {} applied: {added} exclusions added, {removed} lifted.",
+                format_utc(u32::try_from(*issued_at).unwrap_or(u32::MAX))
+            ),
+            Self::BulletinStale { issued_at } => format!(
+                "The moderation bulletin of {} has expired and no newer one arrived: it still applies.",
+                format_utc(u32::try_from(*issued_at).unwrap_or(u32::MAX))
+            ),
         }
     }
 }
@@ -1156,6 +1181,14 @@ mod tests {
             TransparencyEvent::AttachmentErased {
                 contact: fp(28),
                 nodes: 3,
+            },
+            TransparencyEvent::BulletinAccepted {
+                issued_at: 1_800_000_000,
+                added: 2,
+                removed: 1,
+            },
+            TransparencyEvent::BulletinStale {
+                issued_at: 1_800_000_000,
             },
         ]
     }
