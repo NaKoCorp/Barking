@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.14.0](https://github.com/NaKoCorp/Barking/compare/v0.13.1...v0.14.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* envelopes without a frank are refused, texts no longer fit tier S (M instead), MAX_SYNC_SEEN drops to 13, and the store is v16 with no migration from older versions.
+
+### Features
+
+* anti-abuse — franks and reports, identity stamps, moderation bulletin, exclusions and appeal ([#156](https://github.com/NaKoCorp/Barking/issues/156)) ([f668a9e](https://github.com/NaKoCorp/Barking/commit/f668a9ea630fb95580b85e3b4ef2a76a174f2eae))
+
+
+### Bug Fixes
+
+* **release:** release-please bumps barking-gate in Cargo.lock ([#161](https://github.com/NaKoCorp/Barking/issues/161)) ([0773218](https://github.com/NaKoCorp/Barking/commit/0773218c9f81dfe12e6b30e653be845175778cf8))
+
 ## [0.13.1](https://github.com/NaKoCorp/Barking/compare/v0.13.0...v0.13.1) (2026-12-11)
 
 
