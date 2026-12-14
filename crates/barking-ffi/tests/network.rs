@@ -114,6 +114,76 @@ async fn quick_sync_notifies_a_stamped_request_once() {
     stop_all(nodes).await;
 }
 
+/// Anti-abuse lot 2.5 (#164), through a local node instead of the
+/// simulator: Bob receives Alice's messages by sync, reports two of them
+/// sealed to a moderation key made for the test, and the file opens with
+/// its private half, as `barking report open` does at NakoCorp. Each frank
+/// verifies against Alice's identity.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_of_messages_received_through_a_node() {
+    use barking_core::moderation::ModerationKey;
+    use barking_core::report::{self, Category};
+    use barking_ffi::ReportCategory;
+
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..3, |_| u64::MAX).await;
+    let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob) = paired_devices(&da, &db);
+        for d in [&alice, &bob] {
+            d.add_node(id.clone(), addr.clone()).unwrap();
+        }
+        assert!(bob.sync(30_000).unwrap().network_up);
+        for text in ["one", "two", "three"] {
+            alice
+                .send_text("bob".into(), text.into(), None, None)
+                .unwrap();
+        }
+        assert!(alice.sync(30_000).unwrap().network_up);
+        let fa = alice.fingerprint().unwrap();
+        let mut list = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(bob.sync(30_000).unwrap().error, None);
+            list = bob.reportable_messages(fa.clone()).unwrap();
+            if list.len() == 3 {
+                break;
+            }
+        }
+        let texts: Vec<_> = list.iter().map(|m| m.text.clone().unwrap()).collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+
+        let (key, _) = ModerationKey::generate(&mut rand::rng());
+        let file = bob
+            .build_report(
+                fa.clone(),
+                vec![list[0].id, list[2].id],
+                ReportCategory::Harassment,
+                key.public().to_vec(),
+            )
+            .unwrap();
+        let opened = report::open(&file.bytes, &key).unwrap();
+        assert_eq!(opened.category, Category::Harassment);
+        assert_eq!(opened.reporter.to_string(), bob.fingerprint().unwrap());
+        assert_eq!(opened.reported_fingerprint().to_string(), fa);
+        let shown: Vec<_> = opened
+            .items
+            .iter()
+            .map(|i| {
+                assert_eq!(i.verdict, Ok(()));
+                i.shown.as_ref().unwrap().text.clone().unwrap()
+            })
+            .collect();
+        assert_eq!(shown, ["one", "three"]);
+        // Another key cannot open it.
+        let (other, _) = ModerationKey::generate(&mut rand::rng());
+        assert!(report::open(&file.bytes, &other).is_err());
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
 #[test]
 fn bad_node_input_is_invalid() {
     let dir = tempfile::tempdir().unwrap();
