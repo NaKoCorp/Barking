@@ -3,14 +3,14 @@ title: Verify a release
 description: Check that a Barking binary or container image was built from the public source code, rebuild it yourself, and become an independent rebuilder.
 ---
 
-This page explains how to check that a published `barking-cli`, `barking-node` or `barking-push` (iOS notification relay) binary, or a published container image, was built by the project's release workflow from the public source code, and how to rebuild it yourself. It also describes how to become an independent rebuilder.
+This page explains how to check that a published `barking-cli`, `barking-node`, `barking-push` (iOS notification relay) or `barking-gate` (admission gate) binary, or a published container image, was built by the project's release workflow from the public source code, and how to rebuild it yourself. It also describes how to become an independent rebuilder.
 
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited, and relays can see the IP addresses of the clients that connect to them. Verifying a release proves where a binary comes from, not that the code is free of flaws.
 
 ## What is verified
 
-Each `vX.Y.Z` release published on GitHub contains, for each target, three binaries, `barking-cli-<version>-<target>`, `barking-node-<version>-<target>` and `barking-push-<version>-<target>` (same version for all three), plus `SHA256SUMS`. The targets are `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin` (macOS, not notarized).
+Each `vX.Y.Z` release published on GitHub contains, for each target, four binaries, `barking-cli-<version>-<target>`, `barking-node-<version>-<target>`, `barking-push-<version>-<target>` and `barking-gate-<version>-<target>` (same version for all four), plus `SHA256SUMS`. The targets are `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin` (macOS, not notarized).
 
 <!-- figure: release-verify -->
 
@@ -86,7 +86,7 @@ scripts/repro-build.sh --target <target> --ref v<version> --out <dir>
 scripts/verify-release.sh <version> --rebuilt-dir <dir>
 ```
 
-`repro-build.sh` writes the binaries `barking-cli-<version>-<target>`, `barking-node-<version>-<target>` and `barking-push-<version>-<target>` and `SHA256SUMS` to `<dir>` (`dist/` by default) and prints the checksum.
+`repro-build.sh` writes the binaries `barking-cli-<version>-<target>`, `barking-node-<version>-<target>`, `barking-push-<version>-<target>` and `barking-gate-<version>-<target>` and `SHA256SUMS` to `<dir>` (`dist/` by default) and prints the checksum.
 
 If you only build a single target, compare by hand: build with `scripts/repro-build.sh --target <target> --ref v<version> --out <dir>`, then compare the printed checksums (one per binary, or those in `<dir>/SHA256SUMS`) with the matching lines of the release's `SHA256SUMS`.
 
@@ -166,4 +166,4 @@ Automatic updates do not exist yet. When they do, a node or an app will only ins
 - **Android.** The APK will be reproducible when the Android app ships. Its contents will be compared excluding the signing block, as F-Droid does.
 - **iOS.** An app installed from the App Store **cannot be verified**. Apple encrypts each binary and then re-signs it with its own keys, so the checksum of what you install cannot be compared with that of the source code. What the project does instead: document this limit here, and publish, for auditors, an iOS build built from the public code. It will make it possible to audit that code, but not to prove that the App Store version comes from it.
 
-Neither of these apps has shipped yet. Today, releases contain `barking-cli`, `barking-node` and `barking-push`.
+Neither of these apps has shipped yet. Today, releases contain `barking-cli`, `barking-node`, `barking-push` and `barking-gate`.
