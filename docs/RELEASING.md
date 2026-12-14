@@ -80,8 +80,8 @@ Before merging, you can run `ci` by hand on `main` to get the full double build 
 ### 4. `release.yml` builds and publishes
 
 1. **`tag and version`**: the tag's commit is an ancestor of `main`, and the tag is `v` followed by the workspace version.
-2. **`double build`** (`repro-build.yml`): each target is built twice, on two fresh runners. `scripts/repro-build.sh` builds `barking-cli`, `barking-node` and `barking-push` separately, and refuses the build if the dependency tree of the node or of the push relay contains OpenSSL or SQLCipher. `scripts/compare-copies.sh` then compares the two copies byte by byte and merges `SHA256SUMS`. Any difference stops the release.
-3. **`attestation and publication`**: checks the file names and the checksums, produces the provenance attestation of each binary, attaches the nine binaries and `SHA256SUMS` to the draft, then publishes it. A release is therefore never visible without its files.
+2. **`double build`** (`repro-build.yml`): each target is built twice, on two fresh runners. `scripts/repro-build.sh` builds `barking-cli`, `barking-node`, `barking-push` and `barking-gate` separately, and refuses the build if the dependency tree of the node or of the push relay contains OpenSSL or SQLCipher. `scripts/compare-copies.sh` then compares the two copies byte by byte and merges `SHA256SUMS`. The published programs are listed once, in `PROGRAMMES_PUBLIES` of `scripts/release-lib.sh`; `ci-scripts.sh` checks that `repro-build.sh` and `release.yml` ship exactly those. A new program goes in all three, or the release fails at publication. Any difference stops the release.
+3. **`attestation and publication`**: checks the file names and the checksums, produces the provenance attestation of each binary, attaches the twelve binaries (four programs, three targets) and `SHA256SUMS` to the draft, then publishes it. A release is therefore never visible without its files.
 4. **`image node`** and **`image push`**: once the release is published, builds the images from those same files for `linux/amd64` and `linux/arm64`, pushes them to `ghcr.io/nakocorp/barking-node` and `ghcr.io/nakocorp/barking-push`, and attests each image digest. The attestation is stored in the registry next to the image.
 
 Image tags: `X.Y.Z`, `X.Y` and `latest`. A pre-release (`X.Y.Z-rc.N`) only gets its exact tag and moves neither `X.Y` nor `latest`.
@@ -167,7 +167,7 @@ A difference between two builds means a non-reproducible build, a new source of 
 
     scripts/tests/repro-twice.sh        # two builds from two paths, same checksums (Docker)
     scripts/tests/release-scripts.sh    # verify-release.sh against valid and tampered releases (Docker, offline)
-    bash scripts/tests/ci-scripts.sh    # pull request titles, CI gate, comparison of the copies (no Docker)
+    bash scripts/tests/ci-scripts.sh    # pull request titles, CI gate, comparison of the copies, published programs (no Docker)
     scripts/tests/images.sh <dir> <version>   # the two images build and start from a release directory
 
 In `ci.yml`, the `release scripts` job runs `release-scripts.sh`, `ci-scripts.sh`, `stack-init.sh`, `relay-replica.sh` and `compose-config.sh`, and `scripts/check.sh` runs the format, clippy and Rust tests, on every pull request. `repro-twice.sh` and `images.sh` run on pull requests that change the build environment (lockfile, manifests, `build.rs`, toolchain, `docker/`, `.xcode-version`, build scripts, workflows); the `double build (PR)` job still reports, with its build skipped, on the others. Run by hand (`workflow_dispatch`), `ci` does the full double build of all targets with comparison of the copies, as `release.yml` does on every tag.
