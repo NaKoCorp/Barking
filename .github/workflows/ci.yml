@@ -317,6 +317,7 @@ jobs:
           persist-credentials: false
       - run: scripts/tests/release-scripts.sh
       - run: bash scripts/tests/ci-scripts.sh
+      - run: bash scripts/tests/release-please-config.sh
       - run: bash scripts/tests/cla-check.sh
       # Documentation tree (twins, toc.yml, links, frontmatter); the check of
       # docs/ itself starts once docs/en exists.
