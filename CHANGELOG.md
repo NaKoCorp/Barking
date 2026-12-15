@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/NaKoCorp/Barking/compare/v0.14.0...v0.14.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* anti-abuse follow-ups of [#164](https://github.com/NaKoCorp/Barking/issues/164) — lot 2.5, the moderation key in every build, limits and schema docs ([#166](https://github.com/NaKoCorp/Barking/issues/166)) ([faca250](https://github.com/NaKoCorp/Barking/commit/faca25094c07b00fcbed3f8c322da0af5b84c66e))
+
 ## [0.14.0](https://github.com/NaKoCorp/Barking/compare/v0.13.1...v0.14.0) (2026-12-14)
 
 
