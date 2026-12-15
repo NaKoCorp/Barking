@@ -732,6 +732,13 @@ public actor CoreService {
         let task = Task { () -> SyncOutcome in
             do {
                 let summary = try await rawCall(name, body)
+                #if BARKING_DEV
+                // The batch measured on the phone (anti-abuse plan 10.3).
+                if let record = BenchRecord.admission(summary) {
+                    try? BenchStore.shared().append(record)
+                    SharedPaths.devExportBench()
+                }
+                #endif
                 return SyncOutcome.from(summary)
             } catch {
                 return SyncOutcome(networkUp: false, received: 0, sent: 0,

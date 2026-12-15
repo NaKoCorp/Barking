@@ -211,6 +211,12 @@ async fn admitted_delivers_excluded_is_refused_open_lets_everyone_through() {
         Some(AdmissionStatus::Issued { day: today }),
         "the first sync asks once the bulletin lists the gate: {r:?}"
     );
+    // Its cost, as the phone's bench records it: 128 blinded messages up,
+    // 128 signatures down, the local work within the whole.
+    let cost = r.admission_cost.expect("the request went out");
+    let batch = (barking_proto::admission::BATCH * 256) as u64;
+    assert!(cost.up_bytes > batch && cost.down_bytes > batch, "{cost:?}");
+    assert!(cost.compute_ms <= cost.wall_ms, "{cost:?}");
     sync_on(&mut bob, &nodes[1]).await;
 
     // 8.3: a gate the bulletin does not list is refused by the node.
@@ -324,5 +330,57 @@ async fn open_mode_delivers_while_the_gate_is_unreachable() {
     assert!(r.first_copies > 0, "{r:?}");
     wait_for(&mut bob, &nodes[1], &fa, "gate down").await;
     drop(hole);
+    stop_all(nodes).await;
+}
+
+/// A new user, no contact yet (the phone of plan 10.3): no session mailbox
+/// to read, so a sync may reach its token request before any node has
+/// answered. The batch still comes within the first two syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_without_contacts_gets_its_tokens() {
+    let signer = format::generate(&mut rand::rng());
+    let gate = start_gate();
+    let vk = signer.verifying_key();
+    let gate_addr = gate.addr;
+    let nodes = network_with(0..3, |spec| {
+        spec.bulletin_keys = Some(vec![vk]);
+        spec.gate_addr = Some(gate_addr);
+    })
+    .await;
+    publish(&nodes, &bulletin(&signer, now(), &[], &gate, true));
+
+    let mut carol = client("carol", 3, &signer);
+    let today = day_of(now());
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let r = sync_on(&mut carol, &nodes[0]).await;
+        seen.push(r.admission);
+        if r.admission == Some(AdmissionStatus::Issued { day: today }) {
+            break;
+        }
+    }
+    assert_eq!(
+        seen.last().copied().flatten(),
+        Some(AdmissionStatus::Issued { day: today }),
+        "{seen:?}"
+    );
+    assert!(reserve(&carol).count(today) > 0);
+
+    // The next batch is asked at the start of a sync, before any node has
+    // answered (no mailbox of a contact to read): it waits for the nodes of
+    // that sync rather than finding no relay. Emptied, the reserve is due
+    // again; whatever the gate answers, the request reached it.
+    carol
+        .core
+        .set_transport_state(STATE_KEY, &Reserve::default().encode())
+        .unwrap();
+    let r = sync_on(&mut carol, &nodes[0]).await;
+    assert!(
+        matches!(
+            r.admission,
+            Some(AdmissionStatus::Issued { .. } | AdmissionStatus::Refused(_))
+        ),
+        "{r:?}"
+    );
     stop_all(nodes).await;
 }

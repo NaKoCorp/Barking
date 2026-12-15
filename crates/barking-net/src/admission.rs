@@ -37,6 +37,21 @@ pub const AHEAD_JITTER_SECS: u64 = 6 * 3600;
 /// Version byte in front of the stored reserve.
 const FORMAT: u8 = 1;
 
+/// What one token request cost (anti-abuse plan 10.3: the batch measured
+/// on a phone). Counted only when the request went out and its relay
+/// answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdmissionCost {
+    /// From the batch drawn to the answer checked, in milliseconds.
+    pub wall_ms: u64,
+    /// The local part of it: blinding, sealing, opening and unblinding.
+    pub compute_ms: u64,
+    /// The sealed request handed to the relay.
+    pub up_bytes: u64,
+    /// The sealed answer, or 0 when the gate was not reached.
+    pub down_bytes: u64,
+}
+
 /// What the last token request of a sync came to, for the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdmissionStatus {

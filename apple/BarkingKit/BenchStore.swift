@@ -23,6 +23,24 @@ public struct BenchRecord: Codable, Sendable {
     /// Reading and unwrapping the database key (Secure Enclave, spec §7.4);
     /// `nil` in records made before it was measured.
     public var unwrapMs: UInt64? = nil
+    /// Token batches only (`source` `admission`, anti-abuse plan 10.3):
+    /// the local part of `totalMs`, and the sealed request and answer.
+    public var computeMs: UInt64? = nil
+    public var upBytes: UInt64? = nil
+    public var downBytes: UInt64? = nil
+}
+
+extension BenchRecord {
+    /// The record of a sync's token request, `nil` when it sent none.
+    /// `outcome` is what the request came to (`issued`, `gateUnreachable`…).
+    public static func admission(_ s: SyncSummary, device: String = BenchRun.model(),
+                                 at date: Date = Date()) -> BenchRecord? {
+        guard let cost = s.admissionCost else { return nil }
+        let outcome = s.admission.map { "\($0)" } ?? "none"
+        return BenchRecord(source: "admission", device: device, startedAt: date, steps: [],
+                           peakBytes: 0, totalMs: cost.wallMs, outcome: outcome,
+                           computeMs: cost.computeMs, upBytes: cost.upBytes, downBytes: cost.downBytes)
+    }
 }
 
 /// Records in the shared container, one JSON file each, the latest `keep` kept.

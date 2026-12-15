@@ -21,6 +21,23 @@ final class BenchStoreTests: XCTestCase {
         XCTAssertFalse(raw.contains("salut"))
     }
 
+    func testTokenBatchRecordedOnlyWhenRequested() throws {
+        var s = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: true, error: nil)
+        XCTAssertNil(BenchRecord.admission(s))
+        s.admission = .issued
+        s.admissionCost = AdmissionCost(wallMs: 820, computeMs: 95, upBytes: 33_900, downBytes: 33_100)
+        let r = try XCTUnwrap(BenchRecord.admission(s, device: "iPhone14,2", at: Date(timeIntervalSince1970: 1)))
+        XCTAssertEqual(r.source, "admission")
+        XCTAssertEqual(r.outcome, "issued")
+        XCTAssertEqual(r.totalMs, 820)
+        XCTAssertEqual(r.computeMs, 95)
+        XCTAssertEqual(r.upBytes, 33_900)
+        XCTAssertEqual(r.downBytes, 33_100)
+        // Older records still decode.
+        let old = try JSONEncoder().encode(BenchRecord.fixture(totalMs: 3))
+        XCTAssertNil(try JSONDecoder().decode(BenchRecord.self, from: old).upBytes)
+    }
+
     func testFootprintIsPositiveAndSamplerSeesPeak() throws {
         XCTAssertGreaterThan(Footprint.current(), 0)
         let sampler = FootprintSampler(interval: .milliseconds(5))
