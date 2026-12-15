@@ -173,6 +173,8 @@ Recherche l'origine du nœud : le système autonome et le pays de sa propre adre
 
 La recherche a lieu au démarrage, puis 24 heures après un succès. Chaque requête est tentée 3 fois, à 2 secondes d'intervalle ; après une recherche ratée, les suivantes ont lieu 1, 5 puis 15 minutes plus tard, puis toutes les heures jusqu'à un succès. Elle passe par le service DNS de Team Cymru (`origin.asn.cymru.com` en IPv4, `origin6.asn.cymru.com` en IPv6, puis `AS<n>.asn.cymru.com` pour le nom de l'opérateur). Les noms demandés contiennent l'adresse du nœud : le résolveur du système et Team Cymru la voient. C'est l'adresse que le nœud publie déjà dans sa fiche. Les réponses sont du DNS ordinaire, non authentifié : un résolveur sur le trajet peut les falsifier, et l'app signale alors un désaccord avec sa propre base d'adresses IP.
 
+Le pays vient de la base d'adresses IP intégrée au nœud, celle-là même avec laquelle l'app et `barking census` le vérifient (DB-IP Lite, le `ipdb.bin` de l'app). Elle dit où se trouve l'adresse. Team Cymru donne le pays où le bloc d'adresses est enregistré, qui n'est pas toujours celui de l'adresse : un serveur OVH à Londres est dans un bloc enregistré au nom de la société française d'OVH, donc Cymru répond France. Le nœud ne garde le pays de Cymru que si sa base ne connaît pas l'adresse. La base est consultée une fois, au démarrage, sur le nœud lui-même : cette recherche n'envoie rien nulle part. L'opérateur et son numéro viennent toujours de Cymru.
+
 Sans adresse publique dans `[dht]`, rien n'est recherché. Avec `false`, le bilan ne contient pas d'origine.
 
 ### `probe_relays`

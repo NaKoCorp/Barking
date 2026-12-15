@@ -9,6 +9,7 @@ pub mod bulletin_fetch;
 pub mod chunk;
 pub mod client;
 pub mod frame;
+pub mod geo;
 #[cfg(feature = "server")]
 pub mod logging;
 pub mod msg;

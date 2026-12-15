@@ -3,7 +3,10 @@
 //!
 //! The phone never queries an online service: the table is built at
 //! development time by `scripts/build-ipdb.sh` (DB-IP Lite, CC BY 4.0) and
-//! shipped in the app.
+//! shipped in the app. The node embeds the same table to declare its own
+//! country (`barking-node`, `origin`), so that the verdict compares a
+//! node's country with the base it was taken from. It lives here, in the
+//! protocol crate, because the node cannot depend on `barking-net`.
 //!
 //! # File format (version 1, all integers big-endian)
 //!
@@ -34,7 +37,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-use barking_proto::NodeOrigin;
+use crate::msg::NodeOrigin;
 
 const MAGIC: &[u8; 8] = b"BARKIPDB";
 const VERSION: u32 = 1;
