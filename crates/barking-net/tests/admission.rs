@@ -326,3 +326,55 @@ async fn open_mode_delivers_while_the_gate_is_unreachable() {
     drop(hole);
     stop_all(nodes).await;
 }
+
+/// A new user, no contact yet (the phone of plan 10.3): no session mailbox
+/// to read, so a sync may reach its token request before any node has
+/// answered. The batch still comes within the first two syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_without_contacts_gets_its_tokens() {
+    let signer = format::generate(&mut rand::rng());
+    let gate = start_gate();
+    let vk = signer.verifying_key();
+    let gate_addr = gate.addr;
+    let nodes = network_with(0..3, |spec| {
+        spec.bulletin_keys = Some(vec![vk]);
+        spec.gate_addr = Some(gate_addr);
+    })
+    .await;
+    publish(&nodes, &bulletin(&signer, now(), &[], &gate, true));
+
+    let mut carol = client("carol", 3, &signer);
+    let today = day_of(now());
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let r = sync_on(&mut carol, &nodes[0]).await;
+        seen.push(r.admission);
+        if r.admission == Some(AdmissionStatus::Issued { day: today }) {
+            break;
+        }
+    }
+    assert_eq!(
+        seen.last().copied().flatten(),
+        Some(AdmissionStatus::Issued { day: today }),
+        "{seen:?}"
+    );
+    assert!(reserve(&carol).count(today) > 0);
+
+    // The next batch is asked at the start of a sync, before any node has
+    // answered (no mailbox of a contact to read): it waits for the nodes of
+    // that sync rather than finding no relay. Emptied, the reserve is due
+    // again; whatever the gate answers, the request reached it.
+    carol
+        .core
+        .set_transport_state(STATE_KEY, &Reserve::default().encode())
+        .unwrap();
+    let r = sync_on(&mut carol, &nodes[0]).await;
+    assert!(
+        matches!(
+            r.admission,
+            Some(AdmissionStatus::Issued { .. } | AdmissionStatus::Refused(_))
+        ),
+        "{r:?}"
+    );
+    stop_all(nodes).await;
+}

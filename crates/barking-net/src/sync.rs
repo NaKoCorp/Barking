@@ -2070,8 +2070,12 @@ where
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "reaction resend failed"),
         }
+        // The batch goes through a node that answered this sync. A client
+        // with no contact has read no mailbox yet: it asks once the
+        // introductions or the bulletin have reached a node, below.
         let had_admission = self.admission_section().is_some();
-        if !self.over() {
+        let asked_early = !self.over() && !self.answerers.is_empty();
+        if asked_early {
             self.admission_stage().await;
         }
         self.deposit_stage(false).await;
@@ -2115,9 +2119,11 @@ where
             self.bulletin_stage().await;
         }
         // The bulletin just brought an admission section (the first sync,
-        // or a gate newly listed): ask the gate now rather than at the next
-        // sync, through the nodes that answered this one.
-        if !had_admission && !self.over() && self.admission_section().is_some() {
+        // or a gate newly listed), or no node had answered yet when the
+        // batch was due: ask the gate now rather than at the next sync,
+        // through the nodes that answered this one.
+        let no_relay_yet = !asked_early || self.report.admission == Some(AdmissionStatus::NoRelay);
+        if (!had_admission || no_relay_yet) && !self.over() && self.admission_section().is_some() {
             self.admission_stage().await;
         }
 
