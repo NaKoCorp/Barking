@@ -211,6 +211,12 @@ async fn admitted_delivers_excluded_is_refused_open_lets_everyone_through() {
         Some(AdmissionStatus::Issued { day: today }),
         "the first sync asks once the bulletin lists the gate: {r:?}"
     );
+    // Its cost, as the phone's bench records it: 128 blinded messages up,
+    // 128 signatures down, the local work within the whole.
+    let cost = r.admission_cost.expect("the request went out");
+    let batch = (barking_proto::admission::BATCH * 256) as u64;
+    assert!(cost.up_bytes > batch && cost.down_bytes > batch, "{cost:?}");
+    assert!(cost.compute_ms <= cost.wall_ms, "{cost:?}");
     sync_on(&mut bob, &nodes[1]).await;
 
     // 8.3: a gate the bulletin does not list is refused by the node.

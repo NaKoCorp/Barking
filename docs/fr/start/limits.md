@@ -51,7 +51,7 @@ Le signalement, l'exclusion, le timbre d'identité et l'admission aux relais per
 - **Une clé en ligne.** Le bulletin est signé dans la chaîne de publication du site de NakoCorp. Qui compromet ce dépôt ou sa CI peut exclure n'importe qui jusqu'au retrait de la clé ; une clé de réserve hors ligne et l'historique public limitent les dégâts.
 - **Des identifiants publiés.** Le bulletin publie un haché par identité exclue : qui connaît une empreinte peut savoir si elle est exclue.
 - **Un coût d'entrée.** Environ une minute de calcul sur le téléphone avant que la première demande de contact parte.
-- **Un service central en ligne.** À partir du protocole 9, l'app demande chaque jour des jetons au guichet d'admission de NakoCorp. Le guichet voit quelles identités sont actives chaque jour et, par tranches de 128 paquets, combien elles envoient. Il ne voit ni adresse ni contact. Voir [Admission](../server/admission.md).
+- **Un service central en ligne.** À partir du protocole 9, l'app demande chaque jour des jetons au guichet d'admission de NakoCorp. Le guichet voit quelles identités sont actives chaque jour et, par tranches de 128 paquets, combien elles envoient. Il ne voit ni adresse ni contact. Un lot coûte au téléphone 1 à 2 secondes et 67 Ko de données environ, mesuré sur un iPhone 13 Pro. Voir [Admission](../server/admission.md).
 - **Un point de panne.** Si le guichet est arrêté plus d'un jour, les envois s'arrêtent jusqu'à ce que NakoCorp signe l'interrupteur d'ouverture du bulletin, ou 14 jours au plus sans cela.
 - **De la taille.** Chaque message pèse 80 octets de plus (le cachet), et chaque paquet qu'un relais stocke 354 octets de plus (la preuve d'admission).
 

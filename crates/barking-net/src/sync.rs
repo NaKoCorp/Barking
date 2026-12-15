@@ -184,7 +184,7 @@ use barking_proto::push::{OwnerProof, SubKind, Subscription, subscription_hash};
 use barking_proto::{ErrorReason, NodeId, NodeRecord};
 use tokio::time::Instant;
 
-use crate::admission::{AdmissionStatus, Batch, Reserve};
+use crate::admission::{AdmissionCost, AdmissionStatus, Batch, Reserve};
 use crate::discover::{self, DialError, Dialer};
 use crate::plan::{self, plan_packet_deposits, record_outcome};
 use crate::push::{
@@ -466,6 +466,8 @@ pub struct SyncReport {
     /// (anti-abuse spec §8.3): a refusal tells the app why sends may soon
     /// be refused.
     pub admission: Option<AdmissionStatus>,
+    /// What that request cost, when it went out and its relay answered.
+    pub admission_cost: Option<AdmissionCost>,
     /// Wake subscriptions accepted by a node.
     pub subscribed: usize,
     /// Wake subscriptions cancelled.
@@ -1725,6 +1727,7 @@ where
         }
         let relay = relays[pick(relays.len(), &mut rng)];
         let gate = section.gates[pick(section.gates.len(), &mut rng)].clone();
+        let started = std::time::Instant::now();
         let Some(batch) = Batch::new(&key, &mut rng) else {
             return false;
         };
@@ -1741,6 +1744,7 @@ where
         let Ok(sealed) = request.seal(&gate.seal, &mut rng) else {
             return false;
         };
+        let mut compute = started.elapsed();
         let Some((mut conn, _)) = self.take_conn(relay).await else {
             self.report.admission = Some(AdmissionStatus::NoRelay);
             return false;
@@ -1752,15 +1756,18 @@ where
             return false;
         };
         self.pow_left = self.pow_left.saturating_sub(reply.pow_spent);
+        let mut down_bytes = 0;
         let status = match reply.outcome {
             Ok(IssueOutcome::Answered(result)) => {
                 self.answered(relay);
                 self.keep_conn(relay, conn);
                 match result {
-                    Ok(sealed) => {
-                        match barking_core::admission::IssueAnswer::open(
+                    Ok(answer) => {
+                        down_bytes = answer.len() as u64;
+                        let opened_at = std::time::Instant::now();
+                        let status = match barking_core::admission::IssueAnswer::open(
                             &request.reply_key,
-                            &sealed,
+                            &answer,
                         ) {
                             Ok(answer) => match batch.finish(&key, answer) {
                                 Ok(tokens) => {
@@ -1770,7 +1777,9 @@ where
                                 Err(status) => status,
                             },
                             Err(_) => AdmissionStatus::BadAnswer,
-                        }
+                        };
+                        compute += opened_at.elapsed();
+                        status
                     }
                     Err(_) => AdmissionStatus::GateUnreachable,
                 }
@@ -1789,6 +1798,12 @@ where
             self.reserve().refused(now);
         }
         self.report.admission = Some(status);
+        self.report.admission_cost = Some(AdmissionCost {
+            wall_ms: started.elapsed().as_millis() as u64,
+            compute_ms: compute.as_millis() as u64,
+            up_bytes: sealed.len() as u64,
+            down_bytes,
+        });
         self.save_reserve();
         matches!(status, AdmissionStatus::Issued { .. })
     }

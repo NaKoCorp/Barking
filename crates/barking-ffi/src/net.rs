@@ -87,6 +87,34 @@ pub struct SyncSummary {
     /// refused by the nodes.
     #[uniffi(default = None)]
     pub admission: Option<AdmissionState>,
+    /// What that request cost, when it went out and its relay answered
+    /// (the development bench records it).
+    #[uniffi(default = None)]
+    pub admission_cost: Option<AdmissionCost>,
+}
+
+/// The cost of a request for admission tokens (`barking_net::AdmissionCost`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AdmissionCost {
+    /// From the batch drawn to the answer checked.
+    pub wall_ms: u64,
+    /// Blinding, sealing, opening and unblinding.
+    pub compute_ms: u64,
+    /// The sealed request.
+    pub up_bytes: u64,
+    /// The sealed answer, 0 when the gate was not reached.
+    pub down_bytes: u64,
+}
+
+impl From<barking_net::admission::AdmissionCost> for AdmissionCost {
+    fn from(c: barking_net::admission::AdmissionCost) -> AdmissionCost {
+        AdmissionCost {
+            wall_ms: c.wall_ms,
+            compute_ms: c.compute_ms,
+            up_bytes: c.up_bytes,
+            down_bytes: c.down_bytes,
+        }
+    }
 }
 
 /// The outcome of a request for admission tokens.
@@ -515,6 +543,7 @@ fn summary(core: &mut Core, mut report: SyncReport, expired: Vec<i64>) -> SyncSu
         new_requests,
         request_contacts,
         admission: report.admission.map(AdmissionState::from),
+        admission_cost: report.admission_cost.map(AdmissionCost::from),
     }
 }
 

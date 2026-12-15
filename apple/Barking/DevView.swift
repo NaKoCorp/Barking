@@ -228,8 +228,14 @@ struct BenchSection: View {
         .disabled(running)
         Button("Reload records") { reload() }
         ForEach(Array(records.reversed().enumerated()), id: \.offset) { _, r in
-            Text("\(r.source) \(r.outcome): peak \(String(format: "%.1f", Double(r.peakBytes) / 1_048_576)) MB, \(r.totalMs) ms, key \(r.unwrapMs.map(String.init) ?? "-") ms")
-                .font(.caption.monospaced())
+            Group {
+                if let up = r.upBytes, let down = r.downBytes {
+                    Text("\(r.source) \(r.outcome): \(r.totalMs) ms, compute \(r.computeMs ?? 0) ms, \(up) B up, \(down) B down")
+                } else {
+                    Text("\(r.source) \(r.outcome): peak \(String(format: "%.1f", Double(r.peakBytes) / 1_048_576)) MB, \(r.totalMs) ms, key \(r.unwrapMs.map(String.init) ?? "-") ms")
+                }
+            }
+            .font(.caption.monospaced())
         }
         .onAppear { reload() }
     }

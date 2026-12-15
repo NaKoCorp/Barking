@@ -51,7 +51,7 @@ Reports, exclusions, the identity stamp and admission to the relays let NakoCorp
 - **An online key.** The bulletin is signed in NakoCorp's site pipeline. Someone who compromises that repository or its CI can exclude anyone until the key is retired; an offline reserve key and the public history limit the damage.
 - **Published identifiers.** The bulletin publishes one hash per excluded identity: whoever knows a fingerprint can tell whether it is excluded.
 - **An entry cost.** About a minute of computation on the phone before the first contact request leaves.
-- **A central online service.** From protocol 9, the app asks NakoCorp's admission gate for tokens every day. The gate sees which identities are active each day and, in steps of 128 packets, how much they send. It sees no address and no contact. See [Admission](../server/admission.md).
+- **A central online service.** From protocol 9, the app asks NakoCorp's admission gate for tokens every day. The gate sees which identities are active each day and, in steps of 128 packets, how much they send. It sees no address and no contact. A batch costs the phone about 1 to 2 seconds and 67 KB of data, measured on an iPhone 13 Pro. See [Admission](../server/admission.md).
 - **A point of failure.** If the gate is down for more than a day, sending stops until NakoCorp signs the bulletin's open switch, or for at most 14 days without it.
 - **Size.** Each message is 80 bytes larger (the frank), and each packet a relay stores 354 bytes larger (the admission proof).
 

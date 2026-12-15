@@ -89,7 +89,7 @@ public enum BenchRun {
         (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
     }
 
-    static func model() -> String {
+    public static func model() -> String {
         var u = utsname()
         uname(&u)
         return withUnsafeBytes(of: u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
