@@ -173,6 +173,8 @@ Looks up the origin of the node: the autonomous system and the country of its ow
 
 The lookup runs at startup, then 24 hours after a success. Each query is tried 3 times, 2 seconds apart; after a failed lookup the next ones come 1, 5 and 15 minutes later, then every hour until one succeeds. It goes through Team Cymru's DNS service (`origin.asn.cymru.com` for IPv4, `origin6.asn.cymru.com` for IPv6, then `AS<n>.asn.cymru.com` for the operator's name). The query names contain the node's address, so the system resolver and Team Cymru see it. It is the address the node already publishes in its record. The answers are plain DNS, not authenticated: a resolver on the path can forge them, and the app then shows a mismatch with its own IP database.
 
+The country comes from the IP database built into the node, the same one the app and `barking census` check it against (DB-IP Lite, the app's `ipdb.bin`). It says where the address is. Team Cymru gives the country the address block is registered in, which is not always where the address is: an OVH server in London is in a block registered to OVH's French company, so Cymru says France. The node keeps Cymru's country only when its database does not know the address. The database is looked up once, at startup, and on the node itself: that lookup sends nothing anywhere. The operator and its number still come from Cymru.
+
 Without a public address in `[dht]`, nothing is looked up. With `false`, the report carries no origin.
 
 ### `probe_relays`

@@ -7,7 +7,6 @@ pub mod admission;
 pub mod attachments;
 pub mod census;
 pub mod discover;
-pub mod geo;
 pub mod media;
 pub mod nodes;
 pub mod plan;
@@ -17,6 +16,9 @@ pub mod slots;
 pub mod state;
 pub mod sync;
 pub mod view;
+
+/// The offline IP base, now in `barking-proto` (the node uses it too).
+pub use barking_proto::geo;
 
 #[cfg(test)]
 mod test_support;

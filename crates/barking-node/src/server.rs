@@ -126,7 +126,7 @@ use crate::limits::{
     ChunkLimits, ConnectionSlot, GroupDbJob, GroupTokens, LimitConfig, Limiter, SlotLimits,
 };
 use crate::moderation::{self, Moderation};
-use crate::origin::{HickoryLookup, origin_loop};
+use crate::origin::{HickoryLookup, ipdb_country, origin_loop};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
 use crate::store::{
     MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS, SLOT_SEQ_MAX_AGE_SECS,
@@ -1220,6 +1220,7 @@ pub async fn run(
                     lookup,
                     own_addr,
                     true,
+                    ipdb_country,
                     Arc::clone(&shared.info),
                     stop_rx.clone(),
                 ));
