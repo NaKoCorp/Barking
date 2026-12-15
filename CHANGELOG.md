@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.14.2](https://github.com/NaKoCorp/Barking/compare/v0.14.1...v0.14.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **docker:** the release-test image pins libcurl 8.24.0 ([#170](https://github.com/NaKoCorp/Barking/issues/170)) ([c5d6636](https://github.com/NaKoCorp/Barking/commit/c5d6636920fba15c26b7c9ff5cd4bbb2fbba7306))
+* **ios:** a video stays near its estimate on the iPhone's encoder, and ffmpeg metadata is counted ([#169](https://github.com/NaKoCorp/Barking/issues/169)) ([96a775b](https://github.com/NaKoCorp/Barking/commit/96a775bb83d67a65aa7d2e69950c3bcec82411a6))
+* **node:** a node declares the country of the IP base, not Cymru's registry country ([#178](https://github.com/NaKoCorp/Barking/issues/178)) ([3f0a627](https://github.com/NaKoCorp/Barking/commit/3f0a62759ce2a2ee1935d57a8e95943b29633411))
+* token batches for a client with no contact, and the batch measured on an iPhone ([#164](https://github.com/NaKoCorp/Barking/issues/164)) ([#179](https://github.com/NaKoCorp/Barking/issues/179)) ([6181194](https://github.com/NaKoCorp/Barking/commit/61811949fe3bcaade03d8f4e4d1cc353c70fbd45))
+
 ## [0.14.1](https://github.com/NaKoCorp/Barking/compare/v0.14.0...v0.14.1) (2026-12-15)
 
 
