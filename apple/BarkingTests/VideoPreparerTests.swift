@@ -61,6 +61,85 @@ final class VideoPreparerTests: XCTestCase {
         XCTAssertEqual(VideoPreparer.videoBitRate(source: 0), 1_200_000)
         XCTAssertEqual(VideoPreparer.videoBitRate(source: 5_000_000), 1_200_000)
         XCTAssertEqual(VideoPreparer.videoBitRate(source: 800_000), 800_000)
+        // The second pass's floor of 0.05 bit per pixel and frame: never under it, never over 1.2 Mbit/s.
+        XCTAssertEqual(VideoPreparer.videoBitRate(source: 800_000, width: 1280, height: 720, fps: 30), 1_200_000)
+        XCTAssertEqual(VideoPreparer.videoBitRate(source: 800_000, width: 960, height: 720, fps: 30), 1_036_800)
+        XCTAssertEqual(VideoPreparer.videoBitRate(source: 500_000, width: 960, height: 540, fps: 25), 648_000)
+        XCTAssertEqual(VideoPreparer.videoBitRate(source: 200_000, width: 640, height: 360, fps: 60), 345_600)
+        XCTAssertEqual(VideoPreparer.videoBitRate(source: 500_000, width: 640, height: 360, fps: .nan), 500_000)
+        XCTAssertEqual(VideoPreparer.videoBitRate(source: 0, width: 640, height: 360, fps: 30), 1_200_000)
+    }
+
+    func testRetryScale() {
+        let limit = VideoPreparer.maxBytes
+        XCTAssertNil(VideoPreparer.retryScale(estimated: 1_000_000, actual: 1_250_000, limit: limit))
+        XCTAssertNil(VideoPreparer.retryScale(estimated: 1_000_000, actual: 0, limit: limit))
+        let twice = VideoPreparer.retryScale(estimated: 1_000_000, actual: 2_000_000, limit: limit)
+        XCTAssertEqual(Double(twice ?? 0), 0.5.squareRoot() * 0.95, accuracy: 1e-9)
+        XCTAssertEqual(VideoPreparer.retryScale(estimated: 1_000_000, actual: 40_000_000, limit: limit), 0.5)
+        let justOver = VideoPreparer.retryScale(estimated: 1_000_000, actual: 1_260_000, limit: limit)
+        XCTAssertEqual(Double(justOver ?? 0), (1 / 1.26).squareRoot() * 0.95, accuracy: 1e-9)
+        let overLimit = VideoPreparer.retryScale(estimated: 1_000_000, actual: 1_000_001, limit: 1_000_000)
+        XCTAssertEqual(Double(overLimit ?? 0), 0.95, accuracy: 1e-5, "just over the limit: a second pass all the same")
+        // Over the limit, even close to the estimate: smaller, aiming under the limit.
+        let over = VideoPreparer.retryScale(estimated: limit, actual: limit + (8 << 20), limit: limit)
+        XCTAssertEqual(Double(over ?? 0), (Double(limit) / Double(limit + (8 << 20))).squareRoot() * 0.95,
+                       accuracy: 1e-9)
+    }
+
+    func testScaled() {
+        XCTAssertEqual(VideoPreparer.scaled(CGSize(width: 1280, height: 720), by: 1), CGSize(width: 1280, height: 720))
+        XCTAssertEqual(VideoPreparer.scaled(CGSize(width: 1280, height: 720), by: 0.672),
+                       CGSize(width: 860, height: 482))
+        XCTAssertEqual(VideoPreparer.scaled(CGSize(width: 720, height: 1280), by: 0.5), CGSize(width: 360, height: 640))
+        XCTAssertEqual(VideoPreparer.scaled(CGSize(width: 2, height: 2), by: 0.5), CGSize(width: 2, height: 2))
+    }
+
+    /// A first pass far over the estimate (here made so by a probe that
+    /// promises a quarter of what it writes) is made again: the smallest
+    /// file is kept, it still fits the source's shape, and nothing of the
+    /// other passes is left.
+    func testOvershootIsMadeAgain() async throws {
+        var options = VideoFixture.Options()
+        options.size = CGSize(width: 1280, height: 720)
+        options.seconds = 2
+        let source = try await VideoFixture.write(options, to: dir)
+        let real = try await VideoPreparer.probe(source)
+        let first = try await VideoPreparer.prepare(source, probe: real, into: out, freeBytes: { _ in nil },
+                                                    progress: { _ in })
+        let firstBytes = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: first.url.path)[.size]
+            as? NSNumber).uint64Value
+        try FileManager.default.removeItem(at: first.url)
+        let promised = VideoProbe(durationMs: real.durationMs, width: real.width, height: real.height,
+                                  estimatedBytes: firstBytes / 4, blurhash: real.blurhash, stripped: real.stripped,
+                                  videoBitRate: real.videoBitRate, audioBitRate: real.audioBitRate)
+        let again = try await VideoPreparer.prepare(source, probe: promised, into: out, freeBytes: { _ in nil },
+                                                    progress: { _ in })
+        let againBytes = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: again.url.path)[.size]
+            as? NSNumber).uint64Value
+        XCTAssertLessThanOrEqual(againBytes, firstBytes, "the smallest pass is kept")
+        XCTAssertEqual(Double(again.width) / Double(again.height), 16.0 / 9.0, accuracy: 0.02)
+        XCTAssertEqual(again.width % 2, 0)
+        XCTAssertEqual(again.height % 2, 0)
+        let tracks = try await AVURLAsset(url: again.url).loadTracks(withMediaType: .video)
+        let size = try await XCTUnwrap(tracks.first).load(.naturalSize)
+        XCTAssertEqual(size, CGSize(width: CGFloat(again.width), height: CGFloat(again.height)))
+        XCTAssertEqual(try MovieTimes.read(again.url), Array(repeating: 0, count: 10), "headers zeroed")
+        XCTAssertEqual(try outputs(), [again.url.lastPathComponent])
+    }
+
+    /// ffmpeg writes its `mdta` keys under `udta`, where AVFoundation reads
+    /// them as unnamed items: the header walk still names them, and the
+    /// `mvhd` date counts too.
+    func testFFmpegKeysCount() async throws {
+        let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ffmpeg-mdta", withExtension: "mov"))
+        let facts = try MovieTimes.facts(source)
+        XCTAssertEqual(facts.keys, ["com.apple.quicktime.location.ISO6709", "com.apple.quicktime.make",
+                                    "com.apple.quicktime.model", "creation_time"])
+        XCTAssertNotEqual(facts.created, 0)
+        XCTAssertEqual(VideoPreparer.headerBits(source), 7)
+        let probe = try await VideoPreparer.probe(source)
+        XCTAssertEqual(probe.stripped, 7)
     }
 
     func testEstimate() {
@@ -83,7 +162,8 @@ final class VideoPreparerTests: XCTestCase {
     func testProbe() async throws {
         var options = VideoFixture.Options()
         options.transform = CGAffineTransform(rotationAngle: .pi / 2)
-        let probe = try await VideoPreparer.probe(try await VideoFixture.write(options, to: dir))
+        let source = try await VideoFixture.write(options, to: dir)
+        let probe = try await VideoPreparer.probe(source)
         XCTAssertTrue((2990...3010).contains(probe.durationMs), "\(probe.durationMs)")
         XCTAssertEqual(probe.width, 720)
         XCTAssertEqual(probe.height, 1280)
@@ -107,7 +187,9 @@ final class VideoPreparerTests: XCTestCase {
         bare.metadata = false
         bare.timedLocation = false
         let bareProbe = try await VideoPreparer.probe(try await VideoFixture.write(bare, to: dir))
-        XCTAssertEqual(bareProbe.stripped, 0)
+        // No metadata item, but the writer stamped its `mvhd` with the time
+        // it wrote the file, which the compression zeroes: a date.
+        XCTAssertEqual(bareProbe.stripped, PhotoPreparer.strippedDate)
 
         // F23: a location only in a timed metadata track still counts.
         var timed = VideoFixture.Options()

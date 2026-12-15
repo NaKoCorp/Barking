@@ -60,6 +60,99 @@ public enum MovieTimes {
         return times
     }
 
+    /// What a source's own headers carry that AVFoundation does not always
+    /// report as metadata: the movie's creation time (`mvhd`), and the key
+    /// names of each `keys` box, under `moov` › `meta` or `moov` › `udta` ›
+    /// `meta`. ffmpeg writes its `mdta` keys under `udta`, where AVFoundation
+    /// reads them as unnamed iTunes items.
+    public struct Facts: Equatable {
+        /// The `mvhd` creation time, 0 when none is set.
+        public let created: UInt64
+        /// The `mdta` key names, such as `com.apple.quicktime.location.ISO6709`.
+        public let keys: [String]
+    }
+
+    /// The `Facts` of the MP4 or QuickTime file at `url`. Read only.
+    public static func facts(_ url: URL) throws -> Facts {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let end = try handle.seekToEnd()
+        let (offset, header, length) = try findMovie(handle, end: end)
+        try handle.seek(toOffset: offset)
+        guard var movie = try handle.read(upToCount: Int(length)), movie.count == Int(length) else {
+            throw Error.malformed
+        }
+        var budget = maxInnerBoxes
+        var created: UInt64?
+        var keys: [String] = []
+        var start = header
+        while let child = try box(in: movie, at: start, bounds: movie.count) {
+            budget -= 1
+            guard budget >= 0 else { throw Error.malformed }
+            switch child.type {
+            case "mvhd":
+                created = try headerTimes(&movie, body: child.body..<child.end, zero: false).first
+            case "meta":
+                keys += try metaKeys(movie, child, budget: &budget)
+            case "udta":
+                var inner = child.body
+                while let part = try box(in: movie, at: inner, bounds: child.end) {
+                    budget -= 1
+                    guard budget >= 0 else { throw Error.malformed }
+                    if part.type == "meta" { keys += try metaKeys(movie, part, budget: &budget) }
+                    inner = part.end
+                }
+            default:
+                break
+            }
+            start = child.end
+        }
+        guard let created else { throw Error.malformed }
+        return Facts(created: created, keys: keys)
+    }
+
+    /// The names in the `keys` box of `meta`. QuickTime's `meta` holds its
+    /// boxes straight away; ISO's is a full box (4 bytes of version and
+    /// flags first): the `hdlr` that opens it tells which.
+    private static func metaKeys(_ data: Data, _ meta: Box, budget: inout Int) throws -> [String] {
+        func type(at offset: Int) -> String? {
+            guard offset + 8 <= meta.end else { return nil }
+            let i = data.startIndex + offset + 4
+            return String(decoding: data[i..<(i + 4)], as: UTF8.self)
+        }
+        let first: Int
+        if type(at: meta.body) == "hdlr" {
+            first = meta.body
+        } else if type(at: meta.body + 4) == "hdlr" {
+            first = meta.body + 4
+        } else {
+            return []
+        }
+        var names: [String] = []
+        var start = first
+        while let child = try box(in: data, at: start, bounds: meta.end) {
+            budget -= 1
+            guard budget >= 0 else { throw Error.malformed }
+            if child.type == "keys" {
+                // Version and flags, the entry count, then each entry: its
+                // size, its namespace and its name.
+                guard child.end - child.body >= 8 else { throw Error.malformed }
+                var entry = child.body + 8
+                for _ in 0..<Int(be32(data, child.body + 4)) {
+                    budget -= 1
+                    guard budget >= 0, child.end - entry >= 8 else { throw Error.malformed }
+                    let size = Int(be32(data, entry))
+                    guard size >= 8, size <= child.end - entry else { throw Error.malformed }
+                    let i = data.startIndex + entry + 8
+                    names.append(String(decoding: data[i..<(data.startIndex + entry + size)], as: UTF8.self))
+                    entry += size
+                }
+            }
+            start = child.end
+        }
+        return names
+    }
+
     // MARK: Boxes
 
     /// One box: its type, where its body starts and where it ends.
