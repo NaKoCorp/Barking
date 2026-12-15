@@ -118,10 +118,26 @@ public enum VideoPreparer {
         return CGSize(width: even(width), height: even(height))
     }
 
-    /// The source's own rate when lower, 1.2 Mbit/s otherwise or when unknown.
-    static func videoBitRate(source: Float) -> Int {
+    /// The fewest bits per pixel and frame asked of the encoder in a second
+    /// pass (`prepare`). Below about
+    /// 0.04, the iPhone's hardware H.264 encoder stops following the target
+    /// and writes two to three times more than asked (an iPhone 13 Pro, iOS
+    /// 27.2, a busy 720p source: 2.5 Mbit/s for any target up to 1.0
+    /// Mbit/s, 0.84 Mbit/s from 1.1 Mbit/s on; at 960 x 720 the step is
+    /// between 0.9 and 1.0 Mbit/s). 0.05 keeps a margin above it. The
+    /// step shows only on busy content: simple content follows a low target,
+    /// and a higher one would only make it heavier, so the first pass keeps
+    /// the source's rate. The simulator's software encoder has no such step.
+    static let minBitsPerPixel = 0.05
+
+    /// The source's own rate when lower, 1.2 Mbit/s otherwise or when
+    /// unknown; never below `minBitsPerPixel` of the output (`width` x
+    /// `height` at `fps`, at most 30), and never above 1.2 Mbit/s.
+    static func videoBitRate(source: Float, width: Int = 0, height: Int = 0, fps: Float = maxFrameRate) -> Int {
         guard source.isFinite, source >= 1 else { return targetVideoBitRate }
-        return Int(min(Float(targetVideoBitRate), source))
+        let frames = fps.isFinite && fps >= 1 ? Double(min(fps, maxFrameRate)) : Double(maxFrameRate)
+        let floor = (Double(max(0, width) * max(0, height)) * frames * minBitsPerPixel).rounded(.up)
+        return Int(min(Double(targetVideoBitRate), max(Double(source), floor)))
     }
 
     /// Whole milliseconds of `seconds`, at least 1, clamped to `UInt32`:
@@ -166,8 +182,12 @@ public enum VideoPreparer {
     /// The `STRIPPED_*` bits of `items`, matched by identifier: a location,
     /// the device (make, model, software), the creation date.
     static func strippedBits(_ items: [AVMetadataItem]) -> UInt8 {
+        strippedBits(identifiers: items.compactMap(\.identifier))
+    }
+
+    static func strippedBits(identifiers: [AVMetadataIdentifier]) -> UInt8 {
         var bits: UInt8 = 0
-        for identifier in items.compactMap(\.identifier) {
+        for identifier in identifiers {
             if locationIdentifiers.contains(identifier) { bits |= PhotoPreparer.strippedLocation }
             if deviceIdentifiers.contains(identifier) { bits |= PhotoPreparer.strippedDevice }
             if dateIdentifiers.contains(identifier) { bits |= PhotoPreparer.strippedDate }
@@ -175,10 +195,22 @@ public enum VideoPreparer {
         return bits
     }
 
+    /// What the source's headers carry beyond AVFoundation's items: the
+    /// `mvhd` creation time, which the compression zeroes (a date), and
+    /// `mdta` keys that AVFoundation could not name (ffmpeg's, under
+    /// `udta`). A file whose headers cannot be walked adds nothing.
+    static func headerBits(_ source: URL) -> UInt8 {
+        guard let facts = try? MovieTimes.facts(source) else { return 0 }
+        let identifiers = facts.keys.compactMap {
+            AVMetadataItem.identifier(forKey: $0 as NSString, keySpace: .quickTimeMetadata)
+        }
+        return strippedBits(identifiers: identifiers) | (facts.created != 0 ? PhotoPreparer.strippedDate : 0)
+    }
+
     /// Every metadata item of the asset (each of its formats) and of its
     /// tracks, plus a location carried by a timed metadata track, whose
-    /// samples are not in `track.metadata` (F23).
-    private static func stripped(_ asset: AVAsset, tracks: [AVAssetTrack]) async throws -> UInt8 {
+    /// samples are not in `track.metadata` (F23), plus `headerBits`.
+    private static func stripped(_ asset: AVAsset, tracks: [AVAssetTrack], source: URL) async throws -> UInt8 {
         var items = try await asset.load(.metadata)
         for format in try await asset.load(.availableMetadataFormats) {
             items += try await asset.loadMetadata(for: format)
@@ -194,7 +226,7 @@ public enum VideoPreparer {
                 }
             }
         }
-        return bits | strippedBits(items)
+        return bits | strippedBits(items) | headerBits(source)
     }
 
     // MARK: Probe
@@ -232,7 +264,7 @@ public enum VideoPreparer {
                 estimatedBytes: estimatedBytes(durationMs: durationMs, videoBitRate: rate,
                                                audioBitRate: audioBitRate),
                 blurhash: poster.flatMap { BlurHash.encode($0) },
-                stripped: try await stripped(asset, tracks: tracks),
+                stripped: try await stripped(asset, tracks: tracks, source: source),
                 videoBitRate: rate, audioBitRate: audioBitRate)
         } catch let error as VideoPreparationError {
             throw error
@@ -353,45 +385,52 @@ extension VideoPreparer {
         let (needed, overflow) = probe.estimatedBytes.addingReportingOverflow(spaceMargin)
         if let free = freeBytes(dir), overflow || free < needed { throw VideoPreparationError.noSpace }
 
-        let setup: Compression.Setup
-        do {
-            setup = try await compressionSetup(source, mime: mime, probe: probe)
-        } catch let error as CancellationError {
-            throw error
-        } catch {
-            throw VideoPreparationError.unreadable
-        }
+        let first = try await setupOrUnreadable(source, mime: mime, probe: probe, scale: 1,
+                                                videoBitRate: probe.videoBitRate)
         // The writer works in a directory of its own: whatever it leaves
         // there (its temporary files included) goes with it.
         let name = UUID().uuidString
         let work = dir.appending(path: name, directoryHint: .isDirectory)
-        let written = work.appending(path: "video.mp4")
         defer { try? FileManager.default.removeItem(at: work) }
-        let job: Compression
         do {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
-            job = try Compression(setup, output: written, fault: fault, progress: progress)
         } catch {
             throw VideoPreparationError.unreadable
         }
-        let outcome = await withTaskCancellationHandler {
-            await job.run()
-        } onCancel: {
-            job.cancel()
+        var best = (setup: first, url: work.appending(path: "video-1.mp4"), bytes: UInt64(0))
+        best.bytes = try await compress(first, to: best.url, fault: fault, isActive: isActive, progress: progress)
+        // Busy content (noise, confetti, water) can make the hardware encoder
+        // write far more than asked. Then up to two more passes, the
+        // smallest file kept: the floor's rate at the same size, which gets
+        // it past the step of `minBitsPerPixel`, then a smaller size. Their
+        // progress is not reported: the ring stays where the first pass left it.
+        func keep(_ setup: Compression.Setup, _ index: Int) async throws {
+            let url = work.appending(path: "video-\(index).mp4")
+            let bytes = try await compress(setup, to: url, fault: fault, isActive: isActive, progress: { _ in })
+            if bytes < best.bytes {
+                try? FileManager.default.removeItem(at: best.url)
+                best = (setup, url, bytes)
+            } else {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
-        switch outcome {
-        case .cancelled:
-            throw CancellationError()
-        case .failed(.noSpace):
-            throw VideoPreparationError.noSpace
-        case .failed(let kind):
-            throw kind == .interrupted || !isActive() ? VideoPreparationError.interrupted : .unreadable
-        case .completed:
-            break
+        let floored = videoBitRate(source: Float(probe.videoBitRate), width: Int(first.width),
+                                   height: Int(first.height), fps: Float(first.fps))
+        if retryScale(estimated: probe.estimatedBytes, actual: best.bytes, limit: maxOutputBytes) != nil,
+           floored > probe.videoBitRate {
+            try await keep(try await setupOrUnreadable(source, mime: mime, probe: probe, scale: 1,
+                                                       videoBitRate: floored), 2)
         }
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: written.path)[.size] as? NSNumber)?
-            .uint64Value
-        guard let bytes else { throw VideoPreparationError.unreadable }
+        if let scale = retryScale(estimated: probe.estimatedBytes, actual: best.bytes, limit: maxOutputBytes) {
+            let size = scaled(CGSize(width: CGFloat(first.width), height: CGFloat(first.height)), by: scale)
+            let rate = videoBitRate(source: Float(probe.videoBitRate), width: Int(size.width),
+                                    height: Int(size.height), fps: Float(first.fps))
+            try await keep(try await setupOrUnreadable(source, mime: mime, probe: probe, scale: scale,
+                                                       videoBitRate: rate), 3)
+        }
+        let setup = best.setup
+        let written = best.url
+        let bytes = best.bytes
         guard bytes <= maxOutputBytes else { throw VideoPreparationError.tooLarge }
         // The writer stamps when it compressed, to the second, in `mvhd`,
         // each `tkhd` and each `mdhd`: no API clears them, so they are
@@ -416,12 +455,78 @@ extension VideoPreparer {
                              originalBytes: setup.originalBytes, stripped: probe.stripped)
     }
 
+    /// A pass more than this over the estimate is made again.
+    static let retryOvershoot = 1.25
+
+    /// The scale of each side for a smaller pass, or nil when the last one
+    /// is close enough: over `retryOvershoot` times `estimated`, or
+    /// over `limit`. Once the encoder sits at its quality floor its output
+    /// follows the pixel count, so each side shrinks by the square root of
+    /// the excess, 5 % under; between half and 95 % of the first size.
+    static func retryScale(estimated: UInt64, actual: UInt64, limit: UInt64) -> CGFloat? {
+        guard actual > 0, actual > limit || Double(actual) > Double(estimated) * retryOvershoot else { return nil }
+        let goal = Double(min(estimated, limit))
+        let side = (goal / Double(actual)).squareRoot() * 0.95
+        return CGFloat(min(max(side, 0.5), 0.95))
+    }
+
+    /// `size` with each side times `scale`, rounded down to an even number,
+    /// at least 2.
+    static func scaled(_ size: CGSize, by scale: CGFloat) -> CGSize {
+        func even(_ side: CGFloat) -> CGFloat { CGFloat(max(2, Int((side * scale).rounded(.down)) & ~1)) }
+        return scale >= 1 ? size : CGSize(width: even(size.width), height: even(size.height))
+    }
+
+    private static func setupOrUnreadable(_ source: URL, mime: String?, probe: VideoProbe, scale: CGFloat,
+                                          videoBitRate: Int) async throws -> Compression.Setup {
+        do {
+            return try await compressionSetup(source, mime: mime, probe: probe, scale: scale,
+                                              videoBitRate: videoBitRate)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw VideoPreparationError.unreadable
+        }
+    }
+
+    /// One pass into `written`: its size once complete. A cancellation, a
+    /// full disk, an interruption or a failure throws as `prepare` says.
+    private static func compress(_ setup: Compression.Setup, to written: URL, fault: Fault?,
+                                 isActive: @Sendable () -> Bool,
+                                 progress: @escaping @Sendable (Double) -> Void) async throws -> UInt64 {
+        let job: Compression
+        do {
+            job = try Compression(setup, output: written, fault: fault, progress: progress)
+        } catch {
+            throw VideoPreparationError.unreadable
+        }
+        let outcome = await withTaskCancellationHandler {
+            await job.run()
+        } onCancel: {
+            job.cancel()
+        }
+        switch outcome {
+        case .cancelled:
+            throw CancellationError()
+        case .failed(.noSpace):
+            throw VideoPreparationError.noSpace
+        case .failed(let kind):
+            throw kind == .interrupted || !isActive() ? VideoPreparationError.interrupted : .unreadable
+        case .completed:
+            break
+        }
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: written.path)[.size] as? NSNumber)?
+            .uint64Value
+        guard let bytes else { throw VideoPreparationError.unreadable }
+        return bytes
+    }
+
     /// The reader's side: a composition holding only the source's first
     /// video track and first audio track (no timed metadata track can pass),
     /// and the video composition that fits the frame upright into the
-    /// output size, in BT.709.
-    private static func compressionSetup(_ source: URL, mime given: String?,
-                                         probe: VideoProbe) async throws -> Compression.Setup {
+    /// output size times `scale`, in BT.709.
+    private static func compressionSetup(_ source: URL, mime given: String?, probe: VideoProbe,
+                                         scale: CGFloat, videoBitRate: Int) async throws -> Compression.Setup {
         let size = (try FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.uint64Value
         guard let originalBytes = size else { throw VideoPreparationError.unreadable }
         let asset = VideoPoster.asset(url: source, mime: mime(of: source, given: given))
@@ -429,7 +534,7 @@ extension VideoPreparer {
         guard let video = try await firstTrack(.video, of: tracks) else { throw VideoPreparationError.unreadable }
         let (natural, transform, sourceRate, videoRange) = try await video.load(
             .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange)
-        let output = outputSize(natural: natural, transform: transform)
+        let output = scaled(outputSize(natural: natural, transform: transform), by: scale)
         guard output.width > 0, output.height > 0 else { throw VideoPreparationError.unreadable }
 
         let composition = AVMutableComposition()
@@ -468,7 +573,7 @@ extension VideoPreparer {
             composition: composition, videoTrack: videoTrack,
             videoComposition: AVVideoComposition(configuration: configuration), audio: audio,
             width: UInt16(output.width), height: UInt16(output.height), fps: Int(fps.rounded()),
-            videoBitRate: probe.videoBitRate, duration: duration, originalBytes: originalBytes)
+            videoBitRate: videoBitRate, duration: duration, originalBytes: originalBytes)
     }
 
     /// The source's `preferredTransform`, moved back to the origin and
