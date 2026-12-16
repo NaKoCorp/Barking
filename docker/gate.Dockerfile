@@ -41,4 +41,6 @@ VOLUME /var/lib/barking-gate
 EXPOSE 4435/udp
 ENTRYPOINT ["/barking-gate"]
 # Created once with: init --data /var/lib/barking-gate --host <host> --port 4435
-CMD ["run", "--data", "/var/lib/barking-gate", "--listen", "0.0.0.0:4435"]
+# [::] takes IPv4 and IPv6 alike (the relay does the same): with 0.0.0.0, the
+# IPv6 packets Docker forwards to the container reach nothing.
+CMD ["run", "--data", "/var/lib/barking-gate", "--listen", "[::]:4435"]
