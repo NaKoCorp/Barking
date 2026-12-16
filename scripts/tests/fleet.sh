@@ -174,5 +174,59 @@ printf '[dht]\npublic_addr = ["192.0.2.10:4433"]\n' > "$w/none.toml"
 lib 'node_toml_bootstrap "$1"' "$w/none.toml"
 check toml_bootstrap_is_read_absent eval '[ "$code" -eq 0 ] && [ -z "$out" ]'
 
+# --- Task 3: DNS plan and Cloudflare client ----------------------------------
+
+zone() { # writes the fake Cloudflare zone
+  cat > "$w/cf/records.json" <<'ZONE'
+[
+  {"id":"r1","type":"A","name":"push.barking.nakocorp.com","content":"192.0.2.1"},
+  {"id":"r2","type":"A","name":"push.barking.nakocorp.com","content":"192.0.2.2"},
+  {"id":"r3","type":"A","name":"www.nakocorp.com","content":"192.0.2.1"},
+  {"id":"r4","type":"TXT","name":"_dmarc.nakocorp.com","content":"v=DMARC1"},
+  {"id":"r5","type":"CNAME","name":"push.example.nakocorp.com","content":"push.barking.nakocorp.com"},
+  {"id":"r6","type":"TXT","name":"push.barking.nakocorp.com","content":"note"}
+]
+ZONE
+}
+fresh
+cur='[{"id":"r1","type":"A","content":"192.0.2.1"},{"id":"r2","type":"A","content":"192.0.2.2"}]'
+lib 'dns_plan push.barking.nakocorp.com "$1" "$2"' "192.0.2.2 192.0.2.3" "$cur"
+check dns_plan_adds_and_removes eval '[ "$code" -eq 0 ] && [ "$out" = "$(printf "%s\n" "create A 192.0.2.3" "delete r1")" ]'
+lib 'dns_plan gate.barking.nakocorp.com "$1" "[]"' "192.0.2.2 2001:db8::1"
+check dns_plan_handles_ipv6 eval '[ "$code" -eq 0 ] && says "create AAAA 2001:db8::1" && says "create A 192.0.2.2"'
+lib 'dns_plan push.barking.nakocorp.com "$1" "$2"' "192.0.2.1 192.0.2.2" "$cur"
+check dns_plan_unchanged_is_empty eval '[ "$code" -eq 0 ] && [ -z "$out" ]'
+
+fresh
+zone
+lib 'cf_records push.barking.nakocorp.com'
+recs="$out"
+lib 'dns_plan push.barking.nakocorp.com "192.0.2.9" "$1"' "$recs"
+check dns_plan_ignores_other_names eval '[ "$code" -eq 0 ] \
+  && [ "$(printf "%s" "$recs" | jq -c "map(.id)")" = "[\"r1\",\"r2\"]" ] \
+  && [ "$out" = "$(printf "%s\n" "create A 192.0.2.9" "delete r1" "delete r2")" ]'
+cp "$w/cf/records.json" "$w/before.json"
+lib 'dns_apply push.barking.nakocorp.com "192.0.2.2 192.0.2.9"'
+check dns_apply_creates_then_deletes eval '[ "$code" -eq 0 ] \
+  && [ "$(jq -c "[.[] | select(.name == \"push.barking.nakocorp.com\" and .type == \"A\") | .content] | sort" "$w/cf/records.json")" = "[\"192.0.2.2\",\"192.0.2.9\"]" ] \
+  && [ "$(jq -c "[.[] | select(.id == \"r3\" or .id == \"r4\" or .id == \"r5\" or .id == \"r6\")] | length" "$w/cf/records.json")" -eq 4 ] \
+  && grep -q "^curl POST .*\"ttl\":60" "$w/curl.log" && grep -q "\"proxied\":false" "$w/curl.log" \
+  && [ "$(grep -n "^curl POST" "$w/curl.log" | head -n1 | cut -d: -f1)" -lt "$(grep -n "^curl DELETE" "$w/curl.log" | head -n1 | cut -d: -f1)" ] \
+  && ! grep -q tok-secret-123 "$w/curl.log" "$w/all.log"'
+
+fresh
+zone
+lib 'FLEET_DRY_RUN=1; dns_apply push.barking.nakocorp.com "192.0.2.9"'
+check dns_apply_dry_run_writes_nothing eval '[ "$code" -eq 0 ] && says "create A 192.0.2.9" \
+  && ! grep -qE "^curl (POST|DELETE)" "$w/curl.log"'
+
+fresh
+zone
+TOKEN="" lib 'cf_records push.barking.nakocorp.com'
+check missing_token_fails_cleanly eval '[ "$code" -eq 1 ] && says "Cloudflare token" && ! says tok-secret && [ ! -e "$w/curl.log" ]'
+echo "kc-token-456" > "$w/keychain"
+TOKEN="" lib 'cf_records push.barking.nakocorp.com'
+check token_from_keychain eval '[ "$code" -eq 0 ] && ! says kc-token-456 && ! grep -q kc-token-456 "$w/curl.log"'
+
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

@@ -189,3 +189,96 @@ node_toml_bootstrap() {
       if ($0 ~ /\]/) inlist = 0
     }' "$1"
 }
+
+# --- DNS (Cloudflare) ---------------------------------------------------------
+
+: "${FLEET_CF_API:=https://api.cloudflare.com/client/v4}" "${FLEET_CF_ZONE_NAME:=nakocorp.com}"
+FLEET_CF_ZONE=""
+
+# Prints the Cloudflare API token: CLOUDFLARE_API_TOKEN, else the macOS
+# keychain item barking-fleet-cloudflare. Never logged; fails (code 1)
+# without one.
+cf_token() {
+  local t="${CLOUDFLARE_API_TOKEN:-}"
+  [ -n "$t" ] || t="$(security find-generic-password -s barking-fleet-cloudflare -w 2>/dev/null)" || t=""
+  [ -n "$t" ] || {
+    fleet_err "no Cloudflare token: set CLOUDFLARE_API_TOKEN, or add it to the keychain:"
+    echo "  security add-generic-password -s barking-fleet-cloudflare -a fleet -w" >&2
+    exit 1
+  }
+  printf '%s\n' "$t"
+}
+
+# Calls the Cloudflare API: METHOD PATH [JSON]. The token goes to curl on
+# its standard input (`--config -`), never on a command line.
+cf_api() {
+  local tok method="$1" path="$2"
+  tok="$(cf_token)" || exit 1
+  set -- -sS --fail-with-body --config - -X "$method" -H "Content-Type: application/json" ${3:+--data "$3"} "$FLEET_CF_API$path"
+  printf 'header = "Authorization: Bearer %s"\n' "$tok" | curl "$@"
+}
+
+cf_zone() {
+  [ -n "$FLEET_CF_ZONE" ] || FLEET_CF_ZONE="$(cf_api GET "/zones?name=$FLEET_CF_ZONE_NAME" | jq -r '.result[0].id // empty')"
+  [ -n "$FLEET_CF_ZONE" ] || { fleet_err "Cloudflare: no zone $FLEET_CF_ZONE_NAME"; return 1; }
+}
+
+# Prints the A and AAAA records of exactly NAME as [{id,type,content}].
+cf_records() {
+  local json
+  cf_zone || return 1
+  json="$(cf_api GET "/zones/$FLEET_CF_ZONE/dns_records?name=$1&per_page=100")" || { fleet_err "Cloudflare: cannot list $1"; return 1; }
+  printf '%s' "$json" | jq -c --arg n "$1" '[.result[] | select(.name == $n and (.type == "A" or .type == "AAAA")) | {id, type, content}]'
+}
+
+# Prints the changes that make NAME's A and AAAA records exactly the
+# addresses WANTED (space-separated): `create A|AAAA ADDR` then `delete ID`.
+# CURRENT is cf_records' JSON. No side effect.
+dns_plan() {
+  local name="$1" wanted="$2" current="$3" a t
+  : "$name"
+  for a in $wanted; do
+    case "$a" in *:*) t=AAAA ;; *) t=A ;; esac
+    printf '%s' "$current" | jq -e --arg t "$t" --arg a "$a" 'any(.[]; .type == $t and .content == $a)' >/dev/null \
+      || echo "create $t $a"
+  done
+  printf '%s' "$current" | jq -r --arg w " $wanted " '.[] | .content as $c | select(($w | contains(" " + $c + " ")) | not) | "delete " + .id'
+}
+
+# Makes NAME's records exactly WANTED: creates first, then deletes (never an
+# empty name in between). With --dry-run, only prints the plan.
+dns_apply() {
+  local name="$1" wanted="$2" current plan line t a
+  cf_zone || return 1
+  current="$(cf_records "$name")" || return 1
+  plan="$(dns_plan "$name" "$wanted" "$current")"
+  [ -n "$plan" ] || return 0
+  if fleet_dry; then
+    printf '%s\n' "$plan" | sed "s/^/would $name: /"
+    return 0
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      create\ *)
+        t="${line#create }"; a="${t#* }"; t="${t%% *}"
+        echo "dns: $name $t $a" >&2
+        cf_api POST "/zones/$FLEET_CF_ZONE/dns_records" \
+          "{\"type\":\"$t\",\"name\":\"$name\",\"content\":\"$a\",\"ttl\":60,\"proxied\":false}" >/dev/null \
+          || { fleet_err "Cloudflare: cannot add $t $a to $name"; return 1; }
+        ;;
+    esac
+  done <<EOF2
+$plan
+EOF2
+  while IFS= read -r line; do
+    case "$line" in
+      delete\ *)
+        echo "dns: $name removes record ${line#delete }" >&2
+        cf_api DELETE "/zones/$FLEET_CF_ZONE/dns_records/${line#delete }" >/dev/null \
+          || { fleet_err "Cloudflare: cannot remove a record of $name"; return 1; }
+        ;;
+    esac
+  done <<EOF2
+$plan
+EOF2
+}
