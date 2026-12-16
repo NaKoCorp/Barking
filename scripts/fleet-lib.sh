@@ -913,18 +913,30 @@ check_same_volume() { # ROLE VOLUME LABEL FILE...
   done
 }
 
-# Days since the current seed of a gate started (its newest seed not in the future).
+# Days since the current seed of a gate started (its newest seed not in the
+# future). A gate migrated from a release before seeds has none yet: its
+# first seed starts the day after its last key in days/, which serves today
+# until then. That is not a gap; having neither is.
 check_seed_age() {
-  local g today cur="" st
+  local g today cur="" next="" st list
   g="$(fleet_with_role gate | head -n 1)"
   [ -n "$g" ] && ! fleet_is_down "$g" || return 0
   today=$(( $(date +%s) / 86400 ))
-  for st in $(on "$g" "docker run --rm --network none -v $FLEET_GATE_VOLUME:/v:ro $REPLICA_ALPINE sh -c 'cd /v && ls seeds'" 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)\.key$/\1/p'); do
-    [ "$st" -le "$today" ] || continue
-    [ -n "$cur" ] && [ "$cur" -ge "$st" ] || cur="$st"
+  list="$(on "$g" "docker run --rm --network none -v $FLEET_GATE_VOLUME:/v:ro $REPLICA_ALPINE sh -c 'cd /v && ls seeds; ls days 2>/dev/null'" 2>/dev/null)"
+  for st in $(printf '%s\n' "$list" | sed -n 's/^\([0-9][0-9]*\)\.key$/\1/p'); do
+    if [ "$st" -le "$today" ]; then
+      [ -n "$cur" ] && [ "$cur" -ge "$st" ] || cur="$st"
+    else
+      [ -n "$next" ] && [ "$next" -le "$st" ] || next="$st"
+    fi
   done
-  if [ -n "$cur" ]; then echo "gate seed: the current seed started $((today - cur)) days ago (day $cur)"
-  else fleet_gap "$g: no current gate seed in $FLEET_GATE_VOLUME/seeds"; fi
+  if [ -n "$cur" ]; then
+    echo "gate seed: the current seed started $((today - cur)) days ago (day $cur)"
+  elif printf '%s\n' "$list" | grep -qx "$today.der"; then
+    echo "gate seed: none started yet; today's key from days/, first seed on day ${next:-none}"
+  else
+    fleet_gap "$g: no current gate seed in $FLEET_GATE_VOLUME/seeds, and no key for today in days/"
+  fi
 }
 
 # DNS NAME against the addresses of the hosts with ROLE.

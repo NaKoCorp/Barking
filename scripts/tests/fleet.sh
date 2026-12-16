@@ -577,6 +577,29 @@ echo X >> "$w/hosts/$T/vol/barking_gate-data/seeds/100.key"
 fleet check
 check check_gate_seed_hash_differs gap "$T: gate identity or seeds differ from $G (seeds/100.key)"
 
+# A gate migrated from a release before seeds: its first seed starts after
+# the last key in days/, which serves today until then. Not a gap.
+world_check
+gv="$w/hosts/$G/vol/barking_gate-data"; tv="$w/hosts/$T/vol/barking_gate-data"
+today=$(( $(date +%s) / 86400 ))
+for v in "$gv" "$tv"; do
+  rm -f "$v/seeds/"*.key; echo SEEDNEXT > "$v/seeds/$((today + 14)).key"
+  mkdir -p "$v/days"; echo DAYKEY > "$v/days/$today.der"
+done
+fleet check
+check check_migrated_gate_not_a_gap eval '[ "$code" -eq 0 ] && ! says "gap: " \
+  && says "gate seed: none started yet; today'"'"'s key from days/, first seed on day $((today + 14))"'
+
+# Neither a started seed nor a key for today in days/: a gap.
+world_check
+gv="$w/hosts/$G/vol/barking_gate-data"; tv="$w/hosts/$T/vol/barking_gate-data"
+for v in "$gv" "$tv"; do
+  rm -f "$v/seeds/"*.key; echo SEEDNEXT > "$v/seeds/$((today + 14)).key"
+  mkdir -p "$v/days"; echo DAYKEY > "$v/days/$((today - 1)).der"
+done
+fleet check
+check check_no_key_for_today_is_a_gap gap "$G: no current gate seed in barking_gate-data/seeds, and no key for today in days/"
+
 world_check
 mkdir -p "$w/keys"; echo '[{"day":1,"n":"OTHER"}]' > "$w/keys/192.0.2.30:4435"
 fleet check
