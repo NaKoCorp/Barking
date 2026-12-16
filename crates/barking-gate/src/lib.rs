@@ -7,6 +7,7 @@
 
 pub mod issue;
 pub mod keys;
+pub mod seeds;
 pub mod server;
 
 use std::sync::Arc;
