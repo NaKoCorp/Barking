@@ -131,6 +131,35 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.cargo/bin"
       - run: scripts/check.sh --full
 
+  # barking-proto's tests, the pinned day-key derivation among them, on arm64
+  # Linux: releases ship aarch64-unknown-linux-musl, and every gate copy must
+  # compute the same day keys whatever it runs on. That crate only, not the
+  # workspace (the rust job runs it all on x86_64).
+  proto-arm64:
+    name: barking-proto tests (arm64 Linux)
+    needs: gate
+    # Also runs when the gate job failed (no output): only run=false skips.
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+      # Its own key: the x86_64 cache of the rust job shares runner.os.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-proto-arm64-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-proto-arm64-${{ hashFiles('rust-toolchain.toml') }}-
+      - run: cargo test -p barking-proto --locked
+
   # Security checks of a public repository (scripts/security-check.sh, the
   # same ones as the git hooks): credential files, gitleaks, shellcheck, trivy
   # (HIGH and CRITICAL fail), cargo-deny, zizmor and actionlint.
