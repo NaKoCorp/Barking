@@ -52,7 +52,7 @@ Le guichet est `barking-gate`, exploité par NakoCorp seulement. Il calcule ses 
 # Une fois : la clé de scellement, l'identité du guichet, le premier secret, et l'entrée `gates` du bulletin.
 barking-gate init --data /var/lib/barking-gate --host gate.example.org --port 4435
 # Ensuite :
-barking-gate run --data /var/lib/barking-gate --listen 0.0.0.0:4435
+barking-gate run --data /var/lib/barking-gate --listen "[::]:4435"
 ```
 
 Avec Docker Compose, le profil `gate` de `deploy/compose.yaml` le lance depuis un répertoire de release. Le build du site lit les clés de jour auprès du guichet avec `barking gate-keys <hôte:port> <id>` et les signe dans le bulletin ; le fichier source du bulletin porte l'entrée `gates` et l'interrupteur `open`.

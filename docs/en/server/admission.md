@@ -52,7 +52,7 @@ The gate is `barking-gate`, run by NakoCorp only. It computes its day keys from 
 # Once: the seal key, the gate's identity, the first secret, and the bulletin's `gates` entry.
 barking-gate init --data /var/lib/barking-gate --host gate.example.org --port 4435
 # Then:
-barking-gate run --data /var/lib/barking-gate --listen 0.0.0.0:4435
+barking-gate run --data /var/lib/barking-gate --listen "[::]:4435"
 ```
 
 With Docker Compose, the `gate` profile of `deploy/compose.yaml` runs it from a release directory. The site's build reads the day keys from the gate with `barking gate-keys <host:port> <id>` and signs them into the bulletin; the source file of the bulletin holds the `gates` entry and the `open` switch.

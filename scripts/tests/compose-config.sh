@@ -57,7 +57,7 @@ check services.relay.stop_grace_period '"20s"'
 expect "services.gate.ports.0.target" "$(field services.gate.ports.0.target < "$tmp/gate.json")" 4435
 expect "services.gate.ports.0.published" "$(field services.gate.ports.0.published < "$tmp/gate.json")" '"4435"'
 expect "services.gate.ports.0.protocol" "$(field services.gate.ports.0.protocol < "$tmp/gate.json")" '"udp"'
-if grep -q -- '"--listen", "0.0.0.0:4435"' "$racine/docker/gate.Dockerfile"; then ok "gate.Dockerfile listens on 0.0.0.0:4435"; else ko "gate.Dockerfile listens on 0.0.0.0:4435"; fi
+if grep -qF -- '"--listen", "[::]:4435"' "$racine/docker/gate.Dockerfile"; then ok "gate.Dockerfile listens on [::]:4435 (IPv4 and IPv6)"; else ko "gate.Dockerfile listens on [::]:4435 (IPv4 and IPv6)"; fi
 check networks.default.enable_ipv6 false
 printf 'BARKING_VERSION=0.0.1\nBARKING_IPV6=true\n' > "$tmp/v6.env"
 expect "networks.default.enable_ipv6 with BARKING_IPV6=true" \
