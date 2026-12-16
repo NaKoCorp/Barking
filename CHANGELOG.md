@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/NaKoCorp/Barking/compare/v0.16.0...v0.16.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **fleet:** check accepts a migrated gate whose first seed has not started ([#187](https://github.com/NaKoCorp/Barking/issues/187)) ([b16af51](https://github.com/NaKoCorp/Barking/commit/b16af5144c0147adb2c808bda28a187708083b91))
+
 ## [0.16.0](https://github.com/NaKoCorp/Barking/compare/v0.15.0...v0.16.0) (2026-12-16)
 
 
