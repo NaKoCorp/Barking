@@ -8,3 +8,6 @@ Fakes for scripts/tests/fleet.sh, first in PATH. State lives in $FAKE_HOSTS:
   cf/records.json           the Cloudflare zone: [{id,type,name,content}]
 
 No daemon, no network.
+
+dpkg: `-s unattended-upgrades` fails with the knob `no-unattended` (apt-get install clears it).
+systemctl: knob `reboot-late` leaves the host up on the same boot; a reboot writes a new root/proc/sys/kernel/random/boot_id.

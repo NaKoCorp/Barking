@@ -7,6 +7,7 @@ printf 'barking %s\n' "$*" >> "$FAKE_HOSTS/all.log"
 case "$1" in
   gate-keys)
     a="$2"
+    [ "$3" != BAD ] || { echo "error: Invalid gate identifier: BAD" >&2; exit 2; }
     if [ "$(cat "$FAKE_HOSTS/probe/$a" 2>/dev/null)" = timeout ]; then
       echo "error: $a does not respond in time" >&2; exit 1
     fi

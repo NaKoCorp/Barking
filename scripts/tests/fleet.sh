@@ -450,7 +450,9 @@ printf '%s\n' "$R ovh node,relay" > "$inv"
 fleet add "$T" ovh node,gate --version 0.15.0
 check first_gate_runs_init eval '[ "$code" -eq 0 ] \
   && tlog | grep -q "gate	init	--data	/var/lib/barking-gate	--host	gate.barking.nakocorp.com	--port	4435" \
-  && says "\"host\":\"gate.barking.nakocorp.com\"" && says bulletin'
+  && says "\"host\":\"gate.barking.nakocorp.com\"" && says bulletin \
+  && printf "%s\n" "$out" | grep -x "{\"id\":\"GATEID\",\"host\":\"gate.barking.nakocorp.com\",\"port\":4435,\"seal\":\"SEAL\"}" >/dev/null \
+  && grep -qx "@gate_id GATEID" "$(dirname "$inv")/fleet.state"'
 
 world_add
 echo timeout > "$w/probe/192.0.2.30:4435"
@@ -740,6 +742,43 @@ world_check
 rm -f "$(conf "$R")"
 fleet check
 check check_reports_a_missing_apt_conf gap "$R: /etc/apt/apt.conf.d/52barking-fleet"
+
+# --- Final review fixes ----------------------------------------------------------------
+
+world_check
+rm "$w/hosts/$T/home/barking/deploy/.env"
+fleet check
+check check_survives_a_broken_host eval 'gap "$T: version none" && says "check: " && says "gate seed"'
+
+world_add
+fleet apply
+: > "$w/all.log"
+fleet deploy 0.16.0
+check deploy_keeps_the_only_copy_in_dns eval '[ "$code" -eq 0 ] && ! grep -q "^curl DELETE" "$w/all.log" \
+  && says "only copy" && has_record push.barking.nakocorp.com 192.0.2.10 && has_record gate.barking.nakocorp.com 192.0.2.11'
+
+world_check
+touch "$w/hosts/$R/reboot-late"
+fleet os-upgrade "$R" --reboot
+check os_upgrade_waits_for_a_new_boot eval '[ "$code" -eq 1 ] && says "did not come back" \
+  && ! has_record push.barking.nakocorp.com 192.0.2.10'
+
+fresh
+lib 'probe 192.0.2.1:4434 -'
+c1=$code
+lib 'probe 192.0.2.1:4434 BAD'
+check probe_fails_without_a_usable_identifier eval '[ "$c1" -ne 0 ] && [ "$code" -ne 0 ] && says "Invalid"'
+
+world_check
+touch "$w/hosts/$T/no-unattended"
+fleet check
+check check_reports_missing_unattended_upgrades gap "$T: unattended-upgrades is not installed"
+
+world_check
+touch "$w/hosts/$T/no-unattended"
+fleet apply
+check apply_installs_unattended_upgrades eval '[ "$code" -eq 0 ] && [ ! -e "$w/hosts/$T/no-unattended" ] \
+  && grep -q "^apt-get $T .*install.* unattended-upgrades" "$w/all.log"'
 
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

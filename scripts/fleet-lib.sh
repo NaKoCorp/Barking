@@ -353,8 +353,15 @@ fleet_hostport() { case "$1" in *:*) echo "[$1]:$2" ;; *) echo "$1:$2" ;; esac; 
 # refused handshake, still an answer).
 probe() {
   local out
+  case "${2:-}" in "" | -) fleet_err "cannot probe $1: no identifier known yet"; return 1 ;; esac
+  command -v barking >/dev/null 2>&1 || { fleet_err "the barking command line is not in PATH: cannot probe $1"; return 1; }
   out="$(barking gate-keys "$1" "$2" 2>&1)" && return 0
-  case "$out" in *"does not respond in time"*) return 1 ;; *) return 0 ;; esac
+  case "$out" in
+    *"does not respond in time"*) return 1 ;;
+    # A local refusal (bad identifier, bad address) proves nothing about the copy.
+    *Invalid* | *invalid* | *"usage:"* | *Usage:*) fleet_err "barking gate-keys $1: $(printf '%s' "$out" | tail -n 1)"; return 1 ;;
+    *) return 0 ;;
+  esac
 }
 
 # The online moderation bulletin's first gate entry, as JSON (empty if none).
@@ -635,7 +642,9 @@ deploy_gate() { # SSH FROM|-
     on "$s" 'cd ~/barking/deploy && docker compose --profile gate build gate' >&2 || { fleet_err "$s: gate image build failed"; return 1; }
     entry="$(on "$s" "cd ~/barking/deploy && docker compose --profile gate run --rm gate init --data /var/lib/barking-gate --host $FLEET_GATE_NAME --port $FLEET_GATE_PORT")" \
       || { fleet_err "$s: barking-gate init failed"; return 1; }
-    entry="$(printf '%s\n' "$entry" | grep '^{' | tail -n 1)"
+    # barking-gate prints the entry as pretty JSON, after its log lines.
+    entry="$(printf '%s\n' "$entry" | sed -n '/^{/,$p' | jq -c . 2>/dev/null)" \
+      || { fleet_err "$s: barking-gate init printed no JSON entry"; return 1; }
     state_global_set gate_id "$(printf '%s' "$entry" | jq -r '.id // empty' 2>/dev/null || true)"
     echo "Publish this gate entry in the moderation bulletin (Website moderation/exclusions.json, admission.gates):"
     echo "$entry"
@@ -678,9 +687,12 @@ fleet_add() { # SSH PROVIDER ROLES VERSION|''
 
 : "${FLEET_DNS_WAIT:=60}"
 
-# Takes SSH's addresses out of NAME, whatever the probes say.
-dns_take_out() { # NAME SSH
-  local name="$1" s="$2" current wanted="" a c keep
+# Takes SSH's addresses out of NAME, whatever the probes say. Unless ALLOW_EMPTY
+# is 1 (removing the last copy), a host holding every record of NAME stays in:
+# an empty name is cached by resolvers for the zone's negative TTL, far longer
+# than an update. Returns 3 when it kept the host in.
+dns_take_out() { # NAME SSH [ALLOW_EMPTY]
+  local name="$1" s="$2" allow="${3:-0}" current wanted="" a c keep
   cf_zone || return 1
   current="$(cf_records "$name")" || return 1
   for c in $(printf '%s' "$current" | jq -r '.[].content'); do
@@ -688,14 +700,25 @@ dns_take_out() { # NAME SSH
     for a in $(fleet_addrs "$s"); do [ "$a" != "$c" ] || keep=0; done
     [ "$keep" -eq 0 ] || wanted="$wanted $c"
   done
+  if [ -z "${wanted// /}" ] && [ "$allow" -ne 1 ] && [ "$(printf '%s' "$current" | jq 'length')" -gt 0 ]; then
+    echo "$s is the only copy behind $name: kept in the DNS (its clients wait during the update)" >&2
+    return 3
+  fi
   dns_apply "$name" "$wanted"
 }
 
 # Takes ROLES (relay, gate) of SSH out of the DNS, then waits for the TTL.
-dns_out_and_wait() { # SSH ROLES
-  local s="$1" roles="$2" any=0
-  case ",$roles," in *,relay,*) dns_take_out "$FLEET_PUSH_NAME" "$s" || return 1; any=1 ;; esac
-  case ",$roles," in *,gate,*) dns_take_out "$FLEET_GATE_NAME" "$s" || return 1; any=1 ;; esac
+# ALLOW_EMPTY=1 (remove) lets the last copy leave a name empty.
+dns_out_and_wait() { # SSH ROLES [ALLOW_EMPTY]
+  local s="$1" roles="$2" allow="${3:-0}" any=0 r
+  case ",$roles," in *,relay,*)
+    r=0; dns_take_out "$FLEET_PUSH_NAME" "$s" "$allow" || r=$?
+    case "$r" in 0) any=1 ;; 3) ;; *) return 1 ;; esac ;;
+  esac
+  case ",$roles," in *,gate,*)
+    r=0; dns_take_out "$FLEET_GATE_NAME" "$s" "$allow" || r=$?
+    case "$r" in 0) any=1 ;; 3) ;; *) return 1 ;; esac ;;
+  esac
   [ "$any" -eq 1 ] && ! fleet_dry || return 0
   echo "==> waiting ${FLEET_DNS_WAIT}s (DNS TTL) before stopping" >&2
   sleep "$FLEET_DNS_WAIT"
@@ -747,7 +770,7 @@ fleet_remove() { # SSH YES LAST_GATE LAST_RELAY
   case ",$roles," in *,relay,*) fleet_guard_last relay "$s" "$4" --last-relay || return 1 ;; esac
   case ",$roles," in *,gate,*) fleet_guard_last gate "$s" "$3" --last-gate || return 1 ;; esac
   discover "$s" || fleet_err "$s: unreachable; taking its known addresses out of the DNS"
-  dns_out_and_wait "$s" "$roles" || return 1
+  dns_out_and_wait "$s" "$roles" 1 || return 1
   if fleet_is_down "$s"; then
     fleet_err "$s: unreachable; its services are not stopped"
   else
@@ -862,17 +885,17 @@ fleet_check() {
   for i in "${!FLEET_SSH[@]}"; do
     s="${FLEET_SSH[$i]}" roles="${FLEET_ROLES[$i]}"
     if fleet_is_down "$s"; then fleet_gap "$s: unreachable over ssh"; continue; fi
-    names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null | awk '{print $1}')"
+    names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null | awk '{print $1}')" || names=""
     for c in $(printf '%s' "$roles" | tr ',' ' '); do
       printf '%s\n' "$names" | grep -qx "barking-$c-1" || fleet_gap "$s: barking-$c-1 not running"
     done
-    check_os "$s"
-    v="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')"
+    check_os "$s" || true
+    v="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')" || v=""
     if [ -z "$ref_v" ]; then ref_v="${v:--}" ref_s="$s"
     elif [ "${v:--}" != "$ref_v" ]; then fleet_gap "$s: version ${v:-none}, $ref_s runs $ref_v"; fi
     case ",$roles," in *,node,*)
       want="$(fleet_node_entries | bootstrap_for "$(state_get "$s" node_id)" | sed '/^$/d' | sort)"
-      got="$(on "$s" "cat $FLEET_NODE_TOML" 2>/dev/null | node_toml_bootstrap /dev/stdin | sort)"
+      got="$(on "$s" "cat $FLEET_NODE_TOML" 2>/dev/null | node_toml_bootstrap /dev/stdin | sort)" || got=""
       [ "$(state_get "$s" node_id)" != - ] || fleet_gap "$s: node identifier unknown (is the node running?)"
       [ "$want" = "$got" ] || fleet_gap "$s: bootstrap list differs from the inventory (fleet apply rewrites it)"
       ;;
@@ -1092,6 +1115,15 @@ fleet_sudo_ok() { # SSH
 # Writes 52barking-fleet on SSH when it is missing or differs.
 apply_apt_conf() { # SSH
   local s="$1" want cur
+  if ! on "$s" 'dpkg -s unattended-upgrades >/dev/null 2>&1'; then
+    if fleet_dry; then echo "would install unattended-upgrades on $s"
+    else
+      fleet_sudo_ok "$s" || return 1
+      echo "==> $s: installing unattended-upgrades" >&2
+      on "$s" 'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades' >&2 \
+        || { fleet_err "$s: cannot install unattended-upgrades"; return 1; }
+    fi
+  fi
   want="$(apt_conf "$s")"
   cur="$(on "$s" "cat $FLEET_APT_CONF 2>/dev/null")" || cur=""
   [ "$cur" != "$want" ] || return 0
@@ -1116,16 +1148,24 @@ echo "p=$p r=$r u=$u v=$v"' 2>/dev/null)" || return 0
   u="$(printf '%s' "$out" | sed -n 's/.* u=\([0-9]*\).*/\1/p')"
   v="$(printf '%s' "$out" | sed -n 's/.* v=\([0-9.]*\).*/\1/p')"
   echo "os: $s: Debian ${v:-?}, up $([ -n "$u" ] && echo $((u / 86400)) || echo ?) days, ${p:-?} pending update(s)$([ "$r" = yes ] && echo ', reboot required')"
+  on "$s" 'dpkg -s unattended-upgrades >/dev/null 2>&1' \
+    || fleet_gap "$s: unattended-upgrades is not installed: no automatic updates (fleet apply installs it)"
   conf="$(on "$s" "cat $FLEET_APT_CONF 2>/dev/null")" || conf=""
   [ "$conf" = "$(apt_conf "$s")" ] || fleet_gap "$s: $FLEET_APT_CONF missing or different (fleet apply writes it)"
 }
 
-# Waits until SSH answers over ssh and runs the containers of ROLES.
-wait_back() { # SSH ROLES
-  local s="$1" roles="$2" n tries c names ok
+# The boot identifier of SSH (changes at each boot), or nothing.
+boot_id() { on "$1" 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null || true; }
+
+# Waits until SSH has booted again (a boot identifier other than OLD_BOOT),
+# answers over ssh and runs the containers of ROLES.
+wait_back() { # SSH ROLES OLD_BOOT
+  local s="$1" roles="$2" old="$3" n tries c names ok b
   tries=$((FLEET_REBOOT_WAIT / FLEET_REBOOT_POLL)); [ "$tries" -ge 1 ] || tries=1
   for n in $(seq 1 "$tries"); do
     sleep "$FLEET_REBOOT_POLL"
+    b="$(boot_id "$s")"
+    [ -n "$b" ] && [ "$b" != "$old" ] || continue
     names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null)" || continue
     ok=1
     for c in $(printf '%s' "$roles" | tr ',' ' '); do
@@ -1137,7 +1177,7 @@ wait_back() { # SSH ROLES
 }
 
 os_upgrade_host() { # SSH REBOOT(0|1)
-  local s="$1" force="$2" i roles
+  local s="$1" force="$2" i roles old_boot
   i="$(fleet_index "$s")"
   roles="${FLEET_ROLES[$i]}"
   echo "==> $s: OS upgrade" >&2
@@ -1148,8 +1188,9 @@ os_upgrade_host() { # SSH REBOOT(0|1)
     || { fleet_err "$s: apt-get full-upgrade failed; left out of the DNS; os-upgrade stopped"; return 1; }
   if [ "$force" -eq 1 ] || on "$s" 'test -e /var/run/reboot-required'; then
     echo "==> $s: rebooting" >&2
+    old_boot="$(boot_id "$s")"
     on "$s" 'nohup sudo -n systemctl reboot >/dev/null 2>&1 </dev/null &' || true
-    wait_back "$s" "$roles" \
+    wait_back "$s" "$roles" "$old_boot" \
       || { fleet_err "$s did not come back within ${FLEET_REBOOT_WAIT}s (ssh and containers); left out of the DNS; os-upgrade stopped"; return 1; }
   fi
   control_host "$s" "$roles" || { fleet_err "$s: left out of the DNS; os-upgrade stopped"; return 1; }

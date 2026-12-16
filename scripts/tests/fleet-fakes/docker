@@ -75,7 +75,9 @@ case "$1" in
         g="$d/vol/barking_gate-data"; mkdir -p "$g/seeds"
         echo "gate-$FAKE_HOST" > "$g/gate.key"; echo "gnode-$FAKE_HOST" > "$g/node.key"
         echo "seed-$FAKE_HOST" > "$g/seeds/20000.key"
-        printf '{"id":"GATEID","host":"gate.barking.nakocorp.com","port":4435,"seal":"SEAL"}\n' ;;
+        # Like barking-gate: a log line, then the entry as pretty JSON.
+        echo "gate identity created" >&2
+        printf '{\n  "id": "GATEID",\n  "host": "gate.barking.nakocorp.com",\n  "port": 4435,\n  "seal": "SEAL"\n}\n' ;;
       *" run "*" gate seed-new "*)
         code="$(cat "$d/seed-new-code" 2>/dev/null || echo 0)"
         [ "$code" -eq 0 ] || { echo "error: refused" >&2; exit "$code"; }

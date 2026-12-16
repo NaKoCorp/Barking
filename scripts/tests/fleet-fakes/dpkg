@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake dpkg: `-s unattended-upgrades` fails when hosts/<h>/no-unattended exists.
+case "$*" in
+  "-s unattended-upgrades")
+    [ ! -e "${FAKE_HOST_DIR:?}/no-unattended" ] || { echo "dpkg-query: package 'unattended-upgrades' is not installed" >&2; exit 1; }
+    printf 'Package: unattended-upgrades\nStatus: install ok installed\n' ;;
+  *) echo "fake dpkg: unexpected $*" >&2; exit 2 ;;
+esac

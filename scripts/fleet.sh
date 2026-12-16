@@ -120,7 +120,8 @@ esac
 fleet_load "$FLEET_FILE"
 case "$cmd" in
   apply) fleet_apply ;;
-  check) fleet_check ;;
+  # In a || list, so that a failing remote read never ends the check early.
+  check) fleet_check || exit 1 ;;
   remove) fleet_remove "$rm_ssh" "$rm_yes" "$rm_last_gate" "$rm_last_relay" ;;
   set-roles) fleet_set_roles "$1" "$2" ;;
   deploy) fleet_deploy "$dep_version" "$dep_canary" ;;
