@@ -15,13 +15,16 @@ use blind_rsa_signatures::{
     BlindSignature, BlindingResult, DefaultRng, KeyPairSha384PSSDeterministic,
     PublicKeySha384PSSDeterministic, SecretKeySha384PSSDeterministic, Signature,
 };
+use chacha20::ChaCha20Rng;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::CryptoRng;
+use rand_core::{CryptoRng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// Bytes of a day key's modulus, of a blinded message, of a token.
 pub const TOKEN_BYTES: usize = 256;
+/// HKDF info prefix of the day-key derivation (`DaySecret::derive`).
+pub const DAY_KEY_INFO: &[u8] = b"barking-gate day key v1";
 /// The only public exponent accepted.
 pub const EXPONENT: u32 = 65_537;
 /// Tokens in one batch (spec §8.3).
@@ -108,6 +111,24 @@ impl DaySecret {
     /// A fresh RSA-2048 key for `day`.
     pub fn generate(day: u32) -> Result<DaySecret, AdmissionError> {
         let kp = KeyPairSha384PSSDeterministic::generate(&mut DefaultRng, TOKEN_BYTES * 8)
+            .map_err(|_| AdmissionError::Internal)?;
+        Ok(DaySecret { day, sk: kp.sk })
+    }
+
+    /// The key of `day` computed from a 32-byte secret: HKDF-SHA256 (no
+    /// salt, info `DAY_KEY_INFO ‖ day` big endian) seeds a ChaCha20 RNG that
+    /// drives the RSA-2048 generation, so every gate copy holding the same
+    /// secret gets the same key.
+    pub fn derive(day: u32, seed: &[u8; 32]) -> Result<DaySecret, AdmissionError> {
+        let mut info = Vec::with_capacity(DAY_KEY_INFO.len() + 4);
+        info.extend_from_slice(DAY_KEY_INFO);
+        info.extend_from_slice(&day.to_be_bytes());
+        let mut rng_seed = Zeroizing::new([0u8; 32]);
+        hkdf::Hkdf::<sha2::Sha256>::new(None, seed)
+            .expand(&info, rng_seed.as_mut())
+            .map_err(|_| AdmissionError::Internal)?;
+        let mut rng = ChaCha20Rng::from_seed(*rng_seed);
+        let kp = KeyPairSha384PSSDeterministic::generate(&mut rng, TOKEN_BYTES * 8)
             .map_err(|_| AdmissionError::Internal)?;
         Ok(DaySecret { day, sk: kp.sk })
     }
@@ -491,6 +512,44 @@ mod tests {
     use blind_rsa_signatures::reexports::rsa::PrivateKey as RsaPrivateKey;
     use blind_rsa_signatures::{BlindMessage, Secret};
     use rand::SeedableRng;
+
+    const PINNED_MODULUS_SHA256: &str =
+        "826b34fc13945894658d5af3bf64eda4b43699adef0d6b74aa7f8c4c4f18ae12";
+
+    #[test]
+    fn derive_is_deterministic() {
+        let a = DaySecret::derive(20_800, &[0x42; 32]).unwrap();
+        let b = DaySecret::derive(20_800, &[0x42; 32]).unwrap();
+        assert_eq!(a.public().unwrap().modulus(), b.public().unwrap().modulus());
+    }
+
+    #[test]
+    fn derive_differs_by_day_and_by_seed() {
+        let m = |d, s: u8| {
+            DaySecret::derive(d, &[s; 32])
+                .unwrap()
+                .public()
+                .unwrap()
+                .modulus()
+        };
+        assert_ne!(m(20_800, 0x42), m(20_801, 0x42));
+        assert_ne!(m(20_800, 0x42), m(20_800, 0x43));
+    }
+
+    /// Pinned: every gate copy must compute the same day keys. If this fails
+    /// after a dependency update, the derivation changed: copies on two
+    /// versions would serve different keys and the nodes would refuse the
+    /// tokens of one of them. Do not update the value; pin the dependency.
+    #[test]
+    fn derive_matches_the_pinned_vector() {
+        use sha2::Digest;
+        let s = DaySecret::derive(20_800, &[0x42; 32]).unwrap();
+        let digest = sha2::Sha256::digest(s.public().unwrap().modulus());
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&digest),
+            PINNED_MODULUS_SHA256
+        );
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         let s: String = s.split_whitespace().collect();
