@@ -108,7 +108,7 @@ impl Seeds {
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.fill_bytes(&mut *seed);
         let mut text = Zeroizing::new(String::with_capacity(65));
-        text.push_str(&HEXLOWER.encode(&*seed));
+        HEXLOWER.encode_append(&*seed, &mut text);
         text.push('\n');
         write_private(&path, text.as_bytes())
     }
