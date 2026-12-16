@@ -64,10 +64,12 @@ impl DayKeys {
         Ok(keys)
     }
 
-    /// Deletes the keys (and seeds) older than `today - KEEP_PAST`, and
-    /// derives the missing keys of `today .. today + ahead` from the seeds,
-    /// writing nothing. Returns the number derived. A day with neither a key
-    /// nor a seed is an error, returned after everything else is done.
+    /// Deletes the keys older than `today - KEEP_PAST` and the seeds no day
+    /// from there on can use (`Seeds::prune(today)`), and derives the missing
+    /// keys of `today - KEEP_PAST .. today + ahead` from the seeds, writing
+    /// nothing. Returns the number derived. A past day with neither a key nor
+    /// a seed is skipped; a day of `today .. today + ahead` with neither is an
+    /// error, returned after everything else is done.
     pub fn slide(&mut self, today: u32) -> io::Result<usize> {
         let oldest = today.saturating_sub(KEEP_PAST);
         let stale: Vec<u32> = self.secrets.range(..oldest).map(|(d, _)| *d).collect();
@@ -78,15 +80,17 @@ impl DayKeys {
                 _ => {}
             }
         }
-        self.seeds.prune(oldest)?;
+        self.seeds.prune(today)?;
         let mut derived = 0;
         let mut missing = None;
-        for day in today..today.saturating_add(self.ahead) {
+        for day in oldest..today.saturating_add(self.ahead) {
             if self.secrets.contains_key(&day) {
                 continue;
             }
             let Some(seed) = self.seeds.seed_for(day) else {
-                missing.get_or_insert(day);
+                if day >= today {
+                    missing.get_or_insert(day);
+                }
                 continue;
             };
             let secret =
@@ -178,6 +182,42 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_gate_serves_the_keys_of_the_gate_that_slid() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100, 102]);
+        let mut slid = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        slid.slide(111).unwrap();
+        let reopened = Seeds::open(&seeds_dir).unwrap();
+        let restarted = DayKeys::open(&dir.path().join("days2"), reopened, 111, 3).unwrap();
+        assert_eq!(days(&restarted), (111 - KEEP_PAST..114).collect::<Vec<_>>());
+        assert_eq!(slid.public(), restarted.public());
+    }
+
+    #[test]
+    fn a_past_day_without_a_seed_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds = seeds_with(&dir.path().join("seeds"), &[105]);
+        let keys = DayKeys::open(&dir.path().join("days"), seeds, 108, 2).unwrap();
+        assert_eq!(days(&keys), vec![105, 106, 107, 108, 109]);
+        let seeds = seeds_with(&dir.path().join("seeds2"), &[107]);
+        let keys = DayKeys::open(&dir.path().join("days2"), seeds, 108, 2).unwrap();
+        assert_eq!(days(&keys), vec![107, 108, 109]);
+    }
+
+    #[test]
+    fn slide_prunes_a_seed_once_a_newer_one_starts_at_the_oldest_kept_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds = seeds_with(&dir.path().join("seeds"), &[100, 102]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        keys.slide(109).unwrap();
+        assert_eq!(keys.seeds.starts(), vec![100, 102]);
+        keys.slide(110).unwrap();
+        assert_eq!(keys.seeds.starts(), vec![102]);
+        assert!(!dir.path().join("seeds/100.key").exists());
+    }
+
+    #[test]
     fn two_gates_with_the_same_seed_serve_the_same_keys() {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
@@ -206,9 +246,10 @@ mod tests {
         let seed = *seeds.seed_for(100).unwrap();
         let keys = DayKeys::open(&days_dir, seeds, 100, 2).unwrap();
         let public = keys.public();
-        assert_eq!(public[0].n, on_disk.public().unwrap().modulus());
+        let n_of = |day: u32| public.iter().find(|k| k.day == day).unwrap().n.clone();
+        assert_eq!(n_of(100), on_disk.public().unwrap().modulus());
         let derived = DaySecret::derive(101, &seed).unwrap();
-        assert_eq!(public[1].n, derived.public().unwrap().modulus());
+        assert_eq!(n_of(101), derived.public().unwrap().modulus());
     }
 
     #[test]
