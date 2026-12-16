@@ -289,13 +289,53 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 /// `write_private` for a file that must not exist yet: the temporary file
-/// is linked into place, which fails with `AlreadyExists` if `path` appeared
-/// meanwhile, instead of being renamed over it.
+/// `<path>.<pid>.tmp` is linked into place, which fails with
+/// `AlreadyExists` if `path` appeared meanwhile, instead of being renamed
+/// over it. On a filesystem without hard links, `path` is created directly
+/// (exclusively, 0600): a crash may then leave it half written, and the
+/// reader refuses it. A temporary file left by a crash is removed by
+/// `Seeds::open`.
 pub fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    create_private_with(path, data, |a, b| fs::hard_link(a, b))
+}
+
+fn create_private_with(
+    path: &Path,
+    data: &[u8],
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let tmp = with_suffix(path, &format!(".{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
-    let res = write_new(&tmp, data).and_then(|()| fs::hard_link(&tmp, path));
+    let res = write_new(&tmp, data).and_then(|()| match link(&tmp, path) {
+        // No hard links here (`EOPNOTSUPP`, or `EPERM` on FAT and the
+        // like): the directory is writable, since `tmp` was written.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            let _ = fs::remove_file(&tmp);
+            create_in_place(path, data)
+        }
+        other => other,
+    });
     let _ = fs::remove_file(&tmp);
+    res
+}
+
+/// Creates `path` (0600, `AlreadyExists` if it exists) and writes `data`;
+/// a file left half written by a failed write is removed.
+fn create_in_place(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    let res = file.write_all(data).and_then(|()| file.sync_all());
+    if res.is_err() {
+        let _ = fs::remove_file(path);
+    }
     res
 }
 
@@ -314,6 +354,26 @@ mod tests {
 
     fn days(k: &DayKeys) -> Vec<u32> {
         k.public().iter().map(|k| k.day).collect()
+    }
+
+    #[test]
+    fn create_private_falls_back_when_hard_links_are_unsupported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("100.key");
+        let no_link = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::Unsupported));
+        create_private_with(&path, b"first", no_link).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let err = create_private_with(&path, b"second", no_link).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no temporary file"
+        );
     }
 
     #[test]
