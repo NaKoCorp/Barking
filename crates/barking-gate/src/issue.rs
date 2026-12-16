@@ -109,6 +109,11 @@ impl Issuer {
     /// Slides the day keys to the day of `now`. The keys are derived
     /// without the lock (RSA generation takes a while), so that issuance
     /// goes on meanwhile; blocking, run it off the async workers.
+    ///
+    /// Must not run concurrently with itself: two interleaved slides would
+    /// derive the same keys twice, and one planned for an earlier day could
+    /// hold again days the other dropped. Its only caller is `refresh_loop`,
+    /// which awaits each slide before the next.
     pub fn slide(&self, now: u64) -> std::io::Result<usize> {
         let lock = || self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let plan = lock().plan(day_of(now));

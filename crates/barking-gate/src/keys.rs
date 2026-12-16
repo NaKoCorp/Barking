@@ -83,14 +83,27 @@ impl Plan {
     }
 }
 
+/// The outcome of `DayKeys::hold`: keys held, the first day of `today ..
+/// today + ahead` with neither a key nor a seed, the first other error.
+struct Slid {
+    count: usize,
+    missing: Option<u32>,
+    err: Option<io::Error>,
+}
+
 fn invalid(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_owned())
 }
 
+fn no_seed(day: u32) -> io::Error {
+    invalid(&format!("no key seed for day {day}"))
+}
+
 impl DayKeys {
     /// Loads the keys in `dir` (created if missing), then slides the window
-    /// to `today`, holding `ahead` days from today on. A day of the window
-    /// with neither a file nor a seed is an error.
+    /// to `today`, holding `ahead` days from today on. A day of `today ..
+    /// today + ahead` left without a key is an error; any other error of
+    /// the slide (a cleanup) is logged at ERROR, as at runtime.
     pub fn open(dir: &Path, seeds: Seeds, today: u32, ahead: u32) -> io::Result<DayKeys> {
         fs::create_dir_all(dir)?;
         let mut held = BTreeMap::new();
@@ -120,7 +133,20 @@ impl DayKeys {
             ahead,
             held,
         };
-        keys.slide(today)?;
+        let plan = keys.plan(today);
+        let slid = keys.hold(plan.run());
+        if let Some(day) = slid.missing {
+            return Err(no_seed(day));
+        }
+        if let Some(day) = (today..today.saturating_add(ahead)).find(|d| !keys.held.contains_key(d))
+        {
+            return Err(invalid(&format!("no key for day {day}")));
+        }
+        // Only a missing key is fatal: a cleanup error is logged as at
+        // runtime (`refresh_loop`), and the gate serves.
+        if let Some(e) = slid.err {
+            tracing::error!("day keys not derived: {e}");
+        }
         Ok(keys)
     }
 
@@ -194,6 +220,17 @@ impl DayKeys {
     /// `today .. today + ahead` with neither a key nor a seed, then the first
     /// other error of the slide.
     pub fn apply(&mut self, derived: Derived) -> io::Result<usize> {
+        match self.hold(derived) {
+            Slid {
+                missing: Some(day), ..
+            } => Err(no_seed(day)),
+            Slid { err: Some(e), .. } => Err(e),
+            Slid { count, .. } => Ok(count),
+        }
+    }
+
+    /// `apply`, with its outcomes apart.
+    fn hold(&mut self, derived: Derived) -> Slid {
         let Derived {
             today,
             keys,
@@ -231,10 +268,10 @@ impl DayKeys {
                 }
             }
         }
-        match (missing, err) {
-            (Some(day), _) => Err(invalid(&format!("no key seed for day {day}"))),
-            (None, Some(e)) => Err(e),
-            (None, None) => Ok(count),
+        Slid {
+            count,
+            missing,
+            err,
         }
     }
 
@@ -518,6 +555,49 @@ mod tests {
         assert!(res.is_err());
         let held = days(&keys);
         assert!((110..113).all(|d| held.contains(&d)), "{held:?}");
+    }
+
+    #[test]
+    fn startup_logs_a_failed_cleanup_and_serves() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[80, 92]);
+        // Seed 80 is pruned at 100, but the folder is read-only.
+        fs::set_permissions(&seeds_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let res = DayKeys::open(&dir.path().join("days"), seeds, 100, 3);
+        fs::set_permissions(&seeds_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        if !seeds_dir.join("80.key").exists() {
+            return; // root ignores the mode: nothing to test
+        }
+        let keys = res.expect("a cleanup error does not stop the startup");
+        assert_eq!(days(&keys), (92..103).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_backwards_slide_re_derives_the_past_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[90]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 110, 3).unwrap();
+        assert_eq!(days(&keys), (102..113).collect::<Vec<_>>());
+        // The clock goes back five days: 97 .. 108 come back in.
+        assert_eq!(keys.slide(105).unwrap(), 5);
+        let held = days(&keys);
+        assert!((97..108).all(|d| held.contains(&d)), "{held:?}");
+        for day in 97..108 {
+            assert_eq!(modulus_of(&keys, day), derived_modulus(&seeds_dir, day));
+        }
+    }
+
+    #[test]
+    fn a_window_near_day_zero_starts_at_day_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds = seeds_with(&dir.path().join("seeds"), &[0]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 3, 3).unwrap();
+        assert_eq!(days(&keys), (0..6).collect::<Vec<_>>());
+        keys.slide(KEEP_PAST + 1).unwrap();
+        assert_eq!(days(&keys).first(), Some(&1));
     }
 
     #[test]
