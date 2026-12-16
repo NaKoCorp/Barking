@@ -46,18 +46,9 @@ usage_error() { echo "error: $*" >&2; usage; exit 2; }
 fail() { echo "error: $*" >&2; exit 1; }
 step() { echo "==> $*" >&2; }
 
-# Address checks (ip_is_public, addr_family, lower) and apple_id.
+# Address checks (ip_is_public, addr_family, lower), apple_id and ssh_dest.
 # shellcheck source=scripts/deploy-lib.sh
 . "$(dirname "$0")/deploy-lib.sh"
-
-# An ssh destination as given to ssh (user@host or a ~/.ssh/config alias):
-# no option, no space, nothing a shell would interpret.
-ssh_dest() {
-  case "$1" in
-    '' | -* | *[!A-Za-z0-9._@:-]*) return 1 ;;
-    *) return 0 ;;
-  esac
-}
 
 # Run a command on the source or the target. Batch mode: fail instead of
 # prompting for a password. Calls that do not stream redirect stdin.

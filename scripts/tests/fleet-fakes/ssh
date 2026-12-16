@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fake ssh: `ssh [-o OPT]... [--] HOST COMMAND...`. Runs COMMAND with sh on
+# the host: HOME is hosts/<HOST>/home, and /etc/, /var/, /proc/ in the
+# command stand for hosts/<HOST>/root/... Knobs in hosts/<HOST>/: `down`
+# (a number of calls that fail as a timeout, or `forever`).
+opts=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) opts="$opts $2"; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "fake ssh: unexpected option $1" >&2; exit 255 ;;
+    *) break ;;
+  esac
+done
+case "$opts" in *BatchMode=yes*) ;; *) echo "fake ssh: BatchMode=yes missing" >&2; exit 255 ;; esac
+host="$1"; shift
+dir="$FAKE_HOSTS/hosts/$host"
+[ -d "$dir" ] || { echo "ssh: Could not resolve hostname $host" >&2; exit 255; }
+printf 'ssh %s %s\n' "$host" "$*" >> "$FAKE_HOSTS/all.log"
+printf '%s\n' "$*" >> "$dir/ssh.log"
+if [ -e "$dir/down" ]; then
+  n="$(cat "$dir/down")"
+  if [ "$n" = forever ]; then echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; fi
+  if [ "$n" -gt 0 ] 2>/dev/null; then
+    echo $((n - 1)) > "$dir/down"
+    echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255
+  fi
+  rm -f "$dir/down"
+fi
+cmd="$*"
+r="$dir/root"
+cmd="${cmd//\/etc\//$r/etc/}"
+cmd="${cmd//\/var\//$r/var/}"
+cmd="${cmd//\/proc\//$r/proc/}"
+mkdir -p "$dir/home"
+cd "$dir/home" || exit 255
+HOME="$dir/home" FAKE_HOST="$host" FAKE_HOST_DIR="$dir" exec sh -c "$cmd"

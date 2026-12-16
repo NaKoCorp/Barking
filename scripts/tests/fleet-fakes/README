@@ -1,0 +1,10 @@
+Fakes for scripts/tests/fleet.sh, first in PATH. State lives in $FAKE_HOSTS:
+
+  hosts/<ssh dest>/home     HOME of the host (the remote command runs there)
+  hosts/<ssh dest>/root     stands for / on the host (/etc, /var, /proc)
+  hosts/<ssh dest>/vol/<V>  contents of the Docker volume V
+  hosts/<ssh dest>/...      knobs read by the fakes (see each fake)
+  all.log                   every call of ssh, docker, curl and gh, in order
+  cf/records.json           the Cloudflare zone: [{id,type,name,content}]
+
+No daemon, no network.

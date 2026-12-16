@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake apt-get: logs; `-s upgrade` prints one Inst line per word of pending.
+printf 'apt-get %s %s\n' "$FAKE_HOST" "$*" >> "$FAKE_HOSTS/all.log"
+case " $* " in
+  *" -s "*)
+    [ -e "$FAKE_HOST_DIR/pending" ] || exit 0
+    while read -r p; do echo "Inst $p [1] (2 Debian:13)"; done < "$FAKE_HOST_DIR/pending" ;;
+esac
+exit 0

@@ -59,11 +59,12 @@ if cargo nextest --version >/dev/null 2>&1; then
 else
   cargo test --workspace --locked
 fi
-# Deployment: set-up and relay replica scripts (fake docker and ssh, no
+# Deployment: set-up, relay replica and fleet scripts (fake docker and ssh, no
 # daemon), and deploy/compose.yaml for both profiles (needs docker compose,
 # no daemon).
 scripts/tests/stack-init.sh
 scripts/tests/relay-replica.sh
+scripts/tests/fleet.sh
 if docker compose version >/dev/null 2>&1; then
   scripts/tests/compose-config.sh
 fi

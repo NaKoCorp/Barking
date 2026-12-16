@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake chown: the tests do not run as root.
+exit 0
