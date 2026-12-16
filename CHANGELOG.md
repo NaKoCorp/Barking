@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.16.0](https://github.com/NaKoCorp/Barking/compare/v0.15.0...v0.16.0) (2026-12-16)
+
+
+### Features
+
+* **node:** origin from the IP base when Team Cymru does not answer ([#185](https://github.com/NaKoCorp/Barking/issues/185)) ([524315e](https://github.com/NaKoCorp/Barking/commit/524315e1d71105ed8bc6e155fd09fdf03ab84ec1))
+
+
+### Bug Fixes
+
+* **gate:** the image listens on [::]:4435, so the gate answers over IPv6 too ([#184](https://github.com/NaKoCorp/Barking/issues/184)) ([2b2f513](https://github.com/NaKoCorp/Barking/commit/2b2f513692e40dc57d14a5593ceffe4d10094e38))
+
 ## [0.15.0](https://github.com/NaKoCorp/Barking/compare/v0.14.2...v0.15.0) (2026-12-16)
 
 
