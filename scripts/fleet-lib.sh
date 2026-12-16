@@ -495,6 +495,8 @@ fleet_apply() {
   apply_dns "$FLEET_GATE_NAME" gate "$FLEET_GATE_PORT" "$(fleet_probe_id "${gid:-$(state_global_get gate_id)}")" || rc=1
   apply_website || rc=1
   echo "BARKING_BOOTSTRAP_NODES = $(seeds_value)"
+  if fleet_dry; then return "$rc"; fi
+  fleet_check || rc=1
   return "$rc"
 }
 
@@ -793,4 +795,121 @@ fleet_set_roles() { # SSH ROLES
   if fleet_dry; then echo "would set the roles of $s to $new, then apply"; return 0; fi
   [ "$old" = "$new" ] || { fleet_set_roles_line "$s" "$new"; fleet_load "$FLEET_FILE"; }
   fleet_apply
+}
+
+# --- check (read only) ----------------------------------------------------------
+
+FLEET_GAPS=0
+fleet_gap() { echo "gap: $*"; FLEET_GAPS=$((FLEET_GAPS + 1)); }
+
+# The relay files of VOLUME on SSH that are compared (node.key, seal*.key, apns.p8).
+relay_files() { volume_list "$1" "$FLEET_RELAY_VOLUME" | grep -E '^(node\.key|apns\.p8|seal[1-9][0-9]*\.key)$' | tr '\n' ' '; }
+
+# Names the files whose sums differ between two volume_hashes outputs.
+hash_diff_files() { # HASHES_A HASHES_B
+  { printf '%s\n' "$1"; printf '%s\n' "$2"; } | sort | uniq -u | awk '{print $2}' | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Compares the FILES of VOLUME on every host with ROLE to the first one.
+check_same_volume() { # ROLE VOLUME LABEL FILE...
+  local role="$1" v="$2" label="$3" ref="" refh="" h hh
+  shift 3
+  for h in $(fleet_with_role "$role"); do
+    fleet_is_down "$h" && continue
+    # shellcheck disable=SC2068 # one file per word
+    hh="$(volume_hashes "$h" "$v" $@ 2>/dev/null)" || { fleet_gap "$h: cannot read $label in $v"; continue; }
+    if [ -z "$ref" ]; then ref="$h" refh="$hh"; continue; fi
+    [ "$hh" = "$refh" ] || fleet_gap "$h: $label differ from $ref ($(hash_diff_files "$refh" "$hh"))"
+  done
+}
+
+# Days since the current seed of a gate started (its newest seed not in the future).
+check_seed_age() {
+  local g today cur="" st
+  g="$(fleet_with_role gate | head -n 1)"
+  [ -n "$g" ] && ! fleet_is_down "$g" || return 0
+  today=$(( $(date +%s) / 86400 ))
+  for st in $(on "$g" "docker run --rm --network none -v $FLEET_GATE_VOLUME:/v:ro $REPLICA_ALPINE sh -c 'cd /v && ls seeds'" 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)\.key$/\1/p'); do
+    [ "$st" -le "$today" ] || continue
+    [ -n "$cur" ] && [ "$cur" -ge "$st" ] || cur="$st"
+  done
+  if [ -n "$cur" ]; then echo "gate seed: the current seed started $((today - cur)) days ago (day $cur)"
+  else fleet_gap "$g: no current gate seed in $FLEET_GATE_VOLUME/seeds"; fi
+}
+
+# DNS NAME against the addresses of the hosts with ROLE.
+check_dns() { # NAME ROLE
+  local name="$1" role="$2" current want="" have s a
+  current="$(cf_records "$name")" || { fleet_gap "$name: cannot read the DNS"; return 0; }
+  for s in $(fleet_with_role "$role"); do want="$want $(fleet_addrs "$s")"; done
+  have="$(printf '%s' "$current" | jq -r '.[].content' | sort -u)"
+  # shellcheck disable=SC2086 # one address per word
+  want="$(printf '%s\n' $want | grep . | sort -u)" || true
+  for a in $want; do printf '%s\n' "$have" | grep -qxF "$a" || fleet_gap "$name: missing $a"; done
+  for a in $have; do printf '%s\n' "$want" | grep -qxF "$a" || fleet_gap "$name: $a is not a $role of the inventory"; done
+}
+
+fleet_check() {
+  local s i roles c names v ref_v="" ref_s="" want got gid entry rfiles a k ref_k="" ref_a=""
+  FLEET_GAPS=0
+  for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
+    fleet_is_down "$s" || discover "$s" || true
+  done
+  for i in "${!FLEET_SSH[@]}"; do
+    s="${FLEET_SSH[$i]}" roles="${FLEET_ROLES[$i]}"
+    if fleet_is_down "$s"; then fleet_gap "$s: unreachable over ssh"; continue; fi
+    names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null | awk '{print $1}')"
+    for c in $(printf '%s' "$roles" | tr ',' ' '); do
+      printf '%s\n' "$names" | grep -qx "barking-$c-1" || fleet_gap "$s: barking-$c-1 not running"
+    done
+    v="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')"
+    if [ -z "$ref_v" ]; then ref_v="${v:--}" ref_s="$s"
+    elif [ "${v:--}" != "$ref_v" ]; then fleet_gap "$s: version ${v:-none}, $ref_s runs $ref_v"; fi
+    case ",$roles," in *,node,*)
+      want="$(fleet_node_entries | bootstrap_for "$(state_get "$s" node_id)" | sed '/^$/d' | sort)"
+      got="$(on "$s" "cat $FLEET_NODE_TOML" 2>/dev/null | node_toml_bootstrap /dev/stdin | sort)"
+      [ "$(state_get "$s" node_id)" != - ] || fleet_gap "$s: node identifier unknown (is the node running?)"
+      [ "$want" = "$got" ] || fleet_gap "$s: bootstrap list differs from the inventory (fleet apply rewrites it)"
+      ;;
+    esac
+  done
+  rfiles="$(for s in $(fleet_with_role relay); do fleet_is_down "$s" || { relay_files "$s"; break; }; done)"
+  # shellcheck disable=SC2086 # one file per word
+  [ -z "$rfiles" ] || check_same_volume relay "$FLEET_RELAY_VOLUME" "relay keys" $rfiles
+  check_same_volume gate "$FLEET_GATE_VOLUME" "gate identity or seeds" gate.key node.key seeds/
+  check_seed_age
+  entry="$(bulletin_gate)"
+  gid="$(printf '%s' "$entry" | jq -r '.id // empty' 2>/dev/null || true)"
+  if [ -z "$entry" ]; then
+    fleet_gap "the online bulletin has no gate entry ($FLEET_BULLETIN_URL)"
+  else
+    a="$(printf '%s' "$entry" | jq -r '"\(.host):\(.port)"')"
+    [ "$a" = "$FLEET_GATE_NAME:$FLEET_GATE_PORT" ] || fleet_gap "bulletin announces $a, not $FLEET_GATE_NAME:$FLEET_GATE_PORT"
+  fi
+  barking bulletin verify "$FLEET_BULLETIN_URL" >/dev/null 2>&1 || fleet_gap "barking bulletin verify $FLEET_BULLETIN_URL fails"
+  for s in $(fleet_with_role relay); do
+    fleet_is_down "$s" && continue
+    for a in $(fleet_addrs "$s"); do
+      probe "$(fleet_hostport "$a" "$FLEET_RELAY_PORT")" "$(fleet_probe_id "$(state_global_get relay_id)")" \
+        || fleet_gap "$s: relay on $(fleet_hostport "$a" "$FLEET_RELAY_PORT") does not answer from here"
+    done
+  done
+  for s in $(fleet_with_role gate); do
+    fleet_is_down "$s" && continue
+    for a in $(fleet_addrs "$s"); do
+      a="$(fleet_hostport "$a" "$FLEET_GATE_PORT")"
+      if ! k="$(barking gate-keys "$a" "${gid:--}" 2>&1)"; then
+        case "$k" in *"does not respond in time"*) fleet_gap "$s: gate on $a does not answer from here" ;;
+          *) fleet_gap "$s: gate on $a refuses gate-keys: $(printf '%s' "$k" | tail -n 1)" ;; esac
+        continue
+      fi
+      if [ -z "$ref_a" ]; then ref_a="$a" ref_k="$k"
+      elif [ "$k" != "$ref_k" ]; then fleet_gap "day keys of $a differ from $ref_a"; fi
+    done
+  done
+  check_dns "$FLEET_PUSH_NAME" relay
+  check_dns "$FLEET_GATE_NAME" gate
+  if [ "$FLEET_GAPS" -eq 0 ]; then echo "check: no gap"; return 0; fi
+  echo "check: $FLEET_GAPS gap(s)"
+  return 1
 }

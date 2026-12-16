@@ -88,6 +88,7 @@ esac
 fleet_load "$FLEET_FILE"
 case "$cmd" in
   apply) fleet_apply ;;
+  check) fleet_check ;;
   remove) fleet_remove "$rm_ssh" "$rm_yes" "$rm_last_gate" "$rm_last_relay" ;;
   set-roles) fleet_set_roles "$1" "$2" ;;
   add) fleet_add "$add_ssh" "$add_provider" "$add_roles" "$add_version" ;;

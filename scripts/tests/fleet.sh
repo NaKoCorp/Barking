@@ -255,6 +255,14 @@ A=debian@192.0.2.10 B=debian@192.0.2.11 C=user@203.0.113.20
 toml() { printf '%s' "$w/hosts/$1/home/barking/deploy/config/barking-node.toml"; }
 # Three hosts: A node,relay (IPv4 and IPv6), B node,gate, C node; every
 # bootstrap list right unless the arguments say otherwise.
+# Writes the containers each inventory host runs for its roles.
+running() {
+  local h p roles r
+  while read -r h p roles; do
+    : > "$w/hosts/$h/containers"
+    for r in $(printf '%s' "$roles" | tr ',' ' '); do echo "barking-$r-1 barking-$r:0.15.0" >> "$w/hosts/$h/containers"; done
+  done < "$inv"
+}
 world3() {
   fresh
   printf '%s\n' "$A ovh node,relay" "$B ovh node,gate" "$C netcup node" > "$inv"
@@ -262,6 +270,11 @@ world3() {
   mkhost "$B" BBB 192.0.2.11 - CCC@203.0.113.20:4433 AAA@192.0.2.10:4433
   mkhost "$C" CCC 203.0.113.20 - AAA@192.0.2.10:4433 BBB@192.0.2.11:4433
   printf 'INFO barking_push: relay RELAYID started\n' > "$w/hosts/$A/relay.log"
+  mkdir -p "$w/hosts/$A/vol/barking_relay-secrets" "$w/hosts/$B/vol/barking_gate-data/seeds"
+  echo RELAY-NODE-KEY > "$w/hosts/$A/vol/barking_relay-secrets/node.key"
+  echo GATE-KEY > "$w/hosts/$B/vol/barking_gate-data/gate.key"; echo GATE-NODE > "$w/hosts/$B/vol/barking_gate-data/node.key"
+  echo SEED100 > "$w/hosts/$B/vol/barking_gate-data/seeds/100.key"
+  running
   bulletin gate.barking.nakocorp.com 4435
 }
 writes() { grep -cE "^curl (POST|DELETE)" "$w/curl.log" 2>/dev/null || true; }
@@ -375,6 +388,7 @@ world_add() {
   bulletin gate.barking.nakocorp.com 4435
   newhost "$T" 192.0.2.30
   echo CCC > "$w/hosts/$T/node-id"
+  running
 }
 tlog() { cat "$w/hosts/$T/docker.log" 2>/dev/null; }
 
@@ -510,6 +524,71 @@ check set_roles_adds_and_removes eval '[ "$code" -eq 0 ] \
 : > "$w/all.log"
 fleet set-roles "$T" node,gate
 check set_roles_unchanged_only_applies eval '[ "$code" -eq 0 ] && ! grep -qE "^curl DELETE|compose.* (stop|run|build)" "$w/all.log"'
+
+# --- Task 8: check -------------------------------------------------------------
+
+# world_full with the containers of R and G running, logs emptied.
+world_check() {
+  world_full
+  printf 'barking-node-1 barking-node:0.15.0\nbarking-relay-1 barking-push:0.15.0\n' > "$w/hosts/$R/containers"
+  printf 'barking-node-1 barking-node:0.15.0\nbarking-gate-1 barking-gate:0.15.0\n' > "$w/hosts/$G/containers"
+  local h
+  for h in "$R" "$G" "$T"; do : > "$w/hosts/$h/docker.log"; done
+  : > "$w/curl.log"; : > "$w/gh.log"; : > "$w/all.log"
+}
+gap() { [ "$code" -eq 1 ] && printf '%s\n' "$out" | grep "^gap: " | grep -qF -- "$1"; }
+
+world_check
+fleet check
+check check_clean_fleet_passes eval '[ "$code" -eq 0 ] && ! says "gap: " \
+  && ! grep -qE "^curl (POST|DELETE|PUT|PATCH)" "$w/curl.log" && [ ! -s "$w/gh.log" ] \
+  && ! cat "$w/hosts/$R/docker.log" "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep -qE "(^|	)(up|stop|rm|down|create)(	|$)" \
+  && printf "%s\n" "$out" | grep -qE "seed .*[0-9]+ days"'
+
+world_check
+sed -i.bak "/barking-relay-1/d" "$w/hosts/$R/containers"
+fleet check
+check check_container_missing gap "$R: barking-relay-1 not running"
+
+world_check
+sed -i.bak "s/0.15.0/0.14.2/" "$w/hosts/$T/home/barking/deploy/.env"
+fleet check
+check check_version_differs gap "$T: version 0.14.2"
+
+world_check
+echo X >> "$w/hosts/$T/vol/barking_relay-secrets/seal1.key"
+fleet check
+check check_relay_key_hash_differs gap "$T: relay keys differ from $R (seal1.key)"
+
+world_check
+echo X >> "$w/hosts/$T/vol/barking_gate-data/seeds/100.key"
+fleet check
+check check_gate_seed_hash_differs gap "$T: gate identity or seeds differ from $G (seeds/100.key)"
+
+world_check
+mkdir -p "$w/keys"; echo '[{"day":1,"n":"OTHER"}]' > "$w/keys/192.0.2.30:4435"
+fleet check
+check check_gate_day_keys_differ gap "day keys of 192.0.2.30:4435 differ from 192.0.2.11:4435"
+
+world_check
+jq 'map(select(.name != "gate.barking.nakocorp.com" or .content != "192.0.2.30"))' "$w/cf/records.json" > "$w/r.tmp" && mv "$w/r.tmp" "$w/cf/records.json"
+fleet check
+check check_dns_differs gap "gate.barking.nakocorp.com: missing 192.0.2.30"
+
+world_check
+sed -i.bak "s/^bootstrap = .*/bootstrap = [\"OLD@198.51.100.1:4433\"]/" "$(toml "$R")"
+fleet check
+check check_bootstrap_differs gap "$R: bootstrap list differs"
+
+world_check
+bulletin gate.barking.nakocorp.com 4434
+fleet check
+check check_bulletin_gate_entry gap "bulletin announces gate.barking.nakocorp.com:4434"
+
+world_check
+echo timeout > "$w/probe/192.0.2.30:4434"
+fleet check
+check check_unreachable_service gap "$T: relay on 192.0.2.30:4434 does not answer"
 
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"
