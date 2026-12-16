@@ -46,15 +46,39 @@ If the same operator ran the gate and the relaying node, it could link an identi
 
 ## Running the gate (NakoCorp)
 
-The gate is `barking-gate`, run by NakoCorp only. It keeps its day keys on disk and its daily quota counters in memory: 32 batches per root identity and per day.
+The gate is `barking-gate`, run by NakoCorp only. It computes its day keys from a secret kept on disk and keeps its daily quota counters in memory: 32 batches per root identity and per day. It listens on UDP 4435 (the node on 4433, the push relay on 4434).
 
 ```sh
-# Once: the seal key and the gate's identity, and the bulletin's `gates` entry.
-barking-gate init --data /var/lib/barking-gate --host gate.example.org --port 7700
+# Once: the seal key, the gate's identity, the first secret, and the bulletin's `gates` entry.
+barking-gate init --data /var/lib/barking-gate --host gate.example.org --port 4435
 # Then:
-barking-gate run --data /var/lib/barking-gate --listen 0.0.0.0:7700
+barking-gate run --data /var/lib/barking-gate --listen 0.0.0.0:4435
 ```
 
 With Docker Compose, the `gate` profile of `deploy/compose.yaml` runs it from a release directory. The site's build reads the day keys from the gate with `barking gate-keys <host:port> <id>` and signs them into the bulletin; the source file of the bulletin holds the `gates` entry and the `open` switch.
 
-The gate creates a key for each of the next 14 days and deletes those more than 8 days old. Whoever takes the gate's disk can forge tokens for the days whose keys it holds.
+### Day keys and seeds
+
+The day key of a day is an RSA-2048 key pair computed from a 32-byte secret, the seed: HKDF-SHA256 of the seed and the day gives the random stream (ChaCha20) that generates the pair. The gate writes no day key to disk. A seed is the file `seeds/<start day>.key` (64 lowercase hexadecimal digits, mode 0600). It serves every day from its start day up to the day before the start of the next seed. The gate refuses to start if a day from today to today + 13 has neither a seed nor a key in `days/`, and it deletes keys more than 8 days old. A key already in `days/` (from an earlier release) wins over the computed one, so a migrated gate keeps the keys it already published.
+
+### Copies behind one name
+
+Several copies of the gate can run behind one DNS name. They share `gate.key`, `node.key` and the `seeds/` directory, and nothing else: given the same seeds, each computes the same keys, so the copies never talk to each other. Daily quotas are counted per copy: with N copies, an identity can get up to N × 32 batches per day.
+
+### Rotating the seed
+
+```sh
+barking-gate seed-new --data /var/lib/barking-gate [--start DAY] [--now]
+```
+
+`seed-new` adds a seed and prints its start day; copy the new file to every copy before that day. The default start is today + 15 when a seed already exists, so no key of the 14-day window changes. On a gate migrated from an earlier release, which has no seed yet, it is the day after the last key in `days/` (today if `days/` is empty). The command exits with 1 if a seed already starts on that day, and with 2 if the new seed would replace keys of the window (a key in `days/`, or a day already covered by another seed); `--now` overrides the second refusal.
+
+Rotate on a schedule: whoever takes the disk of one copy holds the seeds, and can forge tokens for every day up to the next rotation.
+
+### Emergency: a copy's disk is lost
+
+1. Run `barking-gate seed-new --now` on a trusted copy: the new seed starts today and replaces the keys of the whole window.
+2. Copy `seeds/` to the other copies and restart them; stop or rebuild the compromised copy with a fresh `gate.key` and `node.key`.
+3. Sign and ship a bulletin with the new day keys.
+
+This cuts every token already issued for today and the following days: apps must ask the gate for new ones, and messages carrying old tokens are refused until they do. Tokens of past days stay valid, since their keys are unchanged.

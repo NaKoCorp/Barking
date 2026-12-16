@@ -33,11 +33,12 @@ FROM scratch
 COPY --from=prepare /out/ /
 # Unprivileged numeric user (no /etc/passwd); UDP port > 1024.
 USER 65532:65532
-# gate.key (seal key), node.key (the gate's identity) and days/ (the private
-# day keys), all 0600. A named volume takes the ownership and mode 0700 of
-# this directory at its creation.
+# gate.key (seal key), node.key (the gate's identity), seeds/ (the secrets the
+# day keys are derived from) and days/ (keys of earlier releases), all 0600. A
+# named volume takes the ownership and mode 0700 of this directory at its
+# creation.
 VOLUME /var/lib/barking-gate
-EXPOSE 7700/udp
+EXPOSE 4435/udp
 ENTRYPOINT ["/barking-gate"]
-# Created once with: init --data /var/lib/barking-gate --host <host> --port 7700
-CMD ["run", "--data", "/var/lib/barking-gate", "--listen", "0.0.0.0:7700"]
+# Created once with: init --data /var/lib/barking-gate --host <host> --port 4435
+CMD ["run", "--data", "/var/lib/barking-gate", "--listen", "0.0.0.0:4435"]

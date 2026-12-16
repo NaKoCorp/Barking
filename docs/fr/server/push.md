@@ -191,11 +191,11 @@ Rien n'est automatisé. Avec deux clés listées, le relais ouvre les jetons sce
 
 ## Répliques
 
-Le relais de push peut tourner sur plusieurs serveurs derrière un même nom DNS. Toutes les répliques ont la même identité de relais et les mêmes clés de scellement, si bien que l'app n'a rien à changer ; chacune a son propre nœud et sa propre clé APNs. Les nœuds passent d'une adresse du nom à la suivante : une réplique en retrait ou à l'arrêt refuse les connexions, et le nœud essaie alors la suivante.
+Le relais de push peut tourner sur plusieurs serveurs derrière un même nom DNS. Toutes les répliques ont la même identité de relais et les mêmes clés de scellement, si bien que l'app n'a rien à changer ; chacune a son propre nœud, et partage la clé APNs des autres ou a la sienne. Les nœuds passent d'une adresse du nom à la suivante : une réplique en retrait ou à l'arrêt refuse les connexions, et le nœud essaie alors la suivante.
 
 ### Ajouter une réplique
 
-Le nouveau serveur doit avoir Docker Engine, un utilisateur du groupe `docker` que vous joignez en `ssh` sans saisir de mot de passe, et encore ni relais ni nœud. Créez-lui une nouvelle clé APNs dans le compte développeur Apple. Depuis votre clone, avec la release vérifiée dans `dist/` :
+Le nouveau serveur doit avoir Docker Engine, un utilisateur du groupe `docker` que vous joignez en `ssh` sans saisir de mot de passe, et encore ni relais ni nœud. Il peut partager la clé APNs des autres (passez les mêmes `--apns-key` et `--key-id`) ou avoir la sienne : créez-lui alors une nouvelle clé dans le compte développeur Apple, pour que la révocation de la clé d'une réplique laisse les autres en marche. Depuis votre clone, avec la release vérifiée dans `dist/` :
 
 ```sh
 scripts/relay-replica.sh --from relay1 --to relay2 \
@@ -236,7 +236,7 @@ Mettez d'abord à jour vos nœuds, puis les relais, une réplique après l'autre
    ```
 
 3. **Supprimez ses clés de relais.** `docker volume rm barking_relay-secrets`.
-4. **Révoquez sa clé APNs** dans le compte développeur Apple.
+4. **Révoquez sa clé APNs** dans le compte développeur Apple, sauf si d'autres répliques la partagent.
 
 ### Changer de clé de scellement sur les répliques
 

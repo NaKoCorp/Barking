@@ -5,7 +5,7 @@
 #   node and relay:  docker compose -f deploy/compose.yaml --profile relay up -d --build
 #   admission gate:  docker compose -f deploy/compose.yaml --profile gate up -d --build
 #                    (NaKoCorp only; set up once with the `init` command in
-#                    docs/en/server/gate.md)
+#                    docs/en/server/admission.md)
 # BARKING_VERSION comes from deploy/.env, written by scripts/stack-init.sh;
 # without it, the release version of this checkout (kept by release-please).
 name: barking
@@ -71,10 +71,10 @@ services:
       args:
         VERSION: ${BARKING_VERSION:-0.14.2} # x-release-please-version
     image: barking-gate:${BARKING_VERSION:-0.14.2} # x-release-please-version
-    ports: ["7700:7700/udp"]
+    ports: ["4435:4435/udp"]
     volumes:
-      # gate.key, node.key and days/ (mode 0600, owned by 65532). Not a bind
-      # mount, as for the relay.
+      # gate.key, node.key, seeds/ and days/ (mode 0600, owned by 65532). Not
+      # a bind mount, as for the relay.
       - gate-data:/var/lib/barking-gate
     tmpfs: ["/tmp"]
     restart: unless-stopped

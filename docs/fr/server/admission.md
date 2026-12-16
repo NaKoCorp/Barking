@@ -46,15 +46,39 @@ Si le même exploitant tenait le guichet et le nœud relais, il pourrait relier 
 
 ## Exploiter le guichet (NakoCorp)
 
-Le guichet est `barking-gate`, exploité par NakoCorp seulement. Il garde ses clés de jour sur disque et ses compteurs de quota du jour en mémoire : 32 lots par identité racine et par jour.
+Le guichet est `barking-gate`, exploité par NakoCorp seulement. Il calcule ses clés de jour à partir d'un secret gardé sur disque et garde ses compteurs de quota du jour en mémoire : 32 lots par identité racine et par jour. Il écoute sur UDP 4435 (le nœud sur 4433, le relais de push sur 4434).
 
 ```sh
-# Une fois : la clé de scellement, l'identité du guichet, et l'entrée `gates` du bulletin.
-barking-gate init --data /var/lib/barking-gate --host gate.example.org --port 7700
+# Une fois : la clé de scellement, l'identité du guichet, le premier secret, et l'entrée `gates` du bulletin.
+barking-gate init --data /var/lib/barking-gate --host gate.example.org --port 4435
 # Ensuite :
-barking-gate run --data /var/lib/barking-gate --listen 0.0.0.0:7700
+barking-gate run --data /var/lib/barking-gate --listen 0.0.0.0:4435
 ```
 
 Avec Docker Compose, le profil `gate` de `deploy/compose.yaml` le lance depuis un répertoire de release. Le build du site lit les clés de jour auprès du guichet avec `barking gate-keys <hôte:port> <id>` et les signe dans le bulletin ; le fichier source du bulletin porte l'entrée `gates` et l'interrupteur `open`.
 
-Le guichet crée une clé pour chacun des 14 jours à venir et efface celles de plus de 8 jours. Qui prend le disque du guichet peut forger des jetons pour les jours dont il détient les clés.
+### Clés de jour et secrets
+
+La clé d'un jour est une paire RSA-2048 calculée à partir d'un secret de 32 octets, la graine : HKDF-SHA256 de la graine et du jour donne le flux aléatoire (ChaCha20) qui génère la paire. Le guichet n'écrit aucune clé de jour sur disque. Une graine est le fichier `seeds/<jour de début>.key` (64 chiffres hexadécimaux minuscules, mode 0600). Elle sert chaque jour depuis son jour de début jusqu'à la veille du début de la graine suivante. Le guichet refuse de démarrer si un jour d'aujourd'hui à aujourd'hui + 13 n'a ni graine ni clé dans `days/`, et il efface les clés de plus de 8 jours. Une clé déjà dans `days/` (d'une release antérieure) l'emporte sur la clé calculée : un guichet migré garde les clés qu'il a déjà publiées.
+
+### Copies derrière un même nom
+
+Plusieurs copies du guichet peuvent tourner derrière un même nom DNS. Elles partagent `gate.key`, `node.key` et le répertoire `seeds/`, et rien d'autre : avec les mêmes graines, chacune calcule les mêmes clés, si bien que les copies ne se parlent jamais. Les quotas du jour sont comptés par copie : avec N copies, une identité peut obtenir jusqu'à N × 32 lots par jour.
+
+### Renouveler la graine
+
+```sh
+barking-gate seed-new --data /var/lib/barking-gate [--start JOUR] [--now]
+```
+
+`seed-new` ajoute une graine et affiche son jour de début ; copiez le nouveau fichier sur chaque copie avant ce jour. Le jour de début par défaut est aujourd'hui + 15 quand une graine existe déjà, si bien qu'aucune clé de la fenêtre de 14 jours ne change. Sur un guichet migré d'une release antérieure, qui n'a pas encore de graine, c'est le lendemain de la dernière clé de `days/` (aujourd'hui si `days/` est vide). La commande sort avec 1 si une graine commence déjà ce jour-là, et avec 2 si la nouvelle graine remplacerait des clés de la fenêtre (une clé de `days/`, ou un jour déjà couvert par une autre graine) ; `--now` passe outre le second refus.
+
+Renouvelez à intervalles réguliers : qui prend le disque d'une copie détient les graines, et peut forger des jetons pour chaque jour jusqu'au prochain renouvellement.
+
+### Urgence : le disque d'une copie est perdu
+
+1. Lancez `barking-gate seed-new --now` sur une copie de confiance : la nouvelle graine commence aujourd'hui et remplace les clés de toute la fenêtre.
+2. Copiez `seeds/` sur les autres copies et redémarrez-les ; arrêtez ou reconstruisez la copie compromise avec un `gate.key` et un `node.key` neufs.
+3. Signez et publiez un bulletin avec les nouvelles clés de jour.
+
+Cela coupe tous les jetons déjà émis pour aujourd'hui et les jours suivants : les apps doivent en redemander au guichet, et les messages portant d'anciens jetons sont refusés d'ici là. Les jetons des jours passés restent valides, leurs clés n'ayant pas changé.
