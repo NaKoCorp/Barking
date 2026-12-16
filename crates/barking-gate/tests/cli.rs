@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use barking_core::admission::GateKey;
 use barking_gate::Issuer;
 use barking_gate::keys::AHEAD;
+use barking_gate::seeds::Seeds;
 use barking_proto::admission::{DaySecret, day_of};
 
 fn now() -> u64 {
@@ -121,7 +122,7 @@ fn seed_new_refuses_an_existing_start() {
 #[test]
 fn seed_new_refuses_a_past_start_without_now() {
     let dir = tempfile::tempdir().unwrap();
-    init(dir.path());
+    Seeds::create(&dir.path().join("seeds"), today() - 10, &mut rand::rng()).unwrap();
     let start = (today() - 3).to_string();
     let out = seed_new(dir.path(), &["--start", &start]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
@@ -129,4 +130,37 @@ fn seed_new_refuses_a_past_start_without_now() {
     let out = seed_new(dir.path(), &["--start", &start, "--now"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(seed_files(dir.path()).len(), 2);
+}
+
+#[test]
+fn init_on_a_migrated_gate_starts_its_seed_after_the_disk_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let days = dir.path().join("days");
+    fs::create_dir_all(&days).unwrap();
+    let t = today();
+    for day in t..=t + 13 {
+        let der = DaySecret::generate(day).unwrap().to_der().unwrap();
+        fs::write(days.join(format!("{day}.der")), &*der).unwrap();
+    }
+    init(dir.path());
+    assert_eq!(seed_files(dir.path()), [format!("{}.key", t + 14)]);
+}
+
+#[test]
+fn an_emergency_seed_is_refused_while_a_later_seed_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let seeds = dir.path().join("seeds");
+    let t = today();
+    Seeds::create(&seeds, t - 10, &mut rand::rng()).unwrap();
+    Seeds::create(&seeds, t + 15, &mut rand::rng()).unwrap();
+    let start = t.to_string();
+    let out = seed_new(dir.path(), &["--start", &start, "--now"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains(&(t + 15).to_string()), "{err}");
+    assert_eq!(seed_files(dir.path()).len(), 2);
+    fs::remove_file(seeds.join(format!("{}.key", t + 15))).unwrap();
+    let out = seed_new(dir.path(), &["--start", &start, "--now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(printed_day(&out), t);
 }

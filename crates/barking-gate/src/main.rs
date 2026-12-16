@@ -35,9 +35,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Creates the data directory: the seal key (`gate.key`) and the gate's
-    /// identity (`node.key`), both 0600, and the first key seed
-    /// (`seeds/<today>.key`) if there is none; existing files are kept.
-    /// Prints what `public` prints.
+    /// identity (`node.key`), both 0600, and the first key seed if there is
+    /// none (starting the day after the last key in `days/`, or today);
+    /// existing files are kept. Prints what `public` prints. Not for a copy
+    /// that will receive these files from another copy.
     Init {
         #[arg(long)]
         data: PathBuf,
@@ -48,7 +49,7 @@ enum Cmd {
         port: u16,
     },
     /// Draws a new key seed into `seeds/<start>.key` and prints its start
-    /// day. Copy the file to every gate copy before that day.
+    /// day. Copy the file to every gate copy well before that day.
     SeedNew {
         #[arg(long)]
         data: PathBuf,
@@ -58,7 +59,8 @@ enum Cmd {
         #[arg(long)]
         start: Option<u32>,
         /// Allow a start day that would replace a key already in use
-        /// (today .. today + 13).
+        /// (today .. today + 13). A start of today or earlier is still
+        /// refused while a seed starts after it: delete those first.
         #[arg(long)]
         now: bool,
     },
@@ -134,11 +136,24 @@ fn init(data: &Path) -> Result<(), BoxError> {
         ));
         write_private(&node, text.as_bytes())?;
     }
-    let seeds = data.join("seeds");
-    if Seeds::open(&seeds)?.starts().is_empty() {
-        Seeds::create(&seeds, day_of(unix_now()), &mut rand::rng())?;
+    let seeds_dir = data.join("seeds");
+    let seeds = Seeds::open(&seeds_dir)?;
+    if seeds.starts().is_empty() {
+        let start = default_start(data, &seeds, day_of(unix_now()))?;
+        Seeds::create(&seeds_dir, start, &mut rand::rng())?;
     }
     Ok(())
+}
+
+/// The start day of a new seed when none is given: today + 15 if a seed
+/// exists (no key of the window changes); else the day after the last key
+/// in `days/`, or today if there is none.
+fn default_start(data: &Path, seeds: &Seeds, today: u32) -> Result<u32, BoxError> {
+    if seeds.starts().is_empty() {
+        Ok(last_disk_day(&data.join("days"))?.map_or(today, |d| d.saturating_add(1)))
+    } else {
+        Ok(today.saturating_add(15))
+    }
 }
 
 /// The last day with a key file in `days/`, if any.
@@ -177,13 +192,30 @@ fn seed_new(data: &Path, start: Option<u32>, now: bool) -> Result<(), Refused> {
     let today = day_of(unix_now());
     let seeds_dir = data.join("seeds");
     let seeds = Seeds::open(&seeds_dir)?;
-    let start = start.unwrap_or(if seeds.starts().is_empty() {
-        last_disk_day(&data.join("days"))?.map_or(today, |d| d.saturating_add(1))
-    } else {
-        today.saturating_add(15)
-    });
+    let start = match start {
+        Some(start) => start,
+        None => default_start(data, &seeds, today)?,
+    };
     if seeds.starts().contains(&start) {
         return Err(Refused(1, format!("a seed already starts on day {start}")));
+    }
+    // A seed starting today or earlier is an emergency rotation: a seed
+    // that starts later was on the lost disk too, and would take over again
+    // from its start day.
+    let later: Vec<String> = seeds
+        .starts()
+        .into_iter()
+        .filter(|s| *s > start)
+        .map(|s| s.to_string())
+        .collect();
+    if start <= today && !later.is_empty() {
+        return Err(Refused(
+            2,
+            format!(
+                "seeds start after day {start} (days {}); delete them from every copy first",
+                later.join(", ")
+            ),
+        ));
     }
     // The new seed takes over every window day from `max(start, today)` on
     // that a key already covers (a `days/` file or an existing seed).
