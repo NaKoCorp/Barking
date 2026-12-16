@@ -313,5 +313,33 @@ fleet apply
 check apply_does_not_publish_a_silent_service eval '[ "$code" -eq 1 ] && says "192.0.2.11:4435" && says "4433-4435" \
   && ! jq -e "any(.[]; .name == \"gate.barking.nakocorp.com\")" "$w/cf/records.json" >/dev/null'
 
+# --- Task 5: container-to-container copy (replica-lib.sh) ---------------------
+
+# rlib SCRIPT ARGS...: like lib, with scripts/replica-lib.sh loaded.
+rlib() { lib '. "$FLEET_ROOT_DIR/scripts/replica-lib.sh"; c="$1"; shift; eval "$c"' "$@"; }
+export FLEET_ROOT_DIR="$racine"
+S=debian@192.0.2.10 D=debian@192.0.2.11
+fresh
+host "$S"; host "$D"
+mkdir -p "$w/hosts/$S/vol/barking_gate-data/seeds"
+echo "SECRET-SEED-100-xyz" > "$w/hosts/$S/vol/barking_gate-data/seeds/100.key"
+echo "SECRET-SEED-110-xyz" > "$w/hosts/$S/vol/barking_gate-data/seeds/110.key"
+echo "SECRET-GATE-xyz" > "$w/hosts/$S/vol/barking_gate-data/gate.key"
+rlib 'stream_files "$1" barking_gate-data "$2" barking_gate-data gate.key seeds' "$S" "$D"
+leak="$(grep -rlF "SECRET-" "$w" 2>/dev/null | grep -v "/vol/" || true)"
+check stream_files_never_touches_local_disk eval '[ "$code" -eq 0 ] && [ -z "$leak" ] \
+  && [ -z "$(ls -A "$w/tmpdir")" ] && ! says SECRET- \
+  && grep -q "tar -cf - gate.key seeds" "$w/hosts/$S/ssh.log" \
+  && grep -q -- "-xpf -" "$w/hosts/$D/ssh.log"'
+rlib 'same_hashes "$1" barking_gate-data "$2" barking_gate-data gate.key seeds/ && volume_hashes "$2" barking_gate-data seeds/' "$S" "$D"
+check stream_files_copies_a_directory eval '[ "$code" -eq 0 ] \
+  && cmp -s "$w/hosts/$S/vol/barking_gate-data/seeds/110.key" "$w/hosts/$D/vol/barking_gate-data/seeds/110.key" \
+  && [ "$(printf "%s\n" "$out" | grep -cE "^[0-9a-f]{64}  seeds/1[01]0.key$")" -eq 2 ]'
+echo "other" > "$w/hosts/$D/vol/barking_gate-data/seeds/100.key"
+rlib 'same_hashes "$1" barking_gate-data "$2" barking_gate-data gate.key seeds/' "$S" "$D"
+check same_hashes_detects_a_mismatch [ "$code" -eq 1 ]
+rlib 'volume_hashes "$1" barking_gate-data nothing.key' "$S"
+check volume_hashes_fails_on_a_missing_file [ "$code" -ne 0 ]
+
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

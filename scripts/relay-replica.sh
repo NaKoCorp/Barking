@@ -28,8 +28,6 @@
 set -euo pipefail
 
 root="${BARKING_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-# Same pinned base as docker/node.Dockerfile and scripts/stack-init.sh.
-alpine="alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 # Named volumes of deploy/compose.yaml (project name `barking`).
 node_volume="barking_node-data"
 relay_volume="barking_relay-secrets"
@@ -49,6 +47,10 @@ step() { echo "==> $*" >&2; }
 # Address checks (ip_is_public, addr_family, lower), apple_id and ssh_dest.
 # shellcheck source=scripts/deploy-lib.sh
 . "$(dirname "$0")/deploy-lib.sh"
+# Container-to-container copy (stream_files, volume_hashes), REPLICA_ALPINE.
+# shellcheck source=scripts/replica-lib.sh
+. "$(dirname "$0")/replica-lib.sh"
+alpine="$REPLICA_ALPINE"
 
 # Run a command on the source or the target. Batch mode: fail instead of
 # prompting for a password. Calls that do not stream redirect stdin.
@@ -186,26 +188,25 @@ EOF
 [ "$has_node_key" -eq 1 ] || fail "$from: no node.key in the volume $relay_volume"
 [ -n "$seal_ids" ] || fail "$from: no seal*.key in the volume $relay_volume"
 seal_ids="$(printf '%s' "$seal_ids" | sort -n | tr '\n' ' ')"
-key_files="node.key" key_paths="/v/node.key" seal_lines="" key_count=1
+key_files="node.key" seal_lines="" key_count=1
 for id in $seal_ids; do
   key_count=$((key_count + 1))
   key_files="$key_files seal$id.key"
-  key_paths="$key_paths /v/seal$id.key"
   seal_lines="$seal_lines  { id = $id, file = \"/var/lib/barking-push/seal$id.key\" },
 "
 done
 
 # SHA-256 of the relay keys in a host's volume, one `<sum>  <file>` line per
-# key in the order of key_files, computed in a container on that host: the
-# keys never leave it. Fails unless every key was hashed.
-key_hashes() { # host-function
+# key, sorted, computed in a container on that host: the keys never leave
+# it. Fails unless every key was hashed.
+key_hashes() { # ssh-destination
   local out
-  out="$("$1" "docker run --rm --network none -v $relay_volume:/v:ro $alpine sh -c 'cd /v && sha256sum $key_files'" </dev/null)" \
-    || return 1
+  # shellcheck disable=SC2086 # one file per word
+  out="$(volume_hashes "$1" "$relay_volume" $key_files)" || return 1
   [ "$(printf '%s\n' "$out" | grep -cE '^[0-9a-f]{64}  ')" -eq "$key_count" ] || return 1
   printf '%s\n' "$out"
 }
-source_hashes="$(key_hashes on_src)" || fail "$from: cannot hash the relay keys in the volume $relay_volume"
+source_hashes="$(key_hashes "$from")" || fail "$from: cannot hash the relay keys in the volume $relay_volume"
 step "source seal keys:$seal_ids"
 
 # --- from here on the target changes; a failure undoes it ------------------
@@ -287,11 +288,11 @@ node_id="$(printf '%s\n' "$init_out" | sed -n 's/^identifier *: //p')"
 
 step "streaming the relay keys ($key_files) from $from to $to"
 # Source container -> ssh -> this machine's memory -> ssh -> target container.
-on_src "docker run --rm --network none -v $relay_volume:/v:ro $alpine tar -C /v -cf - $key_files" </dev/null \
-  | on_dst "docker run --rm -i --network none --user 0:0 -v $relay_volume:/v $alpine sh -c 'tar -C /v --numeric-owner -xpf - && chown 65532:65532 /v $key_paths && chmod 700 /v && chmod 600 $key_paths'"
+# shellcheck disable=SC2086 # one file per word
+stream_files "$from" "$relay_volume" "$to" "$relay_volume" $key_files
 
 step "checking that the keys on $to are the source's (SHA-256)"
-target_hashes="$(key_hashes on_dst)" || fail "$to: cannot hash the relay keys in the volume $relay_volume"
+target_hashes="$(key_hashes "$to")" || fail "$to: cannot hash the relay keys in the volume $relay_volume"
 [ "$target_hashes" = "$source_hashes" ] \
   || fail "identity mismatch: the relay keys on $to do not hash like the source's"
 
