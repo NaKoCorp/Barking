@@ -117,3 +117,16 @@ fn seed_new_refuses_an_existing_start() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert_eq!(fs::read(&path).unwrap(), first);
 }
+
+#[test]
+fn seed_new_refuses_a_past_start_without_now() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path());
+    let start = (today() - 3).to_string();
+    let out = seed_new(dir.path(), &["--start", &start]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(seed_files(dir.path()).len(), 1);
+    let out = seed_new(dir.path(), &["--start", &start, "--now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(seed_files(dir.path()).len(), 2);
+}

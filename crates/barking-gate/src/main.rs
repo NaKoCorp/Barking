@@ -185,12 +185,17 @@ fn seed_new(data: &Path, start: Option<u32>, now: bool) -> Result<(), Refused> {
     if seeds.starts().contains(&start) {
         return Err(Refused(1, format!("a seed already starts on day {start}")));
     }
-    let in_use =
-        data.join("days").join(format!("{start}.der")).exists() || seeds.seed_for(start).is_some();
-    if !now && in_use && start >= today && start < today.saturating_add(AHEAD) {
+    // The new seed takes over every window day from `max(start, today)` on
+    // that a key already covers (a `days/` file or an existing seed).
+    let last = today.saturating_add(AHEAD - 1);
+    let replaces = start <= last
+        && (start.max(today)..=last).any(|d| {
+            data.join("days").join(format!("{d}.der")).exists() || seeds.seed_for(d).is_some()
+        });
+    if !now && replaces {
         return Err(Refused(
             2,
-            format!("day {start} already has a key in use; pass --now to replace it"),
+            format!("day {start} would replace keys in use; pass --now to allow it"),
         ));
     }
     Seeds::create(&seeds_dir, start, &mut rand::rng())?;
