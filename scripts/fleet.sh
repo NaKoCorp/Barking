@@ -103,7 +103,17 @@ case "$cmd" in
       esac
     done
     ;;
-  os-upgrade) ;;
+  os-upgrade)
+    os_reboot=0 os_hosts=()
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --reboot) os_reboot=1 ;;
+        -*) usage_error "os-upgrade: unknown option $1" ;;
+        *) os_hosts+=("$1") ;;
+      esac
+      shift
+    done
+    ;;
   *) usage_error "unknown command $cmd" ;;
 esac
 
@@ -115,6 +125,7 @@ case "$cmd" in
   set-roles) fleet_set_roles "$1" "$2" ;;
   deploy) fleet_deploy "$dep_version" "$dep_canary" ;;
   rotate-gate-seed) fleet_rotate_gate_seed "$rot_start" "$rot_now" ;;
+  os-upgrade) fleet_os_upgrade "$os_reboot" ${os_hosts[@]+"${os_hosts[@]}"} ;;
   add) fleet_add "$add_ssh" "$add_provider" "$add_roles" "$add_version" ;;
   *) fleet_err "$cmd: not implemented yet"; exit 1 ;;
 esac

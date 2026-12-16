@@ -7,6 +7,10 @@ printf 'sudo %s %s\n' "$FAKE_HOST" "$*" >> "$FAKE_HOSTS/all.log"
 r="$FAKE_HOST_DIR/root"
 args=()
 for a in "$@"; do
-  case "$a" in /etc/* | /var/*) mkdir -p "$r$(dirname "$a")"; args+=("$r$a") ;; *) args+=("$a") ;; esac
+  case "$a" in
+    "$r"/*) mkdir -p "$(dirname "$a")"; args+=("$a") ;; # already mapped by the fake ssh
+    /etc/* | /var/*) mkdir -p "$r$(dirname "$a")"; args+=("$r$a") ;;
+    *) args+=("$a") ;;
+  esac
 done
 exec "${args[@]}"

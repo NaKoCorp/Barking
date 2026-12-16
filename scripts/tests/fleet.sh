@@ -39,7 +39,7 @@ host() { mkdir -p "$w/hosts/$1/home" "$w/hosts/$1/root/etc/apt/apt.conf.d" "$w/h
 fleet() {
   set +e
   out="$(PATH="$fakes:$PATH" TMPDIR="$w/tmpdir" BARKING_FLEET="$inv" FLEET_DNS_WAIT=0 FLEET_PROBE_WAIT=0 \
-    FLEET_REBOOT_WAIT=3 CLOUDFLARE_API_TOKEN="${TOKEN-tok-secret-123}" BARKING_ROOT="${ROOT:-$racine}" \
+    FLEET_REBOOT_WAIT=5 FLEET_REBOOT_POLL=1 CLOUDFLARE_API_TOKEN="${TOKEN-tok-secret-123}" BARKING_ROOT="${ROOT:-$racine}" \
     bash "$racine/scripts/fleet.sh" "$@" 2>&1 </dev/null)"
   code=$?
   set -e
@@ -664,6 +664,82 @@ fleet rotate-gate-seed
 check rotate_default_start_is_the_gates eval '[ "$code" -eq 0 ] \
   && ! cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep "seed-new" | grep -q -- "--start" \
   && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/20015.key" "$w/hosts/$T/vol/barking_gate-data/seeds/20015.key"'
+
+# --- Task 10: OS updates ------------------------------------------------------------
+
+lib 'for i in 0 1 11 12; do reboot_time "$i"; done'
+check reboot_times_are_spread eval '[ "$out" = "$(printf "02:00\n02:20\n05:40\n02:00")" ]'
+
+fresh
+for i in 0 1 2 3 4 5 6 7 8 9 10 11 12; do
+  r=node; [ "$i" -eq 0 ] || [ "$i" -eq 12 ] && r=node,gate
+  printf 'debian@192.0.2.%s ovh %s\n' "$((i + 100))" "$r" >> "$inv"
+done
+lib 'fleet_load "$BARKING_FLEET"; fleet_reboot_time debian@192.0.2.100; fleet_reboot_time debian@192.0.2.112; fleet_reboot_time debian@192.0.2.101'
+check reboot_time_never_shared_by_the_only_two_copies eval '[ "$code" -eq 0 ] \
+  && [ "$(printf "%s\n" "$out" | sed -n 1p)" != "$(printf "%s\n" "$out" | sed -n 2p)" ] \
+  && [ "$(printf "%s\n" "$out" | sed -n 1p)" = 02:00 ] && [ "$(printf "%s\n" "$out" | sed -n 3p)" = 02:20 ]'
+
+lib 'fleet_load "$BARKING_FLEET"; apt_conf debian@192.0.2.101'
+check apt_conf_has_the_five_lines eval '[ "$out" = "$(printf "%s\n" "APT::Periodic::Update-Package-Lists \"1\";" "APT::Periodic::Unattended-Upgrade \"1\";" "Unattended-Upgrade::Automatic-Reboot \"true\";" "Unattended-Upgrade::Automatic-Reboot-WithUsers \"true\";" "Unattended-Upgrade::Automatic-Reboot-Time \"02:20\";")" ]'
+
+conf() { printf '%s' "$w/hosts/$1/root/etc/apt/apt.conf.d/52barking-fleet"; }
+world3
+fleet apply
+first_tees="$(grep -c "^sudo .* tee " "$w/all.log" || true)"
+fleet apply
+check apply_writes_the_apt_conf_once eval '[ "$code" -eq 0 ] && [ "$first_tees" -eq 3 ] \
+  && [ "$(grep -c "^sudo .* tee " "$w/all.log")" -eq 3 ] \
+  && grep -qx "Unattended-Upgrade::Automatic-Reboot-Time \"02:20\";" "$(conf "$B")"'
+
+world3
+touch "$w/hosts/$C/no-sudo"
+fleet apply
+check apply_skips_os_steps_without_passwordless_sudo eval '[ "$code" -eq 1 ] \
+  && printf "%s\n" "$out" | grep "$C" | grep -q NOPASSWD \
+  && [ ! -e "$(conf "$C")" ] && [ -e "$(conf "$A")" ] && says "BARKING_BOOTSTRAP_NODES"'
+
+world_check
+mkdir -p "$w/hosts/$R/root/var/run"; touch "$w/hosts/$R/root/var/run/reboot-required"
+fleet os-upgrade "$R"
+check os_upgrade_order_per_host eval '[ "$code" -eq 0 ] && in_order "^curl DELETE" "^apt-get $R update" \
+  "^apt-get $R .*full-upgrade" "^systemctl $R reboot" "^ssh $R " "^barking gate-keys 192.0.2.10:4434" "^curl POST" \
+  && grep -q "\"192.0.2.10\"" "$w/cf/records.json" && ! grep -qE "^apt-get ($G|$T)" "$w/all.log"'
+
+world_check
+fleet os-upgrade "$G" --reboot
+check os_upgrade_reboot_forced eval '[ "$code" -eq 0 ] && grep -q "^systemctl $G reboot" "$w/all.log"'
+
+world_check
+fleet os-upgrade "$G"
+check os_upgrade_no_reboot_when_not_needed eval '[ "$code" -eq 0 ] && grep -q "^apt-get $G .*full-upgrade" "$w/all.log" \
+  && ! grep -q "^systemctl .* reboot" "$w/all.log"'
+
+world_check
+echo forever > "$w/hosts/$R/reboot-down"
+fleet os-upgrade --reboot
+check os_upgrade_stops_on_a_host_that_does_not_come_back eval '[ "$code" -eq 1 ] && says "$R" \
+  && ! jq -e "any(.[]; .name == \"push.barking.nakocorp.com\" and .content == \"192.0.2.10\")" "$w/cf/records.json" >/dev/null \
+  && ! grep -qE "^apt-get ($G|$T)" "$w/all.log"'
+
+world_check
+touch "$w/hosts/$G/no-sudo"
+fleet os-upgrade "$G"
+check os_upgrade_skips_a_host_without_sudo eval '[ "$code" -eq 1 ] && says NOPASSWD && ! grep -q "^curl DELETE" "$w/all.log"'
+
+world_check
+printf '%s\n' libc6 openssl tzdata curl > "$w/hosts/$T/pending"
+mkdir -p "$w/hosts/$T/root/var/run" "$w/hosts/$T/root/etc" "$w/hosts/$T/root/proc"
+touch "$w/hosts/$T/root/var/run/reboot-required"
+echo 'VERSION_ID="13"' > "$w/hosts/$T/root/etc/os-release"; echo "864000.5 1.0" > "$w/hosts/$T/root/proc/uptime"
+fleet check
+check check_reports_pending_updates_and_reboot eval '[ "$code" -eq 0 ] \
+  && printf "%s\n" "$out" | grep "$T" | grep "Debian 13" | grep "up 10 days" | grep "4 pending" | grep -q "reboot required"'
+
+world_check
+rm -f "$(conf "$R")"
+fleet check
+check check_reports_a_missing_apt_conf gap "$R: /etc/apt/apt.conf.d/52barking-fleet"
 
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

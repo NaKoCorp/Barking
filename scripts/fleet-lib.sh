@@ -490,6 +490,10 @@ fleet_apply() {
     fleet_is_down "$s" && continue
     apply_bootstrap "$s" || rc=1
   done
+  for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
+    fleet_is_down "$s" && continue
+    apply_apt_conf "$s" || rc=1
+  done
   gid="$(bulletin_gate | jq -r '.id // empty' 2>/dev/null || true)"
   apply_dns "$FLEET_PUSH_NAME" relay "$FLEET_RELAY_PORT" "$(fleet_probe_id "$(state_global_get relay_id)")" || rc=1
   apply_dns "$FLEET_GATE_NAME" gate "$FLEET_GATE_PORT" "$(fleet_probe_id "${gid:-$(state_global_get gate_id)}")" || rc=1
@@ -862,6 +866,7 @@ fleet_check() {
     for c in $(printf '%s' "$roles" | tr ',' ' '); do
       printf '%s\n' "$names" | grep -qx "barking-$c-1" || fleet_gap "$s: barking-$c-1 not running"
     done
+    check_os "$s"
     v="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')"
     if [ -z "$ref_v" ]; then ref_v="${v:--}" ref_s="$s"
     elif [ "${v:--}" != "$ref_v" ]; then fleet_gap "$s: version ${v:-none}, $ref_s runs $ref_v"; fi
@@ -1041,4 +1046,134 @@ fleet_rotate_gate_seed() { # START|'' NOW(0|1)
   done
   [ "$ok" -ne 0 ] || echo "gate seed $drawn on every gate (same sums); the gates read it at their next refresh (15 minutes)"
   return "$ok"
+}
+
+# --- OS updates (unattended-upgrades, os-upgrade) -------------------------------------
+
+: "${FLEET_REBOOT_WAIT:=600}"
+: "${FLEET_REBOOT_POLL:=10}"
+FLEET_APT_CONF=/etc/apt/apt.conf.d/52barking-fleet
+
+# HH:MM of rank INDEX: 02:00 UTC + 20 minutes per rank, modulo 4 hours.
+reboot_slot_time() { local m=$((120 + 20 * $1)); printf '%02d:%02d\n' $((m / 60)) $((m % 60)); }
+reboot_time() { reboot_slot_time $(($1 % 12)); }
+
+# The reboot time of SSH. When the only two copies of a relay or of the gate
+# would share a slot (more than 12 servers), the second one moves one slot on.
+fleet_reboot_time() { # SSH
+  local s="$1" i slot r hosts other oi
+  i="$(fleet_index "$s")"
+  slot=$((i % 12))
+  for r in relay gate; do
+    hosts="$(fleet_with_role "$r")"
+    [ "$(printf '%s\n' "$hosts" | grep -c .)" -eq 2 ] || continue
+    [ "$(printf '%s\n' "$hosts" | sed -n 2p)" = "$s" ] || continue
+    other="$(printf '%s\n' "$hosts" | sed -n 1p)"
+    oi="$(fleet_index "$other")"
+    [ $((oi % 12)) -ne "$slot" ] || slot=$(((slot + 1) % 12))
+  done
+  reboot_slot_time "$slot"
+}
+
+# The exact content of /etc/apt/apt.conf.d/52barking-fleet on SSH.
+apt_conf() { # SSH
+  printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' \
+    'Unattended-Upgrade::Automatic-Reboot "true";' 'Unattended-Upgrade::Automatic-Reboot-WithUsers "true";' \
+    "Unattended-Upgrade::Automatic-Reboot-Time \"$(fleet_reboot_time "$1")\";"
+}
+
+# Fails, naming SSH, when sudo asks it for a password.
+fleet_sudo_ok() { # SSH
+  on "$1" 'sudo -n true' >/dev/null 2>&1 && return 0
+  fleet_err "$1: sudo asks for a password; add a NOPASSWD rule for this user (OS steps skipped)"
+  return 1
+}
+
+# Writes 52barking-fleet on SSH when it is missing or differs.
+apply_apt_conf() { # SSH
+  local s="$1" want cur
+  want="$(apt_conf "$s")"
+  cur="$(on "$s" "cat $FLEET_APT_CONF 2>/dev/null")" || cur=""
+  [ "$cur" != "$want" ] || return 0
+  if fleet_dry; then echo "would write $FLEET_APT_CONF on $s (reboot at $(fleet_reboot_time "$s") UTC)"; return 0; fi
+  fleet_sudo_ok "$s" || return 1
+  printf '%s\n' "$want" | on_in "$s" "sudo -n tee $FLEET_APT_CONF >/dev/null" \
+    || { fleet_err "$s: cannot write $FLEET_APT_CONF"; return 1; }
+  echo "$s: $FLEET_APT_CONF written (automatic reboot at $(fleet_reboot_time "$s") UTC)" >&2
+}
+
+# One line about the OS of SSH, and a gap when 52barking-fleet differs.
+check_os() { # SSH
+  local s="$1" out p r u v conf
+  # shellcheck disable=SC2016 # remote script
+  out="$(on "$s" 'p=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep -c "^Inst" || true)
+[ -e /var/run/reboot-required ] && r=yes || r=no
+u=$(cut -d. -f1 /proc/uptime 2>/dev/null || true)
+v=$( (. /etc/os-release 2>/dev/null && echo "$VERSION_ID") || true)
+echo "p=$p r=$r u=$u v=$v"' 2>/dev/null)" || return 0
+  p="$(printf '%s' "$out" | sed -n 's/.*p=\([0-9]*\).*/\1/p')"
+  r="$(printf '%s' "$out" | sed -n 's/.* r=\([a-z]*\).*/\1/p')"
+  u="$(printf '%s' "$out" | sed -n 's/.* u=\([0-9]*\).*/\1/p')"
+  v="$(printf '%s' "$out" | sed -n 's/.* v=\([0-9.]*\).*/\1/p')"
+  echo "os: $s: Debian ${v:-?}, up $([ -n "$u" ] && echo $((u / 86400)) || echo ?) days, ${p:-?} pending update(s)$([ "$r" = yes ] && echo ', reboot required')"
+  conf="$(on "$s" "cat $FLEET_APT_CONF 2>/dev/null")" || conf=""
+  [ "$conf" = "$(apt_conf "$s")" ] || fleet_gap "$s: $FLEET_APT_CONF missing or different (fleet apply writes it)"
+}
+
+# Waits until SSH answers over ssh and runs the containers of ROLES.
+wait_back() { # SSH ROLES
+  local s="$1" roles="$2" n tries c names ok
+  tries=$((FLEET_REBOOT_WAIT / FLEET_REBOOT_POLL)); [ "$tries" -ge 1 ] || tries=1
+  for n in $(seq 1 "$tries"); do
+    sleep "$FLEET_REBOOT_POLL"
+    names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null)" || continue
+    ok=1
+    for c in $(printf '%s' "$roles" | tr ',' ' '); do
+      printf '%s\n' "$names" | awk '{print $1}' | grep -qx "barking-$c-1" || ok=0
+    done
+    [ "$ok" -eq 0 ] || return 0
+  done
+  return 1
+}
+
+os_upgrade_host() { # SSH REBOOT(0|1)
+  local s="$1" force="$2" i roles
+  i="$(fleet_index "$s")"
+  roles="${FLEET_ROLES[$i]}"
+  echo "==> $s: OS upgrade" >&2
+  if fleet_dry; then echo "would upgrade the OS of $s ($roles), reboot $([ "$force" -eq 1 ] && echo always || echo 'if required'), control, DNS back"; return 0; fi
+  fleet_sudo_ok "$s" || return 2
+  dns_out_and_wait "$s" "$roles" || return 1
+  on "$s" 'sudo -n apt-get update && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade' >&2 \
+    || { fleet_err "$s: apt-get full-upgrade failed; left out of the DNS; os-upgrade stopped"; return 1; }
+  if [ "$force" -eq 1 ] || on "$s" 'test -e /var/run/reboot-required'; then
+    echo "==> $s: rebooting" >&2
+    on "$s" 'nohup sudo -n systemctl reboot >/dev/null 2>&1 </dev/null &' || true
+    wait_back "$s" "$roles" \
+      || { fleet_err "$s did not come back within ${FLEET_REBOOT_WAIT}s (ssh and containers); left out of the DNS; os-upgrade stopped"; return 1; }
+  fi
+  control_host "$s" "$roles" || { fleet_err "$s: left out of the DNS; os-upgrade stopped"; return 1; }
+  case ",$roles," in *,relay,*) dns_put_back "$FLEET_PUSH_NAME" "$s" || return 1 ;; esac
+  case ",$roles," in *,gate,*) dns_put_back "$FLEET_GATE_NAME" "$s" || return 1 ;; esac
+}
+
+fleet_os_upgrade() { # REBOOT(0|1) [SSH...]
+  local force="$1" s i list="" canary="" rc=0 r
+  shift
+  for s in "$@"; do fleet_index "$s" >/dev/null || { fleet_err "$s is not in the inventory"; exit 2; }; done
+  if [ "$#" -gt 0 ]; then list="$*"
+  else
+    for i in "${!FLEET_SSH[@]}"; do
+      case ",${FLEET_ROLES[$i]}," in *,relay,*) [ -n "$canary" ] || canary="${FLEET_SSH[$i]}" ;; esac
+    done
+    canary="${canary:-${FLEET_SSH[0]}}"
+    list="$canary"
+    for s in "${FLEET_SSH[@]}"; do [ "$s" = "$canary" ] || list="$list $s"; done
+  fi
+  for s in $list; do
+    discover "$s" || { fleet_err "$s: unreachable over ssh; skipped"; rc=1; continue; }
+    r=0; os_upgrade_host "$s" "$force" || r=$?
+    case "$r" in 0) ;; 2) rc=1 ;; *) return 1 ;; esac
+  done
+  return "$rc"
 }
