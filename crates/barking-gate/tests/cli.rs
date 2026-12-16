@@ -1,0 +1,119 @@
+//! `barking-gate init` and `seed-new`, run as the real binary.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use barking_core::admission::GateKey;
+use barking_gate::Issuer;
+use barking_gate::keys::AHEAD;
+use barking_proto::admission::{DaySecret, day_of};
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn today() -> u32 {
+    day_of(now())
+}
+
+fn gate(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_barking-gate"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn init(data: &Path) {
+    let out = gate(&["init", "--data", data.to_str().unwrap(), "--host", "h"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn seed_new(data: &Path, extra: &[&str]) -> Output {
+    let mut args = vec!["seed-new", "--data", data.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    gate(&args)
+}
+
+fn seed_files(data: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(data.join("seeds"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn printed_day(out: &Output) -> u32 {
+    String::from_utf8(out.stdout.clone())
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn init_creates_a_first_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path());
+    assert_eq!(seed_files(dir.path()), [format!("{}.key", today())]);
+}
+
+#[test]
+fn seed_new_defaults_to_fifteen_days_ahead() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path());
+    let out = seed_new(dir.path(), &[]);
+    assert!(out.status.success(), "{out:?}");
+    let start = today() + 15;
+    assert_eq!(printed_day(&out), start);
+    assert!(dir.path().join(format!("seeds/{start}.key")).exists());
+}
+
+#[test]
+fn seed_new_on_a_gate_without_seed_follows_the_disk_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let days = dir.path().join("days");
+    fs::create_dir_all(&days).unwrap();
+    let t = today();
+    for day in t..=t + 13 {
+        let der = DaySecret::generate(day).unwrap().to_der().unwrap();
+        fs::write(days.join(format!("{day}.der")), &*der).unwrap();
+    }
+    let out = seed_new(dir.path(), &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(printed_day(&out), t + 14);
+    let seal = GateKey::from_secret(&[8; 32]);
+    let issuer = Issuer::new(seal, dir.path(), now(), AHEAD).unwrap();
+    issuer.slide(now() + 86_400).unwrap();
+}
+
+#[test]
+fn seed_new_refuses_a_near_start_without_now() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path());
+    let start = (today() + 3).to_string();
+    let out = seed_new(dir.path(), &["--start", &start]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(seed_files(dir.path()).len(), 1);
+    let out = seed_new(dir.path(), &["--start", &start, "--now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(seed_files(dir.path()).len(), 2);
+}
+
+#[test]
+fn seed_new_refuses_an_existing_start() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path());
+    let start = (today() + 20).to_string();
+    let path = dir.path().join(format!("seeds/{start}.key"));
+    assert!(seed_new(dir.path(), &["--start", &start]).status.success());
+    let first = fs::read(&path).unwrap();
+    let out = seed_new(dir.path(), &["--start", &start]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read(&path).unwrap(), first);
+}

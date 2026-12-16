@@ -1,4 +1,4 @@
-//! `barking-gate`: `init`, `public`, `run`.
+//! `barking-gate`: `init`, `seed-new`, `public`, `run`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use barking_core::admission::GateKey;
 use barking_gate::keys::{AHEAD, write_private};
+use barking_gate::seeds::Seeds;
 use barking_gate::{Issuer, log_filter, refresh_loop, report_loop, server};
+use barking_proto::admission::day_of;
 use barking_proto::{NodeId, generate_node_key};
 use clap::{Parser, Subcommand};
 use ed25519_dalek::SigningKey;
@@ -33,8 +35,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Creates the data directory: the seal key (`gate.key`) and the gate's
-    /// identity (`node.key`), both 0600; existing files are kept. Prints
-    /// what `public` prints.
+    /// identity (`node.key`), both 0600, and the first key seed
+    /// (`seeds/<today>.key`) if there is none; existing files are kept.
+    /// Prints what `public` prints.
     Init {
         #[arg(long)]
         data: PathBuf,
@@ -43,6 +46,21 @@ enum Cmd {
         host: String,
         #[arg(long, default_value_t = 7700)]
         port: u16,
+    },
+    /// Draws a new key seed into `seeds/<start>.key` and prints its start
+    /// day. Copy the file to every gate copy before that day.
+    SeedNew {
+        #[arg(long)]
+        data: PathBuf,
+        /// First day (days since the Unix epoch) the seed serves. Default:
+        /// today + 15 if a seed exists; else the day after the last key in
+        /// `days/`, or today if there is none.
+        #[arg(long)]
+        start: Option<u32>,
+        /// Allow a start day that would replace a key already in use
+        /// (today .. today + 13).
+        #[arg(long)]
+        now: bool,
     },
     /// Prints the bulletin's `gates` entry for this gate (JSON).
     Public {
@@ -116,6 +134,67 @@ fn init(data: &Path) -> Result<(), BoxError> {
         ));
         write_private(&node, text.as_bytes())?;
     }
+    let seeds = data.join("seeds");
+    if Seeds::open(&seeds)?.starts().is_empty() {
+        Seeds::create(&seeds, day_of(unix_now()), &mut rand::rng())?;
+    }
+    Ok(())
+}
+
+/// The last day with a key file in `days/`, if any.
+fn last_disk_day(days: &Path) -> Result<Option<u32>, BoxError> {
+    let mut last = None;
+    let Ok(entries) = fs::read_dir(days) else {
+        return Ok(None);
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        let day = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".der"))
+            .and_then(|n| n.parse::<u32>().ok());
+        last = last.max(day);
+    }
+    Ok(last)
+}
+
+/// A failure with its own exit code.
+struct Refused(u8, String);
+
+impl From<BoxError> for Refused {
+    fn from(e: BoxError) -> Refused {
+        Refused(1, e.to_string())
+    }
+}
+
+impl From<std::io::Error> for Refused {
+    fn from(e: std::io::Error) -> Refused {
+        Refused(1, e.to_string())
+    }
+}
+
+fn seed_new(data: &Path, start: Option<u32>, now: bool) -> Result<(), Refused> {
+    let today = day_of(unix_now());
+    let seeds_dir = data.join("seeds");
+    let seeds = Seeds::open(&seeds_dir)?;
+    let start = start.unwrap_or(if seeds.starts().is_empty() {
+        last_disk_day(&data.join("days"))?.map_or(today, |d| d.saturating_add(1))
+    } else {
+        today.saturating_add(15)
+    });
+    if seeds.starts().contains(&start) {
+        return Err(Refused(1, format!("a seed already starts on day {start}")));
+    }
+    let in_use =
+        data.join("days").join(format!("{start}.der")).exists() || seeds.seed_for(start).is_some();
+    if !now && in_use && start >= today && start < today.saturating_add(AHEAD) {
+        return Err(Refused(
+            2,
+            format!("day {start} already has a key in use; pass --now to replace it"),
+        ));
+    }
+    Seeds::create(&seeds_dir, start, &mut rand::rng())?;
+    println!("{start}");
     Ok(())
 }
 
@@ -176,7 +255,21 @@ fn run(data: &Path, listen: &[String], url: String) -> Result<(), BoxError> {
 }
 
 fn main() -> ExitCode {
-    let res = match Cli::parse().cmd {
+    let res: Result<(), Refused> = match Cli::parse().cmd {
+        Cmd::SeedNew { data, start, now } => seed_new(&data, start, now),
+        cmd => run_cmd(cmd).map_err(Refused::from),
+    };
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Refused(code, msg)) => {
+            eprintln!("error: {msg}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+fn run_cmd(cmd: Cmd) -> Result<(), BoxError> {
+    match cmd {
         Cmd::Init { data, host, port } => init(&data).and_then(|()| public(&data, &host, port)),
         Cmd::Public { data, host, port } => public(&data, &host, port),
         Cmd::Run {
@@ -184,12 +277,6 @@ fn main() -> ExitCode {
             listen,
             bulletin_url,
         } => run(&data, &listen, bulletin_url),
-    };
-    match res {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
-        }
+        Cmd::SeedNew { .. } => unreachable!("handled by main"),
     }
 }
