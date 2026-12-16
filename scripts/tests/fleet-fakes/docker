@@ -50,6 +50,12 @@ case "$1" in
     [ "$2" = barking-relay-1 ] && [ -e "$d/relay.log" ] && { cat "$d/relay.log"; exit 0; }
     echo "Error response from daemon: No such container: $2" >&2; exit 1 ;;
   ps) cat "$d/containers" 2>/dev/null; exit 0 ;;
+  inspect)
+    # `inspect -f '{{.RestartCount}}' NAME`: restarts/<NAME>, default 0.
+    n="${!#}"
+    grep -q "^$n " "$d/containers" 2>/dev/null || { echo "Error: No such object: $n" >&2; exit 1; }
+    cat "$d/restarts/$n" 2>/dev/null || echo 0
+    exit 0 ;;
   run)
     v="$(volume_of "$@")"
     [ -n "$v" ] || { echo "fake docker: run without a volume on /v" >&2; exit 1; }

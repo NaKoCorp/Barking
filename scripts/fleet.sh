@@ -73,6 +73,9 @@ case "$cmd" in
       esac
       shift
     done
+    if [ "$rm_yes" -eq 1 ] && [ $((rm_last_gate + rm_last_relay)) -gt 0 ]; then
+      usage_error "--yes cannot go with --last-gate or --last-relay: the last copy's keys would be lost for good; remove it without --yes, then delete its volumes by hand once you are sure"
+    fi
     ;;
   set-roles)
     [ "$#" -eq 2 ] || usage_error "set-roles expects SSH ROLES"
@@ -117,6 +120,13 @@ case "$cmd" in
   *) usage_error "unknown command $cmd" ;;
 esac
 
+# A dry run discovers into a scratch copy of fleet.state, never the real one.
+if [ "$FLEET_DRY_RUN" -eq 1 ]; then
+  FLEET_STATE_OVERRIDE="$(mktemp "${TMPDIR:-/tmp}/fleet-state.XXXXXX")"
+  real_state="$(dirname "$FLEET_FILE")/fleet.state"
+  [ ! -e "$real_state" ] || cp "$real_state" "$FLEET_STATE_OVERRIDE"
+  trap 'rm -f "$FLEET_STATE_OVERRIDE"' EXIT
+fi
 fleet_load "$FLEET_FILE"
 case "$cmd" in
   apply) fleet_apply ;;

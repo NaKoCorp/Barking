@@ -11,3 +11,5 @@ No daemon, no network.
 
 dpkg: `-s unattended-upgrades` fails with the knob `no-unattended` (apt-get install clears it).
 systemctl: knob `reboot-late` leaves the host up on the same boot; a reboot writes a new root/proc/sys/kernel/random/boot_id.
+docker inspect: `-f '{{.RestartCount}}' NAME` prints restarts/<NAME> (default 0).
+barking: probe/<ADDR:PORT> = wrongid answers like a copy with another identity.

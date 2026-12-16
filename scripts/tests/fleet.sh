@@ -780,5 +780,72 @@ fleet apply
 check apply_installs_unattended_upgrades eval '[ "$code" -eq 0 ] && [ ! -e "$w/hosts/$T/no-unattended" ] \
   && grep -q "^apt-get $T .*install.* unattended-upgrades" "$w/all.log"'
 
+# --- Deferred minors -------------------------------------------------------------------
+
+# M1, M4: discovered addresses are checked, IPv6 written canonically.
+lib 'ipv6_canon 2001:0DB8:0:0:0:0:0:10; ipv6_canon 2001:db8:0:1:0:0:0:1; ipv6_canon ::1; ipv6_canon FE80:0:0:0:1:0:0:0'
+c1="$out"
+lib 'ipv6_canon 2001:db8::1::2'
+check ipv6_canon_follows_rfc5952 eval '[ "$c1" = "$(printf "%s\n" 2001:db8::10 2001:db8:0:1::1 ::1 fe80::1:0:0:0)" ] && [ "$code" -ne 0 ]'
+
+world3
+sed -i.bak "s/^public_addr = .*/public_addr = [\"192.0.2.10:4433\", \"[2001:0DB8:0:0:0:0:0:0010]:4433\"]/" "$(toml "$A")"
+sed -i.bak "s/^public_addr = .*/public_addr = [\"node.example.org:4433\"]/" "$(toml "$C")"
+echo 203.0.113.20 > "$w/hosts/$C/addr4"
+lib 'fleet_load "$BARKING_FLEET"; discover "$1"; discover "$2"; state_get "$1" ipv6; state_get "$2" ipv4' "$A" "$C"
+check discover_checks_and_canonicalizes_addresses eval '[ "$(printf "%s\n" "$out" | tail -n 2)" = "$(printf "%s\n" 2001:db8::10 203.0.113.20)" ] \
+  && printf "%s\n" "$out" | grep "$C" | grep -q "node.example.org"'
+
+# M2: odd remote file names and versions are not reused.
+world_add
+echo X > "$w/hosts/$R/vol/barking_relay-secrets/seal2 x.key"
+sed -i.bak "s/^BARKING_VERSION=.*/BARKING_VERSION=0.15.0;touch \/tmp\/pwned/" "$w/hosts/$R/home/barking/deploy/.env"
+fleet add "$T" ovh node,relay
+check add_ignores_odd_remote_names_and_versions eval 'says "odd BARKING_VERSION" \
+  && [ ! -e "$w/hosts/$T/vol/barking_relay-secrets/seal2 x.key" ] && [ -e "$w/hosts/$T/vol/barking_relay-secrets/seal1.key" ] \
+  && grep -qx "BARKING_VERSION=0.15.0" "$w/hosts/$T/home/barking/deploy/.env"'
+
+# M3: --yes never destroys the last copy's keys.
+world_add
+fleet remove "$R" --last-relay --yes
+check remove_refuses_yes_with_the_last_copy eval '[ "$code" -eq 2 ] && says "--yes" && grep -q "^$R " "$inv"'
+
+# M5: an empty inventory.
+fresh
+: > "$inv"
+fleet deploy 0.15.0
+c1=$code o1="$out"
+fleet os-upgrade
+check empty_inventory_is_a_clean_error eval '[ "$c1" -eq 1 ] && [ "$code" -eq 1 ] && says "inventory is empty" \
+  && printf "%s" "$o1" | grep -q "inventory is empty" && ! says "unbound"'
+
+# M6: deploy and os-upgrade take the same canary, the first host with a relay.
+world_check
+printf '%s\n' "$G ovh node,gate" "$T ovh relay,gate" "$R ovh node,relay" > "$inv"
+fleet deploy 0.16.0 --dry-run
+check deploy_canary_is_the_first_relay eval '[ "$code" -eq 0 ] && says "on $T (canary)"'
+
+# M7: container restarts reported; a relay copy with another identity is a gap.
+world_check
+mkdir -p "$w/hosts/$T/restarts"; echo 3 > "$w/hosts/$T/restarts/barking-relay-1"
+fleet check
+check check_reports_container_restarts eval '[ "$code" -eq 0 ] && printf "%s\n" "$out" | grep "$T" | grep -q "barking-relay-1 restarted 3 times"'
+world_check
+echo wrongid > "$w/probe/192.0.2.30:4434"
+fleet check
+check check_finds_a_relay_with_another_identity gap "$T: relay on 192.0.2.30:4434 answers with another identity"
+
+# M8: add verifies the release first.
+world_add
+echo 1 > "$w/verify-code"
+fleet add "$T" ovh node --version 0.15.0
+check add_verifies_the_release_first eval '[ "$code" -eq 1 ] && [ ! -e "$w/hosts/$T/home/barking" ] && ! grep -q "^$T " "$inv" \
+  && grep -q "^verify-release 0.15.0 --from-dir" "$w/all.log"'
+
+# M9: --dry-run leaves fleet.state alone.
+world3
+fleet apply --dry-run
+check dry_run_writes_no_state eval '[ "$code" -eq 0 ] && [ ! -e "$(dirname "$inv")/fleet.state" ]'
+
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

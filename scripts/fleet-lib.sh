@@ -110,7 +110,8 @@ fleet_set_roles_line() {
 
 # fleet.state, next to the inventory: `ssh ipv4 ipv6 node_id` per host ('-'
 # when unknown), and `@key value` lines for the fleet-wide values.
-fleet_state_file() { echo "$(dirname "$FLEET_FILE")/fleet.state"; }
+# FLEET_STATE_OVERRIDE (a scratch copy, set by fleet.sh for --dry-run) wins.
+fleet_state_file() { echo "${FLEET_STATE_OVERRIDE:-$(dirname "$FLEET_FILE")/fleet.state}"; }
 
 state_get() { # SSH ipv4|ipv6|node_id
   local col v
@@ -203,7 +204,7 @@ cf_token() {
   [ -n "$t" ] || t="$(security find-generic-password -s barking-fleet-cloudflare -w 2>/dev/null)" || t=""
   [ -n "$t" ] || {
     fleet_err "no Cloudflare token: set CLOUDFLARE_API_TOKEN, or add it to the keychain:"
-    echo "  security add-generic-password -s barking-fleet-cloudflare -a fleet -w" >&2
+    echo "  security add-generic-password -s barking-fleet-cloudflare -a \"\$USER\" -w" >&2
     exit 1
   }
   printf '%s\n' "$t"
@@ -303,6 +304,47 @@ fleet_is_down() { case "$FLEET_DOWN" in *" $1 "*) return 0 ;; *) return 1 ;; esa
 # preflight of Scripts/barking-lib.sh) and its node identifier (the last
 # `node <id> started` of the node's log), and caches them in fleet.state.
 # Fails, marking the host down, if it does not answer.
+# True if $1 is a dotted IPv4 address (format only: documentation ranges pass).
+ipv4_ok() {
+  printf '%s\n' "$1" | awk -F. 'NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i + 0 > 255) exit 1; ok = 1 }
+    END { exit !ok }'
+}
+
+# Prints $1 as canonical IPv6 (RFC 5952: lower case, no leading zeros, the
+# first longest run of two or more zero groups as ::), or fails.
+ipv6_canon() {
+  printf '%s\n' "$1" | awk '{
+    s = tolower($0)
+    if (s !~ /^[0-9a-f:]+$/) exit 1
+    n = split(s, part, "::")
+    if (n > 2) exit 1
+    nl = (part[1] == "") ? 0 : split(part[1], L, ":")
+    nr = (n == 2 && part[2] != "") ? split(part[2], R, ":") : 0
+    if (n == 1 && nl != 8) exit 1
+    if (n == 2 && nl + nr > 7) exit 1
+    k = 0
+    for (i = 1; i <= nl; i++) G[k++] = L[i]
+    if (n == 2) for (i = 0; i < 8 - nl - nr; i++) G[k++] = "0"
+    for (i = 1; i <= nr; i++) G[k++] = R[i]
+    for (i = 0; i < 8; i++) { g = G[i]; if (g == "" || length(g) > 4) exit 1; sub(/^0+/, "", g); G[i] = (g == "") ? "0" : g }
+    best = -1; bl = 0; i = 0
+    while (i < 8) {
+      if (G[i] == "0") { j = i; while (j < 8 && G[j] == "0") j++; if (j - i > bl) { bl = j - i; best = i }; i = j } else i++
+    }
+    out = ""
+    if (bl < 2) { for (i = 0; i < 8; i++) out = out (i ? ":" : "") G[i] }
+    else {
+      for (i = 0; i < best; i++) out = out (i ? ":" : "") G[i]
+      out = out "::"
+      for (i = best + bl; i < 8; i++) out = out (i > best + bl ? ":" : "") G[i]
+    }
+    print out; ok = 1
+  } END { exit !ok }'
+}
+
+# A version string safe to reuse in file names and commands.
+fleet_version_ok() { case "$1" in "" | [!0-9]* | *[!0-9A-Za-z.-]*) return 1 ;; *) return 0 ;; esac; }
+
 discover() {
   local s="$1" out line v4="" v6="" id="" a
   # shellcheck disable=SC2016 # remote script
@@ -333,7 +375,14 @@ echo ok=1')" || out=""
   done <<EOF2
 $out
 EOF2
-  [ -n "$v4$v6" ] || { v4="$cv4" v6="$cv6"; }
+  # Addresses go into DNS records, the node configuration and fleet.state:
+  # anything but an IP literal is reported and left out.
+  if [ -n "$v4" ] && ! ipv4_ok "$v4"; then fleet_err "$s: public_addr $v4 is not an IPv4 address; ignored"; v4=""; fi
+  if [ -n "$v6" ]; then a="$(ipv6_canon "$v6")" || { fleet_err "$s: public_addr $v6 is not an IPv6 address; ignored"; a=""; }; v6="$a"; fi
+  if [ -z "$v4$v6" ]; then
+    { [ -n "$cv4" ] && ipv4_ok "$cv4"; } && v4="$cv4"
+    if [ -n "$cv6" ]; then v6="$(ipv6_canon "$cv6")" || v6=""; fi
+  fi
   state_set "$s" ipv4 "$v4"
   state_set "$s" ipv6 "$v6"
   [ -z "$id" ] || state_set "$s" node_id "$id"
@@ -351,14 +400,19 @@ fleet_hostport() { case "$1" in *:*) echo "[$1]:$2" ;; *) echo "$1:$2" ;; esac; 
 # True if the service at ADDR:PORT answers a QUIC handshake from here: only
 # `does not respond in time` means it does not (a wrong identifier is a
 # refused handshake, still an answer).
+# probe ADDR:PORT ID [STRICT]: 0 when the copy answers. 1 when it does not
+# (or the probe cannot run). With STRICT=1 (ID is the service's own
+# identifier), 4 when the copy answers with another identity: the pinned
+# handshake fails, which the command line reports as "cannot connect".
 probe() {
-  local out
+  local out strict="${3:-0}"
   case "${2:-}" in "" | -) fleet_err "cannot probe $1: no identifier known yet"; return 1 ;; esac
   command -v barking >/dev/null 2>&1 || { fleet_err "the barking command line is not in PATH: cannot probe $1"; return 1; }
   out="$(barking gate-keys "$1" "$2" 2>&1)" && return 0
   case "$out" in
     *"does not respond in time"*) return 1 ;;
     # A local refusal (bad identifier, bad address) proves nothing about the copy.
+    *"cannot connect to the node"*) [ "$strict" -eq 1 ] && return 4; return 0 ;;
     *Invalid* | *invalid* | *"usage:"* | *Usage:*) fleet_err "barking gate-keys $1: $(printf '%s' "$out" | tail -n 1)"; return 1 ;;
     *) return 0 ;;
   esac
@@ -437,17 +491,19 @@ fleet_node_entries() {
 # answers. An address that does not answer is not added (and kept if it is
 # there: removing is for remove and set-roles); while a host with ROLE is
 # down, nothing is removed from NAME.
-apply_dns() {
-  local name="$1" role="$2" port="$3" pid="$4" s a wanted="" keep_all=0 current rc=0
+apply_dns() { # NAME ROLE PORT PROBE_ID [STRICT]
+  local name="$1" role="$2" port="$3" pid="$4" strict="${5:-0}" s a wanted="" keep_all=0 current rc=0 r
   cf_zone || return 1
   current="$(cf_records "$name")" || return 1
   for s in $(fleet_with_role "$role"); do
     if fleet_is_down "$s"; then keep_all=1; continue; fi
     for a in $(fleet_addrs "$s"); do
-      if probe "$(fleet_hostport "$a" "$port")" "$pid"; then
+      r=0; probe "$(fleet_hostport "$a" "$port")" "$pid" "$strict" || r=$?
+      if [ "$r" -eq 0 ]; then
         wanted="$wanted $a"
       else
-        fleet_err "$s: $role on $(fleet_hostport "$a" "$port") does not answer from here (firewall: UDP 4433-4435 open, OVH Edge rule?); not published"
+        if [ "$r" -eq 4 ]; then fleet_err "$s: $role on $(fleet_hostport "$a" "$port") answers with another identity; not published"
+        else fleet_err "$s: $role on $(fleet_hostport "$a" "$port") does not answer from here (firewall: UDP 4433-4435 open, OVH Edge rule?); not published"; fi
         rc=1
         if printf '%s' "$current" | jq -e --arg a "$a" 'any(.[]; .content == $a)' >/dev/null; then wanted="$wanted $a"; fi
       fi
@@ -502,8 +558,11 @@ fleet_apply() {
     apply_apt_conf "$s" || rc=1
   done
   gid="$(bulletin_gate | jq -r '.id // empty' 2>/dev/null || true)"
-  apply_dns "$FLEET_PUSH_NAME" relay "$FLEET_RELAY_PORT" "$(fleet_probe_id "$(state_global_get relay_id)")" || rc=1
-  apply_dns "$FLEET_GATE_NAME" gate "$FLEET_GATE_PORT" "$(fleet_probe_id "${gid:-$(state_global_get gate_id)}")" || rc=1
+  local rid
+  rid="$(state_global_get relay_id)"
+  apply_dns "$FLEET_PUSH_NAME" relay "$FLEET_RELAY_PORT" "$(fleet_probe_id "$rid")" "$([ -n "$rid" ] && echo 1 || echo 0)" || rc=1
+  gid="${gid:-$(state_global_get gate_id)}"
+  apply_dns "$FLEET_GATE_NAME" gate "$FLEET_GATE_PORT" "$(fleet_probe_id "$gid")" "$([ -n "$gid" ] && echo 1 || echo 0)" || rc=1
   apply_website || rc=1
   echo "BARKING_BOOTSTRAP_NODES = $(seeds_value)"
   if fleet_dry; then return "$rc"; fi
@@ -529,7 +588,9 @@ fleet_version_running() {
   for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
     [ "$s" != "$1" ] || continue
     v="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')" || continue
-    [ -z "$v" ] || { echo "$v"; return 0; }
+    [ -n "$v" ] || continue
+    fleet_version_ok "$v" || { fleet_err "$s: odd BARKING_VERSION in deploy/.env ignored"; continue; }
+    echo "$v"; return 0
   done
   return 1
 }
@@ -575,7 +636,7 @@ deploy_node() { # SSH
     echo "==> $s: creating the node identity" >&2
     out="$(on "$s" 'cd ~/barking/deploy && docker compose run --rm node init --config /etc/barking-node.toml')" \
       || { fleet_err "$s: barking-node init failed"; return 1; }
-    id="$(printf '%s\n' "$out" | sed -n 's/^identifier *: *//p')"
+    id="$(printf '%s\n' "$out" | sed -n 's/^identifier *: *\([A-Za-z0-9]*\)$/\1/p' | head -n 1)"
     [ -z "$id" ] || state_set "$s" node_id "$id"
   fi
   on "$s" 'cd ~/barking/deploy && docker compose up -d node' >&2 || { fleet_err "$s: cannot start the node"; return 1; }
@@ -617,10 +678,9 @@ copy_checked() { # FROM SSH VOLUME FILE...
 # Deploys the relay on SSH: the relay keys and APNs key of an existing copy,
 # its configuration (listen adapted), then starts it.
 deploy_relay() { # SSH FROM
-  local s="$1" from="$2" files="" f conf listen="0.0.0.0"
-  for f in $(volume_list "$from" "$FLEET_RELAY_VOLUME"); do
-    case "$f" in node.key | apns.p8 | seal[1-9]*.key) files="$files $f" ;; esac
-  done
+  local s="$1" from="$2" files="" conf listen="0.0.0.0"
+  # Only the exact names a relay uses: a file name is reused in remote commands.
+  files="$(relay_files "$from")"
   case "$files" in *node.key*) ;; *) fleet_err "$from: no relay keys in $FLEET_RELAY_VOLUME"; return 1 ;; esac
   # shellcheck disable=SC2086 # one file per word
   copy_checked "$from" "$s" "$FLEET_RELAY_VOLUME" $files || return 1
@@ -663,6 +723,7 @@ fleet_add() { # SSH PROVIDER ROLES VERSION|''
   fleet_index "$s" >/dev/null && { fleet_err "$s is already in the inventory (use set-roles)"; exit 2; }
   discover "$s" || { fleet_err "$s: unreachable over ssh"; return 1; }
   [ -n "$version" ] || version="$(fleet_version_running "$s")" || { fleet_err "no running server tells the version: pass --version"; return 1; }
+  fleet_verify_release "$version" || return 1
   case ",$roles," in *,relay,*)
     rfrom="$(fleet_source_for relay "$s")" || { fleet_err "no relay copy answers to copy the relay keys from"; return 1; } ;;
   esac
@@ -809,7 +870,9 @@ fleet_set_roles() { # SSH ROLES
   fi
   if [ -n "$added" ]; then
     version="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')" || version=""
+    fleet_version_ok "$version" || version=""
     [ -n "$version" ] || version="$(fleet_version_running "$s")" || { fleet_err "no running server tells the version"; return 1; }
+    fleet_verify_release "$version" || return 1
     if fleet_dry; then
       echo "would deploy $added $version on $s${rfrom:+, relay keys from $rfrom}${gfrom:+, gate from $gfrom}"
     else
@@ -877,7 +940,7 @@ check_dns() { # NAME ROLE
 }
 
 fleet_check() {
-  local s i roles c names v ref_v="" ref_s="" want got gid entry rfiles a k ref_k="" ref_a=""
+  local s i roles c names v ref_v="" ref_s="" want got gid entry rfiles a k ref_k="" ref_a="" rid r n
   FLEET_GAPS=0
   for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
     fleet_is_down "$s" || discover "$s" || true
@@ -887,7 +950,12 @@ fleet_check() {
     if fleet_is_down "$s"; then fleet_gap "$s: unreachable over ssh"; continue; fi
     names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null | awk '{print $1}')" || names=""
     for c in $(printf '%s' "$roles" | tr ',' ' '); do
-      printf '%s\n' "$names" | grep -qx "barking-$c-1" || fleet_gap "$s: barking-$c-1 not running"
+      if printf '%s\n' "$names" | grep -qx "barking-$c-1"; then
+        n="$(on "$s" "docker inspect -f '{{.RestartCount}}' barking-$c-1" 2>/dev/null)" || n=""
+        case "$n" in "" | 0 | *[!0-9]*) ;; *) echo "containers: $s: barking-$c-1 restarted $n times" ;; esac
+      else
+        fleet_gap "$s: barking-$c-1 not running"
+      fi
     done
     check_os "$s" || true
     v="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')" || v=""
@@ -918,8 +986,13 @@ fleet_check() {
   for s in $(fleet_with_role relay); do
     fleet_is_down "$s" && continue
     for a in $(fleet_addrs "$s"); do
-      probe "$(fleet_hostport "$a" "$FLEET_RELAY_PORT")" "$(fleet_probe_id "$(state_global_get relay_id)")" \
-        || fleet_gap "$s: relay on $(fleet_hostport "$a" "$FLEET_RELAY_PORT") does not answer from here"
+      rid="$(state_global_get relay_id)"
+      r=0; probe "$(fleet_hostport "$a" "$FLEET_RELAY_PORT")" "$(fleet_probe_id "$rid")" "$([ -n "$rid" ] && echo 1 || echo 0)" || r=$?
+      case "$r" in
+        0) ;;
+        4) fleet_gap "$s: relay on $(fleet_hostport "$a" "$FLEET_RELAY_PORT") answers with another identity" ;;
+        *) fleet_gap "$s: relay on $(fleet_hostport "$a" "$FLEET_RELAY_PORT") does not answer from here" ;;
+      esac
     done
   done
   for s in $(fleet_with_role gate); do
@@ -956,10 +1029,12 @@ dns_put_back() { # NAME SSH
 }
 
 # Probes ADDR:PORT with ID until it answers (FLEET_PROBE_TRIES tries).
-probe_until() { # HOSTPORT ID
-  local n=1
+probe_until() { # HOSTPORT ID [STRICT]
+  local n=1 r
   while :; do
-    probe "$1" "$2" && return 0
+    r=0; probe "$1" "$2" "${3:-0}" || r=$?
+    [ "$r" -ne 0 ] || return 0
+    [ "$r" -ne 4 ] || return 4
     [ "$n" -lt "$FLEET_PROBE_TRIES" ] || return 1
     n=$((n + 1))
     sleep "$FLEET_PROBE_WAIT"
@@ -968,16 +1043,22 @@ probe_until() { # HOSTPORT ID
 
 # Checks every service of ROLES on SSH answers on each of its addresses.
 control_host() { # SSH ROLES
-  local s="$1" roles="$2" r port id a ok=0
+  local s="$1" roles="$2" r port own id a ok=0 rc
   for r in $(printf '%s' "$roles" | tr ',' ' '); do
     case "$r" in
-      node) port="$FLEET_NODE_PORT" id="$(fleet_probe_id "$(state_get "$s" node_id)")" ;;
-      relay) port="$FLEET_RELAY_PORT" id="$(fleet_probe_id "$(state_global_get relay_id)")" ;;
-      gate) port="$FLEET_GATE_PORT" id="$(fleet_probe_id "$(bulletin_gate | jq -r '.id // empty' 2>/dev/null || true)")" ;;
+      node) port="$FLEET_NODE_PORT" own="$(state_get "$s" node_id)" ;;
+      relay) port="$FLEET_RELAY_PORT" own="$(state_global_get relay_id)" ;;
+      gate) port="$FLEET_GATE_PORT" own="$(bulletin_gate | jq -r '.id // empty' 2>/dev/null || true)" ;;
     esac
+    [ "$own" != - ] || own=""
+    id="$(fleet_probe_id "$own")"
     for a in $(fleet_addrs "$s"); do
-      probe_until "$(fleet_hostport "$a" "$port")" "$id" \
-        || { fleet_err "$s: $r on $(fleet_hostport "$a" "$port") does not answer after the update"; ok=1; }
+      rc=0; probe_until "$(fleet_hostport "$a" "$port")" "$id" "$([ -n "$own" ] && echo 1 || echo 0)" || rc=$?
+      case "$rc" in
+        0) ;;
+        4) fleet_err "$s: $r on $(fleet_hostport "$a" "$port") answers with another identity after the update"; ok=1 ;;
+        *) fleet_err "$s: $r on $(fleet_hostport "$a" "$port") does not answer after the update"; ok=1 ;;
+      esac
     done
   done
   return "$ok"
@@ -1003,20 +1084,30 @@ deploy_host() { # SSH VERSION
   case ",$roles," in *,gate,*) dns_put_back "$FLEET_GATE_NAME" "$s" || return 1 ;; esac
 }
 
+# Checks the release VERSION in dist/ (signatures and sums) before any copy.
+fleet_verify_release() { # VERSION
+  echo "==> verifying the release $1 in $FLEET_ROOT/dist" >&2
+  "$FLEET_ROOT/scripts/verify-release.sh" "$1" --from-dir "$FLEET_ROOT/dist" >&2 \
+    || { fleet_err "release $1 does not verify in $FLEET_ROOT/dist; nothing deployed"; return 1; }
+}
+
+# The canary of deploy and os-upgrade: the first host with a relay, else the first host.
+fleet_canary() {
+  local i
+  for i in "${!FLEET_SSH[@]}"; do
+    case ",${FLEET_ROLES[$i]}," in *,relay,*) echo "${FLEET_SSH[$i]}"; return ;; esac
+  done
+  echo "${FLEET_SSH[0]}"
+}
+
 fleet_deploy() { # VERSION CANARY|''
   local version="$1" canary="$2" s i rc=0
   if [ -n "$canary" ]; then
     fleet_index "$canary" >/dev/null || { fleet_err "--canary $canary is not in the inventory"; exit 2; }
   fi
-  echo "==> verifying the release $version in $FLEET_ROOT/dist" >&2
-  "$FLEET_ROOT/scripts/verify-release.sh" "$version" --from-dir "$FLEET_ROOT/dist" >&2 \
-    || { fleet_err "release $version does not verify; nothing deployed"; return 1; }
-  if [ -z "$canary" ]; then
-    for i in "${!FLEET_SSH[@]}"; do
-      case ",${FLEET_ROLES[$i]}," in *,node,*) case ",${FLEET_ROLES[$i]}," in *,relay,*) canary="${FLEET_SSH[$i]}"; break ;; esac ;; esac
-    done
-    canary="${canary:-${FLEET_SSH[0]}}"
-  fi
+  [ "${#FLEET_SSH[@]}" -gt 0 ] || { fleet_err "the inventory is empty: nothing to deploy"; return 1; }
+  fleet_verify_release "$version" || return 1
+  [ -n "$canary" ] || canary="$(fleet_canary)"
   for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
     discover "$s" || fleet_err "$s: unreachable over ssh"
   done
@@ -1202,12 +1293,10 @@ fleet_os_upgrade() { # REBOOT(0|1) [SSH...]
   local force="$1" s i list="" canary="" rc=0 r
   shift
   for s in "$@"; do fleet_index "$s" >/dev/null || { fleet_err "$s is not in the inventory"; exit 2; }; done
+  [ "${#FLEET_SSH[@]}" -gt 0 ] || { fleet_err "the inventory is empty: nothing to upgrade"; return 1; }
   if [ "$#" -gt 0 ]; then list="$*"
   else
-    for i in "${!FLEET_SSH[@]}"; do
-      case ",${FLEET_ROLES[$i]}," in *,relay,*) [ -n "$canary" ] || canary="${FLEET_SSH[$i]}" ;; esac
-    done
-    canary="${canary:-${FLEET_SSH[0]}}"
+    canary="$(fleet_canary)"
     list="$canary"
     for s in "${FLEET_SSH[@]}"; do [ "$s" = "$canary" ] || list="$list $s"; done
   fi
