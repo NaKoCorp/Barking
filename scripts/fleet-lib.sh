@@ -913,3 +913,132 @@ fleet_check() {
   echo "check: $FLEET_GAPS gap(s)"
   return 1
 }
+
+# --- deploy (rolling, with a canary) ----------------------------------------------
+
+: "${FLEET_PROBE_TRIES:=10}"
+: "${FLEET_PROBE_WAIT:=3}"
+
+# Puts SSH's addresses back in NAME.
+dns_put_back() { # NAME SSH
+  local name="$1" s="$2" current
+  cf_zone || return 1
+  current="$(cf_records "$name")" || return 1
+  dns_apply "$name" "$(printf '%s' "$current" | jq -r '.[].content' | tr '\n' ' ') $(fleet_addrs "$s")"
+}
+
+# Probes ADDR:PORT with ID until it answers (FLEET_PROBE_TRIES tries).
+probe_until() { # HOSTPORT ID
+  local n=1
+  while :; do
+    probe "$1" "$2" && return 0
+    [ "$n" -lt "$FLEET_PROBE_TRIES" ] || return 1
+    n=$((n + 1))
+    sleep "$FLEET_PROBE_WAIT"
+  done
+}
+
+# Checks every service of ROLES on SSH answers on each of its addresses.
+control_host() { # SSH ROLES
+  local s="$1" roles="$2" r port id a ok=0
+  for r in $(printf '%s' "$roles" | tr ',' ' '); do
+    case "$r" in
+      node) port="$FLEET_NODE_PORT" id="$(fleet_probe_id "$(state_get "$s" node_id)")" ;;
+      relay) port="$FLEET_RELAY_PORT" id="$(fleet_probe_id "$(state_global_get relay_id)")" ;;
+      gate) port="$FLEET_GATE_PORT" id="$(fleet_probe_id "$(bulletin_gate | jq -r '.id // empty' 2>/dev/null || true)")" ;;
+    esac
+    for a in $(fleet_addrs "$s"); do
+      probe_until "$(fleet_hostport "$a" "$port")" "$id" \
+        || { fleet_err "$s: $r on $(fleet_hostport "$a" "$port") does not answer after the update"; ok=1; }
+    done
+  done
+  return "$ok"
+}
+
+# Updates SSH to VERSION: its relay and gate out of the DNS, wait, copy and
+# start the release, control, then back in the DNS.
+deploy_host() { # SSH VERSION
+  local s="$1" version="$2" i roles r svc="" prof=""
+  i="$(fleet_index "$s")"
+  roles="${FLEET_ROLES[$i]}"
+  for r in $(printf '%s' "$roles" | tr ',' ' '); do
+    svc="$svc $(fleet_service "$r")"
+    case "$r" in relay | gate) prof="$prof --profile $r" ;; esac
+  done
+  echo "==> $s: deploying $version ($roles)" >&2
+  dns_out_and_wait "$s" "$roles" || return 1
+  deploy_files "$s" "$roles" "$version" || return 1
+  on "$s" "cd ~/barking/deploy && docker compose$prof up -d --build$svc" >&2 \
+    || { fleet_err "$s: cannot start$svc $version"; return 1; }
+  control_host "$s" "$roles" || { fleet_err "$s: left out of the DNS; deploy stopped"; return 1; }
+  case ",$roles," in *,relay,*) dns_put_back "$FLEET_PUSH_NAME" "$s" || return 1 ;; esac
+  case ",$roles," in *,gate,*) dns_put_back "$FLEET_GATE_NAME" "$s" || return 1 ;; esac
+}
+
+fleet_deploy() { # VERSION CANARY|''
+  local version="$1" canary="$2" s i rc=0
+  if [ -n "$canary" ]; then
+    fleet_index "$canary" >/dev/null || { fleet_err "--canary $canary is not in the inventory"; exit 2; }
+  fi
+  echo "==> verifying the release $version in $FLEET_ROOT/dist" >&2
+  "$FLEET_ROOT/scripts/verify-release.sh" "$version" --from-dir "$FLEET_ROOT/dist" >&2 \
+    || { fleet_err "release $version does not verify; nothing deployed"; return 1; }
+  if [ -z "$canary" ]; then
+    for i in "${!FLEET_SSH[@]}"; do
+      case ",${FLEET_ROLES[$i]}," in *,node,*) case ",${FLEET_ROLES[$i]}," in *,relay,*) canary="${FLEET_SSH[$i]}"; break ;; esac ;; esac
+    done
+    canary="${canary:-${FLEET_SSH[0]}}"
+  fi
+  for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
+    discover "$s" || fleet_err "$s: unreachable over ssh"
+  done
+  fleet_is_down "$canary" && { fleet_err "canary $canary is unreachable; nothing deployed"; return 1; }
+  if fleet_dry; then
+    echo "would deploy $version on $canary (canary), then on the others one by one, then apply"
+    return 0
+  fi
+  deploy_host "$canary" "$version" || { fleet_err "canary $canary failed; no other server touched"; return 1; }
+  echo "canary $canary runs $version and answers"
+  for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
+    [ "$s" != "$canary" ] || continue
+    if fleet_is_down "$s"; then fleet_err "$s: unreachable, not updated"; rc=1; continue; fi
+    deploy_host "$s" "$version" || return 1
+  done
+  fleet_apply || rc=1
+  return "$rc"
+}
+
+# --- rotate-gate-seed ---------------------------------------------------------------
+
+fleet_rotate_gate_seed() { # START|'' NOW(0|1)
+  local start="$1" now="$2" today src out drawn g ok=0 refh hh
+  today=$(( $(date -u +%s) / 86400 ))
+  if [ -n "$start" ] && [ "$start" -le $((today + 14)) ]; then
+    if [ "$now" -eq 0 ]; then
+      fleet_err "a seed starting on day $start changes day keys in use (today is $today; the default start is $((today + 15))); pass --now for an emergency"
+      exit 2
+    fi
+    echo "warning: this cuts every token already issued for day $([ "$start" -gt "$today" ] && echo "$start" || echo "$today") and later: apps must fetch new ones; sign and ship a bulletin afterwards"
+  fi
+  for g in $(fleet_with_role gate); do discover "$g" || fleet_err "$g: unreachable over ssh"; done
+  src="$(fleet_source_for gate -)" || { fleet_err "no gate answers"; return 1; }
+  for g in $(fleet_with_role gate); do
+    fleet_is_down "$g" && { fleet_err "$g: unreachable; copy the seed to it by hand (fleet check will report it)"; ok=1; }
+  done
+  if fleet_dry; then echo "would draw a seed on $src${start:+ starting on day $start} and copy it to every gate"; return 0; fi
+  out="$(on "$src" "cd ~/barking/deploy && docker compose --profile gate run --rm gate seed-new --data /var/lib/barking-gate${start:+ --start $start}$([ "$now" -eq 1 ] && echo ' --now')")" \
+    || { fleet_err "$src: barking-gate seed-new refused; nothing copied"; return 1; }
+  drawn="$(printf '%s\n' "$out" | grep -E '^[0-9]+$' | tail -n 1)"
+  [ -n "$drawn" ] || { fleet_err "$src: seed-new printed no start day"; return 1; }
+  echo "==> $src: new gate seed, starting on day $drawn" >&2
+  refh="$(volume_hashes "$src" "$FLEET_GATE_VOLUME" seeds/)" || return 1
+  for g in $(fleet_with_role gate); do
+    if [ "$g" = "$src" ] || fleet_is_down "$g"; then continue; fi
+    stream_files "$src" "$FLEET_GATE_VOLUME" "$g" "$FLEET_GATE_VOLUME" "seeds/$drawn.key" \
+      || { fleet_err "$g: copy of seeds/$drawn.key failed"; ok=1; continue; }
+    hh="$(volume_hashes "$g" "$FLEET_GATE_VOLUME" seeds/)" || { ok=1; continue; }
+    [ "$hh" = "$refh" ] || { fleet_err "$g: seeds differ from $src after the copy ($(hash_diff_files "$refh" "$hh"))"; ok=1; }
+  done
+  [ "$ok" -ne 0 ] || echo "gate seed $drawn on every gate (same sums); the gates read it at their next refresh (15 minutes)"
+  return "$ok"
+}

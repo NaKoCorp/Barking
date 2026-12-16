@@ -38,7 +38,7 @@ host() { mkdir -p "$w/hosts/$1/home" "$w/hosts/$1/root/etc/apt/apt.conf.d" "$w/h
 # Runs fleet.sh with the fakes; sets $code and $out.
 fleet() {
   set +e
-  out="$(PATH="$fakes:$PATH" TMPDIR="$w/tmpdir" BARKING_FLEET="$inv" FLEET_DNS_WAIT=0 \
+  out="$(PATH="$fakes:$PATH" TMPDIR="$w/tmpdir" BARKING_FLEET="$inv" FLEET_DNS_WAIT=0 FLEET_PROBE_WAIT=0 \
     FLEET_REBOOT_WAIT=3 CLOUDFLARE_API_TOKEN="${TOKEN-tok-secret-123}" BARKING_ROOT="${ROOT:-$racine}" \
     bash "$racine/scripts/fleet.sh" "$@" 2>&1 </dev/null)"
   code=$?
@@ -363,9 +363,19 @@ mkroot() {
   cp -R "$racine/deploy" "$racine/docker" "$ROOT/"
   rm -rf "$ROOT/deploy/config" "$ROOT/deploy/.env"
   local b a
-  for a in x86_64 aarch64; do
-    for b in node push gate; do echo "$b-$a" > "$ROOT/dist/barking-$b-0.15.0-$a-unknown-linux-musl"; done
+  local v
+  for v in 0.15.0 0.16.0; do
+    for a in x86_64 aarch64; do
+      for b in node push gate; do echo "$b-$a-$v" > "$ROOT/dist/barking-$b-$v-$a-unknown-linux-musl"; done
+    done
   done
+  mkdir -p "$ROOT/scripts"
+  printf '#!/bin/sh
+echo "verify-release $*" >> "$FAKE_HOSTS/all.log"
+exit "$(cat "$FAKE_HOSTS/verify-code" 2>/dev/null || echo 0)"
+' \
+    > "$ROOT/scripts/verify-release.sh"
+  chmod +x "$ROOT/scripts/verify-release.sh"
   (cd "$ROOT/dist" && for b in barking-*; do printf '%s  %s\n' "$(cksum < "$b" | cut -d' ' -f1)" "$b"; done) > "$ROOT/dist/SHA256SUMS"
 }
 # A fresh server for add: no deployment, addresses on eth0.
@@ -589,6 +599,71 @@ world_check
 echo timeout > "$w/probe/192.0.2.30:4434"
 fleet check
 check check_unreachable_service gap "$T: relay on 192.0.2.30:4434 does not answer"
+
+# --- Task 9: deploy and rotate-gate-seed ------------------------------------------
+
+# Finds each extended regexp in all.log after the line where the previous one matched.
+in_order() {
+  awk -v n="$#" 'BEGIN { for (i = 1; i <= n; i++) re[i] = ARGV[i]; ARGC = 1; k = 1 }
+    k <= n && $0 ~ re[k] { k++ } END { exit !(k > n) }' "$@" < "$w/all.log"
+}
+
+world_check
+echo 1 > "$w/verify-code"
+fleet deploy 0.16.0
+check deploy_verifies_the_release_first eval '[ "$code" -eq 1 ] \
+  && head -n 1 "$w/all.log" | grep -q "^verify-release 0.16.0 --from-dir $ROOT/dist" \
+  && [ "$(grep -cv "^verify-release" "$w/all.log")" -eq 0 ]'
+
+world_check
+fleet deploy 0.16.0
+check deploy_canary_then_the_rest eval '[ "$code" -eq 0 ] \
+  && in_order "^verify-release" "^docker $R compose.* up -d --build" "^barking gate-keys 192.0.2.10:4434" "^docker ($G|$T) compose.* up" \
+  && ! in_order "^docker ($G|$T) compose.* up" "^docker $R compose.* up -d --build" \
+  && grep -q "^BARKING_VERSION=0.16.0$" "$w/hosts/$R/home/barking/deploy/.env" \
+  && grep -q "^BARKING_VERSION=0.16.0$" "$w/hosts/$G/home/barking/deploy/.env" \
+  && grep -q "^BARKING_VERSION=0.16.0$" "$w/hosts/$T/home/barking/deploy/.env"'
+check deploy_takes_each_relay_and_gate_out_of_dns_around_its_update in_order \
+  "^curl DELETE" "^docker $R compose.* up -d --build" "^barking gate-keys 192.0.2.10:4434" "^curl POST" \
+  "^curl DELETE" "^docker $G compose.* up -d --build" "^barking gate-keys 192.0.2.11:4435" "^curl POST" \
+  "^curl DELETE" "^docker $T compose.* up -d --build" "^barking gate-keys 192.0.2.30:443[45]" "^curl POST"
+
+world_check
+echo timeout > "$w/probe/192.0.2.10:4434"
+fleet deploy 0.16.0
+check deploy_stops_after_a_failed_canary eval '[ "$code" -eq 1 ] && says "$R" \
+  && ! grep -qE "^docker ($G|$T) compose" "$w/all.log" \
+  && grep -q "^BARKING_VERSION=0.15.0$" "$w/hosts/$G/home/barking/deploy/.env"'
+
+world_check
+fleet deploy 0.16.0 --canary debian@192.0.2.99
+check deploy_unknown_canary_is_a_usage_error eval '[ "$code" -eq 2 ]'
+
+world_check
+fleet rotate-gate-seed --start 30000
+check rotate_draws_once_and_copies_everywhere eval '[ "$code" -eq 0 ] \
+  && [ "$(cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep -c "seed-new")" -eq 1 ] \
+  && cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep "seed-new" | grep -q -- "--start	30000" \
+  && [ -s "$w/hosts/$G/vol/barking_gate-data/seeds/30000.key" ] \
+  && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/30000.key" "$w/hosts/$T/vol/barking_gate-data/seeds/30000.key"'
+
+world_check
+fleet rotate-gate-seed --start $(( $(date +%s) / 86400 + 3 ))
+check rotate_refuses_a_near_start_without_now eval '[ "$code" -eq 2 ] && says "--now" \
+  && ! grep -q "seed-new" "$w/all.log"'
+
+world_check
+today=$(( $(date +%s) / 86400 ))
+fleet rotate-gate-seed --start "$today" --now
+check rotate_now_allows_a_near_start eval '[ "$code" -eq 0 ] && says "cuts" \
+  && cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep "seed-new" | grep -q -- "--now" \
+  && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/$today.key" "$w/hosts/$T/vol/barking_gate-data/seeds/$today.key"'
+
+world_check
+fleet rotate-gate-seed
+check rotate_default_start_is_the_gates eval '[ "$code" -eq 0 ] \
+  && ! cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep "seed-new" | grep -q -- "--start" \
+  && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/20015.key" "$w/hosts/$T/vol/barking_gate-data/seeds/20015.key"'
 
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

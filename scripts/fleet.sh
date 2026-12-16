@@ -80,8 +80,30 @@ case "$cmd" in
     ;;
   deploy)
     [ "$#" -ge 1 ] || usage_error "deploy expects VERSION"
+    dep_version="$1" dep_canary=""
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --canary) [ "$#" -ge 2 ] || usage_error "--canary expects SSH"; dep_canary="$2"; shift 2 ;;
+        *) usage_error "deploy: unknown option $1" ;;
+      esac
+    done
+    case "$dep_version" in "" | *[!0-9A-Za-z.-]*) usage_error "invalid version $dep_version" ;; esac
     ;;
-  rotate-gate-seed | os-upgrade) ;;
+  rotate-gate-seed)
+    rot_start="" rot_now=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --start)
+          [ "$#" -ge 2 ] || usage_error "--start expects DAY"
+          case "$2" in "" | *[!0-9]*) usage_error "--start: DAY is a number of days since 1970-01-01 (UTC)" ;; esac
+          rot_start="$2"; shift 2 ;;
+        --now) rot_now=1; shift ;;
+        *) usage_error "rotate-gate-seed: unknown option $1" ;;
+      esac
+    done
+    ;;
+  os-upgrade) ;;
   *) usage_error "unknown command $cmd" ;;
 esac
 
@@ -91,6 +113,8 @@ case "$cmd" in
   check) fleet_check ;;
   remove) fleet_remove "$rm_ssh" "$rm_yes" "$rm_last_gate" "$rm_last_relay" ;;
   set-roles) fleet_set_roles "$1" "$2" ;;
+  deploy) fleet_deploy "$dep_version" "$dep_canary" ;;
+  rotate-gate-seed) fleet_rotate_gate_seed "$rot_start" "$rot_now" ;;
   add) fleet_add "$add_ssh" "$add_provider" "$add_roles" "$add_version" ;;
   *) fleet_err "$cmd: not implemented yet"; exit 1 ;;
 esac
