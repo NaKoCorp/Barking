@@ -47,6 +47,9 @@ enum Cmd {
         host: String,
         #[arg(long, default_value_t = 4435)]
         port: u16,
+        /// Tests only: the day taken for today.
+        #[arg(long, hide = true)]
+        today: Option<u32>,
     },
     /// Draws a new key seed into `seeds/<start>.key` and prints its start
     /// day. Copy the file to every gate copy well before that day.
@@ -63,6 +66,9 @@ enum Cmd {
         /// refused while a seed starts after it: delete those first.
         #[arg(long)]
         now: bool,
+        /// Tests only: the day taken for today.
+        #[arg(long, hide = true)]
+        today: Option<u32>,
     },
     /// Prints the bulletin's `gates` entry for this gate (JSON).
     Public {
@@ -119,7 +125,7 @@ fn load_node_key(data: &Path) -> Result<SigningKey, BoxError> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
-fn init(data: &Path) -> Result<(), BoxError> {
+fn init(data: &Path, today: u32) -> Result<(), BoxError> {
     fs::create_dir_all(data)?;
     let seal = data.join("gate.key");
     if !seal.exists() {
@@ -139,7 +145,7 @@ fn init(data: &Path) -> Result<(), BoxError> {
     let seeds_dir = data.join("seeds");
     let seeds = Seeds::open(&seeds_dir)?;
     if seeds.starts().is_empty() {
-        let start = default_start(data, &seeds, day_of(unix_now()))?;
+        let start = default_start(data, &seeds, today)?;
         Seeds::create(&seeds_dir, start, &mut rand::rng())?;
     }
     Ok(())
@@ -188,8 +194,7 @@ impl From<std::io::Error> for Refused {
     }
 }
 
-fn seed_new(data: &Path, start: Option<u32>, now: bool) -> Result<(), Refused> {
-    let today = day_of(unix_now());
+fn seed_new(data: &Path, start: Option<u32>, now: bool, today: u32) -> Result<(), Refused> {
     let seeds_dir = data.join("seeds");
     let seeds = Seeds::open(&seeds_dir)?;
     let start = match start {
@@ -217,12 +222,16 @@ fn seed_new(data: &Path, start: Option<u32>, now: bool) -> Result<(), Refused> {
             ),
         ));
     }
-    // The new seed takes over every window day from `max(start, today)` on
-    // that a key already covers (a `days/` file or an existing seed).
+    // A window day from `max(start, today)` on changes if an earlier seed
+    // covers it (the new seed becomes the latest one not after it). A day
+    // with a `days/` file counts too, though that file would win: kept
+    // conservative. A day a later seed covers does not change, nor does a
+    // day without a key.
     let last = today.saturating_add(AHEAD - 1);
     let replaces = start <= last
         && (start.max(today)..=last).any(|d| {
-            data.join("days").join(format!("{d}.der")).exists() || seeds.seed_for(d).is_some()
+            data.join("days").join(format!("{d}.der")).exists()
+                || seeds.entry_for(d).is_some_and(|(s, _, _)| s < start)
         });
     if !now && replaces {
         return Err(Refused(
@@ -292,11 +301,7 @@ fn run(data: &Path, listen: &[String], url: String) -> Result<(), BoxError> {
 }
 
 fn main() -> ExitCode {
-    let res: Result<(), Refused> = match Cli::parse().cmd {
-        Cmd::SeedNew { data, start, now } => seed_new(&data, start, now),
-        cmd => run_cmd(cmd).map_err(Refused::from),
-    };
-    match res {
+    match run_cmd(Cli::parse().cmd) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Refused(code, msg)) => {
             eprintln!("error: {msg}");
@@ -305,15 +310,27 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_cmd(cmd: Cmd) -> Result<(), BoxError> {
+fn run_cmd(cmd: Cmd) -> Result<(), Refused> {
+    let today = |fixed: Option<u32>| fixed.unwrap_or_else(|| day_of(unix_now()));
     match cmd {
-        Cmd::Init { data, host, port } => init(&data).and_then(|()| public(&data, &host, port)),
+        Cmd::Init {
+            data,
+            host,
+            port,
+            today: fixed,
+        } => init(&data, today(fixed)).and_then(|()| public(&data, &host, port)),
+        Cmd::SeedNew {
+            data,
+            start,
+            now,
+            today: fixed,
+        } => return seed_new(&data, start, now, today(fixed)),
         Cmd::Public { data, host, port } => public(&data, &host, port),
         Cmd::Run {
             data,
             listen,
             bulletin_url,
         } => run(&data, &listen, bulletin_url),
-        Cmd::SeedNew { .. } => unreachable!("handled by main"),
     }
+    .map_err(Refused::from)
 }
