@@ -2,8 +2,10 @@
 //! `AHEAD` days ahead, the past `KEEP_PAST` days kept so that the site can
 //! still publish their public halves (copies whose token is that old),
 //! older ones deleted. A key is read from `days/<day>.der` (PKCS#8) when
-//! that file exists, else derived from the day's seed (`seeds`); derived
-//! keys are never written. Each slide re-reads the seeds folder.
+//! that file exists at startup, else derived from the day's seed (`seeds`);
+//! derived keys are never written. Each slide re-reads the seeds folder and
+//! re-derives a day whose seed changed, so the keys held depend only on the
+//! `days/` files read at startup, the seeds and the day.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -12,7 +14,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use barking_proto::GateDayKey;
-use barking_proto::admission::DaySecret;
+use barking_proto::admission::{AdmissionError, DaySecret};
+use zeroize::Zeroizing;
 
 use crate::seeds::Seeds;
 
@@ -21,12 +24,61 @@ pub const AHEAD: u32 = 14;
 /// Past days whose keys stay listed (spec §8.5: copies up to 8 days old).
 pub const KEEP_PAST: u32 = 8;
 
-/// The day keys, loaded from and kept in `dir`.
+/// Where a held key comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// A `days/` file read at startup: kept whatever the seeds say.
+    Disk,
+    /// Derived from the seed starting on that day.
+    Seed(u32),
+}
+
+struct Held {
+    secret: DaySecret,
+    origin: Origin,
+}
+
+/// The day keys: those of `dir` read at startup, the others derived from
+/// the seeds and held in memory only.
 pub struct DayKeys {
     dir: PathBuf,
     seeds: Seeds,
     ahead: u32,
-    secrets: BTreeMap<u32, DaySecret>,
+    held: BTreeMap<u32, Held>,
+}
+
+/// The work of a slide that needs no lock: the keys to derive, each with a
+/// copy of its seed (`DayKeys::plan`, `Plan::run`, `DayKeys::apply`).
+pub struct Plan {
+    today: u32,
+    jobs: Vec<(u32, u32, Zeroizing<[u8; 32]>)>,
+    missing: Option<u32>,
+    err: Option<io::Error>,
+}
+
+/// A `Plan` run: the derived keys, to hand to `DayKeys::apply`.
+pub struct Derived {
+    today: u32,
+    keys: Vec<(u32, u32, Result<DaySecret, AdmissionError>)>,
+    missing: Option<u32>,
+    err: Option<io::Error>,
+}
+
+impl Plan {
+    /// Derives the planned keys (RSA generation: slow, run it unlocked).
+    pub fn run(self) -> Derived {
+        let keys = self
+            .jobs
+            .into_iter()
+            .map(|(day, start, seed)| (day, start, DaySecret::derive(day, &seed)))
+            .collect();
+        Derived {
+            today: self.today,
+            keys,
+            missing: self.missing,
+            err: self.err,
+        }
+    }
 }
 
 fn invalid(what: &str) -> io::Error {
@@ -39,7 +91,7 @@ impl DayKeys {
     /// with neither a file nor a seed is an error.
     pub fn open(dir: &Path, seeds: Seeds, today: u32, ahead: u32) -> io::Result<DayKeys> {
         fs::create_dir_all(dir)?;
-        let mut secrets = BTreeMap::new();
+        let mut held = BTreeMap::new();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             let Some(day) = path
@@ -50,62 +102,130 @@ impl DayKeys {
             else {
                 continue;
             };
-            let der = zeroize::Zeroizing::new(fs::read(&path)?);
+            let der = Zeroizing::new(fs::read(&path)?);
             let secret = DaySecret::from_der(day, &der).map_err(|_| invalid("bad day key file"))?;
-            secrets.insert(day, secret);
+            held.insert(
+                day,
+                Held {
+                    secret,
+                    origin: Origin::Disk,
+                },
+            );
         }
         let mut keys = DayKeys {
             dir: dir.to_owned(),
             seeds,
             ahead,
-            secrets,
+            held,
         };
         keys.slide(today)?;
         Ok(keys)
     }
 
-    /// Deletes the keys older than `today - KEEP_PAST` and the seeds no day
-    /// from there on can use (`Seeds::prune(today)`), and derives the missing
-    /// keys of `today - KEEP_PAST .. today + ahead` from the seeds, writing
-    /// nothing. Returns the number derived. A past day with neither a key nor
-    /// a seed is skipped; a day of `today .. today + ahead` with neither is an
-    /// error, as is a seeds folder that cannot be read (the seeds held are
-    /// kept); both are returned after everything else is done.
+    /// `plan`, `Plan::run` and `apply` in one go (startup and tests).
     pub fn slide(&mut self, today: u32) -> io::Result<usize> {
+        let plan = self.plan(today);
+        self.apply(plan.run())
+    }
+
+    /// The first half of a slide to `today`, quick enough to run under a
+    /// lock. Deletes the keys older than `today - KEEP_PAST` (and their
+    /// files), re-reads the seeds and deletes those no day from there on can
+    /// use (`Seeds::prune`). Then plans the keys of `today - KEEP_PAST ..
+    /// today + ahead` to derive: every day not held, and every derived day
+    /// whose seed is no longer the one it came from. A derived day left
+    /// without a seed is dropped. Errors (a cleanup, a seeds folder that
+    /// cannot be read: the seeds held are kept) do not stop the rest; they
+    /// are returned by `apply`.
+    pub fn plan(&mut self, today: u32) -> Plan {
+        let mut err = None;
         let oldest = today.saturating_sub(KEEP_PAST);
-        let stale: Vec<u32> = self.secrets.range(..oldest).map(|(d, _)| *d).collect();
+        let stale: Vec<u32> = self.held.range(..oldest).map(|(d, _)| *d).collect();
         for day in stale {
-            self.secrets.remove(&day);
+            self.held.remove(&day);
             match fs::remove_file(self.path(day)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    err.get_or_insert(e);
+                }
                 _ => {}
             }
         }
-        // A seed copied in since the last slide is used from now on; if the
-        // folder cannot be read, keep the seeds held and report it at the end.
-        let refresh_err = self.seeds.refresh().err();
-        self.seeds.prune(today)?;
-        let mut derived = 0;
+        if let Err(e) = self.seeds.refresh() {
+            err.get_or_insert(e);
+        }
+        if let Err(e) = self.seeds.prune(today) {
+            err.get_or_insert(e);
+        }
+        let mut jobs = Vec::new();
         let mut missing = None;
         for day in oldest..today.saturating_add(self.ahead) {
-            if self.secrets.contains_key(&day) {
+            let origin = self.held.get(&day).map(|h| h.origin);
+            if origin == Some(Origin::Disk) {
                 continue;
             }
-            let Some(seed) = self.seeds.seed_for(day) else {
-                if day >= today {
-                    missing.get_or_insert(day);
+            match self.seeds.entry_for(day) {
+                Some((start, _)) if origin == Some(Origin::Seed(start)) => {}
+                Some((start, seed)) => jobs.push((day, start, Zeroizing::new(*seed))),
+                None => {
+                    self.held.remove(&day);
+                    if day >= today {
+                        missing.get_or_insert(day);
+                    }
                 }
-                continue;
-            };
-            let secret =
-                DaySecret::derive(day, seed).map_err(|_| invalid("key derivation failed"))?;
-            self.secrets.insert(day, secret);
-            derived += 1;
+            }
         }
-        match (missing, refresh_err) {
+        Plan {
+            today,
+            jobs,
+            missing,
+            err,
+        }
+    }
+
+    /// The second half of a slide: holds the keys of `derived` whose seed is
+    /// still the current one for their day (a slide planned since may have
+    /// read other seeds) and returns their number. Errors, in order: a day of
+    /// `today .. today + ahead` with neither a key nor a seed, then the first
+    /// other error of the slide.
+    pub fn apply(&mut self, derived: Derived) -> io::Result<usize> {
+        let Derived {
+            today,
+            keys,
+            missing,
+            mut err,
+        } = derived;
+        let oldest = today.saturating_sub(KEEP_PAST);
+        let mut count = 0;
+        for (day, start, secret) in keys {
+            let current = self.seeds.entry_for(day).map(|(s, _)| s);
+            let origin = self.held.get(&day).map(|h| h.origin);
+            if day < oldest
+                || current != Some(start)
+                || matches!(origin, Some(Origin::Disk))
+                || origin == Some(Origin::Seed(start))
+            {
+                continue;
+            }
+            match secret {
+                Ok(secret) => {
+                    self.held.insert(
+                        day,
+                        Held {
+                            secret,
+                            origin: Origin::Seed(start),
+                        },
+                    );
+                    count += 1;
+                }
+                Err(_) => {
+                    err.get_or_insert_with(|| invalid("key derivation failed"));
+                }
+            }
+        }
+        match (missing, err) {
             (Some(day), _) => Err(invalid(&format!("no key seed for day {day}"))),
             (None, Some(e)) => Err(e),
-            (None, None) => Ok(derived),
+            (None, None) => Ok(count),
         }
     }
 
@@ -115,14 +235,14 @@ impl DayKeys {
 
     /// The private key of `day`, if held.
     pub fn secret(&self, day: u32) -> Option<&DaySecret> {
-        self.secrets.get(&day)
+        self.held.get(&day).map(|h| &h.secret)
     }
 
     /// The public halves, sorted by day (`Response::GateKeys`).
     pub fn public(&self) -> Vec<GateDayKey> {
-        self.secrets
+        self.held
             .values()
-            .filter_map(|s| s.public().ok())
+            .filter_map(|h| h.secret.public().ok())
             .map(|k| GateDayKey {
                 day: k.day,
                 n: k.modulus(),
@@ -131,23 +251,42 @@ impl DayKeys {
     }
 }
 
-/// Writes `data` to `path` as 0600 through a temporary file, then renames
-/// it: the file never exists half written.
-pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let _ = fs::remove_file(&tmp);
-    let res = OpenOptions::new()
+/// Writes `data` to `tmp` as a new 0600 file, synced.
+fn write_new(tmp: &Path, data: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&tmp)
+        .open(tmp)
         .and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&tmp, path));
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Writes `data` to `path` as 0600 through a temporary file, then renames
+/// it: the file never exists half written.
+pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    let tmp = with_suffix(path, ".tmp");
+    let _ = fs::remove_file(&tmp);
+    let res = write_new(&tmp, data).and_then(|()| fs::rename(&tmp, path));
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
+    res
+}
+
+/// `write_private` for a file that must not exist yet: the temporary file
+/// is linked into place, which fails with `AlreadyExists` if `path` appeared
+/// meanwhile, instead of being renamed over it.
+pub fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    let tmp = with_suffix(path, &format!(".{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let res = write_new(&tmp, data).and_then(|()| fs::hard_link(&tmp, path));
+    let _ = fs::remove_file(&tmp);
     res
 }
 
@@ -212,6 +351,80 @@ mod tests {
         let expected = DaySecret::derive(105, &new_seed).unwrap().public().unwrap();
         let got = keys.secret(105).unwrap().public().unwrap();
         assert_eq!(got.modulus(), expected.modulus());
+    }
+
+    fn modulus_of(k: &DayKeys, day: u32) -> Vec<u8> {
+        k.secret(day).unwrap().public().unwrap().modulus()
+    }
+
+    fn derived_modulus(seeds_dir: &Path, day: u32) -> Vec<u8> {
+        let seed = *Seeds::open(seeds_dir).unwrap().seed_for(day).unwrap();
+        DaySecret::derive(day, &seed)
+            .unwrap()
+            .public()
+            .unwrap()
+            .modulus()
+    }
+
+    #[test]
+    fn a_seed_copied_in_for_a_day_already_held_re_derives_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 6).unwrap();
+        let before: Vec<Vec<u8>> = (100..106).map(|d| modulus_of(&keys, d)).collect();
+        // Day 104 is already held, from seed 100; a seed for it arrives.
+        Seeds::create(&seeds_dir, 104, &mut rand::rng()).unwrap();
+        keys.slide(100).unwrap();
+        for day in 100..106 {
+            assert_eq!(
+                modulus_of(&keys, day),
+                derived_modulus(&seeds_dir, day),
+                "{day}"
+            );
+        }
+        assert_eq!(modulus_of(&keys, 103), before[3]);
+        assert_ne!(modulus_of(&keys, 104), before[4]);
+        // The seed deleted again: back to the keys of seed 100.
+        fs::remove_file(seeds_dir.join("104.key")).unwrap();
+        keys.slide(100).unwrap();
+        let after: Vec<Vec<u8>> = (100..106).map(|d| modulus_of(&keys, d)).collect();
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_failed_cleanup_still_derives_the_new_days() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100, 102]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        // Seed 100 is pruned at 110, but the folder is read-only.
+        fs::set_permissions(&seeds_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let res = keys.slide(110);
+        fs::set_permissions(&seeds_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        if !seeds_dir.join("100.key").exists() {
+            return; // root ignores the mode: nothing to test
+        }
+        assert!(res.is_err());
+        let held = days(&keys);
+        assert!((110..113).all(|d| held.contains(&d)), "{held:?}");
+    }
+
+    #[test]
+    fn a_result_planned_from_older_seeds_is_not_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        // Planned before seed 103 arrives: day 103 from seed 100.
+        let stale = keys.plan(101);
+        Seeds::create(&seeds_dir, 103, &mut rand::rng()).unwrap();
+        let fresh = keys.plan(101);
+        assert_eq!(keys.apply(stale.run()).unwrap(), 0);
+        assert!(keys.secret(103).is_none());
+        assert_eq!(keys.apply(fresh.run()).unwrap(), 1);
+        assert_eq!(modulus_of(&keys, 103), derived_modulus(&seeds_dir, 103));
     }
 
     #[test]

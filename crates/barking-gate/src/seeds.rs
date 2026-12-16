@@ -12,7 +12,7 @@ use data_encoding::HEXLOWER;
 use rand::CryptoRng;
 use zeroize::Zeroizing;
 
-use crate::keys::{KEEP_PAST, write_private};
+use crate::keys::{KEEP_PAST, create_private};
 
 /// The seeds of a `seeds/` folder, by start day.
 pub struct Seeds {
@@ -90,10 +90,15 @@ impl Seeds {
 
     /// The seed for `day`: the one with the latest start day not after it.
     pub fn seed_for(&self, day: u32) -> Option<&[u8; 32]> {
+        self.entry_for(day).map(|(_, seed)| seed)
+    }
+
+    /// `seed_for`, with the seed's start day.
+    pub fn entry_for(&self, day: u32) -> Option<(u32, &[u8; 32])> {
         self.seeds
             .range(..=day)
             .next_back()
-            .map(|(_, seed)| &**seed)
+            .map(|(start, seed)| (*start, &**seed))
     }
 
     /// The start days, ascending.
@@ -106,18 +111,18 @@ impl Seeds {
     pub fn create(dir: &Path, start: u32, rng: &mut impl CryptoRng) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let path = dir.join(format!("{start}.key"));
-        if path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("seed file {start}.key already exists"),
-            ));
-        }
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.fill_bytes(&mut *seed);
         let mut text = Zeroizing::new(String::with_capacity(65));
         HEXLOWER.encode_append(&*seed, &mut text);
         text.push('\n');
-        write_private(&path, text.as_bytes())
+        create_private(&path, text.as_bytes()).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("seed file {start}.key already exists"),
+            ),
+            _ => e,
+        })
     }
 
     /// Deletes the seeds no day of `today - KEEP_PAST ..` can use any more:
@@ -182,6 +187,8 @@ mod tests {
         let again = Seeds::create(&seeds_dir, 120, &mut rand::rng()).unwrap_err();
         assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let names: Vec<_> = std::fs::read_dir(&seeds_dir).unwrap().collect();
+        assert_eq!(names.len(), 1, "no temporary file left");
     }
 
     #[test]

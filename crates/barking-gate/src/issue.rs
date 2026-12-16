@@ -106,12 +106,14 @@ impl Issuer {
             .unwrap_or_else(PoisonError::into_inner) = Arc::new(entries.into_iter().collect());
     }
 
-    /// Slides the day keys to the day of `now`.
+    /// Slides the day keys to the day of `now`. The keys are derived
+    /// without the lock (RSA generation takes a while), so that issuance
+    /// goes on meanwhile; blocking, run it off the async workers.
     pub fn slide(&self, now: u64) -> std::io::Result<usize> {
-        self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .slide(day_of(now))
+        let lock = || self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        let plan = lock().plan(day_of(now));
+        let derived = plan.run();
+        lock().apply(derived)
     }
 
     /// The public day keys (`Response::GateKeys`).
