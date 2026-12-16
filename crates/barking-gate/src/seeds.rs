@@ -10,14 +10,38 @@ use std::path::Path;
 
 use data_encoding::HEXLOWER;
 use rand::CryptoRng;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::keys::{KEEP_PAST, create_private};
 
+/// The SHA-256 of a seed: tells whether a seed file was rewritten under
+/// the same start day. Only ever compared; never logged (its `Debug` hides
+/// it) and nothing is derived from it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Fingerprint([u8; 32]);
+
+impl Fingerprint {
+    fn of(seed: &[u8; 32]) -> Fingerprint {
+        Fingerprint(Sha256::digest(seed).into())
+    }
+}
+
+impl std::fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Fingerprint(..)")
+    }
+}
+
+struct Entry {
+    seed: Zeroizing<[u8; 32]>,
+    fp: Fingerprint,
+}
+
 /// The seeds of a `seeds/` folder, by start day.
 pub struct Seeds {
     dir: std::path::PathBuf,
-    seeds: BTreeMap<u32, Zeroizing<[u8; 32]>>,
+    seeds: BTreeMap<u32, Entry>,
 }
 
 fn invalid(name: &str, why: &str) -> io::Error {
@@ -73,7 +97,9 @@ impl Seeds {
             let Some(start) = start_of(&name)? else {
                 continue;
             };
-            seeds.insert(start, read_seed(&entry.path(), &name)?);
+            let seed = read_seed(&entry.path(), &name)?;
+            let fp = Fingerprint::of(&seed);
+            seeds.insert(start, Entry { seed, fp });
         }
         Ok(Seeds {
             dir: dir.to_owned(),
@@ -90,15 +116,15 @@ impl Seeds {
 
     /// The seed for `day`: the one with the latest start day not after it.
     pub fn seed_for(&self, day: u32) -> Option<&[u8; 32]> {
-        self.entry_for(day).map(|(_, seed)| seed)
+        self.entry_for(day).map(|(_, _, seed)| seed)
     }
 
-    /// `seed_for`, with the seed's start day.
-    pub fn entry_for(&self, day: u32) -> Option<(u32, &[u8; 32])> {
+    /// `seed_for`, with the seed's start day and fingerprint.
+    pub fn entry_for(&self, day: u32) -> Option<(u32, Fingerprint, &[u8; 32])> {
         self.seeds
             .range(..=day)
             .next_back()
-            .map(|(start, seed)| (*start, &**seed))
+            .map(|(start, e)| (*start, e.fp, &*e.seed))
     }
 
     /// The start days, ascending.

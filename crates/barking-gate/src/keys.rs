@@ -17,7 +17,7 @@ use barking_proto::GateDayKey;
 use barking_proto::admission::{AdmissionError, DaySecret};
 use zeroize::Zeroizing;
 
-use crate::seeds::Seeds;
+use crate::seeds::{Fingerprint, Seeds};
 
 /// Days the gate holds a key for, today included (spec §8.5: 14 ahead).
 pub const AHEAD: u32 = 14;
@@ -29,8 +29,10 @@ pub const KEEP_PAST: u32 = 8;
 enum Origin {
     /// A `days/` file read at startup: kept whatever the seeds say.
     Disk,
-    /// Derived from the seed starting on that day.
-    Seed(u32),
+    /// Derived from the seed starting on day `start`, whose content has
+    /// the fingerprint `fp` (a seed rewritten under the same start day is
+    /// another seed).
+    Seed { start: u32, fp: Fingerprint },
 }
 
 struct Held {
@@ -51,7 +53,7 @@ pub struct DayKeys {
 /// copy of its seed (`DayKeys::plan`, `Plan::run`, `DayKeys::apply`).
 pub struct Plan {
     today: u32,
-    jobs: Vec<(u32, u32, Zeroizing<[u8; 32]>)>,
+    jobs: Vec<(u32, Origin, Zeroizing<[u8; 32]>)>,
     missing: Option<u32>,
     err: Option<io::Error>,
 }
@@ -59,7 +61,7 @@ pub struct Plan {
 /// A `Plan` run: the derived keys, to hand to `DayKeys::apply`.
 pub struct Derived {
     today: u32,
-    keys: Vec<(u32, u32, Result<DaySecret, AdmissionError>)>,
+    keys: Vec<(u32, Origin, Result<DaySecret, AdmissionError>)>,
     missing: Option<u32>,
     err: Option<io::Error>,
 }
@@ -70,7 +72,7 @@ impl Plan {
         let keys = self
             .jobs
             .into_iter()
-            .map(|(day, start, seed)| (day, start, DaySecret::derive(day, &seed)))
+            .map(|(day, origin, seed)| (day, origin, DaySecret::derive(day, &seed)))
             .collect();
         Derived {
             today: self.today,
@@ -133,7 +135,8 @@ impl DayKeys {
     /// files), re-reads the seeds and deletes those no day from there on can
     /// use (`Seeds::prune`). Then plans the keys of `today - KEEP_PAST ..
     /// today + ahead` to derive: every day not held, and every derived day
-    /// whose seed is no longer the one it came from. A derived day left
+    /// whose seed is no longer the one it came from (another start day, or
+    /// the same start day with another content). A derived day left
     /// without a seed is dropped. Errors (a cleanup, a seeds folder that
     /// cannot be read: the seeds held are kept) do not stop the rest; they
     /// are returned by `apply`.
@@ -164,8 +167,10 @@ impl DayKeys {
                 continue;
             }
             match self.seeds.entry_for(day) {
-                Some((start, _)) if origin == Some(Origin::Seed(start)) => {}
-                Some((start, seed)) => jobs.push((day, start, Zeroizing::new(*seed))),
+                Some((start, fp, _)) if origin == Some(Origin::Seed { start, fp }) => {}
+                Some((start, fp, seed)) => {
+                    jobs.push((day, Origin::Seed { start, fp }, Zeroizing::new(*seed)));
+                }
                 None => {
                     self.held.remove(&day);
                     if day >= today {
@@ -182,9 +187,10 @@ impl DayKeys {
         }
     }
 
-    /// The second half of a slide: holds the keys of `derived` whose seed is
-    /// still the current one for their day (a slide planned since may have
-    /// read other seeds) and returns their number. Errors, in order: a day of
+    /// The second half of a slide: holds the keys of `derived` whose seed
+    /// (start day and fingerprint) is still the current one for their day (a
+    /// slide planned since may have read other seeds) and returns their
+    /// number. Errors, in order: a day of
     /// `today .. today + ahead` with neither a key nor a seed, then the first
     /// other error of the slide.
     pub fn apply(&mut self, derived: Derived) -> io::Result<usize> {
@@ -196,13 +202,16 @@ impl DayKeys {
         } = derived;
         let oldest = today.saturating_sub(KEEP_PAST);
         let mut count = 0;
-        for (day, start, secret) in keys {
-            let current = self.seeds.entry_for(day).map(|(s, _)| s);
-            let origin = self.held.get(&day).map(|h| h.origin);
+        for (day, from, secret) in keys {
+            let current = self
+                .seeds
+                .entry_for(day)
+                .map(|(start, fp, _)| Origin::Seed { start, fp });
+            let held = self.held.get(&day).map(|h| h.origin);
             if day < oldest
-                || current != Some(start)
-                || matches!(origin, Some(Origin::Disk))
-                || origin == Some(Origin::Seed(start))
+                || current != Some(from)
+                || held == Some(Origin::Disk)
+                || held == Some(from)
             {
                 continue;
             }
@@ -212,7 +221,7 @@ impl DayKeys {
                         day,
                         Held {
                             secret,
-                            origin: Origin::Seed(start),
+                            origin: from,
                         },
                     );
                     count += 1;
@@ -390,6 +399,46 @@ mod tests {
         keys.slide(100).unwrap();
         let after: Vec<Vec<u8>> = (100..106).map(|d| modulus_of(&keys, d)).collect();
         assert_eq!(after, before);
+    }
+
+    /// Replaces the seed of `start` by a new random one, as an emergency
+    /// rotation on that start day does (delete, then create).
+    fn rewrite_seed(seeds_dir: &Path, start: u32) {
+        fs::remove_file(seeds_dir.join(format!("{start}.key"))).unwrap();
+        Seeds::create(seeds_dir, start, &mut rand::rng()).unwrap();
+    }
+
+    #[test]
+    fn a_seed_rewritten_under_the_same_start_re_derives_its_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        let before: Vec<Vec<u8>> = (100..103).map(|d| modulus_of(&keys, d)).collect();
+        rewrite_seed(&seeds_dir, 100);
+        assert_eq!(keys.slide(100).unwrap(), 3);
+        for (i, day) in (100..103).enumerate() {
+            assert_eq!(modulus_of(&keys, day), derived_modulus(&seeds_dir, day));
+            assert_ne!(modulus_of(&keys, day), before[i], "{day}");
+        }
+    }
+
+    #[test]
+    fn a_result_planned_before_a_seed_was_rewritten_is_not_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        // Planned from the first content of seed 100: day 103.
+        let stale = keys.plan(101);
+        rewrite_seed(&seeds_dir, 100);
+        let fresh = keys.plan(101);
+        assert_eq!(keys.apply(stale.run()).unwrap(), 0);
+        assert!(keys.secret(103).is_none());
+        assert_eq!(keys.apply(fresh.run()).unwrap(), 4);
+        for day in 100..104 {
+            assert_eq!(modulus_of(&keys, day), derived_modulus(&seeds_dir, day));
+        }
     }
 
     #[test]
