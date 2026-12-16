@@ -3,7 +3,7 @@
 //! still publish their public halves (copies whose token is that old),
 //! older ones deleted. A key is read from `days/<day>.der` (PKCS#8) when
 //! that file exists, else derived from the day's seed (`seeds`); derived
-//! keys are never written.
+//! keys are never written. Each slide re-reads the seeds folder.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -69,7 +69,8 @@ impl DayKeys {
     /// keys of `today - KEEP_PAST .. today + ahead` from the seeds, writing
     /// nothing. Returns the number derived. A past day with neither a key nor
     /// a seed is skipped; a day of `today .. today + ahead` with neither is an
-    /// error, returned after everything else is done.
+    /// error, as is a seeds folder that cannot be read (the seeds held are
+    /// kept); both are returned after everything else is done.
     pub fn slide(&mut self, today: u32) -> io::Result<usize> {
         let oldest = today.saturating_sub(KEEP_PAST);
         let stale: Vec<u32> = self.secrets.range(..oldest).map(|(d, _)| *d).collect();
@@ -80,6 +81,9 @@ impl DayKeys {
                 _ => {}
             }
         }
+        // A seed copied in since the last slide is used from now on; if the
+        // folder cannot be read, keep the seeds held and report it at the end.
+        let refresh_err = self.seeds.refresh().err();
         self.seeds.prune(today)?;
         let mut derived = 0;
         let mut missing = None;
@@ -98,9 +102,10 @@ impl DayKeys {
             self.secrets.insert(day, secret);
             derived += 1;
         }
-        match missing {
-            Some(day) => Err(invalid(&format!("no key seed for day {day}"))),
-            None => Ok(derived),
+        match (missing, refresh_err) {
+            (Some(day), _) => Err(invalid(&format!("no key seed for day {day}"))),
+            (None, Some(e)) => Err(e),
+            (None, None) => Ok(derived),
         }
     }
 
@@ -192,6 +197,33 @@ mod tests {
         let restarted = DayKeys::open(&dir.path().join("days2"), reopened, 111, 3).unwrap();
         assert_eq!(days(&restarted), (111 - KEEP_PAST..114).collect::<Vec<_>>());
         assert_eq!(slid.public(), restarted.public());
+    }
+
+    #[test]
+    fn a_seed_added_while_running_is_read_at_the_next_slide() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        Seeds::create(&seeds_dir, 105, &mut rand::rng()).unwrap();
+        // Day 105 enters the window at today = 103 (103 .. 106).
+        keys.slide(103).unwrap();
+        let new_seed = *Seeds::open(&seeds_dir).unwrap().seed_for(105).unwrap();
+        let expected = DaySecret::derive(105, &new_seed).unwrap().public().unwrap();
+        let got = keys.secret(105).unwrap().public().unwrap();
+        assert_eq!(got.modulus(), expected.modulus());
+    }
+
+    #[test]
+    fn an_unreadable_seeds_folder_keeps_the_current_seeds_and_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100]);
+        let mut keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 3).unwrap();
+        fs::write(seeds_dir.join("bad.key"), "x").unwrap();
+        fs::write(seeds_dir.join("101.key"), "not a seed").unwrap();
+        assert!(keys.slide(101).is_err());
+        assert_eq!(days(&keys), vec![100, 101, 102, 103]);
     }
 
     #[test]

@@ -81,6 +81,13 @@ impl Seeds {
         })
     }
 
+    /// Re-reads the folder, so that a seed added since is used. On an error
+    /// the current seeds are kept.
+    pub fn refresh(&mut self) -> io::Result<()> {
+        *self = Seeds::open(&self.dir)?;
+        Ok(())
+    }
+
     /// The seed for `day`: the one with the latest start day not after it.
     pub fn seed_for(&self, day: u32) -> Option<&[u8; 32]> {
         self.seeds

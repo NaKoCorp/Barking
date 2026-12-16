@@ -44,7 +44,7 @@ enum Cmd {
         /// Host the nodes reach the gate at.
         #[arg(long)]
         host: String,
-        #[arg(long, default_value_t = 7700)]
+        #[arg(long, default_value_t = 4435)]
         port: u16,
     },
     /// Draws a new key seed into `seeds/<start>.key` and prints its start
@@ -68,7 +68,7 @@ enum Cmd {
         data: PathBuf,
         #[arg(long)]
         host: String,
-        #[arg(long, default_value_t = 7700)]
+        #[arg(long, default_value_t = 4435)]
         port: u16,
     },
     /// Runs the gate.

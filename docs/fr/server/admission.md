@@ -71,14 +71,18 @@ Plusieurs copies du guichet peuvent tourner derrière un même nom DNS. Elles pa
 barking-gate seed-new --data /var/lib/barking-gate [--start JOUR] [--now]
 ```
 
-`seed-new` ajoute une graine et affiche son jour de début ; copiez le nouveau fichier sur chaque copie avant ce jour. Le jour de début par défaut est aujourd'hui + 15 quand une graine existe déjà, si bien qu'aucune clé de la fenêtre de 14 jours ne change. Sur un guichet migré d'une release antérieure, qui n'a pas encore de graine, c'est le lendemain de la dernière clé de `days/` (aujourd'hui si `days/` est vide). La commande sort avec 1 si une graine commence déjà ce jour-là, et avec 2 si la nouvelle graine remplacerait des clés de la fenêtre (une clé de `days/`, ou un jour déjà couvert par une autre graine) ; `--now` passe outre le second refus.
+`seed-new` ajoute une graine et affiche son jour de début ; copiez le nouveau fichier sur chaque copie avant ce jour. Une copie en marche le prend en compte à son prochain rafraîchissement quotidien, sans redémarrage. Le jour de début par défaut est aujourd'hui + 15 quand une graine existe déjà, si bien qu'aucune clé de la fenêtre de 14 jours ne change. Sur un guichet migré d'une release antérieure, qui n'a pas encore de graine, c'est le lendemain de la dernière clé de `days/` (aujourd'hui si `days/` est vide). La commande sort avec 1 si une graine commence déjà ce jour-là, et avec 2 si la nouvelle graine remplacerait des clés de la fenêtre (une clé de `days/`, ou un jour déjà couvert par une autre graine) ; `--now` passe outre le second refus.
 
 Renouvelez à intervalles réguliers : qui prend le disque d'une copie détient les graines, et peut forger des jetons pour chaque jour jusqu'au prochain renouvellement.
 
 ### Urgence : le disque d'une copie est perdu
 
-1. Lancez `barking-gate seed-new --now` sur une copie de confiance : la nouvelle graine commence aujourd'hui et remplace les clés de toute la fenêtre.
-2. Copiez `seeds/` sur les autres copies et redémarrez-les ; arrêtez ou reconstruisez la copie compromise avec un `gate.key` et un `node.key` neufs.
-3. Signez et publiez un bulletin avec les nouvelles clés de jour.
+Les jours se comptent en jours depuis l'époque Unix (UTC) : aujourd'hui vaut `$(( $(date -u +%s) / 86400 ))`.
+
+1. Sur une copie de confiance, lancez `barking-gate seed-new --data /var/lib/barking-gate --start <aujourd'hui> --now`. La nouvelle graine commence aujourd'hui.
+2. Copiez le nouveau fichier de graine sur chaque autre copie.
+3. Sur chaque copie, supprimez les fichiers `days/<jour>.der` d'aujourd'hui et des jours suivants, s'il y en a : une clé de `days/` l'emporte sur une clé calculée, et le disque compromis les détient.
+4. Redémarrez chaque copie, pour qu'elles calculent toutes les nouvelles clés en même temps. Arrêtez ou reconstruisez la copie compromise avec un `gate.key` et un `node.key` neufs.
+5. Signez et publiez un bulletin avec les nouvelles clés de jour.
 
 Cela coupe tous les jetons déjà émis pour aujourd'hui et les jours suivants : les apps doivent en redemander au guichet, et les messages portant d'anciens jetons sont refusés d'ici là. Les jetons des jours passés restent valides, leurs clés n'ayant pas changé.
