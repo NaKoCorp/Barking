@@ -144,3 +144,48 @@ state_global_set() { # KEY VALUE
   printf '@%s %s\n' "$1" "$2" >> "$tmpf"
   mv "$tmpf" "$f"
 }
+
+# --- bootstrap lists and census seeds ----------------------------------------
+
+# Reads `<id>@<addr>` lines (sorted by identifier) on stdin and prints at most
+# 8 of them: those that follow ID in circular order, never ID itself. Stable:
+# adding a node changes at most one entry of each list.
+bootstrap_for() {
+  awk -v me="$1" -v max=8 '
+    { e = $0; id = e; sub(/@.*/, "", id); if (id == me) { pos = n; next } ids[n] = id; all[n++] = e
+      if (pos == "" && id > me) pos = n - 1 }
+    END {
+      if (n == 0) exit
+      if (pos == "") pos = n
+      k = (n < max) ? n : max
+      for (i = 0; i < k; i++) print all[(pos + i) % n]
+    }'
+}
+
+# Prints `<id>@<ipv4>:4433` for every node of the loaded inventory whose
+# identifier and IPv4 are cached, sorted, separated by spaces (the census
+# seeds of the Website repository).
+seeds_value() {
+  local s id a4 out=""
+  for s in $(fleet_with_role node); do
+    id="$(state_get "$s" node_id)" a4="$(state_get "$s" ipv4)"
+    [ "$id" != - ] && [ "$a4" != - ] || continue
+    out="$out$id@$a4:$FLEET_NODE_PORT
+"
+  done
+  printf '%s' "$out" | sort | tr '\n' ' ' | sed 's/ $//'
+  echo
+}
+
+# Prints the entries of the `bootstrap` list of the [dht] table of the node
+# configuration FILE, one per line (nothing without a list).
+node_toml_bootstrap() {
+  awk '
+    /^[[:space:]]*\[/ { dht = ($0 ~ /^[[:space:]]*\[dht\][[:space:]]*(#.*)?$/); inlist = 0; next }
+    dht && !inlist && /^[[:space:]]*bootstrap[[:space:]]*=/ { inlist = 1; sub(/^[^=]*=/, "") }
+    inlist {
+      line = $0; sub(/#.*/, "", line)
+      while (match(line, /"[^"]*"/)) { print substr(line, RSTART + 1, RLENGTH - 2); line = substr(line, RSTART + RLENGTH) }
+      if ($0 ~ /\]/) inlist = 0
+    }' "$1"
+}
