@@ -1,12 +1,13 @@
 //! `barking-gate`: the admission gate (spec §8). It issues blind-signed
 //! admission tokens to identities that are not excluded, within a daily
 //! quota per root identity, through the nodes that relay sealed requests,
-//! and serves its public day keys to the site's build. It keeps its day
-//! keys on disk and nothing else; it logs totals only, never an identity,
-//! a device or an address.
+//! and serves its public day keys to the site's build. On disk it keeps its
+//! keys and seeds only (the day keys are derived from the seeds and held in
+//! memory); it logs totals only, never an identity, a device or an address.
 
 pub mod issue;
 pub mod keys;
+pub mod seeds;
 pub mod server;
 
 use std::sync::Arc;
@@ -67,8 +68,8 @@ pub async fn refresh_loop(
         }
         let issuer2 = issuer.clone();
         match tokio::task::spawn_blocking(move || issuer2.slide(unix_now())).await {
-            Ok(Ok(n)) if n > 0 => tracing::info!("day keys: {n} created"),
-            Ok(Err(e)) => tracing::error!("day keys not created: {e}"),
+            Ok(Ok(n)) if n > 0 => tracing::info!("day keys: {n} derived"),
+            Ok(Err(e)) => tracing::error!("day keys not derived: {e}"),
             _ => {}
         }
         let wait = barking_proto::bulletin_fetch::next_wait(failures, REFRESH);

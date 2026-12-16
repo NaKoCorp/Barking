@@ -38,14 +38,20 @@ struct Gate {
     issuer: Arc<barking_gate::Issuer>,
     stop: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
-    _days: tempfile::TempDir,
+    _data: tempfile::TempDir,
 }
 
 /// A gate on 127.0.0.1 holding keys for today and tomorrow.
 fn start_gate() -> Gate {
-    let days = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
     let (seal, _) = GateKey::generate(&mut rand::rng());
-    let issuer = Arc::new(barking_gate::Issuer::new(seal, days.path(), now(), 2).unwrap());
+    barking_gate::seeds::Seeds::create(
+        &data.path().join("seeds"),
+        barking_proto::admission::day_of(now()),
+        &mut rand::rng(),
+    )
+    .unwrap();
+    let issuer = Arc::new(barking_gate::Issuer::new(seal, data.path(), now(), 2).unwrap());
     let node_key = key(7);
     let endpoints = barking_gate::server::bind(&["127.0.0.1:0".into()], &node_key).unwrap();
     let addr = endpoints[0].local_addr().unwrap();
@@ -63,7 +69,7 @@ fn start_gate() -> Gate {
         issuer,
         stop,
         task,
-        _days: days,
+        _data: data,
     }
 }
 

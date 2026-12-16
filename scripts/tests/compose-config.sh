@@ -37,6 +37,7 @@ expect "default profile: node only" "$(dc config --services)" "node"
 expect "relay profile: node and relay" "$(dc --profile relay config --services | sort | tr '\n' ' ')" "node relay "
 
 dc --profile relay config --format json > "$tmp/config.json"
+dc --profile gate config --format json > "$tmp/gate.json"
 check() { # $1 = dotted path, $2 = expected compact JSON
   expect "$1" "$(field "$1" < "$tmp/config.json")" "$2"
 }
@@ -53,6 +54,10 @@ check services.node.ports.0.protocol '"udp"'
 check services.relay.ports.0.target 4434
 check services.relay.ports.0.protocol '"udp"'
 check services.relay.stop_grace_period '"20s"'
+expect "services.gate.ports.0.target" "$(field services.gate.ports.0.target < "$tmp/gate.json")" 4435
+expect "services.gate.ports.0.published" "$(field services.gate.ports.0.published < "$tmp/gate.json")" '"4435"'
+expect "services.gate.ports.0.protocol" "$(field services.gate.ports.0.protocol < "$tmp/gate.json")" '"udp"'
+if grep -q -- '"--listen", "0.0.0.0:4435"' "$racine/docker/gate.Dockerfile"; then ok "gate.Dockerfile listens on 0.0.0.0:4435"; else ko "gate.Dockerfile listens on 0.0.0.0:4435"; fi
 check networks.default.enable_ipv6 false
 printf 'BARKING_VERSION=0.0.1\nBARKING_IPV6=true\n' > "$tmp/v6.env"
 expect "networks.default.enable_ipv6 with BARKING_IPV6=true" \

@@ -191,11 +191,11 @@ Not automated. With two keys listed, the relay opens tokens sealed to either.
 
 ## Replicas
 
-The push relay can run on several servers behind one DNS name. Every replica has the same relay identity and seal keys, so the app needs no change; each has its own node and its own APNs key. Nodes fail over from one address of the name to the next, and a replica that steps aside or stops refuses connections, so nodes move on.
+The push relay can run on several servers behind one DNS name. Every replica has the same relay identity and seal keys, so the app needs no change; each has its own node, and either shares the APNs key of the others or has its own. Nodes fail over from one address of the name to the next, and a replica that steps aside or stops refuses connections, so nodes move on.
 
 ### Add a replica
 
-The new server needs Docker Engine, a user in the `docker` group that you reach with `ssh` without a password prompt, and neither a relay nor a node yet. Create a new APNs key for it in the Apple developer account. From your clone, with the verified release in `dist/`:
+The new server needs Docker Engine, a user in the `docker` group that you reach with `ssh` without a password prompt, and neither a relay nor a node yet. It can share the APNs key of the others (pass the same `--apns-key` and `--key-id`) or have its own: create a new key for it in the Apple developer account, so that revoking one replica's key leaves the others running. From your clone, with the verified release in `dist/`:
 
 ```sh
 scripts/relay-replica.sh --from relay1 --to relay2 \
@@ -204,7 +204,7 @@ scripts/relay-replica.sh --from relay1 --to relay2 \
   --version <version>
 ```
 
-`--from` and `--to` are ssh destinations (`user@host` or a `~/.ssh/config` alias); both servers hold the deployment in `~/barking`. `--key-id` is the identifier of this replica's APNs key. The script:
+`--from` and `--to` are ssh destinations (`user@host` or a `~/.ssh/config` alias); both servers hold the deployment in `~/barking`. `--key-id` is the identifier of the APNs key the replica uses. The script:
 
 1. checks the release for the target's architecture, the source's relay keys, and that the target has neither `barking_relay-secrets` nor `barking_node-data`; it changes nothing if a check fails;
 2. copies `deploy/compose.yaml`, `docker/` and the release to `~/barking` on the target, and writes `deploy/.env` and both configuration files there;
@@ -236,7 +236,7 @@ Update your nodes first, then the relays, one replica after the other.
    ```
 
 3. **Delete its relay keys.** `docker volume rm barking_relay-secrets`.
-4. **Revoke its APNs key** in the Apple developer account.
+4. **Revoke its APNs key** in the Apple developer account, unless other replicas share it.
 
 ### Rotate the seal key on replicas
 
