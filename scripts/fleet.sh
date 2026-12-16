@@ -62,9 +62,21 @@ case "$cmd" in
     ;;
   remove)
     [ "$#" -ge 1 ] || usage_error "remove expects SSH"
+    rm_ssh="$1" rm_yes=0 rm_last_gate=0 rm_last_relay=0
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --yes) rm_yes=1 ;;
+        --last-gate) rm_last_gate=1 ;;
+        --last-relay) rm_last_relay=1 ;;
+        *) usage_error "remove: unknown option $1" ;;
+      esac
+      shift
+    done
     ;;
   set-roles)
     [ "$#" -eq 2 ] || usage_error "set-roles expects SSH ROLES"
+    fleet_valid_roles "$2" || usage_error "invalid roles $2 (node, relay, gate, comma-separated)"
     ;;
   deploy)
     [ "$#" -ge 1 ] || usage_error "deploy expects VERSION"
@@ -76,6 +88,8 @@ esac
 fleet_load "$FLEET_FILE"
 case "$cmd" in
   apply) fleet_apply ;;
+  remove) fleet_remove "$rm_ssh" "$rm_yes" "$rm_last_gate" "$rm_last_relay" ;;
+  set-roles) fleet_set_roles "$1" "$2" ;;
   add) fleet_add "$add_ssh" "$add_provider" "$add_roles" "$add_version" ;;
   *) fleet_err "$cmd: not implemented yet"; exit 1 ;;
 esac

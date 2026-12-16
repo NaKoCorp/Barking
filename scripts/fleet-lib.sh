@@ -667,3 +667,130 @@ fleet_add() { # SSH PROVIDER ROLES VERSION|''
   fleet_load "$FLEET_FILE"
   fleet_apply
 }
+
+# --- removing roles (fleet remove, fleet set-roles) ---------------------------
+
+: "${FLEET_DNS_WAIT:=60}"
+
+# Takes SSH's addresses out of NAME, whatever the probes say.
+dns_take_out() { # NAME SSH
+  local name="$1" s="$2" current wanted="" a c keep
+  cf_zone || return 1
+  current="$(cf_records "$name")" || return 1
+  for c in $(printf '%s' "$current" | jq -r '.[].content'); do
+    keep=1
+    for a in $(fleet_addrs "$s"); do [ "$a" != "$c" ] || keep=0; done
+    [ "$keep" -eq 0 ] || wanted="$wanted $c"
+  done
+  dns_apply "$name" "$wanted"
+}
+
+# Takes ROLES (relay, gate) of SSH out of the DNS, then waits for the TTL.
+dns_out_and_wait() { # SSH ROLES
+  local s="$1" roles="$2" any=0
+  case ",$roles," in *,relay,*) dns_take_out "$FLEET_PUSH_NAME" "$s" || return 1; any=1 ;; esac
+  case ",$roles," in *,gate,*) dns_take_out "$FLEET_GATE_NAME" "$s" || return 1; any=1 ;; esac
+  [ "$any" -eq 1 ] && ! fleet_dry || return 0
+  echo "==> waiting ${FLEET_DNS_WAIT}s (DNS TTL) before stopping" >&2
+  sleep "$FLEET_DNS_WAIT"
+}
+
+# Refuses to take away the last host with ROLE unless FLAG was given.
+fleet_guard_last() { # ROLE SSH FLAG_GIVEN(0|1) FLAG
+  [ "$3" -eq 0 ] || return 0
+  [ "$(fleet_with_role "$1")" = "$2" ] || return 0
+  fleet_err "$2 runs the last $1; pass $4 to take it away anyway"
+  return 1
+}
+
+# The compose service of a role.
+fleet_service() { case "$1" in relay) echo relay ;; gate) echo gate ;; node) echo node ;; esac; }
+fleet_volume() { case "$1" in relay) echo "$FLEET_RELAY_VOLUME" ;; gate) echo "$FLEET_GATE_VOLUME" ;; node) echo "$FLEET_NODE_VOLUME" ;; esac; }
+
+# Stops and removes the containers of ROLES on SSH (volumes kept).
+fleet_stop_roles() { # SSH ROLES
+  local s="$1" r svc="" prof=""
+  for r in $(printf '%s' "$2" | tr ',' ' '); do
+    svc="$svc $(fleet_service "$r")"
+    case "$r" in relay | gate) prof="$prof --profile $r" ;; esac
+  done
+  [ -n "$svc" ] || return 0
+  if fleet_dry; then echo "would stop$svc on $s"; return 0; fi
+  echo "==> $s: stopping$svc" >&2
+  on "$s" "cd ~/barking/deploy && docker compose$prof stop$svc && docker compose$prof rm -f$svc" >&2 \
+    || { fleet_err "$s: cannot stop$svc"; return 1; }
+}
+
+# Deletes the volumes of ROLES on SSH (--yes), or says how to.
+fleet_volumes_of() { # SSH ROLES YES(0|1)
+  local s="$1" r vols=""
+  for r in $(printf '%s' "$2" | tr ',' ' '); do vols="$vols $(fleet_volume "$r")"; done
+  [ -n "$vols" ] || return 0
+  if [ "$3" -eq 1 ] && ! fleet_dry; then
+    on "$s" "docker volume rm$vols" >&2 || { fleet_err "$s: cannot delete$vols"; return 1; }
+  else
+    echo "Volumes kept on $s (keys and identities). To delete them: ssh $s 'docker volume rm$vols'"
+  fi
+}
+
+# fleet remove: DNS out, wait, stop, volumes (--yes), inventory line, apply.
+fleet_remove() { # SSH YES LAST_GATE LAST_RELAY
+  local s="$1" yes="$2" i roles
+  i="$(fleet_index "$s")" || { fleet_err "$s is not in the inventory"; exit 2; }
+  roles="${FLEET_ROLES[$i]}"
+  case ",$roles," in *,relay,*) fleet_guard_last relay "$s" "$4" --last-relay || return 1 ;; esac
+  case ",$roles," in *,gate,*) fleet_guard_last gate "$s" "$3" --last-gate || return 1 ;; esac
+  discover "$s" || fleet_err "$s: unreachable; taking its known addresses out of the DNS"
+  dns_out_and_wait "$s" "$roles" || return 1
+  if fleet_is_down "$s"; then
+    fleet_err "$s: unreachable; its services are not stopped"
+  else
+    fleet_stop_roles "$s" "$roles" || return 1
+    fleet_volumes_of "$s" "$roles" "$yes" || return 1
+  fi
+  if fleet_dry; then echo "would remove $s from the inventory, then apply"; return 0; fi
+  fleet_remove_line "$s"
+  fleet_load "$FLEET_FILE"
+  fleet_apply
+}
+
+# fleet set-roles: removed roles first (DNS out, wait, stop), then the added
+# ones are deployed, the inventory line changed, and apply.
+fleet_set_roles() { # SSH ROLES
+  local s="$1" new="$2" i old r gone="" added="" version rfrom="" gfrom=""
+  i="$(fleet_index "$s")" || { fleet_err "$s is not in the inventory"; exit 2; }
+  old="${FLEET_ROLES[$i]}"
+  for r in node relay gate; do
+    case ",$old,:,$new," in *,$r,*:*,$r,*) ;; *,$r,*:*) gone="$gone${gone:+,}$r" ;; *:*,$r,*) added="$added${added:+,}$r" ;; esac
+  done
+  case ",$gone," in *,relay,*) fleet_guard_last relay "$s" 0 "fleet remove --last-relay" || return 1 ;; esac
+  case ",$gone," in *,gate,*) fleet_guard_last gate "$s" 0 "fleet remove --last-gate" || return 1 ;; esac
+  discover "$s" || { fleet_err "$s: unreachable over ssh"; return 1; }
+  case ",$added," in *,relay,*)
+    rfrom="$(fleet_source_for relay "$s")" || { fleet_err "no relay copy answers to copy the relay keys from"; return 1; } ;;
+  esac
+  case ",$added," in *,gate,*)
+    if [ -z "$(fleet_with_role gate)" ]; then gfrom=-
+    else gfrom="$(fleet_source_for gate "$s")" || { fleet_err "no gate answers to copy the gate identity from"; return 1; }; fi ;;
+  esac
+  if [ -n "$gone" ]; then
+    dns_out_and_wait "$s" "$gone" || return 1
+    fleet_stop_roles "$s" "$gone" || return 1
+    fleet_volumes_of "$s" "$gone" 0
+  fi
+  if [ -n "$added" ]; then
+    version="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')" || version=""
+    [ -n "$version" ] || version="$(fleet_version_running "$s")" || { fleet_err "no running server tells the version"; return 1; }
+    if fleet_dry; then
+      echo "would deploy $added $version on $s${rfrom:+, relay keys from $rfrom}${gfrom:+, gate from $gfrom}"
+    else
+      deploy_files "$s" "$new" "$version" || return 1
+      case ",$added," in *,node,*) deploy_node "$s" || return 1 ;; esac
+      [ -z "$rfrom" ] || deploy_relay "$s" "$rfrom" || return 1
+      [ -z "$gfrom" ] || deploy_gate "$s" "$gfrom" || return 1
+    fi
+  fi
+  if fleet_dry; then echo "would set the roles of $s to $new, then apply"; return 0; fi
+  [ "$old" = "$new" ] || { fleet_set_roles_line "$s" "$new"; fleet_load "$FLEET_FILE"; }
+  fleet_apply
+}

@@ -450,5 +450,66 @@ world_add
 fleet add "$R" ovh node
 check add_refuses_a_listed_host eval '[ "$code" -eq 2 ] && says "already"'
 
+# --- Task 7: remove and set-roles ---------------------------------------------
+
+# world_add, plus T running node, relay and gate (deployed by add).
+world_full() {
+  world_add
+  fleet add "$T" ovh node,relay,gate --version 0.15.0
+  [ "$code" -eq 0 ] || { echo "world_full: add failed: $out" >&2; exit 1; }
+  : > "$w/all.log"
+}
+# Line of the first all.log line matching an extended regexp (999999 if none).
+first() { grep -nE "$1" "$w/all.log" | head -n 1 | cut -d: -f1 | grep . || echo 999999; }
+has_record() { jq -e --arg n "$1" --arg a "$2" 'any(.[]; .name == $n and .content == $a)' "$w/cf/records.json" >/dev/null; }
+
+world_full
+fleet remove "$T"
+check remove_takes_dns_out_before_stopping eval '[ "$code" -eq 0 ] \
+  && [ "$(first "^curl DELETE")" -lt "$(first "^docker $T compose.* stop")" ] \
+  && [ "$(first "^docker $T compose.* stop")" -lt 999999 ] \
+  && ! has_record push.barking.nakocorp.com 192.0.2.30 && ! has_record gate.barking.nakocorp.com 192.0.2.30 \
+  && has_record push.barking.nakocorp.com 192.0.2.10 && has_record gate.barking.nakocorp.com 192.0.2.11 \
+  && ! grep -q "^$T " "$inv"'
+check remove_keeps_volumes_without_yes eval '[ -d "$w/hosts/$T/vol/barking_relay-secrets" ] \
+  && [ -d "$w/hosts/$T/vol/barking_gate-data" ] && [ -d "$w/hosts/$T/vol/barking_node-data" ] \
+  && says "docker volume rm"'
+
+world_full
+fleet remove "$T" --yes
+check remove_yes_deletes_volumes eval '[ "$code" -eq 0 ] && [ ! -e "$w/hosts/$T/vol/barking_relay-secrets" ] \
+  && [ ! -e "$w/hosts/$T/vol/barking_gate-data" ] && [ ! -e "$w/hosts/$T/vol/barking_node-data" ]'
+
+world_add
+before="$(cat "$inv")"
+fleet remove "$R"
+rc_relay=$code out_relay="$out"
+fleet remove "$G"
+check remove_refuses_the_last_relay_and_gate eval '[ "$rc_relay" -eq 1 ] && [ "$code" -eq 1 ] \
+  && printf "%s" "$out_relay" | grep -q -- --last-relay && says --last-gate \
+  && [ "$(cat "$inv")" = "$before" ] && ! grep -qs "^curl DELETE" "$w/curl.log" \
+  && ! grep -q "stop" "$w/hosts/$R/docker.log" 2>/dev/null'
+fleet remove "$G" --last-gate
+check remove_last_gate_with_the_flag eval '[ "$code" -eq 0 ] && ! grep -q "^$G " "$inv"'
+
+world_add
+fleet remove debian@192.0.2.99
+check remove_unknown_host_is_a_usage_error eval '[ "$code" -eq 2 ]'
+
+world_add
+fleet add "$T" ovh node,relay --version 0.15.0
+: > "$w/all.log"
+fleet set-roles "$T" node,gate
+check set_roles_adds_and_removes eval '[ "$code" -eq 0 ] \
+  && ! has_record push.barking.nakocorp.com 192.0.2.30 && has_record gate.barking.nakocorp.com 192.0.2.30 \
+  && [ "$(first "^curl DELETE")" -lt "$(first "^docker $T compose.* stop.* relay")" ] \
+  && [ "$(first "^docker $T compose.* stop.* relay")" -lt 999999 ] \
+  && cmp -s "$w/hosts/$G/vol/barking_gate-data/gate.key" "$w/hosts/$T/vol/barking_gate-data/gate.key" \
+  && grep -q "compose	--profile	gate	up	-d" "$w/hosts/$T/docker.log" \
+  && grep -qE "^$T +ovh +node,gate$" "$inv"'
+: > "$w/all.log"
+fleet set-roles "$T" node,gate
+check set_roles_unchanged_only_applies eval '[ "$code" -eq 0 ] && ! grep -qE "^curl DELETE|compose.* (stop|run|build)" "$w/all.log"'
+
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"
