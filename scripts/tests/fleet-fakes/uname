@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake uname: x86_64 on a fake host (or hosts/<h>/arch).
+if [ -n "${FAKE_HOST_DIR:-}" ]; then cat "$FAKE_HOST_DIR/arch" 2>/dev/null || echo x86_64; else exec /usr/bin/uname "$@"; fi

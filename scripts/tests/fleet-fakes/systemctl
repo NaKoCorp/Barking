@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Fake systemctl: `reboot` takes the host down for reboot-down calls (default
+# 2, or `forever`) and clears reboot-required.
+printf 'systemctl %s %s\n' "$FAKE_HOST" "$*" >> "$FAKE_HOSTS/all.log"
+# Knob `reboot-late`: the reboot has not happened yet (host up, same boot).
+if [ "$1" = reboot ] && [ -e "$FAKE_HOST_DIR/reboot-late" ]; then exit 0; fi
+if [ "$1" = reboot ]; then
+  mkdir -p "$FAKE_HOST_DIR/root/proc/sys/kernel/random"
+  echo "boot-$RANDOM$RANDOM" > "$FAKE_HOST_DIR/root/proc/sys/kernel/random/boot_id"
+  cat "$FAKE_HOST_DIR/reboot-down" 2>/dev/null > "$FAKE_HOST_DIR/down" || echo 2 > "$FAKE_HOST_DIR/down"
+  [ -s "$FAKE_HOST_DIR/down" ] || echo 2 > "$FAKE_HOST_DIR/down"
+  rm -f "$FAKE_HOST_DIR/root/var/run/reboot-required"
+fi
+exit 0

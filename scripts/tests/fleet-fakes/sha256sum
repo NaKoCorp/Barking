@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# sha256sum where only shasum exists (macOS).
+if command -v shasum >/dev/null 2>&1; then exec shasum -a 256 "$@"; fi
+PATH="${PATH#*:}" exec sha256sum "$@"

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Fake docker, on a fake host (FAKE_HOST_DIR). Knobs in the host directory:
+#   fail          words (one per line): a call that has one of them fails
+#   node-id       identifier printed by `node init` (default NODE<host>)
+#   node.log      the node's log (`docker logs barking-node-1`)
+#   relay.log     the relay's log (`docker logs barking-relay-1`)
+#   containers    `<name> <image>` lines (written by up, cleared by down/stop)
+#   hashes-wrong  the next copy into a volume alters the first file it gets
+#   seed-new-code exit code of `seed-new` (default 0)
+d="${FAKE_HOST_DIR:?fake docker: not on a fake host}"
+# Paths in docker's arguments live in the container: undo the fake ssh's
+# mapping of /etc/ and /var/ onto the host's root/.
+for a in "$@"; do
+  case "$a" in "$d/root/"*) a="/${a#"$d/root/"}" ;; esac
+  set -- "$@" "$a"; shift
+done
+( IFS=$'\t'; printf '%s\n' "$*" ) >> "$d/docker.log"
+printf 'docker %s %s\n' "$FAKE_HOST" "$*" >> "$FAKE_HOSTS/all.log"
+if [ -s "$d/fail" ]; then
+  while IFS= read -r w; do
+    case " $* " in *" $w "*) echo "fake docker: failing ($w)" >&2; exit 1 ;; esac
+  done < "$d/fail"
+fi
+mkdir -p "$d/vol"
+volume_of() { # the volume mounted on /v in a `run` command line
+  local a
+  for a in "$@"; do
+    case "$a" in *:/v | *:/v:ro) printf '%s\n' "${a%%:*}"; return ;; esac
+  done
+}
+compose_services() { # services an `up` starts, from the profiles given
+  local s="node" a prev=""
+  for a in "$@"; do
+    [ "$prev" = --profile ] && s="$s $a"
+    prev="$a"
+  done
+  printf '%s\n' "$s"
+}
+case "$1" in
+  info) exit 0 ;;
+  volume)
+    case "$2" in
+      inspect) [ -d "$d/vol/$3" ]; exit ;;
+      create) mkdir -p "$d/vol/$3"; exit 0 ;;
+      rm) shift 2; for v in "$@"; do [ "$v" = -f ] || rm -rf "${d:?}/vol/$v"; done; exit 0 ;;
+      ls) ls "$d/vol"; exit 0 ;;
+    esac ;;
+  logs)
+    [ "$2" = barking-node-1 ] && [ -e "$d/node.log" ] && { cat "$d/node.log"; exit 0; }
+    [ "$2" = barking-relay-1 ] && [ -e "$d/relay.log" ] && { cat "$d/relay.log"; exit 0; }
+    echo "Error response from daemon: No such container: $2" >&2; exit 1 ;;
+  ps) cat "$d/containers" 2>/dev/null; exit 0 ;;
+  inspect)
+    # `inspect -f '{{.RestartCount}}' NAME`: restarts/<NAME>, default 0.
+    n="${!#}"
+    grep -q "^$n " "$d/containers" 2>/dev/null || { echo "Error: No such object: $n" >&2; exit 1; }
+    cat "$d/restarts/$n" 2>/dev/null || echo 0
+    exit 0 ;;
+  run)
+    v="$(volume_of "$@")"
+    [ -n "$v" ] || { echo "fake docker: run without a volume on /v" >&2; exit 1; }
+    mkdir -p "$d/vol/$v"
+    script="${!#}"
+    case "$script" in "cd /v && "*) ;; *) echo "fake docker: script must start with 'cd /v && '" >&2; exit 1 ;; esac
+    cd "$d/vol/$v" || exit 1
+    if [ -e "$d/hashes-wrong" ] && case "$script" in *"tar "*"-x"*) true ;; *) false ;; esac; then
+      rm -f "$d/hashes-wrong"
+      sh -c "${script#cd /v && }" || exit
+      f="$(find . -type f | sort | head -n 1)"
+      printf 'altered\n' >> "$f"
+      exit 0
+    fi
+    exec sh -c "${script#cd /v && }" ;;
+  compose)
+    case " $* " in
+      *" run "*" node init "*)
+        mkdir -p "$d/vol/barking_node-data"
+        [ -e "$d/vol/barking_node-data/node.key" ] || echo "key-$FAKE_HOST" > "$d/vol/barking_node-data/node.key"
+        printf 'identifier  : %s\n' "$(cat "$d/node-id" 2>/dev/null || echo "NODE$FAKE_HOST")" ;;
+      *" run "*" gate init "*)
+        g="$d/vol/barking_gate-data"; mkdir -p "$g/seeds"
+        echo "gate-$FAKE_HOST" > "$g/gate.key"; echo "gnode-$FAKE_HOST" > "$g/node.key"
+        echo "seed-$FAKE_HOST" > "$g/seeds/20000.key"
+        # Like barking-gate: a log line, then the entry as pretty JSON.
+        echo "gate identity created" >&2
+        printf '{\n  "id": "GATEID",\n  "host": "gate.barking.nakocorp.com",\n  "port": 4435,\n  "seal": "SEAL"\n}\n' ;;
+      *" run "*" gate seed-new "*)
+        code="$(cat "$d/seed-new-code" 2>/dev/null || echo 0)"
+        [ "$code" -eq 0 ] || { echo "error: refused" >&2; exit "$code"; }
+        start=20015
+        set -- "$@"
+        while [ "$#" -gt 0 ]; do [ "$1" = --start ] && start="$2"; shift; done
+        echo "drawn-$start" > "$d/vol/barking_gate-data/seeds/$start.key"
+        echo "$start" ;;
+      *" up "*)
+        for s in $(compose_services "$@"); do
+          grep -q "^barking-$s-1 " "$d/containers" 2>/dev/null \
+            || echo "barking-$s-1 barking-$s:$(sed -n 's/^BARKING_VERSION=//p' "$HOME/barking/deploy/.env" 2>/dev/null)" >> "$d/containers"
+        done ;;
+      *" stop "* | *" down "* | *" rm "*)
+        : > "$d/containers" ;;
+    esac
+    exit 0 ;;
+esac
+exit 0

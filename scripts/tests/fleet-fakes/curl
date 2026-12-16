@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Fake curl for the Cloudflare API, zone in $FAKE_HOSTS/cf/records.json.
+# Reads the Authorization header from `--config -` (stdin); refuses without it.
+# https://www.nakocorp.com/... serves $FAKE_HOSTS/bulletin.json, no header.
+# Logs `curl METHOD URL [DATA]` (never the headers) in curl.log and all.log.
+method=GET url="" data="" config=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -X | --request) method="$2"; shift 2 ;;
+    --data | -d | --data-raw) data="$2"; shift 2 ;;
+    --config) [ "$2" = - ] && config=1; shift 2 ;;
+    -H | --header) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+auth=""
+[ "$config" -eq 0 ] || auth="$(cat)"
+printf 'curl %s %s %s\n' "$method" "$url" "$data" >> "$FAKE_HOSTS/curl.log"
+printf 'curl %s %s %s\n' "$method" "$url" "$data" >> "$FAKE_HOSTS/all.log"
+case "$url" in https://www.nakocorp.com/*)
+  [ -e "$FAKE_HOSTS/bulletin.json" ] || { echo "fake curl: 404" >&2; exit 22; }
+  cat "$FAKE_HOSTS/bulletin.json"; exit 0 ;;
+esac
+case "$auth" in *"Authorization: Bearer "?*) ;; *) echo '{"success":false,"errors":[{"message":"auth"}]}'; exit 22 ;; esac
+z="$FAKE_HOSTS/cf/records.json"
+[ -e "$z" ] || echo '[]' > "$z"
+case "$method $url" in
+  "GET "*"/zones?name="*) echo '{"success":true,"result":[{"id":"ZONE1"}]}' ;;
+  "GET "*"/zones/ZONE1/dns_records"*) jq '{success:true,result:.}' "$z" ;;
+  "POST "*"/zones/ZONE1/dns_records")
+    n="$(cat "$FAKE_HOSTS/cf/next" 2>/dev/null || echo 100)"; echo $((n + 1)) > "$FAKE_HOSTS/cf/next"
+    jq --arg id "r$n" --argjson r "$data" '. + [$r + {id:$id}]' "$z" > "$z.tmp" && mv "$z.tmp" "$z"
+    echo '{"success":true}' ;;
+  "DELETE "*"/zones/ZONE1/dns_records/"*)
+    id="${url##*/}"
+    jq --arg id "$id" 'map(select(.id != $id))' "$z" > "$z.tmp" && mv "$z.tmp" "$z"
+    echo '{"success":true}' ;;
+  *) echo "fake curl: unexpected $method $url" >&2; exit 22 ;;
+esac

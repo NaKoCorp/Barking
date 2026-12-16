@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake ip(8) on a fake host: interface eth0 with the addresses in
+# hosts/<h>/addr4 and hosts/<h>/addr6 (none without the file).
+d="${FAKE_HOST_DIR:?}"
+case " $* " in
+  *" route show default "*) echo "default via 192.0.2.254 dev eth0 proto static" ;;
+  *" -4 addr show "*) [ ! -e "$d/addr4" ] || echo "2: eth0    inet $(cat "$d/addr4")/24 brd 192.0.2.255 scope global eth0" ;;
+  *" -6 addr show "*) [ ! -e "$d/addr6" ] || echo "2: eth0    inet6 $(cat "$d/addr6")/64 scope global" ;;
+esac

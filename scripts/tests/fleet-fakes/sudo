@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fake sudo on a fake host: refuses if hosts/<h>/no-sudo exists, else runs.
+[ "${1-}" = -n ] && shift
+[ ! -e "${FAKE_HOST_DIR:?}/no-sudo" ] || { echo "sudo: a password is required" >&2; exit 1; }
+printf 'sudo %s\n' "$*" >> "$FAKE_HOST_DIR/sudo.log"
+printf 'sudo %s %s\n' "$FAKE_HOST" "$*" >> "$FAKE_HOSTS/all.log"
+r="$FAKE_HOST_DIR/root"
+args=()
+for a in "$@"; do
+  case "$a" in
+    "$r"/*) mkdir -p "$(dirname "$a")"; args+=("$a") ;; # already mapped by the fake ssh
+    /etc/* | /var/*) mkdir -p "$r$(dirname "$a")"; args+=("$r$a") ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec "${args[@]}"

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Fake barking CLI.
+#   gate-keys ADDR:PORT ID  probe/<ADDR:PORT> = timeout: "does not respond in
+#                           time"; keys/<ADDR:PORT> or keys/default: printed.
+#   bulletin verify URL     prints $FAKE_HOSTS/bulletin.json
+printf 'barking %s\n' "$*" >> "$FAKE_HOSTS/all.log"
+case "$1" in
+  gate-keys)
+    a="$2"
+    [ "$3" != BAD ] || { echo "error: Invalid gate identifier: BAD" >&2; exit 2; }
+    if [ "$(cat "$FAKE_HOSTS/probe/$a" 2>/dev/null)" = timeout ]; then
+      echo "error: $a does not respond in time" >&2; exit 1
+    fi
+    if [ "$(cat "$FAKE_HOSTS/probe/$a" 2>/dev/null)" = wrongid ]; then
+      echo "error: Gate not reached: cannot connect to the node: invalid peer certificate: BadSignature" >&2; exit 1
+    fi
+    case "$a" in
+      *:4435) cat "$FAKE_HOSTS/keys/$a" 2>/dev/null || cat "$FAKE_HOSTS/keys/default" 2>/dev/null || echo "day 20000 KEYA" ;;
+      *) echo "error: unexpected answer from $a" >&2; exit 1 ;;
+    esac ;;
+  bulletin) cat "$FAKE_HOSTS/bulletin.json" ;;
+  *) echo "fake barking: unexpected $*" >&2; exit 2 ;;
+esac

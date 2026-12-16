@@ -4,7 +4,7 @@ sections:
   - id: cli
     pages: [index, first-conversation, identity, contacts, messages, devices, nodes, by-hand, census, reference]
   - id: server
-    pages: [index, docker, compose, systemd, configuration, network, operate, push, admission, troubleshooting, reference]
+    pages: [index, docker, compose, systemd, configuration, network, operate, push, admission, fleet, troubleshooting, reference]
   - id: app
     pages: [index, get-started, contacts, verify, messages, devices, notifications, network, settings, recover, help]
   - id: security

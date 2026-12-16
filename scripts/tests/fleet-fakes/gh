@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fake gh: logs `gh ARGS | STDIN` in gh.log and all.log.
+in=""
+case " $* " in *" --body "*) ;; *" secret set "* | *" variable set "*) in="$(cat)" ;; esac
+printf 'gh %s | %s\n' "$*" "$in" >> "$FAKE_HOSTS/gh.log"
+printf 'gh %s\n' "$*" >> "$FAKE_HOSTS/all.log"
+exit 0

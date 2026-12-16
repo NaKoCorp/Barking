@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake macOS keychain: prints $FAKE_HOSTS/keychain, or fails like security(1).
+[ -e "$FAKE_HOSTS/keychain" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
+cat "$FAKE_HOSTS/keychain"

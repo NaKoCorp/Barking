@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Checks shared by the deployment scripts (scripts/stack-init.sh,
-# scripts/relay-replica.sh). Sourced, never run. Bash 3.2 (macOS).
+# scripts/relay-replica.sh, scripts/fleet.sh). Sourced, never run. Bash 3.2 (macOS).
 
 # --- address checks -------------------------------------------------------
 
@@ -144,5 +144,14 @@ apple_id() {
     *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) return 1 ;;
     ??????????) return 0 ;;
     *) return 1 ;;
+  esac
+}
+
+# An ssh destination as given to ssh (user@host or a ~/.ssh/config alias):
+# no option, no space, nothing a shell would interpret.
+ssh_dest() {
+  case "$1" in
+    '' | -* | *[!A-Za-z0-9._@:-]*) return 1 ;;
+    *) return 0 ;;
   esac
 }
