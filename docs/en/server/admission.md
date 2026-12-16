@@ -59,11 +59,15 @@ With Docker Compose, the `gate` profile of `deploy/compose.yaml` runs it from a 
 
 ### Day keys and seeds
 
-The day key of a day is an RSA-2048 key pair computed from a 32-byte secret, the seed: HKDF-SHA256 of the seed and the day gives the random stream (ChaCha20) that generates the pair. The gate writes no day key to disk. A seed is the file `seeds/<start day>.key` (64 lowercase hexadecimal digits, mode 0600). It serves every day from its start day up to the day before the start of the next seed. The gate refuses to start if a day from today to today + 13 has neither a seed nor a key in `days/`, and it deletes keys more than 8 days old. A key already in `days/` (from an earlier release) wins over the computed one, so a migrated gate keeps the keys it already published.
+The day key of a day is an RSA-2048 key pair computed from a 32-byte secret, the seed: HKDF-SHA256 of the seed and the day gives the random stream (ChaCha20) that generates the pair. The gate writes no day key to disk. A seed is the file `seeds/<start day>.key` (64 lowercase hexadecimal digits, mode 0600). It serves every day from its start day up to the day before the start of the next seed. The gate refuses to start if a day from today to today + 13 has neither a seed nor a key in `days/`, and it deletes keys more than 8 days old. A key already in `days/` (from an earlier release) wins over the computed one, so a migrated gate keeps the keys it already published. The gate reads `days/` only when it starts.
+
+A running gate re-reads `seeds/` at every refresh, every 15 minutes: it recomputes every day whose seed is new, changed or deleted, so a copy serves the keys its files give, without a restart. If at a refresh a day from today to today + 13 has neither a key nor a seed, the gate keeps serving and logs the error `day keys not derived: no key seed for day <day>`. Copy a seed that covers that day to the copy before the day comes, that is within `<day> - today` days: on that day, the copy would refuse every token request.
 
 ### Copies behind one name
 
-Several copies of the gate can run behind one DNS name. They share `gate.key`, `node.key` and the `seeds/` directory, and nothing else: given the same seeds, each computes the same keys, so the copies never talk to each other. Daily quotas are counted per copy: with N copies, an identity can get up to N × 32 batches per day.
+Several copies of the gate can run behind one DNS name. They share `gate.key`, `node.key` and the `seeds/` directory, and `days/` until its last file is more than 8 days old, and nothing else: given the same seeds, each computes the same keys, so the copies never talk to each other. Daily quotas are counted per copy: with N copies, an identity can get up to N × 32 batches per day.
+
+To add a copy, copy `gate.key`, `node.key` and `seeds/` (and `days/` while it is in use) from a running copy into an empty volume, then start the new copy. Never run `init` on a copy that will receive these files: it would draw a seed of its own, which would stay next to the copied ones and give that copy other keys.
 
 ### Rotating the seed
 
@@ -71,7 +75,7 @@ Several copies of the gate can run behind one DNS name. They share `gate.key`, `
 barking-gate seed-new --data /var/lib/barking-gate [--start DAY] [--now]
 ```
 
-`seed-new` adds a seed and prints its start day; copy the new file to every copy before that day. A running copy picks it up at its next daily refresh; no restart is needed. The default start is today + 15 when a seed already exists, so no key of the 14-day window changes. On a gate migrated from an earlier release, which has no seed yet, it is the day after the last key in `days/` (today if `days/` is empty). The command exits with 1 if a seed already starts on that day, and with 2 if the new seed would replace keys of the window (a key in `days/`, or a day already covered by another seed); `--now` overrides the second refusal.
+`seed-new` adds a seed and prints its start day. A running copy picks up a new or changed seed at its next refresh (every 15 minutes); no restart is needed. Still copy the file to every copy well before its start day: a copy holds the next 14 days, so from the start day - 13 on, the days of the window the seed covers get their keys from it, and copies that do not have it yet serve different keys for those days. With the default start, that means by the end of the UTC day after `seed-new`. The default start is today + 15 when a seed already exists, so no key of the 14-day window changes. On a gate migrated from an earlier release, which has no seed yet, it is the day after the last key in `days/` (today if `days/` is empty). The command exits with 1 if a seed already starts on that day, and with 2 if the new seed would replace keys of the window (a key in `days/`, or a day already covered by another seed); `--now` overrides the second refusal.
 
 Rotate on a schedule: whoever takes the disk of one copy holds the seeds, and can forge tokens for every day up to the next rotation.
 
@@ -79,10 +83,11 @@ Rotate on a schedule: whoever takes the disk of one copy holds the seeds, and ca
 
 Days are counted in days since the Unix epoch (UTC): today is `$(( $(date -u +%s) / 86400 ))`.
 
-1. On a trusted copy, run `barking-gate seed-new --data /var/lib/barking-gate --start <today> --now`. The new seed starts today.
-2. Copy the new seed file to every other copy.
-3. On every copy, delete the `days/<day>.der` files of today and later, if any: a key in `days/` wins over a computed one, and the compromised disk holds them.
-4. Restart every copy, so that all of them derive the new keys at once. Stop or rebuild the compromised copy with a fresh `gate.key` and `node.key`.
-5. Sign and ship a bulletin with the new day keys.
+1. On every copy, delete every `seeds/<start>.key` file whose start day is after today: the lost disk held them too, and each would bring compromised keys back from its start day. `seed-new` refuses an emergency seed (exit code 2, naming them) while such a seed is left.
+2. On a trusted copy, run `barking-gate seed-new --data /var/lib/barking-gate --start <today> --now`. The new seed starts today.
+3. Copy the new seed file to every other copy.
+4. On every copy, delete the `days/<day>.der` files of today and later, if any: a key in `days/` wins over a computed one, and the compromised disk holds them.
+5. Restart every copy that had such `days/` files, since it read them at startup; the others compute the new keys at their next refresh (within 15 minutes), or at a restart. Stop or rebuild the compromised copy with a fresh `gate.key` and `node.key`.
+6. Sign and ship a bulletin with the new day keys.
 
-This cuts every token already issued for today and the following days: apps must ask the gate for new ones, and messages carrying old tokens are refused until they do. Tokens of past days stay valid, since their keys are unchanged.
+This cuts every token already issued for today and the following days: apps must ask the gate for new ones, and messages carrying old tokens are refused until they do. Past days keep their keys, so the thief can still forge tokens for them: deposits dated yesterday are accepted until UTC midnight (a deposit may be dated one day off), and copies replicated between nodes are accepted with dates up to 8 days back.

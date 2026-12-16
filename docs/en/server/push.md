@@ -204,7 +204,7 @@ scripts/relay-replica.sh --from relay1 --to relay2 \
   --version <version>
 ```
 
-`--from` and `--to` are ssh destinations (`user@host` or a `~/.ssh/config` alias); both servers hold the deployment in `~/barking`. `--key-id` is the identifier of this replica's APNs key. The script:
+`--from` and `--to` are ssh destinations (`user@host` or a `~/.ssh/config` alias); both servers hold the deployment in `~/barking`. `--key-id` is the identifier of the APNs key the replica uses. The script:
 
 1. checks the release for the target's architecture, the source's relay keys, and that the target has neither `barking_relay-secrets` nor `barking_node-data`; it changes nothing if a check fails;
 2. copies `deploy/compose.yaml`, `docker/` and the release to `~/barking` on the target, and writes `deploy/.env` and both configuration files there;

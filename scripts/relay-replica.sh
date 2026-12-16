@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Creates a replica of the push relay on a new server: same relay identity and
-# seal keys as an existing one, its own node and its own APNs key (NaKoCorp).
+# seal keys as an existing one, its own node, and the APNs key given (shared
+# with the other replicas or its own) (NaKoCorp).
 #
 # Usage:
 #   scripts/relay-replica.sh --from SSH_SOURCE --to SSH_TARGET --public-addr IP:PORT
@@ -11,7 +12,7 @@
 # reached with `ssh` (batch mode: keys or an agent, no password prompt) as a
 # user of the `docker` group. The target must have neither relay nor node
 # volume. The script copies the deployment there, writes its configuration
-# (this replica's APNs key id), builds the images, creates a new node identity,
+# (the APNs key id given), builds the images, creates a new node identity,
 # streams the relay keys (node.key, seal*.key) from the source's volume to the
 # target's (they never touch this machine's disk), checks that the copied
 # keys hash the same on both servers (only SHA-256 sums cross the wire),
@@ -121,7 +122,7 @@ ssh_dest "$to" || usage_error "--to: invalid ssh destination $to"
 [ -n "$key_id" ] || usage_error "--key-id is required"
 # `case`, not grep: these values are written into the TOML as they are.
 apple_id "$team_id" || usage_error "--team-id must be the 10-character Apple team identifier"
-apple_id "$key_id" || usage_error "--key-id must be the 10-character APNs key identifier of this replica"
+apple_id "$key_id" || usage_error "--key-id must be the 10-character identifier of the APNs key the replica uses"
 case "$topic" in
   '' | *[!A-Za-z0-9.-]*) usage_error "--topic: invalid bundle identifier" ;;
 esac
@@ -280,7 +281,7 @@ $seal_lines]
 
 [apns]
 team_id = \"$team_id\"
-# This replica's own APNs key.
+# The APNs key this replica uses (shared or its own).
 key_id = \"$key_id\"
 topic = \"$topic\"
 key_file = \"/var/lib/barking-push/apns.p8\"" | put deploy/config/barking-push.toml
@@ -303,7 +304,7 @@ target_hashes="$(key_hashes on_dst)" || fail "$to: cannot hash the relay keys in
 [ "$target_hashes" = "$source_hashes" ] \
   || fail "identity mismatch: the relay keys on $to do not hash like the source's"
 
-step "installing this replica's APNs key on $to"
+step "installing the APNs key on $to"
 # Through a tmpfs: the key only lands in the volume, owned by the container user.
 on_dst "docker run --rm -i --network none --user 0:0 --tmpfs /tmp -v $relay_volume:/s $alpine sh -c 'cat > /tmp/apns.p8 && install -m 0600 -o 65532 -g 65532 /tmp/apns.p8 /s/apns.p8'" \
   < "$apns_key"
