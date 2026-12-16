@@ -282,3 +282,218 @@ EOF2
 $plan
 EOF2
 }
+
+# --- remote hosts -------------------------------------------------------------
+
+# Runs a command on a host over ssh, in batch mode (fails instead of asking
+# for a password). `on` gives it no standard input; `on_in` passes ours.
+on() { local h="$1"; shift; ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$h" "$@" </dev/null; }
+on_in() { local h="$1"; shift; ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$h" "$@"; }
+
+# A path on the remote host, expanded there.
+# shellcheck disable=SC2088
+FLEET_NODE_TOML="~/barking/deploy/config/barking-node.toml"
+FLEET_DOWN=" "
+
+# True if SSH did not answer during this run.
+fleet_is_down() { case "$FLEET_DOWN" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+# Reads on SSH its public IPv4 and IPv6 (the node configuration's
+# public_addr, else the addresses of the default route's interface, as the
+# preflight of Scripts/barking-lib.sh) and its node identifier (the last
+# `node <id> started` of the node's log), and caches them in fleet.state.
+# Fails, marking the host down, if it does not answer.
+discover() {
+  local s="$1" out line v4="" v6="" id="" a
+  # shellcheck disable=SC2016 # remote script
+  out="$(on "$s" 'f=~/barking/deploy/config/barking-node.toml
+if [ -f "$f" ]; then
+  sed -n "s/^[[:space:]]*public_addr[[:space:]]*=[[:space:]]*\[\(.*\)\].*/\1/p" "$f" | tr "," "\n" | tr -d " \"" | sed "s/^/addr=/"
+fi
+iface="$(ip -o -4 route show default 2>/dev/null | awk "{print \$5; exit}")"
+if [ -n "$iface" ]; then
+  echo "v4=$(ip -o -4 addr show dev "$iface" scope global | awk "{print \$4; exit}" | cut -d/ -f1)"
+  echo "v6=$(ip -o -6 addr show dev "$iface" scope global -temporary -deprecated -tentative | awk "{print \$4; exit}" | cut -d/ -f1)"
+fi
+docker logs barking-node-1 2>&1 | sed -n "s/.*node \([A-Za-z0-9]*\) started.*/id=\1/p" | tail -n 1
+echo ok=1')" || out=""
+  case "$out" in
+    *ok=1*) ;;
+    *) FLEET_DOWN="$FLEET_DOWN$s "; return 1 ;;
+  esac
+  local cv4="" cv6=""
+  while IFS= read -r line; do
+    case "$line" in
+      addr=\[*\]:*) a="${line#addr=[}"; v6="${a%]:*}" ;;
+      addr=*.*:*) a="${line#addr=}"; v4="${a%:*}" ;;
+      v4=?*) cv4="${line#v4=}" ;;
+      v6=?*) cv6="${line#v6=}" ;;
+      id=?*) id="${line#id=}" ;;
+    esac
+  done <<EOF2
+$out
+EOF2
+  [ -n "$v4$v6" ] || { v4="$cv4" v6="$cv6"; }
+  state_set "$s" ipv4 "$v4"
+  state_set "$s" ipv6 "$v6"
+  [ -z "$id" ] || state_set "$s" node_id "$id"
+}
+
+# The public addresses of SSH (cached), IPv4 then IPv6.
+fleet_addrs() {
+  local a
+  a="$(state_get "$1" ipv4)"; [ "$a" = - ] || echo "$a"
+  a="$(state_get "$1" ipv6)"; [ "$a" = - ] || echo "$a"
+}
+# ADDR:PORT for a bare address (IPv6 in brackets).
+fleet_hostport() { case "$1" in *:*) echo "[$1]:$2" ;; *) echo "$1:$2" ;; esac; }
+
+# True if the service at ADDR:PORT answers a QUIC handshake from here: only
+# `does not respond in time` means it does not (a wrong identifier is a
+# refused handshake, still an answer).
+probe() {
+  local out
+  out="$(barking gate-keys "$1" "$2" 2>&1)" && return 0
+  case "$out" in *"does not respond in time"*) return 1 ;; *) return 0 ;; esac
+}
+
+# The online moderation bulletin's first gate entry, as JSON (empty if none).
+FLEET_BULLETIN_URL="${FLEET_BULLETIN_URL:-https://www.nakocorp.com/moderation/bulletin.json}"
+bulletin_gate() {
+  curl -sS --fail "$FLEET_BULLETIN_URL" 2>/dev/null | jq -c '.payload | gsub("-"; "+") | gsub("_"; "/")
+    | (if length % 4 == 0 then . else . + ("=" * (4 - length % 4)) end) | @base64d | fromjson
+    | .admission.gates[0] // empty' 2>/dev/null || true
+}
+
+# A node identifier to dial when probing (any valid one: a wrong identifier
+# still proves the address answers).
+fleet_probe_id() {
+  local id="${1:-}" s
+  [ -z "$id" ] || [ "$id" = - ] || { echo "$id"; return; }
+  for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
+    id="$(state_get "$s" node_id)"
+    [ "$id" = - ] || { echo "$id"; return; }
+  done
+  echo -
+}
+
+# --- node configuration -------------------------------------------------------
+
+# Prints the node configuration read on stdin with ENTRIES as the [dht]
+# bootstrap list (replacing any; adding a [dht] table if there is none).
+toml_with_bootstrap() {
+  local list="" e
+  for e in "$@"; do list="$list${list:+, }\"$e\""; done
+  awk -v line="bootstrap = [$list]" '
+    /^[[:space:]]*\[/ {
+      if (dht && !done) { print line; done = 1 }
+      dht = ($0 ~ /^[[:space:]]*\[dht\][[:space:]]*(#.*)?$/); skip = 0; print; if (dht) seen = 1; next }
+    dht && !skip && /^[[:space:]]*bootstrap[[:space:]]*=/ { skip = 1 }
+    skip { if ($0 ~ /\]/) skip = 0; next }
+    { print }
+    END { if (!seen) { print ""; print "[dht]" } if (!done) print line }'
+}
+
+# Sets the bootstrap list of the node on SSH to its stable share of the fleet
+# (bootstrap_for), and restarts the node only if the list changed.
+apply_bootstrap() {
+  local s="$1" id entries cur want new
+  id="$(state_get "$s" node_id)"
+  [ "$id" != - ] || { fleet_err "$s: node identifier unknown (is the node running?)"; return 1; }
+  entries="$(fleet_node_entries)"
+  want="$(printf '%s\n' "$entries" | bootstrap_for "$id")"
+  cur="$(on "$s" "cat $FLEET_NODE_TOML")" || { fleet_err "$s: cannot read $FLEET_NODE_TOML"; return 1; }
+  [ "$(printf '%s\n' "$cur" | node_toml_bootstrap /dev/stdin | sort)" != "$(printf '%s\n' "$want" | sed '/^$/d' | sort)" ] || return 0
+  echo "$s: bootstrap list changes:" >&2
+  diff <(printf '%s\n' "$cur" | node_toml_bootstrap /dev/stdin | sort) <(printf '%s\n' "$want" | sed '/^$/d' | sort) \
+    | sed -n 's/^< /  - /p; s/^> /  + /p' >&2 || true
+  if fleet_dry; then echo "would rewrite the bootstrap list of $s and restart its node"; return 0; fi
+  # shellcheck disable=SC2086 # one entry per word
+  new="$(printf '%s\n' "$cur" | toml_with_bootstrap $want)"
+  printf '%s\n' "$new" | on_in "$s" "cat > $FLEET_NODE_TOML.new && mv $FLEET_NODE_TOML.new $FLEET_NODE_TOML" \
+    || { fleet_err "$s: cannot write $FLEET_NODE_TOML"; return 1; }
+  on "$s" 'cd ~/barking/deploy && docker compose up -d --force-recreate node' >&2 \
+    || { fleet_err "$s: cannot restart the node"; return 1; }
+}
+
+# `<id>@<ipv4>:4433` of every node with a cached identifier and IPv4, sorted
+# by identifier.
+fleet_node_entries() {
+  local s id a4
+  for s in $(fleet_with_role node); do
+    id="$(state_get "$s" node_id)" a4="$(state_get "$s" ipv4)"
+    [ "$id" = - ] || [ "$a4" = - ] || echo "$id@$a4:$FLEET_NODE_PORT"
+  done | sort
+}
+
+# Makes NAME hold the addresses of the hosts with ROLE whose service on PORT
+# answers. An address that does not answer is not added (and kept if it is
+# there: removing is for remove and set-roles); while a host with ROLE is
+# down, nothing is removed from NAME.
+apply_dns() {
+  local name="$1" role="$2" port="$3" pid="$4" s a wanted="" keep_all=0 current rc=0
+  cf_zone || return 1
+  current="$(cf_records "$name")" || return 1
+  for s in $(fleet_with_role "$role"); do
+    if fleet_is_down "$s"; then keep_all=1; continue; fi
+    for a in $(fleet_addrs "$s"); do
+      if probe "$(fleet_hostport "$a" "$port")" "$pid"; then
+        wanted="$wanted $a"
+      else
+        fleet_err "$s: $role on $(fleet_hostport "$a" "$port") does not answer from here (firewall: UDP 4433-4435 open, OVH Edge rule?); not published"
+        rc=1
+        if printf '%s' "$current" | jq -e --arg a "$a" 'any(.[]; .content == $a)' >/dev/null; then wanted="$wanted $a"; fi
+      fi
+    done
+  done
+  [ "$keep_all" -eq 0 ] || wanted="$wanted $(printf '%s' "$current" | jq -r '.[].content' | tr '\n' ' ')"
+  # shellcheck disable=SC2086 # one address per word
+  dns_apply "$name" "$(printf '%s\n' $wanted | sort -u | tr '\n' ' ')" || return 1
+  return "$rc"
+}
+
+# Sets the Website repository's BARKING_SEEDS secret (every node) and its
+# BARKING_RELAY_ID variable, when they differ from what was last set.
+apply_website() {
+  local v rid s
+  v="$(seeds_value)"
+  if [ -n "$v" ] && [ "$v" != "$(state_global_get seeds)" ]; then
+    if fleet_dry; then echo "would set BARKING_SEEDS of NaKoCorp/Website to: $v"
+    else
+      printf '%s' "$v" | gh secret set BARKING_SEEDS -R NaKoCorp/Website || { fleet_err "cannot set BARKING_SEEDS (gh)"; return 1; }
+      state_global_set seeds "$v"
+    fi
+  fi
+  rid=""
+  for s in $(fleet_with_role relay); do
+    fleet_is_down "$s" && continue
+    rid="$(on "$s" 'docker logs barking-relay-1 2>&1' | sed -n 's/.*relay \([A-Z2-7][A-Z2-7]*\) started.*/\1/p' | tail -n 1)" || rid=""
+    [ -z "$rid" ] || break
+  done
+  if [ -n "$rid" ] && [ "$rid" != "$(state_global_get relay_id)" ]; then
+    if fleet_dry; then echo "would set BARKING_RELAY_ID of NaKoCorp/Website to $rid"
+    else
+      gh variable set BARKING_RELAY_ID -R NaKoCorp/Website --body "$rid" || { fleet_err "cannot set BARKING_RELAY_ID (gh)"; return 1; }
+      state_global_set relay_id "$rid"
+    fi
+  fi
+}
+
+# fleet apply: aligns the fleet on the inventory. Every host is handled even
+# if one fails; fails (code 1) naming each problem.
+fleet_apply() {
+  local s rc=0 gid
+  for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
+    discover "$s" || { fleet_err "$s: unreachable over ssh; skipped (its DNS records are kept)"; rc=1; }
+  done
+  for s in $(fleet_with_role node); do
+    fleet_is_down "$s" && continue
+    apply_bootstrap "$s" || rc=1
+  done
+  gid="$(bulletin_gate | jq -r '.id // empty' 2>/dev/null || true)"
+  apply_dns "$FLEET_PUSH_NAME" relay "$FLEET_RELAY_PORT" "$(fleet_probe_id "$(state_global_get relay_id)")" || rc=1
+  apply_dns "$FLEET_GATE_NAME" gate "$FLEET_GATE_PORT" "$(fleet_probe_id "${gid:-$(state_global_get gate_id)}")" || rc=1
+  apply_website || rc=1
+  echo "BARKING_BOOTSTRAP_NODES = $(seeds_value)"
+  return "$rc"
+}

@@ -40,7 +40,7 @@ fleet() {
   set +e
   out="$(PATH="$fakes:$PATH" TMPDIR="$w/tmpdir" BARKING_FLEET="$inv" FLEET_DNS_WAIT=0 \
     FLEET_REBOOT_WAIT=3 CLOUDFLARE_API_TOKEN="${TOKEN-tok-secret-123}" BARKING_ROOT="${ROOT:-$racine}" \
-    bash "$racine/scripts/fleet.sh" "$@" 2>&1)"
+    bash "$racine/scripts/fleet.sh" "$@" 2>&1 </dev/null)"
   code=$?
   set -e
 }
@@ -54,7 +54,7 @@ lib() {
       . "$1/scripts/fleet-lib.sh"
       code="$2"
       shift 2
-      eval "$code"' _ "$racine" "$@" 2>&1)"
+      eval "$code"' _ "$racine" "$@" 2>&1 </dev/null)"
   code=$?
   set -e
 }
@@ -227,6 +227,91 @@ check missing_token_fails_cleanly eval '[ "$code" -eq 1 ] && says "Cloudflare to
 echo "kc-token-456" > "$w/keychain"
 TOKEN="" lib 'cf_records push.barking.nakocorp.com'
 check token_from_keychain eval '[ "$code" -eq 0 ] && ! says kc-token-456 && ! grep -q kc-token-456 "$w/curl.log"'
+
+# --- Task 4: fleet apply ------------------------------------------------------
+
+# mkhost DEST NODE_ID IPV4 IPV6|- BOOTSTRAP...: a host running a node whose
+# configuration publishes IPV4 (and IPV6) and lists BOOTSTRAP.
+mkhost() {
+  local d="$1" id="$2" v4="$3" v6="$4" pub list="" e
+  shift 4
+  host "$d"
+  pub="\"$v4:4433\""
+  [ "$v6" = - ] || pub="$pub, \"[$v6]:4433\""
+  for e in "$@"; do list="$list${list:+, }\"$e\""; done
+  mkdir -p "$w/hosts/$d/home/barking/deploy/config"
+  printf 'BARKING_VERSION=0.15.0\nBARKING_IPV6=false\n' > "$w/hosts/$d/home/barking/deploy/.env"
+  printf 'listen = ["0.0.0.0:4433"]\ndata_dir = "/var/lib/barking-node"\n\n[dht]\npublic_addr = [%s]\nbootstrap = [%s]\n' \
+    "$pub" "$list" > "$w/hosts/$d/home/barking/deploy/config/barking-node.toml"
+  printf 'INFO barking_node: node %s started\n' "$id" > "$w/hosts/$d/node.log"
+}
+bulletin() { # bulletin GATE_HOST PORT: the online bulletin, gate id GATEID
+  local p
+  p="$(printf '{"schema":1,"admission":{"open":true,"gates":[{"id":"GATEID","host":"%s","port":%s,"seal":"S"}],"keys":[]}}' "$1" "$2" \
+    | base64 | tr '+/' '-_' | tr -d '=\n')"
+  printf '{"payload":"%s","signatures":[]}\n' "$p" > "$w/bulletin.json"
+}
+A=debian@192.0.2.10 B=debian@192.0.2.11 C=user@203.0.113.20
+toml() { printf '%s' "$w/hosts/$1/home/barking/deploy/config/barking-node.toml"; }
+# Three hosts: A node,relay (IPv4 and IPv6), B node,gate, C node; every
+# bootstrap list right unless the arguments say otherwise.
+world3() {
+  fresh
+  printf '%s\n' "$A ovh node,relay" "$B ovh node,gate" "$C netcup node" > "$inv"
+  mkhost "$A" AAA 192.0.2.10 2001:db8::10 BBB@192.0.2.11:4433 CCC@203.0.113.20:4433
+  mkhost "$B" BBB 192.0.2.11 - CCC@203.0.113.20:4433 AAA@192.0.2.10:4433
+  mkhost "$C" CCC 203.0.113.20 - AAA@192.0.2.10:4433 BBB@192.0.2.11:4433
+  printf 'INFO barking_push: relay RELAYID started\n' > "$w/hosts/$A/relay.log"
+  bulletin gate.barking.nakocorp.com 4435
+}
+writes() { grep -cE "^curl (POST|DELETE)" "$w/curl.log" 2>/dev/null || true; }
+ups() { grep -c "compose.* up " "$w/all.log" || true; }
+
+world3
+mkhost "$C" CCC 203.0.113.20 - AAA@192.0.2.10:4433 OLD@198.51.100.1:4433
+fleet apply
+acode=$code aout="$out"
+lib 'node_toml_bootstrap "$1"' "$(toml "$C")"
+bootc="$out" code=$acode out="$aout"
+check apply_writes_bootstrap_and_restarts_only_changed_nodes eval '[ "$code" -eq 0 ] \
+  && [ "$bootc" = "$(printf "%s\n" AAA@192.0.2.10:4433 BBB@192.0.2.11:4433)" ] \
+  && grep -q "public_addr = \[\"203.0.113.20:4433\"\]" "$(toml "$C")" \
+  && grep -q "compose.*up.*node" "$w/hosts/$C/docker.log" \
+  && ! grep -q "compose" "$w/hosts/$A/docker.log" && ! grep -q "compose" "$w/hosts/$B/docker.log" \
+  && says "OLD@198.51.100.1:4433"'
+
+world3
+fleet apply
+check apply_sets_dns_and_seeds eval '[ "$code" -eq 0 ] \
+  && [ "$(jq -c "[.[] | select(.name == \"push.barking.nakocorp.com\") | .type + \" \" + .content] | sort" "$w/cf/records.json")" = "[\"A 192.0.2.10\",\"AAAA 2001:db8::10\"]" ] \
+  && [ "$(jq -c "[.[] | select(.name == \"gate.barking.nakocorp.com\") | .content]" "$w/cf/records.json")" = "[\"192.0.2.11\"]" ] \
+  && grep -qxF "gh secret set BARKING_SEEDS -R NaKoCorp/Website | AAA@192.0.2.10:4433 BBB@192.0.2.11:4433 CCC@203.0.113.20:4433" "$w/gh.log"'
+check apply_prints_the_app_bootstrap_value says "BARKING_BOOTSTRAP_NODES = AAA@192.0.2.10:4433 BBB@192.0.2.11:4433 CCC@203.0.113.20:4433"
+check apply_sets_the_relay_id_variable eval '[ "$(grep -c "variable set BARKING_RELAY_ID -R NaKoCorp/Website --body RELAYID" "$w/gh.log")" -eq 1 ]'
+: > "$w/curl.log"; : > "$w/gh.log"; : > "$w/all.log"
+fleet apply
+check apply_twice_changes_nothing eval '[ "$code" -eq 0 ] && [ "$(writes)" -eq 0 ] && [ "$(ups)" -eq 0 ] && [ ! -s "$w/gh.log" ]'
+
+world3
+fleet apply --dry-run
+check apply_dry_run_changes_nothing eval '[ "$code" -eq 0 ] && [ "$(writes)" -eq 0 ] && [ "$(ups)" -eq 0 ] && [ ! -s "$w/gh.log" ] \
+  && says "would gate.barking.nakocorp.com: create A 192.0.2.11" && says "would set BARKING_SEEDS"'
+
+world3
+mkhost "$C" CCC 203.0.113.20 - AAA@192.0.2.10:4433 OLD@198.51.100.1:4433
+printf '[{"id":"g1","type":"A","name":"gate.barking.nakocorp.com","content":"192.0.2.11"},{"id":"g2","type":"A","name":"gate.barking.nakocorp.com","content":"198.51.100.7"}]' > "$w/cf/records.json"
+echo forever > "$w/hosts/$B/down"
+fleet apply
+check apply_reports_an_unreachable_host_and_goes_on eval '[ "$code" -eq 1 ] && says "$B" \
+  && [ "$(jq -c "[.[] | select(.name == \"gate.barking.nakocorp.com\") | .id] | sort" "$w/cf/records.json")" = "[\"g1\",\"g2\"]" ] \
+  && grep -q "compose.*up.*node" "$w/hosts/$C/docker.log" \
+  && jq -e "any(.[]; .name == \"push.barking.nakocorp.com\")" "$w/cf/records.json" >/dev/null'
+
+world3
+echo timeout > "$w/probe/192.0.2.11:4435"
+fleet apply
+check apply_does_not_publish_a_silent_service eval '[ "$code" -eq 1 ] && says "192.0.2.11:4435" && says "4433-4435" \
+  && ! jq -e "any(.[]; .name == \"gate.barking.nakocorp.com\")" "$w/cf/records.json" >/dev/null'
 
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

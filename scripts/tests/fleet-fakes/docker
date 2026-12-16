@@ -3,6 +3,7 @@
 #   fail          words (one per line): a call that has one of them fails
 #   node-id       identifier printed by `node init` (default NODE<host>)
 #   node.log      the node's log (`docker logs barking-node-1`)
+#   relay.log     the relay's log (`docker logs barking-relay-1`)
 #   containers    `<name> <image>` lines (written by up, cleared by down/stop)
 #   hashes-wrong  the next copy into a volume alters the first file it gets
 #   seed-new-code exit code of `seed-new` (default 0)
@@ -40,6 +41,7 @@ case "$1" in
     esac ;;
   logs)
     [ "$2" = barking-node-1 ] && [ -e "$d/node.log" ] && { cat "$d/node.log"; exit 0; }
+    [ "$2" = barking-relay-1 ] && [ -e "$d/relay.log" ] && { cat "$d/relay.log"; exit 0; }
     echo "Error response from daemon: No such container: $2" >&2; exit 1 ;;
   ps) cat "$d/containers" 2>/dev/null; exit 0 ;;
   run)

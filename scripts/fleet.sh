@@ -63,5 +63,7 @@ case "$cmd" in
 esac
 
 fleet_load "$FLEET_FILE"
-fleet_err "$cmd: not implemented yet"
-exit 1
+case "$cmd" in
+  apply) fleet_apply ;;
+  *) fleet_err "$cmd: not implemented yet"; exit 1 ;;
+esac
