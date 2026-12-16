@@ -133,7 +133,10 @@ impl DaySecret {
             .expand(&info, rng_seed.as_mut())
             .map_err(|_| AdmissionError::Internal)?;
         // `from_seed` takes the seed by value: wipe ours as soon as the RNG
-        // holds it, rather than at the end of the RSA generation.
+        // holds it, rather than at the end of the RSA generation. The copy
+        // passed by value (on the stack or in registers, inside
+        // `from_seed`) cannot be wiped from here; accepted for the same
+        // reason as the HKDF key above.
         let mut rng = ChaCha20Rng::from_seed(*rng_seed);
         drop(rng_seed);
         let kp = KeyPairSha384PSSDeterministic::generate(&mut rng, TOKEN_BYTES * 8)
