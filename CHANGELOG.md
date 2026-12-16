@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0](https://github.com/NaKoCorp/Barking/compare/v0.14.2...v0.15.0) (2026-12-16)
+
+
+### Features
+
+* **gate:** copies serve the same day keys, derived from a shared seed, on UDP 4435 ([#181](https://github.com/NaKoCorp/Barking/issues/181)) ([b5e0fa3](https://github.com/NaKoCorp/Barking/commit/b5e0fa3d83762b99f568339ef3df3e6a18e25ca7))
+* **scripts:** fleet, one inventory for NakoCorp nodes, relays and gates ([#182](https://github.com/NaKoCorp/Barking/issues/182)) ([68f4852](https://github.com/NaKoCorp/Barking/commit/68f48521f49010d20336ad224ea5c5ace0a59392))
+
 ## [0.14.2](https://github.com/NaKoCorp/Barking/compare/v0.14.1...v0.14.2) (2026-12-15)
 
 
