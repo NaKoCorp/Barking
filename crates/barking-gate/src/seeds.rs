@@ -27,18 +27,25 @@ fn invalid(name: &str, why: &str) -> io::Error {
     )
 }
 
-/// The start day of a file named `<digits>.key`, if it is one.
-fn start_of(name: &str) -> Option<u32> {
-    let digits = name.strip_suffix(".key")?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+/// The start day of a file named `<start>.key`, where `<start>` is the
+/// canonical decimal form of a `u32`. `None` for a file that is not a seed
+/// file (no `.key` suffix); an error for a `.key` file with any other stem.
+fn start_of(name: &str) -> io::Result<Option<u32>> {
+    let Some(stem) = name.strip_suffix(".key") else {
+        return Ok(None);
+    };
+    match stem.parse::<u32>() {
+        Ok(start) if start.to_string() == stem => Ok(Some(start)),
+        _ => Err(invalid(
+            name,
+            "the name must be <start day>.key in plain decimal",
+        )),
     }
-    digits.parse().ok()
 }
 
 /// Reads one seed file. Errors name the file, never its content.
 fn read_seed(path: &Path, name: &str) -> io::Result<Zeroizing<[u8; 32]>> {
-    let text = Zeroizing::new(fs::read(path)?);
+    let text = Zeroizing::new(fs::read(path).map_err(|e| invalid(name, &e.to_string()))?);
     let hex = match text.as_slice() {
         [hex @ .., b'\n'] if hex.len() == 64 => hex,
         _ => return Err(invalid(name, "expected 64 hex digits and a newline")),
@@ -63,7 +70,7 @@ impl Seeds {
             let entry = entry?;
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
-            let Some(start) = start_of(&name) else {
+            let Some(start) = start_of(&name)? else {
                 continue;
             };
             seeds.insert(start, read_seed(&entry.path(), &name)?);
@@ -100,7 +107,8 @@ impl Seeds {
         }
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.fill_bytes(&mut *seed);
-        let mut text = Zeroizing::new(HEXLOWER.encode(&*seed));
+        let mut text = Zeroizing::new(String::with_capacity(65));
+        text.push_str(&HEXLOWER.encode(&*seed));
         text.push('\n');
         write_private(&path, text.as_bytes())
     }
@@ -190,6 +198,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("notes.txt"), "not a seed").unwrap();
         assert!(Seeds::open(dir.path()).unwrap().starts().is_empty());
+    }
+
+    #[test]
+    fn a_non_canonical_seed_name_is_refused() {
+        let good = format!("{}\n", "ab".repeat(32));
+        for name in ["0100.key", "abc.key", "99999999999.key", ".key", "+5.key"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(name), &good).unwrap();
+            let err = Seeds::open(dir.path()).err().expect("refused");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}");
+            assert!(err.to_string().contains(name), "{err}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("100.key.bak"), &good).unwrap();
+        assert!(Seeds::open(dir.path()).unwrap().starts().is_empty());
+        std::fs::create_dir(dir.path().join("5.key")).unwrap();
+        let err = Seeds::open(dir.path()).err().expect("refused");
+        assert!(err.to_string().contains("5.key"), "{err}");
     }
 
     #[test]
