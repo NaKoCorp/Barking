@@ -497,3 +497,173 @@ fleet_apply() {
   echo "BARKING_BOOTSTRAP_NODES = $(seeds_value)"
   return "$rc"
 }
+
+# --- deploying roles on a host (fleet add) ------------------------------------
+
+# shellcheck source=scripts/replica-lib.sh
+. "$fleet_lib_dir/replica-lib.sh"
+FLEET_ROOT="${FLEET_ROOT:-${BARKING_ROOT:-$(cd "$fleet_lib_dir/.." && pwd)}}"
+FLEET_NODE_VOLUME=barking_node-data
+FLEET_RELAY_VOLUME=barking_relay-secrets
+FLEET_GATE_VOLUME=barking_gate-data
+# A path on the remote host, expanded there.
+# shellcheck disable=SC2088
+FLEET_PUSH_TOML="~/barking/deploy/config/barking-push.toml"
+
+# The version the other servers run (deploy/.env of the first that answers).
+fleet_version_running() {
+  local s v
+  for s in ${FLEET_SSH[@]+"${FLEET_SSH[@]}"}; do
+    [ "$s" != "$1" ] || continue
+    v="$(on "$s" 'sed -n "s/^BARKING_VERSION=//p" ~/barking/deploy/.env 2>/dev/null')" || continue
+    [ -z "$v" ] || { echo "$v"; return 0; }
+  done
+  return 1
+}
+
+# Copies deploy/compose.yaml, docker/ and the release binaries ROLES need for
+# SSH's architecture to SSH:~/barking, then writes deploy/.env (VERSION) and,
+# if it has none, the node configuration (the addresses discovered).
+deploy_files() { # SSH ROLES VERSION
+  local s="$1" roles="$2" version="$3" arch bins="" b name sums="$FLEET_ROOT/dist/SHA256SUMS" ipv6=false listen="0.0.0.0" pub="" a
+  [ -f "$sums" ] || { fleet_err "no release in $FLEET_ROOT/dist (SHA256SUMS missing); see docs/en/server/compose.md"; return 1; }
+  arch="$(on "$s" 'uname -m')" || { fleet_err "$s: cannot run commands over ssh"; return 1; }
+  case "$arch" in x86_64 | amd64) arch=x86_64 ;; aarch64 | arm64) arch=aarch64 ;; *) fleet_err "$s: unsupported architecture $arch"; return 1 ;; esac
+  local wanted="node"
+  case ",$roles," in *,relay,*) wanted="$wanted push" ;; esac
+  case ",$roles," in *,gate,*) wanted="$wanted gate" ;; esac
+  for b in $wanted; do
+    name="barking-$b-$version-$arch-unknown-linux-musl"
+    grep -q "  $name\$" "$sums" && [ -f "$FLEET_ROOT/dist/$name" ] \
+      || { fleet_err "$name is missing from $FLEET_ROOT/dist (or from its SHA256SUMS)"; return 1; }
+    bins="$bins dist/$name"
+  done
+  echo "==> $s: copying the deployment and the release $version" >&2
+  # shellcheck disable=SC2086 # one file per word
+  COPYFILE_DISABLE=1 tar -C "$FLEET_ROOT" -cf - deploy/compose.yaml docker dist/SHA256SUMS $bins \
+    | on_in "$s" 'mkdir -p ~/barking && tar -C ~/barking -xf -' || { fleet_err "$s: cannot copy the deployment"; return 1; }
+  [ "$(state_get "$s" ipv6)" = - ] || { ipv6=true; listen="[::]"; }
+  printf 'BARKING_VERSION=%s\nBARKING_IPV6=%s\n' "$version" "$ipv6" \
+    | on_in "$s" 'mkdir -p ~/barking/deploy/config && cat > ~/barking/deploy/.env' || return 1
+  if ! on "$s" "test -f $FLEET_NODE_TOML"; then
+    for a in $(fleet_addrs "$s"); do pub="$pub${pub:+, }\"$(fleet_hostport "$a" "$FLEET_NODE_PORT")\""; done
+    [ -n "$pub" ] || { fleet_err "$s: no public address found (behind NAT?)"; return 1; }
+    printf '# Written by scripts/fleet.sh; see docs/deploy/barking-node.toml for every key.\nlisten = ["%s:%s"]\ndata_dir = "/var/lib/barking-node"\n\n[dht]\n# Published in the node'"'"'s signed record; reachable on UDP %s.\npublic_addr = [%s]\nbootstrap = []\n' \
+      "$listen" "$FLEET_NODE_PORT" "$FLEET_NODE_PORT" "$pub" | on_in "$s" "cat > $FLEET_NODE_TOML" || return 1
+  fi
+}
+
+# Builds and starts the node on SSH; creates its identity only if its volume
+# does not exist (an identity is never replaced).
+deploy_node() { # SSH
+  local s="$1" out id
+  on "$s" 'cd ~/barking/deploy && docker compose build node' >&2 || { fleet_err "$s: node image build failed"; return 1; }
+  if ! on "$s" "docker volume inspect $FLEET_NODE_VOLUME >/dev/null 2>&1"; then
+    echo "==> $s: creating the node identity" >&2
+    out="$(on "$s" 'cd ~/barking/deploy && docker compose run --rm node init --config /etc/barking-node.toml')" \
+      || { fleet_err "$s: barking-node init failed"; return 1; }
+    id="$(printf '%s\n' "$out" | sed -n 's/^identifier *: *//p')"
+    [ -z "$id" ] || state_set "$s" node_id "$id"
+  fi
+  on "$s" 'cd ~/barking/deploy && docker compose up -d node' >&2 || { fleet_err "$s: cannot start the node"; return 1; }
+}
+
+# The first host other than SSH with ROLE that answers, or fails.
+fleet_source_for() { # ROLE SSH
+  local h
+  for h in $(fleet_with_role "$1"); do
+    [ "$h" != "$2" ] || continue
+    fleet_is_down "$h" && continue
+    on "$h" 'docker info >/dev/null 2>&1' && { echo "$h"; return 0; }
+  done
+  return 1
+}
+
+# Removes VOLUME on SSH after a failed copy, so that add can run again.
+fleet_drop_volume() { on "$1" "docker volume rm -f $2" >/dev/null 2>&1 || fleet_err "$1: remove the volume $2 by hand (docker volume rm $2)"; }
+
+# Lists the top-level names in VOLUME on SSH.
+volume_list() { on "$1" "docker run --rm --network none -v $2:/v:ro $REPLICA_ALPINE sh -c 'cd /v && ls'"; }
+
+# Copies FILE... from VOLUME on FROM to SSH and compares their sums; on a
+# mismatch removes the target's volume and fails.
+copy_checked() { # FROM SSH VOLUME FILE...
+  local from="$1" s="$2" v="$3" f hashed=""
+  shift 3
+  echo "==> $s: copying $* from $from (container to container)" >&2
+  stream_files "$from" "$v" "$s" "$v" "$@" || { fleet_drop_volume "$s" "$v"; fleet_err "$s: copy from $from failed"; return 1; }
+  for f in "$@"; do case "$f" in seeds | days) hashed="$hashed $f/" ;; *) hashed="$hashed $f" ;; esac; done
+  # shellcheck disable=SC2086 # one file per word
+  same_hashes "$from" "$v" "$s" "$v" $hashed || {
+    fleet_drop_volume "$s" "$v"
+    fleet_err "$s: key hash mismatch after the copy from $from; nothing started, the copy removed"
+    return 1
+  }
+}
+
+# Deploys the relay on SSH: the relay keys and APNs key of an existing copy,
+# its configuration (listen adapted), then starts it.
+deploy_relay() { # SSH FROM
+  local s="$1" from="$2" files="" f conf listen="0.0.0.0"
+  for f in $(volume_list "$from" "$FLEET_RELAY_VOLUME"); do
+    case "$f" in node.key | apns.p8 | seal[1-9]*.key) files="$files $f" ;; esac
+  done
+  case "$files" in *node.key*) ;; *) fleet_err "$from: no relay keys in $FLEET_RELAY_VOLUME"; return 1 ;; esac
+  # shellcheck disable=SC2086 # one file per word
+  copy_checked "$from" "$s" "$FLEET_RELAY_VOLUME" $files || return 1
+  conf="$(on "$from" "cat $FLEET_PUSH_TOML")" || { fleet_err "$from: cannot read $FLEET_PUSH_TOML"; return 1; }
+  [ "$(state_get "$s" ipv6)" = - ] || listen="[::]"
+  printf '%s\n' "$conf" | sed "s/^listen = .*/listen = [\"$listen:$FLEET_RELAY_PORT\"]/" \
+    | on_in "$s" "cat > $FLEET_PUSH_TOML" || return 1
+  on "$s" 'cd ~/barking/deploy && docker compose --profile relay up -d --build relay' >&2 \
+    || { fleet_err "$s: cannot start the relay"; return 1; }
+}
+
+# Deploys the gate on SSH: the identity and key seeds of an existing gate
+# (and days/ while the source still has it), or, for the very first gate,
+# `barking-gate init`, whose bulletin entry is printed.
+deploy_gate() { # SSH FROM|-
+  local s="$1" from="$2" files="gate.key node.key seeds" entry
+  if [ "$from" = - ]; then
+    echo "==> $s: first gate: barking-gate init" >&2
+    on "$s" 'cd ~/barking/deploy && docker compose --profile gate build gate' >&2 || { fleet_err "$s: gate image build failed"; return 1; }
+    entry="$(on "$s" "cd ~/barking/deploy && docker compose --profile gate run --rm gate init --data /var/lib/barking-gate --host $FLEET_GATE_NAME --port $FLEET_GATE_PORT")" \
+      || { fleet_err "$s: barking-gate init failed"; return 1; }
+    entry="$(printf '%s\n' "$entry" | grep '^{' | tail -n 1)"
+    state_global_set gate_id "$(printf '%s' "$entry" | jq -r '.id // empty' 2>/dev/null || true)"
+    echo "Publish this gate entry in the moderation bulletin (Website moderation/exclusions.json, admission.gates):"
+    echo "$entry"
+  else
+    volume_list "$from" "$FLEET_GATE_VOLUME" | grep -qx days && files="$files days"
+    # shellcheck disable=SC2086 # one file per word
+    copy_checked "$from" "$s" "$FLEET_GATE_VOLUME" $files || return 1
+  fi
+  on "$s" 'cd ~/barking/deploy && docker compose --profile gate up -d --build gate' >&2 \
+    || { fleet_err "$s: cannot start the gate"; return 1; }
+}
+
+# fleet add: deploys ROLES on SSH, adds its inventory line, then apply.
+fleet_add() { # SSH PROVIDER ROLES VERSION|''
+  local s="$1" provider="$2" roles="$3" version="$4" rfrom="" gfrom=""
+  fleet_index "$s" >/dev/null && { fleet_err "$s is already in the inventory (use set-roles)"; exit 2; }
+  discover "$s" || { fleet_err "$s: unreachable over ssh"; return 1; }
+  [ -n "$version" ] || version="$(fleet_version_running "$s")" || { fleet_err "no running server tells the version: pass --version"; return 1; }
+  case ",$roles," in *,relay,*)
+    rfrom="$(fleet_source_for relay "$s")" || { fleet_err "no relay copy answers to copy the relay keys from"; return 1; } ;;
+  esac
+  case ",$roles," in *,gate,*)
+    if [ -z "$(fleet_with_role gate)" ]; then gfrom=-
+    else gfrom="$(fleet_source_for gate "$s")" || { fleet_err "no gate answers to copy the gate identity from"; return 1; }; fi ;;
+  esac
+  if fleet_dry; then
+    echo "would deploy $roles $version on $s${rfrom:+, relay keys from $rfrom}${gfrom:+, gate from $gfrom}, add it to the inventory, then apply"
+    return 0
+  fi
+  deploy_files "$s" "$roles" "$version" || return 1
+  case ",$roles," in *,node,*) deploy_node "$s" || return 1 ;; esac
+  [ -z "$rfrom" ] || deploy_relay "$s" "$rfrom" || return 1
+  [ -z "$gfrom" ] || deploy_gate "$s" "$gfrom" || return 1
+  fleet_add_line "$s" "$provider" "$roles"
+  fleet_load "$FLEET_FILE"
+  fleet_apply
+}

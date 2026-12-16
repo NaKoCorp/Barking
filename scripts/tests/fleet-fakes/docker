@@ -8,6 +8,12 @@
 #   hashes-wrong  the next copy into a volume alters the first file it gets
 #   seed-new-code exit code of `seed-new` (default 0)
 d="${FAKE_HOST_DIR:?fake docker: not on a fake host}"
+# Paths in docker's arguments live in the container: undo the fake ssh's
+# mapping of /etc/ and /var/ onto the host's root/.
+for a in "$@"; do
+  case "$a" in "$d/root/"*) a="/${a#"$d/root/"}" ;; esac
+  set -- "$@" "$a"; shift
+done
 ( IFS=$'\t'; printf '%s\n' "$*" ) >> "$d/docker.log"
 printf 'docker %s %s\n' "$FAKE_HOST" "$*" >> "$FAKE_HOSTS/all.log"
 if [ -s "$d/fail" ]; then
@@ -51,7 +57,7 @@ case "$1" in
     script="${!#}"
     case "$script" in "cd /v && "*) ;; *) echo "fake docker: script must start with 'cd /v && '" >&2; exit 1 ;; esac
     cd "$d/vol/$v" || exit 1
-    if [ -e "$d/hashes-wrong" ] && case "$script" in *"tar -x"*) true ;; *) false ;; esac; then
+    if [ -e "$d/hashes-wrong" ] && case "$script" in *"tar "*"-x"*) true ;; *) false ;; esac; then
       rm -f "$d/hashes-wrong"
       sh -c "${script#cd /v && }" || exit
       f="$(find . -type f | sort | head -n 1)"

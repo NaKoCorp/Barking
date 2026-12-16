@@ -20,7 +20,6 @@
 # usage or inventory, 1 any other error. Runs on the macOS bash (3.2).
 set -euo pipefail
 
-# shellcheck disable=SC2034 # used by fleet-lib.sh
 FLEET_ROOT="${BARKING_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # shellcheck source=scripts/fleet-lib.sh
 . "$(dirname "$0")/fleet-lib.sh"
@@ -48,6 +47,18 @@ case "$cmd" in
     ;;
   add)
     [ "$#" -ge 3 ] || usage_error "add expects SSH PROVIDER ROLES"
+    add_ssh="$1" add_provider="$2" add_roles="$3" add_version=""
+    shift 3
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --version) [ "$#" -ge 2 ] || usage_error "--version expects a value"; add_version="$2"; shift 2 ;;
+        *) usage_error "add: unknown option $1" ;;
+      esac
+    done
+    ssh_dest "$add_ssh" || usage_error "invalid ssh destination $add_ssh"
+    case "$add_provider" in ovh | netcup) ;; *) usage_error "unknown provider $add_provider (ovh or netcup)" ;; esac
+    fleet_valid_roles "$add_roles" || usage_error "invalid roles $add_roles (node, relay, gate, comma-separated)"
+    case "$add_version" in *[!0-9A-Za-z.-]*) usage_error "--version: invalid version $add_version" ;; esac
     ;;
   remove)
     [ "$#" -ge 1 ] || usage_error "remove expects SSH"
@@ -65,5 +76,6 @@ esac
 fleet_load "$FLEET_FILE"
 case "$cmd" in
   apply) fleet_apply ;;
+  add) fleet_add "$add_ssh" "$add_provider" "$add_roles" "$add_version" ;;
   *) fleet_err "$cmd: not implemented yet"; exit 1 ;;
 esac

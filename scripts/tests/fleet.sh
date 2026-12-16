@@ -341,5 +341,114 @@ check same_hashes_detects_a_mismatch [ "$code" -eq 1 ]
 rlib 'volume_hashes "$1" barking_gate-data nothing.key' "$S"
 check volume_hashes_fails_on_a_missing_file [ "$code" -ne 0 ]
 
+# --- Task 6: fleet add --------------------------------------------------------
+
+# A repository copy with a verified-release stand-in for 0.15.0 in dist/.
+mkroot() {
+  ROOT="$w/repo"
+  mkdir -p "$ROOT/dist"
+  cp -R "$racine/deploy" "$racine/docker" "$ROOT/"
+  rm -rf "$ROOT/deploy/config" "$ROOT/deploy/.env"
+  local b a
+  for a in x86_64 aarch64; do
+    for b in node push gate; do echo "$b-$a" > "$ROOT/dist/barking-$b-0.15.0-$a-unknown-linux-musl"; done
+  done
+  (cd "$ROOT/dist" && for b in barking-*; do printf '%s  %s\n' "$(cksum < "$b" | cut -d' ' -f1)" "$b"; done) > "$ROOT/dist/SHA256SUMS"
+}
+# A fresh server for add: no deployment, addresses on eth0.
+newhost() { host "$1"; echo "$2" > "$w/hosts/$1/addr4"; }
+# R: an existing relay copy (node,relay); G: an existing gate (node,gate).
+R=debian@192.0.2.10 G=debian@192.0.2.11 T=debian@192.0.2.30
+world_add() {
+  fresh
+  mkroot
+  printf '%s\n' "$R ovh node,relay" "$G ovh node,gate" > "$inv"
+  mkhost "$R" AAA 192.0.2.10 - BBB@192.0.2.11:4433
+  mkhost "$G" BBB 192.0.2.11 - AAA@192.0.2.10:4433
+  printf 'INFO barking_push: relay RELAYID started\n' > "$w/hosts/$R/relay.log"
+  local rv="$w/hosts/$R/vol/barking_relay-secrets" gv="$w/hosts/$G/vol/barking_gate-data"
+  mkdir -p "$rv" "$gv/seeds" "$w/hosts/$R/vol/barking_node-data" "$w/hosts/$G/vol/barking_node-data"
+  echo RELAY-NODE-KEY > "$rv/node.key"; echo SEAL1 > "$rv/seal1.key"; echo APNS > "$rv/apns.p8"
+  printf 'listen = ["0.0.0.0:4434"]\nnode_key_file = "/var/lib/barking-push/node.key"\nseal_keys = [\n  { id = 1, file = "/var/lib/barking-push/seal1.key" },\n]\n\n[apns]\nteam_id = "ABCDE12345"\nkey_id = "KLMNO12345"\ntopic = "com.nakocorp.barking"\nkey_file = "/var/lib/barking-push/apns.p8"\n' \
+    > "$w/hosts/$R/home/barking/deploy/config/barking-push.toml"
+  echo GATE-KEY > "$gv/gate.key"; echo GATE-NODE > "$gv/node.key"; echo SEED100 > "$gv/seeds/100.key"
+  bulletin gate.barking.nakocorp.com 4435
+  newhost "$T" 192.0.2.30
+  echo CCC > "$w/hosts/$T/node-id"
+}
+tlog() { cat "$w/hosts/$T/docker.log" 2>/dev/null; }
+
+world_add
+mkdir -p "$w/hosts/$T/vol/barking_node-data"; echo OLD-ID > "$w/hosts/$T/vol/barking_node-data/node.key"
+printf 'INFO barking_node: node CCC started\n' > "$w/hosts/$T/node.log"
+fleet add "$T" ovh node --version 0.15.0
+check add_node_copies_release_and_keeps_existing_identity eval '[ "$code" -eq 0 ] \
+  && [ "$(cat "$w/hosts/$T/vol/barking_node-data/node.key")" = OLD-ID ] && ! tlog | grep -q "node	init" \
+  && grep -qx "BARKING_VERSION=0.15.0" "$w/hosts/$T/home/barking/deploy/.env" \
+  && [ -f "$w/hosts/$T/home/barking/dist/barking-node-0.15.0-x86_64-unknown-linux-musl" ] \
+  && [ -f "$w/hosts/$T/home/barking/deploy/compose.yaml" ] \
+  && grep -q "public_addr = \[\"192.0.2.30:4433\"\]" "$(toml "$T")" \
+  && grep -q "^$T  *ovh  *node$" "$inv" && tlog | grep -q "compose	up	-d"'
+
+world_add
+fleet add "$T" ovh node
+check add_node_defaults_to_the_fleet_version_and_creates_an_identity eval '[ "$code" -eq 0 ] \
+  && grep -qx "BARKING_VERSION=0.15.0" "$w/hosts/$T/home/barking/deploy/.env" && tlog | grep -q "node	init"'
+
+world_add
+mkdir -p "$w/hosts/$T/vol/barking_node-data"
+printf 'INFO barking_node: node CCC started\n' > "$w/hosts/$T/node.log"
+fleet add "$T" ovh node,relay --version 0.15.0
+check add_relay_on_a_host_with_a_node eval '[ "$code" -eq 0 ] \
+  && cmp -s "$w/hosts/$R/vol/barking_relay-secrets/seal1.key" "$w/hosts/$T/vol/barking_relay-secrets/seal1.key" \
+  && cmp -s "$w/hosts/$R/vol/barking_relay-secrets/apns.p8" "$w/hosts/$T/vol/barking_relay-secrets/apns.p8" \
+  && grep -q "key_id = \"KLMNO12345\"" "$w/hosts/$T/home/barking/deploy/config/barking-push.toml" \
+  && tlog | grep -q "compose	--profile	relay	up	-d" \
+  && jq -e "any(.[]; .name == \"push.barking.nakocorp.com\" and .content == \"192.0.2.30\")" "$w/cf/records.json" >/dev/null \
+  && ! says APNS && ! says SEAL1'
+
+world_add
+fleet add "$T" ovh gate --version 0.15.0
+check add_gate_copies_identity_and_seeds eval '[ "$code" -eq 0 ] \
+  && cmp -s "$w/hosts/$G/vol/barking_gate-data/gate.key" "$w/hosts/$T/vol/barking_gate-data/gate.key" \
+  && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/100.key" "$w/hosts/$T/vol/barking_gate-data/seeds/100.key" \
+  && [ ! -e "$w/hosts/$T/vol/barking_gate-data/days" ] \
+  && tlog | grep -q "compose	--profile	gate	up	-d" && ! tlog | grep -q "gate	init" \
+  && jq -e "any(.[]; .name == \"gate.barking.nakocorp.com\" and .content == \"192.0.2.30\")" "$w/cf/records.json" >/dev/null'
+world_add
+mkdir -p "$w/hosts/$G/vol/barking_gate-data/days"; echo DAY > "$w/hosts/$G/vol/barking_gate-data/days/99.der"
+fleet add "$T" ovh gate --version 0.15.0
+check add_gate_copies_days_while_the_source_has_them eval '[ "$code" -eq 0 ] \
+  && cmp -s "$w/hosts/$G/vol/barking_gate-data/days/99.der" "$w/hosts/$T/vol/barking_gate-data/days/99.der"'
+
+world_add
+printf '%s\n' "$R ovh node,relay" > "$inv"
+fleet add "$T" ovh node,gate --version 0.15.0
+check first_gate_runs_init eval '[ "$code" -eq 0 ] \
+  && tlog | grep -q "gate	init	--data	/var/lib/barking-gate	--host	gate.barking.nakocorp.com	--port	4435" \
+  && says "\"host\":\"gate.barking.nakocorp.com\"" && says bulletin'
+
+world_add
+echo timeout > "$w/probe/192.0.2.30:4435"
+fleet add "$T" ovh gate --version 0.15.0
+check add_does_not_publish_an_unreachable_service eval '[ "$code" -eq 1 ] && says "4433-4435" \
+  && ! jq -e "any(.[]; .content == \"192.0.2.30\")" "$w/cf/records.json" >/dev/null'
+
+world_add
+touch "$w/hosts/$T/hashes-wrong"
+fleet add "$T" ovh gate --version 0.15.0
+check add_refuses_a_mismatched_key_hash eval '[ "$code" -eq 1 ] && says mismatch \
+  && ! tlog | grep -q "profile	gate	up" && [ ! -e "$w/hosts/$T/vol/barking_gate-data" ] \
+  && ! grep -q "^$T " "$inv"'
+
+world_add
+fleet add "$T" ovh node,gate --version 0.15.0 --dry-run
+check add_dry_run_changes_nothing eval '[ "$code" -eq 0 ] && [ ! -e "$w/hosts/$T/home/barking" ] && ! grep -q "^$T " "$inv" \
+  && ! tlog | grep -qE "compose|run|volume" && says "would"'
+
+world_add
+fleet add "$R" ovh node
+check add_refuses_a_listed_host eval '[ "$code" -eq 2 ] && says "already"'
+
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "all fleet checks passed"

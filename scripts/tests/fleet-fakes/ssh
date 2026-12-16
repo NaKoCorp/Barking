@@ -29,9 +29,11 @@ if [ -e "$dir/down" ]; then
 fi
 cmd="$*"
 r="$dir/root"
-cmd="${cmd//\/etc\//$r/etc/}"
-cmd="${cmd//\/var\//$r/var/}"
-cmd="${cmd//\/proc\//$r/proc/}"
+# Through a marker, so that a /var/ inside $r is not rewritten again.
+cmd="${cmd//\/etc\//@ROOT@/etc/}"
+cmd="${cmd//\/var\//@ROOT@/var/}"
+cmd="${cmd//\/proc\//@ROOT@/proc/}"
+cmd="${cmd//@ROOT@/$r}"
 mkdir -p "$dir/home"
 cd "$dir/home" || exit 255
 HOME="$dir/home" FAKE_HOST="$host" FAKE_HOST_DIR="$dir" exec sh -c "$cmd"
