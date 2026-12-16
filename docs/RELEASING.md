@@ -124,6 +124,23 @@ Check the version that the next release pull request proposes, and set it with `
 
 The NotificationService extension carries the `com.apple.developer.usernotifications.filtering` entitlement: it lets the extension drop a wake-up that has nothing to show (a removed reaction, content set aside, a copy of my own message). Apple grants it per team, on request. Until it is granted to the team, no signed TestFlight or App Store build can be produced (the provisioning profile would not carry it). Merging before is fine. The code does not branch on the entitlement.
 
+## iOS archive
+
+`scripts/ios-archive.sh` builds the Rust library, archives the Release configuration and exports it:
+
+- `adhoc`: for the devices of the team's Ad Hoc profile. It gets production APNs tokens, as TestFlight does, so the public push relays wake it. `--install <UDID>` puts it on a connected iPhone (`xcrun devicectl list devices` gives the UDID).
+- `appstore`: for App Store Connect (TestFlight).
+
+The script reads the team from `apple/Local.xcconfig`. It fails if the app is not signed for the production APNs environment, or if `NotificationService` lacks the filtering entitlement.
+
+Run it from `apple/`:
+
+    cd apple && ../scripts/ios-archive.sh adhoc --install <UDID>
+
+The App Store Compliance guard checks every archive and export before it runs, and it scans the directory a leading `cd` names. From the repository root it also scans the server crates. Their test strings (`127.0.0.1` in `#[cfg(test)]` modules) then count as a release backend, a critical finding that blocks the archive. From `apple/` it scans the app alone.
+
+A development build gets sandbox APNs tokens. The public push relays serve production only, so they count such a token as `invalid` and never wake that phone. Test notifications with the Ad Hoc export.
+
 ## Protocol 4
 
 The client lifetime of a packet goes from 24 hours to 7 days (`DEFAULT_TTL_SECS`, issue #21). Only a node that speaks protocol 4 accepts such an expiry: the client deposits a 7-day packet on protocol 4 responsibles only, passing over protocol 3 ones, so such a packet lives only on protocol 4 nodes.
