@@ -152,7 +152,7 @@ fn run(data: &Path, listen: &[String], url: String) -> Result<(), BoxError> {
     let seal = load_seal(data)?;
     let key = load_node_key(data)?;
     let node_id = NodeId::from_public_key(&key.verifying_key());
-    let issuer = Arc::new(Issuer::new(seal, &data.join("days"), unix_now(), AHEAD)?);
+    let issuer = Arc::new(Issuer::new(seal, data, unix_now(), AHEAD)?);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

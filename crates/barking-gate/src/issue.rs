@@ -18,6 +18,7 @@ use barking_proto::GateDayKey;
 use barking_proto::admission::day_of;
 
 use crate::keys::DayKeys;
+use crate::seeds::Seeds;
 
 /// Batches per root identity and day (spec §8.3: 4 096 packets).
 pub const QUOTA_BATCHES: u8 = 32;
@@ -74,12 +75,18 @@ pub struct Issuer {
 }
 
 impl Issuer {
-    /// With the seal key `seal` and the day keys of `days` (slid to the day
-    /// of `now`, `ahead` days held).
-    pub fn new(seal: GateKey, days: &Path, now: u64, ahead: u32) -> std::io::Result<Issuer> {
+    /// With the seal key `seal` and the day keys of `data/days` and
+    /// `data/seeds` (slid to the day of `now`, `ahead` days held).
+    pub fn new(seal: GateKey, data: &Path, now: u64, ahead: u32) -> std::io::Result<Issuer> {
+        let seeds = Seeds::open(&data.join("seeds"))?;
         Ok(Issuer {
             seal,
-            keys: Mutex::new(DayKeys::open(days, day_of(now), ahead)?),
+            keys: Mutex::new(DayKeys::open(
+                &data.join("days"),
+                seeds,
+                day_of(now),
+                ahead,
+            )?),
             quota: Mutex::new(Quota::default()),
             exclusions: RwLock::new(Arc::new(HashSet::new())),
             stats: Stats::default(),
@@ -222,6 +229,10 @@ pub(crate) mod tests {
 
     pub fn issuer(dir: &Path) -> Issuer {
         let seal = GateKey::from_secret(&[8; 32]);
+        let seeds = dir.join("seeds");
+        if !seeds.exists() {
+            Seeds::create(&seeds, day_of(NOW), &mut rand::rng()).unwrap();
+        }
         Issuer::new(seal, dir, NOW, 2).unwrap()
     }
 

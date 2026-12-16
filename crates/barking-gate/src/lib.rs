@@ -68,8 +68,8 @@ pub async fn refresh_loop(
         }
         let issuer2 = issuer.clone();
         match tokio::task::spawn_blocking(move || issuer2.slide(unix_now())).await {
-            Ok(Ok(n)) if n > 0 => tracing::info!("day keys: {n} created"),
-            Ok(Err(e)) => tracing::error!("day keys not created: {e}"),
+            Ok(Ok(n)) if n > 0 => tracing::info!("day keys: {n} derived"),
+            Ok(Err(e)) => tracing::error!("day keys not derived: {e}"),
             _ => {}
         }
         let wait = barking_proto::bulletin_fetch::next_wait(failures, REFRESH);

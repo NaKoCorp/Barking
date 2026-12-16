@@ -1,8 +1,9 @@
-//! The gate's day keys (spec §8.5): one RSA-2048 pair per UTC day, created
-//! `AHEAD` days ahead, the private halves on disk (`days/<day>.der`, PKCS#8,
-//! mode 0600), the past `KEEP_PAST` days kept so that the site can still
-//! publish their public halves (copies whose token is that old), older ones
-//! deleted.
+//! The gate's day keys (spec §8.5): one RSA-2048 pair per UTC day, held
+//! `AHEAD` days ahead, the past `KEEP_PAST` days kept so that the site can
+//! still publish their public halves (copies whose token is that old),
+//! older ones deleted. A key is read from `days/<day>.der` (PKCS#8) when
+//! that file exists, else derived from the day's seed (`seeds`); derived
+//! keys are never written.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 use barking_proto::GateDayKey;
 use barking_proto::admission::DaySecret;
 
+use crate::seeds::Seeds;
+
 /// Days the gate holds a key for, today included (spec §8.5: 14 ahead).
 pub const AHEAD: u32 = 14;
 /// Past days whose keys stay listed (spec §8.5: copies up to 8 days old).
@@ -21,6 +24,7 @@ pub const KEEP_PAST: u32 = 8;
 /// The day keys, loaded from and kept in `dir`.
 pub struct DayKeys {
     dir: PathBuf,
+    seeds: Seeds,
     ahead: u32,
     secrets: BTreeMap<u32, DaySecret>,
 }
@@ -31,8 +35,9 @@ fn invalid(what: &str) -> io::Error {
 
 impl DayKeys {
     /// Loads the keys in `dir` (created if missing), then slides the window
-    /// to `today`, holding `ahead` days from today on.
-    pub fn open(dir: &Path, today: u32, ahead: u32) -> io::Result<DayKeys> {
+    /// to `today`, holding `ahead` days from today on. A day of the window
+    /// with neither a file nor a seed is an error.
+    pub fn open(dir: &Path, seeds: Seeds, today: u32, ahead: u32) -> io::Result<DayKeys> {
         fs::create_dir_all(dir)?;
         let mut secrets = BTreeMap::new();
         for entry in fs::read_dir(dir)? {
@@ -51,6 +56,7 @@ impl DayKeys {
         }
         let mut keys = DayKeys {
             dir: dir.to_owned(),
+            seeds,
             ahead,
             secrets,
         };
@@ -58,8 +64,10 @@ impl DayKeys {
         Ok(keys)
     }
 
-    /// Creates the missing keys of `today .. today + ahead`, and deletes
-    /// those older than `today - KEEP_PAST`. Returns the number created.
+    /// Deletes the keys (and seeds) older than `today - KEEP_PAST`, and
+    /// derives the missing keys of `today .. today + ahead` from the seeds,
+    /// writing nothing. Returns the number derived. A day with neither a key
+    /// nor a seed is an error, returned after everything else is done.
     pub fn slide(&mut self, today: u32) -> io::Result<usize> {
         let oldest = today.saturating_sub(KEEP_PAST);
         let stale: Vec<u32> = self.secrets.range(..oldest).map(|(d, _)| *d).collect();
@@ -70,20 +78,26 @@ impl DayKeys {
                 _ => {}
             }
         }
-        let mut created = 0;
+        self.seeds.prune(oldest)?;
+        let mut derived = 0;
+        let mut missing = None;
         for day in today..today.saturating_add(self.ahead) {
             if self.secrets.contains_key(&day) {
                 continue;
             }
-            let secret = DaySecret::generate(day).map_err(|_| invalid("key generation failed"))?;
-            let der = secret
-                .to_der()
-                .map_err(|_| invalid("key encoding failed"))?;
-            write_private(&self.path(day), &der)?;
+            let Some(seed) = self.seeds.seed_for(day) else {
+                missing.get_or_insert(day);
+                continue;
+            };
+            let secret =
+                DaySecret::derive(day, seed).map_err(|_| invalid("key derivation failed"))?;
             self.secrets.insert(day, secret);
-            created += 1;
+            derived += 1;
         }
-        Ok(created)
+        match missing {
+            Some(day) => Err(invalid(&format!("no key seed for day {day}"))),
+            None => Ok(derived),
+        }
     }
 
     fn path(&self, day: u32) -> PathBuf {
@@ -131,33 +145,95 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+
+    use crate::seeds::Seeds;
+
+    fn seeds_with(dir: &Path, starts: &[u32]) -> Seeds {
+        for start in starts {
+            Seeds::create(dir, *start, &mut rand::rng()).unwrap();
+        }
+        Seeds::open(dir).unwrap()
+    }
+
+    fn days(k: &DayKeys) -> Vec<u32> {
+        k.public().iter().map(|k| k.day).collect()
+    }
 
     #[test]
-    fn the_window_slides_across_a_day_with_no_gap() {
+    fn the_window_slides_with_seeds_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let mut keys = DayKeys::open(dir.path(), 100, 3).unwrap();
-        let days = |k: &DayKeys| k.public().iter().map(|k| k.day).collect::<Vec<_>>();
+        let days_dir = dir.path().join("days");
+        let seeds = seeds_with(&dir.path().join("seeds"), &[100]);
+        let mut keys = DayKeys::open(&days_dir, seeds, 100, 3).unwrap();
         assert_eq!(days(&keys), vec![100, 101, 102]);
-        let mode = fs::metadata(dir.path().join("100.der"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
         let before = keys.public();
-        // The next day: one key more ahead, the past kept, nothing missing.
         assert_eq!(keys.slide(101).unwrap(), 1);
         assert_eq!(days(&keys), vec![100, 101, 102, 103]);
         assert_eq!(keys.public()[..3], before[..]);
-        // Ten days later: the past beyond KEEP_PAST is gone, today and the
-        // days ahead are all there.
         keys.slide(111).unwrap();
         let held = days(&keys);
         assert_eq!(held.first(), Some(&(111 - KEEP_PAST)));
         assert!((111..114).all(|d| held.contains(&d)));
-        assert!(!dir.path().join("100.der").exists());
-        // A restart reads the same keys back.
-        let again = DayKeys::open(dir.path(), 111, 3).unwrap();
-        assert_eq!(again.public(), keys.public());
+        assert_eq!(fs::read_dir(&days_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn two_gates_with_the_same_seed_serve_the_same_keys() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let seeds_a = seeds_with(&a.path().join("seeds"), &[100]);
+        fs::create_dir_all(b.path().join("seeds")).unwrap();
+        fs::copy(
+            a.path().join("seeds/100.key"),
+            b.path().join("seeds/100.key"),
+        )
+        .unwrap();
+        let seeds_b = Seeds::open(&b.path().join("seeds")).unwrap();
+        let ka = DayKeys::open(&a.path().join("days"), seeds_a, 100, 2).unwrap();
+        let kb = DayKeys::open(&b.path().join("days"), seeds_b, 100, 2).unwrap();
+        assert_eq!(ka.public(), kb.public());
+    }
+
+    #[test]
+    fn a_key_on_disk_wins_over_the_derived_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let days_dir = dir.path().join("days");
+        fs::create_dir_all(&days_dir).unwrap();
+        let on_disk = DaySecret::generate(100).unwrap();
+        write_private(&days_dir.join("100.der"), &on_disk.to_der().unwrap()).unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[90]);
+        let seed = *seeds.seed_for(100).unwrap();
+        let keys = DayKeys::open(&days_dir, seeds, 100, 2).unwrap();
+        let public = keys.public();
+        assert_eq!(public[0].n, on_disk.public().unwrap().modulus());
+        let derived = DaySecret::derive(101, &seed).unwrap();
+        assert_eq!(public[1].n, derived.public().unwrap().modulus());
+    }
+
+    #[test]
+    fn no_seed_and_no_key_for_a_day_refuses_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds = seeds_with(&dir.path().join("seeds"), &[105]);
+        let err = DayKeys::open(&dir.path().join("days"), seeds, 100, 3)
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("100"), "{err}");
+    }
+
+    #[test]
+    fn a_seed_rotation_inside_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds_dir = dir.path().join("seeds");
+        let seeds = seeds_with(&seeds_dir, &[100, 102]);
+        let old = *seeds.seed_for(100).unwrap();
+        let new = *seeds.seed_for(102).unwrap();
+        let keys = DayKeys::open(&dir.path().join("days"), seeds, 100, 4).unwrap();
+        for (i, seed) in [&old, &old, &new, &new].into_iter().enumerate() {
+            let day = 100 + i as u32;
+            let want = DaySecret::derive(day, seed).unwrap().public().unwrap();
+            assert_eq!(keys.public()[i].n, want.modulus(), "day {day}");
+        }
     }
 }

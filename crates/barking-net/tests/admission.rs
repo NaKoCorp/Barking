@@ -45,6 +45,12 @@ struct Gate {
 fn start_gate() -> Gate {
     let days = tempfile::tempdir().unwrap();
     let (seal, _) = GateKey::generate(&mut rand::rng());
+    barking_gate::seeds::Seeds::create(
+        &days.path().join("seeds"),
+        barking_proto::admission::day_of(now()),
+        &mut rand::rng(),
+    )
+    .unwrap();
     let issuer = Arc::new(barking_gate::Issuer::new(seal, days.path(), now(), 2).unwrap());
     let node_key = key(7);
     let endpoints = barking_gate::server::bind(&["127.0.0.1:0".into()], &node_key).unwrap();
