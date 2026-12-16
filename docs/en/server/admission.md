@@ -79,13 +79,13 @@ barking-gate seed-new --data /var/lib/barking-gate [--start DAY] [--now]
 
 Rotate on a schedule: whoever takes the disk of one copy holds the seeds, and can forge tokens for every day up to the next rotation.
 
-The gate deletes a seed itself once no day it keeps uses it. Never delete a seed by hand, except, during an emergency, the seeds that start today or later: a running copy recomputes the past days that a deleted seed covered from an older seed, or drops them, so it no longer serves the keys of tokens already issued for those days.
+The gate deletes a seed itself once no day it keeps uses it. Never delete a seed by hand, except, during an emergency, the seeds that start today or later, and a seed file the gate reports as malformed: a running copy recomputes the past days that a deleted seed covered from an older seed, or drops them, so it no longer serves the keys of tokens already issued for those days. A crash while writing on a filesystem without hard links can leave an empty or truncated `<start>.key`. The gate then refuses to start, logs an ERROR at each refresh, and `seed-new` exits with 1 naming the file. Delete that file, then copy the good seed again from another copy (or create it again with `seed-new` if no copy has it).
 
 ### Emergency: a copy's disk is lost
 
 Days are counted in days since the Unix epoch (UTC): today is `$(( $(date -u +%s) / 86400 ))`.
 
-1. On every copy, delete every `seeds/<start>.key` file whose start day is today or later: the lost disk held them too, and each would bring compromised keys back from its start day. `seed-new` refuses an emergency seed while such a seed is left: exit code 2, naming those that start after today, and exit code 1 for one that starts today.
+1. On every copy, delete every `seeds/<start>.key` file whose start day is today or later: the lost disk held them too, and each would bring compromised keys back from its start day. `seed-new` refuses an emergency seed while such a seed is left. It reports one refusal at a time: first exit code 1 if a seed starts today, then, once that one is deleted and `seed-new` is run again, exit code 2 naming those that start after today.
 2. On a trusted copy, run `barking-gate seed-new --data /var/lib/barking-gate --start <today> --now`. The new seed starts today.
 3. Copy the new seed file to every other copy. A copy recomputes the days of a seed file whose content changed, even under the same start day: replacing a deleted `seeds/<today>.key` with the new one is enough, with or without a refresh in between.
 4. On every copy, delete the `days/<day>.der` files of today and later, if any: a key in `days/` wins over a computed one, and the compromised disk holds them.
