@@ -119,6 +119,11 @@ impl DaySecret {
     /// salt, info `DAY_KEY_INFO ‖ day` big endian) seeds a ChaCha20 RNG that
     /// drives the RSA-2048 generation, so every gate copy holding the same
     /// secret gets the same key.
+    ///
+    /// The RNG seed and the ChaCha20 state (crate feature `zeroize`) are
+    /// wiped after use. The HKDF pseudorandom key inside `Hkdf` is not: the
+    /// crate does not zeroize it. Accepted, since whoever can read the gate's
+    /// memory can read its seeds anyway.
     pub fn derive(day: u32, seed: &[u8; 32]) -> Result<DaySecret, AdmissionError> {
         let mut info = Vec::with_capacity(DAY_KEY_INFO.len() + 4);
         info.extend_from_slice(DAY_KEY_INFO);
@@ -127,7 +132,10 @@ impl DaySecret {
         hkdf::Hkdf::<sha2::Sha256>::new(None, seed)
             .expand(&info, rng_seed.as_mut())
             .map_err(|_| AdmissionError::Internal)?;
+        // `from_seed` takes the seed by value: wipe ours as soon as the RNG
+        // holds it, rather than at the end of the RSA generation.
         let mut rng = ChaCha20Rng::from_seed(*rng_seed);
+        drop(rng_seed);
         let kp = KeyPairSha384PSSDeterministic::generate(&mut rng, TOKEN_BYTES * 8)
             .map_err(|_| AdmissionError::Internal)?;
         Ok(DaySecret { day, sk: kp.sk })
