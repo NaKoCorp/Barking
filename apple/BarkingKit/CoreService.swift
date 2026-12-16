@@ -690,6 +690,18 @@ public actor CoreService {
         return await runSync("sync", quick: false) { try $0.sync(deadlineMs: Budget.appSyncMs) }
     }
 
+    /// A full sync that starts after the sync in flight, never sharing it: a
+    /// setting the core reads at the start of a sync (the push settings)
+    /// was just changed, and a sync started before would miss it. The
+    /// wake-up subscriptions are placed here, not at the next timer tick.
+    public func syncAfterSettings() async -> SyncOutcome {
+        while let task = inFlight {
+            _ = await task.value
+            if inFlight == task { finish(task) }
+        }
+        return await sync(reason: .pull)
+    }
+
     /// The short sync of a background (receipt) wake, within
     /// `Budget.appQuickSyncMs`: my mailboxes of yesterday and today, and
     /// those where a sent message awaits its receipt; then receipts only.

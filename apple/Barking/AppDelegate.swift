@@ -27,23 +27,46 @@ final class PushToken {
         status = await authorization()
     }
 
+    /// The settings last given to a core by this process (`.some(nil)`:
+    /// push off), to tell a change from a repeat.
+    @ObservationIgnored private var applied: PushSettings??
+
     /// Gives `core` the wake-up settings for the token, or push off when no
     /// relay was built in. Push is off, token or not, while iOS notifications
     /// are denied or not yet asked. Authorized but no token yet: the
     /// settings the core holds stay.
-    func apply(to core: CoreService) async {
+    ///
+    /// Returns true when the settings now differ from the last ones given
+    /// (push just turned on, a new token): the core subscribes only at its
+    /// next full sync, so the caller runs one (`subscribeNow`).
+    @discardableResult
+    func apply(to core: CoreService) async -> Bool {
         await refreshStatus()
-        guard let status else { return }
-        guard PushRelay.allows(status) else {
-            do { try await core.setPush(nil) } catch { failure = String(describing: error) }
-            return
+        guard let status else { return false }
+        let settings: PushSettings?
+        if PushRelay.allows(status) {
+            guard let token else { return false }
+            settings = PushRelay.settings(info: info, token: token)
+        } else {
+            settings = nil
         }
-        guard let token else { return }
         do {
-            try await core.setPush(PushRelay.settings(info: info, token: token))
+            try await core.setPush(settings)
         } catch {
             failure = String(describing: error)
+            return false
         }
+        let changed = applied != .some(settings)
+        applied = .some(settings)
+        return changed
+    }
+
+    /// Applies the settings and, when they changed, places (or cancels) the
+    /// wake-up subscriptions now, with a sync of their own: otherwise the
+    /// first message to a phone closed right after onboarding wakes nothing
+    /// (device test of 2026-12-16).
+    func subscribeNow(_ core: CoreService) async {
+        if await apply(to: core) { _ = await core.syncAfterSettings() }
     }
 }
 
@@ -129,7 +152,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         push.token = deviceToken
         push.hex = hex
         if let core = service() {
-            Task { await push.apply(to: core) }
+            // A first or new token: subscribed now, not at the next timer tick.
+            Task { await push.subscribeNow(core) }
         }
         #if BARKING_DEV
         // Scripted measurements read it from the shared container

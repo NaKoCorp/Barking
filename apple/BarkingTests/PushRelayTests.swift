@@ -117,6 +117,31 @@ final class PushRelayTests: XCTestCase {
         XCTAssertEqual(device.pushSettings.count, 2)
         XCTAssertNil(device.pushSettings.first ?? nil)
         XCTAssertNotNil(device.pushSettings.last ?? nil)
+        // Subscribed at once, not at the next timer tick (device test 2026-12-16).
+        XCTAssertEqual(device.syncCalls, 1)
+    }
+
+    @MainActor
+    func testOnboardingPromptDeniedRunsNoSync() async {
+        let device = await onboardingPush(.denied)
+        XCTAssertEqual(device.syncCalls, 0)
+    }
+
+    @MainActor
+    func testSameSettingsAgainRunNoSync() async {
+        let device = FakeDevice()
+        let core = CoreService(device: device, runner: DirectRunner())
+        let push = PushToken()
+        push.info = info()
+        push.authorization = { .authorized }
+        push.token = token
+        await push.subscribeNow(core)
+        await push.subscribeNow(core)
+        XCTAssertEqual(device.syncCalls, 1)
+        // A new token is a change: subscribed again.
+        push.token = Data([0xB0, 0x01, 0x03])
+        await push.subscribeNow(core)
+        XCTAssertEqual(device.syncCalls, 2)
     }
 
     @MainActor

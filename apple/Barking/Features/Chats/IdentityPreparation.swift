@@ -53,6 +53,102 @@ struct IdentityPreparationBanner: View {
     }
 }
 
+/// Where the notifications of a new phone stand, for "Getting Barking
+/// ready": on in this build and allowed, but no node holds a subscription
+/// yet (`pending`), or held by `nodes` nodes (`ready`). Off, denied or not
+/// asked: Settings › Notifications speaks for it, the card stays out of it.
+@MainActor @Observable
+final class WakeWatch {
+    enum State: Equatable { case unknown, notOurs, pending, ready(nodes: Int) }
+
+    private(set) var state: State = .unknown
+    private let core: CoreService
+    private let push: PushToken
+
+    init(core: CoreService, push: PushToken = .shared) {
+        self.core = core
+        self.push = push
+    }
+
+    var pending: Bool { state == .pending }
+
+    /// Reads now, then after each sync (its end publishes `.network`).
+    func watch() async {
+        await read()
+        for await change in await core.changes where change == .network {
+            await read()
+        }
+    }
+
+    private func read() async {
+        await push.refreshStatus()
+        let instant = (try? await core.notificationPrefs().instant) ?? false
+        guard NotificationsState.resolve(info: push.info, status: push.status, instant: instant) == .on else {
+            state = .notOurs
+            return
+        }
+        // A failed read keeps what was shown: never a false "connecting".
+        guard let status = try? await core.wakeStatus() else { return }
+        state = status.nodes.isEmpty ? .pending : .ready(nodes: status.nodes.count)
+    }
+}
+
+/// "Getting Barking ready": the two things a new phone does once, side by
+/// side, until both are done. The identity's stamp (about a minute, and only
+/// while Barking is on screen) and the notifications' subscriptions on the
+/// relays (one sync once allowed). Without them an invitation waits and a
+/// message to a closed phone wakes nothing, so it says to keep Barking open.
+struct SetupCard: View {
+    /// The stamp's progress, nil once it is ready.
+    let identity: Double?
+    let notifications: WakeWatch.State
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Getting Barking ready").fontWeight(.semibold)
+                Text("Keep Barking open for a minute. Invitations and notifications start once both are done.")
+            }
+            VStack(alignment: .leading, spacing: Space.s2) {
+                step(symbol: "person.badge.key", title: "Identity", done: identity == nil,
+                     detail: identity.map { Text($0, format: .percent.precision(.fractionLength(0))) } ?? Text("Ready"))
+                if let identity {
+                    ProgressView(value: identity)
+                        .tint(Color.accent)
+                        .accessibilityHidden(true)
+                }
+                switch notifications {
+                case .pending:
+                    step(symbol: "bell", title: "Notifications", done: false, detail: Text("Connecting to relays"))
+                case let .ready(nodes):
+                    step(symbol: "bell", title: "Notifications", done: true,
+                         detail: Text("On · \(nodes) relays"))
+                case .unknown, .notOurs:
+                    EmptyView()
+                }
+            }
+        }
+        .font(.bBodySmall)
+        .foregroundStyle(Color.bannerFg)
+        .padding(Space.s3)
+        .background(Color.bannerBg, in: .rect(cornerRadius: Radius.chip))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("setup.card")
+    }
+
+    /// One line: its icon, its name, and where it stands on the trailing edge.
+    private func step(symbol: String, title: LocalizedStringKey, done: Bool, detail: Text) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: done ? "checkmark.circle" : symbol)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            Text(title)
+            Spacer(minLength: Space.s2)
+            detail.monospacedDigit()
+        }
+    }
+}
+
 /// "Preparing your identity… 30 %" under the bar's title of the onboarding's
 /// phrase screens, while the stamp of the identity just created is searched.
 /// A subtitle, not a banner: those screens are for the 24 words, and the

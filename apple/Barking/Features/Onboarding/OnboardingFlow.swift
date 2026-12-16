@@ -81,6 +81,8 @@ struct OnboardingFlow: View {
     /// Asks iOS for the notification permission, then applies the push guard
     /// to `core`: it was created while the status was still undetermined, so
     /// it holds push off, and no foreground transition follows the alert.
+    /// Allowed, the subscriptions are placed at once (`subscribeNow`): a
+    /// phone closed right after onboarding is then already woken.
     static func askForNotifications(
         core: CoreService, push: PushToken = .shared,
         request: @Sendable () async -> Void = {
@@ -88,7 +90,7 @@ struct OnboardingFlow: View {
         }
     ) async {
         await request()
-        await push.apply(to: core)
+        await push.subscribeNow(core)
     }
 }
 

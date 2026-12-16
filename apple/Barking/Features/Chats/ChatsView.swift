@@ -25,6 +25,9 @@ struct ChatsView: View {
     /// "Preparing your identity…" while my card's stamp is searched: the
     /// first screen after the onboarding.
     @State private var stamp: StampWatch
+    /// The notifications' subscriptions, beside the stamp in "Getting
+    /// Barking ready".
+    @State private var wake: WakeWatch
     @State private var adding = false
     /// The "New message" picker is open.
     @State private var composing = false
@@ -49,6 +52,7 @@ struct ChatsView: View {
         _model = State(initialValue: ChatsModel(core: core))
         _exclusion = State(initialValue: ExclusionWatch(core: core))
         _stamp = State(initialValue: StampWatch(core: core))
+        _wake = State(initialValue: WakeWatch(core: core))
     }
 
     var body: some View {
@@ -59,8 +63,8 @@ struct ChatsView: View {
                     ExcludedBanner { showingExclusion = true }
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
-                if stamp.preparing {
-                    IdentityPreparationBanner(fraction: stamp.fraction)
+                if stamp.preparing || wake.pending {
+                    SetupCard(identity: stamp.preparing ? stamp.fraction : nil, notifications: wake.state)
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if PhraseBanner.current != .hidden {
@@ -130,6 +134,7 @@ struct ChatsView: View {
             }
             .sheet(isPresented: $showingExclusion) { ExcludedIdentityView(core: core, since: exclusion.since) }
             .task { await stamp.watch() }
+            .task { await wake.watch() }
             .scrollContentBackground(.hidden)
             .background(Color.surface)
             .refreshable {
