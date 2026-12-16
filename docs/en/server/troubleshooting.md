@@ -66,7 +66,8 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 
 | Log line | Cause |
 |---|---|
-| `origin: lookup failed, retrying in <n> min` | Team Cymru did not answer, or the resolver failed, 3 times in a row. The node retries after 1, 5, then 15 minutes, then hourly, and keeps the last origin it knew. One line right after startup is common: a resolver often fails the first query of a name. |
+| `origin: lookup failed, retrying in <n> min` | Team Cymru did not answer, or the resolver failed, 3 times in a row, and the IP database built into the node does not know the operator of the address. The node retries after 1, 5, then 15 minutes, then hourly, and keeps the last origin it knew. One line right after startup is common: a resolver often fails the first query of a name. |
+| `origin: Team Cymru did not answer in full, origin from the IP base or without a name, retrying in <n> min` | Cymru's first query failed and the origin comes from the IP database built into the node, or its operator name is missing. The report carries the operator number and the country, without a name. The node retries on the same schedule and fills the name in once Cymru answers. |
 | `origin: system DNS configuration unreadable, no lookup` | The node could not read the system resolver configuration (`/etc/resolv.conf`). In a container on an empty base, check that Docker provides one. |
 
 To stop the lookup, set `[info] origin_lookup = false`.

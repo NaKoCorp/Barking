@@ -66,7 +66,8 @@ dht.public_addr: non-routable address (allow_private_addrs = false)
 
 | Ligne de journal | Cause |
 |---|---|
-| `origin: lookup failed, retrying in <n> min` | Team Cymru n'a pas répondu, ou le résolveur a échoué, 3 fois de suite. Le nœud réessaie après 1, 5 puis 15 minutes, puis toutes les heures, et garde la dernière origine connue. Une ligne juste après le démarrage est courante : un résolveur échoue souvent à la première requête d'un nom. |
+| `origin: lookup failed, retrying in <n> min` | Team Cymru n'a pas répondu, ou le résolveur a échoué, 3 fois de suite, et la base d'adresses IP intégrée au nœud ne connaît pas l'opérateur de l'adresse. Le nœud réessaie après 1, 5 puis 15 minutes, puis toutes les heures, et garde la dernière origine connue. Une ligne juste après le démarrage est courante : un résolveur échoue souvent à la première requête d'un nom. |
+| `origin: Team Cymru did not answer in full, origin from the IP base or without a name, retrying in <n> min` | La première requête à Cymru a échoué et l'origine vient de la base d'adresses IP intégrée au nœud, ou le nom de l'opérateur manque. Le bilan porte le numéro de l'opérateur et le pays, sans nom. Le nœud réessaie selon le même calendrier et complète le nom dès que Cymru répond. |
 | `origin: system DNS configuration unreadable, no lookup` | Le nœud n'a pas pu lire la configuration du résolveur du système (`/etc/resolv.conf`). Dans un conteneur sur une base vide, vérifiez que Docker en fournit une. |
 
 Pour arrêter la recherche, réglez `[info] origin_lookup = false`.

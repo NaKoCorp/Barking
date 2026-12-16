@@ -10,7 +10,7 @@
 //! country against the offline IP base (`barking_proto::geo`), and would
 //! flag such a node as a mismatch. So the country declared is the one of
 //! that same base, embedded in the binary (`IPDB`, the app's
-//! `ipdb.bin`), looked up once at startup (`ipdb_country`); Cymru's country
+//! `ipdb.bin`), looked up once at startup (`ipdb_answer`); Cymru's country
 //! is kept only when the base does not know the address. The ASN and its
 //! name still come from Cymru.
 //!
@@ -25,10 +25,21 @@
 //! (SERVFAIL or timeout) and answers it a moment later. The resolver keeps
 //! no cache of its own, so a retry never gets a failure served again.
 //!
-//! Refresh: every `REFRESH_PERIOD` (24 h) after a success. After a failed
-//! lookup (either query), the next ones come after each delay of
-//! `RETRY_BACKOFF` (1, 5, then 15 min), then every `RETRY_PERIOD` (1 h) until
-//! one succeeds. A failure keeps the last origin known, if any.
+//! Fallback: when Cymru does not answer the first query (its servers were
+//! seen down for hours), the ASN and country come from that same IP base,
+//! which holds the ASN of each range too, and the name stays empty (the app
+//! then shows none). Nothing leaves the server for it. A base that has no
+//! ASN for the address gives no origin.
+//!
+//! Each query has its own deadline (`QUERY_TIMEOUT`, tries included), so a
+//! resolver that hangs on the first one still leaves time for the rest.
+//!
+//! Refresh: every `REFRESH_PERIOD` (24 h) after a complete lookup (Cymru's
+//! ASN and name). After a failed or partial one (the fallback, or no name),
+//! the next ones come after each delay of `RETRY_BACKOFF` (1, 5, then
+//! 15 min), then every `RETRY_PERIOD` (1 h) until one is complete. A partial
+//! origin replaces none or another partial one; it never replaces a
+//! complete one. A failure keeps the last origin known, if any.
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -62,8 +73,8 @@ pub const RETRY_PERIOD: Duration = Duration::from_secs(3600);
 pub const QUERY_TRIES: usize = 3;
 /// Pause between two tries of a query.
 pub const QUERY_RETRY_DELAY: Duration = Duration::from_secs(2);
-/// Deadline of one pair of queries, tries included.
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// Deadline of one query, its tries included.
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Delay before the next lookup after `failures` failed lookups in a row
 /// (at least 1).
@@ -177,9 +188,16 @@ fn is_public(ip: IpAddr) -> bool {
     routable(&SocketAddr::new(ip, 1))
 }
 
-/// `lookup.txt(name)`, tried up to `QUERY_TRIES` times on a failure. An
-/// answer, even one that does not parse, is not retried.
+/// `lookup.txt(name)`, tried up to `QUERY_TRIES` times on a failure, all
+/// within `QUERY_TIMEOUT`. An answer, even one that does not parse, is not
+/// retried.
 async fn txt_retry(lookup: &impl TxtLookup, name: &str) -> Result<Vec<String>, LookupError> {
+    tokio::time::timeout(QUERY_TIMEOUT, txt_tries(lookup, name))
+        .await
+        .unwrap_or(Err(LookupError))
+}
+
+async fn txt_tries(lookup: &impl TxtLookup, name: &str) -> Result<Vec<String>, LookupError> {
     let mut tries = 1;
     loop {
         match lookup.txt(name).await {
@@ -193,58 +211,82 @@ async fn txt_retry(lookup: &impl TxtLookup, name: &str) -> Result<Vec<String>, L
     }
 }
 
-/// The country of `ip` in `db`, or `None` when the base does not know it.
-pub fn country_in(db: &IpDb, ip: IpAddr) -> Option<[u8; 2]> {
-    db.lookup(ip)
-        .map(|(_, country)| country)
-        .filter(|c| *c != UNKNOWN_COUNTRY)
+/// What the IP base says of an address: its ASN and its country, each
+/// `None` when the base does not know it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BaseAnswer {
+    /// ASN of the range (the base writes 0 for an unknown one).
+    pub asn: Option<u32>,
+    /// Country of the range.
+    pub country: Option<[u8; 2]>,
 }
 
-/// The country of `ip` in the embedded base (`IPDB`). The base is read for
-/// this one lookup and dropped: the node does not keep it in memory. `None`
-/// when the base does not know the address, or is unreadable.
-pub fn ipdb_country(ip: IpAddr) -> Option<[u8; 2]> {
+/// The ASN and country of `ip` in `db`.
+pub fn base_answer_in(db: &IpDb, ip: IpAddr) -> BaseAnswer {
+    match db.lookup(ip) {
+        Some((asn, country)) => BaseAnswer {
+            asn: (asn != 0).then_some(asn),
+            country: (country != UNKNOWN_COUNTRY).then_some(country),
+        },
+        None => BaseAnswer::default(),
+    }
+}
+
+/// The ASN and country of `ip` in the embedded base (`IPDB`). The base is
+/// read for this one lookup and dropped: the node does not keep it in
+/// memory. Nothing known when the base is unreadable.
+pub fn ipdb_answer(ip: IpAddr) -> BaseAnswer {
     match IpDb::from_bytes(IPDB.to_vec()) {
-        Ok(db) => country_in(&db, ip),
+        Ok(db) => base_answer_in(&db, ip),
         Err(e) => {
             tracing::warn!("origin: embedded IP base unreadable: {e}");
-            None
+            BaseAnswer::default()
         }
     }
 }
 
-/// The origin of `ip`: ASN and name from Cymru, country from `ip_country`
-/// (the IP base's answer) when known, else from Cymru.
+/// The origin of `ip`, and whether it is complete. ASN and name from
+/// Cymru; country from the IP base when it knows the address, else from
+/// Cymru. Without Cymru's first answer, ASN and country from the base,
+/// partial. Without the name, an empty one, partial. `None` when neither
+/// Cymru nor the base gives an ASN.
 async fn resolve(
     lookup: &impl TxtLookup,
     ip: IpAddr,
-    ip_country: Option<[u8; 2]>,
-) -> Option<NodeOrigin> {
-    let answers = txt_retry(lookup, &cymru_origin_name(ip)).await.ok()?;
-    let (asn, cymru_country) = answers.iter().find_map(|t| parse_origin(t))?;
-    let country = ip_country.unwrap_or(cymru_country);
-    let answers = txt_retry(lookup, &format!("AS{asn}.asn.cymru.com"))
+    base: BaseAnswer,
+) -> Option<(NodeOrigin, bool)> {
+    let cymru = txt_retry(lookup, &cymru_origin_name(ip))
         .await
-        .ok()?;
-    let as_name = answers.iter().find_map(|t| parse_as_name(t))?;
-    Some(NodeOrigin {
+        .ok()
+        .and_then(|answers| answers.iter().find_map(|t| parse_origin(t)));
+    let (asn, country) = match cymru {
+        Some((asn, cymru_country)) => (asn, base.country.unwrap_or(cymru_country)),
+        None => (base.asn?, base.country?),
+    };
+    let as_name = txt_retry(lookup, &format!("AS{asn}.asn.cymru.com"))
+        .await
+        .ok()
+        .and_then(|answers| answers.iter().find_map(|t| parse_as_name(t)));
+    let complete = cymru.is_some() && as_name.is_some();
+    let origin = NodeOrigin {
         asn,
-        as_name,
+        as_name: as_name.unwrap_or_default(),
         country,
         for_v6: ip.is_ipv6(),
-    })
+    };
+    Some((origin, complete))
 }
 
 /// Looks up the origin of `addr` at startup, then every `REFRESH_PERIOD`
 /// (after a failure, `retry_delay`), until `stop`. Without an address,
 /// with a non-routable one, or if `enabled` is false: no query, origin
-/// `None`. `ip_country` maps the address to its country in the IP base
-/// (`ipdb_country` in production), called once.
+/// `None`. `ip_base` gives the IP base's answer for the address
+/// (`ipdb_answer` in production), called once.
 pub async fn origin_loop(
     lookup: impl TxtLookup,
     addr: Option<IpAddr>,
     enabled: bool,
-    ip_country: impl FnOnce(IpAddr) -> Option<[u8; 2]>,
+    ip_base: impl FnOnce(IpAddr) -> BaseAnswer,
     state: Arc<InfoState>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -252,25 +294,34 @@ pub async fn origin_loop(
         state.set_origin(None);
         return;
     };
-    let ip_country = ip_country(ip);
+    let base = ip_base(ip);
     let mut failures = 0;
+    let mut have_complete = false;
     loop {
-        let found = tokio::time::timeout(LOOKUP_TIMEOUT, resolve(&lookup, ip, ip_country))
-            .await
-            .ok()
-            .flatten();
-        let wait = if let Some(o) = found {
-            failures = 0;
-            state.set_origin(Some(o));
-            REFRESH_PERIOD
-        } else {
-            failures += 1;
-            let wait = retry_delay(failures);
-            tracing::warn!(
-                "origin: lookup failed, retrying in {} min",
-                wait.as_secs() / 60
-            );
-            wait
+        let wait = match resolve(&lookup, ip, base).await {
+            Some((o, true)) => {
+                failures = 0;
+                have_complete = true;
+                state.set_origin(Some(o));
+                REFRESH_PERIOD
+            }
+            found => {
+                failures += 1;
+                let wait = retry_delay(failures);
+                let min = wait.as_secs() / 60;
+                match found {
+                    Some((o, _)) => {
+                        if !have_complete {
+                            state.set_origin(Some(o));
+                        }
+                        tracing::warn!(
+                            "origin: Team Cymru did not answer in full, origin from the IP base or without a name, retrying in {min} min"
+                        );
+                    }
+                    None => tracing::warn!("origin: lookup failed, retrying in {min} min"),
+                }
+                wait
+            }
         };
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
@@ -337,11 +388,17 @@ mod tests {
         fail: Mutex<bool>,
         /// Queries still to fail before the fake answers again.
         fail_next: AtomicUsize,
+        /// Never answers (a resolver that hangs).
+        hang: Mutex<bool>,
     }
 
     impl TxtLookup for Arc<Fake> {
         async fn txt(&self, name: &str) -> Result<Vec<String>, LookupError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            let hang = *self.hang.lock().unwrap();
+            if hang {
+                std::future::pending::<()>().await;
+            }
             if *self.fail.lock().unwrap() {
                 return Err(LookupError);
             }
@@ -387,7 +444,7 @@ mod tests {
                 f.clone(),
                 Some(addr.parse().unwrap()),
                 true,
-                |_| None,
+                |_| BaseAnswer::default(),
                 s.clone(),
                 rx,
             )
@@ -396,12 +453,20 @@ mod tests {
         }
         // Absent address, lookup disabled.
         let (_tx, rx) = watch::channel(false);
-        origin_loop(f.clone(), None, true, |_| None, state(), rx.clone()).await;
+        origin_loop(
+            f.clone(),
+            None,
+            true,
+            |_| BaseAnswer::default(),
+            state(),
+            rx.clone(),
+        )
+        .await;
         origin_loop(
             f.clone(),
             Some("1.2.3.4".parse().unwrap()),
             false,
-            |_| None,
+            |_| BaseAnswer::default(),
             state(),
             rx,
         )
@@ -440,7 +505,7 @@ mod tests {
             f.clone(),
             Some("1.2.3.4".parse().unwrap()),
             true,
-            |_| None,
+            |_| BaseAnswer::default(),
             s.clone(),
             rx,
         ));
@@ -462,7 +527,7 @@ mod tests {
             f.clone(),
             Some("1.2.3.4".parse().unwrap()),
             true,
-            |_| None,
+            |_| BaseAnswer::default(),
             s.clone(),
             rx,
         ));
@@ -495,7 +560,7 @@ mod tests {
         assert_eq!(f.calls.load(Ordering::SeqCst), before);
         tokio::time::sleep(REFRESH_PERIOD).await;
         assert!(f.calls.load(Ordering::SeqCst) > before);
-        assert!(s.snapshot(None).origin.is_some());
+        assert_eq!(s.snapshot(None).origin, ovh());
         tx.send(true).unwrap();
         task.await.unwrap();
     }
@@ -508,31 +573,10 @@ mod tests {
         let (v4, v6) = db.counts();
         assert!(v4 > 0 && v6 > 0);
         // A documentation address is in no range.
-        assert_eq!(ipdb_country("192.0.2.1".parse().unwrap()), None);
-    }
-
-    #[test]
-    fn country_in_skips_unknown_countries() {
-        use barking_proto::geo::{Range, encode};
-        let v4 = |a: [u8; 4]| u128::from(u32::from_be_bytes(a));
-        let ranges = [
-            Range {
-                start: v4([1, 2, 3, 0]),
-                end: v4([1, 2, 3, 255]),
-                asn: 16276,
-                country: *b"GB",
-            },
-            Range {
-                start: v4([5, 6, 7, 0]),
-                end: v4([5, 6, 7, 255]),
-                asn: 16276,
-                country: UNKNOWN_COUNTRY,
-            },
-        ];
-        let db = IpDb::from_bytes(encode("2026-11", &ranges, &[])).unwrap();
-        assert_eq!(country_in(&db, "1.2.3.4".parse().unwrap()), Some(*b"GB"));
-        assert_eq!(country_in(&db, "5.6.7.8".parse().unwrap()), None);
-        assert_eq!(country_in(&db, "9.9.9.9".parse().unwrap()), None);
+        assert_eq!(
+            ipdb_answer("192.0.2.1".parse().unwrap()),
+            BaseAnswer::default()
+        );
     }
 
     /// Cymru says "FR" for an OVH block (where it is registered); the IP
@@ -547,7 +591,10 @@ mod tests {
             f.clone(),
             Some("1.2.3.4".parse().unwrap()),
             true,
-            |ip| (ip == "1.2.3.4".parse::<IpAddr>().unwrap()).then_some(*b"GB"),
+            |ip| BaseAnswer {
+                asn: None,
+                country: (ip == "1.2.3.4".parse::<IpAddr>().unwrap()).then_some(*b"GB"),
+            },
             s.clone(),
             rx,
         ));
@@ -569,7 +616,7 @@ mod tests {
             f.clone(),
             Some("1.2.3.4".parse().unwrap()),
             true,
-            |_| None,
+            |_| BaseAnswer::default(),
             s.clone(),
             rx,
         ));
@@ -577,5 +624,207 @@ mod tests {
         assert_eq!(s.snapshot(None).origin, ovh());
         tx.send(true).unwrap();
         task.await.unwrap();
+    }
+
+    /// The IP base's answer for 1.2.3.4 in the fallback tests: OVH's ASN,
+    /// located in GB.
+    fn base_gb(_: IpAddr) -> BaseAnswer {
+        BaseAnswer {
+            asn: Some(16276),
+            country: Some(*b"GB"),
+        }
+    }
+
+    fn from_base() -> Option<NodeOrigin> {
+        Some(NodeOrigin {
+            asn: 16276,
+            as_name: String::new(),
+            country: *b"GB",
+            for_v6: false,
+        })
+    }
+
+    /// Cymru down: the node declares the ASN and country of the IP base,
+    /// without a name, and keeps retrying on the failure backoff; once
+    /// Cymru answers again, the name comes back.
+    #[tokio::test(start_paused = true)]
+    async fn cymru_down_falls_back_to_the_ip_base() {
+        let f = fake_ok("1.2.3.4");
+        *f.fail.lock().unwrap() = true;
+        let s = state();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(origin_loop(
+            f.clone(),
+            Some("1.2.3.4".parse().unwrap()),
+            true,
+            base_gb,
+            s.clone(),
+            rx,
+        ));
+        // Both queries, every try.
+        let lookup = QUERY_RETRY_DELAY * (QUERY_TRIES as u32 - 1) * 2;
+        tokio::time::sleep(lookup + Duration::from_secs(1)).await;
+        assert_eq!(s.snapshot(None).origin, from_base());
+        assert_eq!(f.calls.load(Ordering::SeqCst), QUERY_TRIES * 2);
+        // Retried after 1 min, as after a failure.
+        *f.fail.lock().unwrap() = false;
+        tokio::time::sleep(RETRY_BACKOFF[0] + Duration::from_secs(1)).await;
+        let mut want = ovh().unwrap();
+        want.country = *b"GB";
+        assert_eq!(s.snapshot(None).origin, Some(want));
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    /// Without an ASN in the base, there is nothing to fall back on.
+    #[tokio::test(start_paused = true)]
+    async fn no_fallback_without_an_asn_in_the_ip_base() {
+        let f = fake_ok("1.2.3.4");
+        *f.fail.lock().unwrap() = true;
+        let s = state();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(origin_loop(
+            f.clone(),
+            Some("1.2.3.4".parse().unwrap()),
+            true,
+            |_| BaseAnswer {
+                asn: None,
+                country: Some(*b"GB"),
+            },
+            s.clone(),
+            rx,
+        ));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(s.snapshot(None).origin, None);
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    /// The name query alone fails: Cymru's ASN, an empty name, and a retry
+    /// on the failure backoff that fills the name in.
+    #[tokio::test(start_paused = true)]
+    async fn missing_name_is_retried() {
+        let f = fake_ok("1.2.3.4");
+        f.answers.lock().unwrap().remove("AS16276.asn.cymru.com");
+        let s = state();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(origin_loop(
+            f.clone(),
+            Some("1.2.3.4".parse().unwrap()),
+            true,
+            |_| BaseAnswer::default(),
+            s.clone(),
+            rx,
+        ));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut nameless = ovh().unwrap();
+        nameless.as_name = String::new();
+        assert_eq!(s.snapshot(None).origin, Some(nameless));
+        f.answers
+            .lock()
+            .unwrap()
+            .insert("AS16276.asn.cymru.com".into(), vec![NAME.to_string()]);
+        tokio::time::sleep(RETRY_BACKOFF[0]).await;
+        assert_eq!(s.snapshot(None).origin, ovh());
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    /// A complete origin is not replaced by the IP base's nameless one when
+    /// Cymru fails at a refresh.
+    #[tokio::test(start_paused = true)]
+    async fn complete_origin_kept_when_cymru_fails_later() {
+        let f = fake_ok("1.2.3.4");
+        let s = state();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(origin_loop(
+            f.clone(),
+            Some("1.2.3.4".parse().unwrap()),
+            true,
+            base_gb,
+            s.clone(),
+            rx,
+        ));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut want = ovh().unwrap();
+        want.country = *b"GB";
+        assert_eq!(s.snapshot(None).origin, Some(want.clone()));
+        *f.fail.lock().unwrap() = true;
+        tokio::time::sleep(REFRESH_PERIOD + Duration::from_secs(60)).await;
+        assert_eq!(s.snapshot(None).origin, Some(want));
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    /// A resolver that never answers does not hold the fallback back: each
+    /// query has its own deadline.
+    #[tokio::test(start_paused = true)]
+    async fn hanging_resolver_still_falls_back() {
+        let f = fake_ok("1.2.3.4");
+        *f.hang.lock().unwrap() = true;
+        let s = state();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(origin_loop(
+            f.clone(),
+            Some("1.2.3.4".parse().unwrap()),
+            true,
+            base_gb,
+            s.clone(),
+            rx,
+        ));
+        tokio::time::sleep(QUERY_TIMEOUT * 2 + Duration::from_secs(1)).await;
+        assert_eq!(s.snapshot(None).origin, from_base());
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn base_answer_skips_unknown_asn_and_country() {
+        use barking_proto::geo::{Range, encode};
+        let v4 = |a: [u8; 4]| u128::from(u32::from_be_bytes(a));
+        let ranges = [
+            Range {
+                start: v4([1, 2, 3, 0]),
+                end: v4([1, 2, 3, 255]),
+                asn: 16276,
+                country: *b"GB",
+            },
+            Range {
+                start: v4([5, 6, 7, 0]),
+                end: v4([5, 6, 7, 255]),
+                asn: 0,
+                country: *b"FR",
+            },
+            Range {
+                start: v4([8, 8, 8, 0]),
+                end: v4([8, 8, 8, 255]),
+                asn: 15169,
+                country: UNKNOWN_COUNTRY,
+            },
+        ];
+        let db = IpDb::from_bytes(encode("2026-11", &ranges, &[])).unwrap();
+        let at = |ip: &str| base_answer_in(&db, ip.parse().unwrap());
+        assert_eq!(
+            at("1.2.3.4"),
+            BaseAnswer {
+                asn: Some(16276),
+                country: Some(*b"GB")
+            }
+        );
+        assert_eq!(
+            at("5.6.7.8"),
+            BaseAnswer {
+                asn: None,
+                country: Some(*b"FR")
+            }
+        );
+        assert_eq!(
+            at("8.8.8.8"),
+            BaseAnswer {
+                asn: Some(15169),
+                country: None
+            }
+        );
+        assert_eq!(at("9.9.9.9"), BaseAnswer::default());
     }
 }

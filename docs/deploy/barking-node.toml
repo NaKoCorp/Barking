@@ -112,6 +112,8 @@ pow_bits = 18
 # startup, then daily (after a failure: 1, 5, 15 min, then hourly), through
 # Team Cymru's DNS service. The query name
 # contains the node's address, so the system resolver and Team Cymru see it.
+# When Cymru does not answer, the operator number and the country come from
+# the IP database built into the node, without an operator name.
 # Default: true. Without a public address in [dht], nothing is looked up.
 # [info]
 # origin_lookup = true
