@@ -4,6 +4,10 @@
 <dict>
 	<key>aps-environment</key>
 	<string>$(BARKING_APS_ENVIRONMENT)</string>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:www.nakocorp.com</string>
+	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>$(BARKING_APP_GROUP)</string>

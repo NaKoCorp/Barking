@@ -85,6 +85,7 @@ targets:
         com.apple.security.application-groups: [$(BARKING_APP_GROUP)]
         keychain-access-groups: [$(BARKING_KEYCHAIN_GROUP)]
         aps-environment: $(BARKING_APS_ENVIRONMENT)
+        com.apple.developer.associated-domains: [applinks:www.nakocorp.com]
     info:
       path: Barking/Info.plist
       properties:

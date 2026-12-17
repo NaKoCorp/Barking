@@ -212,6 +212,20 @@ final class AppRouterTests: XCTestCase {
         XCTAssertNil(router.pendingRelayLink)
     }
 
+    func testUniversalLinksOpenLikeTheirBarkingForm() {
+        let id = String(repeating: "B", count: 52)
+        let router = AppRouter(start: .onboarding)
+        router.open(url: URL(string: "https://www.nakocorp.com/card/#barking1:abc")!)
+        XCTAssertEqual(router.takePendingCardLink(), "barking1:abc")
+        router.open(url: URL(string: "https://www.nakocorp.com/node/#\(id)@203.0.113.7:4433")!)
+        XCTAssertEqual(router.takePendingRelayLink(), AppRouter.RelayLink(id: id, addr: "203.0.113.7:4433"))
+        // Another host, or another path of the site, is not a link of the app.
+        router.open(url: URL(string: "https://example.org/card/#barking1:abc")!)
+        router.open(url: URL(string: "https://www.nakocorp.com/en/support/#barking1:abc")!)
+        XCTAssertNil(router.pendingCardLink)
+        XCTAssertNil(router.pendingRelayLink)
+    }
+
     func testInvalidRelayLinkIsIgnored() {
         let router = AppRouter(start: .onboarding)
         router.open(url: URL(string: "barking://node#SHORT@203.0.113.7:4433")!)
