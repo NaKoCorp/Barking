@@ -693,7 +693,9 @@ async fn slow_network_puts_first_copy_before_maintenance() {
     let r = sync_on(&mut alice, seed(&nodes[3])).await;
     assert!(r.network_up && r.maintenance_done);
 
-    // Every response now waits `DELAY`; the sync gets `55 * DELAY`. Worst
+    // Every response now waits `DELAY`; the message deposits get
+    // `55 * DELAY`, the sync `INTRO_RESERVE` more for its introductions
+    // (`barking_net::sync::INTRO_RESERVE`). Worst
     // case before the last first copy: 4 session groups on 4 nodes (8
     // delays), as many cross-checks on 4 other nodes (8), 30 first copies
     // and a connection (31): 47. Best case before maintenance: one group
@@ -709,7 +711,7 @@ async fn slow_network_puts_first_copy_before_maintenance() {
             .unwrap();
     }
     let mut opts = options(seed(&nodes[3]));
-    opts.deadline = DELAY * 55;
+    opts.deadline = DELAY * 55 + barking_net::sync::INTRO_RESERVE;
     let r = sync(&mut alice.core, &QuicDialer, opts).await;
     assert!(r.network_up, "{r:?}");
     assert!(r.polled_all_sessions, "{r:?}");

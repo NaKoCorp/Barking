@@ -16,7 +16,11 @@
 //!    fallback lookup, then the plan is redone. Each request is noted in
 //!    the core before it is sent (`Core::record_deposit_tried`: its answer
 //!    may be lost while the node stores the packet), and each accepted
-//!    deposit is recorded at once (`Core::record_deposit`).
+//!    deposit is recorded at once (`Core::record_deposit`). A message
+//!    deposit neither starts nor goes on past `INTRO_RESERVE` before the
+//!    deadline (at most a quarter of the sync): the rest is the
+//!    introduction fetch's, where an invite's receipt waits. Its proof of
+//!    work goes on in the next sync. Receipts (no proof) keep the deadline.
 //! 4. **Introduction fetch**, within `INTRO_FETCH_BYTES` and
 //!    `INTRO_FETCH_SLICE`; a partial one blocks nothing. My rescue device's
 //!    introduction mailboxes (on the device that holds the root) are
@@ -236,6 +240,13 @@ pub const SESSION_FETCH_SLICE: Duration = Duration::from_secs(90);
 /// Longest introduction fetch: beyond it, the fetch is partial, without
 /// failing any node.
 pub const INTRO_FETCH_SLICE: Duration = Duration::from_secs(45);
+/// Time a full sync keeps for its introduction fetch, after the deposits:
+/// a message deposit (its proof of work) stops this long before the
+/// deadline, at most a quarter of the sync. An invite's receipt waits in
+/// the invited device's introduction mailbox; a proof longer than the sync
+/// would otherwise leave no time to read it. The proof goes on in the next
+/// sync (`barking_proto::pow::search`), nothing is lost.
+pub const INTRO_RESERVE: Duration = Duration::from_secs(2);
 /// Maximum bytes fetched per sync from the introduction mailboxes: they are
 /// computed from a public key, so anyone can fill them with junk.
 pub const INTRO_FETCH_BYTES: usize = 8 << 20;
@@ -498,6 +509,7 @@ where
     };
     let mut run = Run::new(core, dialer, state, now, deadline, opts.pow_budget);
     run.report.state_reset = state_reset;
+    run.message_cutoff = deadline - INTRO_RESERVE.min(opts.deadline / 4);
     run.run(&opts).await;
     let report = run.finish().await;
     // Once the sync's state is saved: the slot call keeps its own.
@@ -582,6 +594,7 @@ impl<'a, D: Connector> Run<'a, D> {
         pow_budget: u64,
     ) -> Self {
         Run {
+            message_cutoff: deadline,
             mode: Mode::Full,
             quick_bytes: QUICK_FETCH_BYTES,
             intro_spent: 0,
@@ -692,6 +705,10 @@ struct Run<'a, D: Connector> {
     budget: CandidateBudget,
     now: u64,
     deadline: Instant,
+    /// Past it, no message deposit (proof of work) starts or goes on:
+    /// what is left of the sync is the introduction fetch's
+    /// (`INTRO_RESERVE`). The deadline itself in a quick sync.
+    message_cutoff: Instant,
     pow_left: u64,
     /// The admission tokens, read on first use (`crate::admission`).
     reserve: Option<Reserve>,
@@ -1505,7 +1522,9 @@ where
                 if self.over() {
                     break 'plan;
                 }
-                if !d.is_ack && (pow_exhausted || acks_only) {
+                if !d.is_ack
+                    && (pow_exhausted || acks_only || Instant::now() >= self.message_cutoff)
+                {
                     continue;
                 }
                 // A kept session may have died since its last request (cut
@@ -1547,7 +1566,12 @@ where
                     let deposit =
                         self.dialer
                             .deposit(&mut conn, &d.bytes, proof.as_ref(), self.pow_left);
-                    let Ok(reply) = tokio::time::timeout_at(self.deadline, deposit).await else {
+                    let until = if d.is_ack {
+                        self.deadline
+                    } else {
+                        self.message_cutoff
+                    };
+                    let Ok(reply) = tokio::time::timeout_at(until, deposit).await else {
                         break 'plan;
                     };
                     self.pow_left = self.pow_left.saturating_sub(reply.pow_spent);
