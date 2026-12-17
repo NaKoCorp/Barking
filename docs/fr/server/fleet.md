@@ -63,7 +63,7 @@ Chaque nœud reçoit au plus 8 entrées bootstrap : les nœuds qui le suivent da
 
 ## Mises à jour automatiques du système
 
-`apply` installe `unattended-upgrades` là où il manque et écrit `/etc/apt/apt.conf.d/52barking-fleet` sur chaque serveur : listes de paquets quotidiennes et `unattended-upgrades` pour les dépôts Debian et Debian-Security, avec un redémarrage automatique quand il est nécessaire. Chaque serveur redémarre à son heure : 02:00 UTC plus 20 minutes par rang dans l'inventaire, modulo 4 heures. Deux serveurs ne partagent jamais une heure tant qu'il y en a 12 ou moins ; au-delà, l'outil ne donne jamais la même heure aux deux seules copies d'un relais ou du guichet.
+`apply` installe `unattended-upgrades` là où il manque et écrit `/etc/apt/apt.conf.d/52barking-fleet` sur chaque serveur : listes de paquets quotidiennes et `unattended-upgrades` pour les dépôts Debian et Debian-Security et le dépôt de Docker (Docker Engine, containerd), avec un redémarrage automatique quand il est nécessaire. Chaque serveur redémarre à son heure : 02:00 UTC plus 20 minutes par rang dans l'inventaire, modulo 4 heures. Deux serveurs ne partagent jamais une heure tant qu'il y en a 12 ou moins ; au-delà, l'outil ne donne jamais la même heure aux deux seules copies d'un relais ou du guichet.
 
 Un redémarrage automatique ne retire pas le serveur du DNS : pendant ces quelques minutes, les nœuds passent à la copie suivante. Le dépôt Docker reste hors des mises à jour automatiques, car une mise à jour de Docker Engine redémarre tous les conteneurs : passez par `os-upgrade`.
 

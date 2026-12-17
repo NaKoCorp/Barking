@@ -706,7 +706,7 @@ check reboot_time_never_shared_by_the_only_two_copies eval '[ "$code" -eq 0 ] \
   && [ "$(printf "%s\n" "$out" | sed -n 1p)" = 02:00 ] && [ "$(printf "%s\n" "$out" | sed -n 3p)" = 02:20 ]'
 
 lib 'fleet_load "$BARKING_FLEET"; apt_conf debian@192.0.2.101'
-check apt_conf_has_the_five_lines eval '[ "$out" = "$(printf "%s\n" "APT::Periodic::Update-Package-Lists \"1\";" "APT::Periodic::Unattended-Upgrade \"1\";" "Unattended-Upgrade::Automatic-Reboot \"true\";" "Unattended-Upgrade::Automatic-Reboot-WithUsers \"true\";" "Unattended-Upgrade::Automatic-Reboot-Time \"02:20\";")" ]'
+check apt_conf_has_the_six_lines eval '[ "$out" = "$(printf "%s\n" "APT::Periodic::Update-Package-Lists \"1\";" "APT::Periodic::Unattended-Upgrade \"1\";" "Unattended-Upgrade::Origins-Pattern:: \"origin=Docker,label=Docker CE,archive=\${distro_codename}\";" "Unattended-Upgrade::Automatic-Reboot \"true\";" "Unattended-Upgrade::Automatic-Reboot-WithUsers \"true\";" "Unattended-Upgrade::Automatic-Reboot-Time \"02:20\";")" ]'
 
 conf() { printf '%s' "$w/hosts/$1/root/etc/apt/apt.conf.d/52barking-fleet"; }
 world3
