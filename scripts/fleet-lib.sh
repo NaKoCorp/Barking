@@ -1201,9 +1201,15 @@ fleet_reboot_time() { # SSH
   reboot_slot_time "$slot"
 }
 
-# The exact content of /etc/apt/apt.conf.d/52barking-fleet on SSH.
+# The exact content of /etc/apt/apt.conf.d/52barking-fleet on SSH. Besides
+# Debian and Debian-Security (50unattended-upgrades), Docker's own repository
+# is upgraded too: its Release file has no Codename, so the match is on the
+# archive (Suite). An upgrade restarts dockerd, and the containers come back
+# by their restart policy, without leaving the DNS: a few seconds per host.
 apt_conf() { # SSH
+  # shellcheck disable=SC2016 # ${distro_codename} is expanded by unattended-upgrades
   printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' \
+    'Unattended-Upgrade::Origins-Pattern:: "origin=Docker,label=Docker CE,archive=${distro_codename}";' \
     'Unattended-Upgrade::Automatic-Reboot "true";' 'Unattended-Upgrade::Automatic-Reboot-WithUsers "true";' \
     "Unattended-Upgrade::Automatic-Reboot-Time \"$(fleet_reboot_time "$1")\";"
 }

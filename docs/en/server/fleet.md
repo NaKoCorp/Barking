@@ -63,7 +63,7 @@ Each node gets up to 8 bootstrap entries: the nodes that follow it in the invent
 
 ## Automatic OS updates
 
-`apply` installs `unattended-upgrades` where it is missing and writes `/etc/apt/apt.conf.d/52barking-fleet` on every server: daily package lists and `unattended-upgrades` for the Debian and Debian-Security repositories, with an automatic reboot when one is required. Each server reboots at its own time: 02:00 UTC plus 20 minutes per rank in the inventory, modulo 4 hours. No two servers share a time while there are 12 or fewer; beyond that, the tool never gives the same time to the only two copies of a relay or of the gate.
+`apply` installs `unattended-upgrades` where it is missing and writes `/etc/apt/apt.conf.d/52barking-fleet` on every server: daily package lists and `unattended-upgrades` for the Debian and Debian-Security repositories and Docker's repository (Docker Engine, containerd), with an automatic reboot when one is required. Each server reboots at its own time: 02:00 UTC plus 20 minutes per rank in the inventory, modulo 4 hours. No two servers share a time while there are 12 or fewer; beyond that, the tool never gives the same time to the only two copies of a relay or of the gate.
 
 An automatic reboot does not take the server out of the DNS: for those few minutes, nodes use the next copy. The Docker repository is left out of the automatic updates, since a Docker Engine update restarts every container: use `os-upgrade` for it.
 
