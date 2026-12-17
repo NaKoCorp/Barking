@@ -1286,6 +1286,83 @@ pub(super) fn apply_sync_invite(q: &impl Queries, to: Fingerprint, at: u64) -> R
     Ok(true)
 }
 
+/// Applies a `SyncInviteState { to, at, accepted }` from one of my devices,
+/// so that every device shows the same state of my invitation to `to`. The
+/// invite dated `at` is the register: an older one than mine changes
+/// nothing; a newer one moves my date as `apply_sync_invite` does. Then
+/// `Some(t)` marks it accepted at `t` (an earlier acceptance stays), and
+/// `None` (an invitation sent again in new sessions) forgets an acceptance
+/// learned before `at`: one learned since answers that invitation, and
+/// stays. Returns whether anything was written.
+pub(super) fn apply_sync_invite_state(
+    q: &impl Queries,
+    to: Fingerprint,
+    at: u64,
+    accepted: Option<u64>,
+) -> Result<bool> {
+    if get_invite(q, to)?.is_some_and(|row| row.at > at) {
+        return Ok(false);
+    }
+    let mut changed = apply_sync_invite(q, to, at)?;
+    let n = match accepted {
+        Some(t) => q
+            .conn()
+            .execute(
+                "UPDATE invites SET accepted_at = ?2 WHERE fp = ?1 AND accepted_at IS NULL",
+                params![to.0.as_slice(), to_i64(t)],
+            )
+            .map_err(map_err)?,
+        None => q
+            .conn()
+            .execute(
+                "UPDATE invites SET accepted_at = NULL WHERE fp = ?1 AND accepted_at < ?2",
+                params![to.0.as_slice(), to_i64(at)],
+            )
+            .map_err(map_err)?,
+    };
+    changed |= n > 0;
+    Ok(changed)
+}
+
+/// The ack of one of the packets of my invite to `fp`, received at `now`:
+/// the invite is accepted (spec §6.2). Only this device gets the ack, so
+/// the first acceptance of the invite goes to my other devices
+/// (`SyncInviteState`); a later ack, or an invite no longer listed, sends
+/// nothing. Neither does a device without the list of my devices.
+pub(super) fn note_invite_acked(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    fp: Fingerprint,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<()> {
+    let Some(row) = get_invite(q, fp)? else {
+        return Ok(());
+    };
+    if row.accepted_at.is_some() {
+        return Ok(());
+    }
+    set_invite_accepted(q, fp, now)?;
+    let copy = ExtContent::SyncInviteState {
+        to: fp,
+        at: row.at,
+        accepted: Some(now),
+    }
+    .to_body();
+    match sync::seal_to_own(
+        q,
+        device,
+        &copy,
+        SyncKind::Contact,
+        random_message_id(rng),
+        SealTime::at(now),
+        rng,
+    ) {
+        Ok(_) | Err(CoreError::LinkPending) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Fixed reason logged (grouped) when a new sender finds the list of
 /// requests full.
 const R_REQUESTS_FULL: &str = "too many pending contact requests";
@@ -2414,16 +2491,28 @@ fn seal_invite_packets(
     Ok(sealed)
 }
 
-/// The copy of an invite to `fp` dated `now` for my other devices
-/// (`SyncInvite`), sealed in the caller's transaction.
+/// The copy of an invite to `fp` dated `now` for my other devices, sealed
+/// in the caller's transaction: its date (`SyncInvite`), or, when it
+/// `forgets` an earlier acceptance, its state (`SyncInviteState` without
+/// an acceptance), so that they show `Sent` too.
 fn seal_invite_copy(
     q: &impl Queries,
     device: &DeviceKeys,
     fp: Fingerprint,
     now: u64,
+    forgets: bool,
     rng: &mut impl CryptoRng,
 ) -> Result<Vec<Packet>> {
-    let copy = ExtContent::SyncInvite { to: fp, at: now }.to_body();
+    let copy = if forgets {
+        ExtContent::SyncInviteState {
+            to: fp,
+            at: now,
+            accepted: None,
+        }
+    } else {
+        ExtContent::SyncInvite { to: fp, at: now }
+    }
+    .to_body();
     sync::seal_to_own(
         q,
         device,
@@ -2476,7 +2565,7 @@ pub(super) fn reinvite(
     }
     put_invite_at(tx, fp, now)?;
     let mut out = flatten(sealed);
-    out.extend(seal_invite_copy(tx, device, fp, now, rng)?);
+    out.extend(seal_invite_copy(tx, device, fp, now, false, rng)?);
     Ok(out)
 }
 
@@ -2499,7 +2588,9 @@ impl Core {
     /// fresh Initial it can read as a first packet. Removed, it gets a
     /// request; still my contact, it reads an invite from a contact (acked,
     /// without effect). The earlier acceptance is forgotten: the state is
-    /// `Sent` until it answers again.
+    /// `Sent` until it answers again, on my other devices too
+    /// (`SyncInviteState`, in place of `SyncInvite`). The ack that answers
+    /// reaches this device only, which tells them (`note_invite_acked`).
     ///
     /// Refused, writing nothing: `UnknownContact`, `ContactBlocked`,
     /// `TooSoon` while the last invite (sent by any of my devices, even
@@ -2575,7 +2666,7 @@ impl Core {
                 &TransparencyEvent::InviteSent { contact: fp },
             )?;
             let mut out = flatten(sealed);
-            out.extend(seal_invite_copy(tx, device, fp, now, rng)?);
+            out.extend(seal_invite_copy(tx, device, fp, now, forget, rng)?);
             Ok(out)
         })
     }

@@ -9838,6 +9838,198 @@ fn reinvite_of_a_contact_who_kept_me_is_harmless() {
     assert!(matches!(got, ReceiveOutcome::Message { .. }), "{got:?}");
 }
 
+// --- Invitation state on my other devices after a re-invite (#113).
+
+/// Alice (one device) and Bob (`b`, linked to his tablet `bt`), each the
+/// other's contact on every device. Bob invited her at `NOW` from `b`, the
+/// tablet got the copy, and a message from her made the invite `Accepted`
+/// on both of Bob's devices.
+fn alice_accepted_bob_and_tablet() -> (TempDir, TempDir, Core, Core, Core, StdRng) {
+    let (da, db, mut a, mut b, mut bt, mut rng) = alice_and_bob_with_tablet();
+    let alice = a.fingerprint();
+    let card = a.contact_card("Alice").unwrap();
+    b.add_contact(&card, Some("alice"), NOW, &mut rng).unwrap();
+    bt.add_contact(&card, Some("alice"), NOW, &mut rng).unwrap();
+    let out = b.invite(&alice, NOW, &mut rng).unwrap();
+    for p in &out {
+        a.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+        bt.receive(&p.encode(), "t", NOW, &mut rng).unwrap();
+    }
+    let hi = a
+        .send_text(&b.fingerprint(), "hi", NOW + 1, &mut rng)
+        .unwrap();
+    for p in &hi {
+        b.receive(&p.encode(), "t", NOW + 1, &mut rng).unwrap();
+        bt.receive(&p.encode(), "t", NOW + 1, &mut rng).unwrap();
+    }
+    for c in [&b, &bt] {
+        assert_eq!(
+            c.invite_state(&alice, NOW + 1).unwrap(),
+            InviteState::Accepted { at: NOW + 1 }
+        );
+    }
+    (da, db, a, b, bt, rng)
+}
+
+/// What `c` queued since `before` (`pending_outbox`), acks left out.
+fn new_copies_since(c: &mut Core, before: &[Vec<u8>], now: u64) -> Vec<Packet> {
+    c.pending_outbox(now)
+        .unwrap()
+        .into_iter()
+        .filter(|b| !before.contains(b))
+        .map(|b| Packet::decode(&b).unwrap())
+        .filter(|p| p.kind != Kind::Ack)
+        .collect()
+}
+
+#[test]
+fn reinvite_after_removal_moves_my_other_devices_back_to_sent() {
+    let (_da, _db, mut a, mut b, mut bt, mut rng) = alice_accepted_bob_and_tablet();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    a.remove_contact(&bob, NOW + 2, &mut rng).unwrap();
+    let later = NOW + 86_400;
+    let out = b.invite(&alice, later, &mut rng).unwrap();
+    // Alice's device (the invite, its card and padding), then the copy for
+    // the tablet.
+    assert_eq!(out.len(), 4);
+    let got = bt.receive(&out[3].encode(), "t", later, &mut rng).unwrap();
+    assert!(
+        !matches!(got, ReceiveOutcome::Quarantined { .. }),
+        "{got:?}"
+    );
+    for c in [&b, &bt] {
+        assert_eq!(
+            c.invite_state(&alice, later).unwrap(),
+            InviteState::Sent { at: later }
+        );
+    }
+    // She accepts: her answer reaches both of Bob's devices.
+    request_outcome(deliver_seq(&mut a, &out[..3], later, &mut rng));
+    let accepted = a.accept_request(&bob, None, later + 20, &mut rng).unwrap();
+    for pkt in &accepted.packets {
+        b.receive(&pkt.encode(), "t", later + 30, &mut rng).unwrap();
+        bt.receive(&pkt.encode(), "t", later + 30, &mut rng)
+            .unwrap();
+    }
+    for c in [&b, &bt] {
+        assert_eq!(
+            c.invite_state(&alice, later + 30).unwrap(),
+            InviteState::Accepted { at: later + 30 }
+        );
+    }
+}
+
+#[test]
+fn reinvite_of_a_contact_who_kept_me_is_accepted_on_my_other_devices() {
+    let (_da, _db, mut a, mut b, mut bt, mut rng) = alice_accepted_bob_and_tablet();
+    let alice = a.fingerprint();
+    let later = NOW + 86_400;
+    let out = b.invite(&alice, later, &mut rng).unwrap();
+    assert_eq!(out.len(), 4);
+    bt.receive(&out[3].encode(), "t", later, &mut rng).unwrap();
+    assert_eq!(
+        bt.invite_state(&alice, later).unwrap(),
+        InviteState::Sent { at: later }
+    );
+    // She still knows Bob: she only acks, and only the inviting device
+    // hears it. It tells the tablet.
+    for p in &out[..3] {
+        a.receive(&p.encode(), "t", later, &mut rng).unwrap();
+    }
+    let ack = acks_of(&mut a, later)
+        .into_iter()
+        .find(|k| k.mailbox == out[0].mailbox)
+        .unwrap();
+    let before = b.pending_outbox(later).unwrap();
+    b.receive(&ack.encode(), "t", later + 5, &mut rng).unwrap();
+    let copies = new_copies_since(&mut b, &before, later + 5);
+    assert_eq!(copies.len(), 1);
+    bt.receive(&copies[0].encode(), "t", later + 6, &mut rng)
+        .unwrap();
+    for c in [&b, &bt] {
+        assert_eq!(
+            c.invite_state(&alice, later + 6).unwrap(),
+            InviteState::Accepted { at: later + 5 }
+        );
+    }
+    // A second ack of the same invite tells nobody again.
+    let before = b.pending_outbox(later + 7).unwrap();
+    b.receive(&ack.encode(), "t", later + 7, &mut rng).unwrap();
+    assert!(new_copies_since(&mut b, &before, later + 7).is_empty());
+}
+
+/// Seals a `SyncInviteState` for `bob` from `a` and has `t` receive it.
+fn deliver_invite_state(
+    a: &mut Core,
+    t: &mut Core,
+    id: u8,
+    bob: Fingerprint,
+    at: u64,
+    accepted: Option<u64>,
+    rng: &mut StdRng,
+) {
+    let body = ExtContent::SyncInviteState {
+        to: bob,
+        at,
+        accepted,
+    }
+    .to_body();
+    let pkt = seal_body(
+        a,
+        &send::Target::OwnDevices,
+        &body,
+        MessageId([id; 16]),
+        rng,
+    )
+    .remove(0)
+    .0;
+    let got = t.receive(&pkt.encode(), "t", NOW, rng).unwrap();
+    assert!(
+        !matches!(got, ReceiveOutcome::Quarantined { .. }),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn sync_invite_state_merges_by_invite_date() {
+    let (_d, mut a, mut t, mut rng) = linked();
+    let bob = Fingerprint([5; 32]);
+    let state = |t: &Core| t.invite_state(&bob, NOW).unwrap();
+    // The acceptance of an invite may come before its reset: it stays.
+    deliver_invite_state(&mut a, &mut t, 1, bob, NOW - 100, Some(NOW - 50), &mut rng);
+    deliver_invite_state(&mut a, &mut t, 2, bob, NOW - 100, None, &mut rng);
+    assert_eq!(state(&t), InviteState::Accepted { at: NOW - 50 });
+    // A newer invite forgets an acceptance learned before it.
+    deliver_invite_state(&mut a, &mut t, 3, bob, NOW - 10, None, &mut rng);
+    assert_eq!(state(&t), InviteState::Sent { at: NOW - 10 });
+    // An older one changes nothing.
+    deliver_invite_state(&mut a, &mut t, 4, bob, NOW - 100, Some(NOW - 50), &mut rng);
+    assert_eq!(state(&t), InviteState::Sent { at: NOW - 10 });
+    deliver_invite_state(&mut a, &mut t, 5, bob, NOW - 5, Some(NOW - 2), &mut rng);
+    assert_eq!(state(&t), InviteState::Accepted { at: NOW - 2 });
+    deliver_invite_state(&mut a, &mut t, 6, bob, NOW - 10, None, &mut rng);
+    assert_eq!(state(&t), InviteState::Accepted { at: NOW - 2 });
+}
+
+#[test]
+fn sync_invite_state_keeps_an_acceptance_learned_after_the_reinvite() {
+    let (_d, mut a, mut t, mut rng) = linked();
+    let bob = Fingerprint([5; 32]);
+    t.store
+        .transaction(|tx| {
+            requests::put_invite_at(tx, bob, NOW - 100)?;
+            requests::set_invite_accepted(tx, bob, NOW - 5)
+        })
+        .unwrap();
+    // My other device re-invited at `NOW - 10`; Bob's answer reached this
+    // one first.
+    deliver_invite_state(&mut a, &mut t, 1, bob, NOW - 10, None, &mut rng);
+    assert_eq!(
+        t.invite_state(&bob, NOW).unwrap(),
+        InviteState::Accepted { at: NOW - 5 }
+    );
+}
+
 // --- Contact requests, task 5: receiving an invite from an unknown sender.
 
 /// Alice (display name "Alice") added Bob; Bob does not know her.
