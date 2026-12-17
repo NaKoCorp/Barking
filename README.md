@@ -150,16 +150,30 @@ Full guide: [nakocorp.com/en/docs/security/verify](https://www.nakocorp.com/en/d
 
 ## 🗺️ Roadmap
 
-- [x] Encrypted one-to-one messaging (CLI)
-- [x] Multi-device identities
-- [x] Self-hosted QUIC relays with DHT routing and replication
-- [x] Server side of iOS background wake-ups
-- [ ] Android and iOS apps
-- [ ] Mesh transports: Bluetooth LE, Wi-Fi, LoRa
-- [ ] Optional direct peer-to-peer delivery of messages and attachments, falling back to relays
-- [ ] Groups and media attachments
-- [ ] Tor / mixnet integration to hide client IPs from relays
-- [ ] External security audit
+The order is set, the dates are not. Each line links to its epic, where the detailed tasks live. This section is updated when a [milestone](https://github.com/NaKoCorp/Barking/milestones) closes (last update: December 2026). To suggest something, [open a feature request](https://github.com/NaKoCorp/Barking/issues/new?template=feature.yml).
+
+**Done**
+- Encrypted one-to-one messaging (CLI), multi-device identities
+- Self-hosted QUIC relays with DHT routing and replication
+- iPhone app with background wake-ups through push relays
+- Attachments on iPhone: photos, videos, voice messages, files
+
+**Now**: [v1 App Store](https://github.com/NaKoCorp/Barking/milestone/1)
+- [iPhone app on TestFlight, then the App Store](https://github.com/NaKoCorp/Barking/issues/64)
+- [Media: last checks on real devices](https://github.com/NaKoCorp/Barking/issues/18)
+
+**Next**: [Organisation-ready](https://github.com/NaKoCorp/Barking/milestone/2)
+- [Organisation networks](https://github.com/NaKoCorp/Barking/issues/193): private networks, separate personal and organisation spaces, revocation, shared directory, SSO enrolment
+- [Groups](https://github.com/NaKoCorp/Barking/issues/17)
+- [Android app](https://github.com/NaKoCorp/Barking/issues/13), at parity with the iPhone app
+- [Prekey rotation](https://github.com/NaKoCorp/Barking/issues/87)
+- [Updates for self-hosted relays](https://github.com/NaKoCorp/Barking/issues/20)
+
+**Later**: [Later](https://github.com/NaKoCorp/Barking/milestone/3)
+- [Mesh transports: Bluetooth LE, Wi-Fi Aware, LoRa](https://github.com/NaKoCorp/Barking/issues/14)
+- [External security audit](https://github.com/NaKoCorp/Barking/issues/19)
+- Tor / mixnet integration to hide client IPs from relays
+- Optional direct peer-to-peer delivery of messages and attachments, falling back to relays
 
 ## 💙 Sponsor Barking
 

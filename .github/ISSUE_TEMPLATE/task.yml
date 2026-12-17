@@ -1,0 +1,32 @@
+name: Task
+description: A planned piece of work (maintainers).
+type: Task
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What this delivers and why, in a few lines. Name the epic it belongs to.
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: Spec
+      description: Behaviour, formats, constraints. Link the design documents.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: Checklist of steps, tests included.
+      value: |
+        - [ ]
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How we know it is done. Each criterion is checkable.
+    validations:
+      required: true
