@@ -259,12 +259,15 @@ final class AppRouter {
 
     /// `barking://card#<card text>` keeps the card for the add-contact sheet;
     /// `barking://node#<id>@<ip:port>` the relay for the Network tab's
-    /// confirmation; a `.barkinglink` file waits for the linking screen.
-    func open(url: URL) {
-        if url.isFileURL, url.pathExtension == "barkinglink" {
-            pendingLinkFile = url
+    /// confirmation; a `.barkinglink` file waits for the linking screen. The
+    /// universal links `https://www.nakocorp.com/card/#…` and `/node/#…`
+    /// (`AppLink`) count as their `barking://` form.
+    func open(url opened: URL) {
+        if opened.isFileURL, opened.pathExtension == "barkinglink" {
+            pendingLinkFile = opened
             return
         }
+        let url = URL(string: AppLink.appScheme(opened.absoluteString)) ?? opened
         if let r = NetworkModel.parseRelay(link: url.absoluteString) {
             pendingRelayLink = RelayLink(id: r.id, addr: r.addr)
             return

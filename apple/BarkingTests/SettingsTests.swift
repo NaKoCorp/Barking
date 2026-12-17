@@ -74,6 +74,15 @@ final class NetworkModelTests: XCTestCase {
         XCTAssertNil(NetworkModel.scannedRelay(Data("barking://card#barking1:abc".utf8), text: nil))
         XCTAssertNil(NetworkModel.scannedRelay(nil, text: nil))
     }
+
+    func testRelayUniversalLinkParsesLikeItsBarkingForm() throws {
+        let id = String(repeating: "D", count: 52)
+        let link = try XCTUnwrap(AppLink.relay(id: id, addr: "198.51.100.2:4433"))
+        XCTAssertEqual(link.absoluteString, "https://www.nakocorp.com/node/#\(id)@198.51.100.2:4433")
+        XCTAssertEqual(NetworkModel.parseRelay(link: link.absoluteString)?.id, id)
+        XCTAssertEqual(NetworkModel.scannedRelay(nil, text: link.absoluteString)?.addr, "198.51.100.2:4433")
+        XCTAssertNil(NetworkModel.parseRelay(link: "https://example.org/node/#\(id)@198.51.100.2:4433"))
+    }
 }
 
 @MainActor

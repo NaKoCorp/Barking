@@ -229,7 +229,7 @@ struct MyCodeView: View {
     var body: some View {
         VStack(spacing: Space.s4) {
             if let card, let img = QRPayload.image(for: card.bytes, scale: 6) {
-                let link = URL(string: "barking://card#\(card.text)")!
+                let link = AppLink.card(card.text) ?? URL(string: "barking://card#\(card.text)")!
                 ShareLink(item: link) { Text("Share my link") }
                     .buttonStyle(.barkingPrimary)
                 qr(img).frame(maxWidth: 260)

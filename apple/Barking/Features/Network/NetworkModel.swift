@@ -221,8 +221,9 @@ final class NetworkModel {
     }
 
     /// `barking://node#<52-char id>@<ip:port>`.
+    /// A `barking://node#<id>@<ip:port>` link, or its universal link (`AppLink`).
     static func parseRelay(link: String) -> (id: String, addr: String)? {
-        guard let url = URL(string: link), url.scheme == "barking", url.host() == "node",
+        guard let url = URL(string: AppLink.appScheme(link)), url.scheme == "barking", url.host() == "node",
               let frag = url.fragment(percentEncoded: false),
               let at = frag.lastIndex(of: "@") else { return nil }
         return validRelay(id: String(frag[..<at]), addr: String(frag[frag.index(after: at)...]))

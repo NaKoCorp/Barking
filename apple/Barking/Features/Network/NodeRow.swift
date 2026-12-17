@@ -50,7 +50,7 @@ struct NodeRow: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("node.\(node.id)")
         .contextMenu {
-            if !node.addr.isEmpty, let link = NetworkModel.relayLink(id: node.id, addr: node.addr) {
+            if !node.addr.isEmpty, let link = AppLink.relay(id: node.id, addr: node.addr) {
                 ShareLink(item: link) { Label("Share this relay", systemImage: "square.and.arrow.up") }
                 Button { showCode(AppRouter.RelayLink(id: node.id, addr: node.addr)) } label: {
                     Label("Show its QR code", systemImage: "qrcode")
@@ -179,7 +179,10 @@ struct RelayCodeSheet: View {
                         .frame(maxWidth: 320)
                         .accessibilityLabel(Text("Relay QR code. Another phone scans it to add this relay."))
                     Text(verbatim: relay.addr).font(BarkingFont.mono(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
-                    ShareLink(item: link) { Text("Share this relay") }.buttonStyle(.barkingPrimary)
+                    // The QR code keeps barking://, which every build scans;
+                    // the shared link is the universal link.
+                    ShareLink(item: AppLink.relay(id: relay.id, addr: relay.addr) ?? link) { Text("Share this relay") }
+                        .buttonStyle(.barkingPrimary)
                 }
             }
             .padding(Space.gutter)

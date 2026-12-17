@@ -245,15 +245,18 @@ final class AddContactModel {
         }
     }
 
-    /// A QR code's text (any mode): only a `barking://card#…` link is a card.
+    /// A QR code's text (any mode): only a card link (`barking://card#…` or
+    /// its universal link) is a card.
     func scannedText(_ s: String) async {
         if Self.isOldCard(s) { oldCard(); return }
         guard let link = Self.cardText(inLink: s) else { await show(nil); return }
         await opened(link: link)
     }
 
-    /// The card text of a `barking://card#…` link.
-    private static func cardText(inLink s: String) -> String? {
+    /// The card text of a `barking://card#…` link, or of its universal link
+    /// (`AppLink`).
+    private static func cardText(inLink link: String) -> String? {
+        let s = AppLink.appScheme(link)
         let prefix = "barking://card#"
         return s.hasPrefix(prefix) ? String(s.dropFirst(prefix.count)) : nil
     }

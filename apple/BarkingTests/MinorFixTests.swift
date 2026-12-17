@@ -27,6 +27,11 @@ final class MinorFixTests: XCTestCase {
         XCTAssertEqual(m.preview?.displayName, "Bob")
         await m.scannedText("barking://card#" + (try bob.contactCard(displayName: "Bob")))
         XCTAssertEqual(m.preview?.displayName, "Bob")
+        // The universal link of a card (the shared link) reads the same.
+        let carol = try tempDevice("Carol")
+        let universal = try XCTUnwrap(AppLink.card(try carol.contactCard(displayName: "Carol")))
+        await m.scannedText(universal.absoluteString)
+        XCTAssertEqual(m.preview?.displayName, "Carol")
         await m.scannedText("WIFI:S:home;;")
         XCTAssertEqual(m.error, .notACard)
     }
