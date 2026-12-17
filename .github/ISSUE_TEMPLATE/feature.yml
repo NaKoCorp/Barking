@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest something Barking should do.
+type: Feature
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and why it is hard today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The behaviour you would like. Alternatives you considered are welcome.
+  - type: markdown
+    attributes:
+      value: The [roadmap](https://github.com/NaKoCorp/Barking#-roadmap) shows what is already planned.
