@@ -307,8 +307,10 @@ impl Core {
             };
             // The ack of an invite: the invited person accepted it, or
             // already knew me (spec §6.2).
+            // My other devices learn it from this one
+            // (`requests::note_invite_acked`).
             if let Some(invited) = requests::invite_packet_fp(tx, acked)? {
-                requests::set_invite_accepted(tx, invited, now)?;
+                requests::note_invite_acked(tx, device, invited, now, rng)?;
             }
             requests::settle_invite_card(tx, acked, now)?;
             route::record(tx, acked, RouteStep::AckVerified, now, None)?;
@@ -1167,7 +1169,7 @@ struct Ext<'a> {
 
 /// `Body::Ext` authenticated by a session. Sender x kind:
 ///
-/// | Sender | `Reply` / `Message` / `Reaction` / `Gif` / `Attachments` | `SyncReply` / `SyncMessage` / `SyncReaction` / `SyncDelete` / `SyncSeen` / `SyncInvite` / `SyncRefused` / `SyncGif` / `SyncGifSettings` / `SyncAttachments` | Unknown |
+/// | Sender | `Reply` / `Message` / `Reaction` / `Gif` / `Attachments` | `SyncReply` / `SyncMessage` / `SyncReaction` / `SyncDelete` / `SyncSeen` / `SyncInvite` / `SyncInviteState` / `SyncRefused` / `SyncGif` / `SyncGifSettings` / `SyncAttachments` | Unknown |
 /// |---|---|---|---|
 /// | A contact | accepted | `R_NOT_MINE` | `unknown` policy |
 /// | One of my devices | `R_UNEXPECTED` | the sync path | `unknown` policy |
@@ -1177,7 +1179,7 @@ struct Ext<'a> {
 /// is recorded like a text (dropped likewise from a blocked contact), a
 /// `Reaction` applied as the contact's (`accept_reaction`); `SyncReply`,
 /// `SyncMessage`, `SyncReaction`, `SyncDelete`, `SyncSeen`, `SyncInvite`,
-/// `SyncRefused`, `SyncGif`, `SyncGifSettings`, `SyncAttachments`,
+/// `SyncInviteState`, `SyncRefused`, `SyncGif`, `SyncGifSettings`, `SyncAttachments`,
 /// `SyncRescue` and `SyncBackup` go through the sync path (`accept_sync`).
 /// A contact's `RescueKey` is stored if its root attests it
 /// (`rescue::on_rescue_key`) and acked; from one of my devices it is
@@ -1415,6 +1417,7 @@ fn accept_ext(
             | ExtContent::SyncDelete { .. }
             | ExtContent::SyncSeen { .. }
             | ExtContent::SyncInvite { .. }
+            | ExtContent::SyncInviteState { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncMedia { .. }
             | ExtContent::SyncMediaSettings { .. }
@@ -1433,6 +1436,7 @@ fn accept_ext(
             | ExtContent::SyncDelete { .. }
             | ExtContent::SyncSeen { .. }
             | ExtContent::SyncInvite { .. }
+            | ExtContent::SyncInviteState { .. }
             | ExtContent::SyncRefused { .. }
             | ExtContent::SyncMedia { .. }
             | ExtContent::SyncMediaSettings { .. }

@@ -79,6 +79,8 @@ pub const KIND_ATTACHMENT_RECEIVED: u16 = 28;
 pub const KIND_ATTACHMENT_ASK: u16 = 29;
 /// Kind number of [`ExtContent::AttachmentRenewed`].
 pub const KIND_ATTACHMENT_RENEWED: u16 = 30;
+/// Kind number of [`ExtContent::SyncInviteState`].
+pub const KIND_SYNC_INVITE_STATE: u16 = 31;
 
 /// Longest MIME type of an attachment, in bytes.
 pub const MAX_MIME_LEN: usize = 64;
@@ -283,6 +285,16 @@ pub enum ExtContent {
     /// A request from `fp` that I refused at `at` on another of my devices
     /// (kind 12).
     SyncRefused { fp: Fingerprint, at: u64 },
+    /// The state of my invitation to `to`, sent at `at`, copied to my other
+    /// devices (kind 31): `accepted` is when one of my devices learned
+    /// that it was accepted, `None` for an invitation that forgot an earlier
+    /// acceptance (sent again in new sessions). A device that does not know
+    /// the kind ignores it.
+    SyncInviteState {
+        to: Fingerprint,
+        at: u64,
+        accepted: Option<u64>,
+    },
     /// My rescue certificate, handed to a contact (kind 16).
     RescueKey { cert: RescueCert },
     /// A rescue packet (kind 17): the hash (`card_hash`) of my card, which
@@ -454,6 +466,7 @@ impl fmt::Debug for ExtContent {
             }
             ExtContent::SyncInvite { .. } => write!(f, "SyncInvite"),
             ExtContent::SyncRefused { .. } => write!(f, "SyncRefused"),
+            ExtContent::SyncInviteState { .. } => write!(f, "SyncInviteState"),
             ExtContent::RescueKey { .. } => write!(f, "RescueKey"),
             ExtContent::Rescue { messages, .. } => {
                 write!(f, "Rescue(<{} messages>)", messages.len())
@@ -761,6 +774,11 @@ impl ExtContent {
             ExtContent::SyncRefused { fp, at } => {
                 (KIND_SYNC_REFUSED, UnknownPolicy::Ignore, encode(&(fp, at)))
             }
+            ExtContent::SyncInviteState { to, at, accepted } => (
+                KIND_SYNC_INVITE_STATE,
+                UnknownPolicy::Ignore,
+                encode(&(to, at, accepted)),
+            ),
             ExtContent::RescueKey { cert } => {
                 (KIND_RESCUE_KEY, UnknownPolicy::Ignore, encode(cert))
             }
@@ -964,6 +982,10 @@ impl ExtContent {
             KIND_SYNC_REFUSED => {
                 let (fp, at) = parse(data)?;
                 ExtContent::SyncRefused { fp, at }
+            }
+            KIND_SYNC_INVITE_STATE => {
+                let (to, at, accepted) = parse(data)?;
+                ExtContent::SyncInviteState { to, at, accepted }
             }
             KIND_RESCUE_KEY => ExtContent::RescueKey { cert: parse(data)? },
             KIND_RESCUE => {
@@ -1175,6 +1197,7 @@ impl ExtContent {
             | ExtContent::BundleUpdate { .. }
             | ExtContent::SyncInvite { .. }
             | ExtContent::SyncRefused { .. }
+            | ExtContent::SyncInviteState { .. }
             | ExtContent::RescueKey { .. }
             | ExtContent::AttachmentAsk { .. }
             | ExtContent::SyncBackup(_) => Ok(()),
@@ -1386,7 +1409,7 @@ mod tests {
         .unwrap()
     }
 
-    fn request_contents() -> [(ExtContent, u16); 5] {
+    fn request_contents() -> [(ExtContent, u16); 7] {
         [
             (
                 ExtContent::ContactRequest {
@@ -1417,6 +1440,22 @@ mod tests {
                     at: 1_700_000_001,
                 },
                 KIND_SYNC_REFUSED,
+            ),
+            (
+                ExtContent::SyncInviteState {
+                    to: Fingerprint([5; 32]),
+                    at: 1_700_000_002,
+                    accepted: Some(1_700_000_003),
+                },
+                KIND_SYNC_INVITE_STATE,
+            ),
+            (
+                ExtContent::SyncInviteState {
+                    to: Fingerprint([6; 32]),
+                    at: 1_700_000_004,
+                    accepted: None,
+                },
+                KIND_SYNC_INVITE_STATE,
             ),
         ]
     }
@@ -1614,12 +1653,16 @@ mod tests {
             (accepted, _),
             (invite, _),
             (refused, _),
+            (state, _),
+            (reset, _),
         ] = request_contents();
         assert_eq!(format!("{request:?}"), "ContactRequest");
         assert_eq!(format!("{card:?}"), "ContactRequestCard(<1 devices>)");
         assert_eq!(format!("{accepted:?}"), "RequestAccepted(<2 ids>)");
         assert_eq!(format!("{invite:?}"), "SyncInvite");
         assert_eq!(format!("{refused:?}"), "SyncRefused");
+        assert_eq!(format!("{state:?}"), "SyncInviteState");
+        assert_eq!(format!("{reset:?}"), "SyncInviteState");
     }
 
     fn media_ref(kind: u8, provider: u8, id: &str) -> MediaRef {

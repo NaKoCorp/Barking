@@ -2,8 +2,8 @@
 //! messages (`SyncSent`, `SyncReply`, `SyncMessage`, `SyncGif`), operations on
 //! contacts (`SyncContact`),
 //! new device list (`SyncDevices`), my deletions (`SyncDelete`), the
-//! ephemeral messages I saw (`SyncSeen`), and the date of my last invite
-//! to a person (`SyncInvite`), my GIF settings (`SyncGifSettings`),
+//! ephemeral messages I saw (`SyncSeen`), the date of my last invite
+//! to a person (`SyncInvite`) and its state (`SyncInviteState`), my GIF settings (`SyncGifSettings`),
 //! the last rescue copy to a contact (`SyncRescue`), and the state of my
 //! contacts backup (`SyncBackup`).
 //!
@@ -495,7 +495,7 @@ pub(super) fn apply(
             let own = OwnDevices::read(q)?.ok_or(CoreError::LinkPending)?;
             // Only `SyncReply`, `SyncMessage`, `SyncGif`, `SyncAttachments`,
             // `SyncReaction`, `SyncDelete`, `SyncSeen`, `SyncInvite`,
-            // `SyncRefused`, `SyncGifSettings`, `SyncRescue` and
+            // `SyncInviteState`, `SyncRefused`, `SyncGifSettings`, `SyncRescue` and
             // `SyncBackup` are sync contents; any other kind is refused.
             let (to, text, reply_to, ttl_secs, media, items) = match ExtContent::decode(*kind, data)
             {
@@ -587,6 +587,12 @@ pub(super) fn apply(
                     if to != own.list.root.fingerprint() =>
                 {
                     let applied = super::requests::apply_sync_invite(q, to, at)?;
+                    return Ok(Ok(applied.then_some(SyncKind::Contact)));
+                }
+                Ok(Some(ExtContent::SyncInviteState { to, at, accepted }))
+                    if to != own.list.root.fingerprint() =>
+                {
+                    let applied = super::requests::apply_sync_invite_state(q, to, at, accepted)?;
                     return Ok(Ok(applied.then_some(SyncKind::Contact)));
                 }
                 Ok(Some(ExtContent::SyncRefused { fp, at }))
