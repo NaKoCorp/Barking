@@ -70,6 +70,82 @@ pub fn solve(content: &[u8; 32], mailbox: &MailboxId, bits: u8) -> Option<u64> {
     (0u64..).find(|n| passes(&p, *n, bits))
 }
 
+/// Where a proof search stands (`search`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Search {
+    /// A valid nonce.
+    Found(u64),
+    /// Not found yet: the next call goes on where this one stopped.
+    Unfinished,
+    /// `bits > MAX_POW_BITS`: no proof is valid.
+    Impossible,
+}
+
+/// Searches kept at most at once (`search`); beyond, they all start over.
+const KEPT_SEARCHES: usize = 1024;
+
+/// State of a search per `(content, mailbox, bits)`: `Ok(nonce)` found,
+/// `Err(next)` the first nonce not tried yet.
+type Searches = std::collections::HashMap<([u8; 32], [u8; 16], u8), Result<u64, u64>>;
+
+fn searches() -> std::sync::MutexGuard<'static, Searches> {
+    static SEARCHES: std::sync::OnceLock<std::sync::Mutex<Searches>> = std::sync::OnceLock::new();
+    SEARCHES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Tries at most `tries` nonces of the proof over `content`/`mailbox` at
+/// `bits`, from where an earlier search of the same proof in this process
+/// stopped; a nonce found is kept and given again at once. A proof needs
+/// the same work whatever the node and the sync: one cut by a sync's
+/// deadline goes on in the next instead of starting over from nonce 0
+/// (which repeats the same unfinished work every time), and the copies of
+/// a packet for its other responsible nodes reuse it.
+pub fn search(content: &[u8; 32], mailbox: &MailboxId, bits: u8, tries: u64) -> Search {
+    if bits > MAX_POW_BITS {
+        return Search::Impossible;
+    }
+    let key = (*content, mailbox.0, bits);
+    let start = match searches().get(&key) {
+        Some(Ok(n)) => return Search::Found(*n),
+        Some(Err(next)) => *next,
+        None => 0,
+    };
+    let end = start.saturating_add(tries);
+    let p = prefix(content, mailbox);
+    let state = match (start..end).find(|n| passes(&p, *n, bits)) {
+        Some(n) => Ok(n),
+        None => Err(end),
+    };
+    let mut kept = searches();
+    if kept.len() >= KEPT_SEARCHES && !kept.contains_key(&key) {
+        kept.clear();
+    }
+    // Two searches of one proof at once: the one further on wins.
+    let entry = kept.entry(key).or_insert(state);
+    match (*entry, state) {
+        (Ok(_), _) => {}
+        (Err(_), Ok(_)) => *entry = state,
+        (Err(a), Err(b)) => *entry = Err(a.max(b)),
+    }
+    match *entry {
+        Ok(n) => Search::Found(n),
+        Err(_) => Search::Unfinished,
+    }
+}
+
+/// Nonces a search of this proof tried so far (`search`): the nonce found,
+/// once found.
+pub fn progress(content: &[u8; 32], mailbox: &MailboxId, bits: u8) -> u64 {
+    match searches().get(&(*content, mailbox.0, bits)) {
+        Some(Ok(n)) => *n,
+        Some(Err(next)) => *next,
+        None => 0,
+    }
+}
+
 /// Expected work (average number of attempts) for `bits` bits: `2^bits`.
 pub fn expected_work(bits: u8) -> u64 {
     1u64 << bits.min(63)
@@ -158,6 +234,45 @@ mod tests {
         assert_eq!(tier_surcharge(Tier::M), 2);
         assert_eq!(tier_surcharge(Tier::L), 6);
         assert_eq!(expected_work(18), 1 << 18);
+    }
+
+    #[test]
+    fn search_resumes_where_it_stopped() {
+        // Content of this test only: the progress is kept process-wide.
+        let content = [41; 32];
+        let want = solve(&content, &MB, 12).unwrap();
+        // One nonce per call: found at the call `want + 1`, so no call
+        // went back over a nonce an earlier one had tried.
+        let mut calls = 0u64;
+        let found = loop {
+            calls += 1;
+            if let Search::Found(n) = search(&content, &MB, 12, 1) {
+                break n;
+            }
+            assert!(calls <= want + 1, "the search went back");
+        };
+        assert_eq!(found, want);
+        assert_eq!(calls, want + 1);
+        assert_eq!(progress(&content, &MB, 12), want);
+    }
+
+    #[test]
+    fn found_proof_is_kept() {
+        let content = [42; 32];
+        let n = solve(&content, &MB, 14).unwrap();
+        assert_eq!(search(&content, &MB, 14, u64::MAX), Search::Found(n));
+        // Asked again, without a single try.
+        assert_eq!(search(&content, &MB, 14, 0), Search::Found(n));
+        // Another difficulty is another search.
+        assert_eq!(search(&content, &MB, 15, 0), Search::Unfinished);
+    }
+
+    #[test]
+    fn search_refuses_bits_above_max() {
+        assert_eq!(
+            search(&[43; 32], &MB, MAX_POW_BITS + 1, 10),
+            Search::Impossible
+        );
     }
 
     #[test]

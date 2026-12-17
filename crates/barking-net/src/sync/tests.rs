@@ -85,6 +85,8 @@ struct Net {
     position: u64,
     /// Time each deposit takes.
     deposit_delay: Duration,
+    /// Time each message deposit takes on top (its proof of work).
+    message_delay: Duration,
     /// Deposits from this one on (0-based) never get an answer.
     stall_deposit_from: Option<usize>,
     /// Message deposits on that node are refused with this reason.
@@ -456,6 +458,9 @@ impl Depositor for Net {
         }
         tokio::time::sleep(self.deposit_delay).await;
         let message = Packet::decode(packet).is_ok_and(|p| p.kind == Kind::Message);
+        if message {
+            tokio::time::sleep(self.message_delay).await;
+        }
         if message && self.pow_cost > pow_left {
             return DepositReply {
                 outcome: Ok(DepositOutcome::PowBudget),
@@ -746,11 +751,14 @@ async fn sync_order_sessions_then_deposits_then_intro_then_maintenance() {
     assert!(matches!(calls.last(), Some(Call::Close(_))));
 }
 
+/// A tight deadline: the first copy still leaves before anything else,
+/// and the message deposits stop at `INTRO_RESERVE`'s cutoff (a quarter of
+/// this sync), so the introductions are still read, before any lookup.
 #[tokio::test(start_paused = true)]
-async fn first_copy_before_any_maintenance_under_tight_deadline() {
+async fn first_copy_then_introductions_under_tight_deadline() {
     let (_dir, mut core, mut net) = setup();
-    net.deposit_delay = Duration::from_secs(1);
-    let groups = core.watched_mailbox_groups(NOW).unwrap();
+    net.message_delay = Duration::from_secs(1);
+    let intro = own_intro(&core);
     let report = sync(
         &mut core,
         &net,
@@ -763,10 +771,43 @@ async fn first_copy_before_any_maintenance_under_tight_deadline() {
     let calls = net.calls();
     assert_eq!(report.acks_deposited, 1);
     assert_eq!(report.first_copies, 1);
+    // The first extra copy was cut at 1.875 s.
     assert_eq!(report.extra_copies, 0);
-    assert!(!report.maintenance_done);
-    assert!(!calls.iter().any(|c| matches!(c, Call::Find(..))));
-    assert!(fetches_of(&calls, &groups.intro).is_empty());
+    let fetched = fetches_of(&calls, &intro);
+    assert!(!fetched.is_empty());
+    let deposits = positions_of(&calls, |c| matches!(c, Call::Deposit(..)));
+    assert!(deposits.last().unwrap() < &fetched[0].0);
+    let finds = positions_of(&calls, |c| matches!(c, Call::Find(..)));
+    assert!(finds.iter().all(|&f| f > fetched.last().unwrap().0));
+}
+
+/// A proof of work longer than the sync (the app's 8 s) stops early
+/// enough for the introductions: a receipt waiting there, that of an
+/// invite I sent, is read in this sync. The proof goes on in the next
+/// one (barking-proto keeps its progress), the receipts leave at once.
+#[tokio::test(start_paused = true)]
+async fn long_proof_leaves_time_for_the_introductions() {
+    let (_dir, mut core, mut net) = setup();
+    net.message_delay = Duration::from_secs(60);
+    let intro = own_intro(&core);
+    let started = tokio::time::Instant::now();
+    let report = sync(
+        &mut core,
+        &net,
+        SyncOptions {
+            deadline: Duration::from_secs(8),
+            ..opts()
+        },
+    )
+    .await;
+    let calls = net.calls();
+    assert_eq!(report.acks_deposited, 1);
+    assert_eq!(report.first_copies, 0);
+    let fetched = fetches_of(&calls, &intro);
+    assert!(!fetched.is_empty(), "no introduction fetched");
+    let deposits = positions_of(&calls, |c| matches!(c, Call::Deposit(..)));
+    assert!(deposits.last().unwrap() < &fetched[0].0);
+    assert!(started.elapsed() <= Duration::from_secs(8) + CLOSE_TIMEOUT);
 }
 
 /// Cross-checks already done for `mailboxes` on every node: the sync only
@@ -2973,7 +3014,9 @@ async fn pow_budget_exhausted_stops_the_stage() {
 #[tokio::test(start_paused = true)]
 async fn over_deadline_skips_the_stage() {
     let (_dir, mut core, mut net) = setup();
-    net.deposit_delay = Duration::from_secs(1);
+    // The receipt's deposit (no proof of work: it may use the whole
+    // sync) runs past the deadline.
+    net.deposit_delay = Duration::from_secs(3);
     let report = sync(
         &mut core,
         &net,

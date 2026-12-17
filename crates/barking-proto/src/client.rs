@@ -1652,12 +1652,28 @@ fn retry_bits(bits: u8) -> u8 {
     bits.saturating_add(POW_RETRY_STEP).min(pow::MAX_POW_BITS)
 }
 
-/// Proof nonce search outside the async loop (pure computation).
+/// Nonces a proof search tries per step (`solve`): a few milliseconds.
+const POW_STEP_TRIES: u64 = 1 << 16;
+
+/// Proof nonce search outside the async loop (pure computation), in steps
+/// of `POW_STEP_TRIES` (`pow::search`): dropped by its caller (a sync's
+/// deadline), it stops after the step under way, and a later search of the
+/// same proof goes on from there.
 async fn solve(content: [u8; 32], mailbox: MailboxId, bits: u8) -> Result<u64> {
-    tokio::task::spawn_blocking(move || pow::solve(&content, &mailbox, bits))
+    loop {
+        let step = tokio::task::spawn_blocking(move || {
+            pow::search(&content, &mailbox, bits, POW_STEP_TRIES)
+        })
         .await
-        .map_err(|_| ClientError::Protocol("proof computation interrupted"))?
-        .ok_or(ClientError::Protocol("required proof of work too strong"))
+        .map_err(|_| ClientError::Protocol("proof computation interrupted"))?;
+        match step {
+            pow::Search::Found(nonce) => return Ok(nonce),
+            pow::Search::Unfinished => {}
+            pow::Search::Impossible => {
+                return Err(ClientError::Protocol("required proof of work too strong"));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1665,6 +1681,28 @@ mod tests {
     use super::*;
 
     const MIB: f64 = 1_048_576.0;
+
+    /// A proof search cut by its caller's deadline keeps what it tried,
+    /// and stops computing: the next search goes on from there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn interrupted_solve_keeps_its_progress_and_stops() {
+        // Its first valid nonce is past 37 million: far beyond 30 ms.
+        let content = [73; 32];
+        let mailbox = MailboxId([78; 16]);
+        let bits = pow::MAX_POW_BITS;
+        let cut =
+            tokio::time::timeout(Duration::from_millis(30), solve(content, mailbox, bits)).await;
+        assert!(
+            cut.is_err(),
+            "solved in 30 ms at the highest difficulty: {cut:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let reached = pow::progress(&content, &mailbox, bits);
+        assert!(reached > 0, "nothing kept");
+        // Dropped: no work goes on behind the caller's back.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(pow::progress(&content, &mailbox, bits), reached);
+    }
 
     #[test]
     fn min_packet_is_the_smallest_tier() {
