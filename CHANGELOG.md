@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.1](https://github.com/NaKoCorp/Barking/compare/v0.17.0...v0.17.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **core:** linked devices learn every answer to a re-invite ([#215](https://github.com/NaKoCorp/Barking/issues/215)) ([0e4a4b4](https://github.com/NaKoCorp/Barking/commit/0e4a4b4ea795de61e45ee734a8201b25ef79ae7a))
+* **node:** keep the moderation bulletin across restarts ([#209](https://github.com/NaKoCorp/Barking/issues/209)) ([dfcdd3c](https://github.com/NaKoCorp/Barking/commit/dfcdd3cd15e4dfcd1dd0d9dd52e79482ad98159a)), refs [#165](https://github.com/NaKoCorp/Barking/issues/165)
+
 ## [0.17.0](https://github.com/NaKoCorp/Barking/compare/v0.16.1...v0.17.0) (2026-12-18)
 
 
