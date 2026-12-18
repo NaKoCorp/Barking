@@ -99,6 +99,7 @@ Releases with post-quantum transport connect only with the hybrid TLS group `X25
 |---|---|
 | `node.key` | Yes. It is the node's identity. Without it, the node gets a new identifier, and clients that know the old one (in their saved view, or through contact cards that carry it) no longer find it at this address. |
 | `node.db` | Optional. Packets live 7 days at most and are also held by the other responsible nodes; the peer table rebuilds itself. |
+| `bulletin.json`, `bulletin-retired` | Optional. The last moderation bulletin accepted and the key ids seen retired, loaded at startup so that a restart keeps the admission rule ([admission](admission.md)). The next fetch replaces them. |
 
 Keep the copy of `node.key` private: mode `0600`, readable only by you. The node refuses to start if `node.key` can be read by the group or others, and warns if the data directory can. To copy `node.db`, stop the node first: a copy taken while SQLite writes may be inconsistent.
 
