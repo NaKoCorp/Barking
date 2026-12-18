@@ -1290,10 +1290,13 @@ pub(super) fn apply_sync_invite(q: &impl Queries, to: Fingerprint, at: u64) -> R
 /// so that every device shows the same state of my invitation to `to`. The
 /// invite dated `at` is the register: an older one than mine changes
 /// nothing; a newer one moves my date as `apply_sync_invite` does. Then
-/// `Some(t)` marks it accepted at `t` (an earlier acceptance stays), and
-/// `None` (an invitation sent again in new sessions) forgets an acceptance
-/// learned before `at`: one learned since answers that invitation, and
-/// stays. Returns whether anything was written.
+/// `Some(t)` marks it accepted at `t`: an acceptance learned since `at`
+/// stays, one learned before belongs to an earlier invitation and gives
+/// way (the sending device had none for this one, `note_invite_acked`),
+/// so that a reset arriving after it cannot erase it. `None` (an
+/// invitation sent again in new sessions) forgets an acceptance learned
+/// before `at`: one learned since answers that invitation, and stays.
+/// Returns whether anything was written.
 pub(super) fn apply_sync_invite_state(
     q: &impl Queries,
     to: Fingerprint,
@@ -1308,8 +1311,9 @@ pub(super) fn apply_sync_invite_state(
         Some(t) => q
             .conn()
             .execute(
-                "UPDATE invites SET accepted_at = ?2 WHERE fp = ?1 AND accepted_at IS NULL",
-                params![to.0.as_slice(), to_i64(t)],
+                "UPDATE invites SET accepted_at = ?2 \
+                 WHERE fp = ?1 AND (accepted_at IS NULL OR accepted_at < ?3)",
+                params![to.0.as_slice(), to_i64(t), to_i64(at)],
             )
             .map_err(map_err)?,
         None => q

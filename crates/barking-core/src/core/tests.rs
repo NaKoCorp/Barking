@@ -9958,6 +9958,39 @@ fn reinvite_of_a_contact_who_kept_me_is_accepted_on_my_other_devices() {
     assert!(new_copies_since(&mut b, &before, later + 7).is_empty());
 }
 
+#[test]
+fn reinvite_accepted_before_its_reset_reaches_my_other_device() {
+    // The tablet still holds the acceptance of the first invite.
+    let (_da, _db, mut a, mut b, mut bt, mut rng) = alice_accepted_bob_and_tablet();
+    let alice = a.fingerprint();
+    let later = NOW + 86_400;
+    let out = b.invite(&alice, later, &mut rng).unwrap();
+    assert_eq!(out.len(), 4);
+    for p in &out[..3] {
+        a.receive(&p.encode(), "t", later, &mut rng).unwrap();
+    }
+    let ack = acks_of(&mut a, later)
+        .into_iter()
+        .find(|k| k.mailbox == out[0].mailbox)
+        .unwrap();
+    let before = b.pending_outbox(later).unwrap();
+    b.receive(&ack.encode(), "t", later + 5, &mut rng).unwrap();
+    let copies = new_copies_since(&mut b, &before, later + 5);
+    assert_eq!(copies.len(), 1);
+    // The tablet gets the acceptance first, then the reset of the
+    // re-invite: it shows what the inviting device shows.
+    bt.receive(&copies[0].encode(), "t", later + 6, &mut rng)
+        .unwrap();
+    bt.receive(&out[3].encode(), "t", later + 7, &mut rng)
+        .unwrap();
+    for c in [&b, &bt] {
+        assert_eq!(
+            c.invite_state(&alice, later + 7).unwrap(),
+            InviteState::Accepted { at: later + 5 }
+        );
+    }
+}
+
 /// Seals a `SyncInviteState` for `bob` from `a` and has `t` receive it.
 fn deliver_invite_state(
     a: &mut Core,
