@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.17.0](https://github.com/NaKoCorp/Barking/compare/v0.16.1...v0.17.0) (2026-12-18)
+
+
+### Features
+
+* **fleet:** unattended-upgrades also upgrades Docker; CLI test fetches no bulletin ([#192](https://github.com/NaKoCorp/Barking/issues/192)) ([6974006](https://github.com/NaKoCorp/Barking/commit/697400670554d7e5f80dfec4817c858cfead5c11))
+* **ios:** universal links for cards and relays ([#204](https://github.com/NaKoCorp/Barking/issues/204)) ([7100a22](https://github.com/NaKoCorp/Barking/commit/7100a221ba2643732efdc611bb8bc8f022bcb548))
+
+
+### Bug Fixes
+
+* **core:** linked devices follow the invitation state after Invite again ([#202](https://github.com/NaKoCorp/Barking/issues/202)) ([e330258](https://github.com/NaKoCorp/Barking/commit/e330258799ace92b7e1015bbd9fe9eb03d63692f))
+* **deps:** update rust crate rusqlite to 0.44.0 ([#157](https://github.com/NaKoCorp/Barking/issues/157)) ([113937e](https://github.com/NaKoCorp/Barking/commit/113937e60c63d3c8d2c3869b62718f8d89f2e591))
+* **dht:** drop the netcup server from the built-in bootstrap list ([#207](https://github.com/NaKoCorp/Barking/issues/207)) ([1264e3e](https://github.com/NaKoCorp/Barking/commit/1264e3edf8a0723a1ff63a2195fd49a5b6fdda7d))
+* **dht:** drop the netcup server from the built-in bootstrap list, it is now a dev server ([1264e3e](https://github.com/NaKoCorp/Barking/commit/1264e3edf8a0723a1ff63a2195fd49a5b6fdda7d))
+* **ios:** subscribe to push right after permission, and show setup progress ([#64](https://github.com/NaKoCorp/Barking/issues/64)) ([#190](https://github.com/NaKoCorp/Barking/issues/190)) ([cbd9939](https://github.com/NaKoCorp/Barking/commit/cbd9939b197e27c5debcf470f705bc12a171abb8))
+* **proto:** resume an interrupted proof-of-work search ([#205](https://github.com/NaKoCorp/Barking/issues/205)) ([f14efc9](https://github.com/NaKoCorp/Barking/commit/f14efc953afa0c5aa6bd77af6a1c5a74f62e8e3a))
+
 ## [0.16.1](https://github.com/NaKoCorp/Barking/compare/v0.16.0...v0.16.1) (2026-12-16)
 
 
