@@ -1018,6 +1018,13 @@ pub async fn run(
         Some(db) => Some(ChunkDir::open(&chunks::data_dir_of(&db), &store)?),
         None => None,
     };
+    // The last bulletin saved beside the database, loaded before the first
+    // fetch (issue #165); none for a database in memory.
+    if let Some(db) = store.file_path() {
+        config
+            .moderation
+            .keep_in(&chunks::data_dir_of(&db), moderation::unix_now());
+    }
     if chunk_dir.is_none() && config.chunk_limits.max_bytes > 0 {
         tracing::warn!("database in memory: attachment chunks disabled");
     }
