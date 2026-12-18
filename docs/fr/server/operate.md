@@ -99,6 +99,7 @@ Les versions au transport post-quantique ne se connectent qu'avec le groupe TLS 
 |---|---|
 | `node.key` | Oui. C'est l'identité du nœud. Sans elle, le nœud reçoit un nouvel identifiant, et les clients qui connaissent l'ancien (dans leur vue enregistrée, ou par des cartes de contact qui le portent) ne le retrouvent plus à cette adresse. |
 | `node.db` | Facultatif. Les paquets vivent 7 jours au plus et sont aussi détenus par les autres nœuds responsables ; la table des pairs se reconstruit d'elle-même. |
+| `bulletin.json`, `bulletin-retired` | Facultatif. Le dernier bulletin de modération accepté et les identifiants des clés vues retirées, rechargés au démarrage pour qu'un redémarrage garde la règle d'admission ([admission](admission.md)). La relève suivante les remplace. |
 
 Gardez la copie de `node.key` privée : mode `0600`, lisible par vous seul. Le nœud refuse de démarrer si le groupe ou les autres peuvent lire `node.key`, et prévient s'ils peuvent lire le répertoire de données. Pour copier `node.db`, arrêtez d'abord le nœud : une copie prise pendant que SQLite écrit peut être incohérente.
 

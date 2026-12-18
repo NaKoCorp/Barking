@@ -7,7 +7,13 @@
 //!
 //! The bulletin's `admission` section (spec §8.5, §8.6) decides whether a
 //! deposit needs an admission proof: [`Moderation::rule`].
+//!
+//! With [`Moderation::keep_in`], each bulletin kept is also saved in the
+//! node's data directory with the keys seen retired, and loaded again at
+//! startup, checked as a fetched one: a restart while the fetch fails keeps
+//! the rule of the last bulletin instead of opening the node (issue #165).
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,6 +27,10 @@ use tokio::sync::watch;
 pub const REFRESH: Duration = Duration::from_secs(15 * 60);
 /// Where the site publishes the bulletin (spec §6.3).
 pub const DEFAULT_BULLETIN_URL: &str = "https://www.nakocorp.com/moderation/bulletin.json";
+/// The last bulletin kept, its exact bytes, in the data directory.
+pub const BULLETIN_FILE: &str = "bulletin.json";
+/// The key ids seen retired, one lowercase hex id per line.
+pub const RETIRED_FILE: &str = "bulletin-retired";
 
 /// The last accepted bulletin and the keys seen retired.
 pub struct Moderation {
@@ -36,6 +46,8 @@ struct State {
     /// The held bulletin's admission section; an absent or malformed one
     /// lists no key.
     admission: Arc<Section>,
+    /// Where each bulletin kept is saved (`keep_in`); `None`: memory only.
+    dir: Option<PathBuf>,
 }
 
 /// Whether a deposit needs an admission proof (spec §8.6).
@@ -116,7 +128,53 @@ impl Moderation {
         }));
         st.issued_at = b.issued_at;
         st.bytes = Some(Arc::new(b.bytes));
+        save(&st);
         Ok(true)
+    }
+
+    /// From now on saves each bulletin kept in `dir`. First loads the one
+    /// saved there, if no bulletin is held yet, checked as a fetched one
+    /// at `now` against the keys saved retired with it; one refused, or
+    /// unreadable, is left out and the node starts without. A bulletin
+    /// already held is saved at once.
+    pub fn keep_in(&self, dir: &Path, now: u64) {
+        let bulletin = {
+            let mut st = self.state.lock().expect("moderation lock");
+            st.dir = Some(dir.to_path_buf());
+            if st.bytes.is_some() {
+                save(&st);
+                return;
+            }
+            match std::fs::read_to_string(dir.join(RETIRED_FILE)) {
+                Ok(text) => {
+                    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                        let id = data_encoding::HEXLOWER
+                            .decode(line.trim().as_bytes())
+                            .ok()
+                            .and_then(|v| <[u8; 8]>::try_from(v).ok());
+                        match id {
+                            Some(id) if !st.retired.contains(&id) => st.retired.push(id),
+                            Some(_) => {}
+                            None => tracing::warn!("moderation: saved retired key id unreadable"),
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => tracing::warn!("moderation: saved retired keys not read ({})", e.kind()),
+            }
+            match std::fs::read(dir.join(BULLETIN_FILE)) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e) => {
+                    tracing::warn!("moderation: saved bulletin not read ({})", e.kind());
+                    return;
+                }
+            }
+        };
+        match self.accept(&bulletin, now) {
+            Ok(_) => tracing::info!("moderation: saved bulletin loaded"),
+            Err(e) => tracing::warn!("moderation: saved bulletin refused ({e}), none held"),
+        }
     }
 
     /// Whether a deposit at `now` needs an admission proof (spec §8.6).
@@ -164,6 +222,39 @@ impl Moderation {
     }
 }
 
+/// Writes the held bulletin and the retired key ids in `st.dir`, each file
+/// replaced whole (written aside, then renamed). The retired ids go first:
+/// a crash between the two leaves them a superset of the bulletin's. A
+/// failure is logged, its kind only, and the node goes on from memory.
+fn save(st: &State) {
+    let (Some(dir), Some(bytes)) = (st.dir.as_deref(), st.bytes.as_deref()) else {
+        return;
+    };
+    let retired: String = st
+        .retired
+        .iter()
+        .map(|id| format!("{}\n", data_encoding::HEXLOWER.encode(id)))
+        .collect();
+    let written = write_whole(&dir.join(RETIRED_FILE), retired.as_bytes())
+        .and_then(|()| write_whole(&dir.join(BULLETIN_FILE), bytes));
+    if let Err(e) = written {
+        tracing::warn!("moderation: bulletin not saved ({})", e.kind());
+    }
+}
+
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
 /// Fetches `url` now, then every `REFRESH`, until `stop`. After a failed
 /// fetch or a refused bulletin, the next try comes sooner
 /// (`bulletin_fetch::next_wait`).
@@ -204,7 +295,7 @@ async fn refresh(moderation: &Moderation, url: &str) -> bool {
     }
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -397,6 +488,86 @@ mod tests {
             check(&s, Some(&good), &hash, NOW + 10 * DAY, NOW + 2 * DAY, true),
             Err(ErrorReason::NotAdmitted)
         );
+    }
+
+    #[test]
+    fn a_restart_keeps_the_rule_and_the_bulletin() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, m) = setup();
+        m.keep_in(dir.path(), NOW);
+        let secret = admission::DaySecret::generate(today()).unwrap();
+        let f = file_with(&key, NOW, section(false, vec![secret.public().unwrap()]));
+        m.accept(&f, NOW).unwrap();
+
+        let (_, again) = setup();
+        again.keep_in(dir.path(), NOW + 60);
+        assert!(matches!(again.rule(NOW + 60), Rule::Closed(_)));
+        assert_eq!(again.issued_at(), Some(NOW));
+        assert_eq!(again.answer(0, 0).unwrap().data, f);
+    }
+
+    #[test]
+    fn the_retired_keys_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = SigningKey::from_bytes(&[9; 32]);
+        let b = SigningKey::from_bytes(&[10; 32]);
+        let keys = vec![a.verifying_key(), b.verifying_key()];
+        let retiring = |by: &SigningKey, issued_at: u64, retired: Vec<String>| {
+            let payload = serde_json::json!({
+                "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 3600,
+                "exclusions": [], "stats": {}, "retired_keys": retired, "admission": null
+            });
+            bulletin::sign_file(&serde_json::to_vec(&payload).unwrap(), &[by])
+        };
+        let m = Moderation::new(keys.clone());
+        m.keep_in(dir.path(), NOW);
+        let b_id = data_encoding::HEXLOWER.encode(&bulletin::key_id(&b.verifying_key()));
+        m.accept(&retiring(&a, NOW, vec![b_id]), NOW).unwrap();
+        // The next bulletin no longer lists B: only the saved ids remember it.
+        m.accept(&retiring(&a, NOW + 1, Vec::new()), NOW).unwrap();
+
+        let again = Moderation::new(keys);
+        again.keep_in(dir.path(), NOW);
+        assert_eq!(again.issued_at(), Some(NOW + 1));
+        assert_eq!(
+            again.accept(&retiring(&b, NOW + 2, Vec::new()), NOW),
+            Err(Refusal::RetiredKey)
+        );
+    }
+
+    #[test]
+    fn a_saved_bulletin_no_longer_trusted_is_not_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, m) = setup();
+        m.keep_in(dir.path(), NOW);
+        let secret = admission::DaySecret::generate(today()).unwrap();
+        m.accept(
+            &file_with(&key, NOW, section(false, vec![secret.public().unwrap()])),
+            NOW,
+        )
+        .unwrap();
+        // Another pinned key (a new release): the saved file is refused.
+        let other = Moderation::new(vec![SigningKey::from_bytes(&[3; 32]).verifying_key()]);
+        other.keep_in(dir.path(), NOW);
+        assert_eq!(other.issued_at(), None);
+        // A damaged file is refused too.
+        std::fs::write(dir.path().join(BULLETIN_FILE), b"{garbage").unwrap();
+        let (_, damaged) = setup();
+        damaged.keep_in(dir.path(), NOW);
+        assert_eq!(damaged.issued_at(), None);
+    }
+
+    #[test]
+    fn a_bulletin_held_before_keep_in_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, m) = setup();
+        let f = file(&key, NOW, 0);
+        m.accept(&f, NOW).unwrap();
+        m.keep_in(dir.path(), NOW);
+        assert_eq!(std::fs::read(dir.path().join(BULLETIN_FILE)).unwrap(), f);
+        let (_, nothing) = setup();
+        nothing.keep_in(tempfile::tempdir().unwrap().path(), NOW);
+        assert_eq!(nothing.issued_at(), None);
     }
 
     #[test]

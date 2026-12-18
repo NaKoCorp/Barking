@@ -2110,6 +2110,53 @@ async fn bulletin_is_served_newer_than_have() {
     node.stop().await;
 }
 
+/// Issue #165: a node whose last bulletin was closed, restarted while the
+/// fetch fails, stays closed and keeps serving that bulletin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_keeps_a_closed_bulletin() {
+    use barking_node::moderation::Moderation;
+    use barking_proto::admission::{DaySecret, Section, day_of};
+    use barking_proto::bulletin;
+    let signer = SigningKey::from_bytes(&[42; 32]);
+    let issued_at = now();
+    let secret = DaySecret::generate(day_of(issued_at)).unwrap();
+    let admission = Section {
+        open: false,
+        gates: Vec::new(),
+        keys: vec![secret.public().unwrap()],
+    }
+    .to_json();
+    let payload = serde_json::json!({
+        "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 3600,
+        "exclusions": [], "stats": {}, "retired_keys": [], "admission": admission
+    });
+    let file = bulletin::sign_file(&serde_json::to_vec(&payload).unwrap(), &[&signer]);
+    let (_d, db) = db();
+
+    let first = Arc::new(Moderation::new(vec![signer.verifying_key()]));
+    let held = Arc::clone(&first);
+    let node = start_with(&db, key(0), policy(), move |c| c.moderation = held);
+    assert_eq!(first.accept(&file, issued_at), Ok(true));
+    node.stop().await;
+
+    // A fresh process: nothing in memory, and the site unreachable.
+    let node = start_with(&db, key(0), policy(), |c| {
+        c.moderation = Arc::new(Moderation::new(vec![signer.verifying_key()]));
+        c.bulletin_url = Some("https://127.0.0.1:1/bulletin.json".into());
+    });
+    let mut s = Client::connect(node.addr, node.id).await.unwrap();
+    assert_eq!(
+        timeout(LONG, s.deposit(&message(1, 1)))
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(ErrorReason::NotAdmitted)
+    );
+    let got = timeout(LONG, s.bulletin(0)).await.unwrap().unwrap();
+    assert_eq!(got.as_deref(), Some(&file[..]));
+    node.stop().await;
+}
+
 /// `Info` is answered with the public report: software, protocol, no origin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn info_request_answers_over_quic() {
