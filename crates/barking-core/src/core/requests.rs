@@ -1290,10 +1290,13 @@ pub(super) fn apply_sync_invite(q: &impl Queries, to: Fingerprint, at: u64) -> R
 /// so that every device shows the same state of my invitation to `to`. The
 /// invite dated `at` is the register: an older one than mine changes
 /// nothing; a newer one moves my date as `apply_sync_invite` does. Then
-/// `Some(t)` marks it accepted at `t` (an earlier acceptance stays), and
-/// `None` (an invitation sent again in new sessions) forgets an acceptance
-/// learned before `at`: one learned since answers that invitation, and
-/// stays. Returns whether anything was written.
+/// `Some(t)` marks it accepted at `t`: an acceptance learned since `at`
+/// stays, one learned before belongs to an earlier invitation and gives
+/// way (the sending device had none for this one, `note_invite_accepted`),
+/// so that a reset arriving after it cannot erase it. `None` (an
+/// invitation sent again in new sessions) forgets an acceptance learned
+/// before `at`: one learned since answers that invitation, and stays.
+/// Returns whether anything was written.
 pub(super) fn apply_sync_invite_state(
     q: &impl Queries,
     to: Fingerprint,
@@ -1308,8 +1311,9 @@ pub(super) fn apply_sync_invite_state(
         Some(t) => q
             .conn()
             .execute(
-                "UPDATE invites SET accepted_at = ?2 WHERE fp = ?1 AND accepted_at IS NULL",
-                params![to.0.as_slice(), to_i64(t)],
+                "UPDATE invites SET accepted_at = ?2 \
+                 WHERE fp = ?1 AND (accepted_at IS NULL OR accepted_at < ?3)",
+                params![to.0.as_slice(), to_i64(t), to_i64(at)],
             )
             .map_err(map_err)?,
         None => q
@@ -1324,12 +1328,15 @@ pub(super) fn apply_sync_invite_state(
     Ok(changed)
 }
 
-/// The ack of one of the packets of my invite to `fp`, received at `now`:
-/// the invite is accepted (spec §6.2). Only this device gets the ack, so
-/// the first acceptance of the invite goes to my other devices
-/// (`SyncInviteState`); a later ack, or an invite no longer listed, sends
-/// nothing. Neither does a device without the list of my devices.
-pub(super) fn note_invite_acked(
+/// An answer from `fp` to my invite, received at `now`: the ack of one of
+/// its packets, or any message, reaction, invite or `RequestAccepted` from
+/// the contact (spec §6.2). The invite is accepted. The first acceptance
+/// of the invite goes to my other devices (`SyncInviteState`): only this
+/// device gets the ack, and they may have read the contact's message
+/// before the copy of the invite, which forgot an earlier acceptance. A
+/// later answer, or an invite no longer listed, sends nothing. Neither
+/// does a device without the list of my devices.
+pub(super) fn note_invite_accepted(
     q: &impl Queries,
     device: &DeviceKeys,
     fp: Fingerprint,
@@ -2590,7 +2597,7 @@ impl Core {
     /// without effect). The earlier acceptance is forgotten: the state is
     /// `Sent` until it answers again, on my other devices too
     /// (`SyncInviteState`, in place of `SyncInvite`). The ack that answers
-    /// reaches this device only, which tells them (`note_invite_acked`).
+    /// reaches this device only, which tells them (`note_invite_accepted`).
     ///
     /// Refused, writing nothing: `UnknownContact`, `ContactBlocked`,
     /// `TooSoon` while the last invite (sent by any of my devices, even

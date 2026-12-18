@@ -308,9 +308,9 @@ impl Core {
             // The ack of an invite: the invited person accepted it, or
             // already knew me (spec §6.2).
             // My other devices learn it from this one
-            // (`requests::note_invite_acked`).
+            // (`requests::note_invite_accepted`).
             if let Some(invited) = requests::invite_packet_fp(tx, acked)? {
-                requests::note_invite_acked(tx, device, invited, now, rng)?;
+                requests::note_invite_accepted(tx, device, invited, now, rng)?;
             }
             requests::settle_invite_card(tx, acked, now)?;
             route::record(tx, acked, RouteStep::AckVerified, now, None)?;
@@ -1038,7 +1038,7 @@ fn accept(
         limiter,
         packet,
         o,
-        &device.public().id(),
+        device,
         &env,
         text,
         None,
@@ -1067,7 +1067,7 @@ fn record_message(
     limiter: &mut LogLimiter,
     packet: &Packet,
     o: Opened,
-    me: &DeviceId,
+    device: &DeviceKeys,
     env: &Envelope,
     text: String,
     reply_ref: Option<MessageRef>,
@@ -1078,9 +1078,10 @@ fn record_message(
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
+    let me = &device.public().id();
     let (row, first_contact) = commit_session(q, o, now)?;
     // Any message from the contact answers my invite (spec §6.2).
-    requests::set_invite_accepted(q, row.contact_fp, now)?;
+    requests::note_invite_accepted(q, device, row.contact_fp, now, rng)?;
     // Before `insert_message` (unique packet identifier).
     q.mark_seen(packet.id, now)?;
     let message_id = MessageId::incoming(&row.contact_fp, &env.message_id);
@@ -1242,7 +1243,7 @@ fn accept_ext(
                 limiter,
                 packet,
                 o,
-                &device.public().id(),
+                device,
                 env,
                 text,
                 Some(reply_to),
@@ -1271,7 +1272,7 @@ fn accept_ext(
                 limiter,
                 packet,
                 o,
-                &device.public().id(),
+                device,
                 env,
                 text,
                 reply_to,
@@ -1300,7 +1301,7 @@ fn accept_ext(
                 limiter,
                 packet,
                 o,
-                &device.public().id(),
+                device,
                 env,
                 String::new(),
                 reply_to,
@@ -1326,20 +1327,8 @@ fn accept_ext(
                 return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return record_message(
-                q,
-                limiter,
-                packet,
-                o,
-                &device.public().id(),
-                env,
-                caption,
-                reply_to,
-                ttl_secs,
-                None,
-                &items,
-                transport,
-                now,
-                rng,
+                q, limiter, packet, o, device, env, caption, reply_to, ttl_secs, None, &items,
+                transport, now, rng,
             );
         }
         (ExtContent::Reaction { target, emojis }, false) => {
@@ -1348,7 +1337,7 @@ fn accept_ext(
                 return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             return accept_reaction(
-                q, limiter, packet, o, env, target, emojis, transport, now, rng,
+                q, limiter, packet, o, device, env, target, emojis, transport, now, rng,
             );
         }
         // An invite from a contact: a known kind without effect (spec
@@ -1357,7 +1346,7 @@ fn accept_ext(
             if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
                 return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
-            return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
+            return accept_answer(q, limiter, packet, o, device, env, &[], transport, now, rng);
         }
         // The contact accepted my invite (spec §6.2): the messages it lists
         // were replayed there, whatever their state here. Only from a
@@ -1366,7 +1355,9 @@ fn accept_ext(
             if let Some(reason) = exclusion::refusal(q, o.row.contact_fp, env.sent_at)? {
                 return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
-            return accept_answer(q, limiter, packet, o, env, &replayed, transport, now, rng);
+            return accept_answer(
+                q, limiter, packet, o, device, env, &replayed, transport, now, rng,
+            );
         }
         // A contact's rescue certificate (spec §7.2): kept if its root
         // attests it, refused (and logged) otherwise. Authenticated either
@@ -1377,7 +1368,7 @@ fn accept_ext(
                 return reject_authenticated(q, limiter, packet, o, now, reason, id);
             }
             rescue::on_rescue_key(q, o.row.contact_fp, cert, now)?;
-            return accept_answer(q, limiter, packet, o, env, &[], transport, now, rng);
+            return accept_answer(q, limiter, packet, o, device, env, &[], transport, now, rng);
         }
         // A device downloaded one of my attachments (a contact's, or one
         // of mine for the synced copy).
@@ -1461,6 +1452,7 @@ fn accept_reaction(
     limiter: &mut LogLimiter,
     packet: &Packet,
     o: Opened,
+    device: &DeviceKeys,
     env: &Envelope,
     target: MessageRef,
     emojis: Vec<String>,
@@ -1471,7 +1463,7 @@ fn accept_reaction(
     let (row, first_contact) = commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     let from = row.contact_fp;
-    requests::set_invite_accepted(q, from, now)?;
+    requests::note_invite_accepted(q, device, from, now, rng)?;
     let received = MessageId::incoming(&from, &env.message_id);
     let already = q.inbound_has_message(received)?;
     q.record_inbound(packet.id, received, from)?;
@@ -1528,18 +1520,19 @@ fn accept_answer(
     limiter: &mut LogLimiter,
     packet: &Packet,
     o: Opened,
+    device: &DeviceKeys,
     env: &Envelope,
     replayed: &[MessageId],
     transport: &str,
     now: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<RxOut> {
-    let device = o.row.contact_device;
+    let contact_device = o.row.contact_device;
     let (row, first_contact) = commit_session(q, o, now)?;
     q.mark_seen(packet.id, now)?;
     let from = row.contact_fp;
-    requests::set_invite_accepted(q, from, now)?;
-    delivery::mark_replayed(q, from, device, replayed, now)?;
+    requests::note_invite_accepted(q, device, from, now, rng)?;
+    delivery::mark_replayed(q, from, contact_device, replayed, now)?;
     let received = MessageId::incoming(&from, &env.message_id);
     let already = q.inbound_has_message(received)?;
     q.record_inbound(packet.id, received, from)?;
