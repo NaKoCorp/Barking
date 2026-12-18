@@ -9991,6 +9991,45 @@ fn reinvite_accepted_before_its_reset_reaches_my_other_device() {
     }
 }
 
+#[test]
+fn reinvite_answered_by_a_message_reaches_my_other_device() {
+    let (_da, _db, mut a, mut b, mut bt, mut rng) = alice_accepted_bob_and_tablet();
+    let (alice, bob) = (a.fingerprint(), b.fingerprint());
+    let later = NOW + 86_400;
+    let out = b.invite(&alice, later, &mut rng).unwrap();
+    assert_eq!(out.len(), 4);
+    // She writes before her device reads the invite. The tablet gets her
+    // message before the copy of the invite, which forgets the acceptance.
+    let hi = a
+        .send_text(&bob, "still here", later + 1, &mut rng)
+        .unwrap();
+    for p in &hi {
+        bt.receive(&p.encode(), "t", later + 2, &mut rng).unwrap();
+    }
+    bt.receive(&out[3].encode(), "t", later + 3, &mut rng)
+        .unwrap();
+    assert_eq!(
+        bt.invite_state(&alice, later + 3).unwrap(),
+        InviteState::Sent { at: later }
+    );
+    // The inviting device learns the answer from her message, not from an
+    // ack, and tells the tablet.
+    let before = b.pending_outbox(later + 4).unwrap();
+    for p in &hi {
+        b.receive(&p.encode(), "t", later + 4, &mut rng).unwrap();
+    }
+    let copies = new_copies_since(&mut b, &before, later + 4);
+    assert_eq!(copies.len(), 1);
+    bt.receive(&copies[0].encode(), "t", later + 5, &mut rng)
+        .unwrap();
+    for c in [&b, &bt] {
+        assert_eq!(
+            c.invite_state(&alice, later + 5).unwrap(),
+            InviteState::Accepted { at: later + 4 }
+        );
+    }
+}
+
 /// Seals a `SyncInviteState` for `bob` from `a` and has `t` receive it.
 fn deliver_invite_state(
     a: &mut Core,
