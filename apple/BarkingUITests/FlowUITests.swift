@@ -963,23 +963,28 @@ final class SafetyCodeUITests: XCTestCase {
         }
     }
 
-    /// While the stamp is searched, the chats and the add-contact screen say
-    /// so, with the progress; at the largest accessibility size too.
+    /// While the stamp is searched, the chats show it in "Getting Barking
+    /// ready" and the add-contact screen in its banner, with the progress;
+    /// at the largest accessibility size too.
     func testPreparingYourIdentityShowsTheProgress() throws {
         for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
             // No contact yet: the chats offer "Add a contact".
             let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestStampPending"] + look)
             app.launch()
-            let title = app.staticTexts["Preparing your identity…"].firstMatch
-            XCTAssertTrue(title.waitForExistence(timeout: 10), "no banner on the chats with \(look)")
-            let bar = app.progressIndicators["Preparing your identity…"].firstMatch
-            XCTAssertTrue(bar.exists)
-            XCTAssertEqual(bar.value as? String, "30 percent")
+            let card = app.descendants(matching: .any)["setup.card"].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 10), "no setup card on the chats with \(look)")
+            XCTAssertTrue(card.label.contains("Getting Barking ready"), card.label)
+            XCTAssertTrue(card.label.contains("Identity"), card.label)
+            // "30%", or "30 %" where the region puts a space before the sign.
+            XCTAssertNotNil(card.label.range(of: #"30\s?%"#, options: .regularExpression), card.label)
             let add = app.buttons["Add a contact"].firstMatch
             for _ in 0..<6 where !add.isHittable { app.swipeUp() }
             add.tap()
             XCTAssertTrue(app.staticTexts["Preparing your identity…"].firstMatch.waitForExistence(timeout: 5),
                           "no banner on the add-contact screen with \(look)")
+            let bar = app.progressIndicators["Preparing your identity…"].firstMatch
+            XCTAssertTrue(bar.exists)
+            XCTAssertEqual(bar.value as? String, "30 percent")
             app.terminate()
         }
     }
