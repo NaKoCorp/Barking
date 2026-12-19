@@ -18,7 +18,7 @@
 use rand_core::CryptoRng;
 
 use super::send::SealTime;
-use super::{Core, MAX_FUTURE_SECS, META_MEDIA_SETTINGS, META_MEDIA_USAGE, log, sync};
+use super::{Core, MAX_FUTURE_SECS, META_MEDIA_SETTINGS, META_MEDIA_USAGE, OwnDevices, log, sync};
 use crate::content::ExtContent;
 use crate::identity::{DeviceId, DeviceKeys};
 use crate::media::{MIN_MEDIA_WARNING_VERSION, MediaConsent, MediaProviderId, MediaSettings};
@@ -153,8 +153,10 @@ fn log_changes(
     old: &MediaSettings,
     new: &MediaSettings,
     remote: bool,
+    by: DeviceId,
     now: u64,
 ) -> Result<()> {
+    let by = Some((by, device_name(q, by)?));
     let providers = old.enabled.keys().chain(new.enabled.keys());
     let mut seen = std::collections::BTreeSet::new();
     for provider in providers {
@@ -175,10 +177,25 @@ fn log_changes(
             provider: *provider,
             enabled: is,
             remote,
+            by: by.clone(),
         };
         log(q, now, None, &event)?;
     }
     Ok(())
+}
+
+/// Name of my device `device` in my current list; empty if it has none or
+/// is not listed.
+fn device_name(q: &impl Queries, device: DeviceId) -> Result<String> {
+    Ok(OwnDevices::read(q)?
+        .and_then(|own| {
+            own.list
+                .certs
+                .into_iter()
+                .find(|c| c.device.id() == device)
+                .map(|c| c.name)
+        })
+        .unwrap_or_default())
 }
 
 /// Queues the stored register for my other devices (`SyncMediaSettings`),
@@ -227,7 +244,7 @@ pub(super) fn apply_settings(
     if (at, sender) <= (stored_at, author) {
         return Ok(false);
     }
-    log_changes(q, &old, &settings, true, now)?;
+    log_changes(q, &old, &settings, true, sender, now)?;
     q.put_meta(META_MEDIA_SETTINGS, &(settings, at, sender))?;
     Ok(true)
 }
@@ -376,7 +393,7 @@ impl Core {
             } else {
                 now
             };
-            log_changes(tx, &old, &settings, false, now)?;
+            log_changes(tx, &old, &settings, false, device.public().id(), now)?;
             tx.put_meta(META_MEDIA_SETTINGS, &(settings, at, device.public().id()))?;
             send_settings(tx, device, now, rng)
         })

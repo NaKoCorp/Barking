@@ -13600,10 +13600,14 @@ fn newly_linked_device_gets_gif_settings() {
 #[test]
 fn gif_consent_is_logged() {
     let (_d, mut a, mut t, mut rng) = linked();
+    // Both sides name the device that made the change: A, by its name.
+    let me = a.my_devices().into_iter().find(|d| d.this_device).unwrap();
+    assert!(!me.name.is_empty());
     let consent_event = |enabled, remote| TransparencyEvent::GifConsent {
         provider: 1,
         enabled,
         remote,
+        by: Some((me.id, me.name.clone())),
     };
     a.enable_media_provider(1, 2, NOW + 10, &mut rng).unwrap();
     assert_eq!(count_events(&a, |e| *e == consent_event(true, false)), 1);
