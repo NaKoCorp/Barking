@@ -1205,6 +1205,18 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     /// The page of a kind, when it is not `gifPage`.
     var mediaPages: [MediaKindInfo: MediaPageInfo] = [:]
+    /// The page of a number, for any kind, before `mediaPages` and `gifPage`.
+    var mediaPagesByNumber: [UInt32: MediaPageInfo] = [:]
+    /// How long the page of a number takes (a request on the way).
+    var mediaPageDelays: [UInt32: TimeInterval] = [:]
+    /// Thrown for the page of a number.
+    var mediaPageErrors: [UInt32: Error] = [:]
+    private func mediaPage(_ kind: MediaKindInfo, _ page: UInt32) throws -> MediaPageInfo {
+        if let delay = mediaDelays[kind] ?? mediaPageDelays[page] { Thread.sleep(forTimeInterval: delay) }
+        if let gifSearchError { throw gifSearchError }
+        if let error = mediaPageErrors[page] { throw error }
+        return mediaPagesByNumber[page] ?? mediaPages[kind] ?? gifPage
+    }
     /// How long a search or trending of a kind takes (a request on the way).
     var mediaDelays: [MediaKindInfo: TimeInterval] = [:]
     private var _mediaCalls: [MediaCall] = []
@@ -1221,18 +1233,14 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             _gifSearches.append(query)
             _mediaCalls.append(MediaCall(kind: kind, query: query, page: page))
         }
-        if let delay = mediaDelays[kind] { Thread.sleep(forTimeInterval: delay) }
-        if let gifSearchError { throw gifSearchError }
-        return mediaPages[kind] ?? gifPage
+        return try mediaPage(kind, page)
     }
     func mediaTrending(kind: MediaKindInfo, page: UInt32, utcOffsetSecs: Int32) throws -> MediaPageInfo {
         lock.withLock {
             _gifTrendingCalls += 1
             _mediaCalls.append(MediaCall(kind: kind, query: nil, page: page))
         }
-        if let delay = mediaDelays[kind] { Thread.sleep(forTimeInterval: delay) }
-        if let gifSearchError { throw gifSearchError }
-        return mediaPages[kind] ?? gifPage
+        return try mediaPage(kind, page)
     }
     /// What `gifPreview` answers; `gifPreviewError` is thrown first when set.
     var gifPreviewData = Data("MP4".utf8)
