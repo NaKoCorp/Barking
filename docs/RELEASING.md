@@ -131,7 +131,15 @@ The NotificationService extension carries the `com.apple.developer.usernotificat
 - `adhoc`: for the devices of the team's Ad Hoc profile. It gets production APNs tokens, as TestFlight does, so the public push relays wake it. `--install <UDID>` puts it on a connected iPhone (`xcrun devicectl list devices` gives the UDID).
 - `appstore`: for App Store Connect (TestFlight).
 
-The script reads the team from `apple/Local.xcconfig`. It fails if the app is not signed for the production APNs environment, or if `NotificationService` lacks the filtering entitlement.
+The script reads the team from `apple/Local.xcconfig`. It fails if the app is not signed for the production APNs environment, or if `NotificationService` lacks the filtering entitlement. An `appstore` export also fails without a Klipy key (below); an `adhoc` one only warns.
+
+### Klipy key
+
+GIFs, stickers, clips and memes come from Klipy, called by the phone with the app's key (`BARKING_KLIPY_KEY` in `apple/Local.xcconfig`, never committed; it reaches the app as `BarkingKlipyKey`). An app built without it ships with media unavailable. Klipy limits a key in Testing mode to 100 requests an hour: App Store builds need a key with Production access, requested in Klipy's Partner Panel. The iOS release builds are made on the maintainer's Mac with that file, not in CI, so the key lives there and in no CI secret. Before an App Store build, check the key against the live API:
+
+    BARKING_KLIPY_KEY=... cargo test -p barking-net klipy_live_smoke -- --ignored --nocapture
+
+It searches, lists trending, loads a second page, a preview, a resolution and a media for each kind, and never prints the key.
 
 Run it from `apple/`:
 

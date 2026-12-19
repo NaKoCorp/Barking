@@ -65,7 +65,7 @@ The app can show GIFs, stickers, clips and memes from Klipy, a US company. They 
 - **The setting is shared.** Turning it on or off applies to all your linked devices.
 - **Off means no contact.** While it is off, Barking never contacts Klipy, and a GIF you receive shows as a placeholder.
 - **Loading.** With **Load automatically** off (the default), each item in a conversation is requested only when you tap it.
-- **Transparency** counts, day by day, how many times this phone contacted Klipy, without what was searched or shown.
+- **Transparency** counts, day by day, how many times this phone contacted Klipy, without what was searched or shown. A request counts once the phone has opened a connection to Klipy, whatever the answer; one that never reached Klipy (no network, Klipy's name not resolved, connection refused) does not.
 
 ## Reports, exclusions and the identity stamp
 

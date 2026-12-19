@@ -47,6 +47,9 @@ extension MediaKind {
 final class MediaPickerModel {
     /// Where the last tab is kept, in `UserDefaults`.
     static let tabKey = "media.lastTab"
+    /// Most pages a tab loads (the first one included): beyond, the grid
+    /// stops. Previews stay in memory while the sheet is open.
+    static let maxPages = 5
 
     /// The open tab; each change is kept on the device. Changed by `select`.
     var tab: MediaKind {
@@ -91,6 +94,11 @@ final class MediaPickerModel {
     /// back joins its request instead of starting a second one. Emptied
     /// with `previews`.
     private var inFlight: [PreviewKey: Task<Data?, Never>] = [:]
+    /// The provider's next page of each tab's results, while it has one and
+    /// the tab is under `maxPages`.
+    private var next: [MediaKind: UInt32] = [:]
+    /// The tabs whose next page is on the way: one at a time.
+    private var loadingMore: Set<MediaKind> = []
     /// Each tab's latest request: an older reply arriving later is dropped
     /// (a device call cannot be cancelled). A reply for a tab left
     /// meanwhile still lands in that tab, never in the open one.
@@ -140,6 +148,45 @@ final class MediaPickerModel {
     func retry() async {
         pending?.cancel()
         await run(query)
+    }
+
+    /// The end of the open tab's grid was reached: the provider's next page
+    /// for the same text, after the results. Nothing is asked without one,
+    /// past `maxPages`, offline, or while one is on the way; a newer request
+    /// of the tab drops it. A failure keeps the results and the page, which
+    /// the next scroll asks again; the provider turned off shows its warning.
+    func loadMore() async {
+        let kind = tab
+        guard !closed, !done, case .results = states[kind], let number = next[kind],
+              !loadingMore.contains(kind), isOnline() else { return }
+        let mine = generation(kind)
+        let q = ranFor[kind] ?? ""
+        loadingMore.insert(kind)
+        let result: Result<MediaPageInfo, Error>
+        do {
+            result = .success(q.isEmpty
+                ? try await core.mediaTrending(kind: kind.info, page: number)
+                : try await core.mediaSearch(kind: kind.info, q, page: number))
+        } catch {
+            result = .failure(error)
+        }
+        guard mine == generation(kind) else { return }
+        loadingMore.remove(kind)
+        switch result {
+        case .success(let page):
+            guard case .results(let slots) = states[kind] else { return }
+            states[kind] = .results(slots + page.slots)
+            next[kind] = Self.following(page.next, after: number)
+        case .failure(let error):
+            if case BarkingError.Media(kind: .notEnabled, _) = error { askConsent(kind) }
+        }
+    }
+
+    /// The page to ask after page `number`: the provider's next one, if it
+    /// moves forward and stays within `maxPages`.
+    private static func following(_ next: UInt32?, after number: UInt32) -> UInt32? {
+        guard let next, next > number, next <= UInt32(maxPages) else { return nil }
+        return next
     }
 
     /// The entry at `index` of the open tab, if it can be chosen: an
@@ -283,6 +330,8 @@ final class MediaPickerModel {
     /// are dropped.
     private func newPage(_ kind: MediaKind) {
         generations[kind, default: 0] += 1
+        next[kind] = nil
+        loadingMore.remove(kind)
         previews = previews.filter { $0.key.kind != kind }
         inFlight = inFlight.filter { $0.key.kind != kind }
     }
@@ -319,6 +368,7 @@ final class MediaPickerModel {
                 : try await core.mediaSearch(kind: kind.info, q, page: 1)
             guard mine == generation(kind) else { return }
             states[kind] = page.slots.isEmpty ? .empty(query: q) : .results(page.slots)
+            next[kind] = Self.following(page.next, after: 1)
         } catch {
             guard mine == generation(kind) else { return }
             if case BarkingError.Media(kind: .notEnabled, _) = error {

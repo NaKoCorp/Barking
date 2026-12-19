@@ -143,7 +143,7 @@ impl From<MediaError> for BarkingError {
             MediaError::NotEnabled => (MediaErrorKind::NotEnabled, 0),
             MediaError::NotConfigured => (MediaErrorKind::NotConfigured, 0),
             MediaError::Offline => (MediaErrorKind::Offline, 0),
-            MediaError::Unreachable => (MediaErrorKind::Unreachable, 0),
+            MediaError::Unreachable | MediaError::NotConnected => (MediaErrorKind::Unreachable, 0),
             MediaError::RateLimited { retry_after_secs } => {
                 (MediaErrorKind::RateLimited, retry_after_secs)
             }
@@ -280,6 +280,19 @@ mod tests {
             BarkingError::from(MediaError::NotFound),
             BarkingError::Media {
                 kind: MediaErrorKind::NotFound,
+                retry_after_secs: 0
+            }
+        ));
+    }
+
+    /// A connection never opened reads as unreachable: the app says the
+    /// same thing; only Transparency tells them apart (it counts neither).
+    #[test]
+    fn not_connected_is_shown_as_unreachable() {
+        assert!(matches!(
+            BarkingError::from(MediaError::NotConnected),
+            BarkingError::Media {
+                kind: MediaErrorKind::Unreachable,
                 retry_after_secs: 0
             }
         ));

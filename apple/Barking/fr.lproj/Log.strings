@@ -23,7 +23,7 @@
 "log.invite_sent" = "Invitation envoyée à %1$@ : ta carte de contact, chiffrée pour chacun de ses appareils qui n’a pas encore répondu.";
 "log.contact_request_received" = "Invitation de %1$@ : elle reste en attente jusqu’à ce que tu l’acceptes, la refuses ou bloques son expéditeur. Rien ne lui a été renvoyé, pas même un accusé.";
 "log.contact_request_resolved" = "Invitation de %1$@ traitée : %2$@.";
-"log.gif_consent" = "%2$@ %3$@ : GIF de %1$@.";
+"log.gif_consent" = "%2$@ %3$@ (%4$@) : GIF de %1$@.";
 "log.rescue_key_refused" = "Clé de secours de %1$@ refusée : la racine de sa carte de contact ne l’a pas signée, elle n’a donc pas été conservée.";
 "log.rescue_sent" = "Copie de secours envoyée à %1$@, faute d’accusé depuis deux jours : ta carte de contact et les messages en attente qui y tiennent (%2$@), chiffrés pour la clé de secours de sa carte de contact. Les relais voient un premier message, comme une invitation.";
 "log.rescue_received" = "Copie de secours de %1$@, ouverte avec la clé de secours de cet appareil : %2$@.";
@@ -87,6 +87,7 @@
 "log.arg.gif_off" = "Désactivés";
 "log.arg.changed_here" = "depuis cet appareil";
 "log.arg.changed_elsewhere" = "depuis un autre de tes appareils";
+"log.arg.device_unrecorded" = "appareil non enregistré";
 "log.arg.rescue_recorded" = "les messages que tu n’avais pas reçus sont dans la conversation, et leur arrivée a été confirmée";
 "log.arg.rescue_held" = "pas un contact, ses messages sont gardés non lus avec son invitation";
 "log.arg.auto_stop_cap" = "trois tentatives sont restées sans réponse";

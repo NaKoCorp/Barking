@@ -357,6 +357,37 @@ cas_published_programs_match_repro_build_and_release() {
   done < <(grep -o 'release/barking-[a-z]*-' "$wf" | sed 's|release/||; s|-$||' | sort -u)
 }
 
+# --- ios-lib.sh ---
+# An exported app's Info.plist is binary: the cases write one with plistlib.
+faire_info_plist() { # $1 = file, $2 = BarkingKlipyKey value, or "-" for none
+  python3 -I - "$1" "$2" <<'PY'
+import plistlib, sys
+info = {"CFBundleIdentifier": "org.example.app"}
+if sys.argv[2] != "-":
+    info["BarkingKlipyKey"] = sys.argv[2]
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump(info, f, fmt=plistlib.FMT_BINARY)
+PY
+}
+
+cas_media_key_present_in_app() {
+  local d
+  d="$(mktemp -d "${TMPDIR:-/tmp}/ci-scripts.XXXXXX")"
+  # shellcheck source=scripts/ios-lib.sh
+  . "$racine/scripts/ios-lib.sh"
+  faire_info_plist "$d/key.plist" "abc123"
+  faire_info_plist "$d/blank.plist" "  "
+  # shellcheck disable=SC2016  # the setting left unexpanded, as Xcode writes it
+  faire_info_plist "$d/unset.plist" '$(BARKING_KLIPY_KEY)'
+  faire_info_plist "$d/none.plist" "-"
+  app_has_media_key "$d/key.plist" || { rm -rf "$d"; echo "a key was not seen" >&2; return 1; }
+  for f in blank unset none; do
+    if app_has_media_key "$d/$f.plist"; then rm -rf "$d"; echo "$f counted as a key" >&2; return 1; fi
+  done
+  if app_has_media_key "$d/missing.plist"; then rm -rf "$d"; echo "a missing plist counted as a key" >&2; return 1; fi
+  rm -rf "$d"
+}
+
 # --- runner ---
 echec=""
 for cas in $(declare -F | awk '{print $3}' | grep '^cas_'); do

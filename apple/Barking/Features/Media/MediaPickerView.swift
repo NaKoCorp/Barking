@@ -262,6 +262,8 @@ struct MediaPickerView: View {
                 LazyVGrid(columns: kind == .sticker ? stickerColumns : columns, spacing: Space.s1) {
                     ForEach(Array(slots.enumerated()), id: \.offset) { i, slot in
                         cell(slot, index: i, kind: kind).id(i)
+                            // The last cell shown: the provider's next page.
+                            .onAppear { if i == slots.count - 1 { Task { await model.loadMore() } } }
                     }
                 }
                 .scrollTargetLayout()

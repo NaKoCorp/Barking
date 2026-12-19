@@ -201,6 +201,11 @@ pub enum TransparencyEvent {
         provider: u8,
         enabled: bool,
         remote: bool,
+        /// The device that made the change, with its name then (empty if
+        /// it had none). Added after the other fields: an entry stored
+        /// before it ends there and reads as `None` (`trailing_default`).
+        #[serde(deserialize_with = "trailing_default")]
+        by: Option<(DeviceId, String)>,
     },
     /// A rescue certificate received from `from` was not attested by the root
     /// of the card I hold for it: not kept. No content. Added last.
@@ -348,6 +353,16 @@ pub enum RequestResolution {
 /// byte left for it and reads as `false`, so old rows stay readable.
 fn trailing_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(bool::deserialize(d).unwrap_or(false))
+}
+
+/// A field added at the end of a variant: absent from an entry stored
+/// before it, it reads as its default.
+fn trailing_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(T::deserialize(d).unwrap_or_default())
 }
 
 /// Why a node was set aside.
@@ -749,15 +764,16 @@ impl TransparencyEvent {
                 provider,
                 enabled,
                 remote,
+                by,
             } => {
                 let name = MediaProviderId::from_u8(*provider).map_or_else(
                     || format!("GIF provider {provider}"),
                     |p| p.name().to_owned(),
                 );
-                let from = if *remote {
-                    "from another of your devices"
-                } else {
-                    "from this device"
+                let from = match by {
+                    _ if !*remote => "from this device".to_owned(),
+                    Some((_, name)) if !name.is_empty() => format!("from your device “{name}”"),
+                    _ => "from another of your devices".to_owned(),
                 };
                 if *enabled {
                     format!(
@@ -1123,11 +1139,13 @@ mod tests {
                 provider: 1,
                 enabled: true,
                 remote: false,
+                by: Some((DeviceId([1; 16]), "iPhone".into())),
             },
             TransparencyEvent::GifConsent {
                 provider: 7,
                 enabled: false,
                 remote: true,
+                by: None,
             },
             TransparencyEvent::RescueKeyRefused { from: fp(17) },
             TransparencyEvent::RescueSent {
@@ -1191,6 +1209,49 @@ mod tests {
                 issued_at: 1_800_000_000,
             },
         ]
+    }
+
+    #[test]
+    fn gif_consent_stored_before_its_device_still_reads() {
+        #[derive(Serialize)]
+        enum Old {
+            GifConsent {
+                provider: u8,
+                enabled: bool,
+                remote: bool,
+            },
+        }
+        let new = |by| TransparencyEvent::GifConsent {
+            provider: 1,
+            enabled: true,
+            remote: true,
+            by,
+        };
+        // Same variant index as today's `GifConsent`.
+        let index = postcard::to_allocvec(&new(None)).unwrap()[0];
+        let mut old = postcard::to_allocvec(&Old::GifConsent {
+            provider: 1,
+            enabled: true,
+            remote: true,
+        })
+        .unwrap();
+        old[0] = index;
+        assert_eq!(
+            postcard::from_bytes::<TransparencyEvent>(&old).unwrap(),
+            new(None)
+        );
+        let named = new(Some((DeviceId([7; 16]), "iPad".into())));
+        let bytes = postcard::to_allocvec(&named).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<TransparencyEvent>(&bytes).unwrap(),
+            named
+        );
+        assert!(named.describe().contains("from your device “iPad”"));
+        assert!(
+            new(None)
+                .describe()
+                .contains("from another of your devices")
+        );
     }
 
     #[test]

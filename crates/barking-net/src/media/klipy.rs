@@ -1178,8 +1178,11 @@ mod tests {
         }
     }
 
-    /// Calls Klipy for real with the key in `BARKING_KLIPY_KEY`:
-    /// `BARKING_KLIPY_KEY=... cargo test -p barking-net klipy_live_smoke -- --ignored`.
+    /// Calls Klipy for real with the key in `BARKING_KLIPY_KEY`, for every
+    /// kind: search and trending, the first usable result resolved, its
+    /// media and its picker preview downloaded, and the second page asked for
+    /// when the first says there is one:
+    /// `BARKING_KLIPY_KEY=... cargo test -p barking-net klipy_live_smoke -- --ignored --nocapture`.
     /// Never prints the key nor a URL holding it.
     #[tokio::test]
     #[ignore = "network; needs BARKING_KLIPY_KEY"]
@@ -1193,44 +1196,70 @@ mod tests {
         };
         let t = HttpsTransport::new().expect("client");
         let p = klipy();
-        let body = t
-            .get(
-                &p.search_url(MediaKind::Gif, &key, "hello", 1),
-                MAX_MEDIA_BYTES,
-            )
-            .await
-            .map_err(|e| format!("search: {e:?}"))
-            .unwrap();
-        let page = p
-            .parse_page(MediaKind::Gif, &body)
-            .map_err(|e| format!("search parse: {e:?}"))
-            .unwrap();
-        assert!(!page.slots.is_empty(), "search returned no result");
-        let first = &item(&page, 0);
-        let body = t
-            .get(
-                &p.resolve_url(MediaKind::Gif, &key, &first.id),
-                MAX_MEDIA_BYTES,
-            )
-            .await
-            .map_err(|e| format!("items: {e:?}"))
-            .unwrap();
-        let item = p
-            .parse_item(MediaKind::Gif, &body)
-            .map_err(|e| format!("items parse: {e:?}"))
-            .unwrap();
-        assert_eq!((item.width, item.height), (first.width, first.height));
-        let mp4 = t
-            .get(&item.url, MAX_MEDIA_BYTES)
-            .await
-            .map_err(|e| format!("mp4: {e:?}"))
-            .unwrap();
-        assert!(!mp4.is_empty());
-        eprintln!(
-            "klipy live: {} results, item author present: {}, mp4 {} bytes",
-            page.slots.len(),
-            item.author.is_some(),
-            mp4.len()
-        );
+        for &kind in p.kinds() {
+            let get = async |what: &str, url: &Url| {
+                t.get(url, MAX_MEDIA_BYTES)
+                    .await
+                    .map_err(|e| format!("{kind:?} {what}: {e:?}"))
+                    .unwrap()
+            };
+            let search = get("search", &p.search_url(kind, &key, "hello", 1)).await;
+            let page = p
+                .parse_page(kind, &search)
+                .map_err(|e| format!("{kind:?} search parse: {e:?}"))
+                .unwrap();
+            let trending = get("trending", &p.trending_url(kind, &key, 1)).await;
+            let top = p
+                .parse_page(kind, &trending)
+                .map_err(|e| format!("{kind:?} trending parse: {e:?}"))
+                .unwrap();
+            assert!(!top.slots.is_empty(), "{kind:?}: trending returned nothing");
+            let usable: Vec<&MediaResult> = page
+                .slots
+                .iter()
+                .filter_map(|s| match s {
+                    MediaSlot::Item(r) => Some(r),
+                    MediaSlot::Unavailable { .. } => None,
+                })
+                .collect();
+            let first = *usable
+                .first()
+                .unwrap_or_else(|| panic!("{kind:?}: search returned no usable result"));
+            assert_eq!(first.kind, kind);
+            let preview = get("preview", &first.preview_url).await;
+            assert!(!preview.is_empty(), "{kind:?}: empty preview");
+            let body = get("items", &p.resolve_url(kind, &key, &first.id)).await;
+            let item = p
+                .parse_item(kind, &body)
+                .map_err(|e| format!("{kind:?} items parse: {e:?}"))
+                .unwrap();
+            assert!(p.same_item(&first.id, &item.id), "{kind:?}: another entry");
+            assert_eq!((item.width, item.height), (first.width, first.height));
+            assert_eq!(item.format, first.format);
+            let media = get("media", &item.url).await;
+            assert!(!media.is_empty(), "{kind:?}: empty media");
+            let second = match page.next {
+                Some(n) => {
+                    let body = get("page 2", &p.search_url(kind, &key, "hello", n)).await;
+                    let page2 = p
+                        .parse_page(kind, &body)
+                        .map_err(|e| format!("{kind:?} page 2 parse: {e:?}"))
+                        .unwrap();
+                    page2.slots.len()
+                }
+                None => 0,
+            };
+            eprintln!(
+                "klipy live {kind:?}: search {} ({} usable, next {:?}), trending {}, \
+                 page 2 {second}, media {} bytes, preview {} bytes, author {}",
+                page.slots.len(),
+                usable.len(),
+                page.next,
+                top.slots.len(),
+                media.len(),
+                preview.len(),
+                item.author.is_some(),
+            );
+        }
     }
 }

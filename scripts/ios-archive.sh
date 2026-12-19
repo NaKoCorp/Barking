@@ -7,6 +7,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/ios-lib.sh
+. "$root/scripts/ios-lib.sh"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 
@@ -71,6 +73,12 @@ codesign -d --entitlements :- "$check/Payload/Barking.app" 2>/dev/null | grep -q
   || fail "the app is not signed for the production APNs environment"
 codesign -d --entitlements :- "$check/Payload/Barking.app/PlugIns/NotificationService.appex" 2>/dev/null \
   | grep -q "usernotifications.filtering" || fail "NotificationService lacks the filtering entitlement"
+# Without a Klipy key the app ships with GIFs, stickers, clips and memes
+# unavailable: an App Store export must carry one (docs/RELEASING.md, Klipy key).
+if ! app_has_media_key "$check/Payload/Barking.app/Info.plist"; then
+  [ "$method" = "app-store-connect" ] && fail "no Klipy key in the app: set BARKING_KLIPY_KEY in apple/Local.xcconfig"
+  echo "warning: no Klipy key in the app, media are unavailable in this build" >&2
+fi
 echo "Exported: $out/$method/Barking.ipa"
 
 if [ -n "$device" ]; then

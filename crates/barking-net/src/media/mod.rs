@@ -100,6 +100,11 @@ pub enum MediaError {
     NotConfigured,
     #[error("offline")]
     Offline,
+    /// No connection to the provider could be opened: its name did not
+    /// resolve, or its address refused or never answered. Nothing reached
+    /// it. Shown as `Unreachable`; not counted in Transparency.
+    #[error("media provider not connected")]
+    NotConnected,
     #[error("media provider unreachable")]
     Unreachable,
     #[error("media provider rate limit, retry in {retry_after_secs} s")]
@@ -263,9 +268,10 @@ fn serves(route: Route<'_>, kind: MediaKind) -> Result<(), MediaError> {
 /// `GET url` through `t`, counting `use_` for the `route`'s provider for every request
 /// sent to it, whatever its reply: Transparency shows every request sent
 /// (a media shown counts once, its resolution and download together). Not
-/// counted when nothing left the phone: a URL the transport would refuse
-/// (checked here first against the route's own provider, so that a refusal
-/// is told apart from a `Malformed` reply), or `Offline`.
+/// counted when nothing reached the provider: a URL the transport would
+/// refuse (checked here first against the route's own provider, so that a
+/// refusal is told apart from a `Malformed` reply), `Offline` or
+/// `NotConnected`.
 async fn sent_get(
     g: &impl MediaGate,
     t: &impl MediaTransport,
@@ -277,7 +283,7 @@ async fn sent_get(
         return Err(MediaError::Malformed);
     }
     let body = t.get(url, MAX_MEDIA_BYTES).await;
-    if body != Err(MediaError::Offline) {
+    if !matches!(body, Err(MediaError::Offline | MediaError::NotConnected)) {
         g.record(route.number, use_);
     }
     body

@@ -213,6 +213,7 @@ const TOKENS: &[&str] = &[
     "gif_off",
     "changed_here",
     "changed_elsewhere",
+    "device_unrecorded",
     "rescue_recorded",
     "rescue_held",
     "auto_stop_cap",
@@ -559,6 +560,7 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
             provider,
             enabled,
             remote,
+            by,
         } => (
             "device",
             vec![
@@ -570,6 +572,11 @@ fn parts(e: &TransparencyEvent, name: &dyn Fn(&Fingerprint) -> String) -> (Strin
                 } else {
                     "changed_here"
                 }),
+                match by {
+                    Some((_, name)) if !name.is_empty() => name.clone(),
+                    Some((device, _)) => hex4(&device.0),
+                    None => token("device_unrecorded"),
+                },
             ],
         ),
     };
@@ -770,6 +777,7 @@ mod tests {
                 provider: 1,
                 enabled: true,
                 remote: true,
+                by: Some((dev, "iPad".into())),
             },
             E::RescueKeyRefused { from: fp(7) },
             E::RescueSent {
@@ -935,6 +943,48 @@ mod tests {
             (e.key.as_str(), e.args),
             ("log.bulletin_stale", vec!["1700000000".to_owned()])
         );
+    }
+
+    /// The log names the device GIFs were turned on or off from: its name,
+    /// else its short identifier, else (an entry stored before it was
+    /// recorded) that it is unknown.
+    #[test]
+    fn gif_consent_names_the_device() {
+        let names = HashMap::new();
+        let dev = DeviceId([2; 16]);
+        let e = |remote, by| TransparencyEvent::GifConsent {
+            provider: 1,
+            enabled: true,
+            remote,
+            by,
+        };
+        for (event, args) in [
+            (
+                e(true, Some((dev, "iPad".to_owned()))),
+                ["Klipy", "@gif_on", "@changed_elsewhere", "iPad"],
+            ),
+            (
+                e(false, Some((dev, "iPhone".to_owned()))),
+                ["Klipy", "@gif_on", "@changed_here", "iPhone"],
+            ),
+            (
+                e(true, Some((dev, String::new()))),
+                ["Klipy", "@gif_on", "@changed_elsewhere", "02020202"],
+            ),
+            (
+                e(true, None),
+                [
+                    "Klipy",
+                    "@gif_on",
+                    "@changed_elsewhere",
+                    "@device_unrecorded",
+                ],
+            ),
+        ] {
+            let entry = entry_of(1, 1, &event, &names);
+            assert_eq!(entry.key, "log.gif_consent");
+            assert_eq!(entry.args, args);
+        }
     }
 
     /// Spec §5.1: the log says a deletion came from another of my devices.

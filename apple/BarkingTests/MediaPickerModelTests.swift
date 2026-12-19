@@ -288,6 +288,125 @@ final class MediaPickerModelTests: XCTestCase {
         XCTAssertEqual(m.state, .results(order.map(MediaSlotInfo.item)))
     }
 
+    // MARK: Pages
+
+    private func page(_ ids: [String], next: UInt32?) -> MediaPageInfo {
+        MediaPageInfo(slots: ids.map { MediaSlotInfo.item(result($0)) }, next: next)
+    }
+
+    /// The end of the grid reached: the provider's next page, for the same
+    /// text, after the results; none once the provider has no more.
+    func testEndOfGridLoadsTheNextPage() async {
+        let d = FakeDevice()
+        d.mediaPagesByNumber = [1: page(["a-1", "a-2"], next: 2), 2: page(["a-3"], next: nil)]
+        let m = model(d)
+        await m.run("cat")
+        await m.loadMore()
+        XCTAssertEqual(m.state, .results(page(["a-1", "a-2", "a-3"], next: nil).slots))
+        await m.loadMore()
+        XCTAssertEqual(d.mediaCalls, [
+            FakeDevice.MediaCall(kind: .gif, query: "cat", page: 1),
+            FakeDevice.MediaCall(kind: .gif, query: "cat", page: 2),
+        ])
+    }
+
+    /// Trending goes on as trending.
+    func testTrendingLoadsItsNextPage() async {
+        let d = FakeDevice()
+        d.mediaPagesByNumber = [1: page(["t-1"], next: 2), 2: page(["t-2"], next: 3)]
+        let m = model(d)
+        await m.load()
+        await m.loadMore()
+        XCTAssertEqual(d.mediaCalls.last, FakeDevice.MediaCall(kind: .gif, query: nil, page: 2))
+        XCTAssertEqual(m.state, .results(page(["t-1", "t-2"], next: nil).slots))
+    }
+
+    /// One next page at a time: a second call while one is on the way asks
+    /// nothing.
+    func testOneNextPageAtATime() async {
+        let d = FakeDevice()
+        d.mediaPagesByNumber = [1: page(["a-1"], next: 2), 2: page(["a-2"], next: 3)]
+        d.mediaPageDelays = [2: 0.2]
+        let m = model(d)
+        await m.run("cat")
+        let first = Task { await m.loadMore() }
+        await eventually { d.mediaCalls.count == 2 }
+        await m.loadMore()
+        await first.value
+        XCTAssertEqual(d.mediaCalls.map(\.page), [1, 2])
+        XCTAssertEqual(m.state, .results(page(["a-1", "a-2"], next: nil).slots))
+    }
+
+    /// A next page that fails keeps the results; the next scroll asks again.
+    func testFailedNextPageKeepsTheResults() async {
+        let d = FakeDevice()
+        d.mediaPagesByNumber = [1: page(["a-1"], next: 2), 2: page(["a-2"], next: nil)]
+        d.mediaPageErrors = [2: BarkingError.Media(kind: .unreachable, retryAfterSecs: 0)]
+        let m = model(d)
+        await m.run("cat")
+        await m.loadMore()
+        XCTAssertEqual(m.state, .results(page(["a-1"], next: nil).slots))
+        d.mediaPageErrors = [:]
+        await m.loadMore()
+        XCTAssertEqual(m.state, .results(page(["a-1", "a-2"], next: nil).slots))
+    }
+
+    /// A next page arriving after a new search is dropped.
+    func testLateNextPageOfAnOldSearchIsDropped() async {
+        let d = FakeDevice()
+        d.mediaPagesByNumber = [1: page(["a-1"], next: 2), 2: page(["old-2"], next: nil)]
+        d.mediaPageDelays = [2: 0.3]
+        let m = model(d)
+        await m.run("cat")
+        let late = Task { await m.loadMore() }
+        await eventually { d.mediaCalls.count == 2 }
+        d.mediaPagesByNumber[1] = page(["b-1"], next: nil)
+        await m.run("dog")
+        await late.value
+        XCTAssertEqual(m.state, .results(page(["b-1"], next: nil).slots))
+    }
+
+    /// Offline, or the provider turned off meanwhile: nothing is asked,
+    /// or its warning shows.
+    func testNextPageOfflineOrTurnedOff() async {
+        let d = FakeDevice()
+        d.mediaPagesByNumber = [1: page(["a-1"], next: 2)]
+        var online = true
+        let m = model(d)
+        m.isOnline = { online }
+        await m.run("cat")
+        online = false
+        await m.loadMore()
+        XCTAssertEqual(d.mediaCalls.count, 1)
+        online = true
+        d.mediaPageErrors = [2: BarkingError.Media(kind: .notEnabled, retryAfterSecs: 0)]
+        await m.loadMore()
+        guard case .consent = m.state else { return XCTFail("\(m.state)") }
+    }
+
+    /// At most `maxPages` pages: the grid stops there.
+    func testNextPagesStopAtTheCap() async {
+        let d = FakeDevice()
+        for n in UInt32(1)...10 { d.mediaPagesByNumber[n] = page(["p-\(n)"], next: n + 1) }
+        let m = model(d)
+        await m.run("cat")
+        for _ in 0..<10 { await m.loadMore() }
+        XCTAssertEqual(d.mediaCalls.count, MediaPickerModel.maxPages)
+        XCTAssertEqual(d.mediaCalls.last?.page, UInt32(MediaPickerModel.maxPages))
+    }
+
+    /// A provider that names a page already loaded as the next one is not
+    /// followed.
+    func testNextPageMustMoveForward() async {
+        let d = FakeDevice()
+        d.mediaPagesByNumber = [1: page(["a-1"], next: 2), 2: page(["a-2"], next: 2)]
+        let m = model(d)
+        await m.run("cat")
+        await m.loadMore()
+        await m.loadMore()
+        XCTAssertEqual(d.mediaCalls.map(\.page), [1, 2])
+    }
+
     /// Trending first, with an empty field; a blank query is trending again.
     func testTrendingFirstAndForBlankQuery() async {
         let d = FakeDevice()

@@ -65,7 +65,7 @@ L'app peut afficher des GIF, stickers, clips et mèmes de Klipy, une entreprise 
 - **Le réglage est partagé.** L'activer ou le désactiver vaut pour tous vos appareils liés.
 - **Désactivé, aucun contact.** Tant qu'il est désactivé, Barking ne contacte jamais Klipy, et un GIF reçu s'affiche comme un emplacement vide.
 - **Chargement.** Avec **Charger automatiquement** désactivé (le réglage par défaut), chaque élément d'une conversation n'est demandé que quand vous le touchez.
-- **Transparence** compte, jour par jour, combien de fois ce téléphone a contacté Klipy, sans ce qui a été cherché ou affiché.
+- **Transparence** compte, jour par jour, combien de fois ce téléphone a contacté Klipy, sans ce qui a été cherché ou affiché. Une demande compte dès que le téléphone a ouvert une connexion vers Klipy, quelle que soit la réponse ; une demande qui n'a jamais atteint Klipy (pas de réseau, nom de Klipy non résolu, connexion refusée) ne compte pas.
 
 ## Signalements, exclusions et timbre d'identité
 

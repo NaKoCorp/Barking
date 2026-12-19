@@ -22,8 +22,9 @@ pub const MAX_RETRY_AFTER_SECS: u32 = 3600;
 /// (`t: &impl MediaTransport`).
 pub trait MediaTransport: Send + Sync {
     /// `GET url`, body of at most `max_bytes` bytes. `Offline` only when
-    /// nothing left the phone (no network to connect over); a failure once
-    /// the request may have been sent is another error.
+    /// nothing left the phone (no network to connect over), `NotConnected`
+    /// only when no connection to the provider was opened; a failure once
+    /// the connection is open is another error.
     fn get(
         &self,
         url: &Url,
@@ -201,23 +202,36 @@ impl MediaTransport for HttpsTransport {
     }
 }
 
-/// Classifies a failed connection: no network at all is `Offline`, anything
-/// else (DNS, refused, TLS, timeout) `Unreachable`.
+/// Classifies a failed connection: no network at all is `Offline`; a TLS
+/// failure, which comes once the connection to the provider's address is
+/// open (it saw the device's IP), `Unreachable`; anything else (name not
+/// resolved, refused, no answer) `NotConnected`.
 pub(crate) fn classify_error(err: &(dyn std::error::Error + 'static)) -> MediaError {
     use std::io::ErrorKind;
     let mut cur = Some(err);
     while let Some(e) = cur {
-        if let Some(io) = e.downcast_ref::<std::io::Error>()
-            && matches!(
-                io.kind(),
-                ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown
-            )
-        {
-            return MediaError::Offline;
+        if e.is::<rustls::Error>() {
+            return MediaError::Unreachable;
         }
-        cur = e.source();
+        cur = match e.downcast_ref::<std::io::Error>() {
+            Some(io)
+                if matches!(
+                    io.kind(),
+                    ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown
+                ) =>
+            {
+                return MediaError::Offline;
+            }
+            // An I/O error hides the error it wraps from `source`: reqwest
+            // gives the handshake's error two I/O errors deep.
+            Some(io) => match io.get_ref() {
+                Some(inner) => Some(inner),
+                None => e.source(),
+            },
+            None => e.source(),
+        };
     }
-    MediaError::Unreachable
+    MediaError::NotConnected
 }
 
 #[cfg(test)]
@@ -411,11 +425,50 @@ mod tests {
                 MediaError::Offline
             );
         }
-        for kind in [ErrorKind::ConnectionRefused, ErrorKind::TimedOut] {
+    }
+
+    /// No connection to the provider was opened (its name did not resolve,
+    /// its address refused or never answered): it received nothing.
+    #[test]
+    fn connection_never_opened_is_not_connected() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::TimedOut,
+            ErrorKind::HostUnreachable,
+        ] {
             assert_eq!(
                 classify_error(&Wrapped(Error::from(kind))),
-                MediaError::Unreachable
+                MediaError::NotConnected,
+                "{kind:?}"
             );
+        }
+        // What a failed name lookup gives: a plain I/O error.
+        let dns = Error::other("failed to lookup address information");
+        assert_eq!(classify_error(&Wrapped(dns)), MediaError::NotConnected);
+    }
+
+    fn tls_clone(io: &std::io::Error) -> rustls::Error {
+        io.get_ref()
+            .and_then(|e| e.downcast_ref::<rustls::Error>())
+            .cloned()
+            .unwrap()
+    }
+
+    /// A TLS failure comes once the connection is open: the provider's
+    /// address received the handshake, with the device's IP. It counts.
+    #[test]
+    fn tls_failure_is_unreachable() {
+        use std::io::{Error, ErrorKind};
+        for tls in [
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
+            rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure),
+        ] {
+            let io = Error::new(ErrorKind::InvalidData, tls);
+            // As reqwest gives it: the handshake's error in another I/O error.
+            let nested = Error::other(Error::new(ErrorKind::InvalidData, tls_clone(&io)));
+            assert_eq!(classify_error(&Wrapped(io)), MediaError::Unreachable);
+            assert_eq!(classify_error(&Wrapped(nested)), MediaError::Unreachable);
         }
     }
 
