@@ -367,11 +367,30 @@ impl MediaTransport for Fails {
     }
 }
 
-/// Offline, nothing left the phone: nothing counts. Any other failure
-/// may follow a request that reached the provider: it counts.
+/// Offline, nothing left the phone; not connected, nothing reached the
+/// provider: nothing counts. Any other failure may follow a request that
+/// reached the provider: it counts.
 #[tokio::test]
 async fn gif_offline_is_not_counted() {
     let g = FakeGate::on();
+    let never = Fails(MediaError::NotConnected);
+    assert_eq!(
+        search(&g, &keys(), &never, MediaKind::Gif, "hi", 1)
+            .await
+            .err(),
+        Some(MediaError::NotConnected)
+    );
+    assert_eq!(
+        data(&g, &keys(), &never, MediaKind::Gif, 1, SLUG)
+            .await
+            .err(),
+        Some(MediaError::NotConnected)
+    );
+    assert_eq!(
+        preview(&g, &never, MediaKind::Gif, PREVIEW).await.err(),
+        Some(MediaError::NotConnected)
+    );
+    assert!(g.uses().is_empty());
     let off = Fails(MediaError::Offline);
     assert_eq!(
         search(&g, &keys(), &off, MediaKind::Gif, "hi", 1)
