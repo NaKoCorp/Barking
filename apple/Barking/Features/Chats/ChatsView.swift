@@ -104,7 +104,7 @@ struct ChatsView: View {
                                 // No `role: .destructive`: in swipe actions it animates the row away
                                 // at once, before the confirmation; the row then came back behind it.
                                 Button { confirmDelete = row } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label("Delete", pixel: "trash")
                                 }
                                 .tint(Color.danger)
                             }
@@ -116,7 +116,7 @@ struct ChatsView: View {
                             .swipeActions {
                                 // Hiding only: refusing and blocking are confirmed on the request page.
                                 Button { Task { await model.hide(request.fingerprint) } } label: {
-                                    Label("Hide", systemImage: "eye.slash")
+                                    Label("Hide", pixel: "eye-off")
                                 }
                                 .tint(Color.fgMuted)
                                 .accessibilityIdentifier("chats.request.hide")
@@ -241,7 +241,7 @@ extension ChatsView {
     /// The mockup's header: title, compose button, search field.
     private var header: some View {
         @Bindable var model = model
-        return ListHeader(title: "Chats", symbol: "square.and.pencil", actionLabel: "New message",
+        return ListHeader(title: "Chats", icon: "pencil", actionLabel: "New message",
                           query: $model.query) { composing = true }
     }
 
@@ -297,8 +297,7 @@ struct ChatRowView: View {
                             .font(.bBodySmall).foregroundStyle(Color.fgMuted).lineLimit(1)
                     case .disappearing:
                         if let s = row.lastStatus { DeliveryGlyph(s) }
-                        Image(systemName: "hourglass").font(.bSymbol(12, relativeTo: .footnote, weight: .semibold))
-                            .foregroundStyle(Color.fgMuted).accessibilityHidden(true)
+                        PixelIcon("hourglass", size: .small).foregroundStyle(Color.fgMuted)
                         Text("Disappearing message").font(.bBodySmall).foregroundStyle(Color.fgMuted).lineLimit(1)
                     case .trust(let trust):
                         TrustLine(trust: trust)

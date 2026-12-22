@@ -17,18 +17,17 @@ struct AvatarEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             Menu {
-                Button { pickingPhoto = true } label: { Label("Choose a photo", systemImage: "photo") }
-                Button { pickingEmoji = true } label: { Label("Choose an emoji", systemImage: "face.smiling") }
+                Button { pickingPhoto = true } label: { Label("Choose a photo", pixel: "photo") }
+                Button { pickingEmoji = true } label: { Label("Choose an emoji", pixel: "smile") }
                 if store?.has(fingerprint) == true {
                     Button(role: .destructive) { run { await $0.clear(fingerprint) } } label: {
-                        Label("Remove the avatar", systemImage: "xmark.circle")
+                        Label("Remove the avatar", pixel: "cross")
                     }
                 }
             } label: {
                 Avatar(name: name, fingerprint: fingerprint, size: size)
                     .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: "pencil")
-                            .font(.bSymbol(11, weight: .semibold, maximum: 16))
+                        PixelIcon("pencil", size: .small)
                             .foregroundStyle(Color.fgMuted)
                             .frame(width: 24, height: 24)
                             .background(Color.surfaceCard, in: .circle)

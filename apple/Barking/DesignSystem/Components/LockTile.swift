@@ -34,8 +34,7 @@ struct LockedSamoyed: View {
         .frame(width: LockTileMetrics.size, height: LockTileMetrics.size)
         .clipShape(tile)
         .overlay(alignment: .bottomLeading) {
-            Image(systemName: "lock.fill")
-                .font(.bSymbol(15, weight: .semibold, maximum: 20)) // in a 34 pt badge
+            PixelIcon("padlock") // in a 34 pt badge
                 .foregroundStyle(Color.accentFill)
                 .frame(width: 34, height: 34)
                 .background(Color.surface, in: .circle)

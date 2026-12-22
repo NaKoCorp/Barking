@@ -255,7 +255,7 @@ struct EphemeralCountdown: View {
     var body: some View {
         TimelineView(.everyMinute) { context in
             HStack(spacing: Space.s1) {
-                Image(systemName: "hourglass").font(.bSymbol(11, relativeTo: .caption, weight: .semibold))
+                PixelIcon("hourglass", size: .small)
                 Text(verbatim: remainingLabel(seconds: remaining(context.date), bundle: .strings(for: locale),
                                               locale: locale))
                     .font(.bMeta)

@@ -58,8 +58,8 @@ extension Font {
     /// Buttons: Fira 600, 15.
     static var bButton: Font { BarkingFont.mono(.body, size: 15, weight: .semibold) }
 
-    /// SF Symbols and the ✓ glyph (Fira Code draws ✓ like a √), scaled
-    /// with `style`.
+    /// The ✓ and its kin (Fira Code draws ✓ like a √), scaled with `style`.
+    /// An icon is a `PixelIcon`, which never scales.
     /// Pass `maximum` when the glyph sits in a container that does not grow
     /// as much (a 44 pt button, a capped tile).
     static func bSymbol(_ size: CGFloat, relativeTo style: Font.TextStyle = .body,

@@ -12,7 +12,7 @@ enum FieldState: Equatable {
 }
 
 /// Colour tokens of a text field (asset names): a `field` slot, `fg` text,
-/// an `fgSoft` prompt, and a 1.5 pt ring when focused or wrong.
+/// an `fgSoft` prompt, a 1 pt outline, and a 1.5 pt ring when focused or wrong.
 struct FieldTokens: Equatable {
     let fill: String
     let text: String
@@ -22,7 +22,7 @@ struct FieldTokens: Equatable {
 
     static func of(_ state: FieldState) -> FieldTokens {
         switch state {
-        case .idle: .init(fill: "field", text: "fg", prompt: "fgSoft", border: nil, borderWidth: 0)
+        case .idle: .init(fill: "field", text: "fg", prompt: "fgSoft", border: "borderControl", borderWidth: 1)
         case .focused: .init(fill: "field", text: "fg", prompt: "fgSoft", border: "focusRing", borderWidth: 1.5)
         case .error: .init(fill: "field", text: "fg", prompt: "fgSoft", border: "danger", borderWidth: 1.5)
         }
@@ -222,12 +222,11 @@ struct BarkingTextField: View {
         } label: {
             Group {
                 switch a {
-                case .paste: Image(systemName: "doc.on.clipboard")
-                case .copy: Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                case .reveal: Image(systemName: revealed ? "eye.slash" : "eye")
+                case .paste: PixelIcon("paste")
+                case .copy: PixelIcon(copied ? "check" : "copy")
+                case .reveal: PixelIcon(revealed ? "eye-off" : "eye")
                 }
             }
-            .font(.bSymbol(15, relativeTo: .body, maximum: 24))
             .foregroundStyle(Color.accent)
             .frame(width: 44, height: 44)
             .contentShape(.rect)
@@ -253,7 +252,7 @@ enum SegmentedMetrics {
 
 /// The one segmented control of the app (Appearance, the journal filter,
 /// Add a contact): a `field` track (radius 10), a `segment` thumb with a
-/// 1 px `borderStrong` edge (a ground, not purple), Fira 13, 44 pt. At AX
+/// 1 px `borderControl` edge (a ground, not purple), Fira 13, 44 pt. At AX
 /// sizes it is a menu instead.
 struct BarkingSegmented<T: Hashable>: View {
     let label: LocalizedStringKey
@@ -301,7 +300,7 @@ struct BarkingSegmented<T: Hashable>: View {
         Menu {
             ForEach(options, id: \.value) { o in
                 Button { selection = o.value } label: {
-                    if o.value == selection { Label(o.title, systemImage: "checkmark") } else { Text(o.title) }
+                    if o.value == selection { Label(o.title, pixel: "check") } else { Text(o.title) }
                 }
                 .accessibilityAddTraits(o.value == selection ? .isSelected : [])
                 .accessibilityIdentifier(ifPresent: optionID?(o.value))
@@ -310,8 +309,7 @@ struct BarkingSegmented<T: Hashable>: View {
             HStack(spacing: Space.s1) {
                 Text(options.first { $0.value == selection }?.title ?? label).font(.bBody)
                     .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.bSymbol(12, relativeTo: .footnote, weight: .semibold, maximum: 20))
+                PixelIcon("chevron", size: .small)
             }
             .foregroundStyle(Color.accent)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -334,7 +332,7 @@ struct BarkingSegmented<T: Hashable>: View {
                 .padding(.horizontal, Space.s1)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(on ? Color.segment : Color.clear, in: thumb)
-                .overlay { if on { thumb.strokeBorder(Color.borderStrong, lineWidth: 1) } }
+                .overlay { if on { thumb.strokeBorder(DotSkyColor.borderControl, lineWidth: 1) } }
                 .contentShape(thumb)
         }
         .buttonStyle(.plain)
@@ -356,3 +354,13 @@ struct BarkingSegmented<T: Hashable>: View {
     }
 }
 #endif
+
+extension View {
+    /// The ground of a field that shows no focus ring (a search, the
+    /// composer, a caption): its fill and the outline of an idle
+    /// `BarkingTextField`, drawn inside `shape`.
+    func fieldGround(_ fill: Color, in shape: some InsettableShape) -> some View {
+        background(fill, in: shape)
+            .overlay { shape.strokeBorder(DotSkyColor.borderControl, lineWidth: 1).allowsHitTesting(false) }
+    }
+}

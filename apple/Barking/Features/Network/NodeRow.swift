@@ -51,9 +51,9 @@ struct NodeRow: View {
         .accessibilityIdentifier("node.\(node.id)")
         .contextMenu {
             if !node.addr.isEmpty, let link = AppLink.relay(id: node.id, addr: node.addr) {
-                ShareLink(item: link) { Label("Share this relay", systemImage: "square.and.arrow.up") }
+                ShareLink(item: link) { Label("Share this relay", pixel: "share") }
                 Button { showCode(AppRouter.RelayLink(id: node.id, addr: node.addr)) } label: {
-                    Label("Show its QR code", systemImage: "qrcode")
+                    Label("Show its QR code", pixel: "qr")
                 }
             }
         }

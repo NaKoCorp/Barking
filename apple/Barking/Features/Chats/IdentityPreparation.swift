@@ -110,7 +110,7 @@ struct SetupCard: View {
                 Text("Keep Barking open for a minute. Invitations and notifications start once both are done.")
             }
             VStack(alignment: .leading, spacing: Space.s2) {
-                step(symbol: "person.badge.key", title: "Identity", done: identity == nil,
+                step(icon: "key", title: "Identity", done: identity == nil,
                      detail: identity.map { Text($0, format: .percent.precision(.fractionLength(0))) } ?? Text("Ready"))
                 if let identity {
                     ProgressView(value: identity)
@@ -119,9 +119,9 @@ struct SetupCard: View {
                 }
                 switch notifications {
                 case .pending:
-                    step(symbol: "bell", title: "Notifications", done: false, detail: Text("Connecting to relays"))
+                    step(icon: "bell", title: "Notifications", done: false, detail: Text("Connecting to relays"))
                 case let .ready(nodes):
-                    step(symbol: "bell", title: "Notifications", done: true,
+                    step(icon: "bell", title: "Notifications", done: true,
                          detail: Text("On · \(nodes) relays"))
                 case .unknown, .notOurs:
                     EmptyView()
@@ -137,11 +137,10 @@ struct SetupCard: View {
     }
 
     /// One line: its icon, its name, and where it stands on the trailing edge.
-    private func step(symbol: String, title: LocalizedStringKey, done: Bool, detail: Text) -> some View {
+    private func step(icon: String, title: LocalizedStringKey, done: Bool, detail: Text) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: done ? "checkmark.circle" : symbol)
+            PixelIcon(done ? "check" : icon, size: .small)
                 .frame(width: 20)
-                .accessibilityHidden(true)
             Text(title)
             Spacer(minLength: Space.s2)
             detail.monospacedDigit()

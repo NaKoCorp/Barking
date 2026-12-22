@@ -34,10 +34,10 @@ struct ExcludedIdentityView: View {
                         SectionLabel("On this iPhone")
                         FormCard {
                             FormRow("You still receive messages", subtitle: "From your contacts, as before",
-                                    icon: "tray.and.arrow.down")
-                            FormRow("Your conversations stay readable", icon: "text.bubble")
+                                    icon: "download")
+                            FormRow("Your conversations stay readable", icon: "chat")
                             FormRow("You can’t send anything", subtitle: "No message, invitation or file leaves",
-                                    icon: "nosign", iconTint: .danger)
+                                    icon: "cross", iconTint: .danger)
                         }
                         .accessibilityElement(children: .contain)
                     }

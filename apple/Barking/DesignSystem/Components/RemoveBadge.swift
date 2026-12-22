@@ -8,8 +8,8 @@ enum Thumb {
 }
 
 /// The one control that takes an item out of a selection (H-V18), in the
-/// preview sheet and the share sheet alike: `xmark.circle.fill`, 24 pt,
-/// `fgMuted` on `surfaceCard`, in a 44 pt target. Placed on a tile with
+/// preview sheet and the share sheet alike: a cross in `surfaceCard` on a
+/// 24 pt `fgMuted` disc, in a 44 pt target. Placed on a tile with
 /// `.overlay(alignment: .topTrailing) { RemoveBadge(…).offset(RemoveTarget.offset) }`.
 /// Compiled by the share extension too.
 struct RemoveBadge: View {
@@ -21,8 +21,10 @@ struct RemoveBadge: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "xmark.circle.fill").font(.bSymbol(Self.glyph, weight: .semibold, maximum: Self.glyph))
-                .foregroundStyle(Color.fgMuted, Color.surfaceCard)
+            PixelIcon("cross", size: .small)
+                .foregroundStyle(Color.surfaceCard)
+                .frame(width: Self.glyph, height: Self.glyph)
+                .background(Color.fgMuted, in: .circle)
                 .frame(width: RemoveTarget.side, height: RemoveTarget.side)
                 .contentShape(.rect)
         }

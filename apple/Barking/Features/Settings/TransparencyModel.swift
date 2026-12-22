@@ -166,6 +166,10 @@ struct LogDay: Identifiable, Equatable {
 
 /// A line of "Where my data is".
 struct DataRow: Identifiable, Equatable {
+    /// The icon of the row about Apple: its logo, the one mark that is not
+    /// a pictogram.
+    static let appleLogo = "apple.logo"
+
     let id: String
     let icon: String
     let title: String
@@ -251,7 +255,7 @@ final class TransparencyModel {
         var on = false
         if gifProvider != nil { on = (try? await core.mediaSettings())?.enabled ?? false }
         mediaRows = providers.filter { on && $0.id == gifProvider?.id }.map { p in
-            DataRow(id: "media.\(p.id)", icon: "face.smiling", title: p.name,
+            DataRow(id: "media.\(p.id)", icon: "smile", title: p.name,
                     detail: String(localized: "Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with."))
         }
         mediaUsage = (try? await core.mediaUsage(days: 30)) ?? []
@@ -400,18 +404,18 @@ final class TransparencyModel {
     static func dataRows(protection: String, bundle: Bundle = .main, locale: Locale = .current) -> [DataRow] {
         let enclave = protection == "secure-enclave"
         return [
-            DataRow(id: "database", icon: "internaldrive", title: String(localized: "Encrypted database on this iPhone"),
+            DataRow(id: "database", icon: "device", title: String(localized: "Encrypted database on this iPhone"),
                     detail: String(localized: "Your contacts and messages are kept here, encrypted with SQLCipher.")),
-            DataRow(id: "key", icon: enclave ? "cpu" : "key",
+            DataRow(id: "key", icon: "key",
                     title: enclave ? String(localized: "Database key protected by the Secure Enclave")
                         : String(localized: "Database key protected by the keychain only"),
                     detail: enclave ? String(localized: "Wrapped by a key that never leaves this iPhone's chip.")
                         : String(localized: "Kept in the keychain, without the Secure Enclave.")),
-            DataRow(id: "nodes", icon: "point.3.connected.trianglepath.dotted",
+            DataRow(id: "nodes", icon: "network",
                     title: String(localized: "Nothing in clear on the nodes"),
                     detail: String(localized: "Packets stay there at most \(MessageSheetModel.lifetimeDays) days.",
                                    bundle: bundle, locale: locale)),
-            DataRow(id: "log", icon: "clock.arrow.circlepath", title: String(localized: "Journal and paths"),
+            DataRow(id: "log", icon: "clock", title: String(localized: "Journal and paths"),
                     detail: String(localized: "Kept 30 days on this iPhone, never sent.")),
         ]
     }

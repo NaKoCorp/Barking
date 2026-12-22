@@ -148,9 +148,10 @@ struct MediaPickerView: View {
     private var header: some View {
         VStack(alignment: .trailing, spacing: Space.s1) {
             HStack(spacing: Space.s2) {
-                Image(systemName: "magnifyingglass").font(.bSymbol(15, weight: .semibold, maximum: 22))
+                PixelIcon("search")
                     .foregroundStyle(Color.fgMuted)
-                    .accessibilityHidden(true)
+                    // Taller than a line of text: the field keeps its height.
+                    .padding(.vertical, -4)
                 // "Search KLIPY": the provider's own wording, required by its terms.
                 TextField(searchPrompt, text: $model.query)
                     .focused($searching)
@@ -160,7 +161,7 @@ struct MediaPickerView: View {
                     .accessibilityIdentifier("mediaPicker.search")
             }
             .padding(.horizontal, Space.s4).padding(.vertical, Space.s3)
-            .background(Color.surfaceAlt, in: .capsule)
+            .fieldGround(.surfaceAlt, in: .capsule)
             brand
         }
         .padding(.horizontal, Space.gutter)
@@ -211,7 +212,7 @@ struct MediaPickerView: View {
         return VStack(spacing: 0) {
             HStack {
                 Button { selected = nil } label: {
-                    Label("Back", systemImage: "chevron.left").font(.bButton)
+                    Label { Text("Back") } icon: { PixelIcon("chevron-left", size: .small) }.font(.bButton)
                         .foregroundStyle(Color.accent)
                         .frame(minHeight: 44)
                         .contentShape(.rect)

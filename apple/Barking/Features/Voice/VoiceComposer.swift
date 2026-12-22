@@ -112,8 +112,7 @@ struct VoiceMicControl: View {
 
     private var circle: some View {
         // Locked (the VoiceOver path keeps it then): the stop.
-        Image(systemName: recorder.phase == .locked ? "stop.fill" : "mic")
-            .font(.bSymbol(17, weight: .semibold, maximum: 26))
+        PixelIcon(recorder.phase == .locked ? "stop" : "mic")
             .foregroundStyle(Color.onMedia)
             .frame(width: 44, height: 44)
             .background(Color.accentFill, in: .circle)
@@ -164,7 +163,7 @@ struct VoiceSendButton: View {
             if case .review(let draft) = recorder.phase { player?.stopDraft(draft) }
             recorder.sendNow()
         } label: {
-            Image(systemName: "arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon("arrow-up")
                 .foregroundStyle(Color.onMedia)
                 .frame(width: 44, height: 44)
                 .background(Color.accentFill, in: .circle)
@@ -228,7 +227,7 @@ struct VoiceLockedRow: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            VoiceRowButton(symbol: "trash", label: Text("Delete"), color: .fgMuted, id: "voice.delete") {
+            VoiceRowButton(icon: "trash", label: Text("Delete"), color: .fgMuted, id: "voice.delete") {
                 recorder.deleteDraft()
             }
             HStack(spacing: 8) {
@@ -245,7 +244,7 @@ struct VoiceLockedRow: View {
             .accessibilityLabel(Text("Recording"))
             .accessibilityValue(Text(verbatim: DurationText.spoken(ms: recorder.elapsedMs, locale: locale)))
             // Quiet, as the trash: only the send is filled (H-V12).
-            VoiceRowButton(symbol: "stop.fill", label: Text("Stop recording"), color: .fgMuted, id: "voice.stop") {
+            VoiceRowButton(icon: "stop", label: Text("Stop recording"), color: .fgMuted, id: "voice.stop") {
                 recorder.stopToReview()
             }
         }
@@ -288,12 +287,12 @@ struct VoiceReviewRow: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            VoiceRowButton(symbol: "trash", label: Text("Delete"), color: .fgMuted, id: "voice.delete") {
+            VoiceRowButton(icon: "trash", label: Text("Delete"), color: .fgMuted, id: "voice.delete") {
                 player?.stopDraft(draft)
                 recorder.deleteDraft()
             }
             HStack(spacing: 4) {
-                VoiceRowButton(symbol: isPlaying ? "pause.fill" : "play.fill",
+                VoiceRowButton(icon: isPlaying ? "pause" : "play",
                                label: isPlaying ? Text("Pause") : Text("Listen again"),
                                color: .accent, id: "voice.listen") {
                     guard let player else { return }
@@ -339,9 +338,9 @@ struct VoiceReviewRow: View {
     private static let flat = [UInt8](repeating: 0, count: WaveformView.count)
 }
 
-/// A 44 × 44 pt symbol button of the rows.
+/// A 44 × 44 pt icon button of the rows.
 private struct VoiceRowButton: View {
-    let symbol: String
+    let icon: String
     let label: Text
     let color: Color
     let id: String
@@ -349,7 +348,7 @@ private struct VoiceRowButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon(icon)
                 .foregroundStyle(color)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
@@ -424,10 +423,9 @@ struct VoiceHint: View {
 struct VoiceLockAffordance: View {
     var body: some View {
         VStack(spacing: 2) {
-            Image(systemName: "lock")
-            Image(systemName: "chevron.up")
+            PixelIcon("padlock", size: .small)
+            PixelIcon("chevron-up", size: .small)
         }
-        .font(.bSymbol(13, weight: .semibold, maximum: 20))
         .foregroundStyle(Color.fgMuted)
         .padding(.vertical, 8)
         .frame(width: 32)

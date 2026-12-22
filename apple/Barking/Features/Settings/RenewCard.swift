@@ -48,7 +48,7 @@ struct RenewCardRow: View {
         Button { confirming = true } label: {
             FormRow(title: Text("Renew my card"),
                     subtitle: subtitle,
-                    icon: "arrow.triangle.2.circlepath") {
+                    icon: "refresh") {
                 if model.renewing { ProgressView() } else { RowGlyph() }
             }
         }

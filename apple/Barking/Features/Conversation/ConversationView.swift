@@ -941,26 +941,26 @@ struct ConversationView: View {
                 if acts {
                     emojiRow(item)
                     Button { model.startReply(item.id) } label: {
-                        Label("Reply", systemImage: "arrowshape.turn.up.left")
+                        Label("Reply", pixel: "reply")
                     }
                 }
                 if resendable {
                     Button { retryReaction(item.id) } label: {
-                        Label("Resend reaction", systemImage: "arrow.clockwise")
+                        Label("Resend reaction", pixel: "refresh")
                     }
                 }
                 if failed {
-                    Button { retry(item.id) } label: { Label("Retry", systemImage: "arrow.clockwise") }
+                    Button { retry(item.id) } label: { Label("Retry", pixel: "refresh") }
                 }
                 if item.canCopy {
-                    Button { copy(item.text) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    Button { copy(item.text) } label: { Label("Copy", pixel: "copy") }
                 }
                 if saved {
-                    Button { sheetOf = SheetTarget(id: item.id) } label: { Label("Details", systemImage: "info.circle") }
+                    Button { sheetOf = SheetTarget(id: item.id) } label: { Label("Details", pixel: "info") }
                     Divider()
                     // iOS draws a destructive menu row in its own red and ignores a
                     // tint: the design system allows it in system menus and dialogs.
-                    Button(role: .destructive) { confirm(item) } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { confirm(item) } label: { Label("Delete", pixel: "trash") }
                 }
             }
             .accessibilityElement(children: .combine)
@@ -1374,7 +1374,7 @@ struct ConversationView: View {
         // A menu row of its own: as a seventh item of the palette it sat past
         // the row's edge, where nobody finds it.
         Button { reactingTo = SheetTarget(id: item.id) } label: {
-            Label("More emoji", systemImage: "face.smiling")
+            Label("More emoji", pixel: "smile")
         }
         .disabled(full)
         .accessibilityHint(full ? Text("20 reactions at most on a message.") : Text(verbatim: ""))
@@ -1450,11 +1450,10 @@ private struct EmptyConversation: View {
 
     var body: some View {
         VStack(spacing: Space.s2) {
-            Image(systemName: "lock").font(.bSymbol(20, weight: .semibold, maximum: 30))
+            PixelIcon("padlock")
                 .foregroundStyle(Color.fgSoft)
                 .frame(width: 48, height: 48)
                 .background(Color.wash, in: .circle)
-                .accessibilityHidden(true)
             Text("No messages yet").font(BarkingFont.mono(.headline, size: 16, weight: .semibold))
                 .foregroundStyle(Color.fg)
             Text("What you write to \(name) is end-to-end encrypted, post-quantum.")
@@ -1655,7 +1654,7 @@ struct ComposerView: View {
                 .lineLimit(1...5)
                 .padding(.leading, Field.horizontal).padding(.vertical, Field.vertical)
             Button(action: onMedia) {
-                Image(systemName: "face.smiling").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                PixelIcon("smile")
                     .foregroundStyle(Color.fgMuted)
                     .frame(width: Field.target, height: Field.target)
                     .contentShape(.rect)
@@ -1667,7 +1666,7 @@ struct ComposerView: View {
             .accessibilityIdentifier("composer.media")
         }
         .padding(.trailing, Field.vertical)
-        .background(Color.surfaceAlt, in: .capsule)
+        .fieldGround(.surfaceAlt, in: .capsule)
     }
 }
 
@@ -1690,8 +1689,8 @@ struct ComposerBanners: View {
     /// When a delay is set: when the message erases for you and for the
     /// contact, and that a screenshot stays possible (§5.5).
     private func ephemeralBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "hourglass").font(.bSymbol(13, weight: .semibold, maximum: 20))
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            PixelIcon("hourglass", size: .small)
                 .foregroundStyle(Color.accent)
             Text(verbatim: text).font(BarkingFont.sans(.footnote, size: 13))
                 .foregroundStyle(Color.fgMuted)
@@ -1715,7 +1714,7 @@ struct ComposerBanners: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button { model.cancelReply() } label: {
-                Image(systemName: "xmark").font(.bSymbol(14, weight: .semibold, maximum: 22))
+                PixelIcon("cross")
                     .foregroundStyle(Color.fgMuted)
                     .frame(width: 44, height: 44)
                     .contentShape(.rect)

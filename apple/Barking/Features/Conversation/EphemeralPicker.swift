@@ -77,7 +77,7 @@ struct EphemeralChoices: View {
 
     private func choice(_ title: LocalizedStringKey, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            if selected { Label(title, systemImage: "checkmark") } else { Text(title) }
+            if selected { Label(title, pixel: "check") } else { Text(title) }
         }
     }
 }

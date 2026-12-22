@@ -24,7 +24,7 @@ struct ReportSheet: View {
     @State private var sharing: ReportFileItem?
     /// That folder, removed once the share sheet closes.
     @State private var sharedDir: URL?
-    /// The recap's symbol column grows with the text.
+    /// The recap's icon column grows with the text.
     @ScaledMetric(relativeTo: .subheadline) private var recapTile: CGFloat = 24
 
     init(core: CoreService, target: ReportTarget, key: Data, alsoBlock: Bool = false,
@@ -106,9 +106,8 @@ struct ReportSheet: View {
                 ForEach(ReportModel.categories, id: \.self) { category in
                     Button { model.category = category } label: {
                         FormRow(title: Text(verbatim: ReportModel.title(category, bundle: .strings(for: locale), locale: locale))) {
-                            Image(systemName: model.category == category ? "checkmark.circle.fill" : "circle")
+                            PixelIcon(model.category == category ? "radio-on" : "radio")
                                 .foregroundStyle(model.category == category ? Color.accent : Color.fgSoft)
-                                .accessibilityHidden(true)
                         }
                     }
                     .accessibilityAddTraits(model.category == category ? .isSelected : [])
@@ -134,9 +133,8 @@ struct ReportSheet: View {
                         let on = model.selection.contains(message.id)
                         Button { model.toggle(message.id) } label: {
                             HStack(alignment: .top, spacing: Space.s3) {
-                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                PixelIcon(on ? "radio-on" : "radio")
                                     .foregroundStyle(on ? Color.accent : Color.fgSoft)
-                                    .accessibilityHidden(true)
                                 messageText(message)
                                 Spacer(minLength: 0)
                             }
@@ -173,13 +171,13 @@ struct ReportSheet: View {
             Text("The file is sealed: only NakoCorp can open it. Nothing leaves until you send the e-mail.")
                 .font(.bBody).foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
-            // What the file carries, one line each, each with its own symbol.
+            // What the file carries, one line each, each with its own icon.
             FormCard {
                 ForEach(model.recapLines(bundle: strings, locale: locale), id: \.self) { line in
-                    recapRow(symbol: line.symbol, text: line.text)
+                    recapRow(icon: line.icon, text: line.text)
                 }
                 if let category = model.category {
-                    recapRow(symbol: "flag",
+                    recapRow(icon: "flag",
                              text: String(localized: "Reason: \(ReportModel.title(category, bundle: strings, locale: locale))",
                                           bundle: strings, locale: locale))
                 }
@@ -225,13 +223,14 @@ struct ReportSheet: View {
         }
     }
 
-    /// A recap line: the symbol tile of a `FormRow`, the text in body weight.
-    private func recapRow(symbol: String, text: String) -> some View {
+    /// A recap line: the icon tile of a `FormRow`, the text in body weight.
+    private func recapRow(icon: String, text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-            Image(systemName: symbol).font(.bSymbol(15, relativeTo: .subheadline, maximum: 22))
+            PixelIcon(icon)
                 .foregroundStyle(Color.fgMuted)
                 .frame(width: min(recapTile, 32))
-                .accessibilityHidden(true)
+                // Taller than a line of text: the row keeps the text's height.
+                .padding(.vertical, -4)
             Text(verbatim: text).font(.bBody).foregroundStyle(Color.fg)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -24,39 +24,35 @@ final class RescueDeliveryTests: XCTestCase {
 
     // MARK: Glyph
 
-    /// A life buoy, filled like the not-delivered triangle, in the warn tint (never red).
-    func testRescuedGlyphIsLifepreserverFillWarn() {
-        XCTAssertEqual(DeliveryState.rescued.symbol, "lifepreserver.fill")
-        XCTAssertNotNil(UIImage(systemName: DeliveryState.rescued.symbol), "the symbol exists")
-        XCTAssertFalse(DeliveryState.rescued.isDouble)
+    /// A life buoy, in the warn tint (never red).
+    func testRescuedIconIsLifebuoyWarn() {
+        XCTAssertEqual(DeliveryState.rescued.icon, "lifebuoy")
         XCTAssertEqual(DeliveryState.rescued.tintToken, "warnFg")
         XCTAssertEqual(DeliveryState.rescued.tint, .warnFg)
-        // The same filled family as the triangle.
-        XCTAssertTrue(DeliveryState.notDelivered.symbol.hasSuffix(".fill"))
-        XCTAssertTrue(DeliveryState.rescued.symbol.hasSuffix(".fill"))
     }
 
-    /// Ink pixels of a glyph drawn black on clear (`scale` pixels per point).
-    private func ink<V: View>(_ view: V, scale: CGFloat = 3) throws -> Int {
-        let renderer = ImageRenderer(content: view.frame(width: 24, height: 24).foregroundStyle(Color.black))
-        renderer.scale = scale
+    /// The opaque cells of a mark as it shows beside a time (12 pt, at 2x).
+    private func ink(_ state: DeliveryState) throws -> Set<Int> {
+        let renderer = ImageRenderer(content: DeliveryGlyph(state))
+        renderer.scale = 2
         let cg = try XCTUnwrap(renderer.cgImage)
         let data = try XCTUnwrap(cg.dataProvider?.data as Data?)
-        var count = 0
-        for y in 0..<cg.height { for x in 0..<cg.width where data[y * cg.bytesPerRow + x * 4 + 3] > 40 { count += 1 } }
-        return count
+        XCTAssertEqual(cg.width, 24, "12 pt at 2x")
+        return Set((0..<cg.height).flatMap { y in (0..<cg.width).filter { data[y * cg.bytesPerRow + $0 * 4 + 3] > 40 }
+            .map { y * cg.width + $0 } })
     }
 
-    /// At 12 pt, beside `clock` (Pending), the filled buoy carries clearly
-    /// more ink than the clock's outline: the two read apart by shape too,
-    /// not only by tint. (The repository has no snapshot tests; this
-    /// measures the same thing.)
-    func testRescuedGlyphStandsApartFromClockAt12pt() throws {
-        let font = Font.system(size: 12, weight: .semibold)
-        let clock = try ink(DeliveryState.pending.symbolView(size: 12).font(font))
-        let buoy = try ink(DeliveryState.rescued.symbolView(size: 12).font(font))
-        XCTAssertGreaterThan(clock, 0)
-        XCTAssertGreaterThan(Double(buoy), Double(clock) * 1.3, "buoy \(buoy) px, clock \(clock) px")
+    /// The five marks read apart by shape, not only by tint: any two differ
+    /// by a third of their ink or more.
+    func testMarksStandApartByShape() throws {
+        let marks = try DeliveryState.ordered.map { ($0, try ink($0)) }
+        for (i, a) in marks.enumerated() {
+            XCTAssertFalse(a.1.isEmpty, "\(a.0)")
+            for b in marks.dropFirst(i + 1) {
+                let apart = Double(a.1.symmetricDifference(b.1).count) / Double(a.1.union(b.1).count)
+                XCTAssertGreaterThan(apart, 1 / 3, "\(a.0) and \(b.0): \(apart)")
+            }
+        }
     }
 
     // MARK: Word and VoiceOver

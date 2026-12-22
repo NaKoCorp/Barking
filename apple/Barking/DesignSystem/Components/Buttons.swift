@@ -27,7 +27,7 @@ struct ButtonTokens: Equatable {
         if state == .disabled { return .init(fill: "fillDisabled", label: "fgDisabled", border: "borderDisabled") }
         return switch kind {
         case .primary: .init(fill: "accentFill", label: "white", border: nil)
-        case .secondary: .init(fill: nil, label: "fg", border: "borderStrong")
+        case .secondary: .init(fill: nil, label: "fg", border: "borderControl")
         case .danger: .init(fill: nil, label: "danger", border: "danger")
         }
     }

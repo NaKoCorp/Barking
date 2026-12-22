@@ -107,8 +107,7 @@ struct NotificationsView: View {
                 Text(title).font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if model.preview == value {
-                    Image(systemName: "checkmark").font(.bSymbol(14, relativeTo: .subheadline, weight: .semibold))
-                        .foregroundStyle(Color.accent).accessibilityHidden(true)
+                    PixelIcon("check", size: .small).foregroundStyle(Color.accent)
                 }
             }
             .padding(.horizontal, FormRowMetrics.inset)

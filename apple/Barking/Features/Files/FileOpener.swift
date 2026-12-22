@@ -82,9 +82,9 @@ final class FileOpener {
     private(set) var failed: (messageId: Int64, index: UInt8)?
     /// The file shown, Quick Look or the share sheet.
     private(set) var opened: (messageId: Int64, index: UInt8)?
-    /// The share sheet's header: the cleaned name and the bubble's symbol.
+    /// The share sheet's header: the cleaned name and the bubble's icon.
     private(set) var shareTitle = ""
-    private(set) var shareSymbol = "doc"
+    private(set) var shareIcon = "words"
 
     @ObservationIgnored private let root: () throws -> URL
     /// The copy shown and the root it was made under.
@@ -120,7 +120,7 @@ final class FileOpener {
             opened = (messageId, info.index)
             if FileType.isWeb(name: info.fileName, mime: info.mime) {
                 shareTitle = info.fileName.flatMap(FileName.clean) ?? url.lastPathComponent
-                shareSymbol = FileBubble.symbol(info: info, local: nil)
+                shareIcon = FileBubble.icon(info: info, local: nil)
                 share = url
             } else {
                 preview = url
@@ -215,7 +215,7 @@ private struct FileOpenerPresentations: ViewModifier {
             .onChange(of: opener.share) { old, new in if new == nil, let old { opener.closed(old) } }
             .background {
                 ShareSheetHost(opener: opener, share: opener.share, title: opener.shareTitle,
-                               symbol: opener.shareSymbol)
+                               icon: opener.shareIcon)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
@@ -229,7 +229,7 @@ private struct ShareSheetHost: UIViewControllerRepresentable {
     let opener: FileOpener
     let share: URL?
     let title: String
-    let symbol: String
+    let icon: String
 
     @MainActor
     final class Coordinator {
@@ -263,7 +263,7 @@ private struct ShareSheetHost: UIViewControllerRepresentable {
         }
         coordinator.item = share
         let sheet = UIActivityViewController(
-            activityItems: [FileShareItem(url: share, title: title, symbol: symbol)], applicationActivities: nil)
+            activityItems: [FileShareItem(url: share, title: title, icon: icon)], applicationActivities: nil)
         let opener = self.opener
         // Saved, copied, cancelled or swiped away: the copy goes. The sheet
         // is held weakly: it holds this handler.
@@ -323,17 +323,17 @@ private struct ShareSheetHost: UIViewControllerRepresentable {
 }
 
 /// The file the share sheet offers, with its own header: the cleaned name
-/// and the type's symbol, given here so the sheet never reads the file to
+/// and the type's icon, given here so the sheet never reads the file to
 /// draw one (no page rendered, nothing fetched; open question 2).
 private final class FileShareItem: NSObject, UIActivityItemSource {
     private let url: URL
     private let title: String
-    private let symbol: String
+    private let icon: String
 
-    init(url: URL, title: String, symbol: String) {
+    init(url: URL, title: String, icon: String) {
         self.url = url
         self.title = title
-        self.symbol = symbol
+        self.icon = icon
     }
 
     func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any { url }
@@ -344,19 +344,18 @@ private final class FileShareItem: NSObject, UIActivityItemSource {
     func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
         let metadata = LPLinkMetadata()
         metadata.title = title
-        if let icon = Self.icon(symbol) { metadata.iconProvider = NSItemProvider(object: icon) }
+        if let image = Self.image(icon) { metadata.iconProvider = NSItemProvider(object: image) }
         return metadata
     }
 
-    /// The symbol drawn into a bitmap: given as a symbol, the header left
-    /// its square empty.
-    private static func icon(_ symbol: String) -> UIImage? {
-        let configuration = UIImage.SymbolConfiguration(pointSize: 40, weight: .semibold)
-        guard let glyph = UIImage(systemName: symbol, withConfiguration: configuration)?
-            .withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal) else { return nil }
-        let side: CGFloat = 80
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
-            glyph.draw(at: CGPoint(x: (side - glyph.size.width) / 2, y: (side - glyph.size.height) / 2))
+    /// The icon drawn into a bitmap, a cell on whole pixels: given as a
+    /// template, the header left its square empty.
+    private static func image(_ icon: String) -> UIImage? {
+        guard let glyph = UIImage.pixel(icon)?.withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal) else { return nil }
+        let side: CGFloat = 80, drawn: CGFloat = 48
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { context in
+            context.cgContext.interpolationQuality = .none
+            glyph.draw(in: CGRect(x: (side - drawn) / 2, y: (side - drawn) / 2, width: drawn, height: drawn))
         }
     }
 }

@@ -30,15 +30,6 @@ struct LockIdentityView: View {
             }
         }
 
-        var symbol: String {
-            switch self {
-            case .faceID: "faceid"
-            case .touchID: "touchid"
-            case .opticID: "opticid"
-            case .passcode: "lock"
-            }
-        }
-
         var button: LocalizedStringKey {
             switch self {
             case .faceID: "Use Face ID"
@@ -91,15 +82,13 @@ struct LockIdentityView: View {
         .navigationBarBackButtonHidden(true)
     }
 
-    /// The one visual of the step: the system's own glyph for the check this
-    /// iPhone will ask for, on a quiet tile.
+    /// The one visual of the step: a padlock on a quiet tile. The text and
+    /// the button name the check this iPhone will ask for.
     private var glyph: some View {
-        Image(systemName: method.symbol)
-            .font(.bSymbol(44, relativeTo: .largeTitle, weight: .light, maximum: 56))
+        PixelIcon("padlock")
             .foregroundStyle(Color.accent)
-            .frame(width: 96, height: 96)
-            .background(Color.surfaceAlt, in: .rect(cornerRadius: Radius.panel))
-            .accessibilityHidden(true)
+            .frame(width: 48, height: 48)
+            .background(Color.surfaceAlt, in: .rect(cornerRadius: Radius.card))
     }
 
     private func lock() async {

@@ -199,7 +199,7 @@ struct VoiceBubble: View {
     @ViewBuilder private func control(_ content: VoiceBubbleContent) -> some View {
         switch content {
         case .play:
-            circleButton(playing ? "pause.fill" : "play.fill", label: playing ? "Pause" : "Play") { toggle() }
+            circleButton(playing ? "pause" : "play", label: playing ? "Pause" : "Play") { toggle() }
                 .disabled(player == nil)
         case .transfer(.uploading(let done, let total)), .transfer(.downloading(let done, let total)):
             // Sized to the 44 pt slot (an album's ring is 48 on its photo);
@@ -207,7 +207,7 @@ struct VoiceBubble: View {
             Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0, diameter: 44,
                  style: .neutral(outgoing: outgoing)) {
                 Button { onAction(.cancel) } label: {
-                    Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    PixelIcon("cross")
                         .frame(width: 44, height: 44)
                         .contentShape(.circle)
                 }
@@ -215,12 +215,12 @@ struct VoiceBubble: View {
                 .accessibilityLabel(Text("Cancel"))
             }
         case .transfer:
-            circleButton("arrow.down", label: "Download") { onAction(.download) }
+            circleButton("download", label: "Download") { onAction(.download) }
         case .preparing:
             PreparingRing(diameter: 44, style: .neutral(outgoing: outgoing))
         case .failed:
             Button { onAction(.retry) } label: {
-                Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                PixelIcon("refresh")
                     .foregroundStyle(Color.warnFg)
                     .frame(width: 44, height: 44)
                     .background(Color.warnBg, in: .circle)
@@ -230,23 +230,23 @@ struct VoiceBubble: View {
             .buttonStyle(.plain)
         case .expired, .unavailable:
             // Nothing to play: the glyph stays, dimmed, where it always is.
-            glyph("play.fill").opacity(0.4)
+            glyph("play").opacity(0.4)
         }
     }
 
-    /// `play.fill` and its kin: `onMedia` on `accentFill` in an incoming
+    /// `play` and its kin: `onMedia` on `accentFill` in an incoming
     /// bubble, `accentFill` on `onMedia` in an outgoing one.
-    private func glyph(_ symbol: String) -> some View {
-        Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+    private func glyph(_ icon: String) -> some View {
+        PixelIcon(icon)
             .foregroundStyle(outgoing ? Color.accentFill : Color.onMedia)
             .frame(width: 44, height: 44)
             .background(outgoing ? Color.onMedia : Color.accentFill, in: .circle)
     }
 
-    private func circleButton(_ symbol: String, label: LocalizedStringKey,
+    private func circleButton(_ icon: String, label: LocalizedStringKey,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            glyph(symbol).contentShape(.circle)
+            glyph(icon).contentShape(.circle)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(label))

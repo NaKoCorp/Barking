@@ -3,31 +3,31 @@ import XCTest
 @testable import Barking
 
 /// A file's type, icon and extension label (plan partie F, Decisions
-/// "symbols" and "opening"), from the name's extension only; the MIME
+/// "icons" and "opening"), from the name's extension only; the MIME
 /// gives the icon when there is no extension.
 final class FileTypeTests: XCTestCase {
-    private let code = "chevron.left.forwardslash.chevron.right"
+    private let code = "code"
 
-    func testSymbols() {
+    func testIcons() {
         let octet = "application/octet-stream"
-        XCTAssertEqual(FileType.symbol(name: "a.pdf", mime: octet), "doc.richtext")
-        XCTAssertEqual(FileType.symbol(name: "a.zip", mime: octet), "doc.zipper")
-        XCTAssertEqual(FileType.symbol(name: "a.mp3", mime: octet), "waveform")
-        XCTAssertEqual(FileType.symbol(name: "a.mov", mime: octet), "film")
-        XCTAssertEqual(FileType.symbol(name: "a.xlsx", mime: octet), "tablecells")
-        XCTAssertEqual(FileType.symbol(name: "a.pptx", mime: octet), "rectangle.on.rectangle")
-        XCTAssertEqual(FileType.symbol(name: "a.html", mime: octet), code)
-        XCTAssertEqual(FileType.symbol(name: "x.svg", mime: octet), code)
-        XCTAssertEqual(FileType.symbol(name: "a.txt", mime: octet), "doc.text")
-        XCTAssertEqual(FileType.symbol(name: "a.unknownext", mime: octet), "doc")
-        XCTAssertEqual(FileType.symbol(name: nil, mime: "image/png"), "photo")
+        XCTAssertEqual(FileType.icon(name: "a.pdf", mime: octet), "words")
+        XCTAssertEqual(FileType.icon(name: "a.zip", mime: octet), "archive")
+        XCTAssertEqual(FileType.icon(name: "a.mp3", mime: octet), "wave")
+        XCTAssertEqual(FileType.icon(name: "a.mov", mime: octet), "video")
+        XCTAssertEqual(FileType.icon(name: "a.xlsx", mime: octet), "table")
+        XCTAssertEqual(FileType.icon(name: "a.pptx", mime: octet), "words")
+        XCTAssertEqual(FileType.icon(name: "a.html", mime: octet), code)
+        XCTAssertEqual(FileType.icon(name: "x.svg", mime: octet), code)
+        XCTAssertEqual(FileType.icon(name: "a.txt", mime: octet), "words")
+        XCTAssertEqual(FileType.icon(name: "a.unknownext", mime: octet), "words")
+        XCTAssertEqual(FileType.icon(name: nil, mime: "image/png"), "photo")
     }
 
     /// The extension wins over the MIME; the MIME is only the fallback.
     func testExtensionWinsOverMime() {
-        XCTAssertEqual(FileType.symbol(name: "a.pdf", mime: "text/html"), "doc.richtext")
-        XCTAssertEqual(FileType.symbol(name: "report", mime: "application/pdf"), "doc.richtext")
-        XCTAssertEqual(FileType.symbol(name: nil, mime: "not a mime"), "doc")
+        XCTAssertEqual(FileType.icon(name: "a.pdf", mime: "text/html"), "words")
+        XCTAssertEqual(FileType.icon(name: "report", mime: "application/pdf"), "words")
+        XCTAssertEqual(FileType.icon(name: nil, mime: "not a mime"), "words")
     }
 
     func testWebContent() {
@@ -38,7 +38,7 @@ final class FileTypeTests: XCTestCase {
         for name in ["A.HTML", "x.SVG", "a.Xml"] {
             XCTAssertTrue(FileType.isWebContent(name), name)
             XCTAssertTrue(FileType.isWeb(name: name, mime: "application/octet-stream"), name)
-            XCTAssertEqual(FileType.symbol(name: name, mime: "application/octet-stream"), code, name)
+            XCTAssertEqual(FileType.icon(name: name, mime: "application/octet-stream"), code, name)
         }
         for name in ["a.pdf", "a.txt", "a.zip", "html", "a"] {
             XCTAssertFalse(FileType.isWebContent(name), name)
@@ -53,7 +53,7 @@ final class FileTypeTests: XCTestCase {
         for name in ["a.pkpass", "a.mobileconfig", "a.webloc", "a.ics", "a.vcf", "A.PKPASS", "b.MobileConfig", "c.VCF"] {
             XCTAssertTrue(FileType.isWebContent(name), name)
             XCTAssertTrue(FileType.isWeb(name: name, mime: octet), name)
-            XCTAssertEqual(FileType.symbol(name: name, mime: octet), code, name)
+            XCTAssertEqual(FileType.icon(name: name, mime: octet), code, name)
         }
         for mime in ["application/vnd.apple.pkpass", "application/x-apple-aspen-config", "text/calendar",
                      "text/vcard", "text/x-vcard", "Text/Calendar"] {

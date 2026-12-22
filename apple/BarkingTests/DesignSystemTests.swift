@@ -71,6 +71,28 @@ final class DesignSystemTests: XCTestCase {
         }
     }
 
+    /// The dots that carry meaning (a route, a node, a message, a transport)
+    /// stand out from the sky's ground, and a control's outline from the
+    /// grounds a control sits on (3:1, non-text), and from the selected
+    /// segment it surrounds.
+    func testSkyDotsAndControlOutlinesPassContrast() {
+        let dots: [(String, Color)] = [
+            ("ahead", DotSkyColor.ahead), ("route", DotSkyColor.route), ("node", DotSkyColor.node), ("lit", DotSkyColor.lit),
+            ("ble", DotSkyColor.ble), ("wifi", DotSkyColor.wifi), ("lora", DotSkyColor.lora), ("net", DotSkyColor.net),
+        ]
+        for style in styles {
+            let mode = style == .dark ? "dark" : "light"
+            for (name, dot) in dots {
+                let r = Self.ratio(resolved(dot, style), color("surface", style))
+                XCTAssertGreaterThanOrEqual(r, 3, "\(name) on surface in \(mode): \(r)")
+            }
+            for ground in ["surface", "surfaceWelcome", "surfaceCard", "surfaceAlt", "field", "segment"] {
+                let r = Self.ratio(resolved(DotSkyColor.borderControl, style), color(ground, style))
+                XCTAssertGreaterThanOrEqual(r, 3, "borderControl on \(ground) in \(mode): \(r)")
+            }
+        }
+    }
+
     /// §6 token values: the dark third tier, and a segmented thumb that is
     /// no longer purple (purple stays for actions).
     func testUIReviewTokenValues() {

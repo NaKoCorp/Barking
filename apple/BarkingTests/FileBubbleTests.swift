@@ -9,7 +9,7 @@ import XCTest
 final class FileBubbleTests: XCTestCase {
     private let fr = Locale(identifier: "fr")
     private let en = Locale(identifier: "en")
-    private let code = "chevron.left.forwardslash.chevron.right"
+    private let code = "code"
 
     // MARK: Helpers
 
@@ -121,10 +121,10 @@ final class FileBubbleTests: XCTestCase {
         // and the icon says what a tap does: the share sheet.
         let lying = file(.ready, name: "a.pdf", mime: "text/html")
         XCTAssertTrue(FileBubble.webContent(info: lying, local: nil))
-        XCTAssertEqual(FileBubble.symbol(info: lying, local: nil), code)
-        XCTAssertEqual(FileBubble.symbol(info: file(.ready, name: "a.pdf"), local: nil), "doc.richtext")
+        XCTAssertEqual(FileBubble.icon(info: lying, local: nil), code)
+        XCTAssertEqual(FileBubble.icon(info: file(.ready, name: "a.pdf"), local: nil), "words")
         XCTAssertFalse(FileBubble.webContent(info: file(.ready, name: "a.pdf"), local: nil))
-        XCTAssertEqual(FileBubble.symbol(info: file(.ready, name: "page.HTML", mime: "application/octet-stream"),
+        XCTAssertEqual(FileBubble.icon(info: file(.ready, name: "page.HTML", mime: "application/octet-stream"),
                                          local: nil), code)
     }
 

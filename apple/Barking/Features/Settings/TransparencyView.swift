@@ -102,7 +102,7 @@ struct TransparencyView: View {
             card(id: "transparency.wake.nodes") {
                 ForEach(Array(model.wakeRows.enumerated()), id: \.element.id) { i, row in
                     if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }
-                    dataRow(DataRow(id: row.id, icon: "point.3.connected.trianglepath.dotted",
+                    dataRow(DataRow(id: row.id, icon: "network",
                                     title: row.title, detail: row.detail))
                 }
             }
@@ -110,13 +110,13 @@ struct TransparencyView: View {
 
         SectionLabel("Who sees what").padding(.top, Space.section - Space.s2)
         card(id: "transparency.wake.who") {
-            dataRow(DataRow(id: "node", icon: "point.3.connected.trianglepath.dotted", title: String(localized: "Node"),
+            dataRow(DataRow(id: "node", icon: "network", title: String(localized: "Node"),
                             detail: String(localized: "A mailbox, an opaque sealed token and the relay's address.")))
             Rectangle().fill(Color.border).frame(height: 1)
-            dataRow(DataRow(id: "relay", icon: "arrow.left.arrow.right", title: String(localized: "Relay"),
+            dataRow(DataRow(id: "relay", icon: "refresh", title: String(localized: "Relay"),
                             detail: String(localized: "That a node asks to wake a token.")))
             Rectangle().fill(Color.border).frame(height: 1)
-            dataRow(DataRow(id: "apple", icon: "apple.logo", title: String(localized: "Apple"),
+            dataRow(DataRow(id: "apple", icon: DataRow.appleLogo, title: String(localized: "Apple"),
                             detail: String(localized: "That an iPhone receives a Barking push.")))
         }
         Text("None of them sees the sender or the content.")
@@ -176,7 +176,7 @@ struct TransparencyView: View {
     /// searched or shown (spec §6.3, spec GIF §6.7).
     private func mediaUsageRow(_ line: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            icon("face.smiling", accent: false)
+            icon("smile", accent: false)
             Text(verbatim: line).font(BarkingFont.sans(.subheadline, size: 15)).foregroundStyle(Color.fg)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("transparency.media.day")
@@ -195,11 +195,18 @@ struct TransparencyView: View {
     }
 
     private func icon(_ name: String, accent: Bool) -> some View {
-        Image(systemName: name).font(.bSymbol(14, relativeTo: .subheadline, maximum: 21))
-            .foregroundStyle(accent ? Color.accent : Color.fgMuted)
-            .frame(width: min(tile, 48), height: min(tile, 48))
-            .background(accent ? Color.wash : Color.field, in: .rect(cornerRadius: Radius.tile))
-            .accessibilityHidden(true)
+        Group {
+            if name == DataRow.appleLogo {
+                // Apple's own mark, where the row names Apple.
+                Image(systemName: "apple.logo").font(.bSymbol(18, relativeTo: .subheadline, maximum: 24))
+            } else {
+                PixelIcon(name)
+            }
+        }
+        .foregroundStyle(accent ? Color.accent : Color.fgMuted)
+        .frame(width: min(tile, 48), height: min(tile, 48))
+        .background(accent ? Color.wash : Color.field, in: .rect(cornerRadius: Radius.tile))
+        .accessibilityHidden(true)
     }
 }
 

@@ -74,8 +74,7 @@ struct SecuritySettingsView: View {
                                 HStack(spacing: Space.s1) {
                                     Text(Self.title(lock.delay)).font(.bBody)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.bSymbol(12, relativeTo: .footnote, weight: .semibold, maximum: 20))
+                                    PixelIcon("chevron", size: .small)
                                 }
                                 .foregroundStyle(Color.accent)
                                 .frame(minHeight: 44)
@@ -102,7 +101,7 @@ struct SecuritySettingsView: View {
             VStack(alignment: .leading, spacing: Space.s2) {
                 FormCard {
                     FormRow("Rescue key and identity", subtitle: Self.rootLine(root.status, canProtect: root.canProtect),
-                            icon: "lifepreserver") { EmptyView() }
+                            icon: "lifebuoy") { EmptyView() }
                         .accessibilityIdentifier("security.rescueKey")
                     if root.status == .keyMissing {
                         NavigationLink { ResealRootView(core: core) } label: {

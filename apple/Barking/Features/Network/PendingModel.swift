@@ -61,14 +61,14 @@ final class PendingModel {
         var id: Int { Self.order.firstIndex(of: kind) ?? 0 }
         static let order: [PendingKind] = [.ack, .ownCopy, .deviceSync, .cardUpdate, .reaction, .erasedMessage]
 
-        var symbol: String {
+        var icon: String {
             switch kind {
-            case .ack: "arrow.uturn.backward"
-            case .ownCopy: "arrow.triangle.2.circlepath"
-            case .deviceSync: "iphone.and.arrow.forward"
-            case .cardUpdate: "person.text.rectangle"
-            case .reaction: "face.smiling"
-            case .erasedMessage: "eye.slash"
+            case .ack: "reply"
+            case .ownCopy: "refresh"
+            case .deviceSync: "device"
+            case .cardUpdate: "card"
+            case .reaction: "smile"
+            case .erasedMessage: "eye-off"
             }
         }
     }
@@ -135,7 +135,7 @@ final class PendingModel {
     }
     /// The last sync found no network (§6.6 banner).
     private(set) var unreachable = false
-    /// Rows whose deletion is running (§9: dimmed, a spinner for the symbol).
+    /// Rows whose deletion is running (§9: dimmed, a spinner for the icon).
     private(set) var deleting: Set<Int64> = []
     /// A warning or a correction above the list (§6.6, §6.7).
     private(set) var notice: Notice? {
