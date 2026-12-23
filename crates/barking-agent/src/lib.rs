@@ -266,17 +266,34 @@ async fn report_loop(
     }
 }
 
-/// Counts the waiting security updates, every hour.
+/// Counts the waiting security updates, every hour. Since when they wait is
+/// stored for the next start of the agent, at best: a failed write is tried
+/// again after the next count, and delays nothing.
 async fn updates_loop(
     host: &Arc<Host>,
     updates: watch::Sender<Option<Updates>>,
     periods: Periods,
 ) -> Infallible {
+    let mut stored = blocking(host, state::updates_since)
+        .await
+        .unwrap_or_else(|e| {
+            warn!("no date for the waiting updates: {e}");
+            None
+        });
     loop {
         let last = *updates.borrow();
-        match blocking(host, move |host| Updates::read(host, last, unix_now())).await {
+        let count = move |host: &Host| Updates::read(host, last, stored, unix_now());
+        match blocking(host, count).await {
             Ok(read) => {
                 updates.send_replace(Some(read));
+                let since = read.since.filter(|_| read.count > 0);
+                if since != stored {
+                    match blocking(host, move |host| state::store_updates_since(host, since)).await
+                    {
+                        Ok(()) => stored = since,
+                        Err(e) => warn!("date of the waiting updates not stored: {e}"),
+                    }
+                }
                 sleep(periods.hourly).await;
             }
             Err(e) => {

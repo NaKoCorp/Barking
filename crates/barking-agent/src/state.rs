@@ -1,5 +1,5 @@
-//! What the agent keeps on disk: its key, the machine's identifier, and the
-//! configuration the install script wrote.
+//! What the agent keeps on disk: its key, the machine's identifier, since when
+//! security updates wait, and the configuration the install script wrote.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -16,6 +16,7 @@ use crate::{Host, named, unexpected};
 
 const KEY: &str = "/var/lib/barking-agent/key";
 const MACHINE: &str = "/var/lib/barking-agent/machine";
+const UPDATES_SINCE: &str = "/var/lib/barking-agent/updates_since";
 const IDENTITY: &str = "/etc/barking/identity.json";
 
 /// `agent.json`. No `Debug`: it holds the token.
@@ -117,6 +118,27 @@ impl State {
             self.config = config;
         }
         Ok(())
+    }
+}
+
+/// Since when security updates wait (Unix seconds), as stored by
+/// [`store_updates_since`]. `None` if there is no date in the file.
+pub fn updates_since(host: &Host) -> io::Result<Option<i64>> {
+    match host.read(UPDATES_SINCE) {
+        Ok(text) => Ok(text.trim_end().parse().ok().filter(|since| *since > 0)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Stores since when security updates wait, or removes the date.
+pub fn store_updates_since(host: &Host, since: Option<i64>) -> io::Result<()> {
+    match since {
+        Some(since) => replace(host, UPDATES_SINCE, format!("{since}\n").as_bytes()),
+        None => match fs::remove_file(host.path(UPDATES_SINCE)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(named(UPDATES_SINCE, &e)),
+            _ => Ok(()),
+        },
     }
 }
 

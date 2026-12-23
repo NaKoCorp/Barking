@@ -322,7 +322,14 @@ pub struct Updates {
 
 impl Updates {
     /// Counts them by a simulated upgrade, which installs nothing. Slow.
-    pub fn read(host: &Host, last: Option<Updates>, now: i64) -> io::Result<Updates> {
+    /// `stored` is the date kept from before the agent's start: it serves the
+    /// first count only, unless it is in the future.
+    pub fn read(
+        host: &Host,
+        last: Option<Updates>,
+        stored: Option<i64>,
+        now: i64,
+    ) -> io::Result<Updates> {
         let output = host.output(&[
             "apt-get",
             "-s",
@@ -338,10 +345,10 @@ impl Updates {
             .filter(|l| l.starts_with("Inst ") && l.contains("Debian-Security"))
             .count();
         let count = u32::try_from(count).unwrap_or(u32::MAX);
-        let since = if count > 0 && last.is_none_or(|l| l.count == 0) {
-            Some(now)
-        } else {
-            last.and_then(|l| l.since)
+        let since = match last {
+            None if count > 0 => stored.filter(|since| *since <= now).or(Some(now)),
+            Some(last) if count > 0 && last.count == 0 => Some(now),
+            _ => last.and_then(|l| l.since),
         };
         Ok(Updates {
             count,

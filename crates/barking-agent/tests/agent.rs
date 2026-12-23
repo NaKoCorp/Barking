@@ -24,6 +24,7 @@ use ed25519_dalek::VerifyingKey;
 /// Day 20833 since the Unix epoch.
 const NOW: i64 = 1_800_000_000;
 const CONFIG: &str = "/etc/barking/agent.json";
+const SINCE: &str = "/var/lib/barking-agent/updates_since";
 /// Longer than anything here should take, and less than the 10 s after which a
 /// request that nobody answers ends.
 const WAIT: Duration = Duration::from_secs(8);
@@ -209,7 +210,7 @@ const ALL_OK: Checks = Checks {
 /// What a first report leaves, with the updates read at `NOW`.
 fn previous(host: &Host) -> Previous {
     let mut previous = Previous::new("0.18.0".into());
-    previous.updates = Some(Updates::read(host, None, NOW).unwrap());
+    previous.updates = Some(Updates::read(host, None, None, NOW).unwrap());
     let (report, previous) = measure::report(host, &previous, NOW);
     report.unwrap();
     previous
@@ -390,12 +391,12 @@ fn waiting_updates_are_dated_and_an_old_count_is_not_reported() {
     let m = Machine::new();
     let host = m.host();
     m.set(|c| c.upgrades = Some("Reading package lists...\n"));
-    let none = Updates::read(&host, None, NOW).unwrap();
+    let none = Updates::read(&host, None, None, NOW).unwrap();
     assert_eq!((none.count, none.since), (0, None));
     m.set(|c| c.upgrades = Some(UPGRADES));
-    let two = Updates::read(&host, Some(none), NOW + 3600).unwrap();
+    let two = Updates::read(&host, Some(none), None, NOW + 3600).unwrap();
     assert_eq!((two.count, two.since), (2, Some(NOW + 3600)));
-    let still = Updates::read(&host, Some(two), NOW + 7200).unwrap();
+    let still = Updates::read(&host, Some(two), None, NOW + 7200).unwrap();
     assert_eq!((still.count, still.since), (2, Some(NOW + 3600)));
 
     let mut previous = previous(&host);
@@ -1058,6 +1059,7 @@ fn reports_when_nothing_can_be_written() {
     drop(agent);
     m.configure(&api.url, &api.url);
     fs::remove_file(state.join("machine")).unwrap();
+    let _ = fs::remove_file(state.join("updates_since"));
     set_mode(&state, 0o500);
     set_mode(&etc, 0o500);
     let _ = api.waiting();
@@ -1071,6 +1073,7 @@ fn reports_when_nothing_can_be_written() {
         // Without an identifier on disk, the token is still needed.
         assert!(has_token(&m));
         assert!(agent.logs().contains("/var/lib/barking-agent/machine"));
+        until("the log names the date", || agent.logs().contains(SINCE));
     }
     // Written as soon as the disk allows it.
     set_mode(&state, 0o700);
@@ -1107,6 +1110,7 @@ fn an_answer_changes_nothing() {
     let _agent = Agent::start(&m);
     let key = api.next().enrolment().public_key;
     let before = api.next_report().report(&key);
+    until("the last write", || m.path(SINCE).exists());
     let files = m.files();
     for _ in 0..4 {
         let after = api.next_report().report(&key);
@@ -1162,6 +1166,88 @@ fn a_failed_apt_is_tried_again_and_no_figure_is_made_up() {
     m.set(|c| c.upgrades = Some(UPGRADES));
     let report: Report = serde_json::from_slice(&api.next_report().body).unwrap();
     assert_eq!(report.system.security_updates, 2);
+}
+
+/// The date of the waiting updates in the next report that `accept` takes.
+fn next_since(api: &Server, accept: impl Fn(&System) -> bool) -> Option<i64> {
+    let start = Instant::now();
+    while start.elapsed() < WAIT {
+        let report: Report = serde_json::from_slice(&api.next_report().body).unwrap();
+        if accept(&report.system) {
+            return report.system.security_updates_since;
+        }
+    }
+    panic!("no such report");
+}
+
+#[test]
+fn the_date_of_waiting_updates_survives_a_restart() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let started = barking_agent::unix_now();
+    let agent = Agent::start(&m);
+    let since = next_since(&api, |_| true).unwrap();
+    assert!(since >= started);
+    until("the date is stored", || m.path(SINCE).exists());
+    drop(agent);
+    assert_eq!(m.read(SINCE), format!("{since}\n"));
+
+    // Stored long ago.
+    let old = started - 8 * 86_400;
+    m.write(SINCE, &format!("{old}\n"));
+    let _ = api.waiting();
+    let _agent = Agent::start(&m);
+    for _ in 0..4 {
+        assert_eq!(next_since(&api, |_| true), Some(old));
+    }
+
+    // Installed, then new ones wait: another date.
+    m.set(|c| c.upgrades = Some(""));
+    next_since(&api, |s| s.security_updates == 0);
+    until("the date is removed", || !m.path(SINCE).exists());
+    m.set(|c| c.upgrades = Some(UPGRADES));
+    let new = next_since(&api, |s| s.security_updates == 2).unwrap();
+    assert!(new >= started);
+    until("the new date is stored", || m.path(SINCE).exists());
+    assert_eq!(m.read(SINCE), format!("{new}\n"));
+}
+
+#[test]
+fn updates_installed_while_the_agent_was_stopped_leave_no_date() {
+    let m = Machine::new();
+    m.set(|c| c.upgrades = Some(""));
+    m.write(SINCE, "1700000000\n");
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let _agent = Agent::start(&m);
+    assert_eq!(next_since(&api, |_| true), None);
+    until("the date is removed", || !m.path(SINCE).exists());
+}
+
+#[test]
+fn a_stored_date_that_makes_no_sense_counts_as_none() {
+    let started = barking_agent::unix_now();
+    for stored in [
+        "".to_string(),
+        "yesterday".into(),
+        "-5\n".into(),
+        format!("{}\n", started + 86_400),
+    ] {
+        let m = Machine::new();
+        m.write(SINCE, &stored);
+        let api = accept_all();
+        m.configure(&api.url, &api.url);
+        let _agent = Agent::start(&m);
+        let since = next_since(&api, |_| true).unwrap();
+        assert!(
+            (started..=barking_agent::unix_now()).contains(&since),
+            "{stored:?}"
+        );
+        until("the date is replaced", || {
+            m.read(SINCE) == format!("{since}\n")
+        });
+    }
 }
 
 // ---- The program ----
