@@ -402,6 +402,24 @@ mod tests {
                 r#""ports_as_expected":"alert","files_unchanged":"ok","gate_seed_days":30}}"#,
             )
         );
+        // What is not known is `null`, never left out.
+        let mut unknown = sample();
+        unknown.system.security_updates_since = None;
+        unknown.checks.gate_seed_days = None;
+        assert_eq!(
+            serde_json::to_string(&unknown).unwrap(),
+            concat!(
+                r#"{"version":1,"sent_at":1800000000,"cpu_percent":12,"memory_percent":40,"#,
+                r#""disk_percent":55,"received_bytes":1000,"sent_bytes":2000,"uptime_secs":86400,"#,
+                r#""system":{"debian":"13.6","security_updates":2,"security_updates_since":null,"#,
+                r#""restart_needed":false},"#,
+                r#""services":{"barking":"0.18.0","agent":"0.18.0","#,
+                r#""node":{"running":true,"restarts":1,"recent_restarts":0},"#,
+                r#""gate":{"running":true,"restarts":0,"recent_restarts":0}},"#,
+                r#""checks":{"no_ssh_server":"ok","no_open_account":"ok","#,
+                r#""ports_as_expected":"alert","files_unchanged":"ok","gate_seed_days":null}}"#,
+            )
+        );
         assert_eq!(
             serde_json::to_string(&inventory()).unwrap(),
             concat!(
