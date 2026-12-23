@@ -20,6 +20,8 @@ struct SettingsView: View {
     @State private var showingExclusion = false
     /// This device removed from the account: its banner comes first.
     @Environment(RemovalWatch.self) private var removal
+    /// This device leaving by its own choice: said here too.
+    @Environment(DevicesModel.self) private var devices
 
     init(core: CoreService, openNetwork: @escaping () -> Void = {}) {
         self.core = core
@@ -33,7 +35,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if removal.removed { RemovedBanner() }
+                if removal.removed, !devices.erasesItself { RemovedBanner() }
+                if devices.isDeparting { DepartureRow() }
                 if exclusion.excluded { ExcludedBanner { showingExclusion = true } }
                 VStack(alignment: .leading, spacing: Space.s2) {
                     SectionLabel("Appearance")
@@ -257,7 +260,7 @@ struct DevicesView: View {
     let core: CoreService
     @Environment(AppRouter.self) private var router
     @Environment(RemovalWatch.self) private var removal
-    @State private var model: DevicesModel
+    @Environment(DevicesModel.self) private var model
     @State private var linking = false
     @State private var transferTarget: MyDeviceInfo?
     @State private var removeTarget: MyDeviceInfo?
@@ -268,7 +271,6 @@ struct DevicesView: View {
 
     init(core: CoreService) {
         self.core = core
-        _model = State(initialValue: DevicesModel(core: core))
     }
 
     var body: some View {
@@ -288,7 +290,7 @@ struct DevicesView: View {
             if model.removeFailed {
                 Banner(kind: .danger, title: "The removal could not start. Sync, then try again.")
             }
-            departureRow
+            if model.isDeparting { DepartureRow() }
             if model.canLink {
                 PrimaryButton("Link a new device") { Task { if await model.confirmLink() { linking = true } } }
             } else if model.pendingTarget != nil, model.departure == .idle {
@@ -348,18 +350,8 @@ struct DevicesView: View {
         .sheet(isPresented: $linking, onDismiss: { Task { await model.load() } }) {
             LinkNewDeviceView(core: core, confirmed: true) { linking = false }
         }
-        .task { await model.load() }
-        .task(id: model.departure) {
-            // Waits for the ack of the root key, every few seconds.
-            while case .handingOver = model.departure, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                guard !Task.isCancelled else { return }
-                await model.pollHandover()
-            }
-        }
-        .onChange(of: model.departure) { _, now in
-            if now == .wiped { router.restartOnboarding() }
-        }
+        .task { await model.opened() }
+        .task(id: model.departure) { await model.followHandover() }
     }
 
     /// Name, tags ("this device", "admin", "Transfer pending"), the date it
@@ -398,45 +390,6 @@ struct DevicesView: View {
         .padding(.horizontal, FormRowMetrics.inset)
         .padding(.vertical, Space.s2)
         .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: true))
-    }
-
-    @ViewBuilder private var departureRow: some View {
-        switch model.departure {
-        case .idle, .wiped:
-            EmptyView()
-        case .handingOver(let name):
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("Handing over to \(name)…").foregroundStyle(Color.fgMuted)
-            }
-            .accessibilityElement(children: .combine)
-        case .handoverFailed(let name):
-            VStack(alignment: .leading, spacing: 8) {
-                Banner(kind: .danger, title: "The handover to \(name) did not finish. Nothing was erased: this device is still your admin.")
-                Button("OK") { model.dismissDeparture() }.frame(minHeight: 44)
-            }
-        case .sending:
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("Sending the request to your other devices…").foregroundStyle(Color.fgMuted)
-            }
-            .accessibilityElement(children: .combine)
-        case .notSent:
-            VStack(alignment: .leading, spacing: 8) {
-                Banner(kind: .danger, title: "The request has not left this iPhone yet. Nothing was erased: try again.")
-                Button("Try again") { Task { await model.finishLeaving() } }.frame(minHeight: 44)
-            }
-        case .wipeFailed:
-            VStack(alignment: .leading, spacing: 8) {
-                Banner(kind: .danger, title: "Barking could not erase everything. Try again.")
-                Button("Try again") { Task { await model.retryWipe() } }.frame(minHeight: 44)
-            }
-        case .failed:
-            VStack(alignment: .leading, spacing: 8) {
-                Banner(kind: .danger, title: "Something went wrong. Your data is safe.")
-                Button("OK") { model.dismissDeparture() }.frame(minHeight: 44)
-            }
-        }
     }
 
     private var successorSheet: some View {

@@ -92,8 +92,9 @@ public enum Wipe {
     /// wipes, trying a failed wipe once more. The FFI holds the lock for one
     /// call only, so a closed service leaves no open database behind. A
     /// throw means the marker is still there: the caller must not start a
-    /// new identity as if the device were clean.
-    public static func run(closing core: CoreService?, paths: WipePaths = .live,
+    /// new identity as if the device were clean. `stopping` ends, after the
+    /// core and before the wipe, what could still write a file.
+    public static func run(closing core: CoreService?, stopping: @MainActor () async -> Void = {}, paths: WipePaths = .live,
                            keys: any KeyWiping = KeyStore.live) async throws {
         // Marker first (spec §6.2): closing waits for a sync in flight, and
         // an app killed meanwhile must still finish the wipe at next launch.
@@ -102,6 +103,7 @@ public enum Wipe {
             try? Data().write(to: container.appending(path: markerName))
         }
         await core?.close()
+        await stopping()
         try runRetrying(paths: paths, keys: keys)
     }
 

@@ -60,6 +60,9 @@ final class AppRouter {
     /// The voice player of the core shown now: stopped before a wipe
     /// erases its files (pre-flight F16).
     @ObservationIgnored weak var player: VoicePlayer?
+    /// Prepares the albums of the core shown now: stopped by a wipe, or it
+    /// could write a file after it.
+    @ObservationIgnored weak var sender: AttachmentSender?
     /// Prepares what a share queued (partie G), for the ready core.
     @ObservationIgnored private var queued: (core: CoreService, preparer: QueuedPreparer)?
 
@@ -211,15 +214,53 @@ final class AppRouter {
     /// the rest, so the screens must not keep showing them.
     func restartOnboarding() {
         lock?.reload()
+        // What waited for the add sheet was for the identity just erased.
+        afterAddSheet = nil
+        // So were the words kept for a later check.
+        PhraseMemory.shared.phrase = nil
+        eraseState = nil
         state = .onboarding
     }
 
+    /// How the erase of the core shown stands: closed since, nothing else can
+    /// be done with it. Nil when none was started.
+    enum EraseState { case running, failed }
+    private(set) var eraseState: EraseState?
+    /// The erase under way.
+    @ObservationIgnored private var erasing: Task<Void, any Error>?
+
     /// The one erase: the core stops, the wipe runs, then the welcome
     /// screen. Throws if the wipe could not finish (the caller stays put).
-    func eraseAndRestart(wipe: (CoreService?) async throws -> Void = { try await Wipe.run(closing: $0) }) async throws {
+    /// Asked for again meanwhile, from any screen, it joins the one under way.
+    /// `wipe`: `Wipe.run`, or a test's own.
+    func eraseAndRestart(wipe: ((CoreService?) async throws -> Void)? = nil) async throws {
+        if let erasing { return try await erasing.value }
         player?.stop()
-        try await wipe(core)
-        restartOnboarding()
+        let closing = core
+        let task = Task {
+            await UITestFlags.holdErase()
+            if let wipe {
+                try await wipe(closing)
+            } else {
+                try await Wipe.run(closing: closing, stopping: { await self.stopPreparing() })
+            }
+            restartOnboarding()
+        }
+        erasing = task
+        eraseState = .running
+        defer { erasing = nil }
+        do {
+            try await task.value
+        } catch {
+            eraseState = .failed
+            throw error
+        }
+    }
+
+    /// Stops what prepares files to send, and waits for its end.
+    func stopPreparing() async {
+        await sender?.stop()
+        await queued?.preparer.stopAndWait()
     }
 
     var core: CoreService? {
@@ -327,6 +368,9 @@ final class AppRouter {
     /// Work that waits for the add sheet to close (the notification prompt
     /// after a restore: it must not cover the sheet).
     private var afterAddSheet: (() -> Void)?
+
+    /// The add sheet is up, or on its way, with work that waits for it.
+    var awaitsAddSheet: Bool { afterAddSheet != nil }
 
     func deferUntilAddSheetCloses(_ work: @escaping () -> Void) { afterAddSheet = work }
 

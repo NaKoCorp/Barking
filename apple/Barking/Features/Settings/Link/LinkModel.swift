@@ -202,6 +202,9 @@ final class NewDeviceLinkModel {
         busy = true
         defer { busy = false }
         do {
+            // Before: an app killed right after has its identity already.
+            NotificationQuestion.owe(in: defaults)
+            DevicesModel.forgetHandover(in: defaults)
             try await core.finishLink(package)
             // A linked device has no phrase of its own to write down.
             defaults.set(true, forKey: OnboardingModel.confirmedKey)

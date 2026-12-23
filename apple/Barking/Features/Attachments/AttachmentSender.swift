@@ -328,7 +328,7 @@ final class AttachmentSender {
     /// photo lane; a movie is probed at once, then waits for the video lane;
     /// a document is copied at once, outside both.
     func enqueue(_ source: PreviewSource, id: UUID, size: CGSize) {
-        guard states[id] == nil else { return }
+        guard !stopped, states[id] == nil else { return }
         switch source {
         case .movie(let url):
             states[id] = .preparing(progress: 0)
@@ -847,7 +847,19 @@ final class AttachmentSender {
         }
     }
 
-    /// Tests: waits until no probe, preparation nor core call is under way
+    /// Set by `stop`: nothing starts any more.
+    @ObservationIgnored private var stopped = false
+
+    /// An erase is under way, the core closed: every album and item is given
+    /// up, and what runs is waited for, so that no file is written after it.
+    func stop() async {
+        stopped = true
+        for album in albums { cancel(album: album.id) }
+        for id in Array(states.keys) { discard(id) }
+        await settle()
+    }
+
+    /// Waits until no probe, preparation nor core call is under way
     /// (an interrupted compression waits for `resumeInterrupted`).
     func settle() async {
         while let task = inFlight.values.first { await task.value }

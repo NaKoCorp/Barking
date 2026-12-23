@@ -101,6 +101,35 @@ final class AttachmentSenderTests: XCTestCase {
         XCTAssertEqual(background.ended, 1, "the dropped album ends its background task")
     }
 
+    /// An erase: what runs is waited for and leaves nothing, what waits
+    /// never starts, and nothing starts after.
+    func testStopWaitsAndLeavesNothing() async throws {
+        let d = FakeDevice()
+        let preparations = FakePreparations(held: true, writes: true)
+        let sender = make(d, preparations)
+        let ids = (0..<3).map { _ in UUID() }
+        let names = ["stop-a", "stop-b", "stop-c"]
+        for (id, name) in zip(ids, names) { sender.enqueue(source(name), id: id, size: .zero) }
+        sender.send(album(ids))
+        await poll { preparations.running == 2 }
+        // Through the router, as an erase does.
+        let router = AppRouter(start: .onboarding)
+        router.sender = sender
+        var stopped = false
+        let stopping = Task { await router.stopPreparing(); stopped = true }
+        try await Task.sleep(for: .seconds(0.2))
+        XCTAssertFalse(stopped, "two are still written")
+        preparations.releaseAll()
+        await stopping.value
+        XCTAssertEqual(preparations.started.count, 2)
+        for name in names {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: FakePreparations.output("\(name).jpg").path), name)
+        }
+        sender.enqueue(source("stop-d"), id: UUID(), size: .zero)
+        XCTAssertEqual(preparations.started.count, 2)
+        XCTAssertTrue(d.attachmentSends.isEmpty)
+    }
+
     /// Two preparations at most, file and camera sources together.
     func testAtMostTwoPreparationsAtOnce() async {
         let preparations = FakePreparations(held: true)

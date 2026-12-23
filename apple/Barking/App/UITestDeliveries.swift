@@ -80,6 +80,10 @@ import Foundation
 /// - `-BarkingUITestRemoved`: this device reads as removed from the account
 ///   (`removed`).
 ///
+/// - `-BarkingUITestLeaving handover|request`: a departure found at launch:
+///   the root key on its way to "iPad", or a request to be removed that no
+///   sync manages to send.
+///
 /// - `-BarkingUITestGifResults`: search and trending answer a fixed page of
 ///   four results of the tab's kind, without contacting any provider, and
 ///   only while Klipy is on in the real core (otherwise `notEnabled`, as the
@@ -146,6 +150,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private let linkedDevices: Int
     /// `-BarkingUITestRemoved`.
     private let readsAsRemoved: Bool
+    /// `-BarkingUITestLeaving`.
+    private let leaving: String?
     /// `-BarkingUITestGifResults`.
     private let gifResults: Bool
     /// `-BarkingUITestFakeGifs`.
@@ -232,7 +238,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
          ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false,
-         albumSent: Bool = false, removed: Bool = false) {
+         albumSent: Bool = false, removed: Bool = false, leaving: String? = nil) {
+        self.leaving = leaving
         self.device = device
         self.readsAsRemoved = removed
         self.albumSent = albumSent
@@ -318,7 +325,14 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let gifUsage = arguments.contains("-BarkingUITestGifUsage")
         let albumSent = arguments.contains("-BarkingUITestAlbumSent")
         let removed = arguments.contains("-BarkingUITestRemoved")
-        guard seeded || removed || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
+        let leaving = arguments.firstIndex(of: "-BarkingUITestLeaving").flatMap { i -> String? in
+            i + 1 < arguments.count ? arguments[i + 1] : nil
+        }
+        // What the app kept when the handover began.
+        if leaving == "handover", let me = try? device.myDevices().first(where: \.thisDevice) {
+            DevicesModel.keepHandover(by: me.id, to: "iPad", in: .standard)
+        }
+        guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
             || gifResults || fakeGifs || gifUsage || albumSent || moderationFlags else {
             return device
@@ -329,7 +343,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
                                 gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage,
-                                albumSent: albumSent, removed: removed)
+                                albumSent: albumSent, removed: removed, leaving: leaving)
     }
 
     // MARK: The relays (`-BarkingUITestNodes`)
@@ -981,7 +995,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func isPendingLink() throws -> Bool { try device.isPendingLink() }
     func finishLink(package: Data) throws { try device.finishLink(package: package) }
     func transferAdmin(deviceId: String) throws { try device.transferAdmin(deviceId: deviceId) }
-    func adminTransferPending() throws -> String? { try device.adminTransferPending() }
+    func adminTransferPending() throws -> String? {
+        leaving == "handover" ? "ui-test-ipad" : try device.adminTransferPending()
+    }
     /// `-BarkingUITestRemoved`: removed by the device list that follows.
     func removed() throws -> RemovedInfo? {
         guard readsAsRemoved else { return try device.removed() }
@@ -990,8 +1006,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func removeDevice(deviceId: String) throws { try device.removeDevice(deviceId: deviceId) }
     func leave() throws { try device.leave() }
     func transferAndLeave(deviceId: String) throws { try device.transferAndLeave(deviceId: deviceId) }
-    func leaveReady() throws -> Bool { try device.leaveReady() }
-    func leaveState() throws -> LeaveState { try device.leaveState() }
+    func leaveReady() throws -> Bool { leaving == "request" ? true : try device.leaveReady() }
+    func leaveState() throws -> LeaveState { leaving == "request" ? .waiting : try device.leaveState() }
     func deleteMessage(messageId: Int64) throws -> DeleteOutcome { try device.deleteMessage(messageId: messageId) }
     func deleteMessages(ids: [Int64]) throws -> DeleteOutcome { try device.deleteMessages(ids: ids) }
     /// The messages "Pending" shows, not the forced ones that really wait too.

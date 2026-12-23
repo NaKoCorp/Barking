@@ -826,6 +826,53 @@ final class DevicesUITests: XCTestCase {
         again.launch()
         XCTAssertTrue(again.buttons["Create my identity"].waitForExistence(timeout: 10))
     }
+
+    /// A departure found at launch is said on Chats and Settings, and goes on
+    /// without Linked devices being opened.
+    func testADepartureFoundAtLaunchIsSaid() throws {
+        for (state, text, button) in [
+            ("handover", "Handing over to iPad…", nil),
+            ("request", "The request has not left this iPhone yet. Nothing was erased: try again.", "Try again"),
+        ] as [(String, String, String?)] {
+            let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestLeaving", state])
+            app.launch()
+            let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 20), "Chats: \(state)")
+            if let button { XCTAssertTrue(app.buttons[button].isHittable, "Chats: \(state)") }
+            app.tabBars.buttons["Settings"].tap()
+            XCTAssertTrue(row.waitUntil { $0.exists && $0.isHittable }, "Settings: \(state)")
+            if let button { XCTAssertTrue(app.buttons[button].isHittable, "Settings: \(state)") }
+            app.terminate()
+        }
+    }
+
+    /// Left while it erases, for another tab and a sheet: the welcome screen
+    /// comes all the same once it is done.
+    func testLeavingTheScreenWhileItErasesEndsOnWelcome() throws {
+        let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestHeldErase"])
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Linked devices")).firstMatch.tap()
+        let disconnect = app.buttons["devices.disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        disconnect.tap()
+        XCTAssertTrue(app.buttons["Erase"].waitForExistence(timeout: 5))
+        app.buttons["Erase"].tap()
+        XCTAssertTrue(app.buttons["Erase"].waitUntil { !$0.exists })
+        app.navigationBars["Linked devices"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Linked devices"].waitUntil { !$0.exists })
+        app.tabBars.buttons["Chats"].tap()
+        app.buttons["New message"].tap()
+        XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 5))
+
+        // The erase goes on once the app is back.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["Create my identity"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Create my identity"].isHittable, "the sheet stayed over the welcome screen")
+        XCTAssertFalse(app.tabBars.buttons["Settings"].exists)
+    }
 }
 
 @MainActor

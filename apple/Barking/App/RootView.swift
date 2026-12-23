@@ -35,7 +35,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch router.state {
         case .onboarding: OnboardingFlow()
-        case .ready(let core): MainTabView(core: core, focus: focus)
+        case .ready(let core): MainTabView(core: core, focus: focus, router: router)
         case .linking(let core): NavigationStack { LinkFromExistingView(resume: core) }
         case .failed: OpenFailedView()
         case .unreadable: UnreadableDataView()
@@ -52,6 +52,8 @@ struct MainTabView: View {
     let core: CoreService
     /// The app's one audio owner.
     let focus: AudioFocus
+    /// iOS's question about notifications, when the onboarding could not ask it.
+    private let question: NotificationQuestion
     @State private var tab = Tabs.chats
     /// Syncs while the app is in front (spec iOS messaging §4.2).
     @State private var loop: SyncLoop
@@ -65,6 +67,9 @@ struct MainTabView: View {
     /// Whether this device was removed from the account, for the three
     /// screens that say so.
     @State private var removal: RemovalWatch
+    /// The linked devices, and this one's departure: it goes on, and ends on
+    /// the welcome screen, whatever screen is shown.
+    @State private var devices: DevicesModel
     /// Plays voice messages, one at a time, app-wide. It lives with its
     /// core: a player that outlived it would play an erased file (F16).
     @State private var player: VoicePlayer
@@ -90,7 +95,9 @@ struct MainTabView: View {
         let covered: Bool
     }
 
-    init(core: CoreService, focus: AudioFocus) {
+    init(core: CoreService, focus: AudioFocus, router: AppRouter, devices: DevicesModel? = nil,
+         question: NotificationQuestion = .shared) {
+        self.question = question
         self.core = core
         self.focus = focus
         _loop = State(initialValue: SyncLoop(core: core))
@@ -98,6 +105,7 @@ struct MainTabView: View {
         _avatars = State(initialValue: AvatarStore(core: core))
         _sender = State(initialValue: AttachmentSender(core: core))
         _removal = State(initialValue: RemovalWatch(core: core))
+        _devices = State(initialValue: devices ?? DevicesModel(core: core, router: router))
         let holder = VoicePlayerHolder()
         let shown = NowPlaying(handler: .driving(holder))
         let made = VoicePlayer(core: core, focus: focus, nowPlaying: shown)
@@ -130,9 +138,18 @@ struct MainTabView: View {
         .environment(player)
         .environment(voiceDrafts)
         .environment(removal)
+        .environment(devices)
         .task { await removal.watch() }
+        .task { await devices.watch() }
+        // Both ways: a departure asked for after an erase that failed finds
+        // the core closed too.
+        .onChange(of: router.eraseState) { devices.follow(erase: router.eraseState) }
+        .onChange(of: devices.departure) { devices.follow(erase: router.eraseState) }
         // A wipe stops the voice before its files go.
-        .onAppear { router.player = player }
+        .onAppear {
+            router.player = player
+            router.sender = sender
+        }
         #if BARKING_DEV
         .fullScreenCover(isPresented: $testShare) {
             UITestShareSheet(core: core) { _ in
@@ -171,6 +188,15 @@ struct MainTabView: View {
         }
         .onChange(of: phase) { _, now in
             if now == .background { Task { await root.backgrounded(core) } }
+        }
+        .task(id: RootTrigger(phase: phase, covered: lock.covered)) {
+            guard phase == .active, !lock.covered else { return }
+            // On its own: the prompt makes the app inactive, which ends this task.
+            Task {
+                await question.askIfOwed(core) {
+                    lock.phase == .active && !lock.covered && !router.awaitsAddSheet
+                }
+            }
         }
         // What a share queued (partie G): prepared each time the app comes
         // to the front; left for the processing task when it goes.

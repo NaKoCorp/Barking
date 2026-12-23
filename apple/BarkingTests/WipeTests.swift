@@ -172,6 +172,23 @@ final class WipeTests: XCTestCase {
         } catch {}
     }
 
+    /// What could still write a file ends after the core and before the wipe,
+    /// the marker already there.
+    func testRunStopsTheWritersBeforeTheWipe() async throws {
+        try touch(container, ["barking.db", "attachments-prep/first"])
+        let marker = container.appending(path: Wipe.markerName)
+        let late = container.appending(path: "attachments-prep/late")
+        let ran = expectation(description: "stopped")
+        try await Wipe.run(closing: nil, stopping: {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+            try? Data([1]).write(to: late)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: late.path), "wiped too early")
+            ran.fulfill()
+        }, paths: paths, keys: FakeKeys())
+        await fulfillment(of: [ran], timeout: 1)
+        XCTAssertFalse(exists(container, "attachments-prep/late"))
+    }
+
     /// One failure is retried at once; two are reported, marker kept.
     func testRunClosingRetriesOnceThenThrows() async throws {
         try touch(container, ["barking.db"])

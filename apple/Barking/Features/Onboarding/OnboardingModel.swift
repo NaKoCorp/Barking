@@ -284,6 +284,8 @@ final class OnboardingModel {
         let display = displayName.trimmingCharacters(in: .whitespaces)
         do {
             let created = try await DeviceCall.run("create") { try DeviceFactory.createNew(deviceName: name) }
+            NotificationQuestion.owe(in: defaults)
+            DevicesModel.forgetHandover(in: defaults)
             let core = CoreService.app(created.device)
             try await core.setDisplayName(display)
             phrase = created.recoveryPhrase.split(separator: " ").map(String.init)
@@ -413,6 +415,8 @@ final class OnboardingModel {
             let device = try await DeviceCall.run("recover") {
                 try DeviceFactory.recover(phrase: phrase, deviceName: name)
             }
+            NotificationQuestion.owe(in: defaults)
+            DevicesModel.forgetHandover(in: defaults)
             markPhraseConfirmed()
             return CoreService.app(device)
         } catch BarkingError.InvalidInput {

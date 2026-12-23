@@ -85,3 +85,54 @@ struct RemovedBanner: View {
         Task { await removal.reset { try await router.eraseAndRestart() } }
     }
 }
+
+/// Where "Disconnect this device" stands, on Chats, Settings and Linked
+/// devices: it goes on wherever the person went meanwhile. Shown while
+/// `DevicesModel.isDeparting`.
+struct DepartureRow: View {
+    @Environment(DevicesModel.self) private var devices
+
+    var body: some View {
+        switch devices.departure {
+        case .idle, .wiped:
+            EmptyView()
+        case .handingOver(let name):
+            progress("Handing over to \(name)…")
+        case .sending:
+            progress("Sending the request to your other devices…")
+        case .erasing:
+            progress("Erasing…")
+        case .handoverFailed(let name):
+            failure("The handover to \(name) did not finish. Nothing was erased: this device is still your admin.", "OK") {
+                devices.dismissDeparture()
+            }
+        case .notSent:
+            failure("The request has not left this iPhone yet. Nothing was erased: try again.", "Try again") {
+                Task { await devices.finishLeaving() }
+            }
+        case .wipeFailed:
+            failure("Barking could not erase everything. Try again.", "Try again") {
+                Task { await devices.retryWipe() }
+            }
+        case .failed:
+            failure("Something went wrong. Your data is safe.", "OK") { devices.dismissDeparture() }
+        }
+    }
+
+    private func progress(_ text: LocalizedStringKey) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text(text).foregroundStyle(Color.fgMuted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func failure(_ text: LocalizedStringKey, _ button: LocalizedStringKey,
+                         action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Banner(kind: .danger, title: text)
+            // Borderless: in the list of Chats, the whole row would be the button.
+            Button(button, action: action).buttonStyle(.borderless).frame(minHeight: 44)
+        }
+    }
+}

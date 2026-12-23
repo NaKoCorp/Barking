@@ -47,6 +47,14 @@ enum UITestFlags {
     static var shareLocked: Bool {
         ProcessInfo.processInfo.arguments.contains("-BarkingUITestShareLocked")
     }
+
+    /// `-BarkingUITestHeldErase`: an erase waits until the app was left and
+    /// opened again, so the test decides when it goes on.
+    @MainActor static func holdErase() async {
+        guard ProcessInfo.processInfo.arguments.contains("-BarkingUITestHeldErase") else { return }
+        let returns = NotificationCenter.default.notifications(named: UIApplication.willEnterForegroundNotification)
+        for await _ in returns.map({ _ in true }) { return }
+    }
 }
 
 /// The file the UI tests "pick" (`UITestFlags.pickFile`) and the `file`
@@ -325,5 +333,6 @@ enum UITestFlags {
     static var fakeMic: Bool { false }
     static var voiceOver: Bool { false }
     static var pickFile: Bool { false }
+    @MainActor static func holdErase() async {}
 }
 #endif

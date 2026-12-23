@@ -779,6 +779,46 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertNil(m.rescueVerdict(at: Date(timeIntervalSince1970: end + 86_400)))
     }
 
+    /// The phone's clock set back before the copy was prepared: its age is
+    /// unknown, and nothing says that it can still be read.
+    func testARescueCopyFromTheFutureIsNotSaidToBeReadable() async throws {
+        let d = FakeDevice()
+        let m = make(d)
+        d.messageDeliveries[7] = rescued()
+        await m.load()
+        let at = TimeInterval(rescueAt)
+        XCTAssertNil(m.rescueVerdict(at: Date(timeIntervalSince1970: at - 86_400)))
+        XCTAssertNil(m.rescueVerdict(at: Date(timeIntervalSince1970: at - 1)))
+        XCTAssertNotNil(m.rescueVerdict(at: Date(timeIntervalSince1970: at)))
+    }
+
+    /// The sheet asks once a minute, for the minute to come, so that the line
+    /// never outlives the copy: one prepared in that minute is already told,
+    /// one prepared after it is not.
+    func testTheSheetAsksForTheMinuteToCome() async throws {
+        for (ahead, told) in [(40.0, true), (300.0, false)] {
+            let d = FakeDevice()
+            let m = make(d)
+            let sent = Date.now.timeIntervalSince1970 + ahead
+            d.messageDeliveries[7] = sheet(
+                delivery(.rescued, deposited: t0 + 34, left: 1),
+                devices: [device("a1b2", "Alice’s iPhone", .onNetwork, deposited: t0 + 34)],
+                rescueSentAt: UInt64(sent), rescueState: .onNetwork)
+            await m.load()
+            let line = try XCTUnwrap(m.rescueVerdict(at: Date(timeIntervalSince1970: sent)))
+            let core = CoreService(device: d, runner: DirectRunner())
+            let view = AccessibilityProbe.host(MessageSheet(core: core, messageId: 7, contact: "a", contactName: "Alice"))
+            defer { view.window?.isHidden = true }
+            var loaded = false
+            for _ in 0..<50 where !loaded {
+                try await Task.sleep(for: .milliseconds(100))
+                loaded = AccessibilityProbe.find("Delivery", in: view) != nil
+            }
+            XCTAssertTrue(loaded, "the sheet did not load")
+            XCTAssertEqual(AccessibilityProbe.find(line, in: view) != nil, told, "\(ahead) s ahead")
+        }
+    }
+
     /// A copy that failed may have expired before any relay took it: it was
     /// prepared, and no more is said. So too of one received: the receipt of
     /// the message itself marks its copy, were it still waiting here. And
