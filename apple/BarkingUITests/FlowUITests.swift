@@ -789,9 +789,14 @@ final class DevicesUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Linked devices"].waitForExistence(timeout: 5))
         XCTAssertTrue(told.waitUntil { $0.exists && $0.isHittable }, "Linked devices")
         XCTAssertFalse(app.buttons["devices.disconnect"].exists, "a removed device has nobody to leave")
+        let banner = reset.frame
         reset.tap()
         XCTAssertTrue(app.staticTexts["Its chats and history will be erased."].waitForExistence(timeout: 5))
-        app.buttons.matching(identifier: "Reset this device").allElementsBoundByIndex.last?.tap()
+        // The dialog's button has the banner's name, and iOS lists the two in
+        // either order: the one that is not where the banner's is.
+        let confirm = try XCTUnwrap(app.buttons.matching(identifier: "Reset this device").allElementsBoundByIndex
+            .first { $0.isHittable && $0.frame != banner }, "no button in the dialog")
+        confirm.tap()
         XCTAssertTrue(app.buttons["Create my identity"].waitForExistence(timeout: 10))
     }
 
