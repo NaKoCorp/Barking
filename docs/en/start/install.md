@@ -10,7 +10,7 @@ Barking ships three programs: `barking` (the command-line client), `barking-node
 
 ## Release binaries
 
-Each release on the [releases page](https://github.com/NaKoCorp/Barking/releases) carries, for each target, `barking-cli-<version>-<target>`, `barking-node-<version>-<target>` and `barking-push-<version>-<target>`, plus a `SHA256SUMS` file.
+Each release on the [releases page](https://github.com/NaKoCorp/Barking/releases) carries, for each target, `barking-cli-<version>-<target>`, `barking-node-<version>-<target>`, `barking-push-<version>-<target>`, `barking-gate-<version>-<target>` and `barking-agent-<version>-<target>`, plus a `SHA256SUMS` file and the install script of a [hosted machine](../server/machine.md).
 
 | Target | System |
 |---|---|

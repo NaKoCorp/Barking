@@ -3,21 +3,21 @@ title: Verify a release
 description: Check that a Barking binary or container image was built from the public source code, rebuild it yourself, and become an independent rebuilder.
 ---
 
-This page explains how to check that a published `barking-cli`, `barking-node`, `barking-push` (iOS notification relay) or `barking-gate` (admission gate) binary, or a published container image, was built by the project's release workflow from the public source code, and how to rebuild it yourself. It also describes how to become an independent rebuilder.
+This page explains how to check that a published `barking-cli`, `barking-node`, `barking-push` (iOS notification relay), `barking-gate` (admission gate) or `barking-agent` (agent of a [hosted machine](../server/machine.md)) binary, or a published container image, was built by the project's release workflow from the public source code, and how to rebuild it yourself. It also describes how to become an independent rebuilder.
 
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited, and relays can see the IP addresses of the clients that connect to them. Verifying a release proves where a binary comes from, not that the code is free of flaws.
 
 ## What is verified
 
-Each `vX.Y.Z` release published on GitHub contains, for each target, four binaries, `barking-cli-<version>-<target>`, `barking-node-<version>-<target>`, `barking-push-<version>-<target>` and `barking-gate-<version>-<target>` (same version for all four), plus `SHA256SUMS`. The targets are `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin` (macOS, not notarized).
+Each `vX.Y.Z` release published on GitHub contains, for each target, five binaries, `barking-cli-<version>-<target>`, `barking-node-<version>-<target>`, `barking-push-<version>-<target>`, `barking-gate-<version>-<target>` and `barking-agent-<version>-<target>` (same version for all five), plus `SHA256SUMS` and `barking-machine-install-<version>.sh`, the install script of a hosted machine. The targets are `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin` (macOS, not notarized).
 
 <!-- figure: release-verify -->
 
 Verification has three steps:
 
-1. **Checksums.** Each binary has the SHA-256 checksum listed in `SHA256SUMS`, and no file is extra or missing.
-2. **Provenance attestations.** GitHub certifies that each binary was produced by the `.github/workflows/release.yml` workflow of the repository, from the `refs/tags/v<version>` tag, on a GitHub-hosted runner (`--deny-self-hosted-runners`). If the tag exists in your clone, the attestation must also name the commit that your tag points to: a moved tag is rejected. If the tag is absent from your clone, the script says so and the commit is not compared.
+1. **Checksums.** Each binary has the SHA-256 checksum listed in `SHA256SUMS`, and no file is extra or missing. The install script is not in `SHA256SUMS`: it is built again from the tag and these binaries, and must be identical. If the tag is absent from your clone, the script says so and this comparison is not made.
+2. **Provenance attestations.** GitHub certifies that each binary, and the install script, was produced by the `.github/workflows/release.yml` workflow of the repository, from the `refs/tags/v<version>` tag, on a GitHub-hosted runner (`--deny-self-hosted-runners`). If the tag exists in your clone, the attestation must also name the commit that your tag points to: a moved tag is rejected. If the tag is absent from your clone, the script says so and the commit is not compared.
 3. **Rebuild (optional, with `--rebuild`).** The script rebuilds the binaries from the tag on your machine and compares them with the published ones.
 
 ## Trust model
@@ -53,15 +53,17 @@ scripts/verify-release.sh <version>
 
 `<version>` is written without the `v` prefix, for example `scripts/verify-release.sh 0.17.0`. The script takes the GitHub repository from `--repo <owner/repo>`, otherwise from the `BARKING_REPO` variable, otherwise from the URL of the clone's `origin` remote. It downloads the files of release `v<version>` with `gh`, then runs the steps in order: <!-- x-release-please-version -->
 
-1. **Binary checksums.**
-2. **Attestations.** `gh attestation verify` for each binary, bound to the `release.yml` workflow, the `v<version>` tag and its commit.
+1. **Binary checksums and install script.**
+2. **Attestations.** `gh attestation verify` for each binary and for the install script, bound to the `release.yml` workflow, the `v<version>` tag and its commit.
 3. **Rebuild.** Not requested.
 
 It ends with `Version <version> verified ✓` and exit code 0. If anything goes wrong, it prints "FAILURE at step …" and exits with code 1: do not use the binary in that case.
 
-Fetch the tags first (`git fetch --tags`), so that step 2 can compare the attested commit with your tag.
+Fetch the tags first (`git fetch --tags`), so that step 1 can build the install script again and step 2 can compare the attested commit with your tag. Without the tag, the exit code is still 0, but the last line has no `✓` and says that the install script was not compared.
 
-To verify files that you already downloaded, pass `--from-dir <dir>` instead of letting the script call `gh release download`. The directory must contain `SHA256SUMS` and **all** the binaries of the release: a binary listed in `SHA256SUMS` but missing makes verification fail. The attestations are still requested from GitHub: step 2 is never skipped, and it needs `gh` and a network connection.
+To verify an older release, use the script of its own tag: `git checkout v<version>`, then the same command. An older release may have fewer programs, and a more recent script then refuses it with "incomplete set".
+
+To verify files that you already downloaded, pass `--from-dir <dir>` instead of letting the script call `gh release download`. The directory must contain `SHA256SUMS`, **all** the binaries of the release and the install script: a missing one makes verification fail. The attestations are still requested from GitHub: step 2 is never skipped, and it needs `gh` and a network connection.
 
 ## Full verification: rebuilding
 
@@ -86,7 +88,7 @@ scripts/repro-build.sh --target <target> --ref v<version> --out <dir>
 scripts/verify-release.sh <version> --rebuilt-dir <dir>
 ```
 
-`repro-build.sh` writes the binaries `barking-cli-<version>-<target>`, `barking-node-<version>-<target>`, `barking-push-<version>-<target>` and `barking-gate-<version>-<target>` and `SHA256SUMS` to `<dir>` (`dist/` by default) and prints the checksum.
+`repro-build.sh` writes the binaries `barking-cli-<version>-<target>`, `barking-node-<version>-<target>`, `barking-push-<version>-<target>`, `barking-gate-<version>-<target>` and `barking-agent-<version>-<target>` and `SHA256SUMS` to `<dir>` (`dist/` by default) and prints the checksum.
 
 If you only build a single target, compare by hand: build with `scripts/repro-build.sh --target <target> --ref v<version> --out <dir>`, then compare the printed checksums (one per binary, or those in `<dir>/SHA256SUMS`) with the matching lines of the release's `SHA256SUMS`.
 
@@ -166,4 +168,4 @@ Automatic updates do not exist yet. When they do, a node or an app will only ins
 - **Android.** The APK will be reproducible when the Android app ships. Its contents will be compared excluding the signing block, as F-Droid does.
 - **iOS.** An app installed from the App Store **cannot be verified**. Apple encrypts each binary and then re-signs it with its own keys, so the checksum of what you install cannot be compared with that of the source code. What the project does instead: document this limit here, and publish, for auditors, an iOS build built from the public code. It will make it possible to audit that code, but not to prove that the App Store version comes from it.
 
-Neither of these apps has shipped yet. Today, releases contain `barking-cli`, `barking-node`, `barking-push` and `barking-gate`.
+Neither of these apps has shipped yet. Today, releases contain `barking-cli`, `barking-node`, `barking-push`, `barking-gate` and `barking-agent`.

@@ -121,7 +121,7 @@ cible_compilable_ici() {
 # The published programs: each release ships one « <program>-<version>-<target> » binary per published
 # target. The single list: compare-copies.sh, verify-release.sh and these checks read it, and
 # scripts/tests/ci-scripts.sh checks that repro-build.sh and release.yml ship exactly these.
-PROGRAMMES_PUBLIES="barking-cli barking-node barking-push barking-gate"
+PROGRAMMES_PUBLIES="barking-cli barking-node barking-push barking-gate barking-agent"
 # Target of a binary of version $2: « <program>-<version>-<target> » for a program of PROGRAMMES_PUBLIES.
 # Prints the target; returns 1 for any other name (other binary, other version).
 # The published targets are exactly CIBLES_PUBLIEES: any other target is refused.
@@ -165,10 +165,41 @@ controler_somme_dir() { # $1 = directory, $2 = version
   # Complete set required: every program of PROGRAMMES_PUBLIES for each published target, no more, no less.
   for c in $CIBLES_PUBLIEES; do
     for p in $PROGRAMMES_PUBLIES; do
-      case "$vus" in *"|$p-$version-$c|"*) ;; *) erreur "incomplete set: $p-$version-$c is absent from SHA256SUMS ($PROGRAMMES_PUBLIES are required for each published target)" ;; esac
+      case "$vus" in *"|$p-$version-$c|"*) ;; *) erreur "incomplete set: $p-$version-$c is absent from SHA256SUMS ($PROGRAMMES_PUBLIES are required for each published target). A release older than this script may have fewer programs: use the scripts/verify-release.sh of its own tag (git checkout v$version)" ;; esac
     done
   done
   NOMS_LISTES="${NOMS_LISTES# }"
+}
+
+# The install script of a hosted machine, « barking-machine-install-<version>.sh »: published and
+# attested with the binaries, but absent from SHA256SUMS, which lists programs only.
+INSTALLEUR_PUBLIE="barking-machine-install"
+
+# Checks that a release directory holds its install script and no other, and that the script is,
+# byte for byte, the one that tag v<version> builds from the binaries of this directory (checked
+# before by controler_somme_dir). Without the tag in this clone, the comparison is not made: a
+# notice says so, and verify-release.sh repeats it on its last line.
+controler_installeur() { # $1 = repository root, $2 = version, $3 = release directory, $4 = working directory
+  local racine="$1" version="$2" dir="$3" env="$4/installeur-du-tag" nom="$INSTALLEUR_PUBLIE-$2.sh" f chemin
+  [ -f "$dir/$nom" ] || erreur "missing file: $nom is absent from $dir"
+  for f in "$dir/$INSTALLEUR_PUBLIE"-*; do
+    [ "$f" = "$dir/$nom" ] || erreur "extra file: $(basename "$f") is present in $dir (only $nom is expected)"
+  done
+  if ! git -C "$racine" rev-parse --verify --quiet "v$version^{commit}" >/dev/null; then
+    echo "notice: $nom was not rebuilt: tag v$version is absent from this clone (git fetch --tags)" >&2
+    return 0
+  fi
+  for chemin in scripts/build-installer.sh scripts/release-lib.sh deploy/machine/install.sh.in; do
+    git -C "$racine" cat-file -e "v$version:$chemin" 2>/dev/null \
+      || erreur "tag v$version does not contain $chemin: $nom cannot be rebuilt"
+  done
+  mkdir -p "$env/work"
+  git -C "$racine" archive --format=tar "v$version" scripts deploy/machine \
+    | tar -x -C "$env" || erreur "extracting the installer's sources from tag v$version failed"
+  "$env/scripts/build-installer.sh" --version "$version" --sums "$dir/SHA256SUMS" --out "$env/work/$nom" >&2 \
+    || erreur "rebuilding $nom failed"
+  cmp -s "$env/work/$nom" "$dir/$nom" \
+    || erreur "$nom differs from the one built from tag v$version and the binaries of the release"
 }
 
 # Compares the binaries of $1 (list NOMS_LISTES) with those of a directory produced by repro-build.sh.
@@ -207,7 +238,7 @@ recompiler_localement() { # $1 = repository root, $2 = version, $3 = output dire
   XCODE_VERSION_FICHIER="$env/.xcode-version"
   for nom in $NOMS_LISTES; do
     cible="$(cible_du_nom "$nom" "$version")" || erreur "unexpected binary name: $nom"
-    # Only one rebuild per target: repro-build.sh already produces both binaries.
+    # Only one rebuild per target: repro-build.sh already produces every binary.
     case "$faites" in *" $cible "*) continue ;; esac
     cible_compilable_ici "$cible" || continue
     faites="$faites$cible "

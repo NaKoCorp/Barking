@@ -80,8 +80,8 @@ Before merging, you can run `ci` by hand on `main` to get the full double build 
 ### 4. `release.yml` builds and publishes
 
 1. **`tag and version`**: the tag's commit is an ancestor of `main`, and the tag is `v` followed by the workspace version.
-2. **`double build`** (`repro-build.yml`): each target is built twice, on two fresh runners. `scripts/repro-build.sh` builds `barking-cli`, `barking-node`, `barking-push` and `barking-gate` separately, and refuses the build if the dependency tree of the node or of the push relay contains OpenSSL or SQLCipher. `scripts/compare-copies.sh` then compares the two copies byte by byte and merges `SHA256SUMS`. The published programs are listed once, in `PROGRAMMES_PUBLIES` of `scripts/release-lib.sh`; `ci-scripts.sh` checks that `repro-build.sh` and `release.yml` ship exactly those. A new program goes in all three, or the release fails at publication. Any difference stops the release.
-3. **`attestation and publication`**: checks the file names and the checksums, produces the provenance attestation of each binary, attaches the twelve binaries (four programs, three targets) and `SHA256SUMS` to the draft, then publishes it. A release is therefore never visible without its files.
+2. **`double build`** (`repro-build.yml`): each target is built twice, on two fresh runners. `scripts/repro-build.sh` builds `barking-cli`, `barking-node`, `barking-push`, `barking-gate` and `barking-agent` separately, and refuses the build if the dependency tree of the node, of the push relay or of the agent contains OpenSSL or SQLCipher. `scripts/compare-copies.sh` then compares the two copies byte by byte and merges `SHA256SUMS`. The published programs are listed once, in `PROGRAMMES_PUBLIES` of `scripts/release-lib.sh`; `ci-scripts.sh` checks that `repro-build.sh` and `release.yml` ship exactly those. A new program goes in all three, or the release fails at publication. Any difference stops the release.
+3. **`attestation and publication`**: checks the file names and the checksums, builds the install script of a hosted machine from `deploy/machine/` and these binaries (`scripts/build-installer.sh`), produces the provenance attestation of each binary and of that script, attaches the fifteen binaries (five programs, three targets), `SHA256SUMS` and `barking-machine-install-<version>.sh` to the draft, then publishes it. A release is therefore never visible without its files.
 4. **`image node`** and **`image push`**: once the release is published, builds the images from those same files for `linux/amd64` and `linux/arm64`, pushes them to `ghcr.io/nakocorp/barking-node` and `ghcr.io/nakocorp/barking-push`, and attests each image digest. The attestation is stored in the registry next to the image.
 
 Image tags: `X.Y.Z`, `X.Y` and `latest`. A pre-release (`X.Y.Z-rc.N`) only gets its exact tag and moves neither `X.Y` nor `latest`.
@@ -110,7 +110,7 @@ Before the first release, and after any change to the release workflows, rehears
 1. Open a pull request with an empty commit, titled `chore: release rehearsal`, whose description ends with `Release-As: 0.2.0-rc.1`. Merge it.
 2. Merge the release pull request that follows.
 3. Check the result:
-   - the tag `v0.2.0-rc.1` exists, and the release is published with nine binaries and `SHA256SUMS`;
+   - the tag `v0.2.0-rc.1` exists, and the release is published with fifteen binaries, `SHA256SUMS` and `barking-machine-install-0.2.0-rc.1.sh`;
    - (the packages are private until you make them public, setting above: run `docker login ghcr.io` first)
    - `docker buildx imagetools inspect ghcr.io/nakocorp/barking-node:0.2.0-rc.1` lists `linux/amd64` and `linux/arm64`;
    - the image tags `latest` and `0.2` do **not** exist;
@@ -191,7 +191,7 @@ A difference between two builds means a non-reproducible build, a new source of 
 ## Script tests
 
     scripts/tests/repro-twice.sh        # two builds from two paths, same checksums (Docker)
-    scripts/tests/release-scripts.sh    # verify-release.sh against valid and tampered releases (Docker, offline)
+    scripts/tests/release-scripts.sh    # verify-release.sh against valid and tampered releases, install script included (Docker, offline)
     bash scripts/tests/ci-scripts.sh    # pull request titles, CI gate, comparison of the copies, published programs (no Docker)
     scripts/tests/images.sh <dir> <version>   # the two images build and start from a release directory
 

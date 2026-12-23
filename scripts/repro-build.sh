@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible build of barking-cli, barking-node, barking-push and barking-gate (spec §15).
+# Reproducible build of barking-cli, barking-node, barking-push, barking-gate and barking-agent
+# (spec §15).
 # Usage: scripts/repro-build.sh [--target <triple>] [--ref <git-ref>] [--out <dir>] [--git-dir <repo>]
 #
 # The build environment (this script, docker/repro.Dockerfile, .xcode-version) is always the one from the
@@ -63,6 +64,7 @@ nom="barking-cli-${version}-${cible}"
 nom_node="barking-node-${version}-${cible}"
 nom_push="barking-push-${version}-${cible}"
 nom_gate="barking-gate-${version}-${cible}"
+nom_agent="barking-agent-${version}-${cible}"
 # The node is built on its own (cargo build -p barking-node, a separate invocation from barking-cli's):
 # libsqlite3-sys features are unified within a single build, and those of barking-cli (SQLCipher,
 # OpenSSL) must not enter the node. This check fails if a SQLCipher or OpenSSL feature
@@ -75,16 +77,17 @@ controle_node='
     printf "%s\n" "$arbre" | grep -iE "openssl|sqlcipher" >&2
     exit 1
   fi'
-# barking-push is likewise built on its own (cargo build -p barking-push) and must stay OpenSSL-free: it
-# talks to APNs with rustls only. openssl-probe (pulled by rustls-native-certs) only locates the system
-# certificate directories and links no OpenSSL code, so it is excluded from the match: only that exact
-# crate name (followed by a space or the end of the line), never a crate whose name merely starts with it.
+# barking-push and barking-agent are likewise built on their own and must stay OpenSSL-free: they talk
+# to APNs and to the API with rustls only. $PROGRAMME is the one to check. openssl-probe (pulled by
+# rustls-native-certs) only locates the system certificate directories and links no OpenSSL code, so
+# it is excluded from the match: only that exact crate name (followed by a space or the end of the
+# line), never a crate whose name merely starts with it.
 # shellcheck disable=SC2016  # the script is interpreted by the bash of the container or the host, not here
-controle_push='
-  arbre="$(cargo tree --locked -p barking-push -e normal,features --target "$TARGET")" || exit 1
+controle_rustls='
+  arbre="$(cargo tree --locked -p "$PROGRAMME" -e normal,features --target "$TARGET")" || exit 1
   arbre="$(printf "%s\n" "$arbre" | grep -vE "openssl-probe( |$)" || true)"
   if printf "%s\n" "$arbre" | grep -qiE "openssl|sqlcipher"; then
-    echo "error: barking-push depends on OpenSSL or SQLCipher:" >&2
+    echo "error: $PROGRAMME depends on OpenSSL or SQLCipher:" >&2
     printf "%s\n" "$arbre" | grep -iE "openssl|sqlcipher" >&2
     exit 1
   fi'
@@ -131,14 +134,17 @@ if [ "$cible" = "aarch64-apple-darwin" ]; then
     cargo build --release --locked -p barking-cli --target "$cible" || exit 1
     TARGET="$cible" bash -ec "$controle_node" || exit 1
     cargo build --release --locked -p barking-node --target "$cible" || exit 1
-    TARGET="$cible" bash -ec "$controle_push" || exit 1
+    TARGET="$cible" PROGRAMME=barking-push bash -ec "$controle_rustls" || exit 1
     cargo build --release --locked -p barking-push --target "$cible" || exit 1
     cargo build --release --locked -p barking-gate --target "$cible" || exit 1
+    TARGET="$cible" PROGRAMME=barking-agent bash -ec "$controle_rustls" || exit 1
+    cargo build --release --locked -p barking-agent --target "$cible" || exit 1
   ) || erreur "build failed"
   cp "$CARGO_TARGET_DIR/$cible/release/barking" "$sortie/$nom"
   cp "$CARGO_TARGET_DIR/$cible/release/barking-node" "$sortie/$nom_node"
   cp "$CARGO_TARGET_DIR/$cible/release/barking-push" "$sortie/$nom_push"
   cp "$CARGO_TARGET_DIR/$cible/release/barking-gate" "$sortie/$nom_gate"
+  cp "$CARGO_TARGET_DIR/$cible/release/barking-agent" "$sortie/$nom_agent"
 else
   command -v docker >/dev/null 2>&1 || erreur "docker is required for target $cible"
   empreinte_df="$(sha256_de "$racine/docker/repro.Dockerfile")"
@@ -158,8 +164,8 @@ else
     --cap-drop=ALL --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
     --tmpfs /tmp:rw,nosuid,nodev,exec \
     -v "$src:/build:ro" -v "$volume:/cargo" -v "$tmp/out:/out" \
-    -e SOURCE_DATE_EPOCH -e "TARGET=$cible" -e "NOM=$nom" -e "NOM_NODE=$nom_node" -e "NOM_PUSH=$nom_push" -e "NOM_GATE=$nom_gate" \
-    -e "CONTROLE_NODE=$controle_node" -e "CONTROLE_PUSH=$controle_push" \
+    -e SOURCE_DATE_EPOCH -e "TARGET=$cible" -e "NOM=$nom" -e "NOM_NODE=$nom_node" -e "NOM_PUSH=$nom_push" -e "NOM_GATE=$nom_gate" -e "NOM_AGENT=$nom_agent" \
+    -e "CONTROLE_NODE=$controle_node" -e "CONTROLE_RUSTLS=$controle_rustls" \
     -e CARGO_HOME=/cargo -e HOME=/tmp \
     -w /build "$image" bash -ec '
       export RUSTFLAGS="--remap-path-prefix=/build=/build --remap-path-prefix=$CARGO_HOME=/cargo -C target-feature=+crt-static"
@@ -168,12 +174,14 @@ else
       cargo build --release --locked -p barking-cli --target "$TARGET"
       bash -ec "$CONTROLE_NODE"
       cargo build --release --locked -p barking-node --target "$TARGET"
-      bash -ec "$CONTROLE_PUSH"
+      PROGRAMME=barking-push bash -ec "$CONTROLE_RUSTLS"
       cargo build --release --locked -p barking-push --target "$TARGET"
       # The gate links barking-core (SQLCipher, vendored OpenSSL) like the
       # CLI; built on its own, it changes nothing in the node or the relay.
       cargo build --release --locked -p barking-gate --target "$TARGET"
-      for bin in barking barking-node barking-push barking-gate; do
+      PROGRAMME=barking-agent bash -ec "$CONTROLE_RUSTLS"
+      cargo build --release --locked -p barking-agent --target "$TARGET"
+      for bin in barking barking-node barking-push barking-gate barking-agent; do
         file="/tmp/target/$TARGET/release/$bin"
         if readelf -l "$file" | grep -q INTERP || readelf -d "$file" | grep -q NEEDED; then
           echo "error: $bin is not a static executable" >&2
@@ -184,27 +192,31 @@ else
       cp "/tmp/target/$TARGET/release/barking-node" "/out/$NOM_NODE"
       cp "/tmp/target/$TARGET/release/barking-push" "/out/$NOM_PUSH"
       cp "/tmp/target/$TARGET/release/barking-gate" "/out/$NOM_GATE"
+      cp "/tmp/target/$TARGET/release/barking-agent" "/out/$NOM_AGENT"
     ' || erreur "build failed in the container"
   cp "$tmp/out/$nom" "$sortie/$nom"
   cp "$tmp/out/$nom_node" "$sortie/$nom_node"
   cp "$tmp/out/$nom_push" "$sortie/$nom_push"
   cp "$tmp/out/$nom_gate" "$sortie/$nom_gate"
+  cp "$tmp/out/$nom_agent" "$sortie/$nom_agent"
 fi
 
-chmod 755 "$sortie/$nom" "$sortie/$nom_node" "$sortie/$nom_push" "$sortie/$nom_gate"
+chmod 755 "$sortie/$nom" "$sortie/$nom_node" "$sortie/$nom_push" "$sortie/$nom_gate" "$sortie/$nom_agent"
 somme="$(sha256_de "$sortie/$nom")"
 somme_node="$(sha256_de "$sortie/$nom_node")"
 somme_push="$(sha256_de "$sortie/$nom_push")"
 somme_gate="$(sha256_de "$sortie/$nom_gate")"
+somme_agent="$(sha256_de "$sortie/$nom_agent")"
 
 # SHA256SUMS: one line per file, sha256sum format, sorted by name; the lines of these files are replaced.
 sums="$sortie/SHA256SUMS"
 {
-  if [ -f "$sums" ]; then grep -v -F -e "  $nom" -e "  $nom_node" -e "  $nom_push" -e "  $nom_gate" "$sums" || true; fi
+  if [ -f "$sums" ]; then grep -v -F -e "  $nom" -e "  $nom_node" -e "  $nom_push" -e "  $nom_gate" -e "  $nom_agent" "$sums" || true; fi
   printf '%s  %s\n' "$somme" "$nom"
   printf '%s  %s\n' "$somme_node" "$nom_node"
   printf '%s  %s\n' "$somme_push" "$nom_push"
   printf '%s  %s\n' "$somme_gate" "$nom_gate"
+  printf '%s  %s\n' "$somme_agent" "$nom_agent"
 } | LC_ALL=C sort -k2 > "$tmp/SHA256SUMS"
 cp "$tmp/SHA256SUMS" "$sums"
 
@@ -212,3 +224,4 @@ echo "$somme  $nom"
 echo "$somme_node  $nom_node"
 echo "$somme_push  $nom_push"
 echo "$somme_gate  $nom_gate"
+echo "$somme_agent  $nom_agent"

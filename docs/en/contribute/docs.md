@@ -143,12 +143,14 @@ Rust tests also keep the reference pages in step with the binaries:
 
 - every `barking` command, including `node …` and `link …`, has a `### barking <command>` heading in `cli/reference.md`, and each of its long options appears under it;
 - the same for `barking-node` in `server/reference.md`, and every key of [`docs/deploy/barking-node.toml`](../../deploy/barking-node.toml), commented or not, appears in backticks in `server/configuration.md`, under `## Top level` or under the `##` heading that names its `[table]`;
-- the same for `barking-push`: its commands and options in `server/reference.md`, and the keys of [`docs/deploy/barking-push.toml.example`](../../deploy/barking-push.toml.example) in `server/push.md`.
+- the same for `barking-push`: its commands and options in `server/reference.md`, and the keys of [`docs/deploy/barking-push.toml.example`](../../deploy/barking-push.toml.example) in `server/push.md`;
+- the tables of [`server/machine.md`](../server/machine.md) hold every field that a hosted machine sends in its report, its inventory and its enrolment, and no other.
 
 Both languages are checked. These tests run with the others; to run only them:
 
 ```sh
 cargo test -p barking-cli -p barking-node -p barking-push docs_tests
+cargo test -p barking-agent the_page_lists
 ```
 
 A new command, option or configuration key therefore needs its documentation in the same pull request.

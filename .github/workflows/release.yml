@@ -2,9 +2,10 @@ name: release
 
 # Reproducible release, triggered by the tag that release-please creates when the release pull
 # request is merged (docs/RELEASING.md): double build per target, byte-by-byte comparison,
-# provenance attestation of the binaries, then the files are attached to the draft release that
-# release-please prepared and the release is published. The runtime images are then built from
-# those same files, pushed to ghcr.io and attested.
+# provenance attestation of the binaries and of the install script of a hosted machine, then the
+# files are attached to the draft release that release-please prepared and the release is
+# published. The runtime images are then built from those same files, pushed to ghcr.io and
+# attested.
 on:
   push:
     tags: ['v*']
@@ -125,10 +126,17 @@ jobs:
 
       - name: The binaries carry the tag's version
         run: |
-          for f in release/barking-cli-* release/barking-node-* release/barking-push-* release/barking-gate-*; do
-            case "$f" in "release/barking-cli-${VERSION}-"*|"release/barking-node-${VERSION}-"*|"release/barking-push-${VERSION}-"*|"release/barking-gate-${VERSION}-"*) ;; *) echo "unexpected binary: $f" >&2; exit 1 ;; esac
+          for f in release/barking-cli-* release/barking-node-* release/barking-push-* release/barking-gate-* release/barking-agent-*; do
+            case "$f" in "release/barking-cli-${VERSION}-"*|"release/barking-node-${VERSION}-"*|"release/barking-push-${VERSION}-"*|"release/barking-gate-${VERSION}-"*|"release/barking-agent-${VERSION}-"*) ;; *) echo "unexpected binary: $f" >&2; exit 1 ;; esac
           done
           (cd release && sha256sum -c SHA256SUMS)
+
+      # The install script of a hosted machine: deploy/machine/ of the tag with the digests of these
+      # very binaries. It stays out of SHA256SUMS, which lists programs only.
+      - name: Build the install script of a hosted machine
+        run: |
+          scripts/build-installer.sh --version "$VERSION" --sums release/SHA256SUMS \
+            --out "release/barking-machine-install-$VERSION.sh"
 
       # Rerun on a published release: this run rebuilt the binaries. They must be the published
       # ones, or the images would ship binaries that are not the release's.
@@ -155,6 +163,8 @@ jobs:
             release/barking-node-*
             release/barking-push-*
             release/barking-gate-*
+            release/barking-agent-*
+            release/barking-machine-install-*
 
       - name: Attach the files and publish the release
         env:
@@ -169,7 +179,8 @@ jobs:
           fi
           # A previous run may have attached some of the files already: replace them.
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
-            release/barking-cli-* release/barking-node-* release/barking-push-* release/barking-gate-* release/SHA256SUMS
+            release/barking-cli-* release/barking-node-* release/barking-push-* release/barking-gate-* \
+            release/barking-agent-* release/barking-machine-install-* release/SHA256SUMS
           # A pre-release (vX.Y.Z-rc.N) must not become the repository's latest release.
           case "$TAG" in
             *-*) gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease ;;

@@ -63,5 +63,6 @@ Ensuite :
 - [Relais de push](push.md) : `barking-push` et le service de notifications d'Apple.
 - [Admission](admission.md) : les jetons d'admission, le mode ouvert, et ce que voit le guichet.
 - [Flotte NakoCorp](fleet.md) : comment NakoCorp fait tourner ses propres nœuds, relais et guichets avec `scripts/fleet.sh`.
+- [Machine hébergée](machine.md) : un serveur auquel personne ne peut se connecter, ce que contiennent ses rapports, et ce qui reste possible.
 - [Dépannage](troubleshooting.md) : les messages d'erreur et ce qu'ils veulent dire.
 - [Référence](reference.md) : chaque commande et chaque option de `barking-node` et `barking-push`.
