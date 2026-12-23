@@ -129,6 +129,7 @@ def receive():
     with open("/proc/sys/kernel/random/boot_id") as file:
         boot = file.read().strip()
     lock = threading.Lock()
+    probing = threading.Lock()
     probed = []
 
     def write(record):
@@ -206,9 +207,11 @@ def receive():
                     "cloud_init": run("cloud-init status"),
                 }
                 if not os.path.exists("/run/barking-installing"):
-                    # Once per start of the machine.
-                    if not probed:
-                        probed.append(probe())
+                    # Once per start of the machine, even if another report
+                    # arrives during the probe.
+                    with probing:
+                        if not probed:
+                            probed.append(probe())
                     machine["agent"] = probed[0]
                 write({"path": "machine", "machine": machine})
 
