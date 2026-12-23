@@ -75,7 +75,7 @@ Une ligne par message : la date (UTC), le sens (`→` envoyé, `←` reçu), l'�
 | `pending` | Dans la file d'envoi : aucun relais ne l'a encore accepté (ou il n'est parti que sous forme de fichiers). |
 | `sent` | Au moins un relais l'a accepté, pas encore d'accusé de réception. |
 | `delivered` | Un accusé de réception est revenu d'au moins un appareil du contact. |
-| `rescued` | Pas d'accusé de réception, et une copie de secours a été envoyée au contact (après 48 heures sans accusé). |
+| `rescued` | Pas d'accusé de réception, et une copie de secours a été préparée pour le contact (après 48 heures sans accusé). |
 | `failed` | Expiré sans accusé de réception : aucun relais ne l'a jamais accepté, ou les relais qui le détenaient ont confirmé qu'il a expiré sans accusé. Quand ces relais ne peuvent pas tous être interrogés dans la journée qui suit l'expiration, le message reste `sent`. |
 
 ## Synchroniser avec les relais

@@ -382,7 +382,7 @@ final class TransparencyModelTests: XCTestCase {
         let path = try XCTUnwrap(Bundle.main.path(forResource: "Log", ofType: "strings", inDirectory: nil,
                                                   forLocalization: "fr"))
         let log = try XCTUnwrap(NSDictionary(contentsOfFile: path))
-        XCTAssertEqual(log["log.title.rescue_sent"] as? String, "Copie de secours envoyée à %1$@")
+        XCTAssertEqual(log["log.title.rescue_sent"] as? String, "Copie de secours préparée pour %1$@")
         XCTAssertEqual(log["log.title.rescue_received"] as? String, "Copie de secours reçue")
     }
 

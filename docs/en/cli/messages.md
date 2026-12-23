@@ -75,7 +75,7 @@ One line per message: the date (UTC), the direction (`→` sent, `←` received)
 | `pending` | In the send queue: no relay has accepted it yet (or it left as files only). |
 | `sent` | At least one relay accepted it, no receipt yet. |
 | `delivered` | A receipt came back from at least one of the contact's devices. |
-| `rescued` | No receipt, and a rescue copy of it has been sent to the contact (after 48 hours without a receipt). |
+| `rescued` | No receipt, and a rescue copy of it has been prepared for the contact (after 48 hours without a receipt). |
 | `failed` | Expired without a receipt: no relay ever accepted it, or the relays that held it confirmed it expired unacknowledged. When those relays cannot all be checked within a day of the expiry, the message stays `sent`. |
 
 ## Sync with relays
