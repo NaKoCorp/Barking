@@ -8,6 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -67,6 +68,8 @@ struct Commands {
 struct Machine {
     dir: tempfile::TempDir,
     commands: Arc<Mutex<Commands>>,
+    /// How wrong the wall clock is, in seconds.
+    clock_error: Arc<AtomicI64>,
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -94,6 +97,7 @@ impl Machine {
                 packages: PACKAGES.into(),
                 addresses: ADDRESSES,
             })),
+            clock_error: Arc::default(),
         };
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/root");
         copy_tree(&fixture, machine.dir.path());
@@ -138,7 +142,9 @@ impl Machine {
 
     fn host(&self) -> Host {
         let commands = self.commands.clone();
+        let clock_error = self.clock_error.clone();
         Host {
+            clock: Box::new(move || barking_agent::unix_now() + clock_error.load(Ordering::SeqCst)),
             root: self.dir.path().to_owned(),
             run: Box::new(move |args| {
                 let mut c = commands.lock().unwrap();
@@ -210,7 +216,7 @@ const ALL_OK: Checks = Checks {
 /// What a first report leaves, with the updates read at `NOW`.
 fn previous(host: &Host) -> Previous {
     let mut previous = Previous::new("0.18.0".into());
-    previous.updates = Some(Updates::read(host, None, None, NOW).unwrap());
+    previous.updates = Some(Updates::read(host, None, None).unwrap());
     let (report, previous) = measure::report(host, &previous, NOW);
     report.unwrap();
     previous
@@ -221,7 +227,10 @@ fn previous(host: &Host) -> Previous {
 #[test]
 fn measures_a_known_machine() {
     let m = Machine::new();
-    let host = m.host();
+    let host = Host {
+        clock: Box::new(|| NOW),
+        ..m.host()
+    };
     let previous = previous(&host);
     // A minute later: 40 busy ticks out of 200, and some traffic.
     m.write("/proc/stat", "cpu  1020 0 510 8150 110 0 55 5 0 0\n");
@@ -387,29 +396,14 @@ fn traffic_during_a_failed_report_is_in_the_next_one() {
 }
 
 #[test]
-fn waiting_updates_are_dated_and_an_old_count_is_not_reported() {
+fn no_count_of_the_waiting_updates_no_report() {
     let m = Machine::new();
     let host = m.host();
-    m.set(|c| c.upgrades = Some("Reading package lists...\n"));
-    let none = Updates::read(&host, None, None, NOW).unwrap();
-    assert_eq!((none.count, none.since), (0, None));
-    m.set(|c| c.upgrades = Some(UPGRADES));
-    let two = Updates::read(&host, Some(none), None, NOW + 3600).unwrap();
-    assert_eq!((two.count, two.since), (2, Some(NOW + 3600)));
-    let still = Updates::read(&host, Some(two), None, NOW + 7200).unwrap();
-    assert_eq!((still.count, still.since), (2, Some(NOW + 3600)));
-
     let mut previous = previous(&host);
-    previous.updates = Some(still);
-    let day = 24 * 3600;
-    let (report, _) = measure::report(&host, &previous, NOW + 7200 + day);
-    assert_eq!(report.unwrap().system.security_updates, 2);
-    let (report, _) = measure::report(&host, &previous, NOW + 7201 + day);
-    let error = report.unwrap_err().to_string();
-    assert!(error.contains("apt-get"), "{error}");
     previous.updates = None;
     let (report, _) = measure::report(&host, &previous, NOW);
-    assert!(report.unwrap_err().to_string().contains("apt-get"));
+    let error = report.unwrap_err().to_string();
+    assert!(error.contains("apt-get"), "{error}");
 }
 
 // ---- Checks ----
@@ -717,14 +711,20 @@ struct Agent {
 }
 
 const MINUTE: Duration = Duration::from_millis(50);
+const HOUR: Duration = Duration::from_secs(3600);
+const PERIODS: Periods = Periods {
+    report: MINUTE,
+    hourly: Duration::from_millis(100),
+    inventory: HOUR,
+};
 
 impl Agent {
     /// A minute lasts 50 ms and an hour 100 ms; the day never ends.
     fn start(machine: &Machine) -> Agent {
-        Agent::start_with_day(machine, Duration::from_secs(3600))
+        Agent::start_with(machine, PERIODS)
     }
 
-    fn start_with_day(machine: &Machine, day: Duration) -> Agent {
+    fn start_with(machine: &Machine, periods: Periods) -> Agent {
         let host = machine.host();
         let logs = Logs::default();
         let writer = logs.clone();
@@ -734,16 +734,16 @@ impl Agent {
                 .with_writer(move || writer.clone())
                 .with_ansi(false)
                 .finish();
-            let _guard = tracing::subscriber::set_default(subscriber);
+            let logs = tracing::Dispatch::new(subscriber);
+            let _guard = tracing::dispatcher::set_default(&logs);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
+                // The measures run on threads of their own.
+                .on_thread_start(move || {
+                    std::mem::forget(tracing::dispatcher::set_default(&logs));
+                })
                 .build()
                 .unwrap();
-            let periods = Periods {
-                report: MINUTE,
-                hourly: 2 * MINUTE,
-                inventory: day,
-            };
             let error = runtime.block_on(async {
                 tokio::select! {
                     end = barking_agent::run(host, CONFIG, periods) => match end {
@@ -770,6 +770,9 @@ impl Agent {
 
     /// The error of an agent that ends by itself.
     fn error(mut self) -> String {
+        until("the agent ends", || {
+            self.thread.as_ref().unwrap().is_finished()
+        });
         let end = self.thread.take().unwrap().join().unwrap();
         end.expect("an error").to_string()
     }
@@ -905,6 +908,33 @@ fn a_malformed_key_is_never_replaced() {
 }
 
 #[test]
+fn a_missing_key_is_not_made_again_on_an_enrolled_machine() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    m.write("/var/lib/barking-agent/machine", "machine-1\n");
+    let error = Agent::start(&m).error();
+    assert!(error.contains("/var/lib/barking-agent/key"), "{error}");
+    assert!(!m.path("/var/lib/barking-agent/key").exists());
+}
+
+#[test]
+fn the_identifier_is_stored_at_once() {
+    let m = Machine::new();
+    // Neither the first count of updates nor the first report comes in time.
+    m.set(|c| c.apt_takes = 2 * WAIT);
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let periods = Periods {
+        report: HOUR,
+        ..PERIODS
+    };
+    let _agent = Agent::start_with(&m, periods);
+    until("the token is removed", || !has_token(&m));
+    assert_eq!(m.read("/var/lib/barking-agent/machine"), "machine-1\n");
+}
+
+#[test]
 fn only_https_or_loopback() {
     for (url, accepted) in [
         ("http://192.0.2.1", false),
@@ -978,7 +1008,11 @@ fn the_inventory_is_sent_again_every_day() {
     let m = Machine::new();
     let api = accept_all();
     m.configure(&api.url, &api.url);
-    let _agent = Agent::start_with_day(&m, 10 * MINUTE);
+    let periods = Periods {
+        inventory: 10 * MINUTE,
+        ..PERIODS
+    };
+    let _agent = Agent::start_with(&m, periods);
     let first = api.next_on("/machines/v1/inventory");
     let at = Instant::now();
     let second = api.next_on("/machines/v1/inventory");
@@ -1225,15 +1259,113 @@ fn updates_installed_while_the_agent_was_stopped_leave_no_date() {
     until("the date is removed", || !m.path(SINCE).exists());
 }
 
+/// Counts of updates an hour apart: none comes during a test after the first.
+const ONE_COUNT: Periods = Periods {
+    hourly: HOUR,
+    ..PERIODS
+};
+const DAY: i64 = 86_400;
+
+/// The next report made after `now` by its own clock.
+fn next_after(api: &Server, now: i64) -> Report {
+    let start = Instant::now();
+    while start.elapsed() < WAIT {
+        let report: Report = serde_json::from_slice(&api.next_report().body).unwrap();
+        if report.sent_at >= now {
+            return report;
+        }
+    }
+    panic!("no report after {now}");
+}
+
+#[test]
+fn a_clock_that_jumps_forward_does_not_stop_the_reports() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let old = barking_agent::unix_now() - 8 * DAY;
+    m.write(SINCE, &format!("{old}\n"));
+    let agent = Agent::start_with(&m, ONE_COUNT);
+    api.next_report();
+    m.clock_error.store(2 * DAY, Ordering::SeqCst);
+    let jumped = barking_agent::unix_now() + DAY;
+    for _ in 0..4 {
+        let report = next_after(&api, jumped);
+        // A date from the disk was right: it does not move with the clock.
+        assert_eq!(report.system.security_updates_since, Some(old));
+    }
+    assert!(!agent.logs().contains("no report"), "{}", agent.logs());
+}
+
+#[test]
+fn a_date_given_by_a_wrong_clock_is_corrected() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let started = barking_agent::unix_now();
+    m.clock_error.store(-30 * DAY, Ordering::SeqCst);
+    let _agent = Agent::start_with(&m, ONE_COUNT);
+    let wrong = next_since(&api, |_| true).unwrap();
+    assert!(wrong < started - 29 * DAY);
+    until("the date is stored", || m.path(SINCE).exists());
+    m.clock_error.store(0, Ordering::SeqCst);
+    // Whole seconds are compared: one or two may be lost.
+    let right = started - 2..=started + 10;
+    for _ in 0..4 {
+        let since = next_after(&api, started).system.security_updates_since;
+        assert!(right.contains(&since.unwrap()), "{since:?}, {started}");
+    }
+    until("the right date is stored", || {
+        right.contains(&m.read(SINCE).trim().parse().unwrap())
+    });
+}
+
+#[test]
+fn a_stored_date_survives_a_start_with_a_clock_in_the_past() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let started = barking_agent::unix_now();
+    let stored = started - 8 * DAY;
+    m.write(SINCE, &format!("{stored}\n"));
+    m.clock_error.store(-30 * DAY, Ordering::SeqCst);
+    let _agent = Agent::start(&m);
+    // Over several counts.
+    for _ in 0..8 {
+        let since = next_since(&api, |_| true).unwrap();
+        assert!(since < started - 29 * DAY, "{since}");
+        assert_eq!(m.read(SINCE), format!("{stored}\n"));
+    }
+    m.clock_error.store(0, Ordering::SeqCst);
+    for _ in 0..8 {
+        let since = next_after(&api, started).system.security_updates_since;
+        assert_eq!(since, Some(stored));
+    }
+    assert_eq!(m.read(SINCE), format!("{stored}\n"));
+}
+
+#[test]
+fn the_reason_of_a_failed_check_is_logged_once() {
+    let m = Machine::new();
+    fs::remove_file(m.path("/usr/local/bin/barking-gate")).unwrap();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let agent = Agent::start(&m);
+    for _ in 0..8 {
+        api.next_report();
+    }
+    let logs = agent.logs();
+    let reasons = logs.matches("/usr/local/bin/barking-gate").count();
+    assert_eq!(reasons, 1, "{logs}");
+    // Another failure is news.
+    fs::remove_file(m.path("/etc/shadow")).unwrap();
+    until("the log names it", || agent.logs().contains("/etc/shadow"));
+}
+
 #[test]
 fn a_stored_date_that_makes_no_sense_counts_as_none() {
     let started = barking_agent::unix_now();
-    for stored in [
-        "".to_string(),
-        "yesterday".into(),
-        "-5\n".into(),
-        format!("{}\n", started + 86_400),
-    ] {
+    for stored in ["".to_string(), "yesterday".into(), "-5\n".into()] {
         let m = Machine::new();
         m.write(SINCE, &stored);
         let api = accept_all();
@@ -1263,6 +1395,8 @@ fn check_prints_the_checks_and_exits_1_on_an_alert() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let checks: Checks = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(checks.files_unchanged, Check::Alert);
+    let errors = String::from_utf8(out.stderr).unwrap();
+    assert!(errors.contains("/etc/barking/files.sha256"), "{errors}");
 }
 
 #[cfg(not(target_os = "linux"))]

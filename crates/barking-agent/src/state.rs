@@ -70,6 +70,10 @@ pub struct State {
 impl State {
     /// Reads the configuration, the identifier and the key, which is made on
     /// the first start.
+    ///
+    /// # Errors
+    /// A file that cannot be used, a key that an enrolled machine has lost, or
+    /// neither an identifier nor a token.
     pub fn open(host: &Host, config_path: &str) -> io::Result<State> {
         let config: Config = parse(host, config_path)?;
         let machine = match host.read(MACHINE) {
@@ -90,7 +94,7 @@ impl State {
         }
         Ok(State {
             config,
-            key: load_or_create_key(host)?,
+            key: load_or_create_key(host, machine.is_some())?,
             machine,
             config_path: config_path.into(),
         })
@@ -143,8 +147,9 @@ pub fn store_updates_since(host: &Host, since: Option<i64>) -> io::Result<()> {
 }
 
 /// Reads the machine's key, or makes it if there is none. A key that cannot
-/// be read is an error: a new one would be another machine.
-fn load_or_create_key(host: &Host) -> io::Result<SigningKey> {
+/// be read, or that an enrolled machine has lost, is an error: a new one
+/// would be another machine.
+fn load_or_create_key(host: &Host, enrolled: bool) -> io::Result<SigningKey> {
     match host.read(KEY) {
         Ok(text) => {
             let text = Zeroizing::new(text);
@@ -159,7 +164,7 @@ fn load_or_create_key(host: &Host) -> io::Result<SigningKey> {
             key.copy_from_slice(&raw);
             Ok(SigningKey::from_bytes(&key))
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !enrolled => {
             let mut key = Zeroizing::new([0u8; 32]);
             rand::rng().fill_bytes(&mut *key);
             let text = Zeroizing::new(format!("{}\n", BASE64URL_NOPAD.encode(&*key)));

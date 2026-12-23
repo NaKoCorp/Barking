@@ -24,7 +24,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tracing::{info, warn};
 
-use measure::{Previous, Updates};
+use measure::{Moment, Previous, Updates};
 use send::Sender;
 use state::State;
 
@@ -39,6 +39,9 @@ pub struct Host {
     pub root: PathBuf,
     /// Runs a command (program, then arguments) and gives its output.
     pub run: Box<Run>,
+    /// The wall clock, in Unix seconds. It may be wrong, and jump when it is
+    /// corrected.
+    pub clock: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl Host {
@@ -54,6 +57,7 @@ impl Host {
                 };
                 run_command(args, limit)
             }),
+            clock: Box::new(unix_now),
         }
     }
 
@@ -178,6 +182,8 @@ pub async fn run(host: Host, config: &str, periods: Periods) -> io::Result<Infal
         match enrol(&host, &state, &sender).await {
             Ok(id) => {
                 info!("enrolled");
+                // At once: the token is worth nothing an hour later.
+                keep(&mut state, &host, &id);
                 machine = Some(id);
             }
             Err(e) => {
@@ -194,6 +200,13 @@ pub async fn run(host: Host, config: &str, periods: Periods) -> io::Result<Infal
         inventory_loop(&host, &sender, &machine, periods),
     );
     match never {}
+}
+
+/// Writes the identifier, if it is not done.
+fn keep(state: &mut State, host: &Host, machine: &str) {
+    if let Err(e) = state.keep(host, machine) {
+        warn!("kept in memory only: {e}");
+    }
 }
 
 /// One try: the machine's identifier.
@@ -243,14 +256,12 @@ async fn report_loop(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        // On disk since the enrolment, unless nothing could be written.
-        if let Err(e) = state.keep(host, machine) {
-            warn!("kept in memory only: {e}");
-        }
+        // Done at the enrolment, unless nothing could be written.
+        keep(state, host, machine);
         previous.updates = *updates.borrow();
         let last = previous.clone();
         let measured = blocking(host, move |host| {
-            Ok(measure::report(host, &last, unix_now()))
+            Ok(measure::report(host, &last, (host.clock)()))
         })
         .await;
         match measured {
@@ -266,27 +277,35 @@ async fn report_loop(
     }
 }
 
-/// Counts the waiting security updates, every hour. Since when they wait is
-/// stored for the next start of the agent, at best: a failed write is tried
-/// again after the next count, and delays nothing.
+/// Counts the waiting security updates every hour, and every minute after a
+/// failure. In between, follows the corrections of the wall clock. Since when
+/// updates wait is stored for the next start of the agent, at best: a failed
+/// write is tried again in a minute, and delays nothing.
 async fn updates_loop(
     host: &Arc<Host>,
     updates: watch::Sender<Option<Updates>>,
     periods: Periods,
 ) -> Infallible {
-    let mut stored = blocking(host, state::updates_since)
+    let before = blocking(host, state::updates_since)
         .await
         .unwrap_or_else(|e| {
             warn!("no date for the waiting updates: {e}");
             None
         });
+    let mut stored = before;
     loop {
         let last = *updates.borrow();
-        let count = move |host: &Host| Updates::read(host, last, stored, unix_now());
-        match blocking(host, count).await {
-            Ok(read) => {
-                updates.send_replace(Some(read));
-                let since = read.since.filter(|_| read.count > 0);
+        let known = match last {
+            Some(last) if last.age() < periods.hourly => Ok(last.corrected(Moment::now(host))),
+            _ => {
+                let count = move |host: &Host| Updates::read(host, last, before);
+                blocking(host, count).await
+            }
+        };
+        match known {
+            Ok(known) => {
+                updates.send_replace(Some(known));
+                let since = known.to_store();
                 if since != stored {
                     match blocking(host, move |host| state::store_updates_since(host, since)).await
                     {
@@ -294,13 +313,10 @@ async fn updates_loop(
                         Err(e) => warn!("date of the waiting updates not stored: {e}"),
                     }
                 }
-                sleep(periods.hourly).await;
             }
-            Err(e) => {
-                warn!("waiting updates not counted: {e}");
-                sleep(periods.report).await;
-            }
+            Err(e) => warn!("waiting updates not counted: {e}"),
         }
+        sleep(periods.report).await;
     }
 }
 
@@ -318,7 +334,8 @@ async fn inventory_loop(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        let inventory = match blocking(host, |host| measure::inventory(host, unix_now())).await {
+        let inventory = match blocking(host, |host| measure::inventory(host, (host.clock)())).await
+        {
             Ok(inventory) => inventory,
             Err(e) => {
                 warn!("no inventory: {e}");

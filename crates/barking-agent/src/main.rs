@@ -27,6 +27,7 @@ enum Cmd {
         config: String,
     },
     /// Prints the checks of the machine's lock (JSON); exits 1 on an alert.
+    /// What could not be checked is on stderr.
     Check {
         /// Taken as `run` takes it, but not read: the checks need nothing
         /// from it.
@@ -67,6 +68,7 @@ fn run(config: &str) -> Result<ExitCode, BoxError> {
 }
 
 fn check() -> Result<ExitCode, BoxError> {
+    init_logs();
     let checks = checks::checks(&Host::system(), unix_now());
     println!("{}", serde_json::to_string(&checks)?);
     let alert = [

@@ -8,8 +8,9 @@ use std::path::Path;
 use barking_machine::{Check, Checks};
 use data_encoding::HEXLOWER;
 use sha2::{Digest, Sha256};
+use tracing::warn;
 
-use crate::{Host, unexpected};
+use crate::{Host, named, unexpected};
 
 const SSH_SERVERS: [&str; 2] = ["/usr/sbin/sshd", "/usr/sbin/dropbear"];
 const FILES: &str = "/etc/barking/files.sha256";
@@ -23,22 +24,35 @@ const FIRST_CLIENT_PORT: u16 = 32768;
 /// State of a listening TCP socket in `/proc/net/tcp`.
 const LISTEN: &str = "0A";
 
-/// All the checks, at `now` (Unix seconds).
+/// All the checks, at `now` (Unix seconds). The log says why one could not be
+/// made.
 pub fn checks(host: &Host, now: i64) -> Checks {
-    Checks {
-        no_ssh_server: check(no_ssh_server(host)),
-        no_open_account: check(no_open_account(host)),
-        ports_as_expected: check(ports_as_expected(host)),
-        files_unchanged: check(files_unchanged(host)),
-        gate_seed_days: gate_seed_days(host, now),
+    let (checks, failures) = examine(host, now);
+    for failure in failures {
+        warn!("{failure}");
     }
+    checks
 }
 
-fn check(result: io::Result<bool>) -> Check {
-    match result {
+/// All the checks, and why some could not be made.
+pub(crate) fn examine(host: &Host, now: i64) -> (Checks, Vec<String>) {
+    let mut failures = Vec::new();
+    let mut check = |name: &str, result: io::Result<bool>| match result {
         Ok(true) => Check::Ok,
-        Ok(false) | Err(_) => Check::Alert,
-    }
+        Ok(false) => Check::Alert,
+        Err(e) => {
+            failures.push(format!("{name} cannot be checked: {e}"));
+            Check::Alert
+        }
+    };
+    let checks = Checks {
+        no_ssh_server: check("no_ssh_server", no_ssh_server(host)),
+        no_open_account: check("no_open_account", no_open_account(host)),
+        ports_as_expected: check("ports_as_expected", ports_as_expected(host)),
+        files_unchanged: check("files_unchanged", files_unchanged(host)),
+        gate_seed_days: gate_seed_days(host, now),
+    };
+    (checks, failures)
 }
 
 /// Whether something is at `path`, a broken link included.
@@ -52,7 +66,7 @@ fn exists(path: &Path) -> io::Result<bool> {
 
 fn no_ssh_server(host: &Host) -> io::Result<bool> {
     for path in SSH_SERVERS {
-        if exists(&host.path(path))? {
+        if exists(&host.path(path)).map_err(|e| named(path, &e))? {
             return Ok(false);
         }
     }
@@ -65,10 +79,15 @@ fn no_open_account(host: &Host) -> io::Result<bool> {
     let locked = shadow
         .lines()
         .all(|line| matches!(line.split(':').nth(1), Some(p) if p.starts_with(['!', '*'])));
-    Ok(locked
-        && !shadow.is_empty()
-        && !has_authorized_keys(&host.path("/root"))?
-        && !has_authorized_keys(&host.path("/home"))?)
+    if !locked || shadow.is_empty() {
+        return Ok(false);
+    }
+    for home in ["/root", "/home"] {
+        if has_authorized_keys(&host.path(home)).map_err(|e| named(home, &e))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether an `authorized_keys` file is anywhere under `dir`. Links are not
@@ -174,7 +193,7 @@ fn files_unchanged(host: &Host) -> io::Result<bool> {
             .split_once(' ')
             .and_then(|(digest, path)| Some((digest, path.strip_prefix([' ', '*'])?)))
             .ok_or_else(|| unexpected(FILES))?;
-        if sha256(&host.path(path))? != digest {
+        if sha256(&host.path(path)).map_err(|e| named(path, &e))? != digest {
             return Ok(false);
         }
     }
