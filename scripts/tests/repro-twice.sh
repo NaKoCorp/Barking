@@ -5,6 +5,8 @@
 set -euo pipefail
 
 racine="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=scripts/release-lib.sh
+. "$racine/scripts/release-lib.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/barking-repro-test.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -32,17 +34,18 @@ diff "$tmp/out-a/SHA256SUMS" "$tmp/out-b/SHA256SUMS" \
   || echec "the SHA256SUMS differ between the two builds"
 
 # Every binary is produced and listed in SHA256SUMS (sorted).
-for b in barking-cli barking-node barking-push barking-gate; do
+for b in $PROGRAMMES_PUBLIES; do
   [ "$(grep -c "  $b-" "$tmp/out-a/SHA256SUMS")" -eq 1 ] || echec "SHA256SUMS must list exactly one $b"
   [ "$(find "$tmp/out-a" -type f -name "$b-*" | wc -l | tr -d ' ')" -eq 1 ] || echec "there must be exactly one $b binary"
   cmp "$(find "$tmp/out-a" -type f -name "$b-*")" "$(find "$tmp/out-b" -type f -name "$b-*")" \
     || echec "the two builds of $b differ"
 done
-[ "$(wc -l < "$tmp/out-a/SHA256SUMS" | tr -d ' ')" -eq 4 ] || echec "SHA256SUMS must contain exactly four lines"
+[ "$(wc -l < "$tmp/out-a/SHA256SUMS" | tr -d ' ')" -eq "$(wc -w <<<"$PROGRAMMES_PUBLIES")" ] \
+  || echec "SHA256SUMS must contain exactly one line per published program"
 LC_ALL=C sort -c -k2 "$tmp/out-a/SHA256SUMS" || echec "SHA256SUMS is not sorted"
 
 # The produced binaries run (in a container if they are Linux binaries).
-for b in barking-cli barking-node barking-push barking-gate; do
+for b in $PROGRAMMES_PUBLIES; do
   bin="$(find "$tmp/out-a" -type f -name "$b-*" | head -n1)"
   [ -n "$bin" ] || echec "no $b artifact produced"
   case "$bin" in

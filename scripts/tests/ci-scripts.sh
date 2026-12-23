@@ -84,12 +84,13 @@ cas_compare_identical() {
   faire_copies "$d/copies"
   lancer_compare "$d"
   [ "$RC" -eq 0 ] || { echo "expected success, got $RC: $SORTIE" >&2; return 1; }
-  # 4 programs (cli, node, push, gate) for 3 targets.
+  # 5 programs (cli, node, push, gate, agent) for 3 targets.
   n="$(find "$d/out" -maxdepth 1 -type f -name 'barking-*' | wc -l | tr -d ' ')"
-  [ "$n" -eq 12 ] || { echo "expected 12 binaries, got $n" >&2; return 1; }
-  [ "$(wc -l < "$d/out/SHA256SUMS" | tr -d ' ')" -eq 12 ] || { echo "expected 12 lines in SHA256SUMS" >&2; return 1; }
+  [ "$n" -eq 15 ] || { echo "expected 15 binaries, got $n" >&2; return 1; }
+  [ "$(wc -l < "$d/out/SHA256SUMS" | tr -d ' ')" -eq 15 ] || { echo "expected 15 lines in SHA256SUMS" >&2; return 1; }
   for t in $CIBLES_PUBLIEES; do
     [ -x "$d/out/barking-gate-1.0.0-$t" ] || { echo "barking-gate missing for $t" >&2; return 1; }
+    [ -x "$d/out/barking-agent-1.0.0-$t" ] || { echo "barking-agent missing for $t" >&2; return 1; }
   done
   LC_ALL=C sort -k2 -c "$d/out/SHA256SUMS" || { echo "SHA256SUMS is not sorted" >&2; return 1; }
   [ ! -x "$d/out/SHA256SUMS" ] || { echo "SHA256SUMS must not be executable" >&2; return 1; }
@@ -332,6 +333,23 @@ cas_gate_fetch_error_runs() {
   attendre_gate "${FUNCNAME[0]}" "run=true" || return 1
 }
 
+# --- the install script of a hosted machine ---
+# release.yml builds it from the release's own SHA256SUMS, then attests it, then uploads it.
+cas_installer_built_attested_and_uploaded() {
+  local wf="$racine/.github/workflows/release.yml" nom="release/barking-machine-install-" construit atteste joint
+  # shellcheck disable=SC2016  # $VERSION is literal text of release.yml
+  grep -qF 'scripts/build-installer.sh --version "$VERSION" --sums release/SHA256SUMS' "$wf" \
+    || { echo "release.yml does not build the installer from release/SHA256SUMS" >&2; return 1; }
+  [ "$(grep -cF "$nom" "$wf")" -eq 3 ] || { echo "release.yml must name $nom three times: built, attested, uploaded" >&2; return 1; }
+  construit="$(grep -nF -- "--out \"$nom" "$wf" | cut -d: -f1)"
+  atteste="$(awk -v nom="$nom" '/subject-path:/ { bloc = 1; next } bloc && !/^ *release\// { bloc = 0 } bloc && index($0, nom) { print NR }' "$wf")"
+  joint="$(awk -v nom="$nom" '/gh release upload/ { bloc = 1 } bloc && index($0, nom) { print NR } bloc && !/\\$/ { bloc = 0 }' "$wf")"
+  { [ -n "$construit" ] && [ -n "$atteste" ] && [ -n "$joint" ]; } \
+    || { echo "built at line « $construit », attested at « $atteste », uploaded at « $joint »" >&2; return 1; }
+  [ "$construit" -lt "$atteste" ] && [ "$atteste" -lt "$joint" ] \
+    || { echo "wrong order: built $construit, attested $atteste, uploaded $joint" >&2; return 1; }
+}
+
 # --- the published programs, the same everywhere ---
 # A program built by repro-build.sh but missing from PROGRAMMES_PUBLIES is dropped by
 # compare-copies.sh, and the release fails at publication (barking-push, then barking-gate).
@@ -344,7 +362,8 @@ cas_published_programs_match_repro_build_and_release() {
   [ "$construits" = "$attendus" ] \
     || { echo "repro-build.sh builds « $construits », PROGRAMMES_PUBLIES lists « $attendus »" >&2; return 1; }
   # release.yml names every program in each of its steps (version check, attestation, upload):
-  # as many « release/<program>-* » as for barking-cli, and no other program.
+  # as many « release/<program>-* » as for barking-cli, and no other program. The install script of
+  # a hosted machine is no program: it has its own case above.
   wf="$racine/.github/workflows/release.yml"
   n_ref="$(grep -o 'release/barking-cli-' "$wf" | wc -l | tr -d ' ')"
   [ "$n_ref" -gt 0 ] || { echo "release.yml never names release/barking-cli-*" >&2; return 1; }
@@ -354,7 +373,7 @@ cas_published_programs_match_repro_build_and_release() {
   done
   while IFS= read -r p; do
     case " $PROGRAMMES_PUBLIES " in *" $p "*) ;; *) echo "release.yml ships $p, absent from PROGRAMMES_PUBLIES" >&2; return 1 ;; esac
-  done < <(grep -o 'release/barking-[a-z]*-' "$wf" | sed 's|release/||; s|-$||' | sort -u)
+  done < <(grep -v 'release/barking-machine-install-' "$wf" | grep -o 'release/barking-[a-z]*-' | sed 's|release/||; s|-$||' | sort -u)
 }
 
 # --- ios-lib.sh ---

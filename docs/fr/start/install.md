@@ -10,7 +10,7 @@ Barking fournit trois programmes : `barking` (le client en ligne de commande), `
 
 ## Binaires des releases
 
-Chaque release de la [page des releases](https://github.com/NaKoCorp/Barking/releases) contient, pour chaque cible, `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>` et `barking-push-<version>-<cible>`, ainsi qu'un fichier `SHA256SUMS`.
+Chaque release de la [page des releases](https://github.com/NaKoCorp/Barking/releases) contient, pour chaque cible, `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>`, `barking-push-<version>-<cible>`, `barking-gate-<version>-<cible>` et `barking-agent-<version>-<cible>`, ainsi qu'un fichier `SHA256SUMS` et le script d'installation d'une [machine hébergée](../server/machine.md).
 
 | Cible | Système |
 |---|---|

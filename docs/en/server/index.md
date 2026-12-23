@@ -63,5 +63,6 @@ Then:
 - [Push relay](push.md): `barking-push` and Apple's push service.
 - [Admission](admission.md): admission tokens, open mode, and what the gate sees.
 - [NakoCorp fleet](fleet.md): how NakoCorp runs its own nodes, relays and gates with `scripts/fleet.sh`.
+- [Hosted machine](machine.md): a server nobody can log into, what its reports hold, and what stays possible.
 - [Troubleshooting](troubleshooting.md): error messages and what they mean.
 - [Reference](reference.md): every command and option of `barking-node` and `barking-push`.

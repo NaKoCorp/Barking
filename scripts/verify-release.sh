@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verifying a release: checksums, provenance attestations, and optional local rebuild.
+# Verifying a release: checksums, install script of a hosted machine, provenance attestations, and
+# optional local rebuild.
 # Usage: scripts/verify-release.sh <version> [--from-dir <dir>] [--rebuild]
 #           [--rebuilt-dir <dir>] [--repo <owner/repo>]
 set -euo pipefail
@@ -43,7 +44,7 @@ resoudre_repo "$repo_arg" "$racine"
 if [ -n "$from_dir" ]; then
   [ -d "$from_dir" ] || erreur "directory not found: $from_dir"
   [ ! -e "$from_dir/SHA256SUMS" ] || cp "$from_dir/SHA256SUMS" "$dir/"
-  for p in $PROGRAMMES_PUBLIES; do
+  for p in $PROGRAMMES_PUBLIES "$INSTALLEUR_PUBLIE"; do
     for f in "$from_dir/$p"-*; do
       [ -e "$f" ] || continue
       cp "$f" "$dir/"
@@ -53,14 +54,17 @@ else
   command -v gh >/dev/null 2>&1 || erreur "gh is required to download release v$version"
   exiger_repo
   motifs=(--pattern 'SHA256SUMS')
-  for p in $PROGRAMMES_PUBLIES; do motifs+=(--pattern "$p-*"); done
+  for p in $PROGRAMMES_PUBLIES "$INSTALLEUR_PUBLIE"; do motifs+=(--pattern "$p-*"); done
   gh release download "v$version" -R "$REPO" --dir "$dir" "${motifs[@]}" \
     || erreur "downloading the assets of v$version failed"
 fi
 
-# Step 1: binary checksums, with no missing or extra file.
-etape "1/3 binary checksums…" "checksums"
+# Step 1: binary checksums, with no missing or extra file; then the install script of a hosted
+# machine, built again from the tag and these binaries.
+etape "1/3 binary checksums and install script…" "checksums"
 controler_somme_dir "$dir" "$version"
+ETAPE="install script"
+controler_installeur "$racine" "$version" "$dir" "$tmp"
 
 # Step 2: GitHub provenance attestations, bound to the release workflow, the tag and, when the
 # tag exists in this clone, the commit it points to.
@@ -74,7 +78,7 @@ if [ -n "$commit_local" ]; then
 else
   echo "notice: tag v$version is absent from this clone; the attested commit could not be compared locally (git fetch --tags)" >&2
 fi
-for nom in $NOMS_LISTES; do
+for nom in $NOMS_LISTES "$INSTALLEUR_PUBLIE-$version.sh"; do
   # shellcheck disable=SC2086  # digest_opt is empty or a single flag
   gh attestation verify "$dir/$nom" -R "$REPO" \
     --signer-workflow "$REPO/.github/workflows/release.yml" \
