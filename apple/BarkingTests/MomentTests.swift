@@ -154,6 +154,22 @@ final class MomentTests: XCTestCase {
         }
     }
 
+    /// Large text on the smallest screen, with the banner of a failed erase:
+    /// a long button takes its two lines, it is not cut.
+    func testAFailureCutsNoButton() async throws {
+        let router = AppRouter(start: .unreadable)
+        router.eraseUnreadable(then: .link) { throw CocoaError(.fileWriteUnknown) }
+        XCTAssertTrue(router.eraseFailed)
+        let view = UnreadableDataView().environment(router).environment(\.locale, Locale(identifier: "fr_FR"))
+            .dynamicTypeSize(.xxxLarge)
+        let window = try window(view, height: 667)
+        defer { window.isHidden = true }
+        let label = "Lier à un appareil existant"
+        try await until("no button") { AccessibilityProbe.find(label, in: window) != nil }
+        let button = try XCTUnwrap(AccessibilityProbe.find(label, in: window))
+        XCTAssertGreaterThan(button.accessibilityFrame.height, 56, "one line")
+    }
+
     private func scrollView(in view: UIView) -> UIScrollView? {
         (view as? UIScrollView) ?? view.subviews.lazy.compactMap { self.scrollView(in: $0) }.first
     }

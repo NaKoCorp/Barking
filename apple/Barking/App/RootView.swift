@@ -200,11 +200,16 @@ private struct FailureScreen<Content: View>: View {
 
     var body: some View {
         ViewThatFits(in: .vertical) {
-            content.padding(Space.section).frame(maxHeight: .infinity)
-            ScrollView { content.padding(Space.section) }
+            screen.frame(maxHeight: .infinity)
+            ScrollView { screen }
         }
         .frame(maxWidth: .infinity)
         .background(Color.surface)
+    }
+
+    /// At its full height: a long button is not cut to one line.
+    private var screen: some View {
+        content.fixedSize(horizontal: false, vertical: true).padding(Space.section)
     }
 }
 
