@@ -887,6 +887,8 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var rootKey: Data?
     /// The phrase `resealRoot` accepts.
     var rootPhrase = "right phrase"
+    /// Thrown by `rootState` when set (a database that could not be read).
+    var rootStateError: Error?
     /// Thrown by `protectRoot` when set.
     var protectRootError: Error?
     /// Thrown by `unlockRoot` when set, before the key is checked.
@@ -917,7 +919,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             if root == .unlocked { root = .locked }
         }
     }
-    func rootState() throws -> RootState { lock.withLock { root } }
+    func rootState() throws -> RootState {
+        if let rootStateError { throw rootStateError }
+        return lock.withLock { root }
+    }
     func rootProtected() throws -> Bool { lock.withLock { rootKey != nil } }
     func resealRoot(phrase: String, key: Data) throws -> RootState {
         try lock.withLock {

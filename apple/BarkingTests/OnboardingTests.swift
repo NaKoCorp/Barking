@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Barking
@@ -136,6 +137,29 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertEqual(PhraseConfirmView.columns(for: .xxLarge), 2)
         XCTAssertEqual(PhraseConfirmView.columns(for: .xxxLarge), 2)
         XCTAssertEqual(PhraseConfirmView.columns(for: .accessibility3), 2)
+    }
+
+    /// A word of 8 letters, the longest, and its number fit one line of the
+    /// narrowest iPhone at every size: a word cut in two is copied wrong.
+    func testAPhraseWordStaysOnOneLine() throws {
+        let sizes: [(DynamicTypeSize, UIContentSizeCategory)] = [
+            (.large, .large), (.xLarge, .extraLarge), (.xxLarge, .extraExtraLarge), (.xxxLarge, .extraExtraExtraLarge),
+            (.accessibility1, .accessibilityMedium), (.accessibility5, .accessibilityExtraExtraExtraLarge),
+        ]
+        for (size, category) in sizes {
+            let traits = UITraitCollection(preferredContentSizeCategory: category)
+            func width(_ text: String, _ points: CGFloat, _ style: UIFont.TextStyle) throws -> CGFloat {
+                let font = try XCTUnwrap(UIFont(name: "FiraCode-Regular", size: points))
+                let scaled = UIFontMetrics(forTextStyle: style).scaledFont(for: font, compatibleWith: traits)
+                return (text as NSString).size(withAttributes: [.font: scaled]).width
+            }
+            let columns = CGFloat(PhraseWordsGrid.columns(for: size))
+            // 375 pt less the screen's gutters, the card's padding, the gaps and the tile's padding.
+            let room = (375 - 2 * Space.gutter - 24 - (columns - 1) * 8) / columns - 16
+            let number = try width("24", 10.5, .caption2)
+            let word = try width("category", 13, .footnote)
+            XCTAssertLessThanOrEqual(number + 4 + word, room, "\(size)")
+        }
     }
 
     /// Review B4 #2: a paste says what it found, and a numbered list works.

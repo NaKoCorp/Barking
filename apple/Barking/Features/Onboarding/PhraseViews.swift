@@ -15,20 +15,30 @@ struct CreateIdentityView: View {
 
     var body: some View {
         Group {
-            BarkingTextField("Your name", text: $model.displayName,
-                             footer: "Your name travels in your contact card. No phone number, no email.",
-                             identifier: "create.name")
-                .textContentType(.name)
+            VStack(alignment: .leading, spacing: 0) {
+                Track.creation(0).padding(.bottom, Space.s4)
+                StepScene("first-key")
+                BarkingTextField("Your name", text: $model.displayName,
+                                 footer: "Your name travels in your contact card. No phone number, no email.",
+                                 identifier: "create.name")
+                    .textContentType(.name)
+            }
             BarkingTextField("This device's name", text: $model.deviceName,
                              footer: "Shown on your other devices, and to your contacts in your card.",
                              identifier: "create.deviceName")
             if let e = model.errorText {
                 Text(LocalizedStringKey(e)).font(.bBodySmall).foregroundStyle(Color.danger)
             }
+            VStack(alignment: .leading, spacing: Space.s2) {
+                SectionLabel("What your contacts will see")
+                ContactCardPreview(name: model.displayName, deviceName: model.deviceName)
+                    .accessibilityIdentifier("create.card")
+            }
         }
         .barkingScreen()
         .ctaBar {
-            PrimaryButton("Create my identity", enabled: model.canCreate, isLoading: model.busy, reason: reason) {
+            PrimaryButton("Create my identity", enabled: model.canCreate, isLoading: model.busy, reason: reason,
+                          identifier: "create.create") {
                 Task {
                     guard await model.create() != nil else { return }
                     Haptic.success.play()
@@ -37,6 +47,44 @@ struct CreateIdentityView: View {
             }
         }
         .navigationTitle(Text("Create my identity"))
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+/// The two names of my contact card as they are typed: what leaves the phone,
+/// shown where it is written. Its colour is not the one a contact sees: that
+/// one comes from the fingerprint, which does not exist yet.
+struct ContactCardPreview: View {
+    let name: String
+    let deviceName: String
+    @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 40
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        let side = min(side, 64)
+        Card {
+            HStack(spacing: Space.s3) {
+                Group {
+                    if name.isEmpty { PixelIcon("person").foregroundStyle(Color.fgMuted) }
+                    else { InitialAvatar.initial(of: name, size: side, color: .accent) }
+                }
+                .frame(width: side, height: side)
+                .background(Color.wash, in: .circle)
+                .accessibilityHidden(true)
+                // Both lines keep their place, empty or not.
+                VStack(alignment: .leading, spacing: 2) {
+                    line(name).font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
+                    line(deviceName.trimmingCharacters(in: .whitespaces)).font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(verbatim: text.isEmpty ? " " : text).lineLimit(size.isAccessibilitySize ? 2 : 1).truncationMode(.tail)
+            .accessibilityHidden(text.isEmpty)
     }
 }
 
@@ -72,35 +120,35 @@ struct PhraseView: View {
     private var hidden: Bool { SecretCover.hides(phase: phase, captured: captured) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Eyebrow("step 2 of 3")
-                ScreenTitle("Your recovery phrase", size: 26)
-                Text("24 words. They alone let you recover your identity on a new phone.")
-                    .font(BarkingFont.sans(.body, size: 15))
-                    .foregroundStyle(Color.fgMuted)
-                if hidden {
-                    HiddenSecretCard()
-                } else if let words = model.phrase {
-                    PhraseWordsGrid(words: words, identifiers: true)
-                }
-                Banner(kind: .warning, title: "Write it down offline.",
-                       message: "Never in a screenshot or a notes app. Recovering does not restore contacts or message history.")
-                if let words = model.phrase, !hidden {
-                    PhraseExportButtons(words: words)
-                    Text("Shown only once: Barking does not keep the words.")
-                        .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgMuted)
-                }
-                Toggle(isOn: $model.wroteItDown) {
-                    Text("I wrote the 24 words down").foregroundStyle(Color.fg)
-                }
-                .toggleStyle(CheckboxStyle())
-                .accessibilityIdentifier("phrase.wroteItDown")
-                PrimaryButton("Continue", enabled: model.canContinue, action: onContinue)
+        Group {
+            Track.creation(1)
+            ScreenTitle("Your recovery phrase", size: 26)
+            Text("24 words. They alone let you recover your identity on a new phone.")
+                .font(BarkingFont.sans(.body, size: 15))
+                .foregroundStyle(Color.fgMuted)
+            if hidden {
+                HiddenSecretCard()
+            } else if let words = model.phrase {
+                PhraseWordsGrid(words: words, identifiers: true)
             }
-            .padding(24)
+            Banner(kind: .warning, title: "Write it down offline.",
+                   message: "Never in a screenshot or a notes app. The words bring back your identity; your contacts too if you turn on their backup.")
+            if let words = model.phrase, !hidden {
+                PhraseExportButtons(words: words)
+                Text("Shown only once: Barking does not keep the words.")
+                    .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgMuted)
+            }
         }
-        .background(Color.surface)
+        .barkingScreen(spacing: Space.s4)
+        .ctaBar {
+            Toggle(isOn: $model.wroteItDown) {
+                Text("I wrote the 24 words down").foregroundStyle(Color.fg)
+            }
+            .toggleStyle(CheckboxStyle())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("phrase.wroteItDown")
+            PrimaryButton("Continue", enabled: model.canContinue, identifier: "phrase.continue", action: onContinue)
+        }
         // A short inline title, never an empty one: with an empty title iOS 26
         // draws no bar behind the back button and the words scroll under it.
         .navigationTitle(Text("Recovery phrase"))
@@ -124,7 +172,7 @@ struct CheckboxStyle: ToggleStyle {
             HStack(spacing: 10) {
                 PixelIcon(configuration.isOn ? "box-on" : "box")
                     .foregroundStyle(Color.accent)
-                configuration.label
+                configuration.label.multilineTextAlignment(.leading)
             }
             .frame(minHeight: 44)
         }
@@ -132,31 +180,47 @@ struct CheckboxStyle: ToggleStyle {
     }
 }
 
-/// The 24 words in 3 columns, numbered (screen 06, and "See the 24 words
+/// The 24 words in columns, numbered (screen 06, and "See the 24 words
 /// again" from the quiz).
 struct PhraseWordsGrid: View {
     let words: [String]
     /// `phrase.word.N` on each word: the UI tests read the phrase there.
     var identifiers = false
+    @Environment(\.dynamicTypeSize) private var size
+
+    /// As many as leave room for a word of 8 letters, the longest, on one
+    /// line of the narrowest iPhone: a word cut in two is copied wrong.
+    static func columns(for size: DynamicTypeSize) -> Int {
+        size.isAccessibilitySize ? 1 : size > .large ? 2 : 3
+    }
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-            ForEach(Array(words.enumerated()), id: \.offset) { i, w in
-                HStack(spacing: 4) {
-                    Text(verbatim: "\(i + 1)").font(BarkingFont.mono(.caption2, size: 10.5))
-                        .foregroundStyle(Color.fgSoft)
-                    Text(verbatim: w).font(BarkingFont.mono(.footnote, size: 13))
-                        .foregroundStyle(Color.fg)
-                        .accessibilityIdentifier(ifPresent: identifiers ? "phrase.word.\(i + 1)" : nil)
-                    Spacer(minLength: 0)
+        let columns = Self.columns(for: size)
+        // Not lazy: VoiceOver finds the 24 words at any text size.
+        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            ForEach(Array(stride(from: 0, to: words.count, by: columns)), id: \.self) { first in
+                GridRow {
+                    ForEach(first..<min(first + columns, words.count), id: \.self) { tile($0) }
                 }
-                .padding(8)
-                .background(Color.surfaceAlt, in: .rect(cornerRadius: Radius.button))
             }
         }
         .padding(12)
         .background(Color.surfaceCard, in: .rect(cornerRadius: Radius.card))
         .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Color.border, lineWidth: 1))
+    }
+
+    private func tile(_ i: Int) -> some View {
+        HStack(spacing: 4) {
+            Text(verbatim: "\(i + 1)").font(BarkingFont.mono(.caption2, size: 10.5))
+                .foregroundStyle(Color.fgSoft)
+            Text(verbatim: words[i]).font(BarkingFont.mono(.footnote, size: 13))
+                .foregroundStyle(Color.fg)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .accessibilityIdentifier(ifPresent: identifiers ? "phrase.word.\(i + 1)" : nil)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color.surfaceAlt, in: .rect(cornerRadius: Radius.button))
     }
 }
 
@@ -209,45 +273,45 @@ struct PhraseConfirmView: View {
     private var reason: LocalizedStringKey? { model.canConfirmQuiz ? nil : "Pick one word per row." }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Eyebrow("confirm")
+        Group {
+            VStack(alignment: .leading, spacing: 0) {
+                Track.creation(2).padding(.bottom, Space.s4)
+                StepScene("words-checked")
                 ScreenTitle("Check three words", size: 26)
-                if let quiz = model.quiz {
-                    ForEach(Array(quiz.questions.enumerated()), id: \.offset) { qi, q in
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            SectionLabel("Word \(q.index + 1)")
-                                .accessibilityIdentifier("quiz.question.\(qi)")
-                                .accessibilityValue(Text(verbatim: "\(q.index + 1)"))
-                            // Four in a row; two at large sizes, so a word never truncates.
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2),
-                                                     count: Self.columns(for: size)),
-                                      spacing: Space.s2) {
-                                ForEach(q.choices, id: \.self) { c in choice(c, question: qi) }
-                            }
+            }
+            if let quiz = model.quiz {
+                ForEach(Array(quiz.questions.enumerated()), id: \.offset) { qi, q in
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        SectionLabel("Word \(q.index + 1)")
+                            .accessibilityIdentifier("quiz.question.\(qi)")
+                            .accessibilityValue(Text(verbatim: "\(q.index + 1)"))
+                        // Four in a row; two at large sizes, so a word never truncates.
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2),
+                                                 count: Self.columns(for: size)),
+                                  spacing: Space.s2) {
+                            ForEach(q.choices, id: \.self) { c in choice(c, question: qi) }
                         }
                     }
                 }
-                if model.quizWrong {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: "✗").font(.bSymbol(13, relativeTo: .subheadline, weight: .bold))
-                            .accessibilityHidden(true)
-                        Text("One of the words is wrong. Check your copy.").font(.bBody)
-                    }
-                    .foregroundStyle(Color.danger)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("quiz.error")
-                }
-                PrimaryButton("Confirm", enabled: model.canConfirmQuiz, reason: reason) { confirm() }
-                // Stays after a new pick: the person may check the other words.
-                if model.hadWrongConfirm, model.phrase != nil {
-                    SecondaryButton("See the 24 words again") { showingWords = true }
-                }
-                SecondaryButton("Later", action: onDone)
             }
-            .padding(24)
+            if model.quizWrong {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: "✗").font(.bSymbol(13, relativeTo: .subheadline, weight: .bold))
+                        .accessibilityHidden(true)
+                    Text("One of the words is wrong. Check your copy.").font(.bBody)
+                }
+                .foregroundStyle(Color.danger)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("quiz.error")
+            }
+            PrimaryButton("Confirm", enabled: model.canConfirmQuiz, reason: reason) { confirm() }
+            // Stays after a new pick: the person may check the other words.
+            if model.hadWrongConfirm, model.phrase != nil {
+                SecondaryButton("See the 24 words again") { showingWords = true }
+            }
+            SecondaryButton("Later", action: onDone)
         }
-        .background(Color.surface)
+        .barkingScreen(spacing: Space.gutter)
         // A short inline title, never an empty one (B2 rule): the headline is
         // in the content.
         .navigationTitle(Text("Recovery phrase"))

@@ -113,9 +113,11 @@ final class RootController {
         }
     }
 
-    /// Reads the state again (Security settings shows it).
-    func refresh(_ core: CoreService) async {
-        guard let state = try? await core.rootState() else { return }
+    /// Reads the state again (Security settings shows it). Nil when it could
+    /// not be read: `status` is then the last one known.
+    @discardableResult
+    func refresh(_ core: CoreService) async -> Status? {
+        guard let state = try? await core.rootState() else { return nil }
         switch state {
         case RootState.none: status = .notHeld
         case .unprotected: status = .unprotected
@@ -124,6 +126,7 @@ final class RootController {
             let missing = keyGone ? true : await guardian.keyMissing(core)
             status = missing ? .keyMissing : .locked
         }
+        return status
     }
 
     /// Whether the phone has a passcode (the screen says why it is not protected).

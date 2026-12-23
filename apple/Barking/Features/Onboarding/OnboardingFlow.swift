@@ -2,10 +2,13 @@ import BarkingKit
 import SwiftUI
 import UserNotifications
 
-/// Onboarding navigation: welcome, then create (names, phrase, confirmation),
-/// or the choice of a way back, which leads to link or recover.
+/// Onboarding navigation: welcome, then create (names, phrase, confirmation,
+/// lock, and the page that says it is ready), or the choice of a way back,
+/// which leads to link or recover.
 struct OnboardingFlow: View {
     @Environment(AppRouter.self) private var router
+    @Environment(RootController.self) private var root
+    @Environment(\.scenePhase) private var phase
     @State private var model = OnboardingModel()
 
     var body: some View {
@@ -27,12 +30,17 @@ struct OnboardingFlow: View {
                         RecoverView(model: model) { core in model.lock(core, then: .restore) }
                     case .lock:
                         if let locking = model.locking {
-                            LockIdentityView(core: locking.core, step: locking.then == .ready ? "step 3 of 3" : nil) {
+                            LockIdentityView(core: locking.core, track: locking.then == .ready ? .creation(3) : nil) {
                                 switch locking.then {
-                                case .ready: ready(locking.core)
+                                case .ready: locked(locking.core)
                                 case .restore: recovered(locking.core)
                                 }
                             }
+                        }
+                    case .ready:
+                        if let facts = model.readyFacts {
+                            ReadyView(facts: facts, onAdd: { model.leaveReady(adding: true, exits: exits) },
+                                      onLater: { model.leaveReady(adding: false, exits: exits) })
                         }
                     case .link:
                         LinkFromExistingView()
@@ -43,14 +51,20 @@ struct OnboardingFlow: View {
         }
         // Unreadable data was erased to link or recover (spec §7.2).
         .onAppear { if let step = router.takeOnboardingStep() { model.path = [step] } }
+        // The identity was just opened by the lock step, and the page after
+        // it can wait: closed when the app is left, as in the app.
+        .onChange(of: phase) { _, now in
+            guard now == .background, model.path.last == .ready, let core = model.locking?.core else { return }
+            Task { await root.backgrounded(core) }
+        }
     }
 
-    /// The phrase is done (confirmed or "Later"): the lock step, then the app.
+    /// The phrase is done (confirmed or "Later"): the lock step, then the ready page.
     private func finish() {
         if let core = model.createdCore { model.lock(core, then: .ready) }
     }
 
-    /// The ways out of the restore screen, with the app's real effects.
+    /// The ways out of the restore screen and of the ready page, with the app's real effects.
     private var exits: OnboardingModel.RestoreExits {
         .init(becomeReady: { core in
                   PhraseMemory.shared.phrase = model.phrase
@@ -74,9 +88,10 @@ struct OnboardingFlow: View {
         Task { await model.handle(action, exits: exits) }
     }
 
-    private func ready(_ core: CoreService) {
-        exits.becomeReady(core)
-        exits.askNotifications(core)
+    /// The lock step is done, whatever came of it: the state is read again,
+    /// so that the page says what is.
+    private func locked(_ core: CoreService) {
+        Task { model.showReady(lock: ReadyFacts.Lock(await root.refresh(core), method: .current)) }
     }
 
     /// Asks iOS for the notification permission, then applies the push guard

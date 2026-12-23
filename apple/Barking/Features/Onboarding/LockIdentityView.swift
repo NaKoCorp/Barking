@@ -9,8 +9,8 @@ import SwiftUI
 /// again the next time the identity is needed.
 struct LockIdentityView: View {
     let core: CoreService
-    /// "step 3 of 3" on a new identity; nil after a recovery (no counter there).
-    let step: LocalizedStringKey?
+    /// The steps of a new identity; nil after a recovery.
+    let track: Track?
     let onDone: () -> Void
     @Environment(RootController.self) private var root
     @State private var busy = false
@@ -21,12 +21,18 @@ struct LockIdentityView: View {
 
         static var current: Method {
             let ctx = LAContext()
-            _ = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-            switch ctx.biometryType {
-            case .faceID: return .faceID
-            case .touchID: return .touchID
-            case .opticID: return .opticID
-            default: return .passcode
+            // The type is only known once the policy was evaluated.
+            let usable = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+            return Method(ctx.biometryType, usable: usable)
+        }
+
+        /// Not set up, or refused to Barking: iOS asks for the passcode.
+        init(_ biometry: LABiometryType, usable: Bool) {
+            self = switch biometry {
+            case .faceID where usable: .faceID
+            case .touchID where usable: .touchID
+            case .opticID where usable: .opticID
+            default: .passcode
             }
         }
 
@@ -52,43 +58,32 @@ struct LockIdentityView: View {
     private let method = Method.current
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let step { Eyebrow(step) }
+        Group {
+            VStack(alignment: .leading, spacing: 0) {
+                track.padding(.bottom, Space.s4)
+                // Without a passcode nothing gets locked: no picture of it.
+                if root.canProtect { StepScene("locked-key") }
                 ScreenTitle("Lock your identity on this iPhone", size: 26)
-                Text(method.explanation)
-                    .font(BarkingFont.sans(.body, size: 15))
-                    .foregroundStyle(Color.fgMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                glyph
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, Space.s4)
-                if root.canProtect {
-                    PrimaryButton(method.button, isLoading: busy, identifier: "lock.use") { Task { await lock() } }
-                    Text("Asked again only when you show your code or add a device.")
-                        .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgMuted)
-                } else {
-                    Banner(kind: .warning, title: "Set a passcode on the iPhone to lock it",
-                           message: "Until then, your identity is protected like the phone’s data.")
-                    PrimaryButton("Continue", identifier: "lock.continue", action: onDone)
-                }
             }
-            .padding(24)
+            Text(method.explanation)
+                .font(BarkingFont.sans(.body, size: 15))
+                .foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            if root.canProtect {
+                PrimaryButton(method.button, isLoading: busy, identifier: "lock.use") { Task { await lock() } }
+                Text("Asked again only when you show your code or add a device.")
+                    .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgMuted)
+            } else {
+                Banner(kind: .warning, title: "Set a passcode on the iPhone to lock it",
+                       message: "Until then, your identity is protected like the phone’s data.")
+                PrimaryButton("Continue", identifier: "lock.continue", action: onDone)
+            }
         }
-        .background(Color.surface)
+        .barkingScreen(spacing: Space.s4)
         .navigationTitle(Text("Lock your identity"))
         .toolbarTitleDisplayMode(.inline)
         // The identity exists now: going back to the words would only loop.
         .navigationBarBackButtonHidden(true)
-    }
-
-    /// The one visual of the step: a padlock on a quiet tile. The text and
-    /// the button name the check this iPhone will ask for.
-    private var glyph: some View {
-        PixelIcon("padlock")
-            .foregroundStyle(Color.accent)
-            .frame(width: 48, height: 48)
-            .background(Color.surfaceAlt, in: .rect(cornerRadius: Radius.card))
     }
 
     private func lock() async {

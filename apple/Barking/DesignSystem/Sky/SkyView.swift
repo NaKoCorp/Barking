@@ -221,7 +221,7 @@ private struct SkyField: View, Equatable {
     }
 }
 
-private extension GraphicsContext {
+extension GraphicsContext {
     /// `left` is the column of the cell `x = 0`.
     func draw(_ dots: [SkyDrawing.Dot], left: CGFloat, contrast: ColorSchemeContrast) {
         let pitch = DotSky.pitch

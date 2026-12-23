@@ -267,10 +267,11 @@ struct DangerZone<Content: View>: View {
 
 extension View {
     /// A brand screen (UI review §4): `surface` ground, 20 pt gutter, 24 pt
-    /// between sections, and room for the floating tab bar on a tab root.
-    func barkingScreen(tabRoot: Bool = false) -> some View {
+    /// between sections (or `spacing`), and room for the floating tab bar on
+    /// a tab root.
+    func barkingScreen(tabRoot: Bool = false, spacing: CGFloat = Space.section) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.section) { self }
+            VStack(alignment: .leading, spacing: spacing) { self }
                 .padding(.horizontal, Space.gutter)
                 .padding(.top, Space.s2)
                 .padding(.bottom, Space.section)

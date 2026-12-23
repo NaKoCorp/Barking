@@ -50,10 +50,10 @@ extension RestoreState {
 /// memory only; whether it was confirmed is a plain flag (no secret).
 @MainActor @Observable
 final class OnboardingModel {
-    enum Step: Hashable { case create, phrase, confirm, existing, recover, link, restoreResult, lock }
+    enum Step: Hashable { case create, phrase, confirm, existing, recover, link, restoreResult, lock, ready }
 
-    /// What follows the lock step: the app (a new identity) or the restore
-    /// of the contacts (a recovered one).
+    /// What follows the lock step: the ready page (a new identity) or the
+    /// restore of the contacts (a recovered one).
     enum AfterLock { case ready, restore }
 
     /// The identity the lock step protects, and what comes after it.
@@ -64,6 +64,23 @@ final class OnboardingModel {
     func lock(_ core: CoreService, then: AfterLock) {
         locking = (core, then)
         path.append(.lock)
+    }
+
+    /// What the ready page says; nil before it.
+    private(set) var readyFacts: ReadyFacts?
+
+    /// The lock step of a new identity is done: the page that ends its
+    /// creation, once, with what is true now.
+    func showReady(lock: ReadyFacts.Lock) {
+        guard path.last == .lock else { return }
+        readyFacts = ReadyFacts(origin: .created, phrase: phraseConfirmed ? .checked : .notChecked, lock: lock)
+        path.append(.ready)
+    }
+
+    /// A button of the ready page: "Add a contact" or "Later".
+    func leaveReady(adding: Bool, exits: RestoreExits) {
+        guard let core = locking?.core else { return }
+        leave(core, adding: adding, exits: exits)
     }
 
     static let confirmedKey = "barking.phraseConfirmed"
@@ -237,8 +254,9 @@ final class OnboardingModel {
         }
     }
 
-    /// What leaves the restore screen: the app becoming ready, the add sheet,
-    /// the notification prompt (now, or once the add sheet is gone).
+    /// What leaves the restore screen or the ready page: the app becoming
+    /// ready, the add sheet, the notification prompt (now, or once the add
+    /// sheet is gone).
     struct RestoreExits {
         var becomeReady: (CoreService) -> Void
         var requestAddContact: () -> Void
@@ -251,8 +269,7 @@ final class OnboardingModel {
     /// pending there is nothing to say: straight to ready.
     func recovered(_ core: CoreService, exits: RestoreExits) async {
         guard await startRestore(core: core) else {
-            exits.becomeReady(core)
-            exits.askNotifications(core)
+            leave(core, adding: false, exits: exits)
             return
         }
     }
@@ -265,11 +282,20 @@ final class OnboardingModel {
         case .retry:
             _ = await retryRestore()
         case .addContact:
-            exits.becomeReady(core)
+            leave(core, adding: true, exits: exits)
+        case .continue, .later, .continueWithout:
+            leave(core, adding: false, exits: exits)
+        }
+    }
+
+    /// The app opens, on the add sheet if asked. The notification prompt
+    /// comes last, and never over that sheet.
+    private func leave(_ core: CoreService, adding: Bool, exits: RestoreExits) {
+        exits.becomeReady(core)
+        if adding {
             exits.requestAddContact()
             exits.askNotificationsAfterSheet(core)
-        case .continue, .later, .continueWithout:
-            exits.becomeReady(core)
+        } else {
             exits.askNotifications(core)
         }
     }

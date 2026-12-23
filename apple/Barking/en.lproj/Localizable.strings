@@ -43,3 +43,27 @@
 
 /* My code, on a device that does not hold the admin role. */
 "Show your code from your admin device" = "Show your code from your admin device";
+
+/* The track of the onboarding: the word of each stop, then where one stands. */
+"your name" = "your name";
+"your phrase" = "your phrase";
+"check" = "check";
+"lock" = "lock";
+"step %lld of %lld" = "step %lld of %lld";
+"Step %lld of %lld: %@" = "Step %lld of %lld: %@";
+
+/* Creating an identity: the card as it is typed, the 24 words. */
+"What your contacts will see" = "What your contacts will see";
+"Never in a screenshot or a notes app. The words bring back your identity; your contacts too if you turn on their backup." = "Never in a screenshot or a notes app. The words bring back your identity; your contacts too if you turn on their backup.";
+
+/* The last page of the onboarding, and what is true of the identity. */
+"Your identity is ready" = "Your identity is ready";
+"Created on this iPhone" = "Created on this iPhone";
+"Linked to your identity" = "Linked to your identity";
+"Phrase written down and checked" = "Phrase written down and checked";
+"Phrase not checked yet" = "Phrase not checked yet";
+"Locked with Face ID" = "Locked with Face ID";
+"Locked with Touch ID" = "Locked with Touch ID";
+"Locked with Optic ID" = "Locked with Optic ID";
+"Locked with the iPhone passcode" = "Locked with the iPhone passcode";
+"Protected like the phone’s data" = "Protected like the phone’s data";

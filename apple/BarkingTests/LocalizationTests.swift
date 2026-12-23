@@ -26,7 +26,7 @@ final class LocalizationTests: XCTestCase {
                     "Internet relay · %@", "%@'s phone", "Path not recorded",
                     "Star Barking on GitHub", "Its code is open: a star helps others find it",
                     "Your identity is locked: the key that opened it on this iPhone is gone.",
-                    "Lock your identity on this iPhone", "Use Face ID", "step 3 of 3",
+                    "Lock your identity on this iPhone", "Use Face ID", "step %lld of %lld",
                     "Set a passcode on the iPhone to lock it",
                     "%@ MB", "%@ / %@ MB", "%lld / %lld KB", "%@ of %@ MB", "%lld of %lld KB",
                     "Preparing", "Tap to download · %@", "Expired", "Ask again", "No longer available",
@@ -746,6 +746,43 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The steps of creation and the page that ends them, in both tables.
+    func testCreationStrings() throws {
+        let en = try XCTUnwrap(table("en"))
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "your name": "ton nom",
+            "your phrase": "ta phrase",
+            "check": "contrôle",
+            "lock": "verrou",
+            "What your contacts will see": "Ce que tes contacts verront",
+            "Never in a screenshot or a notes app. The words bring back your identity; your contacts too if you turn on their backup.":
+                "Jamais dans une capture d’écran ni une app de notes. Les mots ramènent ton identité\u{202f}; tes contacts aussi si tu actives leur sauvegarde.",
+            "Your identity is ready": "Ton identité est prête",
+            "Created on this iPhone": "Créée sur cet iPhone",
+            "Linked to your identity": "Lié à ton identité",
+            "Phrase written down and checked": "Phrase notée et contrôlée",
+            "Phrase not checked yet": "Phrase pas encore contrôlée",
+            "Locked with Face ID": "Verrouillée avec Face ID",
+            "Locked with Touch ID": "Verrouillée avec Touch ID",
+            "Locked with Optic ID": "Verrouillée avec Optic ID",
+            "Locked with the iPhone passcode": "Verrouillée avec le code de l’iPhone",
+            "Protected like the phone’s data": "Protégée comme les données du téléphone",
+        ]
+        for (key, french) in expected {
+            XCTAssertEqual(en[key] as? String, key)
+            XCTAssertEqual(fr[key] as? String, french)
+        }
+        for table in [en, fr] {
+            XCTAssertNotNil(table["Step %lld of %lld: %@"])
+            XCTAssertNotNil(table["step %lld of %lld"])
+            for gone in ["step 2 of 3", "step 3 of 3", "confirm"] { XCTAssertNil(table[gone], gone) }
+            for key in table.allKeys.compactMap({ $0 as? String }) {
+                XCTAssertFalse(key.contains("does not restore contacts"), "out of date: \(key)")
+            }
+        }
+    }
+
     /// Spec reply and reactions §5.6: the menu, the quote, the banner, the
     /// chips and the update row in French, with the plurals in both languages.
     func testReplyReactionStringsInFrench() throws {
@@ -1235,7 +1272,7 @@ final class LocalizationTests: XCTestCase {
         "Name this device to continue.",
         "Network and relays",
         "Never backed up: messages, photos, invitations.",
-        "Never in a screenshot or a notes app. Recovering does not restore contacts or message history.",
+        "Never in a screenshot or a notes app. The words bring back your identity; your contacts too if you turn on their backup.",
         "New message",
         "No answer · sent %@",
         "No central server",
@@ -1411,7 +1448,7 @@ final class LocalizationTests: XCTestCase {
         "a sealed packet of %@ for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever deposited it.",
         "added %@",
         "by NakoCorp · AGPL-3.0",
-        "confirm",
+        "check",
         "copy encrypted · %@",
         "days",
         "decrypted · %@ · receipt queued",
@@ -1436,8 +1473,7 @@ final class LocalizationTests: XCTestCase {
         "received",
         "received %@",
         "sent %@",
-        "step 2 of 3",
-        "step 3 of 3",
+        "step %lld of %lld",
         "strong",
         "strong, accepted",
         "synced %@",
