@@ -76,6 +76,15 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(PhraseBanner.state(confirmed: false, inMemory: memory.phrase != nil), .hidden)
     }
 
+    /// Only a phrase still to check stays in memory after the onboarding.
+    func testACheckedPhraseIsNotKept() throws {
+        let model = OnboardingModel(defaults: try XCTUnwrap(UserDefaults(suiteName: "test.\(UUID())")))
+        model.phrase = ["abandon", "ability"]
+        XCTAssertEqual(model.phraseToCheck, ["abandon", "ability"])
+        model.markPhraseConfirmed()
+        XCTAssertNil(model.phraseToCheck)
+    }
+
     // I3: a call waits longer than a sync can hold the lock.
     func testAppLockOutlastsSync() {
         XCTAssertGreaterThan(Budget.appLockMs, Budget.appSyncMs + Budget.shutdownMs)

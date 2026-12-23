@@ -75,7 +75,7 @@ struct OnboardingFlow: View {
 
     /// The ways out of the restore screen and of the ready page, with the app's real effects.
     private var exits: OnboardingModel.RestoreExits {
-        .app(router) { PhraseMemory.shared.phrase = model.phrase }
+        .app(router) { PhraseMemory.shared.phrase = model.phraseToCheck }
     }
 
     private func restoreAction(_ action: RestoreState.Action) {

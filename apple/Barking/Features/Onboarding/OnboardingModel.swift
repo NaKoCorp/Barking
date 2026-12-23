@@ -156,6 +156,10 @@ final class OnboardingModel {
 
     var phraseConfirmed: Bool { defaults.bool(forKey: Self.confirmedKey) }
 
+    /// What stays in memory after the onboarding: a phrase already checked
+    /// has no use there.
+    var phraseToCheck: [String]? { phraseConfirmed ? nil : phrase }
+
     var canContinue: Bool { phrase != nil && wroteItDown }
 
     var canCreate: Bool {
