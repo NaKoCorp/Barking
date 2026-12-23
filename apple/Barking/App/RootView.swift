@@ -193,19 +193,37 @@ struct MainTabView: View {
     }
 }
 
+/// A failure in the middle of the screen, which scrolls only when large text
+/// needs more room.
+private struct FailureScreen<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            screen.frame(maxHeight: .infinity)
+            ScrollView { screen }
+        }
+        .frame(maxWidth: .infinity)
+        .background(Color.surface)
+    }
+
+    /// At its full height: a long button is not cut to one line.
+    private var screen: some View {
+        content.fixedSize(horizontal: false, vertical: true).padding(Space.section)
+    }
+}
+
 /// The identity could not be opened: retry, never onboarding over it.
 struct OpenFailedView: View {
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ScreenTitle("Barking could not open your data", size: 22)
-            Text("Your data is safe. Unlock the phone and try again.").foregroundStyle(Color.fgMuted)
-            PrimaryButton("Try again") { router.retry() }
+        FailureScreen {
+            Moment(.blanche(.worried), title: "Barking could not open your data",
+                   message: "Your data is safe. Unlock the phone and try again.") {
+                PrimaryButton("Try again") { router.retry() }
+            }
         }
-        .padding(24)
-        .frame(maxHeight: .infinity)
-        .background(Color.surface)
     }
 }
 
@@ -215,13 +233,11 @@ struct WipeFailedView: View {
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ScreenTitle("Barking could not finish erasing. Try again.", size: 22)
-            PrimaryButton("Try again") { router.retryWipe() }
+        FailureScreen {
+            Moment(.blanche(.worried), title: "Barking could not finish erasing. Try again.") {
+                PrimaryButton("Try again") { router.retryWipe() }
+            }
         }
-        .padding(24)
-        .frame(maxHeight: .infinity)
-        .background(Color.surface)
     }
 }
 
@@ -235,18 +251,16 @@ struct UnreadableDataView: View {
     @State private var next: OnboardingModel.Step?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ScreenTitle("Barking could not open your data", size: 22)
-            Text(LocalizedStringKey(Self.explanation)).foregroundStyle(Color.fgMuted)
-            if router.eraseFailed {
-                Banner(kind: .danger, title: "Barking could not erase everything. Try again.")
+        FailureScreen {
+            Moment(.blanche(.worried), title: "Barking could not open your data",
+                   message: LocalizedStringKey(Self.explanation)) {
+                if router.eraseFailed {
+                    Banner(kind: .danger, title: "Barking could not erase everything. Try again.")
+                }
+                PrimaryButton("Link to an existing device") { next = .link }
+                SecondaryButton("Recover with 24 words") { next = .recover }
             }
-            PrimaryButton("Link to an existing device") { next = .link }
-            SecondaryButton("Recover with 24 words") { next = .recover }
         }
-        .padding(24)
-        .frame(maxHeight: .infinity)
-        .background(Color.surface)
         .confirmationDialog("Erase and continue", isPresented: Binding(get: { next != nil }, set: { if !$0 { next = nil } }),
                             titleVisibility: .visible) {
             Button("Erase and continue", role: .destructive) {

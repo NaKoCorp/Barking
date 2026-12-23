@@ -215,13 +215,13 @@ targets:
       - path: Barking/DesignSystem/Components/Text.swift
       - path: Barking/DesignSystem/Components/Fields.swift
       - path: Barking/DesignSystem/Components/ListHeader.swift
-      - path: Barking/DesignSystem/Components/LockTile.swift
+      - path: Barking/DesignSystem/Components/Blanche.swift
+      - path: Barking/DesignSystem/Components/LockedBlanche.swift
       - path: Barking/DesignSystem/Components/Containers.swift
       - path: Barking/DesignSystem/Components/InitialAvatar.swift
       - path: Barking/DesignSystem/Components/RemoveBadge.swift
       - path: Barking/Features/Files/FileType.swift
       - path: Barking/DesignSystem/Colors.xcassets
-      - path: Barking/DesignSystem/Marks.xcassets
       - path: Barking/DesignSystem/Fonts/FiraCode-Regular.ttf
       - path: Barking/DesignSystem/Fonts/FiraCode-Medium.ttf
       - path: Barking/DesignSystem/Fonts/FiraCode-SemiBold.ttf

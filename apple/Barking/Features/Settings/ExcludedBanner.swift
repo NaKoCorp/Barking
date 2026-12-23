@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor @Observable
 final class ExclusionWatch {
     private(set) var excluded = false
+    /// The first read has answered: not excluded is known, not supposed.
+    private(set) var answered = false
     /// The bulletin's `YYYY-MM-DD` for my exclusion.
     private(set) var since: String?
     private let core: CoreService
@@ -32,6 +34,7 @@ final class ExclusionWatch {
         if let status = try? await core.moderationStatus() {
             excluded = status.identityExcluded
             since = status.identityExcludedSince
+            answered = true
         }
     }
 

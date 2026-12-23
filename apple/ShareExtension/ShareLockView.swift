@@ -1,7 +1,7 @@
 import BarkingKit
 import SwiftUI
 
-/// The app lock holds (ruling "Verrouiller Barking"): the app mark, "Barking
+/// The app lock holds (ruling "Verrouiller Barking"): Blanche, "Barking
 /// is locked", "Unlock" and "Cancel". The owner check is asked for at once.
 /// Nothing (names, avatars, items) is read before it succeeds, and the
 /// extension never writes the lock's defaults: this unlock does not unlock
@@ -15,7 +15,7 @@ struct ShareLockView: View {
     var body: some View {
         VStack(spacing: 20) {
             Spacer()
-            LockedSamoyed()
+            LockedBlanche(titled: true)
             ScreenTitle("Barking is locked", size: 22)
                 .multilineTextAlignment(.center)
             PrimaryButton("Unlock", identifier: "share.unlock") { Task { await prompt() } }

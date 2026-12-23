@@ -6,6 +6,8 @@ import SwiftUI
 /// "Reset this device" erases it and goes back to the welcome screen.
 struct RemovedBanner: View {
     let core: CoreService
+    /// Told whether it shows, each time it reads it.
+    var onRead: (Bool) -> Void = { _ in }
     @Environment(AppRouter.self) private var router
     @State private var removed = false
     @State private var confirming = false
@@ -39,7 +41,10 @@ struct RemovedBanner: View {
         }
     }
 
-    private func load() async { removed = ((try? await core.removed()) ?? nil) != nil }
+    private func load() async {
+        removed = ((try? await core.removed()) ?? nil) != nil
+        onRead(removed)
+    }
 
     /// The core stops first: no sync may write to the files being erased.
     /// A wipe that still fails stays here: the welcome screen would offer a

@@ -209,8 +209,11 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func blockedContacts() throws -> [Contact] { blockedList }
     func safetyNumber(contact: String) throws -> [String] { Array(repeating: "12345", count: 12) }
     func unreadCounts() throws -> [UnreadCount] { unread }
+    /// When set, `chatSummaries()` throws it.
+    var summariesError: Error?
     func chatSummaries() throws -> [ChatSummary] {
         lock.withLock { _summaryCalls += 1 }
+        if let summariesError { throw summariesError }
         return contactList.map { c in
             ChatSummary(contact: c, last: messageList[c.fingerprint]?.last,
                         unread: unread.first { $0.contact == c.fingerprint }?.count ?? 0,

@@ -4,20 +4,9 @@ import XCTest
 @testable import Barking
 
 /// Safety-critical controls of the UI review (B3): the hold to erase, the
-/// danger zones, the lock-screen tile and the haptic map.
+/// danger zones and the haptic map.
 @MainActor
 final class SafetyControlTests: XCTestCase {
-    private func hex(_ name: String, _ style: UIUserInterfaceStyle) -> String {
-        let traits = UITraitCollection(userInterfaceStyle: style)
-        guard let c = UIColor(named: name, in: Bundle.main, compatibleWith: traits)?.resolvedColor(with: traits) else {
-            XCTFail("missing color \(name)")
-            return ""
-        }
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
-    }
-
     // MARK: Hold to confirm
 
     /// The sweep follows the finger; under Reduce Motion a counter says the
@@ -96,18 +85,6 @@ final class SafetyControlTests: XCTestCase {
     func testDangerZoneGap() {
         XCTAssertEqual(Space.section + DangerZoneMetrics.extraTop, 32)
         XCTAssertEqual(Space.danger, 32)
-    }
-
-    // MARK: Lock screen
-
-    /// The samoyed's 96 pt tile uses the logo tile gradient in both themes.
-    func testLockTileGradient() {
-        for style in [UIUserInterfaceStyle.light, .dark] {
-            XCTAssertEqual(hex("logoTileTop", style), "#7C55C9")
-            XCTAssertEqual(hex("logoTileBottom", style), "#4E3189")
-        }
-        XCTAssertEqual(LockTileMetrics.size, 96)
-        XCTAssertEqual(LockTileMetrics.radius, Radius.card)
     }
 
     // MARK: Haptics
