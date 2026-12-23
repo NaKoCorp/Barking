@@ -55,6 +55,8 @@ The roles are `node`, `relay` and `gate`. The tool finds each server's addresses
 | `fleet.sh rotate-gate-seed [--start DAY] [--now]` | Draws a new gate seed on one gate (`barking-gate seed-new`), copies it to every other gate and compares the sums. By default the seed starts on today + 15, so no key in use changes. A nearer start is an emergency change: it needs `--now`, and the tool says what it cuts. |
 | `fleet.sh os-upgrade [SSH...] [--reboot]` | Upgrades the OS now: for each server, out of the DNS, `apt-get full-upgrade` (Docker included), a reboot if one is required (always with `--reboot`), then it waits for the new boot, ssh and the containers, checks each service from outside, and puts the server back in the DNS. Without a server, all of them, the same canary as `deploy` first. Stops at the first server that does not come back. |
 
+Run `fleet.sh` from the checkout of the version you deploy (`git checkout vX.Y.Z`): the release check of a newer checkout refuses the releases published without the machine agent.
+
 Every command accepts `--dry-run`, which prints what would change and changes nothing, not even the `fleet.state` cache. Exit codes: 0 success, 2 invalid usage or inventory, 1 any other error.
 
 ## Bootstrap lists

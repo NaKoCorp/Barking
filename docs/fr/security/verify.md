@@ -3,21 +3,21 @@ title: Vérifier une release
 description: Vérifier qu'un binaire ou une image de conteneur Barking vient du code source public, le recompiler soi-même, et devenir reconstructeur indépendant.
 ---
 
-Cette page explique comment vérifier qu'un binaire `barking-cli`, `barking-node`, `barking-push` (le relais de notifications iOS) ou `barking-gate` (le guichet d'admission) publié, ou une image de conteneur publiée, a bien été produit par le workflow de release du projet à partir du code source public, et comment le recompiler vous-même. Elle explique aussi comment devenir reconstructeur indépendant.
+Cette page explique comment vérifier qu'un binaire `barking-cli`, `barking-node`, `barking-push` (le relais de notifications iOS), `barking-gate` (le guichet d'admission) ou `barking-agent` (l'agent d'une [machine hébergée](../server/machine.md)) publié, ou une image de conteneur publiée, a bien été produit par le workflow de release du projet à partir du code source public, et comment le recompiler vous-même. Elle explique aussi comment devenir reconstructeur indépendant.
 
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe, et les relais voient l'adresse IP des clients qui s'y connectent. Vérifier une release prouve d'où vient un binaire, pas que le code est exempt de failles.
 
 ## Ce qui est vérifié
 
-Chaque release `vX.Y.Z` publiée sur GitHub contient, pour chaque cible, quatre binaires, `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>`, `barking-push-<version>-<cible>` et `barking-gate-<version>-<cible>` (même version pour les quatre), ainsi que `SHA256SUMS`. Les cibles sont `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` et `aarch64-apple-darwin` (macOS, non notarisé).
+Chaque release `vX.Y.Z` publiée sur GitHub contient, pour chaque cible, cinq binaires, `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>`, `barking-push-<version>-<cible>`, `barking-gate-<version>-<cible>` et `barking-agent-<version>-<cible>` (même version pour les cinq), ainsi que `SHA256SUMS` et `barking-machine-install-<version>.sh`, le script d'installation d'une machine hébergée. Les cibles sont `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` et `aarch64-apple-darwin` (macOS, non notarisé).
 
 <!-- figure: release-verify -->
 
 La vérification compte trois étapes :
 
-1. **Sommes de contrôle.** Chaque binaire a la somme SHA-256 indiquée dans `SHA256SUMS`, et aucun fichier n'est en trop ni ne manque.
-2. **Attestations de provenance.** GitHub certifie que chaque binaire a été produit par le workflow `.github/workflows/release.yml` du dépôt, à partir du tag `refs/tags/v<version>`, sur un runner hébergé par GitHub (`--deny-self-hosted-runners`). Si le tag existe dans votre clone, l'attestation doit aussi nommer le commit vers lequel pointe votre tag : un tag déplacé est rejeté. Si le tag est absent de votre clone, le script le signale et le commit n'est pas comparé.
+1. **Sommes de contrôle.** Chaque binaire a la somme SHA-256 indiquée dans `SHA256SUMS`, et aucun fichier n'est en trop ni ne manque. Le script d'installation n'est pas dans `SHA256SUMS` : il est reconstruit à partir du tag et de ces binaires, et doit être identique. Si le tag est absent de votre clone, le script de vérification le signale et cette comparaison n'est pas faite.
+2. **Attestations de provenance.** GitHub certifie que chaque binaire, ainsi que le script d'installation, a été produit par le workflow `.github/workflows/release.yml` du dépôt, à partir du tag `refs/tags/v<version>`, sur un runner hébergé par GitHub (`--deny-self-hosted-runners`). Si le tag existe dans votre clone, l'attestation doit aussi nommer le commit vers lequel pointe votre tag : un tag déplacé est rejeté. Si le tag est absent de votre clone, le script le signale et le commit n'est pas comparé.
 3. **Recompilation (facultative, avec `--rebuild`).** Le script recompile les binaires depuis le tag sur votre machine et les compare aux binaires publiés.
 
 ## Modèle de confiance
@@ -53,15 +53,17 @@ scripts/verify-release.sh <version>
 
 `<version>` s'écrit sans le préfixe `v`, par exemple `scripts/verify-release.sh 0.17.0`. Le script prend le dépôt GitHub dans `--repo <propriétaire/dépôt>`, sinon dans la variable `BARKING_REPO`, sinon dans l'URL du remote `origin` du clone. Il télécharge les fichiers de la release `v<version>` avec `gh`, puis enchaîne les étapes : <!-- x-release-please-version -->
 
-1. **Sommes de contrôle des binaires.**
-2. **Attestations.** `gh attestation verify` pour chaque binaire, lié au workflow `release.yml`, au tag `v<version>` et à son commit.
+1. **Sommes de contrôle des binaires et script d'installation.**
+2. **Attestations.** `gh attestation verify` pour chaque binaire et pour le script d'installation, lié au workflow `release.yml`, au tag `v<version>` et à son commit.
 3. **Recompilation.** Non demandée.
 
 Il se termine par `Version <version> verified ✓` et le code de sortie 0. Au moindre problème, il affiche « FAILURE at step … » et sort avec le code 1 : dans ce cas, n'utilisez pas le binaire.
 
-Récupérez d'abord les tags (`git fetch --tags`), pour que l'étape 2 puisse comparer le commit attesté à votre tag.
+Récupérez d'abord les tags (`git fetch --tags`), pour que l'étape 1 puisse reconstruire le script d'installation et l'étape 2 comparer le commit attesté à votre tag. Sans le tag, le code de sortie reste 0, mais la dernière ligne n'a pas de `✓` et dit que le script d'installation n'a pas été comparé.
 
-Pour vérifier des fichiers déjà téléchargés, passez `--from-dir <dossier>` au lieu de laisser le script appeler `gh release download`. Le dossier doit contenir `SHA256SUMS` et **tous** les binaires de la release : un binaire listé dans `SHA256SUMS` mais absent fait échouer la vérification. Les attestations sont toujours demandées à GitHub : l'étape 2 n'est jamais sautée, et elle a besoin de `gh` et d'une connexion réseau.
+Pour vérifier une release plus ancienne, utilisez le script de son propre tag : `git checkout v<version>`, puis la même commande. Une release plus ancienne peut avoir moins de programmes, et un script plus récent la refuse alors avec « incomplete set ».
+
+Pour vérifier des fichiers déjà téléchargés, passez `--from-dir <dossier>` au lieu de laisser le script appeler `gh release download`. Le dossier doit contenir `SHA256SUMS`, **tous** les binaires de la release et le script d'installation : s'il en manque un, la vérification échoue. Les attestations sont toujours demandées à GitHub : l'étape 2 n'est jamais sautée, et elle a besoin de `gh` et d'une connexion réseau.
 
 ## Vérification complète par recompilation
 
@@ -86,7 +88,7 @@ scripts/repro-build.sh --target <cible> --ref v<version> --out <dossier>
 scripts/verify-release.sh <version> --rebuilt-dir <dossier>
 ```
 
-`repro-build.sh` écrit les binaires `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>`, `barking-push-<version>-<cible>` et `barking-gate-<version>-<cible>` et `SHA256SUMS` dans `<dossier>` (`dist/` par défaut), et affiche la somme de contrôle.
+`repro-build.sh` écrit les binaires `barking-cli-<version>-<cible>`, `barking-node-<version>-<cible>`, `barking-push-<version>-<cible>`, `barking-gate-<version>-<cible>` et `barking-agent-<version>-<cible>` et `SHA256SUMS` dans `<dossier>` (`dist/` par défaut), et affiche la somme de contrôle.
 
 Si vous ne compilez qu'une seule cible, comparez à la main : compilez avec `scripts/repro-build.sh --target <cible> --ref v<version> --out <dossier>`, puis comparez les sommes affichées (une par binaire, ou celles de `<dossier>/SHA256SUMS`) aux lignes correspondantes du `SHA256SUMS` de la release.
 
@@ -166,4 +168,4 @@ Les mises à jour automatiques n'existent pas encore. Quand elles existeront, un
 - **Android.** L'APK sera reproductible quand l'app Android sortira. Son contenu sera comparé hors bloc de signature, comme le fait F-Droid.
 - **iOS.** Une app installée depuis l'App Store **ne peut pas être vérifiée**. Apple chiffre chaque binaire puis le re-signe avec ses propres clés : la somme de contrôle de ce que vous installez ne peut pas être comparée à celle du code source. Ce que fait le projet à la place : documenter cette limite ici, et publier, pour les auditeurs, une version iOS compilée depuis le code public. Elle permettra d'auditer ce code, mais pas de prouver que la version de l'App Store en vient.
 
-Aucune de ces deux apps n'est encore sortie. Aujourd'hui, les releases contiennent `barking-cli`, `barking-node`, `barking-push` et `barking-gate`.
+Aucune de ces deux apps n'est encore sortie. Aujourd'hui, les releases contiennent `barking-cli`, `barking-node`, `barking-push`, `barking-gate` et `barking-agent`.

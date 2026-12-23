@@ -1522,6 +1522,97 @@ fn a_stored_date_that_makes_no_sense_counts_as_none() {
     }
 }
 
+// ---- The public page ----
+
+/// The paths of `value`'s fields, those of a list under `name[]`. An empty
+/// list would hide its fields.
+fn fields(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (name, value) in map {
+                let dot = if prefix.is_empty() { "" } else { "." };
+                fields(&format!("{prefix}{dot}{name}"), value, out);
+            }
+        }
+        serde_json::Value::Array(list) if list.first().is_some_and(|v| v.is_object()) => {
+            fields(&format!("{prefix}[]"), &list[0], out);
+        }
+        _ => out.push(prefix.to_owned()),
+    }
+}
+
+/// The names in backticks in the first column of the tables under `heading`.
+fn documented(page: &str, heading: &str) -> Vec<String> {
+    let mut names: Vec<String> = page
+        .lines()
+        .skip_while(|l| *l != heading)
+        .skip(1)
+        .take_while(|l| !l.starts_with("## "))
+        .filter_map(|l| l.strip_prefix('|')?.split('|').next())
+        .flat_map(|cell| cell.split('`').skip(1).step_by(2))
+        .map(String::from)
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_page_lists_the_fields_of_the_report() {
+    // What the agent makes, serialised: a new field is in it without a change
+    // here.
+    let m = Machine::new();
+    let host = m.host();
+    let report = measure::report(&host, &previous(&host), NOW + 60)
+        .0
+        .unwrap();
+    let inventory = measure::inventory(&host, NOW).unwrap();
+    assert!(!inventory.packages.is_empty());
+    let enrolment = Enrolment {
+        token: "t".into(),
+        public_key: "k".into(),
+        node_id: "n".into(),
+        gate_id: "g".into(),
+        addresses: vec!["192.0.2.1".parse().unwrap()],
+        barking: "0.18.0".into(),
+        agent: "0.18.0".into(),
+    };
+    let sent = [
+        serde_json::to_value(report).unwrap(),
+        serde_json::to_value(inventory).unwrap(),
+        serde_json::to_value(enrolment).unwrap(),
+    ];
+    for (lang, headings) in [
+        (
+            "en",
+            [
+                "## What a report holds",
+                "## What the inventory holds",
+                "## What the machine sends once",
+            ],
+        ),
+        (
+            "fr",
+            [
+                "## Ce que contient un rapport",
+                "## Ce que contient l'inventaire",
+                "## Ce que la machine envoie une seule fois",
+            ],
+        ),
+    ] {
+        let path = format!(
+            "{}/../../docs/{lang}/server/machine.md",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let page = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        for (heading, value) in headings.into_iter().zip(&sent) {
+            let mut expected = vec![];
+            fields("", value, &mut expected);
+            expected.sort();
+            assert_eq!(documented(&page, heading), expected, "{lang}: {heading}");
+        }
+    }
+}
+
 // ---- The program ----
 
 #[test]
