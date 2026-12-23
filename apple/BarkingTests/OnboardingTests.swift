@@ -355,15 +355,13 @@ final class RestoreResultTests: XCTestCase {
 
     /// No restore pending (R42): no screen, straight to the chats.
     func testNothingPendingSkipsTheScreen() async {
-        for error: Error in [BarkingError.NotFound, BarkingError.NotAdmin] {
-            let device = FakeDevice()
-            device.restoreError = error
-            let m = model()
-            let showing = await m.startRestore(core: core(device))
-            XCTAssertFalse(showing)
-            XCTAssertNil(m.restoreState)
-            XCTAssertFalse(m.path.contains(.restoreResult))
-        }
+        let device = FakeDevice()
+        device.restoreError = BarkingError.NotFound
+        let m = model()
+        let showing = await m.startRestore(core: core(device))
+        XCTAssertFalse(showing)
+        XCTAssertNil(m.restoreState)
+        XCTAssertFalse(m.path.contains(.restoreResult))
     }
 
     /// Records what leaves the screen, in order.
@@ -548,19 +546,53 @@ final class RestoreResultTests: XCTestCase {
     }
 
     /// Left on the lock step before its button, then Face ID cancelled there:
-    /// the answer was just given, nothing asks again.
-    func testACancelledLockStepIsNotAskedAgain() async {
+    /// the answer was just given, nothing asks again without a tap. The
+    /// contacts did not come back, and the screen says so before the app
+    /// opens; "Try again" asks for the identity, then reads the backup.
+    func testACancelledLockStepSaysTheContactsAreNotBack() async {
         let device = FakeDevice()
         device.restoreError = BarkingError.NotAdmin
+        device.restoreAnswers = [.found(contacts: 2)]
         let m = model(), out = Exits(), core = core(device)
-        var asked = 0
-        m.reopen = { _ in asked += 1; return false }
+        var asked = 0, allowed = false
+        m.reopen = { _ in
+            asked += 1
+            if allowed { device.restoreError = nil }
+            return allowed
+        }
         m.lock(core, then: .restore)
         _ = m.identityToClose(on: .background)
         m.lockStarted()
         await m.recovered(core, exits: out.exits)
         XCTAssertEqual(asked, 0)
+        XCTAssertEqual(out.events, [], "said before the app opens")
+        XCTAssertEqual(m.path.last, .restoreResult)
+        XCTAssertEqual(m.restoreState, .locked)
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(m.restoreState, .locked, "refused: the screen stays")
+        allowed = true
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
+    }
+
+    /// Going on leaves the restore pending: Settings, which the sentence
+    /// names, still offers it.
+    func testAContactRestoreLeftLockedStaysPending() async throws {
+        let device = FakeDevice()
+        device.restoreError = BarkingError.NotAdmin
+        let m = model(), out = Exits()
+        await m.recovered(core(device), exits: out.exits)
+        XCTAssertEqual(m.restoreState?.actions, [.retry, .continueWithout])
+        await m.handle(.continueWithout, exits: out.exits)
         XCTAssertEqual(out.events, ["ready", "notify"])
+        XCTAssertEqual(device.abandonCalls, 0)
+        let en = try bundle("en"), fr = try bundle("fr")
+        XCTAssertEqual(RestoreResultView.message(for: .locked, bundle: en.bundle, locale: en.locale),
+                       "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup.")
+        XCTAssertEqual(RestoreResultView.message(for: .locked, bundle: fr.bundle, locale: fr.locale),
+                       "Tes contacts n’ont pas été restaurés\u{a0}: Barking a besoin de ton identité pour chercher leur sauvegarde, et elle est encore verrouillée. Réessaie, ou plus tard dans Réglages › Sauvegarde des contacts.")
     }
 
     /// « Ajouter un contact »: ready, then the add sheet; the notification

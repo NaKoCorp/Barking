@@ -183,13 +183,17 @@ final class BackupModel {
 
     /// "Retry restore": the same read as after the recovery (Task 17's
     /// mapping). Found or no backup ends the restore; the others leave it
-    /// pending.
-    func retryRestore() async {
+    /// pending. `open` opens the identity: the core reads nothing without it,
+    /// and does not ask. Refused, nothing changes on the screen.
+    func retryRestore(open: (CoreService) async -> Bool) async {
         guard !busy, phase == .restorePending else { return }
         busy = true
         defer { busy = false }
         let core = self.core
-        restoreOutcome = await RestoreState.outcome { try await core.restoreContacts() }
+        guard await open(core) else { return }
+        let outcome = await RestoreState.outcome { try await core.restoreContacts() }
+        // Closed again as the reading started (the app was left): no answer.
+        if outcome != .locked { restoreOutcome = outcome }
         await load()
     }
 

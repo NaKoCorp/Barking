@@ -109,8 +109,10 @@ final class RootController {
             while !isInFront() {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
             }
-            let isOpen = await unlockOnDemand(core)
-            if mayPrompt() { return isOpen }
+            guard canPrompt else { return false }
+            // `open` saw whether the app was left; by now it may be back.
+            let (outcome, closed) = await open(core)
+            if !closed { return Self.isOpen(outcome) }
         }
     }
 
@@ -119,8 +121,10 @@ final class RootController {
     func unlockOnDemand(_ core: CoreService) async -> Bool {
         guard canPrompt else { return false }
         let (outcome, closed) = await open(core)
-        return !closed && (outcome == .unlocked || outcome == .notNeeded)
+        return !closed && Self.isOpen(outcome)
     }
+
+    private static func isOpen(_ outcome: RootGuard.Unlock) -> Bool { outcome == .unlocked || outcome == .notNeeded }
 
     private var canPrompt: Bool { mayPrompt() && lock?.locked != true }
 

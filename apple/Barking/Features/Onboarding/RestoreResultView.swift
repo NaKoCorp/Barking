@@ -2,7 +2,8 @@ import BarkingKit
 import SwiftUI
 
 /// What happened to the contacts after a restore by phrase (spec §11.4):
-/// the backup was found, there was none, or the nodes did not answer. It
+/// the backup was found, there was none, the nodes did not answer, or the
+/// identity stayed locked. It
 /// comes before the chats, so the notification alert cannot cover it.
 struct RestoreResultView: View {
     let state: RestoreState
@@ -21,6 +22,8 @@ struct RestoreResultView: View {
             String(localized: "Your backup was found but couldn’t be opened. Try again later.", bundle: bundle, locale: locale)
         case .unreachable:
             String(localized: "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost.", bundle: bundle, locale: locale)
+        case .locked:
+            String(localized: "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup.", bundle: bundle, locale: locale)
         }
     }
 

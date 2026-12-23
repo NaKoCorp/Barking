@@ -430,6 +430,26 @@ final class RootProtectionTests: XCTestCase {
         XCTAssertEqual(keys.reads, 3)
     }
 
+    /// Left as the prompt ends, and back before the state is read again: that
+    /// is still a departure, not a refusal, and the identity is asked again.
+    @MainActor
+    func testAReturnDuringTheReopeningIsNoRefusal() async {
+        let (d, keys) = lockedDevice()
+        let root = RootController(keys: keys)
+        root.isInFront = { true }
+        var left = false
+        root.mayPrompt = {
+            guard d.rootCalls.contains("unlock"), !left else { return true }
+            left = true
+            return false
+        }
+        let ok = await root.reopenInFront(core(d))
+        XCTAssertTrue(ok)
+        XCTAssertTrue(left)
+        XCTAssertEqual(keys.reads, 2)
+        XCTAssertEqual(d.root, .unlocked)
+    }
+
     @MainActor
     func testControllerShowsMissingKeyAndReseals() async {
         let d = FakeDevice()

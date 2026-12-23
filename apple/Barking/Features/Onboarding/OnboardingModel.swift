@@ -12,6 +12,9 @@ enum RestoreState: Equatable {
     case unreachable
     /// A backup was served but does not open (the restore stays pending).
     case unreadable
+    /// The identity stayed closed (Face ID cancelled): nothing was read, and
+    /// the restore stays pending.
+    case locked
 
     enum Action: Equatable { case `continue`, addContact, later, retry, continueWithout }
 
@@ -21,15 +24,16 @@ enum RestoreState: Equatable {
         case .searching: []
         case .found: [.continue]
         case .noBackup: [.addContact, .later]
-        case .unreachable, .unreadable: [.retry, .continueWithout]
+        case .unreachable, .unreadable, .locked: [.retry, .continueWithout]
         }
     }
 }
 
 extension RestoreState {
     /// What a restore call came to (R42, R44); nil when no restore is
-    /// pending (`NotFound`, `NotAdmin`): nothing to explain. Unreadable and
-    /// unreachable leave the restore pending in the core: retrying works.
+    /// pending (`NotFound`): nothing to explain. The others leave the restore
+    /// pending in the core: retrying works. `NotAdmin`: a device that waits
+    /// for a restore holds the identity, so it is closed.
     @MainActor static func outcome(_ restore: () async throws -> RestoreSummary) async -> RestoreState? {
         do {
             switch try await restore() {
@@ -37,8 +41,10 @@ extension RestoreState {
             case .noBackup: return .noBackup
             case .unreachable: return .unreachable
             }
-        } catch BarkingError.NotFound, BarkingError.NotAdmin {
+        } catch BarkingError.NotFound {
             return nil
+        } catch BarkingError.NotAdmin {
+            return .locked
         } catch BarkingError.BackupUnreadable {
             return .unreadable
         } catch {
@@ -350,25 +356,27 @@ final class OnboardingModel {
     }
 
     /// "Try again" on the Unreachable screen: the same call, the same screen.
-    /// Without an answer (the identity stayed closed), the screen comes back
-    /// as it was: a search shows no button.
+    /// Nothing read (the identity stayed closed), the screen comes back as it
+    /// was: a search shows no button.
     func retryRestore() async -> Bool {
         guard let core = restoredCore else { return false }
         let before = restoreState
         restoreState = .searching
-        restoreState = await readBackup(core) ?? before
+        let answer = await readBackup(core)
+        restoreState = answer == nil || answer == .locked ? before : answer
         return restoreState != nil
     }
 
-    /// Nil when no restore is pending, or the identity stayed closed.
+    /// Nil when no restore is pending; `locked` when the identity stayed closed.
     private func readBackup(_ core: CoreService) async -> RestoreState? {
         var answer: RestoreState?
         repeat {
-            guard await openIfClosed(core) else { return nil }
+            guard await openIfClosed(core) else { return .locked }
             answer = await RestoreState.outcome { try await core.restoreContacts() }
-            // Closed just before the read: the core found no root, which is
-            // not "no restore pending". Once open, it is asked again.
-        } while answer == nil && closed
+            // Closed just before the read: once open, it is asked again.
+        } while answer == .locked && closed
+        // Refused at the lock step: "Try again" asks for the identity.
+        if answer == .locked { closed = true }
         return answer
     }
 

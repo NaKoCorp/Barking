@@ -896,6 +896,7 @@
 "Another provider" = "Un autre fournisseur";
 "Looking for your backup on the nodes…" = "Recherche de ta sauvegarde sur les nœuds…";
 "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code." = "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.";
+"Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup." = "Tes contacts n’ont pas été restaurés : Barking a besoin de ton identité pour chercher leur sauvegarde, et elle est encore verrouillée. Réessaie, ou plus tard dans Réglages › Sauvegarde des contacts.";
 "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost." = "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.";
 "Continue without" = "Continuer sans";
 "Your message history doesn’t come back. Your contacts do if you had turned on their backup." = "Ton historique de messages ne revient pas. Tes contacts reviennent si tu avais activé leur sauvegarde.";

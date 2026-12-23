@@ -5,6 +5,7 @@ import SwiftUI
 /// before it is on, then how the last write went and a single way out.
 struct BackupView: View {
     let model: BackupModel
+    @Environment(RootController.self) private var root
 
     var body: some View {
         Group {
@@ -156,7 +157,7 @@ struct BackupView: View {
             restoreBanner
             VStack(spacing: Space.s3) {
                 PrimaryButton("Retry restore", isLoading: model.busy, identifier: "backup.retryRestore") {
-                    Task { await model.retryRestore() }
+                    Task { await model.retryRestore { await root.unlockOnDemand($0) } }
                 }
                 SecondaryButton("Go on without your backup", enabled: !model.busy) {
                     Task { await model.requestAbandon() }
